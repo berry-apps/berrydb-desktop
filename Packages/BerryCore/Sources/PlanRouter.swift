@@ -507,3 +507,11 @@ public enum SidePlanRefused: Error, Sendable, Equatable {
 struct PlanConnectionUnavailable: Error {
     let reason: any Error
 }
+
+extension Session {
+    /// Whether no other connection can see what this one works on: a SQLite
+    /// database in memory, or a temporary one.
+    public var hasPrivateDatabase: Bool {
+        config.driver == .sqlite && PlanRouter.isPrivateDatabase(config.filePath)
+    }
+}

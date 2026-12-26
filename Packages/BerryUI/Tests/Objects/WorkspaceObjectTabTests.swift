@@ -1,5 +1,6 @@
 import AppKit
 import BerryDriverKit
+import BerryDriverSQLite
 import BerryDriverTestKit
 import BerryStore
 import Foundation
@@ -30,6 +31,32 @@ struct WorkspaceObjectTabTests {
             try await vm.refreshObjects()
             try await body(vm, fixture)
         }
+    }
+
+    /// The same with connections of their own for the object tabs.
+    private func withSideConnections(_ body: (WorkspaceViewModel, SQLiteGridFixture) async throws -> Void) async throws {
+        try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
+            let vm = try WorkspaceViewModel(storePath: ":memory:")
+            let connections = ObjectConnections(
+                reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
+                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: hangLimit
+            )
+            vm.objectConnections = connections
+            vm.session = fixture.session
+            vm.catalog = SchemaCatalog(session: fixture.session)
+            try await vm.refreshObjects()
+            do {
+                try await body(vm, fixture)
+            } catch {
+                await connections.closeAll()
+                throw error
+            }
+            await connections.closeAll()
+        }
+    }
+
+    private func run(_ sql: String, in fixture: SQLiteGridFixture) async throws {
+        for try await _ in fixture.session.connection.execute(sql) {}
     }
 
     private func listed(_ name: String, in vm: WorkspaceViewModel) throws -> SchemaObject {
@@ -182,6 +209,80 @@ struct WorkspaceObjectTabTests {
             await state.waitUntilRead()
             #expect(state.isGone)
             #expect(state.detail.value?.columns.count == 3)
+        }
+    }
+
+    /// The table is dropped in a transaction that is still open, and comes
+    /// back with the rollback.
+    @Test func aDropInAnOpenTransactionIsNotAskedAbout() async throws {
+        try await withSideConnections { vm, fixture in
+            vm.showObject(try listed("orders", in: vm), at: .overview)
+            let state = try shown(vm)
+            await state.waitUntilRead()
+            #expect(state.stats.value?.estimatedRowCount == 0)
+
+            vm.transaction.autoCommit = false
+            #expect(await vm.transaction.beginIfNeeded(session: fixture.session))
+            try await run("INSERT INTO customers (name) VALUES ('Chi')", in: fixture)
+            try await run("DROP TABLE orders", in: fixture)
+            try await vm.refreshObjects(harvestReason: .ownDDL)
+            state.readIfNeeded()
+            #expect(state.isGone)
+            #expect(!state.isReading)
+            #expect(state.detail.value?.columns.count == 2)
+
+            #expect(await vm.transaction.rollback(session: fixture.session))
+            try await vm.refreshObjects(harvestReason: .ownDDL)
+            state.readIfNeeded()
+            await state.waitUntilRead()
+            #expect(!state.isGone)
+            #expect(state.failure == nil)
+        }
+    }
+
+    /// What the transaction changed is seen on its own connection only, and
+    /// read there only when somebody asks for it.
+    @Test func aChangeInAnOpenTransactionIsReadOnRequest() async throws {
+        try await withSideConnections { vm, fixture in
+            vm.showObject(try listed("customers", in: vm), at: .overview)
+            let state = try shown(vm)
+            await state.waitUntilRead()
+
+            vm.transaction.autoCommit = false
+            #expect(await vm.transaction.beginIfNeeded(session: fixture.session))
+            try await run("ALTER TABLE customers ADD COLUMN email TEXT", in: fixture)
+            try await vm.refreshObjects(harvestReason: .ownDDL)
+            state.readIfNeeded()
+            #expect(state.waiting == .changed)
+            #expect(state.detail.value?.columns.count == 2)
+
+            state.read()
+            await state.waitUntilRead()
+            #expect(state.detail.value?.columns.map(\.name) == ["id", "name", "email"])
+            #expect(state.includesOpenChanges == true)
+            #expect(vm.transaction.isActive)
+
+            #expect(await vm.transaction.rollback(session: fixture.session))
+            state.readIfNeeded()
+            await state.waitUntilRead()
+            #expect(state.detail.value?.columns.count == 2)
+        }
+    }
+
+    /// The list of another database, or one that never had the object, does
+    /// not say that it is gone.
+    @Test func onlyAnObjectThatWasListedCanBeGone() async throws {
+        try await withWorkspace { vm, _ in
+            let hidden = SchemaObject(kind: .table, name: "hidden")
+            vm.showObject(hidden, at: .definition)
+            let state = try shown(vm)
+            await state.waitUntilRead()
+            vm.tellObjectTabs(listedBefore: [])
+            let revision = state.revision
+            vm.tellObjectTabs(listedBefore: Set(vm.objects))
+            #expect(state.revision == revision + 1)
+            vm.tellObjectTabs(listedBefore: [hidden])
+            #expect(state.isGone)
         }
     }
 

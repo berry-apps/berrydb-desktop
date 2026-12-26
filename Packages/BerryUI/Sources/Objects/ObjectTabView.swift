@@ -9,9 +9,9 @@ struct WorkspaceObjectTab: View {
 
     var body: some View {
         ObjectTabView(state: state, isConnectionLost: viewModel.isConnectionLost) { viewModel.perform($0, on: state) }
-            // Also when the schema was listed again while another tab was
-            // shown here.
-            .task(id: state.revision) { state.readIfNeeded() }
+            // Also when the schema was listed again, or a transaction ended,
+            // while another tab was shown here.
+            .task(id: state.readingKey) { state.readIfNeeded() }
     }
 }
 
@@ -124,12 +124,21 @@ struct ObjectTabView: View {
             } else if let failure = state.failure {
                 TabNotice(ObjectText.notReadAgain(failure), isWarning: true) { tryAgain }
                 Divider()
+            } else if let waiting = state.waiting {
+                TabNotice(ObjectText.reason(for: waiting, keepsContent: true)) { readNow }
+                Divider()
             }
         }
     }
 
     private var tryAgain: some View {
         Button(L("Try Again")) { state.read() }.disabled(state.isReading || isConnectionLost)
+    }
+
+    private var readNow: some View {
+        Button(L("Read Now")) { state.read() }
+            .help(L("Read on the connection of the transaction, with the changes it has made"))
+            .disabled(state.isReading || isConnectionLost)
     }
 
     // MARK: Content
@@ -158,6 +167,14 @@ struct ObjectTabView: View {
                 failure: failure,
                 title: state.section == .overview ? L("The columns could not be read") : L("The definition could not be read")
             )
+        } else if let waiting = state.waiting, !state.isReading {
+            ContentUnavailableView {
+                Label(L("Not read yet"), systemImage: "hourglass")
+            } description: {
+                Text(verbatim: ObjectText.reason(for: waiting, keepsContent: false))
+            } actions: {
+                readNow
+            }
         } else {
             LateProgress(text: state.section == .overview ? L("Reading the columns…") : L("Reading the definition…"))
         }
@@ -203,6 +220,10 @@ struct ObjectTabView: View {
                     .accessibilityLabel(L("Reading…"))
             }
             Spacer(minLength: 0)
+            if state.hasContent, let isIncluded = state.includesOpenChanges {
+                Text(verbatim: ObjectText.openTransaction(isIncluded: isIncluded))
+                    .foregroundStyle(.secondary)
+            }
             if let readAt = state.readAt {
                 Text(verbatim: DiagramText.readAt(readAt, isConnectionLost: isConnectionLost))
                     .monospacedDigit()

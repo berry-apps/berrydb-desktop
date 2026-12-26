@@ -207,7 +207,10 @@ struct ReviewChangesSheetModelTests {
 
             let details = ObjectTabState(
                 SchemaObject(kind: .table, name: "t"), at: .overview, driver: .sqlite, database: "shop",
-                reader: ObjectReader(catalog: SchemaCatalog(session: fixture.session))
+                reader: ObjectReader(
+                    session: fixture.session, catalog: SchemaCatalog(session: fixture.session), connections: ObjectConnections(),
+                    isTransactionOpen: { false }
+                )
             )
             #expect(SaveCommand(activeTab: .object(details), hasSession: true) == .saveDefinition(isEnabled: false))
             details.show(.definition)

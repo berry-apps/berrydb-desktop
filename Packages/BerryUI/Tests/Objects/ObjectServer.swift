@@ -14,16 +14,28 @@ final class ObjectServer: @unchecked Sendable {
         var stats = ObjectSamples.stats
         var definition = "CREATE TABLE orders (\n  id integer\n);"
         var isListed = true
+        /// The person has a transaction open.
+        var isTransactionOpen = false
+        /// Why the rows are not counted unless somebody asks for it.
+        var countRefusal: ObjectReader.Refusal?
+        /// Nothing but the person's own connection can read.
+        var hasOneConnection = false
     }
 
     private let lock = NSLock()
     private var questions: [Question] = []
+    private var inTransaction: [Question] = []
     private var answers = Answers()
     private var failures: [Question: any Error] = [:]
     private var silent: Set<Question> = []
     private var held: [CheckedContinuation<Void, Never>] = []
 
     var asked: [Question] { lock.withLock { questions } }
+
+    /// Those that were asked on the connection of the open transaction.
+    var askedInTransaction: [Question] { lock.withLock { inTransaction } }
+
+    var isTransactionOpen: Bool { lock.withLock { answers.isTransactionOpen } }
 
     func change(_ change: (inout Answers) -> Void) { lock.withLock { change(&answers) } }
 
@@ -45,8 +57,12 @@ final class ObjectServer: @unchecked Sendable {
         for question in waiting { question.resume() }
     }
 
-    private func ask(_ question: Question) async throws -> Answers {
-        lock.withLock { questions.append(question) }
+    private func ask(_ question: Question, _ access: ObjectReader.Access) async throws -> Answers {
+        try lock.withLock {
+            if access == .apart, answers.hasOneConnection, answers.isTransactionOpen { throw ObjectReader.Refusal.transactionIsOpen }
+            questions.append(question)
+            if access == .inTransaction { inTransaction.append(question) }
+        }
         await withCheckedContinuation { continuation in
             let isHeld = lock.withLock { () -> Bool in
                 guard silent.contains(question) else { return false }
@@ -59,13 +75,18 @@ final class ObjectServer: @unchecked Sendable {
         return lock.withLock { answers }
     }
 
+    private func count(_ access: ObjectReader.Access, isAsked: Bool) async throws -> TableStats {
+        if let refusal = lock.withLock({ answers.countRefusal }), !isAsked { throw refusal }
+        return try await ask(.stats, access).stats
+    }
+
     var reader: ObjectReader {
         ObjectReader(
-            detail: { _ in try await self.ask(.detail).detail },
-            foreignKeys: { _ in try await self.ask(.keys).keys },
-            stats: { _ in try await self.ask(.stats).stats },
-            definition: { _ in try await self.ask(.definition).definition },
-            isListed: { _ in try await self.ask(.listing).isListed }
+            detail: { _, access in try await self.ask(.detail, access).detail },
+            foreignKeys: { _, access in try await self.ask(.keys, access).keys },
+            stats: { _, access, isAsked in try await self.count(access, isAsked: isAsked) },
+            definition: { _, access in try await self.ask(.definition, access).definition },
+            isListed: { _, access in try await self.ask(.listing, access).isListed }
         )
     }
 }

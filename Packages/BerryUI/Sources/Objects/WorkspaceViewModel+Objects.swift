@@ -23,14 +23,51 @@ extension WorkspaceViewModel {
             show(tabID: id)
             return
         }
+        // The controller is replaced on every connect and disconnect.
+        let isTransactionOpen: @MainActor @Sendable () -> Bool = { [weak self] in self?.transaction.isActive ?? false }
         let state = ObjectTabState(
             object, at: section, driver: session.config.driver, database: databaseName(of: object, in: session),
-            reader: ObjectReader(catalog: catalog)
+            reader: ObjectReader(
+                session: session, catalog: catalog, connections: objectConnections, isTransactionOpen: isTransactionOpen
+            ),
+            isTransactionOpen: isTransactionOpen
         )
         let opened = WorkspaceTab.object(state)
         openTab(opened)
         logWorkspaceAction("tab_opened", description: "Opened tab \"\(opened.title)\"")
         state.show(section)
+    }
+
+    /// Says what the new list means for each open object tab. One that is
+    /// gone from it is not asked for: its name would only be an error.
+    /// - Parameter before: the last list, when that was of the same database.
+    func tellObjectTabs(listedBefore before: Set<SchemaObject>) {
+        let listed = Set(objects)
+        for case .object(let state) in tabs {
+            let isListed = listed.contains(state.object), wasListed = before.contains(state.object)
+            state.schemaWasListed(isListed ? .listed : wasListed ? .gone : .unknown)
+        }
+    }
+
+    /// The connections close with the last tab that reads on them.
+    func releaseObjectConnections(after closed: String? = nil) {
+        let isUsed = tabs.contains {
+            guard case .object = $0 else { return false }
+            return $0.id != closed && (!isClosed || detachedTabIDs.contains($0.id))
+        }
+        guard !isUsed, let session else { return }
+        let connections = objectConnections
+        Task { await connections.release(session) }
+    }
+
+    /// Ends the reading of the tabs that go with the workspace's window.
+    /// - Returns: the connections to close. Nil while a tab in a window of
+    ///   its own goes on, since one with details can be opened from there.
+    func closeObjectsOfWindow() -> ObjectConnections? {
+        for case .object(let state) in tabs where !detachedTabIDs.contains(WorkspaceTab.object(state).id) { state.close() }
+        guard !detachedTabIDs.isEmpty else { return objectConnections }
+        releaseObjectConnections()
+        return nil
     }
 
     /// Brings a tab to the front, also one in a window of its own.

@@ -216,6 +216,20 @@ enum ObjectText {
             : L("The database does not list it any more: it was dropped or renamed.")
     }
 
+    /// Why the tab does not read the object by itself now.
+    static func reason(for waiting: ObjectTabState.Waiting, keepsContent: Bool) -> String {
+        let reason = switch waiting {
+        case .changed: L("A transaction is open and may have changed this. It is read again when the transaction ends.")
+        case .unseen: L("This could not be read from outside the open transaction. It is read again when the transaction ends.")
+        case .noConnection: L("A transaction is open on the only connection to this database. This is read when the transaction ends.")
+        }
+        return keepsContent ? reason + " " + L("What is shown was read before.") : reason
+    }
+
+    static func openTransaction(isIncluded: Bool) -> String {
+        isIncluded ? L("With the changes of the open transaction") : L("Without the changes of the open transaction")
+    }
+
     static func notReadAgain(_ failure: QueryFailure) -> String {
         failure.isConnectionLost
             ? L("The connection to the server was lost. What is shown was read before.")

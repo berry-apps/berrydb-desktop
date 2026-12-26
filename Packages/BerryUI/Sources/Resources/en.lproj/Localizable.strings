@@ -958,6 +958,15 @@
 "The database does not list it any more: it was dropped or renamed." = "The database does not list it any more: it was dropped or renamed.";
 "The database does not list it any more: it was dropped or renamed. What is shown was read before." = "The database does not list it any more: it was dropped or renamed. What is shown was read before.";
 "The connection to the server was lost. What is shown was read before." = "The connection to the server was lost. What is shown was read before.";
+"A transaction is open and may have changed this. It is read again when the transaction ends." = "A transaction is open and may have changed this. It is read again when the transaction ends.";
+"This could not be read from outside the open transaction. It is read again when the transaction ends." = "This could not be read from outside the open transaction. It is read again when the transaction ends.";
+"A transaction is open on the only connection to this database. This is read when the transaction ends." = "A transaction is open on the only connection to this database. This is read when the transaction ends.";
+"What is shown was read before." = "What is shown was read before.";
+"Read Now" = "Read Now";
+"Read on the connection of the transaction, with the changes it has made" = "Read on the connection of the transaction, with the changes it has made";
+"Not read yet" = "Not read yet";
+"With the changes of the open transaction" = "With the changes of the open transaction";
+"Without the changes of the open transaction" = "Without the changes of the open transaction";
 "Could not be read again: %@" = "Could not be read again: %@";
 "View" = "View";
 "Function" = "Function";

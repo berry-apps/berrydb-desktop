@@ -17,8 +17,8 @@ struct ObjectTabStateTests {
         _ server: ObjectServer, pasteboard: NSPasteboard = .withUniqueName()
     ) -> ObjectTabState {
         ObjectTabState(
-            object, at: section, driver: driver, database: "shop", reader: server.reader, pasteboard: pasteboard,
-            now: { ObjectSamples.day }
+            object, at: section, driver: driver, database: "shop", reader: server.reader,
+            isTransactionOpen: { server.isTransactionOpen }, pasteboard: pasteboard, now: { ObjectSamples.day }
         )
     }
 
@@ -134,6 +134,130 @@ struct ObjectTabStateTests {
         for _ in 0..<20 { await Task.yield() }
         #expect(state.detail.value == nil)
         #expect(server.asked == [.detail])
+    }
+
+    // MARK: An open transaction
+
+    /// On PostgreSQL the read of a table that is gone is an error, and one
+    /// on the connection of the transaction would undo all of it.
+    @Test func aTableThatIsGoneFromTheListIsNotAskedFor() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        server.change { $0.isTransactionOpen = true }
+        let asked = server.asked.count
+
+        state.schemaWasListed(.gone)
+        state.readIfNeeded()
+        #expect(state.isGone)
+        #expect(state.hasContent)
+        state.section = .definition
+        #expect(!state.isReading)
+        #expect(server.asked.count == asked)
+
+        // The rollback brings it back.
+        server.change { $0.isTransactionOpen = false }
+        state.schemaWasListed(.listed)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+        #expect(state.definition.value != nil)
+    }
+
+    @Test func aChangedTableIsReadWhenTheTransactionHasEnded() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        server.change { $0.isTransactionOpen = true }
+        let asked = server.asked.count, key = state.readingKey
+
+        state.schemaWasListed(.listed)
+        #expect(state.readingKey != key)
+        state.readIfNeeded()
+        #expect(state.waiting == .changed)
+        #expect(state.hasContent)
+        #expect(!state.isReading)
+        #expect(server.asked.count == asked)
+
+        let waitingKey = state.readingKey
+        server.change { $0.isTransactionOpen = false }
+        #expect(state.readingKey != waitingKey)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(state.waiting == nil)
+        #expect(server.asked.count > asked)
+        #expect(server.askedInTransaction.isEmpty)
+    }
+
+    /// Only a click reads on the connection of the transaction. What it
+    /// brought is read again when the transaction has ended, since a rollback
+    /// takes it back.
+    @Test func whatTheTransactionChangedIsReadOnRequest() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.includesOpenChanges == nil)
+        server.change { $0.isTransactionOpen = true }
+        #expect(state.includesOpenChanges == false)
+        state.schemaWasListed(.listed)
+
+        state.read()
+        await state.waitUntilRead()
+        #expect(server.askedInTransaction == [.detail, .keys, .stats])
+        #expect(state.waiting == nil)
+        #expect(state.includesOpenChanges == true)
+        // The definition still waits.
+        state.section = .definition
+        #expect(state.waiting == .changed)
+        #expect(!state.isReading)
+        state.section = .overview
+
+        server.change { $0.isTransactionOpen = false }
+        state.readIfNeeded()
+        #expect(state.isReading)
+        await state.waitUntilRead()
+        #expect(server.askedInTransaction.count == 3)
+    }
+
+    @Test(arguments: ObjectTabState.Section.allCases)
+    func withOneConnectionNothingIsReadByItself(_ section: ObjectTabState.Section) async {
+        let server = ObjectServer(), state = makeState(at: section, server)
+        server.change {
+            $0.isTransactionOpen = true
+            $0.hasOneConnection = true
+        }
+        state.show(section)
+        await state.waitUntilRead()
+        #expect(state.waiting == .noConnection)
+        #expect(!state.isReading)
+        #expect(!state.hasContent)
+        #expect(state.failure == nil)
+        #expect(server.asked.isEmpty)
+
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.hasContent)
+        #expect(server.asked == server.askedInTransaction)
+    }
+
+    /// Another connection does not see a table that the transaction made.
+    @Test func aTableOfTheOpenTransactionIsNotGone() async {
+        let server = ObjectServer(), state = makeState(server)
+        server.fail(.detail, with: DriverError.queryFailed(message: "does not exist", code: nil))
+        server.change {
+            $0.isTransactionOpen = true
+            $0.isListed = false
+        }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+        #expect(state.waiting == .unseen)
+
+        server.fail(.detail, with: nil)
+        server.change { $0.isTransactionOpen = false }
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(state.hasContent)
     }
 
     // MARK: Kinds of objects

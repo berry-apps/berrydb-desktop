@@ -477,6 +477,9 @@ public final class WorkspaceViewModel {
     @ObservationIgnored var diagramLoaders: [DiagramLoader] = []
     /// The last close of the connection that the diagrams share.
     @ObservationIgnored var diagramRelease: Task<Void, Never>?
+    /// Those of the object tabs. Apart from the one of the diagrams, which
+    /// closes with the last diagram. Replaced by tests.
+    @ObservationIgnored var objectConnections = ObjectConnections()
     /// Shared with every window on the same store; see `sharedGraphWork`.
     let embeddingDrains: SchemaEmbeddingDrains
     /// Shared with every window on the same store; see `sharedGraphWork`.
@@ -694,6 +697,7 @@ public final class WorkspaceViewModel {
         let monitor = monitorConnections
         let operations = closeOperationMonitor()
         let diagrams = closeDiagramsOfWindow()
+        let details = closeObjectsOfWindow()
         let readOnly = readOnlyConnections
         let plans = planRouter
         let hold = beforeClosingConnections
@@ -704,6 +708,7 @@ public final class WorkspaceViewModel {
             await monitor.closeAll()
             await operations?.value
             await diagrams?.closeAll()
+            await details?.closeAll()
             await readOnly.closeAll()
             await plans.closeAll()
             await end?()
@@ -832,6 +837,7 @@ public final class WorkspaceViewModel {
             await workspace.monitorConnections.closeAll()
             await workspace.closeOperationMonitor()?.value
             await workspace.diagramConnections.closeAll()
+            await workspace.objectConnections.closeAll()
         }
     }
 
@@ -2249,6 +2255,7 @@ public final class WorkspaceViewModel {
         let database = await catalog.listedDatabase
         let isProfileDatabase = await catalog.listsProfileDatabase
         guard self.catalog === catalog else { return }
+        let before = Set(database == listedDatabase ? objects : [])
         if database != listedDatabase {
             // Columns kept for completion belong to the other database.
             for case .editor(let document) in tabs {
@@ -2260,7 +2267,7 @@ public final class WorkspaceViewModel {
         listedDatabase = database
         listsProfileDatabase = isProfileDatabase
         refreshSavedDiagrams()
-        for case .object(let state) in tabs { state.schemaWasListed() }
+        tellObjectTabs(listedBefore: before)
     }
 
     /// Lists the objects again when the connection is in another database
@@ -2536,6 +2543,7 @@ public final class WorkspaceViewModel {
         let monitor = monitorConnections
         closeDiagramLoaders()
         let diagrams = diagramConnections
+        let details = objectConnections
         let readOnly = readOnlyConnections
         let plans = planRouter
         closingGraphWork = Task.detached {
@@ -2548,6 +2556,7 @@ public final class WorkspaceViewModel {
             await connections.close(sessionID: sessionID)
             await monitor.close(sessionID: sessionID)
             await diagrams.close(sessionID: sessionID)
+            await details.close(sessionID: sessionID)
             await readOnlyClosed
             await plansClosed
         }
@@ -3886,6 +3895,7 @@ public final class WorkspaceViewModel {
             closeDiagram(state)
         case .object(let state):
             state.close()
+            releaseObjectConnections(after: id)
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(tabs[index].title)\"")
         case .chart(let state):
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(tabs[index].title)\"")
@@ -3914,6 +3924,7 @@ public final class WorkspaceViewModel {
         saveEditorTexts()
         // Not left to the last reference: a view can hold one for a while.
         for case .chart(let state) in tabs { state.close() }
+        for case .object(let state) in tabs { state.close() }
         tabs = []
         savedDiagrams = []
         groups = []
