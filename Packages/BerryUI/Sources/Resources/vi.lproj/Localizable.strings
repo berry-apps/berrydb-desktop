@@ -1851,8 +1851,8 @@
 "More rows left out" = "Còn dòng chưa hiển thị";
 "Results are incomplete: %@" = "Kết quả chưa đầy đủ: %@";
 "Results are incomplete: part of the data did not answer." = "Kết quả chưa đầy đủ: một phần dữ liệu không trả lời.";
-"The query has no LIMIT, so the server returned only the first %lld rows." = "Truy vấn không có LIMIT nên máy chủ chỉ trả về %lld hàng đầu tiên.";
-"The server returns at most %lld rows, whatever LIMIT says." = "Máy chủ trả về tối đa %lld hàng, dù LIMIT là bao nhiêu.";
+"The query has no LIMIT, so the server returned only the first %lld rows." = "Truy vấn không có LIMIT nên máy chủ chỉ trả về %lld dòng đầu tiên.";
+"The server returns at most %lld rows, whatever LIMIT says." = "Máy chủ trả về tối đa %lld dòng, dù LIMIT là bao nhiêu.";
 "The server cannot read these columns, so they are empty: %@" = "Máy chủ không đọc được các cột này nên chúng để trống: %@";
 "The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file." = "Câu lệnh được gửi đi mà không kèm giới hạn dòng tự động, hoặc giá trị của các dòng này đã dùng hết bộ nhớ dành cho một kết quả. Các dòng sau không được hiển thị. Hãy lọc bớt dòng, đặt giới hạn trong câu lệnh, bỏ các cột lớn, hoặc xuất mọi dòng ra tệp.";
 "No limit added" = "Không thêm giới hạn";
