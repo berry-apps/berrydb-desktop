@@ -318,7 +318,8 @@ struct SQLiteRebuildTests {
     @Test func theNullRuleIsChangedDirectlyWhereSQLiteCan() async throws {
         try await onFile { fixture, _ in
             let change = try await alteration(fixture) { design in try update("code", in: &design) { $0.isNullable = false } }
-            let isDirect = try #require(change.original.tables.first?.rebuildSource?.changesNullRule)
+            let source = try #require(change.original.tables.first?.rebuildSource)
+            let isDirect = source.changesNullRule
             let copies = change.plan.changes.contains { if case .rebuildTable = $0 { true } else { false } }
             #expect(copies != isDirect)
             if isDirect {

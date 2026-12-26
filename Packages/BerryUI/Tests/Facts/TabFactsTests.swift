@@ -450,9 +450,7 @@ struct TabFactsTests {
         let table = TableDesign(name: "orders", database: "public", columns: [ColumnDesign(name: "id", type: "integer")])
         var edited = table
         edited.columns.append(ColumnDesign(name: "parcel", type: "text"))
-        diagram.show(try #require(DiagramPlan(
-            original: SchemaDesign(tables: [table]), edited: SchemaDesign(tables: [edited]), driver: .postgres
-        )))
+        diagram.show(DiagramPlan(original: SchemaDesign(tables: [table]), edited: SchemaDesign(tables: [edited]), driver: .postgres))
         let planned = TabFacts(diagram, everything)
         #expect(text(planned).contains("planned on it and not applied"))
         #expect(!text(planned).contains("parcel"))
