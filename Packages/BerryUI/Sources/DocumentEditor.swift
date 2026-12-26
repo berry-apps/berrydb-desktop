@@ -791,9 +791,13 @@ final class DocumentEditor: Identifiable {
     /// that two versions differ only where their values do.
     nonisolated private static func written(_ value: BerryDocument, kind: DataSourceKind) -> String {
         switch value {
-        case .object, .array, .vector: ExtendedJSON.text(kind == .document ? value : sortedByName(value))
-        default: value.gridCellString
+        case .object, .array, .vector: break
+        default: return value.gridCellString
         }
+        guard kind != .document else { return ExtendedJSON.text(value) }
+        let options: JSONSerialization.WritingOptions = [.sortedKeys, .fragmentsAllowed, .withoutEscapingSlashes]
+        let data = try? JSONSerialization.data(withJSONObject: value.jsonObject, options: options)
+        return data.map { String(decoding: $0, as: UTF8.self) } ?? value.gridCellString
     }
 
     /// A small object or list is shown as it is written.
