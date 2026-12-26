@@ -8,11 +8,25 @@ struct PlannedServer: Equatable {
     let file: String?
     let host: String?
     let port: Int?
-    let tunnel: String?
+    /// Nil where the plan has it already: on MySQL and MariaDB the names of
+    /// its tables carry it, and on SQL Server its key does.
+    let database: String?
+    /// Every server that the SSH tunnel passes, in this order.
+    let tunnel: [String]
 
-    init(_ config: ConnectionConfig) {
+    /// `known` is the database of the plan's key.
+    init(_ config: ConnectionConfig, known: String?) {
         (driver, file, host, port) = (config.driver, config.filePath, config.host, config.port)
-        tunnel = config.ssh?.host
+        let named = config.database.flatMap { $0.isEmpty ? nil : $0 }
+        // PostgreSQL takes the name of the user where none is given
+        // (https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-DBNAME).
+        database = known != nil || config.driver == .mysql ? nil : named ?? config.username
+        var passed: [String] = []
+        if let ssh = config.ssh {
+            passed = ssh.jumpHosts.map { "\($0.host):\($0.port)" }
+            passed.append("\(ssh.host):\(ssh.port)")
+        }
+        tunnel = passed
     }
 }
 
@@ -40,7 +54,7 @@ extension WorkspaceViewModel {
         let database = databaseKey(database)
         let key = PlannedSchemaKey(profile: activeProfileID, database: database)
         if let known = plannedSchemas[key] { return known }
-        let edits = SchemaEdits(database: database, driver: session?.config.driver ?? .sqlite, server: session.map { PlannedServer($0.config) })
+        let edits = SchemaEdits(database: database, driver: session?.config.driver ?? .sqlite, server: session.map { PlannedServer($0.config, known: database) })
         if session != nil { plannedSchemas[key] = edits }
         return edits
     }
@@ -147,7 +161,7 @@ extension WorkspaceViewModel {
     /// for another kind of database, which has other types and statements.
     private func followServer(_ edits: SchemaEdits, for key: PlannedSchemaKey) {
         guard let session else { return }
-        let server = PlannedServer(session.config)
+        let server = PlannedServer(session.config, known: key.database)
         guard edits.server != server else { return }
         guard edits.driver == session.config.driver else {
             let empty = SchemaEdits(database: key.database, driver: session.config.driver, server: server)
@@ -157,7 +171,7 @@ extension WorkspaceViewModel {
         }
         edits.server = server
         edits.clearTicks()
-        edits.failure = L("The connection is to another server or file than the one these changes were planned for. Check them before the review.")
+        edits.failure = L("The connection is to another server, database or file than the one these changes were planned for. Check them before the review.")
     }
 
     func forgetPlannedSchemas(of profile: UUID?) {

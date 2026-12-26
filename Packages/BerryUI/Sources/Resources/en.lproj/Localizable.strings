@@ -3276,5 +3276,5 @@
 "This table is planned for removal on the diagram. Changes that are applied here leave that as it is." = "This table is planned for removal on the diagram. Changes that are applied here leave that as it is.";
 "Keep the Table" = "Keep the Table";
 "The connection is to another kind of database now, so the changes that were planned on this diagram were given up." = "The connection is to another kind of database now, so the changes that were planned on this diagram were given up.";
-"The connection is to another server or file than the one these changes were planned for. Check them before the review." = "The connection is to another server or file than the one these changes were planned for. Check them before the review.";
+"The connection is to another server, database or file than the one these changes were planned for. Check them before the review." = "The connection is to another server, database or file than the one these changes were planned for. Check them before the review.";
 "Planned changes are not included." = "Planned changes are not included.";

@@ -419,8 +419,39 @@ struct DiagramSchemaTests {
             shop.workspace.save(profile: profile, secrets: ConnectionSecrets())
             await shop.workspace.connect(profile: profile)
             #expect(edits.tables.map(\.isRemoved) == [true])
-            #expect(edits.acknowledged.isEmpty && edits.failure?.contains("another server or file") == true)
+            #expect(edits.acknowledged.isEmpty && edits.failure?.contains("another server, database or file") == true)
         }
+    }
+
+    /// The same tables in another database are not the ones that were
+    /// confirmed, whatever else the settings have in common.
+    @Test func aPlanTellsWhereItsConnectionGoes() {
+        func server(
+            _ driver: DriverID, database: String? = nil, user: String? = nil, known: String? = nil, ssh: SSHConfig? = nil
+        ) -> PlannedServer {
+            PlannedServer(
+                ConnectionConfig(driver: driver, name: "Shop", host: "db.test", port: 1, username: user, database: database, ssh: ssh),
+                known: known
+            )
+        }
+        let staging = server(.postgres, database: "staging", user: "ann")
+        #expect(staging != server(.postgres, database: "shop", user: "ann"))
+        #expect(staging == server(.postgres, database: "staging", user: "bob"))
+        // Without a name it is the database of the user.
+        #expect(server(.postgres, user: "ann") != server(.postgres, user: "bob"))
+        #expect(server(.postgres, database: "", user: "ann") == server(.postgres, database: "ann", user: "bob"))
+        // The names of the tables say which one it is, or the key of the plan.
+        #expect(server(.mysql, database: "staging") == server(.mysql, database: "shop"))
+        #expect(server(.sqlserver, database: "staging", known: "a") == server(.sqlserver, database: "shop", known: "a"))
+        #expect(server(.sqlserver, database: "staging") != server(.sqlserver, database: "shop"))
+
+        func through(_ port: Int, _ jumps: [SSHJumpHost] = []) -> PlannedServer {
+            server(.postgres, database: "shop", ssh: SSHConfig(host: "bastion.test", port: port, username: "ann", jumpHosts: jumps))
+        }
+        #expect(through(22) == through(22))
+        #expect(through(22) != through(2222))
+        #expect(through(22) != through(22, [SSHJumpHost(host: "jump.test", username: "ann")]))
+        #expect(through(22) != server(.postgres, database: "shop"))
     }
 
     /// The changes are still there on the same diagram.

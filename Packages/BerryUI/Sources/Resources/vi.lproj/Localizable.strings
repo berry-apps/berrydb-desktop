@@ -3276,5 +3276,5 @@
 "This table is planned for removal on the diagram. Changes that are applied here leave that as it is." = "Bảng này đang nằm trong kế hoạch xoá trên sơ đồ. Các thay đổi áp dụng ở đây không làm thay đổi điều đó.";
 "Keep the Table" = "Giữ lại bảng";
 "The connection is to another kind of database now, so the changes that were planned on this diagram were given up." = "Kết nối nay trỏ tới một loại cơ sở dữ liệu khác, nên các thay đổi đã lên kế hoạch trên sơ đồ này đã được bỏ.";
-"The connection is to another server or file than the one these changes were planned for. Check them before the review." = "Kết nối nay trỏ tới máy chủ hoặc file khác với nơi các thay đổi này được lên kế hoạch. Hãy kiểm tra lại chúng trước khi xem lại câu lệnh.";
+"The connection is to another server, database or file than the one these changes were planned for. Check them before the review." = "Kết nối nay trỏ tới máy chủ, cơ sở dữ liệu hoặc file khác với nơi các thay đổi này được lên kế hoạch. Hãy kiểm tra lại chúng trước khi xem lại câu lệnh.";
 "Planned changes are not included." = "Không gồm các thay đổi đã lên kế hoạch.";
