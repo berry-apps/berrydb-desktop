@@ -277,6 +277,23 @@ struct SchemaCompareModelTests {
         #expect(engines.contains("MySQL") && engines.contains("MariaDB"))
     }
 
+    /// The picker does not offer such a pair. A saved comparison can hold one
+    /// after a connection was changed.
+    @Test func twoEnginesAreRefusedBeforeAnythingIsOpened() {
+        let lite = ComparedShops.profile("File", driver: "sqlite")
+        let reads = Counter()
+        let model = makeModel([one, lite]) { _, _, _ in
+            reads.count += 1
+            throw CancellationError()
+        }
+        model.compare()
+        guard case let .failed(reason) = model.phase else {
+            Issue.record("\(model.phase)")
+            return
+        }
+        #expect(reason.contains("PostgreSQL") && reason.contains("SQLite") && reads.count == 0)
+    }
+
     @Test func onlyConnectionsOfOneEngineAreOffered() {
         let lite = ComparedShops.profile("File", driver: "sqlite"), remote = ComparedShops.profile("Edge", driver: "libsql")
         let cache = ComparedShops.profile("Cache", driver: "redis")

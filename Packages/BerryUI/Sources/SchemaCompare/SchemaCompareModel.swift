@@ -225,13 +225,20 @@ final class SchemaCompareModel {
         if comparedSides != [self.source, self.target] { (renames, declined) = ([], []) }
         comparedSides = [self.source, self.target]
         if let open = saved.first(where: { $0.id == openSavedID }), !isOf(open, source, target) { openSavedID = nil }
+        outcome = nil
+        sections = []
+        selectedID = nil
+        // Before anything is opened. A saved comparison can name connections
+        // that were changed since.
+        if let first = engine(of: one.id), let second = engine(of: other.id), first != second {
+            let refusal = SchemaComparison.Failure.differentEngines(first, second)
+            phase = .failed(SchemaCompareText.failure(refusal, source.name, target.name))
+            return
+        }
         self.turn += 1
         let turn = self.turn
         phase = .reading
         progress = [:]
-        outcome = nil
-        sections = []
-        selectedID = nil
         let report: Report = { [weak self] side, step in
             Task { @MainActor [weak self] in self?.note(step, of: side, in: turn) }
         }

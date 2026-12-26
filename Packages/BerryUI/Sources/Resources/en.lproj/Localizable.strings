@@ -2384,3 +2384,4 @@
 "Keeps the two sides, what is ignored and which renames were confirmed. Later answers are added to it." = "Keeps the two sides, what is ignored and which renames were confirmed. Later answers are added to it.";
 "“%@” was saved by another version of BerryDB and cannot be read." = "“%@” was saved by another version of BerryDB and cannot be read.";
 "BerryDB could not open its own database, so nothing was saved." = "BerryDB could not open its own database, so nothing was saved.";
+"Ignored: %@" = "Ignored: %@";

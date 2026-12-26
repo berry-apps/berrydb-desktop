@@ -228,6 +228,11 @@ struct SchemaCompareView: View {
             }
             Text(L("Source: \(outcome.source.name). Target: \(outcome.target.name)."))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            if !model.ignored.isEmpty {
+                let ignored = SchemaComparison.Ignorable.allCases.filter(model.ignored.contains).map { SchemaCompareText.title($0) }
+                Text(L("Ignored: \(ignored.joined(separator: ", "))"))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let versions = SchemaCompareText.versions(outcome.snapshots.source, outcome.snapshots.target) {
                 Text(versions).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
