@@ -75,8 +75,11 @@ struct PlanOutlineView: NSViewRepresentable {
 
     private func help(for column: Column) -> String? {
         let hasTimes = outline.basis == .time
+        if column == .rows, outline.countsExamined { return L("The documents or index entries the step gave to the one above.") }
         return switch column {
         case .action, .target, .native: nil
+        case .documents: L("The documents the step looked at.")
+        case .keys: L("The index keys the step looked at.")
         case .rows:
             outline.isMeasured
                 ? L("Of all runs of the step together.") + "\n" + L("≠ marks a count that is far from what the server expected.")
@@ -92,7 +95,7 @@ struct PlanOutlineView: NSViewRepresentable {
     }
 
     enum Column: String, CaseIterable {
-        case action, target, rows, amount, share, native
+        case action, target, documents, keys, rows, amount, share, native
 
         var identifier: NSUserInterfaceItemIdentifier { .init(rawValue) }
 
@@ -100,6 +103,7 @@ struct PlanOutlineView: NSViewRepresentable {
             allCases.filter { column in
                 switch column {
                 case .action, .target, .native: true
+                case .documents, .keys: outline.countsExamined
                 case .rows, .amount: outline.basis != nil
                 case .share: outline.hasShares
                 }
@@ -112,7 +116,9 @@ struct PlanOutlineView: NSViewRepresentable {
             return switch self {
             case .action: L("What it does")
             case .target: L("On")
-            case .rows: outline.isMeasured ? L("Rows") : L("Est. rows")
+            case .documents: L("Docs examined")
+            case .keys: L("Keys examined")
+            case .rows: outline.countsExamined ? L("Returned") : outline.isMeasured ? L("Rows") : L("Est. rows")
             case .amount: hasTimes ? L("Time") : L("Cost")
             case .share: hasTimes ? L("% of time") : L("% of cost")
             case .native: outline.basis == nil ? L("\(engineName) step") : engineName
@@ -123,6 +129,8 @@ struct PlanOutlineView: NSViewRepresentable {
             switch self {
             case .action: item.text.action
             case .target: item.text.target
+            case .documents: item.step.examined?.documents.map { PlanNumberText.count($0) } ?? ""
+            case .keys: item.step.examined?.keys.map { PlanNumberText.count($0) } ?? ""
             case .rows: (item.numbers?.isFarOff == true ? "≠ " : "") + (item.numbers?.rows ?? "")
             case .amount: item.numbers?.amount ?? ""
             case .share: (item.numbers?.isHeaviest == true ? "▲ " : "") + (item.numbers?.shareText ?? "")
@@ -130,14 +138,14 @@ struct PlanOutlineView: NSViewRepresentable {
             }
         }
 
-        var isNumber: Bool { self == .rows || self == .amount || self == .share }
+        var isNumber: Bool { [.documents, .keys, .rows, .amount, .share].contains(self) }
 
         var width: CGFloat {
             switch self {
             case .action: 300
             case .target: 100
             case .rows, .amount: 78
-            case .share: 100
+            case .documents, .keys, .share: 100
             case .native: 120
             }
         }
@@ -153,7 +161,7 @@ struct PlanOutlineView: NSViewRepresentable {
             }
             switch self {
             case .action, .share: return width
-            case .rows: return max(width, needed(outline.items.map(text), PlanCell.numberFont))
+            case .rows, .documents, .keys: return max(width, needed(outline.items.map(text), PlanCell.numberFont))
             case .amount: return max(width, needed(outline.items.compactMap(\.numbers?.amount), PlanCell.numberFont))
             case .target:
                 guard outline.basis != nil else { return width }
@@ -168,14 +176,14 @@ struct PlanOutlineView: NSViewRepresentable {
             case .action: 160
             case .target: 60
             case .rows, .amount: 60
-            case .share: 90
+            case .documents, .keys, .share: 90
             case .native: 90
             }
         }
 
         /// The columns that a narrow table can do without, the first to go
         /// first. The details have what they show.
-        private static let spare: [Column] = [.amount, .rows, .native]
+        private static let spare: [Column] = [.keys, .amount, .rows, .native, .documents]
         /// With less the words of most steps are cut off.
         private static let wordsWidth: CGFloat = 215
 
@@ -235,7 +243,7 @@ struct PlanOutlineView: NSViewRepresentable {
             view.endUpdates()
             // Only a plan with numbers has a step that comes first and
             // details to show for it.
-            guard outline.basis != nil, let start = outline.start else { return }
+            guard outline.hasDetails, let start = outline.start else { return }
             let row = view.row(forItem: start)
             guard row >= 0 else { return }
             view.selectRowIndexes([row], byExtendingSelection: false)
@@ -440,7 +448,7 @@ private final class PlanCell: NSTableCellView {
         case .action:
             textField?.font = isHeaviest ? Self.heaviestFont : .systemFont(ofSize: 12)
             imageView?.image = NSImage(systemSymbolName: item.text.symbolName, accessibilityDescription: nil)
-        case .target, .native, .amount: break
+        case .target, .native, .amount, .documents, .keys: break
         case .rows:
             textField?.font = .monospacedDigitSystemFont(ofSize: 12, weight: item.numbers?.isFarOff == true ? .semibold : .regular)
         case .share:

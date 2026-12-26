@@ -69,6 +69,18 @@ struct PlanResult {
         parameter = session.config.driver == .postgres ? PlanReader.parameter(in: statement) : nil
     }
 
+    /// Of a query to a document store.
+    init(statement: String, session: DataSourceSession) {
+        self.statement = statement
+        engineName = session.driverDisplayName
+        connectionName = session.displayName
+        requestedAt = Date()
+        missingRowLimit = nil
+        parameter = nil
+        isExplain = false
+        canHavePlan = true
+    }
+
     /// A plan that was kept, away from its session.
     init(_ kept: KeptPlan, statement: String, connectionName: String) {
         self.statement = statement

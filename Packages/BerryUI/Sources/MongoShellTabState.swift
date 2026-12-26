@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import Foundation
 import Observation
 
@@ -13,6 +14,15 @@ public struct MongoShellResult: Identifiable {
     public let id = UUID()
     public let script: String
     public let buffer = DataSourceResultBuffer()
+    /// How the server runs the statement, in place of what it finds.
+    var plan: Plan?
+
+    @MainActor
+    struct Plan {
+        var result: PlanResult
+        let buffer = ResultBuffer()
+        var showsOriginal = false
+    }
 
     public var label: String {
         let flat = script.replacingOccurrences(of: "\n", with: " ")
@@ -156,9 +166,141 @@ public final class MongoShellTabState: Identifiable {
 
     public func cancel() {
         runTask?.cancel()
+        results.last?.plan?.buffer.cancel()
         lastSession?.connection.cancelCurrentQuery()
         results.last?.buffer.cancel()
     }
+
+    // MARK: Plans
+
+    /// How long the server measures a query before it gives up, as for a
+    /// SQL statement that only reads.
+    static let measureLimit = StatementMeasurement.defaultLimit
+
+    private struct NoPlan: LocalizedError {
+        var errorDescription: String? { L("BerryDB shows plans only of statements that read, such as find and aggregate.") }
+    }
+
+    /// Why an aggregation is not run to be measured.
+    enum MeasureRefusal: LocalizedError {
+        case writes
+        /// The connection is read-only, and a stage is not known to only read.
+        case mayWrite
+
+        var errorDescription: String? {
+            switch self {
+            case .writes: L("This aggregation writes with $out or $merge, so it is not run to be measured.")
+            case .mayWrite: L("This connection is read-only and BerryDB does not know every stage of this aggregation, so it is not run to be measured.")
+            }
+        }
+    }
+
+    private static func queryToExplain(_ statement: MongoShellStatement) throws -> DataSourceQuery {
+        guard case .query(let query) = try MongoShellResolver.resolve(statement) else { throw NoPlan() }
+        switch query {
+        case .mongoFind, .mongoAggregate: return query
+        case .mongoListIndexes, .qdrantSearch, .qdrantScroll, .esSearch, .esScroll: throw NoPlan()
+        }
+    }
+
+    private static func refusal(of query: DataSourceQuery, on session: DataSourceSession) -> MeasureRefusal? {
+        if !DataSourceWriteGate.operations(for: query).isEmpty { return .writes }
+        return DataSourceWriteGate.operations(for: query, on: session).isEmpty ? nil : .mayWrite
+    }
+
+    /// Why the statement at the cursor is not offered to be measured. This is
+    /// asked at every key press, so a long text and one without an aggregation
+    /// are not looked into. `explain` asks again.
+    func measureRefusal(on session: DataSourceSession) -> MeasureRefusal? {
+        guard text.utf8.count <= 64 * 1024, text.contains("aggregate") else { return nil }
+        guard let statement = try? MongoShellParser.statement(in: text, at: cursorLocation),
+              let query = try? Self.queryToExplain(statement) else { return nil }
+        return Self.refusal(of: query, on: session)
+    }
+
+    /// Shows how the server runs the statement at the cursor. It only chooses
+    /// a plan unless `limit` is there, for which it runs the statement.
+    /// No document comes back, and the history gets no entry.
+    func explain(on session: DataSourceSession, measuring limit: Duration? = nil) {
+        guard !isRunning, let connection = session.connection as? any QueryExplaining else { return }
+        var part = text
+        let asked: Result<DataSourceQuery, any Error>
+        var canBeMeasured = false
+        do {
+            guard let statement = try MongoShellParser.statement(in: text, at: cursorLocation) else { return }
+            part = statement.rawText
+            let query = try Self.queryToExplain(statement)
+            let refusal = Self.refusal(of: query, on: session)
+            if limit != nil, let refusal { throw refusal }
+            canBeMeasured = limit == nil && refusal == nil
+            asked = .success(query)
+        } catch MongoShellParseError.expectedDbPrefix {
+            asked = .failure(NoPlan())
+        } catch {
+            asked = .failure(error)
+        }
+        let script = part
+        var shown = PlanResult(statement: script, session: session)
+        shown.work = limit == nil ? .planning : .measuring
+        shown.canBeMeasured = canBeMeasured
+        let plan = MongoShellResult.Plan(result: shown), buffer = plan.buffer, engine = shown.engineName
+        var result = MongoShellResult(script: script)
+        result.plan = plan
+        let id = result.id
+        results = [result]
+        selectedResultID = id
+        isRunning = true
+        lastSession = nil
+        runTask = Task { [weak self] in
+            var reading: PlanResult.Reading?
+            var events: [ResultEvent] = []
+            var failure: (any Error)?
+            do {
+                let document = try await connection.explain(try asked.get(), measuring: limit)
+                let raw = RawPlan(
+                    format: .mongoJSON, columns: [ColumnMeta(name: "explain", declaredType: "JSON")], rows: [[.json(document)]]
+                )
+                events = [.columns(raw.columns), .rows(raw.rows)]
+                reading = await PlanResult.read(raw, statement: script, objects: [], driver: .mongodb)
+            } catch ExplainEnded.timeLimit(let limit) {
+                if let notice = MeasurementNotice(MeasurementEnded.timeLimit(limit), of: nil, engine: engine) {
+                    reading = .notMeasured(notice)
+                }
+            } catch {
+                failure = error
+                // The errors of the shell's parser have no text of their own.
+                if !(error is any LocalizedError) { failure = DataSourceError.queryFailed("\(error)") }
+            }
+            // Stop has already said what became of it.
+            if !Task.isCancelled {
+                buffer.consume(Self.stream(events, failure))
+                await buffer.waitUntilFinished()
+                self?.setReading(reading, of: id)
+            }
+            self?.isRunning = false
+        }
+    }
+
+    private nonisolated static func stream(
+        _ events: [ResultEvent], _ failure: (any Error)?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        AsyncThrowingStream { continuation in
+            for event in events { continuation.yield(event) }
+            continuation.finish(throwing: failure)
+        }
+    }
+
+    private func setReading(_ reading: PlanResult.Reading?, of id: MongoShellResult.ID) {
+        guard let index = results.firstIndex(where: { $0.id == id }) else { return }
+        results[index].plan?.result.reading = reading
+    }
+
+    var showsOriginalPlan: Bool {
+        get { results.first?.plan?.showsOriginal ?? false }
+        set { if !results.isEmpty { results[0].plan?.showsOriginal = newValue } }
+    }
+
+    func waitUntilFinished() async { await runTask?.value }
 
     private static func recordHistory(
         profileID: UUID?, sql: String, startedAt: Date, duration: Duration, buffer: DataSourceResultBuffer

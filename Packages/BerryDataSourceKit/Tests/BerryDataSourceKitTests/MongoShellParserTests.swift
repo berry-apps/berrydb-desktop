@@ -1,4 +1,5 @@
 // Packages/BerryDataSourceKit/Tests/MongoShellParserTests.swift
+import Foundation
 import Testing
 @testable import BerryDataSourceKit
 
@@ -114,6 +115,22 @@ struct MongoShellParserTests {
         #expect(throws: MongoShellParseError.self) {
             try MongoShellParser.parse(#"db.users.find({ timestamp: ISODate("not-a-valid-date") });"#)
         }
+    }
+
+    /// The bar is the cursor.
+    @Test(arguments: [
+        ("|db.a.find({}); db.b.find({})", "a"), ("db.a.find({ s: \";|\" }); db.b.find({})", "a"),
+        ("db.a.find({});| db.b.find({})", "a"), ("db.a.find({}); |db.b.find({})", "b"),
+        ("db.a.find({}); db.b.find({});\n// the end|", "b"), (" ;; |\ndb.a.find({})", "a"),
+        ("// é 😀\ndb.a.find({}); db.b.f|ind({})", "b"),
+    ]) func findsTheStatementAtTheCursor(marked: String, collection: String) throws {
+        let parts = marked.components(separatedBy: "|")
+        let statement = try MongoShellParser.statement(in: parts.joined(), at: parts[0].utf16.count)
+        #expect(statement?.collection == collection)
+    }
+
+    @Test func aScriptWithoutAStatementHasNoneAtTheCursor() throws {
+        #expect(try MongoShellParser.statement(in: " ; // nothing", at: 2) == nil)
     }
 
     @Test func preservesRawTextWithWhitespace() throws {

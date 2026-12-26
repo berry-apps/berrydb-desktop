@@ -107,7 +107,8 @@ struct PlanResultView: View {
 
     @ViewBuilder
     private func steps(_ outline: PlanOutline, showsDetails: Bool, width: CGFloat) -> some View {
-        if let basis = outline.basis {
+        if outline.hasDetails {
+            let basis = outline.basis ?? .cost
             let isNarrow = RowInspectorState.usesOverlay(width: width)
             let details = PlanStepDetails(item: selected, basis: basis, planAttributes: outline.attributes) { self.showsDetails = false }
             HSplitView {
@@ -139,7 +140,7 @@ struct PlanResultView: View {
                     .font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: BerryTheme.Space.sm)
-                if outline.basis != nil, !showsOriginal, !showsDetails {
+                if outline.hasDetails, !showsOriginal, !showsDetails {
                     Button(L("Show Details"), systemImage: "sidebar.trailing") { self.showsDetails = true }
                         .controlSize(.small)
                 }

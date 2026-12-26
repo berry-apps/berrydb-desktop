@@ -37,6 +37,8 @@ public enum PlanFormat: Sendable, Equatable {
     case sqliteQueryPlan
     /// One row with one cell, the whole XML document.
     case sqlServerShowplanXML
+    /// The answer of MongoDB to `explain`, as Extended JSON.
+    case mongoJSON
 }
 
 /// How much of a plan is asked for.
