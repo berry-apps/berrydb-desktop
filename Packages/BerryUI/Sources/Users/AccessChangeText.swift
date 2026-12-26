@@ -123,6 +123,10 @@ enum AccessChangeText {
         if edits.contains(where: { $0.sql.hasSuffix(" CASCADE") }) {
             lines.append(Line(L("Rights that it gave to others with GRANT OPTION are taken from them too."), .warning))
         }
+        for grant in change.proposal.replaced {
+            let pattern = grant.object.database ?? "", words = grant.privileges.joined(separator: ", ")
+            lines.append(Line(L("This database gets a grant of its own. The server may then ignore the one on “\(pattern)” here, and these stop working: \(words)"), .warning))
+        }
         for (owner, count) in change.proposal.leftOut.sorted(by: { $0.key.text < $1.key.text }) {
             lines.append(Line(L("\(count) tables or sequences of “\(owner.text)” stay as they are, because you have no right to grant on them."), .warning))
         }

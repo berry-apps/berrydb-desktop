@@ -1502,6 +1502,7 @@
 "Makes the user “%@” in the database for this login" = "Tạo người dùng “%@” trong cơ sở dữ liệu cho login này";
 "Lifts the denial of %@ on %@" = "Gỡ lệnh cấm %@ trên %@";
 "Rights that it gave to others with GRANT OPTION are taken from them too." = "Quyền mà tài khoản này đã cấp cho người khác nhờ GRANT OPTION cũng bị thu hồi.";
+"This database gets a grant of its own. The server may then ignore the one on “%@” here, and these stop working: %@" = "Cơ sở dữ liệu này có quyền được cấp riêng. Khi đó server có thể bỏ qua quyền cấp trên “%@” ở đây, và những quyền sau ngừng hoạt động: %@";
 "%lld tables or sequences of “%@” stay as they are, because you have no right to grant on them." = "%lld bảng hoặc sequence của “%@” giữ nguyên, vì tài khoản đang dùng không có quyền cấp quyền trên chúng.";
 "Afterwards it can read and not change rows." = "Sau đó tài khoản đọc được và không sửa được dữ liệu.";
 "It can still change rows, because this stays:" = "Tài khoản vẫn sửa được dữ liệu, vì những quyền sau còn lại:";

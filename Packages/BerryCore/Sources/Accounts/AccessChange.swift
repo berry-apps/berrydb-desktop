@@ -70,7 +70,7 @@ public struct AccessChange: Sendable {
 
     /// Something of the account's own is taken away, or may be.
     public var takesAccess: Bool {
-        !proposal.doubtful.isEmpty || proposal.edits.contains { !$0.takes.isEmpty || !$0.leaves.isEmpty }
+        !proposal.doubtful.isEmpty || !proposal.replaced.isEmpty || proposal.edits.contains { !$0.takes.isEmpty || !$0.leaves.isEmpty }
     }
 
     /// The ways to more than is wanted that are there afterwards, and those

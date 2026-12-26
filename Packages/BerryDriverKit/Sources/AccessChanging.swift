@@ -170,6 +170,9 @@ public struct AccessProposal: Sendable {
     /// engine takes back what one role granted and it is not known which one
     /// it takes the reader for.
     public var doubtful: [AccessGrant] = []
+    /// Privileges on a wider pattern of databases that the new grant for the
+    /// one database may put out of use there: MySQL and MariaDB.
+    public var replaced: [AccessGrant] = []
     /// The objects the reader has no right to grant on, by their owner. The
     /// statements leave them out.
     public var leftOut: [AccountName: Int] = [:]

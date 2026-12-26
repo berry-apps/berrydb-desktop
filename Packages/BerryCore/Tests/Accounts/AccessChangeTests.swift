@@ -391,6 +391,42 @@ struct AccessChangeTests {
         #expect(change.after.sources.map(\.entry.grant.object) == [Self.on("my%"), .server])
     }
 
+    /// The server uses the grant for one database instead of a wider one, so
+    /// what the wider one gave is given again with it.
+    @Test func mysqlCarriesAWiderGrantOver() {
+        let place = Self.on("my_shop"), ann = Self.ann.name
+        let passable = ["SELECT", "SHOW VIEW", "INSERT", "UPDATE", "DELETE", "CREATE", "EXECUTE"]
+        let wide = AccessGrant(ann, ["SELECT", "INSERT", "CREATE", "EXECUTE"], on: Self.on("my%"))
+        let write = Self.mysql([wide], passable: passable).change(.readWrite, in: place)
+        #expect(write.statements == [
+            #"GRANT SELECT, SHOW VIEW, INSERT, UPDATE, DELETE, CREATE, EXECUTE ON `my\_shop`.* TO \#(Self.annText)"#,
+        ])
+        #expect(write.proposal.replaced.isEmpty && !write.takesAccess)
+        // What is to be taken is not carried over, and running routines is.
+        let readOnly = Self.mysql([wide], passable: passable).change(.readOnly, in: place)
+        #expect(readOnly.statements == [#"GRANT SELECT, SHOW VIEW, EXECUTE ON `my\_shop`.* TO \#(Self.annText)"#])
+
+        // Not every reader may pass it on, and not every pattern is in use.
+        let lost = Self.mysql([wide]).change(.readWrite, in: place)
+        #expect(lost.proposal.replaced == [AccessGrant(ann, ["CREATE", "EXECUTE"], on: Self.on("my%"))] && lost.takesAccess)
+        let other = AccessGrant(ann, ["DROP"], on: Self.on("m%"), isGrantable: true)
+        let two = Self.mysql([wide, other], passable: passable + ["DROP"]).change(.readWrite, in: place)
+        #expect(two.statements == [#"GRANT SELECT, SHOW VIEW, INSERT, UPDATE, DELETE ON `my\_shop`.* TO \#(Self.annText)"#])
+        #expect(two.proposal.replaced.map(\.privileges) == [["CREATE", "EXECUTE"], ["DROP", "GRANT OPTION"]])
+    }
+
+    /// A pattern that gives all of it needs no grant beside it, and nor does
+    /// a database that has one already.
+    @Test func mysqlLeavesAPatternThatIsEnough() {
+        let place = Self.on("my_shop"), ann = Self.ann.name
+        let writing = AccessGrant(ann, ["SELECT", "SHOW VIEW", "INSERT", "UPDATE", "DELETE", "CREATE"], on: Self.on("my%"))
+        #expect(Self.mysql([writing]).change(.readWrite, in: place).statements.isEmpty)
+        let narrow = AccessGrant(ann, ["SELECT"], on: Self.on(#"my\_shop"#))
+        let beside = Self.mysql([writing, narrow]).change(.readWrite, in: place)
+        #expect(beside.statements == [#"GRANT SELECT, SHOW VIEW, INSERT, UPDATE, DELETE ON `my\_shop`.* TO \#(Self.annText)"#])
+        #expect(beside.proposal.replaced.isEmpty)
+    }
+
     @Test func anAccountWithAnEmptyHostIsRefused() {
         let place = Self.on("my_shop"), account = AccountInfo(AccountName("app", host: ""))
         let scope = AccessScope(reader: AccountName("root", host: "%"), product: .mariadb)

@@ -101,13 +101,60 @@ extension MySQLDialect: AccessChanging {
             part.privileges = grant.privileges.filter(words.contains)
             return part.privileges.isEmpty ? nil : part
         }
-        let held = Set(named.filter { $0.kind == .granted }.flatMap(\.privileges))
-        guard !lifted.isEmpty || !held.isSuperset(of: words) else { return proposal }
+        let granted = named.filter { $0.kind == .granted }
+        // Without a grant for this database one on a pattern counts here.
+        var patterns: [AccessGrant] = []
+        if granted.isEmpty {
+            patterns = own.filter { grant in
+                guard grant.kind == .granted, grant.object.level == .database else { return false }
+                return scope.covers(grant.object.database ?? "", database: database)
+            }
+        }
+        let held = Set((granted + patterns).flatMap(\.privileges))
+        var isGiven = held.isSuperset(of: words)
+        if !patterns.isEmpty {
+            // Which of several is in use is not known, and one that changes
+            // rows is not enough for an account that only reads.
+            isGiven = isGiven && patterns.count == 1 && (request.preset == .readWrite || held.isDisjoint(with: Self.changing))
+        }
+        guard !lifted.isEmpty || !isGiven else { return proposal }
+        let carried = carry(patterns, beside: words, request: request, basis: basis, into: &proposal)
         proposal.edits.append(AccessEdit(
-            "GRANT \(words.joined(separator: ", ")) ON \(quoteIdentifier(text)).* TO \(quotedUserAt(account.name, account.host))",
-            gives: [AccessGrant(account, words, on: AccessObject(.database, database: text))], takes: lifted
+            "GRANT \((words + carried).joined(separator: ", ")) ON \(quoteIdentifier(text)).* TO \(quotedUserAt(account.name, account.host))",
+            gives: [AccessGrant(account, words + carried, on: AccessObject(.database, database: text))], takes: lifted
         ))
         return proposal
+    }
+
+    /// What `patterns` give and the preset leaves, to be given again with the
+    /// new grant. MySQL uses the first row that matches a database, the most
+    /// specific one, and not the wider ones behind it
+    /// (https://dev.mysql.com/doc/refman/8.4/en/request-access.html), so a
+    /// grant for the one database would end what a pattern gives in it. With
+    /// several patterns only what all of them give is sure to hold now.
+    /// What cannot be carried over is named in `proposal`.
+    private func carry(
+        _ patterns: [AccessGrant], beside words: [String], request: AccessRequest, basis: AccessChangeBasis, into proposal: inout AccessProposal
+    ) -> [String] {
+        var carried: [String] = []
+        for pattern in patterns {
+            var lost: [String] = []
+            for word in pattern.privileges where !words.contains(word) && !carried.contains(word) {
+                guard request.preset == .readWrite || !Self.changing.contains(word) else { continue }
+                let isSure = patterns.allSatisfy { $0.privileges.contains(word) }
+                if isSure, Self.databasePrivileges.contains(word), Self.canPass(word, on: request.place, basis) {
+                    carried.append(word)
+                } else {
+                    lost.append(word)
+                }
+            }
+            if pattern.isGrantable { lost.append("GRANT OPTION") }
+            guard !lost.isEmpty else { continue }
+            var part = pattern
+            part.privileges = lost
+            proposal.replaced.append(part)
+        }
+        return carried
     }
 
     private func takeBack(

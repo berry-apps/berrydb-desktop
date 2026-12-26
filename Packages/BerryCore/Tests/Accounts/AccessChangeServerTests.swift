@@ -162,6 +162,32 @@ struct AccessChangeServerTests {
         await server.clean("DROP USER \(text)", "DROP DATABASE \(db)", "DROP DATABASE \(other)")
         await server.close()
     }
+
+    /// A grant on a pattern beside the new one for the database: what it gave
+    /// there still works.
+    @Test(arguments: TestServer.mysqlFamily)
+    func mysqlKeepsWhatAPatternGave(server: TestServer) async throws {
+        let server = try await AccountServer(server)
+        let user = server.name("app"), database = server.name("wide"), password = AccountServer.password()
+        let text = String(try #require(server.dialect.dropUserSQL(username: user, host: "%")).dropFirst("DROP USER ".count))
+        let db = server.quoted(database), pattern = server.quoted(database.replacingOccurrences(of: "_", with: #"\_"#) + "%")
+        func can(_ sql: String) async -> Bool { (try? await server.signIn(user, password, database: "", run: sql)) != nil }
+        do {
+            try await server.run(
+                "CREATE DATABASE \(db)", "CREATE TABLE \(db).orders (id int)",
+                "CREATE USER \(text) IDENTIFIED BY \(server.dialect.stringLiteral(password))", "GRANT SELECT, CREATE ON \(pattern).* TO \(text)"
+            )
+            #expect(await can("CREATE TABLE \(db).before_change (id int)"))
+            let place = AccessObject(.database, database: database)
+            _ = try await Self.set(.readWrite, of: AccountName(user, host: "%"), in: place, on: server.session, server)
+            #expect(await can("INSERT INTO \(db).orders VALUES (1)"))
+            #expect(await can("CREATE TABLE \(db).after_change (id int)"))
+        } catch {
+            Issue.record(error)
+        }
+        await server.clean("DROP USER \(text)", "DROP DATABASE \(db)")
+        await server.close()
+    }
 }
 
 /// Apart from the other engines for the reason `UserAccessSQLServerTests`
