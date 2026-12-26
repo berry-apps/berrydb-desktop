@@ -129,7 +129,8 @@ struct WriteFailureMessageTests {
         for rule in rules {
             let error = RowsInTheWayError(requirement: RowRequirement(table: table, tableNow: table, rule: rule, queries: nil))
             let message = writeFailureMessage(error)
-            #expect(message.contains("Nothing was changed") && message != writeFailureMessage(error, bundle: try vietnamese()))
+            #expect(message.contains("Nothing was changed"))
+            #expect(message != writeFailureMessage(error, bundle: try vietnamese()))
         }
     }
 
