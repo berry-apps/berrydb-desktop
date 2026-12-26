@@ -157,10 +157,11 @@ public final class MongoShellTabState: Identifiable {
             result.buffer.fail("\(error)", isConnectionLost: DataSourceError.isConnectionLost(error))
         }
         selectedResultID = result.id
-        Self.recordHistory(
-            profileID: session.profileID, sql: script, startedAt: startedAt,
-            duration: clock.now - began, buffer: result.buffer
-        )
+        if let executed = Self.executed(
+            script, on: session, startedAt: startedAt, duration: clock.now - began, buffer: result.buffer
+        ) {
+            QueryService.historySink?.record(executed)
+        }
         return result.buffer.state
     }
 
@@ -309,20 +310,21 @@ public final class MongoShellTabState: Identifiable {
 
     func waitUntilFinished() async { await runTask?.value }
 
-    private static func recordHistory(
-        profileID: UUID?, sql: String, startedAt: Date, duration: Duration, buffer: DataSourceResultBuffer
-    ) {
+    /// What the history keeps of a statement; nil while it still runs.
+    static func executed(
+        _ sql: String, on session: DataSourceSession, startedAt: Date, duration: Duration, buffer: DataSourceResultBuffer
+    ) -> ExecutedStatement? {
         let status: ExecutedStatement.Status
         var errorMessage: String?
         switch buffer.state {
         case .complete: status = .success
         case .cancelled: status = .cancelled
         case .failed(let message): status = .failed; errorMessage = message
-        case .running: return // never reached — callers always await waitUntilFinished first
+        case .running: return nil // never reached — callers always await waitUntilFinished first
         }
-        QueryService.historySink?.record(ExecutedStatement(
-            profileID: profileID, sql: sql, startedAt: startedAt, duration: duration,
-            status: status, rowCount: buffer.itemCount, errorMessage: errorMessage
-        ))
+        return ExecutedStatement(
+            profileID: session.profileID, sql: sql, startedAt: startedAt, duration: duration,
+            status: status, rowCount: buffer.itemCount, errorMessage: errorMessage, database: session.workingDatabase
+        )
     }
 }

@@ -1711,11 +1711,16 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// reason: the rows already sent would be read during the close and end
     /// the statement then.
     public func close() async {
+        await close(waitingForCancel: Self.closeWaitsForCancel)
+    }
+
+    /// `limit` is a parameter so a test can give a loaded machine more time.
+    func close(waitingForCancel limit: Duration) async {
         guard !isClosed else { return }
         isClosed = true
         announce()
         if await (try? loop.submit({ [readGate] in readGate.hasShut }).get()) ?? false { cancelCurrentQuery() }
-        await cancelBox.cancelSettled(within: Self.closeWaitsForCancel)
+        await cancelBox.cancelSettled(within: limit)
         cancelBox.markClosed()
         // A server's answer to the close comes after the rows it has sent.
         loop.execute { [readGate] in readGate.stayOpen() }

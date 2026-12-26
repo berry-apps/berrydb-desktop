@@ -9,11 +9,11 @@ struct ProcessMCPServerConnectionTests {
         ProcessMCPServerConnection(manifest: .init(
             id: "lifecycle-test", name: "Lifecycle test", description: "",
             command: "/bin/sh", args: ["-c", script, "mcp-lifecycle-test"] + arguments, enabledByDefault: false
-        ), outputPipe: output)
+        ), outputPipe: output, requestTimeout: .seconds(240))
     }
 
     private func waitForReaderToDetach(_ output: Pipe) async -> Bool {
-        for _ in 0..<200 {
+        for _ in 0..<15_000 {
             if output.fileHandleForReading.readabilityHandler == nil { return true }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -32,7 +32,7 @@ struct ProcessMCPServerConnectionTests {
         // Keep stdout open until installation is observed, so an unstarted
         // reader cannot be mistaken for one that detached after EOF.
         var installed = false
-        for _ in 0..<200 {
+        for _ in 0..<15_000 {
             installed = output.fileHandleForReading.readabilityHandler != nil
             if installed { break }
             try? await Task.sleep(nanoseconds: 10_000_000)
@@ -89,21 +89,24 @@ struct ProcessMCPServerConnectionTests {
         printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'
         exec 0<&-
         : > "$1"
-        exec sleep 10
+        exec sleep 600
         """#, output: output, arguments: [stdinClosed.path])
         _ = try await client.start()
         var closed = false
-        for _ in 0..<200 {
+        for _ in 0..<15_000 {
             closed = FileManager.default.fileExists(atPath: stdinClosed.path)
             if closed { break }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         #expect(closed)
-        let calledAt = ContinuousClock.now
-        await #expect(throws: (any Error).self) {
+        // A call that waited for an answer would end with an `MCPError`, once
+        // the time for it is over; the failed write has an error of its own.
+        do {
             _ = try await client.callTool(name: "test", argumentsJSON: "{}")
+            Issue.record("a call was answered by a server that does not read")
+        } catch {
+            #expect(!(error is ProcessMCPServerConnection.MCPError), "\(error)")
         }
-        #expect(ContinuousClock.now - calledAt < .seconds(5))
         await client.shutdown()
     }
 
@@ -159,21 +162,19 @@ struct ProcessMCPServerConnectionTests {
 
     @Test func serverExitingBeforeItAnswersFailsStartAtOnce() async {
         let client = connection(script: "IFS= read -r request; exit 0", output: Pipe())
-        let calledAt = ContinuousClock.now
+        // Without the end of the output the call would end with `timedOut`.
         await #expect(throws: ProcessMCPServerConnection.MCPError.notRunning) {
             _ = try await client.start()
         }
-        #expect(ContinuousClock.now - calledAt < .seconds(5))
     }
 
     @Test func serverExitingDuringACallFailsTheCallAtOnce() async throws {
         let client = connection(script: server, output: Pipe())
         _ = try await client.start()
-        let calledAt = ContinuousClock.now
+        // Without the end of the output the call would end with `timedOut`.
         await #expect(throws: ProcessMCPServerConnection.MCPError.notRunning) {
             _ = try await client.callTool(name: "test", argumentsJSON: "{}")
         }
-        #expect(ContinuousClock.now - calledAt < .seconds(5))
     }
 
     @Test func callAfterServerClosedStdoutFailsAtOnce() async throws {
@@ -183,16 +184,15 @@ struct ProcessMCPServerConnectionTests {
         let client = connection(script: handshake + "\n" + #"""
         printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'
         exec 1>&-
-        exec sleep 10
+        exec sleep 600
         """#, output: output)
         _ = try await client.start()
         let detached = await waitForReaderToDetach(output)
         #expect(detached)
-        let calledAt = ContinuousClock.now
+        // Without the end of the output the call would end with `timedOut`.
         await #expect(throws: ProcessMCPServerConnection.MCPError.notRunning) {
             _ = try await client.callTool(name: "test", argumentsJSON: "{}")
         }
-        #expect(ContinuousClock.now - calledAt < .seconds(5))
         await client.shutdown()
     }
 
@@ -224,7 +224,7 @@ struct ProcessMCPServerConnectionTests {
 
         _ = try? await client.start()
         var status: Int32?
-        for _ in 0..<200 {
+        for _ in 0..<15_000 {
             status = await client.exitStatus()
             if status != nil { break }
             try? await Task.sleep(nanoseconds: 10_000_000)

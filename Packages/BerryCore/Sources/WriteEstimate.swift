@@ -91,6 +91,9 @@ public struct ScriptEstimate: Equatable, Sendable {
     /// False when reading stopped before the end of the file: at the byte
     /// limit, or at text that could not be read or split.
     public internal(set) var isComplete = false
+    /// What was read holds a statement that moves the connection to another
+    /// database.
+    public internal(set) var changesDatabase = false
 
     public init() {}
 
@@ -196,6 +199,9 @@ public enum SQLScriptPrescan {
     private static func count(_ statements: inout [SQLStreamStatement], into estimate: inout ScriptEstimate, driver: DriverID) {
         for statement in statements {
             estimate.add(DangerGuard.classify(statement.sql, driver: driver), repeats: statement.repeats)
+            if !estimate.changesDatabase {
+                estimate.changesDatabase = StatementDatabase.changesDatabase(statement.sql, driver: driver)
+            }
         }
         statements.removeAll(keepingCapacity: true)
     }

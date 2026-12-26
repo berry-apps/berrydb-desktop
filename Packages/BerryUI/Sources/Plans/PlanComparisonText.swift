@@ -167,11 +167,14 @@ struct PlanComparisonText {
         }
     }
 
-    /// A save in a menu or a list.
-    func save(_ record: SavedPlanRecord) -> String {
+    /// A save in a menu or a list. `hasDatabases` is false for an engine
+    /// without them, whose saves of an earlier version lack no name.
+    func save(_ record: SavedPlanRecord, hasDatabases: Bool = true) -> String {
         let kind = record.planKind == .actual ? text("Measured") : text("Estimated")
         let time = record.isPlanOnly && record.planKind != .actual ? nil : PlanNumberText.time(record.durationMS)
-        return [Self.date(record.ts), kind, time, record.note].compactMap(\.self).joined(separator: " · ")
+        let isMissing = hasDatabases && record.isDatabaseKnown != true
+        let database = record.databaseName ?? (isMissing ? text("Database not recorded") : nil)
+        return [Self.date(record.ts), database, kind, time, record.note].compactMap(\.self).joined(separator: " · ")
     }
 
     static func date(_ date: Date) -> String { date.formatted(date: .abbreviated, time: .shortened) }

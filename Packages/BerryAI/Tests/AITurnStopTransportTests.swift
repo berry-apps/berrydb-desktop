@@ -6,7 +6,7 @@ import Testing
 /// What reaches the server when a turn is stopped: one request that names
 /// the turn, then the end of its stream. The server is a stub that keeps the
 /// answer open and records what it receives, in order.
-@Suite("Stopping a turn on the server", .timeLimit(.minutes(2)))
+@Suite("Stopping a turn on the server", .timeLimit(.minutes(5)))
 struct AITurnStopTransportTests {
     private static let turnID = "0f6c1d9e-2b7a-4c55-9d0b-7a3f1e5c8b21"
     private static let partialAnswer = """
@@ -303,7 +303,7 @@ struct AITurnStopTransportTests {
         /// Waits until `condition` holds; the limit only turns a hang into a
         /// failure.
         func saw(_ condition: () -> Bool) async -> Bool {
-            let deadline = ContinuousClock.now + .seconds(150)
+            let deadline = ContinuousClock.now + .seconds(240)
             while !condition() {
                 guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
                 try? await Task.sleep(nanoseconds: 1_000_000)

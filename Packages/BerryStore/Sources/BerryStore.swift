@@ -1397,6 +1397,13 @@ public final class BerryStore: Sendable {
                 t.add(column: "sharesTexts", .boolean).notNull().defaults(to: false)
             }
         }
+        migrator.registerMigration("v220-editor-session-database") { db in
+            // NULL for existing rows, which belong to the connection's own
+            // database: before this version no window was on another one.
+            try db.alter(table: "editor_session") { t in
+                t.add(column: "databaseName", .text)
+            }
+        }
         migrator.registerMigration("v230-schema-comparison") { db in
             try db.create(table: "schema_comparison") { t in
                 t.primaryKey("id", .blob)
@@ -1666,6 +1673,10 @@ public final class BerryStore: Sendable {
                 .order(Column("sortOrder").asc, Column("createdAt").asc)
                 .fetchAll(db)
         }
+    }
+
+    public func connectionProfile(id: UUID) throws -> ConnectionProfile? {
+        try read { db in try ConnectionProfile.fetchOne(db, key: id) }
     }
 
     public func save(_ profile: ConnectionProfile) throws {
@@ -2193,20 +2204,17 @@ public final class BerryStore: Sendable {
     /// Query history, newest first. DB-side search (`sql LIKE`) and keyset
     /// pagination on `(startedAt, id)` so the UI can page a large history and
  /// search the whole table, not just a client-side slice.
+    /// `database` leaves out what ran in the other databases of the server.
     public func history(
         for scope: HistoryScope,
         search: String? = nil,
+        in database: HistoryDatabase? = nil,
         beforeStartedAt: Date? = nil,
         beforeID: UUID? = nil,
         limit: Int = 200
     ) throws -> [QueryHistoryEntry] {
         try read { db in
-            var request = QueryHistoryEntry.all()
-            switch scope {
-            case .profile(let profileID): request = request.filter(Column("profileID") == profileID)
-            case .unprofiled: request = request.filter(Column("profileID") == nil)
-            case .all: break
-            }
+            var request = Self.historyEntries(for: scope, in: database)
             if let search, !search.isEmpty {
                 // Escape LIKE wildcards so a literal % / _ in the search matches itself.
                 let escaped = search
@@ -2228,10 +2236,33 @@ public final class BerryStore: Sendable {
         }
     }
 
-    public func clearHistory() throws {
+    private static func historyEntries(
+        for scope: HistoryScope, in database: HistoryDatabase?
+    ) -> QueryInterfaceRequest<QueryHistoryEntry> {
+        var request = QueryHistoryEntry.all()
+        switch scope {
+        case .profile(let profileID): request = request.filter(Column("profileID") == profileID)
+        case .unprofiled: request = request.filter(Column("profileID") == nil)
+        case .all: break
+        }
+        guard let database else { return request }
+        let column = Column("databaseName")
+        return database.includesUnknown
+            ? request.filter(column == database.name || column == nil) : request.filter(column == database.name)
+    }
+
+    /// Deletes what `history(for:in:)` lists. Which statement changed the
+    /// schema of a connection is then not looked up before now, also when
+    /// only one of its databases was cleared: a statement can reach another.
+    public func clearHistory(for scope: HistoryScope = .all, in database: HistoryDatabase? = nil) throws {
         try write { db in
-            try QueryHistoryEntry.deleteAll(db)
-            try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ?", arguments: [Date()])
+            _ = try Self.historyEntries(for: scope, in: database).deleteAll(db)
+            switch scope {
+            case .all: try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ?", arguments: [Date()])
+            case .profile(let id):
+                try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ? WHERE profileID = ?", arguments: [Date(), id])
+            case .unprofiled: break
+            }
         }
     }
 
@@ -2572,7 +2603,7 @@ public final class BerryStore: Sendable {
         try read { db in
             let isOfQuery = query == nil ? "" : "AND profileID = ? AND queryHash = ?"
             return try SavedPlanRecord.fetchAll(db, sql: """
-                SELECT id, profileID, sql, ts, durationMS, planKind, isPlanOnly, note FROM query_replay
+                SELECT id, profileID, sql, ts, durationMS, planKind, isPlanOnly, note, databaseName, isDatabaseKnown FROM query_replay
                 WHERE keptPlan IS NOT NULL \(isOfQuery) ORDER BY ts DESC
                 """, arguments: query.map { [$0.profileID, $0.hash] } ?? [])
         }
@@ -3237,8 +3268,13 @@ public final class BerryStore: Sendable {
     /// (search_schema), nearest first. The KNN query is constrained to the
     /// profile's partition, so another connection's vectors cannot crowd this
     /// one's out of the first `limit` results.
+    ///
+    /// - Parameter names: the only ones to look for. The partition also has
+    ///   those of the connection's other databases, and of tables that are
+    ///   gone. They are taken out here rather than in the query, so among more
+    ///   than 4096 vectors a name can be missed.
     public func nearestSchemaObjects(
-        profileID: UUID, to queryVector: [Float], limit: Int = 8
+        profileID: UUID, to queryVector: [Float], limit: Int = 8, among names: Set<String>? = nil
     ) throws -> [(name: String, distance: Double)] {
         guard queryVector.count == Self.schemaObjectEmbeddingDimension, limit > 0 else { return [] }
         let blob = queryVector.withUnsafeBufferPointer { Data(buffer: $0) }
@@ -3246,17 +3282,19 @@ public final class BerryStore: Sendable {
         // vec0 fails a query whose `k` exceeds 4096 (SQLITE_VEC_VEC0_K_MAX in the
         // vendored sqlite-vec 0.1.9); `k` itself is documented at
         // https://alexgarcia.xyz/sqlite-vec/features/knn.html.
-        let k = min(limit, 4096)
+        let k = names == nil ? min(limit, 4096) : 4096
         return try read { db in
             let rows = try Row.fetchAll(
                 db,
                 sql: "SELECT objectKey, distance FROM schema_object_embedding WHERE embedding MATCH ? AND k = ? AND profileID = ? ORDER BY distance",
                 arguments: [blob, k, profileID.uuidString]
             )
-            return rows.map { row in
+            let nearest = rows.map { row in
                 let key: String = row["objectKey"]
-                return (name: String(key.dropFirst(prefix.count)), distance: row["distance"])
+                return (name: String(key.dropFirst(prefix.count)), distance: row["distance"] as Double)
             }
+            guard let names else { return nearest }
+            return Array(nearest.filter { names.contains($0.name) }.prefix(limit))
         }
     }
 }

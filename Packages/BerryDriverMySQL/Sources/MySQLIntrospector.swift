@@ -14,9 +14,8 @@ public struct MySQLIntrospector: TableTriggerReading {
     public func databases() async throws -> [DatabaseInfo] {
         let rows = try await connection.queryAll("SHOW DATABASES")
         return rows.compactMap { row in
-            guard case .text(let name) = row[0],
-                  !Self.systemSchemas.contains(name) else { return nil }
-            return DatabaseInfo(name: name)
+            guard case .text(let name) = row[0] else { return nil }
+            return DatabaseInfo(name: name, isSystem: Self.systemSchemas.contains(name.lowercased()))
         }
     }
 

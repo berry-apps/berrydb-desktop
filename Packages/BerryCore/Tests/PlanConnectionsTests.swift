@@ -12,7 +12,7 @@ import Testing
 /// The connections plans are made on, opened from a script. Several tests
 /// hold a connect or a plan; the time limit turns a pool that never lets one
 /// through into a failure.
-@Suite("Plan connections", .timeLimit(.minutes(1)))
+@Suite("Plan connections", .timeLimit(.minutes(5)))
 struct PlanConnectionsTests {
     private static let on = "SET SHOWPLAN_XML ON"
     private static let off = "SET SHOWPLAN_XML OFF"

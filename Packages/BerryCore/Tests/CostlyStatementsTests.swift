@@ -414,7 +414,7 @@ struct CostlyStatementsTests {
             capabilities: Capabilities(explain: true), dialect: Self.dialect(driver), driverDisplayName: "Recorded", tunnel: nil,
             recordHistory: false
         )
-        let reader = CostlyStatementReader(connections: MetadataConnections(purpose: .monitor), router: PlanRouter())
+        let reader = CostlyStatementReader(connections: MetadataConnections(purpose: .monitor), router: PlanRouter.unhurried())
         let listing = StatementListing(
             statements: [statement], available: 1, since: nil, isPaused: false, isFull: false, missingPrivilege: nil, login: nil,
             request: StatementRequest(database: "shop"), readAt: Date()

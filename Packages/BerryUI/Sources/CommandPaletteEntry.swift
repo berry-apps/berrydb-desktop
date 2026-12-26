@@ -48,6 +48,10 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.hasAnySession, action: "go_to_table", perform: actions.goToTable
             ),
             CommandPaletteEntry(
+                title: L("Open Another Database…"), subtitle: L("The databases of the server, each in a window of its own"),
+                isEnabled: actions.openDatabaseList != nil, action: "open_another_database", perform: actions.openDatabaseList ?? {}
+            ),
+            CommandPaletteEntry(
                 title: L("Open Diagram"), subtitle: L("Of the open or selected table, or of the whole schema"),
                 isEnabled: actions.openDiagram != nil, action: "open_diagram", perform: actions.openDiagram ?? {}
             ),

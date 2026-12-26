@@ -55,7 +55,7 @@ final class LocalSSHServer: @unchecked Sendable {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
-        for _ in 0..<250 {
+        for _ in 0..<7_500 {
             if (try? readGreetingNow()) != nil { return }
             usleep(20_000)
         }
@@ -67,7 +67,7 @@ final class LocalSSHServer: @unchecked Sendable {
     /// thread in these tests.
     deinit {
         process.terminate()
-        for _ in 0..<250 where process.isRunning { usleep(20_000) }
+        for _ in 0..<7_500 where process.isRunning { usleep(20_000) }
         try? FileManager.default.removeItem(at: directory)
     }
 
@@ -308,7 +308,7 @@ struct SystemSSHEngineTests {
 
     private func engine(log: SystemSSHProcessLog, socketBase: String = NSTemporaryDirectory()) -> SystemSSHEngine {
         SystemSSHEngine(
-            supervisor: Self.supervisor, processLog: log, readinessTimeout: .seconds(20), socketBase: socketBase)
+            supervisor: Self.supervisor, processLog: log, readinessTimeout: .seconds(240), socketBase: socketBase)
     }
 
     /// The error `body` throws, or nil, without `SSHUnreachable` around it.
@@ -412,7 +412,7 @@ struct SystemSSHEngineTests {
         }
         // Ends the test when the wait is never reported.
         let limit = Task {
-            try await Task.sleep(for: .seconds(60))
+            try await Task.sleep(for: .seconds(240))
             report.finish()
         }
         var isWaiting = false
@@ -820,7 +820,7 @@ struct SystemSSHEngineTests {
             key: key, username: hop.username, directory: directory, options: options)
         let processes = try started.reports.map { report in try #require(ProcessIdentity.of(pid: report.pid)) }
         #expect(Set(processes.map { ($0.path as NSString).lastPathComponent }) == ["sleep", "ssh"])
-        for _ in 0..<500 where !FileManager.default.fileExists(atPath: files.forwardSocket) {
+        for _ in 0..<7_500 where !FileManager.default.fileExists(atPath: files.forwardSocket) {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(FileManager.default.fileExists(atPath: files.forwardSocket), "ssh never listened")
@@ -828,7 +828,7 @@ struct SystemSSHEngineTests {
 
         kill(started.supervisor, SIGKILL)
         kill(started.parent, SIGKILL)
-        for _ in 0..<250 where processes.contains(where: { $0.isRunning }) {
+        for _ in 0..<7_500 where processes.contains(where: { $0.isRunning }) {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(!processes.contains { $0.isRunning })
@@ -851,7 +851,7 @@ struct SystemSSHEngineTests {
         tunnel.transport.onDisconnect { ended.fire() }
 
         kill(supervisor.pid, SIGKILL)
-        for _ in 0..<250 where processes.contains(where: { $0.isRunning }) || tunnel.transport.isConnected {
+        for _ in 0..<7_500 where processes.contains(where: { $0.isRunning }) || tunnel.transport.isConnected {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(!processes.contains { $0.isRunning })

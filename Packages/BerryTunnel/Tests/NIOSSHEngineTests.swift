@@ -116,7 +116,7 @@ private func readToEndThenReply(port: Int, reply: String) async throws -> String
                 guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
                     throw DriverError.connectionFailed("SO_NOSIGPIPE errno \(errno)")
                 }
-                var timeout = timeval(tv_sec: 8, tv_usec: 0)
+                var timeout = timeval(tv_sec: 120, tv_usec: 0)
                 setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
                 var address = sockaddr_in()
                 address.sin_family = sa_family_t(AF_INET)
@@ -157,7 +157,7 @@ private final class HeldBackClient: Sendable {
     init(port: Int) throws {
         fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw DriverError.connectionFailed("socket errno \(errno)") }
-        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        var timeout = timeval(tv_sec: 120, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
@@ -312,7 +312,7 @@ private func connectionFailure(_ body: () async throws -> Void) async -> String?
 /// only ends a wait that would otherwise never end: on a 3-vCPU CI runner,
 /// with the whole suite in one process, the work a condition waits for can
 /// itself wait 40 s or more for a thread of the cooperative pool.
-private func waitUntil(timeout: Duration = .seconds(150), _ condition: () -> Bool) async throws {
+private func waitUntil(timeout: Duration = .seconds(240), _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))
@@ -328,7 +328,7 @@ private let target = SSHForwardTarget(host: "db.internal", port: 5432)
 /// The time limit only catches a hang. On a 3-vCPU CI runner, with the
 /// whole suite in one process, a test here has waited about 48 s for
 /// threads of the cooperative pool before doing any work of its own.
-@Suite("SwiftNIO SSH engine", .timeLimit(.minutes(3)))
+@Suite("SwiftNIO SSH engine", .timeLimit(.minutes(5)))
 struct NIOSSHEngineTests {
     @Test func aPasswordSignInForwardsBothWaysThroughThePortAndTheSocket() async throws {
         let server = try await LoopbackSSHServer.start()
@@ -574,7 +574,7 @@ struct NIOSSHEngineTests {
         let server = try await ScriptedServer(sending: bytes, thenClose: true)
         defer { Task { await server.close() } }
         let message = await connectionFailure {
-            _ = try await AgreeingEngine(NIOSSHEngine(loginTimeout: .seconds(20))).connect(
+            _ = try await AgreeingEngine(NIOSSHEngine(loginTimeout: .minutes(10))).connect(
                 to: hop(port: server.port), forwardingTo: target)
         }
         #expect(message == "SSH: 127.0.0.1:\(server.port) closed the connection before the sign-in completed")
@@ -865,7 +865,7 @@ private struct Chain {
 /// The time limit only catches a hang. On a 3-vCPU CI runner, with the
 /// whole suite in one process, a test here has waited about 48 s for
 /// threads of the cooperative pool before doing any work of its own.
-@Suite("SwiftNIO SSH engine through jump hosts", .timeLimit(.minutes(3)))
+@Suite("SwiftNIO SSH engine through jump hosts", .timeLimit(.minutes(5)))
 struct NIOSSHJumpHostTests {
     private func jumps(
         _ chain: Chain, credential: SSHCredential = .password(LoopbackSSHServer.password),

@@ -37,6 +37,8 @@ public struct WorkspaceView: View {
     /// hides the button: call sites that construct `WorkspaceView()` without
     /// an updater, and the App Store build, show no update row.
     private let checkForUpdates: (() -> Void)?
+    /// What macOS restores the window with.
+    @Binding private var databaseTarget: DatabaseWorkspaceTarget?
     private let crashReports: CrashReports
     enum SidebarTab: String, CaseIterable, Identifiable {
         case connections
@@ -109,20 +111,24 @@ public struct WorkspaceView: View {
 
     /// The smallest content of a workspace window. Every tab has to fit it.
     public static let minimumSize = CGSize(width: 900, height: 560)
+    /// The `id` of the window's scene, for `openWindow(id:value:)`.
+    public static let windowID = "workspace"
 
-    public init(checkForUpdates: (() -> Void)? = nil) {
+    public init(databaseTarget: Binding<DatabaseWorkspaceTarget?> = .constant(nil), checkForUpdates: (() -> Void)? = nil) {
         // License and AI panel share ONE LicenseManager so activation updates
         // both the toolbar badge and the AI entitlement/token together.
         let license = LicenseManager.makeDefault()
         self.init(
             viewModel: WorkspaceViewModel(), license: license,
-            aiController: AIPanelController(license: license, backendURL: LicenseManager.backendURL()), checkForUpdates: checkForUpdates
+            aiController: AIPanelController(license: license, backendURL: LicenseManager.backendURL()),
+            databaseTarget: databaseTarget, checkForUpdates: checkForUpdates
         )
     }
 
     /// Without the store and the account of whoever runs the app, for tests.
     init(
-        viewModel: WorkspaceViewModel, license: LicenseManager, aiController: AIPanelController, checkForUpdates: (() -> Void)? = nil,
+        viewModel: WorkspaceViewModel, license: LicenseManager, aiController: AIPanelController,
+        databaseTarget: Binding<DatabaseWorkspaceTarget?> = .constant(nil), checkForUpdates: (() -> Void)? = nil,
         sidebarTab: SidebarTab = .connections, showsAIPanel: Bool = false, columnVisibility: NavigationSplitViewVisibility = .all,
         crashReports: CrashReports = .shared
     ) {
@@ -133,6 +139,7 @@ public struct WorkspaceView: View {
         _license = State(initialValue: license)
         _aiController = State(initialValue: aiController)
         self.checkForUpdates = checkForUpdates
+        _databaseTarget = databaseTarget
         self.crashReports = crashReports
     }
 
@@ -232,7 +239,7 @@ public struct WorkspaceView: View {
             aiController.openScreenItem = { viewModel.go(to: $0, from: $1) }
             viewModel.assistant = aiController
             viewModel.showAssistant = { showAIPanel = true }
-            viewModel.showDetachedTab = { openWindow(id: "detached-tab", value: $0) }
+            viewModel.showDetachedTabs(with: openWindow)
             aiController.onRefreshSchema = { viewModel.refreshSchema(harvestReason: .ownDDL) }
             aiController.readActiveTab = { viewModel.activeTabSnapshot() }
             aiController.readTab = { viewModel.read($0, $1) }
@@ -249,6 +256,7 @@ public struct WorkspaceView: View {
             aiController.openMermaidTab = { source, title in viewModel.openMermaidDiagram(source: source, title: title) }
             aiController.mentionCandidates = { query in viewModel.matchingArtifactMentions(query: query) }
             aiController.uiGraphSnapshot = { viewModel.uiGraphSnapshot() }
+            aiController.databaseNote = { viewModel.assistantNote }
  // AI Command Palette NL routing
  // — same registry the ⌘K palette/menu bar use.
             aiController.uiActionEntries = {
@@ -302,8 +310,6 @@ public struct WorkspaceView: View {
                 license.hasFeature(LicenseFeature.intelligence)
                     ? viewModel.graphExecutor(profileID: profileID) : nil
             }
-            // Detached-tab windows resolve their tab through this workspace.
-            DetachedWorkspace.shared.viewModel = viewModel
             syncIntelligenceEntitlement()
             // Pull a subscription the backend already granted this device (e.g. a
             // Paddle payment whose post-checkout poll had timed out) so AI unlocks
@@ -452,7 +458,7 @@ public struct WorkspaceView: View {
         // Also drives AppKit's native tab-strip label (View > Show Tab Bar) —
         // NSWindow.title is the only source that UI reads. An empty title
         // here previously left native tabs blank.
-        .navigationTitle(viewModel.connectionTitle)
+        .navigationTitle(viewModel.windowTitle)
         .environment(viewModel)
         .navigationSubtitle(viewModel.protectionSubtitle)
         .environment(\.connectionEnvironment, viewModel.openProtection?.label)
@@ -469,7 +475,7 @@ public struct WorkspaceView: View {
                 viewModel.closeWorkspace()
             },
             onOpen: { viewModel.window = $0 }
-        ))
+        ).modifier(DatabaseWindow(target: $databaseTarget, viewModel: viewModel, onConnect: showObjectsIfConnected)))
         .toolbar { toolbarContent }
         .focusedSceneValue(\.workspaceMenu, menuActions)
         .modifier(LegacyDataImportPresenter(isPresented: $showLegacyImport, viewModel: viewModel))
@@ -718,7 +724,8 @@ public struct WorkspaceView: View {
             collections: viewModel.collections,
             catalog: viewModel.catalog,
             objects: viewModel.objects,
-            profileID: viewModel.activeProfileID
+            profileID: viewModel.activeProfileID,
+            database: viewModel.databaseWorkspaceTarget?.database
         )
     }
 
@@ -860,7 +867,16 @@ public struct WorkspaceView: View {
     /// Everything the menu bar can trigger (WorkspaceCommands reads this via
     /// `.focusedSceneValue`). Rebuilt each render so the gating flags stay live.
     var menuActions: WorkspaceMenuActions {
-        WorkspaceMenuActions(
+        // Typed on their own: together with the list below they are more than
+        // the compiler works out in one expression.
+        let newItemQuery: (() -> Void)? = viewModel.hasItemAPI ? { viewModel.newDynamoDBQueryTab() } : nil
+        let showStatements: (() -> Void)? = viewModel.statementListSupported ? { viewModel.openTool(.statements) } : nil
+        let openDatabaseList: (() -> Void)? = viewModel.hasDatabaseList ? { showDatabaseList() } : nil
+        let askAboutScreen: (() -> Void)? = viewModel.hasAskableTab ? { viewModel.askAboutScreen() } : nil
+        let importLegacyData: (() -> Void)? = LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
+        let subject: DiagramSubject? = viewModel.diagramTarget.map(DiagramSubject.table) ?? viewModel.diagramSchema
+        let openDiagram: (() -> Void)? = subject.map { subject in { viewModel.openDiagram(subject) } }
+        return WorkspaceMenuActions(
             hasSession: viewModel.session != nil,
             // Any SQL or data-source session: `newQueryTab()` opens the
             // matching query surface, so document, vector and search
@@ -890,7 +906,7 @@ public struct WorkspaceView: View {
             openSampleDatabase: { openSampleDatabase() },
             openFile: { openFilePanel() },
             newSQLTab: { viewModel.newQueryTab() },
-            newItemQuery: viewModel.hasItemAPI ? { viewModel.newDynamoDBQueryTab() } : nil,
+            newItemQuery: newItemQuery,
             runCurrent: { viewModel.runFocusedEditor() },
             runAll: {
                 // Selection or all, for SQL; Mongo shell/Qdrant have no
@@ -946,7 +962,7 @@ public struct WorkspaceView: View {
             importCSV: { viewModel.openTool(.importCSV) },
             importSQL: { showImportSQLSheet = true },
             showProcesses: { viewModel.openTool(.processes) },
-            showStatements: viewModel.statementListSupported ? { viewModel.openTool(.statements) } : nil,
+            showStatements: showStatements,
             showUsers: { viewModel.openTool(.users) },
             refreshSchema: { viewModel.refreshSchema() },
             showAbout: { showAbout = true },
@@ -955,17 +971,16 @@ public struct WorkspaceView: View {
             backup: { viewModel.openTool(.backup) },
             restoreDump: { showRestoreDumpSheet = true },
             goToTable: { showQuickOpen = true },
-            openDiagram: (viewModel.diagramTarget.map(DiagramSubject.table) ?? viewModel.diagramSchema).map { subject in
-                { viewModel.openDiagram(subject) }
-            },
+            openDatabaseList: openDatabaseList,
+            openDiagram: openDiagram,
             showDDL: viewModel.showDDL,
             quickInfo: viewModel.quickInfo,
             visualizeResult: viewModel.visualizeResult,
             showTablesAsDiagram: viewModel.showTablesAsDiagram,
-            askAboutScreen: viewModel.hasAskableTab ? { viewModel.askAboutScreen() } : nil,
+            askAboutScreen: askAboutScreen,
             printDiagram: viewModel.printDiagram,
             commandPalette: { showCommandPalette = true },
-            importLegacyData: LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
+            importLegacyData: importLegacyData
         )
     }
 
@@ -1151,6 +1166,18 @@ public struct WorkspaceView: View {
         }
     }
 
+    private func openDatabase(_ name: String, among databases: [DatabaseInfo]) {
+        guard let target = viewModel.target(for: name, among: databases), !WorkspaceViewModel.focus(on: target) else { return }
+        target.authorizeInitialConnection()
+        openWindow(id: Self.windowID, value: target)
+    }
+
+    private func showDatabaseList() {
+        columnVisibility = .all
+        sidebarTab = .objects
+        viewModel.showsDatabaseList = true
+    }
+
     private var objectList: some View {
         Group {
             if viewModel.session == nil && viewModel.dataSourceSession == nil && viewModel.keyValueSession == nil {
@@ -1176,6 +1203,7 @@ public struct WorkspaceView: View {
                 }
             } else {
                 VStack(spacing: 0) {
+                    if viewModel.hasDatabaseList { DatabaseSwitcher(viewModel: viewModel, open: openDatabase) }
                     if viewModel.session != nil {
                         if let note = viewModel.schemaCheck {
                             SchemaCheckLine(note: note) { viewModel.openSchemaHistory(at: $0) }
@@ -1457,22 +1485,7 @@ public struct WorkspaceView: View {
  /// Inline filter over the table/view lists.
     private var objectFilterField: some View {
         HStack(spacing: 5) {
-            Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            TextField(L("Filter tables"), text: $objectSearch)
-                .textFieldStyle(.plain)
-                .font(BerryTheme.Typeface.sidebarRow)
-            if !objectSearch.isEmpty {
-                Button {
-                    objectSearch = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill").font(.caption)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel(L("Clear"))
-            }
+            FilterField(prompt: L("Filter tables"), text: $objectSearch)
             Button {
                 viewModel.refreshSchema()
             } label: {
@@ -2154,12 +2167,15 @@ public struct WorkspaceView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .tunnelBanner(viewModel.isConnecting ? nil : viewModel.tunnelWatch)
             .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
+            .safeAreaInset(edge: .top, spacing: 0) { LostDatabaseNotice(viewModel: viewModel, onChoose: showDatabaseList) }
             .connectionWaitBanner(viewModel.session)
     }
 
     @ViewBuilder
     private var detailContent: some View {
-        if let error = viewModel.errorMessage {
+        if !viewModel.isConnecting, viewModel.fileChoiceRequest == nil, let target = viewModel.disconnectedTarget {
+            DatabaseWindowStart(viewModel: viewModel, target: target, onConnect: showObjectsIfConnected)
+        } else if let error = viewModel.errorMessage {
             ContentUnavailableView {
                 Label(L("Connection Error"), systemImage: "exclamationmark.triangle")
             } description: {
@@ -2538,7 +2554,7 @@ public struct WorkspaceView: View {
             if case .tool = tab {} else {
                 Button(L("Move to New Window")) {
                     let window = viewModel.detachTab(tab.id)
-                    openWindow(id: "detached-tab", value: window)
+                    openWindow(id: "detached-tab", value: viewModel.detachedTarget(window))
                 }
                 Divider()
             }
@@ -2683,6 +2699,11 @@ public struct WorkspaceView: View {
                 focus: viewModel.historyFocus,
                 onShowNewest: { viewModel.showNewestHistory() },
                 onShowChange: viewModel.linksSchemaChanges ? { await viewModel.openSchemaChange(madeBy: $0) } : nil,
+                database: viewModel.activeProfileID == nil ? nil : viewModel.shownDatabaseName,
+                listsUnknown: viewModel.listedHistory?.includesUnknown == true,
+                showsAll: Binding(get: { viewModel.showsAllHistory }, set: { viewModel.showsAllHistory = $0 }),
+                clearing: viewModel.historyClearing,
+                clearsNothing: viewModel.clearsNoHistory,
                 onClose: close
             )
         case .savedQueries:
@@ -2857,7 +2878,7 @@ public struct WorkspaceView: View {
         StoredSchemaPanel(status: viewModel.schemaStatus) { action in
             switch action {
             case .read: Task { await viewModel.harvestGraphNow() }
-            case .chooseSchemas: schemaScope = viewModel.activeProfileID.flatMap(viewModel.schemaScopeModel)
+            case .chooseSchemas: schemaScope = viewModel.schemaProfileID.flatMap(viewModel.schemaScopeModel)
             case .deleteCopy: Task { await viewModel.deleteStoredSchema() }
             }
         }

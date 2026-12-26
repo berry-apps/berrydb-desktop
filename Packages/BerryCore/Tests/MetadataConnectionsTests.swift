@@ -363,10 +363,10 @@ struct MetadataConnectionsTests {
     }
 
     private static func waitUntil(_ condition: () async -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(240)
         while await !condition() {
             guard ContinuousClock.now < deadline else {
-                Issue.record("condition not met within 5 seconds")
+                Issue.record("condition not met within 150 seconds")
                 return
             }
             try? await Task.sleep(for: .milliseconds(1))

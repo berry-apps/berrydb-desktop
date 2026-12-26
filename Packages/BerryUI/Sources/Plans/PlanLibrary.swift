@@ -64,10 +64,13 @@ struct PlanLibrary {
         // A plan repeats the values of its statement.
         guard SQLSecretRedactor.redact(statement, driver: plan.engine.driver) == statement else { return .notSaved(.password) }
         guard let text = plan.stored else { return .notSaved(.tooLarge) }
+        // On the other engines the plan names its file.
+        let hasDatabases = plan.engine.driver.hasDatabases
         do {
             try store.saveQueryReplaySnapshot(QueryReplaySnapshotRecord(
                 profileID: profileID, queryHash: QueryReplayRecord.hash(of: statement), sql: statement,
                 ts: plan.takenAt ?? Date(), durationMS: milliseconds ?? 0, planKind: isMeasured ? .actual : .estimated,
+                databaseName: hasDatabases ? plan.database : nil, isDatabaseKnown: !hasDatabases || plan.database != nil,
                 keptPlan: text, note: note, isPlanOnly: true
             ))
             return .saved(comparison: nil, plan: isMeasured ? .actual : .estimated)
@@ -77,18 +80,35 @@ struct PlanLibrary {
     }
 
     /// What the schema history has on the tables of two saves of one
-    /// connection. Nil where there is no such history to look in.
+    /// connection. Nil where there is no such history to look in: it is that
+    /// of the connection's own database.
     func schemaChanges(
         between before: ComparedPlan, and after: ComparedPlan, tables: [PlanObject]
     ) async -> (entries: [GraphReader.ChangeEntry], isWhole: Bool)? {
         guard case .saved(let first) = before.place, case .saved(let second) = after.place, let store,
               first.profileID == second.profileID
         else { return nil }
+        if let profile = try? store.connectionProfile(id: first.profileID),
+           ![before, after].allSatisfy({ Self.isOfStoredSchema($0.plan, of: profile) }) { return nil }
         let names = tables.map { (database: $0.schema, name: $0.name) }
         return await Task.detached(priority: .userInitiated) {
             let from = min(first.ts, second.ts), through = max(first.ts, second.ts)
             return try? GraphReader(store: store).changes(profileID: first.profileID, of: names, from: from, through: through)
         }.value
+    }
+
+    static func isOfStoredSchema(_ plan: KeptPlan, of profile: ConnectionProfile) -> Bool {
+        guard profile.hasDatabases else { return true }
+        guard let own = profile.ownDatabase ?? WorkspaceViewModel.openedDatabase(of: profile.id) else {
+            // A table of MySQL is stored with its database.
+            return profile.driver == .mysql
+        }
+        // An earlier version left the name out where the saved connection had
+        // none, and the server then took the user's.
+        let unnamed = profile.driver == .postgres ? profile.username ?? "postgres" : nil
+        guard let database = plan.database ?? unnamed else { return false }
+        // The names of databases ignore case on nearly every SQL Server.
+        return database == own || (profile.driver == .sqlserver && database.caseInsensitiveCompare(own) == .orderedSame)
     }
 
     // MARK: Files

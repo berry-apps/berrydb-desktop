@@ -8,7 +8,7 @@ import Testing
 
 @testable import BerryCore
 
-@Suite("Rows a foreign key can refer to", .timeLimit(.minutes(1)))
+@Suite("Rows a foreign key can refer to", .timeLimit(.minutes(10)))
 struct ReferencedTableTests {
     private typealias Pair = ForeignKeyConstraint.Pair
 
@@ -122,7 +122,7 @@ struct ReferencedTableTests {
         let main = side([]), other = side((0..<51).map { [.int($0), .text("n\($0)")] })
         let session = await PlanScript(connections: [other]).session(.postgres, on: main)
         let router = sideReads()
-        let page = try await Self.table().rows(matching: "1", showing: ["name"], on: session, through: router)
+        let page = try await Self.table().rows(matching: "1", showing: ["name"], on: session, through: router, timeout: .seconds(600))
         #expect(page.rows.count == 50 && page.hasMore && page.exactCount == 1)
         // The row with the key comes first, and only once.
         #expect(page.rows.map { $0.key[0] }.prefix(3) == [.int(1), .int(0), .int(2)])
@@ -138,7 +138,7 @@ struct ReferencedTableTests {
         let other = side([unwritable] + others)
         let session = await PlanScript(connections: [other]).session(.postgres, on: side([]))
         let router = sideReads()
-        let page = try await Self.table().rows(matching: "", showing: ["name"], on: session, through: router)
+        let page = try await Self.table().rows(matching: "", showing: ["name"], on: session, through: router, timeout: .seconds(600))
         #expect(page.rows.map { $0.key[0] } == others.map { $0[0] })
         #expect(page.hasMore)
         await router.closeAll()

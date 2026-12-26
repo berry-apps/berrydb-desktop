@@ -156,6 +156,12 @@ public enum ExternalToolError: Error, Equatable, LocalizedError {
     case fileDiffers(approved: String)
     /// The connection asks for more since the run was approved.
     case strictnessRaised
+    /// The mysql program is told the database it starts in, and the one that
+    /// the connection is in is not known.
+    case databaseUnknown
+    /// The arguments built for the mysql program name another database than
+    /// the approval did.
+    case databaseDiffers
 
     public var errorDescription: String? {
         switch self {
@@ -165,6 +171,10 @@ public enum ExternalToolError: Error, Equatable, LocalizedError {
             "The tool was not started: it would not read \(approved), the file the run was approved for."
         case .strictnessRaised:
             "The tool was not started: the settings of the connection became stricter after the run was approved. Start it again to be asked under them."
+        case .databaseUnknown:
+            "mysql was not started: the current database of the connection is not known. Choose the database again first."
+        case .databaseDiffers:
+            "mysql was not started: it would run in another database than the one the run was approved for."
         }
     }
 }
@@ -197,6 +207,9 @@ public enum ExternalToolGate {
             // Refused before anything is asked, not after the name is typed.
             try SQLCLIImporter.checkSingleTransaction(for: plan.executable)
         }
+        // Read once, so that the question and the program are given the same
+        // one, also when the connection moves in between.
+        let start = try await startingDatabase(of: plan.executable, on: session)
         let launcher = launcher ?? ProcessToolLauncher()
         let estimate: WriteEstimate?
         switch plan.executable {
@@ -209,14 +222,31 @@ public enum ExternalToolGate {
             estimate = .script(await SQLScriptPrescan.estimate(of: plan.fileURL, driver: session.config.driver))
         }
         let run = ExternalToolRun(plan: plan, estimate: estimate)
+        var script: ScriptEstimate?
+        if case .script(let read)? = estimate { script = read }
         guard let authorization = await ProtectionGate.authorize(
-            .externalTool(run, target: WriteTarget(session: session)),
+            .externalTool(run, target: WriteTarget(session: session, script: script, startingIn: start)),
             policy: QueryService.policy(for: session), presenter: presenter
         ) else { throw DriverError.cancelled }
         return ApprovedToolRun(
-            plan: plan, run: run, session: session, authorization: authorization,
+            plan: plan, run: run, database: start, session: session, authorization: authorization,
             launcher: launcher, inheritedEnvironment: inheritedEnvironment
         )
+    }
+
+    /// The database that the run starts in. The mysql program has to be told
+    /// it, so the server is asked where the connection does not know. Throws
+    /// when it stays unknown.
+    private static func startingDatabase(of executable: CLIExecutable, on session: Session) async throws -> StatementDatabase {
+        let start = StatementDatabase.next(on: session)
+        guard executable == .mysql, start == .unknown else { return start }
+        guard let connection = session.connection as? any DatabaseSwitching else { throw ExternalToolError.databaseUnknown }
+        do {
+            guard let name = try await connection.currentDatabase() else { return StatementDatabase.none }
+            return .named(name)
+        } catch {
+            throw ExternalToolError.databaseUnknown
+        }
     }
 
     /// Starts `command` for `run` on `session`. Refused with
@@ -245,6 +275,8 @@ public enum ExternalToolGate {
 public struct ApprovedToolRun: Sendable {
     public let plan: ExternalToolPlan
     public let run: ExternalToolRun
+    /// Where the approved run starts, for the arguments of the mysql program.
+    public let database: StatementDatabase
     let session: Session
     let authorization: WriteAuthorization
     let launcher: any ExternalToolLauncher
@@ -262,8 +294,8 @@ public struct ApprovedToolRun: Sendable {
 
     /// Starts the tool with `invocation`, the arguments and environment
     /// built for this session, and returns what it printed once it exits.
-    /// Refused when the arguments name another file or carry other flags
-    /// than the approval showed.
+    /// Refused when the arguments name another file, for mysql another
+    /// database, or carry other flags than the approval showed.
     /// mysql and sqlite3 read the script from standard input; psql and
     /// pg_restore are given its path. Only a psql run that continues past
     /// errors prints a line the caller reads, with its query results sent
@@ -275,6 +307,11 @@ public struct ApprovedToolRun: Sendable {
         // the approved one.
         if !readsFileFromInput, !invocation.arguments.contains(plan.fileURL.path(percentEncoded: false)) {
             throw ExternalToolError.fileDiffers(approved: run.fileName)
+        }
+        if plan.executable == .mysql {
+            let named = invocation.arguments.filter { $0.hasPrefix("--database=") }
+            let approved = database.name.map { ["--database=\($0)"] } ?? []
+            guard named == approved else { throw ExternalToolError.databaseDiffers }
         }
         let command = ExternalToolCommand(
             executableURL: plan.executableURL,

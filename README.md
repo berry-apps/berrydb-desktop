@@ -27,7 +27,7 @@
 
 ---
 
-![BerryDB Preview](webapp/public/images/og-preview.png)
+![BerryDB with a schema diagram, the SQL editor and the assistant](webapp/public/images/app-workspace.png)
 
 </div>
 

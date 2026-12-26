@@ -39,7 +39,8 @@ struct PlanCompareMenu: View {
             Section(L("Saved Plans of This Query")) {
                 if others.isEmpty { Text(L("None saved yet")) }
                 ForEach(others.prefix(Self.mostSaves)) { record in
-                    Button(PlanComparisonText().save(record)) { compare(.saved(record)) { () throws(KeptPlan.Problem) in try library.load(record) } }
+                    let title = PlanComparisonText().save(record, hasDatabases: shown.plan.engine.driver.hasDatabases)
+                    Button(title) { compare(.saved(record)) { () throws(KeptPlan.Problem) in try library.load(record) } }
                 }
             }
             if !open.isEmpty {

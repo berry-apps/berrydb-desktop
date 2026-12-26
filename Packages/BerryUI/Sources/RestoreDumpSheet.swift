@@ -407,7 +407,7 @@ public struct RestoreDumpSheet: View {
         )
         let output = try await ImportSQLSheet.runApprovedClient(
             plan, on: session, presenter: presenter, launcher: launcher
-        ) { _ in
+        ) { _, _ in
             try session.cliInvocation(
                 for: .pg_restore,
                 fileURL: fileURL,

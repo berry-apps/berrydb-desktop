@@ -223,6 +223,19 @@ struct RecordedSchemaReaderTests {
         #expect(try SchemaComparison(source: at(2), target: now).entries.map(\.outcome) == [.different])
     }
 
+    @Test("Case 7: a type of the database is recorded with its schema, or the recording says that its type is short")
+    func aTypeOfTheDatabase() throws {
+        for (type, missing) in [(nil, ["type_length"]), ("app.Code", [])] as [(String?, [String])] {
+            var code = TableRules.Column(name: "code")
+            code.exactType = type
+            let rules = TableRules(columns: type == nil ? [] : [code])
+            let store = try BerryStore(path: ":memory:")
+            try pass([Compared.table("orders", in: "dbo", [Compared.column("code", "Code")], rules: rules)], at: day(1), in: store)
+            let object = try #require(try past(store, day(1), driver: .sqlserver).objects.first)
+            #expect(object.definition?.columns.map(\.type) == [type ?? "Code"] && object.unrecorded.sorted() == missing)
+        }
+    }
+
     @Test("Case 7: the search path of the account is no difference beside the past")
     func theSearchPathOfTheAccountIsNoDifference() throws {
         let store = try BerryStore(path: ":memory:")

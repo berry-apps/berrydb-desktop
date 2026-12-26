@@ -45,7 +45,7 @@ struct SupervisorProcessTests {
 
         /// Starts this script under the real supervisor, with the process
         /// group it hands over and the name of the thread it was handed
-        /// over on, or nil when none comes within five seconds. The wait
+        /// over on, or nil when none comes within 150 seconds. The wait
         /// runs on a thread of its own, so it needs no thread of the
         /// concurrency pool to see the group arrive.
         func startReportingGroup() async throws -> (process: SupervisorProcess, group: pid_t?, thread: String?) {
@@ -58,7 +58,7 @@ struct SupervisorProcessTests {
             }
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 Thread.detachNewThread {
-                    _ = reported.wait(timeout: .now() + 5)
+                    _ = reported.wait(timeout: .now() + 240)
                     done.resume()
                 }
             }
@@ -95,12 +95,12 @@ struct SupervisorProcessTests {
         var reapedBeforeReport = false
 
         /// Polls every 20 ms, on the calling thread, until the exit is
-        /// reported or 10 seconds pass. The supervisor is this process's
+        /// reported or 150 seconds pass. The supervisor is this process's
         /// child: `WNOWAIT` looks at its exit without reaping it, and
         /// `waitid` failing while no exit is reported means it was reaped.
         static func run(on process: SupervisorProcess) -> ExitWatch {
             var watch = ExitWatch()
-            let deadline = Date().addingTimeInterval(10)
+            let deadline = Date().addingTimeInterval(150)
             while process.exitStatus == nil && Date() < deadline {
                 var info = siginfo_t()
                 let found = waitid(P_PID, id_t(process.pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0
@@ -182,7 +182,7 @@ struct SupervisorProcessTests {
         let process = try script.start { _ in handedOver.withLockedValue { $0 = true } }
         await #expect(throws: SupervisorProcess.Failure.self) {
             try await process.waitUntilListening(
-                onSocket: script.directory.appendingPathComponent("f").path, timeout: .seconds(5))
+                onSocket: script.directory.appendingPathComponent("f").path, timeout: .seconds(240))
         }
         #expect(!handedOver.withLockedValue { $0 })
         await process.stop()

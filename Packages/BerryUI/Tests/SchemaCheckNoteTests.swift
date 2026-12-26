@@ -137,7 +137,7 @@ struct SchemaCheckNoteTests {
     }
 
     private func waitForRules(_ vm: WorkspaceViewModel, after reads: Int) async throws {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while vm.rulesRevision <= reads {
             guard ContinuousClock.now < deadline else {
                 Issue.record("the rules were not read")

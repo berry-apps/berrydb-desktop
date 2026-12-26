@@ -17,8 +17,9 @@ public final class SchemaSearchToolExecutor: AIToolExecutor {
     /// the tool.
     private let profileID: () -> UUID?
     /// Every currently known table/collection name for the active connection.
-    /// Also used to filter stale vectors for objects dropped/renamed since
-    /// they were last embedded (BerryStore never cleans those up on its own).
+    /// The search is limited to them, since the store also has vectors for
+    /// objects dropped or renamed since they were embedded, and for those of
+    /// the connection's other databases.
     private let candidateNames: () -> [String]
 
     /// The most names one search embeds for itself, four requests at a time,
@@ -74,11 +75,10 @@ public final class SchemaSearchToolExecutor: AIToolExecutor {
         if let lease, !lease.isValid { return .denied }
         guard vector.count == BerryStore.schemaObjectEmbeddingDimension else { return .ok(#"{"matches":[]}"#) }
         guard await backfill(profileID: profileID, names: names, lease: lease) else { return .denied }
-        guard let nearest = try? store.nearestSchemaObjects(profileID: profileID, to: vector, limit: 8) else {
+        guard let nearest = try? store.nearestSchemaObjects(profileID: profileID, to: vector, limit: 8, among: Set(names)) else {
             return .ok(#"{"matches":[]}"#)
         }
-        let live = Set(names)
-        let matches = nearest.map(\.name).filter { live.contains($0) }
+        let matches = nearest.map(\.name)
         if let lease, !lease.isValid { return .denied }
 
         let json = (try? JSONSerialization.data(withJSONObject: ["matches": matches]))

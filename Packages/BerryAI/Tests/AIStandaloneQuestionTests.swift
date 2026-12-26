@@ -6,7 +6,7 @@ import Testing
 
 /// A question whose text the user has seen: that text is all the model gets.
 @MainActor
-@Suite("AI question that stands alone", .timeLimit(.minutes(2)))
+@Suite("AI question that stands alone", .timeLimit(.minutes(5)))
 struct AIStandaloneQuestionTests {
     private struct EditorTool: AIToolExecutor {
         var toolSpecs: [AIToolSpec] {

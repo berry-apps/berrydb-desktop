@@ -143,6 +143,7 @@ Change of a column on MySQL
 Change of a column on Postgres
 Change of a column on SQL Server
 Database of a statement on servers
+Database workspace switching
 Designer review on MySQL
 Diagram loading on libSQL
 Diagram loading on MySQL and MariaDB
@@ -349,15 +350,19 @@ aSearchStoreComesBack()
 aTemporaryTableEndsWithTheCallThatMadeIt()
 failedProbeDoesNotAbortATransactionTheTrackerMissed()
 failedProbeDoesNotAbortUserTransaction()
+mongoOpensADatabaseOfTheServer(server:)
+mysqlKeepsQueriesInTheirWorkspace(server:)
 mysqlMetadataStatementsLeaveTheSessionUnbounded()
 pgDumpInsertsOutputImports()
 postgresCommitAfterFailedStatementIsReported()
 postgresContinueOnErrorReportsEveryFailureAndRollsBack()
+postgresKeepsQueriesInTheirWorkspace(server:)
 postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
 postgresTakesEveryFormOfAFilterLeftOut(question:)
 postgresTakesTheTypeOfTheField()
 routinesTriggersAndRawBinaryValuesImport()
 sqlServerEstimatesForTheValues()
+sqlServerKeepsQueriesInTheirWorkspace(server:)
 sqlServerMeasuresWithTheValues(server:)
 \"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\""
 

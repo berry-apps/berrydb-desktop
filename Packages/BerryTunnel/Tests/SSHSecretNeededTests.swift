@@ -21,7 +21,7 @@ private func wait(for tunnel: SSHTunnel, _ accepts: (SSHTunnelStatus.Phase) -> B
     for await status in tunnel.statuses() where accepts(status.phase) { return }
 }
 
-@Suite("SSH secrets asked for while connecting", .timeLimit(.minutes(3)))
+@Suite("SSH secrets asked for while connecting", .timeLimit(.minutes(5)))
 struct SSHSecretNeededTests {
     private let knownHosts = makeIsolatedKnownHosts()
 

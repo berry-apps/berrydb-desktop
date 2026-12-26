@@ -75,7 +75,7 @@ enum RecordedHistory {
             QueryService.historySink = sink
             try await within { for try await _ in QueryService.execute(control, on: session, autoLimit: nil) {} }
             try await work()
-            try? await until(.seconds(20)) { sink.recorded(profileID: session.profileID).count > count }
+            try? await until { sink.recorded(profileID: session.profileID).count > count }
             try await within { for try await _ in QueryService.execute(control, on: session, autoLimit: nil) {} }
             sink.uninstall()
             let recorded = sink.recorded(profileID: session.profileID)

@@ -56,8 +56,13 @@ struct WorkspaceViewModelConnectTests {
     // MARK: Connection status
 
     /// Lets the main-actor hop of a progress handler run.
-    private func settle(until condition: () -> Bool = { false }) async {
-        for _ in 0..<100 where !condition() {
+    private func settle() async {
+        for _ in 0..<100 { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    /// The same, for as long as it takes.
+    private func settle(until condition: () -> Bool) async {
+        for _ in 0..<30_000 where !condition() {
             try? await Task.sleep(for: .milliseconds(5))
         }
     }

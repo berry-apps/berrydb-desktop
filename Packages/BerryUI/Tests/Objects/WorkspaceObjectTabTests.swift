@@ -40,7 +40,7 @@ struct WorkspaceObjectTabTests {
             let vm = try WorkspaceViewModel(storePath: ":memory:")
             let connections = ObjectConnections(
                 reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
-                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: hangLimit
+                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: hangLimit, readLimit: .seconds(600)
             )
             vm.objectConnections = connections
             vm.session = fixture.session
@@ -205,7 +205,7 @@ struct WorkspaceObjectTabTests {
         try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
             let connections = ObjectConnections(
                 reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
-                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: .milliseconds(1)
+                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: .milliseconds(1), readLimit: .seconds(600)
             )
             try await fixture.behindTheGrid("CREATE VIEW endless AS " + Self.endless)
             let session = fixture.session
@@ -248,7 +248,8 @@ struct WorkspaceObjectTabTests {
         try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
             let connections = ObjectConnections(
                 reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
-                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), checkAfter: .zero
+                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), checkAfter: .zero, checkLimit: .seconds(600),
+                readLimit: .seconds(600)
             )
             let session = fixture.session
             _ = try await makeReader(connections, fixture).detail(TableRef(name: "customers"), .apart)
@@ -270,7 +271,8 @@ struct WorkspaceObjectTabTests {
         try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
             // Without a driver no connection can be opened.
             let connections = ObjectConnections(
-                reads: MetadataConnections(driverType: { _ in nil }), counts: MetadataConnections(driverType: { _ in nil })
+                reads: MetadataConnections(driverType: { _ in nil }), counts: MetadataConnections(driverType: { _ in nil }),
+                readLimit: .seconds(600)
             )
             let ref = TableRef(name: "customers")
             let canRead = try await connections.canRead(fixture.session)
@@ -311,7 +313,7 @@ struct WorkspaceObjectTabTests {
                 return SQLiteDriver.self
             }
             let connections = ObjectConnections(
-                reads: MetadataConnections(driverType: driver), counts: MetadataConnections(driverType: driver)
+                reads: MetadataConnections(driverType: driver), counts: MetadataConnections(driverType: driver), readLimit: .seconds(600)
             )
             let beforeTheReturn = try await connections.canRead(fixture.session)
             isUp.withLock { $0 = true }

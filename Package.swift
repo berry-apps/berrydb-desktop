@@ -67,23 +67,23 @@ let package = Package(
         // RSA keys the ssh-agent of BerryTunnel signs and checks signatures
         // with. `Crypto` has the Ed25519 and ECDSA keys that BerryTunnel and
         // the test SSH server sign with.
-        // `Insecure.ChaCha20CTR` first shipped in 2.5.0; the floor follows
-        // the 3.x line the SSH transport already resolves.
-        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0"),
+        // Exactly this version: 4.5.2 and later refuse to build an RSA key
+        // below 2048 bits from its numbers, which the SSH agent does for keys
+        // from 1024 bits on, the size OpenSSH accepts. Version 5 needs
+        // Swift 6.2.
+        .package(url: "https://github.com/apple/swift-crypto.git", exact: "4.5.1"),
         // The SSH transport of the in-process engine, from a fork in the
-        // project owner's account: apple/swift-nio-ssh 0.15.5 plus upstream
-        // pull requests #253 (channel writes and window adjustments held
-        // back during a key exchange instead of dropped), #267 (a CHANNEL_EOF
-        // after the server's), #277 (channelInactive passed on) and #278
-        // (queued writes failed when a channel closes), none merged yet;
-        // THIRD-PARTY-NOTICES.md links each. 0.15.5 includes the fix for
+        // project owner's account: apple/swift-nio-ssh 0.15.5 plus fixes
+        // written for this project, which THIRD-PARTY-NOTICES.md lists. The
+        // tunnel needs them: without them a write made during a key exchange
+        // is lost, and a channel cannot send its EOF after the server's.
+        // 0.15.5 includes the fix for
         // GHSA-998x-vgvp-xwpc, first released in 0.14.1
         // (https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc).
-        // Switch back to apple/swift-nio-ssh once a release includes #253,
-        // #267, #277 and #278.
+        // Switch back to apple/swift-nio-ssh once a release fixes the same.
         .package(
             url: "https://github.com/quangtaned/swift-nio-ssh.git",
-            revision: "4466f6e7717a8bd5e48b09bced52fa62d84220cd"
+            revision: "6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5"
         ),
         // Sparkle auto-update — present in every ordinary build
         // (`swift build`/`swift test`/`swift run`), so `canImport(Sparkle)` in

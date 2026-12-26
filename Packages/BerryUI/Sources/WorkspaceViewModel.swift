@@ -270,7 +270,22 @@ public final class WorkspaceViewModel {
     // MARK: Active session
 
     public internal(set) var session: Session?
-    public private(set) var activeProfileID: UUID?
+    /// The database of the open session when it is another one than the saved
+    /// connection's own (`WorkspaceViewModel+Databases`).
+    private(set) var databaseWorkspaceTarget: DatabaseWorkspaceTarget?
+    /// What this window is for, also while it is not connected: the target of
+    /// the last attempt, or of a window that macOS restored.
+    var windowTarget: DatabaseWorkspaceTarget?
+    /// The database of the open session, once the server no longer has it.
+    var lostDatabase: String?
+    /// The list of databases is open in the sidebar.
+    var showsDatabaseList = false
+    public private(set) var activeProfileID: UUID? {
+        didSet {
+            lostDatabase = nil
+            if activeProfileID == nil { databaseWorkspaceTarget = nil }
+        }
+    }
     public internal(set) var catalog: SchemaCatalog?
  /// Manual transaction control for the editor — reset per session
     /// because a transaction is scoped to one physical connection.
@@ -397,7 +412,7 @@ public final class WorkspaceViewModel {
             }
         }
     }
-    public private(set) var errorMessage: String?
+    public internal(set) var errorMessage: String?
     public private(set) var isConnecting = false {
         didSet {
             if !isConnecting {
@@ -510,13 +525,15 @@ public final class WorkspaceViewModel {
     @ObservationIgnored private(set) var harvestCoordinator: HarvestCoordinator?
     /// One catalog connection per open session, so a pass never waits behind
     /// the user's own statements on the session's connection.
-    let metadataConnections = MetadataConnections()
+    @ObservationIgnored var metadataConnections = MetadataConnections()
     /// One read-only connection per open session, for the statements the
-    /// assistant runs without a card; see `ReadOnlyConnections`.
-    let readOnlyConnections = ReadOnlyConnections()
+    /// assistant runs without a card; see `ReadOnlyConnections`. Replaced by
+    /// tests.
+    @ObservationIgnored var readOnlyConnections = ReadOnlyConnections()
     /// Makes the plans of this workspace's sessions, on connections apart
-    /// from the user's statements and from the assistant's.
-    let planRouter = PlanRouter()
+    /// from the user's statements and from the assistant's. Replaced by
+    /// tests.
+    @ObservationIgnored var planRouter = PlanRouter()
     /// One connection per open session for the Processes view, apart from
     /// the catalog connection: a pass reads in one transaction, and on
     /// PostgreSQL a session list read inside it would show the activity as
@@ -532,7 +549,7 @@ public final class WorkspaceViewModel {
     /// catalog connection: a pass holds that one from its first statement to
     /// its last, and a diagram would open only after it. Replaced by tests.
     @ObservationIgnored var diagramConnections = MetadataConnections(purpose: .diagram)
-    @ObservationIgnored private(set) lazy var diagramReader = DiagramReader(connections: diagramConnections)
+    @ObservationIgnored lazy var diagramReader = DiagramReader(connections: diagramConnections)
     /// The readings of the open diagrams.
     @ObservationIgnored var diagramLoaders: [DiagramLoader] = []
     /// The last close of the connection that the diagrams share.
@@ -760,12 +777,12 @@ public final class WorkspaceViewModel {
     /// dropped whatever the graph views reported. The session itself is left
     /// open; without a tab in a window of its own, its open transaction is
     /// ended by closing its connection, what the tracker recorded of the
-    /// connection is forgotten, and a session with an SSH tunnel is closed
-    /// (`closeTunnel()`). No statement can reach a read-only connection
-    /// by that, since once closed the pool opens none again, for any session,
-    /// so a turn still running gets the card. Nothing else stops them,
-    /// because the view model is not released with its window (see
-    /// `WindowCloseObserver`).
+    /// connection is forgotten, and a session with an SSH tunnel or of another
+    /// database than the connection's own is closed (`closeTunnel()`). No
+    /// statement can reach a read-only connection by that, since once closed
+    /// the pool opens none again, for any session, so a turn still running
+    /// gets the card. Nothing else stops them, because the view model is not
+    /// released with its window (see `WindowCloseObserver`).
     public func closeWorkspace() {
         guard !isClosed else { return }
         isClosed = true
@@ -846,13 +863,16 @@ public final class WorkspaceViewModel {
         }
     }
 
-    /// Closes the session whose windows are gone if it has an SSH tunnel.
-    /// After each drop that would sign in again, and connect to the database,
-    /// where nobody can see or stop it. What is being saved from a grid or a
-    /// designer, a write that was sent and a command-line client finish first;
-    /// an import is stopped and undone first. Quitting waits for none of them.
+    /// Closes the session whose windows are gone if it has an SSH tunnel:
+    /// after each drop that would sign in again, and connect to the database,
+    /// where nobody can see or stop it. A session of another database than
+    /// the connection's own is closed too. One such window for each database
+    /// would otherwise leave as many connections on the server until the app
+    /// quits. What is being saved from a grid or a designer, a write that was
+    /// sent and a command-line client finish first; an import is stopped and
+    /// undone first. Quitting waits for none of them.
     private func closeTunnel() {
-        guard tunnelWatch != nil else { return }
+        guard tunnelWatch != nil || databaseWorkspaceTarget != nil else { return }
         forgetTunnel()
         let work = runningWork
         if let session {
@@ -1037,8 +1057,11 @@ public final class WorkspaceViewModel {
     /// opened/closed/pane-split, not every tab/pane mutation (see
  /// See the rejected alternative for why an unbounded
     /// version of this would be a mistake).
+    /// The log is one for the connection, so what was done in the window of
+    /// another database says so.
     func logWorkspaceAction(_ kind: String, description: String) {
-        logWorkspaceAction(kind, description: description, profileID: activeProfileID)
+        let place = otherDatabase.map { " in the database \"\($0)\"" } ?? ""
+        logWorkspaceAction(kind, description: description + place, profileID: activeProfileID)
     }
 
     /// For an action that can outlast the connection it began on.
@@ -1050,8 +1073,12 @@ public final class WorkspaceViewModel {
     }
 
     public var connectionTitle: String {
-        if let session { return "\(session.displayName) — \(session.driverDisplayName)" }
-        if let dataSourceSession { return "\(dataSourceSession.displayName) — \(dataSourceSession.driverDisplayName)" }
+        if let session {
+            return "\(session.displayName) — \(otherDatabase ?? session.driverDisplayName)"
+        }
+        if let dataSourceSession {
+            return "\(dataSourceSession.displayName) — \(otherDatabase ?? dataSourceSession.driverDisplayName)"
+        }
         if let keyValueSession { return "\(keyValueSession.displayName) — \(keyValueSession.driverDisplayName)" }
         return "BerryDB"
     }
@@ -1103,7 +1130,7 @@ public final class WorkspaceViewModel {
     /// drop is asked about first.
     func reconnect() {
         guard let profile = openProfile else { return }
-        confirmingConnect(.reconnecting) { [self] in await connect(profile: profile, alreadyBegun: true) }
+        confirmingConnect(.reconnecting) { [self] in await connectAgain(profile, alreadyBegun: true) }
     }
 
     /// What a window's title says about its connection.
@@ -1317,9 +1344,14 @@ public final class WorkspaceViewModel {
     }
 
     /// As it is stored now, since another window can have saved it.
-    private func savedProfile(id: UUID) -> ConnectionProfile? {
-        let stored = (try? store?.allProfiles()) ?? profiles
-        return stored.first { $0.id == id }
+    func savedProfile(id: UUID) -> ConnectionProfile? {
+        let known = profiles.first { $0.id == id }
+        guard let store else { return known }
+        do {
+            return try store.connectionProfile(id: id)
+        } catch {
+            return known
+        }
     }
 
     public func save(profile: ConnectionProfile, secrets: ConnectionSecrets) {
@@ -1446,11 +1478,13 @@ public final class WorkspaceViewModel {
             try store?.deleteProfile(id: profile.id)
  // Never leave orphaned secrets behind.
             afterCopyingSecrets(of: profile.id) { KeychainService.deleteSecrets(profileID: profile.id) }
-            if activeProfileID == profile.id {
-                disconnect()
+            for workspace in Self.openWorkspaces.allObjects {
+                if workspace.activeProfileID == profile.id { workspace.disconnect() }
+                if workspace.windowTarget?.profileID == profile.id { workspace.windowTarget = nil }
+                workspace.dropSSHQuestions(for: profile.id)
+                workspace.forgetPlannedSchemas(of: profile.id)
             }
-            forgetPlannedSchemas(of: profile.id)
-            reloadProfiles()
+            reloadProfilesEverywhere()
         } catch {
             storeError = error.localizedDescription
         }
@@ -1649,7 +1683,7 @@ public final class WorkspaceViewModel {
     public func applyChosenFile(_ url: URL) async {
         guard let request = fileChoiceRequest,
               var profile = profiles.first(where: { $0.id == request.profileID }) else { return }
-        if request.isSSHFolder { return await connect(profile: profile) }
+        if request.isSSHFolder { return await connectAgain(profile) }
         do {
             let bookmark = try FileBookmark.make(for: url)
             profile[keyPath: request.field.path] = url.path
@@ -1660,7 +1694,7 @@ public final class WorkspaceViewModel {
             errorMessage = error.localizedDescription
             return
         }
-        await connect(profile: profile)
+        await connectAgain(profile)
     }
 
  // MARK: - Connect
@@ -1723,14 +1757,24 @@ public final class WorkspaceViewModel {
     public func connect(
         profile: ConnectionProfile, alreadyBegun: Bool = false, dataDirectory: URL = DataDirectory.current()
     ) async {
+        await connect(profile: profile, target: nil, alreadyBegun: alreadyBegun, dataDirectory: dataDirectory)
+    }
+
+    /// `target` names another database of the server than the saved one.
+    /// `windowTarget` keeps it, for whatever connects this window again.
+    func connect(
+        profile: ConnectionProfile, target: DatabaseWorkspaceTarget?, alreadyBegun: Bool = false,
+        dataDirectory: URL = DataDirectory.current()
+    ) async {
         guard alreadyBegun || beginConnect() else { return }
+        windowTarget = target
         connectingProfile = profile
         defer {
             isConnecting = false
             connectingProfile = nil
         }
         if let driver = profile.driver, driver == .mongodb || driver == .qdrant || driver == .elasticsearch {
-            await connectDataSource(profile: profile, alreadyBegun: true)
+            await connectDataSource(profile: profile, target: target, alreadyBegun: true)
             return
         }
         if let driver = profile.driver, driver == .redis {
@@ -1744,13 +1788,14 @@ public final class WorkspaceViewModel {
         let secrets = await storedSecrets(of: profile)
         guard let opened = openFiles(of: profile) else { return }
         let previousTokens = fileAccessTokens
-        let config = secrets.config(for: opened.profile)
+        let config = secrets.config(for: opened.profile.opening(target?.database))
         await open(
             config: config,
             profileID: profile.id,
             protection: profile.protection,
             recordHistory: profile.historyEnabled,
-            alreadyBegun: true
+            alreadyBegun: true,
+            databaseTarget: target
         )
         fileAccessTokens = session == nil ? [] : opened.tokens
         withExtendedLifetime(previousTokens) {}
@@ -1790,6 +1835,8 @@ public final class WorkspaceViewModel {
     /// and `tunnelKnownHosts` a host key store of its own, so the host keys
     /// of its throwaway SSH servers are not pinned in the app's store.
     var connectionManager: ConnectionManager = .shared
+    /// The driver of a data source; a test gives one that needs no server.
+    @ObservationIgnored var dataSourceDriver: (DriverID) -> (any DataSourceDriver.Type)? = { DataSourceRegistry.driverType(for: $0) }
 
     /// Where the data source and key-value tunnels pin host keys; nil is
     /// the app's store, the one `ConnectionManager.shared` uses.
@@ -2028,9 +2075,11 @@ public final class WorkspaceViewModel {
         profileID: UUID?,
         protection: ConnectionProtection? = nil,
         recordHistory: Bool = true,
-        alreadyBegun: Bool = false
+        alreadyBegun: Bool = false,
+        databaseTarget: DatabaseWorkspaceTarget? = nil
     ) async {
         guard alreadyBegun || beginConnect() else { return }
+        windowTarget = databaseTarget
         defer { isConnecting = false }
         forgetTunnel()
         var opened: Session?
@@ -2064,14 +2113,16 @@ public final class WorkspaceViewModel {
                 Task { @MainActor in self?.refreshAfterDatabaseChange() }
             }
             opened = newSession
+            try requireSaved(databaseTarget)
             session = newSession
-            graphSession = newSession
+            graphSession = databaseTarget == nil ? newSession : nil
             watchTunnel(of: newSession)
             if let profileID { leftGraphProfiles.remove(profileID) }
             dropTabs()
             activeProfileID = profileID
+            databaseWorkspaceTarget = databaseTarget
             tightenOpenSession()
-            catalog = SchemaCatalog(session: newSession, snapshotSink: snapshotSink)
+            catalog = SchemaCatalog(session: newSession, snapshotSink: databaseTarget == nil ? snapshotSink : nil)
             transaction = transactionController(for: newSession)
             Task { [planRouter, newSession] in await planRouter.openEarly(for: newSession) }
             editorCounter = 0
@@ -2110,6 +2161,14 @@ public final class WorkspaceViewModel {
     /// key, which drives the question.
     public private(set) var hostKeyQuestion: SSHHostKeyQuestion?
     private var retryProfileID: UUID?
+
+    /// Closes the questions about a connection that is gone.
+    private func dropSSHQuestions(for profileID: UUID) {
+        guard retryProfileID == profileID else { return }
+        dismissHostKeyQuestion()
+        dismissSSHSecretQuestion()
+        dismissLegacyAlgorithmRequest()
+    }
 
     /// The connection that the open question about an SSH server is for.
     var askedConnectionName: String? { profiles.first { $0.id == retryProfileID }?.name }
@@ -2227,7 +2286,7 @@ public final class WorkspaceViewModel {
         if let tunnelWatch, activeProfileID == profile.id {
             tunnelWatch.answered(with: typedSSHSecrets)
         } else {
-            Task { await connect(profile: profile) }
+            Task { await connectAgain(profile) }
         }
     }
 
@@ -2476,7 +2535,12 @@ public final class WorkspaceViewModel {
     public func refreshObjects(harvestReason: HarvestReason = .userAction) async throws {
         guard let catalog else { return }
         if harvestReason == .ownDDL, transaction.isActive { schemaAwaitsCommit = true }
-        try await readObjects(of: catalog)
+        do {
+            try await readObjects(of: catalog)
+        } catch {
+            checkForLostDatabase()
+            throw error
+        }
         // Never blocks or fails the refresh.
         Task { await harvestGraphNow(reason: harvestReason) }
  // Daily Review digest — same off-UI-path pattern; only does
@@ -2489,6 +2553,7 @@ public final class WorkspaceViewModel {
         let database = await catalog.listedDatabase
         let isProfileDatabase = await catalog.listsProfileDatabase
         guard self.catalog === catalog else { return }
+        noteDatabase(listed: database, isEmpty: listed.isEmpty)
         let before = Set(database == listedDatabase ? objects : [])
         if database != listedDatabase {
             // Columns kept for completion belong to the other database.
@@ -2526,6 +2591,7 @@ public final class WorkspaceViewModel {
             return StoredSchemaStatus(connection: isOther ? .notCovered : .notOpen, state: nil)
         }
         guard session.profileID != nil else { return StoredSchemaStatus(connection: .unsaved, state: nil) }
+        guard schemaProfileID != nil else { return StoredSchemaStatus(connection: .otherDatabase, state: nil) }
         return StoredSchemaStatus(
             connection: isSchemaReadOff ? .production : .saved(hasSchemas: !availableSchemas.isEmpty),
             state: storedSchema, isReading: schemaReads[session.id, default: 0] > 0
@@ -2535,15 +2601,15 @@ public final class WorkspaceViewModel {
     /// Reads what is stored again, for a screen that opens: another window
     /// can have read the schema since.
     func reloadSchemaStatus() async {
-        guard let profileID = activeProfileID else { return }
+        guard let profileID = schemaProfileID else { return }
         let state = await storedGraphState(profileID: profileID)
-        if activeProfileID == profileID { storedSchema = state }
+        if schemaProfileID == profileID { storedSchema = state }
     }
 
     /// Deletes the stored schema of a connection that is no longer read, with
     /// its history.
     func deleteStoredSchema() async {
-        guard isSchemaReadOff, let profileID = activeProfileID, let store else { return }
+        guard isSchemaReadOff, let profileID = schemaProfileID, let store else { return }
         await harvestCoordinator?.cancel(profileID: profileID)
         do {
             try await Task.detached(priority: .userInitiated) { try store.deleteSchemaGraph(profileID: profileID) }.value
@@ -2564,7 +2630,7 @@ public final class WorkspaceViewModel {
     /// cut short by a closed connection or by quitting resumes only here, and,
     /// after a user action, a statistics refresh.
     public func harvestGraphNow(reason: HarvestReason = .userAction) async {
-        guard intelligenceEntitled, !isClosed, let session, !isSchemaReadOff, let profileID = activeProfileID,
+        guard intelligenceEntitled, !isClosed, let session, !isSchemaReadOff, let profileID = schemaProfileID,
               let harvestCoordinator else { return }
         schemaReads[session.id, default: 0] += 1
         let outcome = await harvestCoordinator.request(reason, for: profileID)
@@ -2605,7 +2671,7 @@ public final class WorkspaceViewModel {
         schemaCheck = nil
         schemaBaseline = nil
         await reloadSchemaBaseline()
-        guard intelligenceEntitled, session.profileID != nil, store != nil, harvestCoordinator != nil else { return }
+        guard intelligenceEntitled, schemaProfileID != nil, store != nil, harvestCoordinator != nil else { return }
         await reloadSchemaStatus()
         if session.isProduction {
             schemaCheck = .notChecked(.production)
@@ -2662,7 +2728,7 @@ public final class WorkspaceViewModel {
     /// connections, in the profile's own database. After a `USE` a list of
     /// names without their database holds other tables of the same names.
     func canHaveHistory(_ object: SchemaObject) -> Bool {
-        intelligenceEntitled && session?.profileID != nil && isOfProfileDatabase(object)
+        intelligenceEntitled && session?.profileID != nil && databaseWorkspaceTarget == nil && isOfProfileDatabase(object)
     }
 
     private func isOfProfileDatabase(_ object: SchemaObject) -> Bool { object.catalog == nil || listsProfileDatabase }
@@ -2677,7 +2743,7 @@ public final class WorkspaceViewModel {
     /// publishes them, dropping a graph cached under the previous change time.
     private func publishGraphChange(profileID: UUID) async {
         let state = await storedGraphState(profileID: profileID)
-        guard activeProfileID == profileID else { return }
+        guard schemaProfileID == profileID else { return }
         loadedGraphs = [:]
         storedSchema = state
         graphChangedAt = state?.changedAt
@@ -2767,7 +2833,7 @@ public final class WorkspaceViewModel {
     }
 
     private func schemaScopeSaved(profileID: UUID) async {
-        guard activeProfileID == profileID else { return }
+        guard schemaProfileID == profileID else { return }
         await publishGraphChange(profileID: profileID)
         await harvestGraphNow()
     }
@@ -2860,7 +2926,7 @@ public final class WorkspaceViewModel {
     /// digest is not due again for 20 hours, so the full one would be lost
     /// for the day, while storing nothing lets the next refresh try again.
     public func maybeGenerateDailyReview(now: Date = Date()) async {
-        guard intelligenceEntitled, let profileID = activeProfileID, let store else { return } // license tier gate
+        guard intelligenceEntitled, let profileID = schemaProfileID, let store else { return } // license tier gate
         let last = try? store.latestDailyReview(profileID: profileID)
         guard DailyReviewBuilder.isDue(lastGeneratedAt: last?.generatedAt, now: now) else { return }
         // Checked before the analysis too, so a refresh inside a transaction
@@ -2877,16 +2943,18 @@ public final class WorkspaceViewModel {
     /// The most recent Daily Review digest for the active profile, decoded —
  /// nil if none exists yet.
     public func latestDailyReview() -> DailyReviewSummary? {
-        guard let profileID = activeProfileID, let store,
+        guard let profileID = schemaProfileID, let store,
               let record = try? store.latestDailyReview(profileID: profileID) else { return nil }
         return DailyReviewBuilder.decode(record.summaryJSON)
     }
 
     /// The `graph_query` and `get_stats` executor for the AI panel, or nil
-    /// without a store. It reads the stored schema through `GraphReader`, the
-    /// store the harvest writes and the workspace's graph views read too.
+    /// without a store and on another database than the stored schema's. It
+    /// reads the stored schema through `GraphReader`, the store the harvest
+    /// writes and the workspace's graph views read too.
     public func graphExecutor(profileID: UUID) -> (any AIToolExecutor)? {
-        store.map { GraphToolExecutor(reader: GraphReader(store: $0), profileID: profileID) }
+        guard databaseWorkspaceTarget == nil else { return nil }
+        return store.map { GraphToolExecutor(reader: GraphReader(store: $0), profileID: profileID) }
     }
 
     /// Runs the analyzers for the active profile.
@@ -2908,7 +2976,7 @@ public final class WorkspaceViewModel {
     public func analyzeInsights() async -> InsightsReport {
         guard intelligenceEntitled, let session else { return InsightsReport(insights: [], workloadSkipped: nil) }
         var result: [Insight] = []
-        if let profileID = activeProfileID, let store, let graph = await latestGraph() {
+        if let profileID = schemaProfileID, let store, let graph = await latestGraph() {
             let dialect = session.config.driver
             result += await Task.detached(priority: .userInitiated) {
                 let reader = GraphReader(store: store)
@@ -2926,7 +2994,7 @@ public final class WorkspaceViewModel {
         if case let .skip(reason) = probeDecision(for: session) {
             workloadSkipped = reason
         } else {
-            let workload = session.profileID.flatMap { try? store?.history(for: .profile($0)) }?
+            let workload = session.profileID.flatMap { try? store?.history(for: .profile($0), in: workloadDatabase) }?
                 .filter { $0.status == "success" }.map(\.sql) ?? []
             let harvest = await PlanHarvester.analyze(
                 statements: workload, session: session, through: planRouter
@@ -2940,7 +3008,7 @@ public final class WorkspaceViewModel {
         }
         if let profileID = activeProfileID, let dismissed = try? store?.dismissedInsightIDs(profileID: profileID),
            !dismissed.isEmpty {
-            result = result.filter { !dismissed.contains($0.id) }
+            result = result.filter { !dismissed.contains(feedbackID(of: $0.id)) }
         }
         let sorted = result.sorted {
             $0.severity != $1.severity ? $0.severity > $1.severity : $0.id < $1.id
@@ -2967,7 +3035,7 @@ public final class WorkspaceViewModel {
     public func recordInsightApplied(_ insightID: String) {
         guard let profileID = activeProfileID else { return }
         try? store?.recordRecommendationFeedback(
-            RecommendationFeedbackRecord(profileID: profileID, insightID: insightID, action: .applied, ts: Date())
+            RecommendationFeedbackRecord(profileID: profileID, insightID: feedbackID(of: insightID), action: .applied, ts: Date())
         )
     }
 
@@ -2976,7 +3044,7 @@ public final class WorkspaceViewModel {
     public func recordInsightDismissed(_ insightID: String) {
         guard let profileID = activeProfileID else { return }
         try? store?.recordRecommendationFeedback(
-            RecommendationFeedbackRecord(profileID: profileID, insightID: insightID, action: .dismissed, ts: Date())
+            RecommendationFeedbackRecord(profileID: profileID, insightID: feedbackID(of: insightID), action: .dismissed, ts: Date())
         )
     }
 
@@ -3026,7 +3094,7 @@ public final class WorkspaceViewModel {
     /// The stored rules of a table or view of the graph; nil when they have
     /// not been read.
     func storedRules(ofNode id: String) async -> TableRules? {
-        guard let profileID = activeProfileID, let store, let node = await latestGraph(.tables)?.nodes[id] else { return nil }
+        guard let profileID = schemaProfileID, let store, let node = await latestGraph(.tables)?.nodes[id] else { return nil }
         return await Task.detached(priority: .userInitiated) {
             try? GraphReader(store: store).rules(profileID: profileID, of: TableRef(database: node.database, name: node.name))
         }.value
@@ -3055,8 +3123,8 @@ public final class WorkspaceViewModel {
     ) async -> ImpactSimulator.Report? {
         // Read before the graph loads: the workspace can disconnect or change
         // its connection meanwhile.
-        guard intelligenceEntitled, let profileID = activeProfileID, let graph = await latestGraph(.tables) else { return nil }
-        let workload = (try? store?.history(for: .profile(profileID)))?
+        guard intelligenceEntitled, let profileID = schemaProfileID, let graph = await latestGraph(.tables) else { return nil }
+        let workload = (try? store?.history(for: .profile(profileID), in: workloadDatabase))?
             .filter { $0.status == "success" }.map(\.sql) ?? []
         return await Task.detached(priority: .userInitiated) {
             ImpactSimulator.simulate(changing: nodeID(graph), in: graph, workload: workload)
@@ -3083,7 +3151,7 @@ public final class WorkspaceViewModel {
         return await Self.saveQueryReplay(
             sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note,
             entitled: intelligenceEntitled, session: session, router: planRouter, profileID: activeProfileID,
-            store: store,
+            store: store, ownDatabase: databaseWorkspaceTarget == nil ? nil : .unknown,
             isSameDatabase: { name, other in
                 // Asked on another connection, so that the user's session is
                 // sent nothing.
@@ -3099,11 +3167,12 @@ public final class WorkspaceViewModel {
     /// when the button was pressed: the workspace can connect elsewhere while
     /// the plan is made. The plan may take `planBound`; the run is stored
     /// without one after that, as after any other failure to get it.
+    /// `ownDatabase` is nil where the session opened in it.
     static func saveQueryReplay(
         sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int?, database: StatementDatabase,
         note: String? = nil,
         entitled: Bool, session: Session?, router: PlanRouter, profileID: UUID?, store: BerryStore?,
-        planBound: Duration = ReplayPlanCapture.bound,
+        planBound: Duration = ReplayPlanCapture.bound, ownDatabase: StatementDatabase? = nil,
         isSameDatabase: (String, String) async -> Bool = { $0 == $1 }
     ) async -> ReplaySaveOutcome {
         guard origin == .run else { return .notSaved(.snapshotResult) }
@@ -3129,7 +3198,8 @@ public final class WorkspaceViewModel {
             // with nothing to compare would claim a first save.
             let runs = try store.queryReplaySnapshots(profileID: profileID, queryHash: hash).filter { !$0.isPlanOnly }
             let previous = await Self.previousRun(
-                in: database, among: runs, ownDatabase: session?.openedIn ?? .unknown, isSameDatabase: isSameDatabase
+                in: database, among: runs, ownDatabase: ownDatabase ?? session?.openedIn ?? .unknown,
+                isSameDatabase: isSameDatabase
             )
             try store.saveQueryReplaySnapshot(snapshot)
             return .saved(
@@ -3177,7 +3247,7 @@ public final class WorkspaceViewModel {
     /// failed afterwards or from another window, which leave the change time
     /// as it was. A load already running at the same revision is joined.
     private func latestGraph(_ depth: GraphDepth = .full) async -> SchemaGraph? {
-        guard let profileID = activeProfileID, let store else { return nil }
+        guard let profileID = schemaProfileID, let store else { return nil }
         let revision = await storedGraphState(profileID: profileID)?.revision ?? 0
         guard activeProfileID == profileID else { return nil }
         let load: Task<SchemaGraph?, Never>
@@ -3237,7 +3307,7 @@ public final class WorkspaceViewModel {
     /// read is thrown, so the screen can say so instead of showing a history
     /// without changes. Of one `object`, only those that touched it.
     public func timelineSnapshots(of object: SchemaObjectKey? = nil) async throws -> [SchemaChangeRecord] {
-        guard let profileID = activeProfileID, let store else { return [] }
+        guard let profileID = schemaProfileID, let store else { return [] }
         return try await Task.detached(priority: .userInitiated) {
             try GraphReader(store: store).changeMarks(profileID: profileID, of: object)
         }.value
@@ -3246,7 +3316,7 @@ public final class WorkspaceViewModel {
     /// The tables and views to choose from for the history of one, also those
     /// that were removed.
     func recordedObjects() async throws -> [SchemaObjectKey] {
-        guard let profileID = activeProfileID, let store else { return [] }
+        guard let profileID = schemaProfileID, let store else { return [] }
         return try await Task.detached(priority: .userInitiated) {
             try GraphReader(store: store).recordedObjects(profileID: profileID)
         }.value
@@ -3259,7 +3329,7 @@ public final class WorkspaceViewModel {
     public func timelineEntries(
         of changeID: Int64, only object: SchemaObjectKey? = nil, from cursor: String?
     ) async throws -> (entries: [GraphReader.ChangeEntry], next: String?) {
-        guard let profileID = activeProfileID, let store else { return ([], nil) }
+        guard let profileID = schemaProfileID, let store else { return ([], nil) }
         return try await Task.detached(priority: .userInitiated) {
             let page = try GraphReader(store: store).changes(
                 profileID: profileID, of: changeID, only: object, from: cursor, limit: GraphReader.maximumPageSize
@@ -3270,14 +3340,14 @@ public final class WorkspaceViewModel {
 
     /// Whether statements of the open connection can be linked to changes of
     /// its schema: both have to be recorded.
-    var linksSchemaChanges: Bool { intelligenceEntitled && session?.profileID != nil && session?.recordHistory == true }
+    var linksSchemaChanges: Bool { intelligenceEntitled && schemaProfileID != nil && session?.recordHistory == true }
 
     /// The statements that can have made the change `mark`, of which
     /// `earlier` is the one recorded before.
     func schemaChangeOrigins(
         of mark: SchemaChangeRecord, after earlier: SchemaChangeRecord?
     ) async -> SchemaChangeOrigins.Reading? {
-        guard let session, let profileID = activeProfileID, let store else { return nil }
+        guard let session, let profileID = schemaProfileID, let store else { return nil }
         guard session.recordHistory else { return .notLogged }
         let driver = session.config.driver
         let database = [.postgres, .sqlserver].contains(driver) ? session.openedIn.name : nil
@@ -5110,6 +5180,11 @@ public final class WorkspaceViewModel {
         return document.fileURL == nil && document.text.utf8.count <= 512 * 1024
     }
 
+    /// Of a closed window only the tabs in windows of their own are left.
+    private var openTabIDs: [String] {
+        tabs.map(\.id).filter { !isClosed || detachedTabIDs.contains($0) }
+    }
+
     /// Whether the store holds the text now. A document whose tab is gone is
     /// not saved: its view leaves the screen later and saves once more then,
     /// which would bring a closed tab back, or put the text under the
@@ -5125,15 +5200,19 @@ public final class WorkspaceViewModel {
             text: document.text,
             savedQueryID: document.savedQueryID,
             artifactID: document.artifactID,
-            rowLimit: document.autoLimit ?? 0
+            rowLimit: document.autoLimit ?? 0,
+            databaseName: databaseWorkspaceTarget?.database
         ))) != nil
     }
 
+    /// Two windows can be on one database, as after a `USE`. A text that is
+    /// open in one of them stays there: both would save it over each other.
     private func restoreEditorSessions(profileID: UUID?) {
-        guard let store, let records = try? store.editorSessions(profileID: profileID),
+        guard let store, let records = try? store.editorSessions(profileID: profileID).filter(isOfThisDatabase),
               !records.isEmpty else { return }
         let savedTexts = Dictionary(loadSavedQueries().map { ($0.id, $0.sql) }) { first, _ in first }
-        for record in records {
+        let openElsewhere = Set(Self.openWorkspaces.allObjects.filter { $0 !== self }.flatMap(\.openTabIDs))
+        for record in records where !openElsewhere.contains("editor:\(record.id.uuidString)") {
             // Guard against oversized sessions from past versions that freeze the UI
             if record.text.utf8.count > 512 * 1024 {
                 try? store.deleteEditorSession(id: record.id)
@@ -5152,6 +5231,7 @@ public final class WorkspaceViewModel {
         }
         // Keep "SQL n" numbering monotonic after restore.
         editorCounter = records.count
+        guard !tabs.isEmpty else { return }
         // Restore all tabs into a single group (the split is not persisted).
         let group = EditorGroup(
             id: UUID().uuidString,
@@ -5170,7 +5250,7 @@ public final class WorkspaceViewModel {
     var savedDiagrams: [SavedDiagramItem] = []
 
     public func refreshSavedQueries() {
-        savedQueries = (try? store?.savedQueries(profileID: activeProfileID)) ?? []
+        savedQueries = loadSavedQueries()
     }
 
     /// Snippets visible from the active connection: profile-scoped + global.
@@ -5211,7 +5291,7 @@ public final class WorkspaceViewModel {
         guard case .editor(let document) = activeTab,
               !document.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let name = document.title
-        let existing = (try? store?.savedQueries(profileID: activeProfileID))?
+        let existing = loadSavedQueries()
             .first { $0.name == name }
         let query = SavedQuery(
             id: existing?.id ?? UUID(),
@@ -5303,7 +5383,7 @@ public final class WorkspaceViewModel {
         guard !state.rawJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if updateLinkedSavedQuery() { return }
         let name = state.title
-        let existing = (try? store?.savedQueries(profileID: activeProfileID))?.first { $0.name == name }
+        let existing = loadSavedQueries().first { $0.name == name }
         let query = SavedQuery(
             id: existing?.id ?? UUID(),
             profileID: existing?.profileID ?? activeProfileID,
@@ -5319,7 +5399,7 @@ public final class WorkspaceViewModel {
               !state.rawJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if updateLinkedSavedQuery() { return }
         let name = state.title
-        let existing = (try? store?.savedQueries(profileID: activeProfileID))?.first { $0.name == name }
+        let existing = loadSavedQueries().first { $0.name == name }
         let query = SavedQuery(
             id: existing?.id ?? UUID(),
             profileID: existing?.profileID ?? activeProfileID,
@@ -5868,7 +5948,7 @@ public final class WorkspaceViewModel {
     /// persistence is out of scope here, so renaming just updates the
     /// in-memory tab title.
     public func renameSavedQuery(id: UUID, to name: String) {
-        guard var query = (try? store?.savedQueries(profileID: activeProfileID))?
+        guard var query = loadSavedQueries()
             .first(where: { $0.id == id }) else { return }
         query.name = name
         query.updatedAt = Date()
@@ -5901,6 +5981,11 @@ public final class WorkspaceViewModel {
     private let historyPageSize = 100
     /// The entry the history was opened at.
     private(set) var historyFocus: UUID?
+    /// The history also shows what ran in the other databases of the server.
+    var showsAllHistory = false
+    /// The history has nothing that Clear All would delete: the list can hold
+    /// statements of no known database, which stay.
+    private(set) var clearsNoHistory = false
     /// How often the history was cleared, for what is worked out from it.
     private(set) var historyClears = 0
 
@@ -5919,6 +6004,7 @@ public final class WorkspaceViewModel {
     /// (Re)load the first page for the current/updated search term.
     public func refreshHistory(search: String) {
         historySearch = search
+        defer { clearsNoHistory = !hasHistoryToClear() }
         if let historyFocus, search.isEmpty,
            let page = try? store?.history(around: historyFocus, limit: historyPageSize) {
             historyEntries = page
@@ -5945,18 +6031,34 @@ public final class WorkspaceViewModel {
         (try? store?.history(
             for: activeProfileID.map(HistoryScope.profile) ?? .all,
             search: historySearch.isEmpty ? nil : historySearch,
+            in: showsAllHistory || activeProfileID == nil ? nil : listedHistory,
             beforeStartedAt: cursor?.startedAt,
             beforeID: cursor?.id,
             limit: historyPageSize
         )) ?? []
     }
 
+    /// What Clear All deletes. At one entry the list has all databases.
+    var historyClearing: HistoryClearing {
+        guard let activeProfileID else { return HistoryClearing() }
+        let isWhole = showsAllHistory || historyFocus != nil
+        return HistoryClearing(scope: .profile(activeProfileID), database: isWhole ? nil : shownDatabase)
+    }
+
+    private func hasHistoryToClear() -> Bool {
+        let clearing = historyClearing
+        // Only the filter by database can leave out what is listed.
+        guard clearing.database != nil else { return true }
+        let first = try? store?.history(for: clearing.scope, in: clearing.database, limit: 1)
+        return first?.isEmpty == false
+    }
+
     public func clearHistory() {
-        try? store?.clearHistory()
-        historyEntries = []
-        hasMoreHistory = false
+        let clearing = historyClearing
+        try? store?.clearHistory(for: clearing.scope, in: clearing.database)
         historyFocus = nil
         historyClears += 1
+        refreshHistory(search: historySearch)
     }
 
     /// The slowest recent successful queries (`get_slow_queries` tool
@@ -5967,7 +6069,7 @@ public final class WorkspaceViewModel {
     /// rather than scanning the full 10k/profile cap.
     public func slowestQueries(limit: Int = 10) -> [QueryHistoryEntry] {
         guard let store, let profileID = activeProfileID else { return [] }
-        let recent = (try? store.history(for: .profile(profileID), limit: 500)) ?? []
+        let recent = (try? store.history(for: .profile(profileID), in: shownDatabase, limit: 500)) ?? []
         return Array(
             recent.filter { $0.status == "success" }
                 .map(Self.oneRound)
@@ -5995,7 +6097,14 @@ public final class WorkspaceViewModel {
     /// NoSQL: tears down any active SQL session first, mirroring `open`'s
     /// reverse teardown of `dataSourceSession`.
     public func connectDataSource(profile: ConnectionProfile, alreadyBegun: Bool = false) async {
+        await connectDataSource(profile: profile, target: nil, alreadyBegun: alreadyBegun)
+    }
+
+    private func connectDataSource(
+        profile: ConnectionProfile, target: DatabaseWorkspaceTarget?, alreadyBegun: Bool
+    ) async {
         guard alreadyBegun || beginConnect() else { return }
+        windowTarget = target
         defer { isConnecting = false }
         forgetTunnel()
 
@@ -6006,19 +6115,23 @@ public final class WorkspaceViewModel {
         listedDatabase = nil
         collections = []
 
-        guard let driverType = profile.driver.flatMap(DataSourceRegistry.driverType(for:)) else {
+        guard let driverType = profile.driver.flatMap({ dataSourceDriver($0) }) else {
             errorMessage = "Driver \(profile.driverID) is not registered"
             return
         }
         let secrets = await storedSecrets(of: profile)
         guard let opened = openFiles(of: profile) else { return }
         fileAccessTokens = opened.tokens
-        let config = secrets.config(for: opened.profile)
+        let config = secrets.config(for: opened.profile.opening(target?.database))
         do {
             let (effectiveConfig, tunnel) = try await openTunnel(config, typed: typedSSHSecrets)
             do {
                 let openAnother: DataSourceSession.OpenAnother = { try await driverType.init().connect(effectiveConfig) }
                 let connection = try await waiting { try await openAnother() } closing: { await $0.close() }
+                do { try requireSaved(target) } catch {
+                    await connection.close()
+                    throw error
+                }
                 let newSession = DataSourceSession(
                     profileID: profile.id,
                     protection: profile.protection,
@@ -6037,6 +6150,7 @@ public final class WorkspaceViewModel {
                     await self?.operationMonitor?.abandon()
                 }
                 activeProfileID = profile.id
+                databaseWorkspaceTarget = target
                 tightenOpenSession()
                 selectedCollectionID = nil
                 try await refreshCollections()
@@ -6084,6 +6198,7 @@ public final class WorkspaceViewModel {
     /// special-casing needed.
     public func connectKeyValue(profile: ConnectionProfile, alreadyBegun: Bool = false) async {
         guard alreadyBegun || beginConnect() else { return }
+        windowTarget = nil
         defer { isConnecting = false }
         forgetTunnel()
 
@@ -6243,9 +6358,12 @@ public final class WorkspaceViewModel {
     /// `refreshObjects()`).
     public func refreshCollections() async throws {
         guard let dataSourceSession else { return }
-        collections = try await dataSourceSession.live.sending(isWrite: false) {
+        let listed = try await dataSourceSession.live.sending(isWrite: false) {
             try await $0.listCollections()
         }
+        guard self.dataSourceSession?.id == dataSourceSession.id else { return }
+        noteDatabase(listed: nil, isEmpty: listed.isEmpty)
+        collections = listed
     }
 
     // MARK: - NoSQL/vector: tabs

@@ -119,6 +119,9 @@ public struct WorkspaceMenuActions {
  /// Global quick-open: fuzzy-search tables/views/collections from
     /// anywhere, not just via the sidebar's own filter field.
     public var goToTable: () -> Void
+    /// Opens the list of the server's databases. Nil where it has one, or none
+    /// is open.
+    public var openDatabaseList: (() -> Void)?
     /// Opens the diagram of the table at hand, or of the only schema. Nil
     /// when there is neither.
     public var openDiagram: (() -> Void)?
@@ -187,6 +190,7 @@ public struct WorkspaceMenuActions {
         backup: @escaping () -> Void,
         restoreDump: @escaping () -> Void = {},
         goToTable: @escaping () -> Void,
+        openDatabaseList: (() -> Void)? = nil,
         openDiagram: (() -> Void)? = nil,
         showDDL: (() -> Void)? = nil,
         quickInfo: (() -> Void)? = nil,
@@ -241,6 +245,7 @@ public struct WorkspaceMenuActions {
         self.backup = backup
         self.restoreDump = restoreDump
         self.goToTable = goToTable
+        self.openDatabaseList = openDatabaseList
         self.openDiagram = openDiagram
         self.showDDL = showDDL
         self.quickInfo = quickInfo
@@ -395,6 +400,8 @@ public struct WorkspaceCommands: Commands {
             Button(L("Go to Table…")) { actions?.goToTable() }
                 .keyboardShortcut(combo(.goToTable))
                 .disabled(actions?.hasAnySession != true)
+            Button(L("Open Another Database…")) { actions?.openDatabaseList?() }
+                .disabled(actions?.openDatabaseList == nil)
             Button(L("Open Diagram")) { actions?.openDiagram?() }
                 .keyboardShortcut(combo(.openDiagram))
                 .disabled(actions?.openDiagram == nil)

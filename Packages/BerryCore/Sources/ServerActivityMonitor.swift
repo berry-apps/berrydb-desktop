@@ -35,9 +35,9 @@ public struct ServerActivityListing: Sendable, Equatable {
 extension ServerActivityListing {
     /// Who waits for whom, when `sessions`, read at `time`, has the same
     /// ones waiting and the answer is recent enough.
-    fileprivate func waits(stillOf sessions: [SessionSnapshot], at time: Date) -> LockWaits? {
+    fileprivate func waits(stillOf sessions: [SessionSnapshot], at time: Date, life: TimeInterval) -> LockWaits? {
         let age = time.timeIntervalSince(waitsReadAt)
-        guard let lockWaits, lockWaits.isRead, age >= 0, age < ServerActivityMonitor.lockWaitLife else { return nil }
+        guard let lockWaits, lockWaits.isRead, age >= 0, age < life else { return nil }
         func waiting(_ sessions: [SessionSnapshot]) -> Set<ServerSessionKey> { Set(sessions.filter(\.waitsForLock).map(\.key)) }
         guard waiting(sessions) == waiting(self.sessions) else { return nil }
         return lockWaits.aged(by: .seconds(time.timeIntervalSince(readAt)))
@@ -104,6 +104,7 @@ public struct ServerActivityMonitor: Sendable {
     /// same sessions wait. The servers gather it from their lock tables,
     /// which is the costly part of a list that is read every few seconds.
     static let lockWaitLife: TimeInterval = 10
+    var lockWaitLife = Self.lockWaitLife
 
     /// Reads the sessions. `earlier` is the list a refresh follows: what it
     /// found out about the login is not asked for again, nor who waits for
@@ -142,7 +143,7 @@ public struct ServerActivityMonitor: Sendable {
             var lockWaits: LockWaits?
             var waitsReadAt = readAt
             if withLockWaits, snapshot.sessions.contains(where: \.waitsForLock) {
-                if let earlier, let known = earlier.waits(stillOf: snapshot.sessions, at: readAt) {
+                if let earlier, let known = earlier.waits(stillOf: snapshot.sessions, at: readAt, life: lockWaitLife) {
                     lockWaits = known
                     waitsReadAt = earlier.waitsReadAt
                 } else {

@@ -24,6 +24,9 @@ import Testing
     var storeFailure: (any Error)?
     /// Runs after a baseline was pinned by hand, before the screen hears of it.
     var onPinned: @MainActor () -> Void = {}
+    /// Runs after a check asked for by hand was stored, before the screen
+    /// hears of it.
+    var onChecked: @MainActor () async throws -> Void = {}
     private var version = 0
 
     init(_ tables: [SchemaSnapshot.Object], driver: String = "postgres") throws {
@@ -86,7 +89,9 @@ import Testing
         work.check = {
             if let failure = self.failure { throw failure }
             try self.check()
-            return SchemaBaselineModel.Answer(baseline: try baselines.baseline(of: id), read: self.current)
+            let answer = SchemaBaselineModel.Answer(baseline: try baselines.baseline(of: id), read: self.current)
+            try await self.onChecked()
+            return answer
         }
         work.decide = { baseline, decision, shown in
             try baselines.check(shown, since: baseline, deciding: decision(), at: shown.readAt)
@@ -105,7 +110,7 @@ struct SchemaBaselineScreenTests {
     private let notes = ComparedShops.table("notes", [("id", "bigint")])
 
     private func wait(_ condition: @MainActor () throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while !(try condition()) {
             guard ContinuousClock.now < deadline else {
                 Issue.record("the awaited condition never held")
@@ -181,6 +186,53 @@ struct SchemaBaselineScreenTests {
         vm.disconnect()
     }
 
+    @Test("Case 14, two windows: the recorded schema is pinned after the pass of another window, not during it")
+    func pinningWaitsForAPassOfAnotherWindow() async throws {
+        let file = try makeFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await run("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: file)
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: file.path)
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+        await vm.connect(profile: profile)
+        defer { vm.disconnect() }
+        vm.openTool(.schemaBaseline)
+        let screen = try #require(vm.schemaBaselineScreen)
+        await screen.refresh()
+        await vm.harvestCoordinator?.waitUntilIdle(profileID: profile.id)
+
+        // Pinning asks for a pass of its own, which waits for this place. The
+        // other window asks for its next pass before that one is over.
+        let gate = vm.passGate
+        try await gate.enter(profileID: profile.id)
+        screen.pin(.now)
+        try await wait(for: 1, at: gate)
+        let other = Task { try await gate.enter(profileID: profile.id) }
+        try await wait(for: 2, at: gate)
+        await gate.leave(profileID: profile.id)
+        try await other.value
+        try await wait(for: 1, at: gate)
+        #expect(screen.phase == .pinning)
+        let store = try #require(vm.store)
+        #expect(try SchemaBaselines(store: store).baseline(of: profile.id) == nil)
+
+        await gate.leave(profileID: profile.id)
+        try await wait { !screen.isBusy }
+        #expect(screen.phase == .idle && screen.baseline?.check?.counted == 0)
+    }
+
+    /// Until so many wait for a place.
+    private func wait(for count: Int, at gate: HarvestPassGate) async throws {
+        let deadline = ContinuousClock.now + .seconds(240)
+        while await gate.waitingCount != count {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("\(count) never waited for a place")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
     @Test("Case 14: a production connection is read only when somebody asks, and its schema is not kept")
     func aProductionConnectionIsCheckedByHand() async throws {
         let file = try makeFile()
@@ -248,7 +300,10 @@ struct SchemaBaselineScreenTests {
         try await wait { model.open.isEmpty }
         #expect(model.isAccepted(orders.key) && model.baseline?.check?.accepted == 1)
         #expect(SchemaBaselineText.result(model.baseline?.check) == "No other differences. Differences accepted as intended: 1.")
-        model.countAgain(orders.key)
+        let comparison = try #require(model.compare?.outcome?.comparison)
+        #expect(SchemaCompareText.summary(of: comparison, countsDifferences: false) == "Tables and views compared: 2.")
+        #expect(SchemaCompareText.summary(of: comparison) == "Tables and views that differ: 1 of 2.")
+        model.countAgain([orders.key])
         try await wait { model.open.count == 1 }
 
         model.accept(model.open)
@@ -292,6 +347,22 @@ struct SchemaBaselineScreenTests {
         #expect(first.decisionFailure == nil && first.baseline?.check?.accepted == 2)
     }
 
+    @Test("Case 14, two windows: an answer that arrives late does not replace the state of a later check")
+    func aLateAnswer() async throws {
+        let shop = try PinnedShop([orders, notes])
+        try shop.pin()
+        let model = shop.model()
+        await model.refresh()
+        shop.onChecked = {
+            try shop.change(to: [self.wider], day: 3)
+            await model.refresh()
+        }
+        model.checkNow()
+        try await wait { !model.isBusy }
+        #expect(model.phase == .idle && model.baseline?.check?.counted == 2)
+        #expect(try model.baseline == shop.baselines.baseline(of: shop.profile.id))
+    }
+
     @Test("Case 14, two windows: a check in one keeps the answer given in the other")
     func aCheckAfterTheOtherWindow() async throws {
         let shop = try PinnedShop([orders, notes])
@@ -325,6 +396,46 @@ struct SchemaBaselineScreenTests {
         model.accept(model.open)
         try await wait { !model.hasOpen }
         #expect(model.baseline?.accepted.map(\.key.name) == ["orders"] && model.baseline?.check?.problem == .rights)
+    }
+
+    @Test("Case 12: an accepted table that is in neither schema now is named, and its answer can be taken back")
+    func anAnswerAboutATableThatIsNotListed() async throws {
+        let shop = try PinnedShop([orders], driver: "sqlserver")
+        try shop.pin()
+        try shop.change(to: [orders, notes], day: 2)
+        let model = shop.model()
+        await model.refresh()
+        try await listed(model)
+        model.accept(model.open)
+        try await wait { model.isAccepted(notes.key) }
+        #expect(model.unseenElsewhere.isEmpty)
+
+        try shop.change(to: [orders], day: 3, seesEverything: false)
+        await model.refresh()
+        try await wait { model.unseenElsewhere == [notes.key] }
+        #expect(SchemaBaselineText.unseen(model.unseenElsewhere).contains("notes"))
+        model.countAgain(model.unseenElsewhere)
+        try await wait { model.baseline?.accepted.isEmpty == true }
+        #expect(model.unseenElsewhere.isEmpty && model.baseline?.check?.unchecked == nil)
+    }
+
+    @Test("Case 12: an accepted table that is not listed any more is not said to be seen in part")
+    func anAcceptedTableIsNotListed() async throws {
+        let shop = try PinnedShop([orders, notes], driver: "sqlserver")
+        try shop.pin()
+        try shop.change(to: [wider, notes], day: 2)
+        let model = shop.model()
+        await model.refresh()
+        try await listed(model)
+        model.accept(model.open)
+        try await wait { model.isAccepted(orders.key) }
+        try shop.change(to: [notes], day: 3, seesEverything: false)
+        await model.refresh()
+        try await wait { model.compare?.outcome?.comparison.entries.contains { $0.id == orders.key && $0.target == nil } == true }
+        // It stands in the list with its answer, so it is not named above it.
+        #expect(model.isUnseen(orders.key) && model.unseenElsewhere.isEmpty)
+        #expect(SchemaBaselineText.notChecked(isAccepted: true, isGone: true).contains("does not list it"))
+        #expect(!SchemaBaselineText.notChecked(isAccepted: true, isGone: false).contains("does not list it"))
     }
 
     @Test("Case 12: after a failed pass, what is hidden since a lost right stays out of the open differences")
@@ -602,7 +713,7 @@ struct SchemaBaselinePictures {
 
     private func write(_ name: String, _ model: SchemaBaselineModel, selecting table: String? = nil) async throws {
         await model.refresh()
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(240)
         while let compare = model.compare, compare.phase != .done {
             guard ContinuousClock.now < deadline else {
                 Issue.record("no result for \(name)")

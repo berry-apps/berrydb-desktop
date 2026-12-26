@@ -19,6 +19,7 @@ struct DiagramTabTests {
     private func workspace(_ server: Server, driver: DriverID = .postgres) throws -> WorkspaceViewModel {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         vm.diagramConnections = Server.connections()
+        vm.diagramReader = DiagramReader(connections: vm.diagramConnections, limit: .seconds(600))
         vm.session = server.session(driver: driver)
         return vm
     }
@@ -67,7 +68,7 @@ struct DiagramTabTests {
     @Test func theDiagramAppearsInOneStep() async throws {
         let server = Server.shop()
         let loader = DiagramLoader(
-            .table(Server.object("orders")), session: server.session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object("orders")), session: server.session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
         )
         // A busy machine can take longer than a person is made to wait.
         let state = DiagramTabState(
@@ -171,7 +172,7 @@ struct DiagramTabTests {
         let slow = Server.shop()
         slow.ignore([.touching])
         let loader = DiagramLoader(
-            .table(Server.object("customers")), session: slow.session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object("customers")), session: slow.session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
         )
         let second = DiagramTabState(
             loader: loader, database: "shop", driver: .postgres, patience: .seconds(600), pasteboard: .withUniqueName()
@@ -745,7 +746,7 @@ struct DiagramTabTests {
         func drawing(tables count: Int) async throws -> DiagramDrawing {
             let loader = DiagramLoader(
                 .schema("public", name: "public", catalog: nil), session: Server.large(tables: count).session(),
-                reader: DiagramReader(connections: Server.connections())
+                reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
             )
             let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName())
             state.load()
@@ -844,7 +845,7 @@ struct DiagramTabTests {
         picture: @escaping @Sendable (DiagramDrawing) -> DiagramTabState.Picture = { DiagramTabState.picture(of: $0) }
     ) async throws -> DiagramTabState {
         let loader = DiagramLoader(
-            .table(Server.object(table)), session: server.session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object(table)), session: server.session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
         )
         let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: pasteboard, picture: picture)
         state.load()

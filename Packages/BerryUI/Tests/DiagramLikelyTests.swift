@@ -37,7 +37,7 @@ struct DiagramLikelyTests {
         _ server: Server = Server(tables: Server.shopTables, keys: []), joins: [DiagramJoin: Int]? = joins,
         exporter: DiagramExporter = DiagramExporter()
     ) async throws -> DiagramTabState {
-        let loader = DiagramLoader(Self.schema, session: server.session(), reader: DiagramReader(connections: Server.connections()))
+        let loader = DiagramLoader(Self.schema, session: server.session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600)))
         let state = DiagramTabState(
             loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName(), exporter: exporter,
             joinReader: { Server.joinReader(joins) }
@@ -78,7 +78,7 @@ struct DiagramLikelyTests {
     @Test func theHistoryIsReadOnceForChangesInARow() async throws {
         let (reads, joins) = (LockedCount(), Self.joins)
         let loader = DiagramLoader(
-            Self.schema, session: Server(tables: Server.shopTables, keys: []).session(), reader: DiagramReader(connections: Server.connections())
+            Self.schema, session: Server(tables: Server.shopTables, keys: []).session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
         )
         let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName(), joinReader: {
             {

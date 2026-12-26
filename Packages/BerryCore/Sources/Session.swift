@@ -106,11 +106,14 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
     /// and then calls `removeTemporaryFiles()` on the result. `mysqlClient`
     /// is the result of `ApprovedToolRun.mysqlClient()` for `.mysql` and nil
     /// for the other tools; it has no default so that a `.mysql` caller
-    /// cannot leave it out by accident.
+    /// cannot leave it out by accident. `database` is that of the
+    /// `ApprovedToolRun`, for `.mysql`: the connection can have left the
+    /// profile's, which nil stands for.
     public func cliInvocation(
         for executable: CLIExecutable,
         fileURL: URL,
         mysqlClient: MySQLClientFlavor?,
+        database: StatementDatabase? = nil,
         inheritedEnvironment: [String: String],
         clean: Bool = false,
         skipOwnershipAndPrivileges: Bool = false,
@@ -120,6 +123,7 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
             for: executable,
             fileURL: fileURL,
             mysqlClient: mysqlClient,
+            database: database,
             inheritedEnvironment: inheritedEnvironment,
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
@@ -138,6 +142,7 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
         for executable: CLIExecutable,
         fileURL: URL,
         mysqlClient: MySQLClientFlavor?,
+        database: StatementDatabase? = nil,
         inheritedEnvironment: [String: String],
         clean: Bool = false,
         skipOwnershipAndPrivileges: Bool = false,
@@ -149,6 +154,7 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
             for: executable,
             fileURL: fileURL,
             config: config,
+            database: executable == .mysql ? database : nil,
             mysqlClient: mysqlClient,
             tunnelLocalPort: tunnel?.localPort,
             inheritedEnvironment: inheritedEnvironment,

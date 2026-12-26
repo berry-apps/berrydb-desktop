@@ -32,16 +32,23 @@ public struct SchemaBaseline: Sendable, Equatable, Identifiable {
         let state: String?
         /// Whether the account saw everything then.
         let sawEverything: Bool?
+        /// What was ignored then, in a fixed order. A difference of another
+        /// kind was not shown. Nil in what an earlier version of the app wrote.
+        let ignored: [SchemaComparison.Ignorable]?
         /// Whether the last check could not see all of the object, and what it
         /// saw is as it was accepted. Nil for false. The answer is kept, and
         /// the object is not checked.
         public internal(set) var isUnseen: Bool?
 
-        init(_ key: SchemaObjectKey, mark: String, state: String? = nil, sawEverything: Bool? = nil) {
+        init(
+            _ key: SchemaObjectKey, mark: String, state: String? = nil, sawEverything: Bool? = nil,
+            ignored: Set<SchemaComparison.Ignorable>? = nil
+        ) {
             (database, name, kind) = (key.database, key.name, key.kind)
             self.mark = mark
             self.state = state
             self.sawEverything = sawEverything
+            self.ignored = ignored?.sorted { $0.rawValue < $1.rawValue }
         }
 
         func unseen(_ isUnseen: Bool) -> Accepted {

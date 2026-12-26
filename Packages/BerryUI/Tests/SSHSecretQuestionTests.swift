@@ -29,7 +29,7 @@ private let hasKeychain: Bool = {
 }()
 
 @MainActor
-@Suite("SSH passwords asked for in the workspace", .timeLimit(.minutes(3)))
+@Suite("SSH passwords asked for in the workspace", .timeLimit(.minutes(5)))
 struct SSHSecretQuestionTests {
     private let knownHosts = KnownHostsStore(
         fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)"))
@@ -121,6 +121,48 @@ struct SSHSecretQuestionTests {
         #expect(vm.sshSecretQuestion == nil)
         vm.disconnect()
         await third.close()
+    }
+
+    /// A second window through the same SSH server uses its open
+    /// connection. Once that is gone the question comes in the window that
+    /// connects, and the answer leads to the database of that window.
+    @Test func theWindowOfAnotherDatabaseKeepsItThroughTheQuestion() async throws {
+        let store = TemporaryStoreFile(), databases = StubDatabaseServer()
+        defer { store.remove() }
+        let server = try await LoopbackSSHServer.start()
+        func window() throws -> (WorkspaceViewModel, ConnectionProfile) {
+            let (vm, _) = try workspace(.postgres, through: server, store: store)
+            vm.intelligenceEntitled = false
+            vm.connectionManager = ConnectionManager(knownHosts: knownHosts, driverType: { _ in StubDatabaseDriver.self })
+            vm.metadataConnections = MetadataConnections(driverType: { _ in StubDatabaseDriver.self })
+            var profile = try #require(vm.profiles.first)
+            profile.name = databases.name
+            profile.database = "shop"
+            vm.save(profile: profile, secrets: ConnectionSecrets())
+            return (vm, profile)
+        }
+        let (other, profile) = try window()
+        let target = DatabaseWorkspaceTarget(profileID: profile.id, database: "archive")
+
+        await other.connectDatabaseWorkspace(target)
+        let question = try #require(other.sshSecretQuestion)
+        #expect(other.session == nil && other.disconnectedTarget == target && databases.openedDatabases.isEmpty)
+        other.continueSSH(try #require(other.answer(question, with: LoopbackSSHServer.password)))
+        try await until { await MainActor.run { other.session != nil && !other.isConnecting } }
+        #expect(other.otherDatabase == "archive" && databases.openedDatabases.first == "archive")
+
+        // The connection's own window joins the sign-in of the other one.
+        let signIns = server.signInRequests
+        let own = try WorkspaceViewModel(storePath: store.path)
+        own.intelligenceEntitled = false
+        own.secretReader = other.secretReader
+        own.connectionManager = other.connectionManager
+        await own.connect(profile: profile)
+        #expect(own.sshSecretQuestion == nil && own.session != nil, "\(own.errorMessage ?? "no message")")
+        #expect(server.signInRequests == signIns)
+        own.disconnect()
+        other.disconnect()
+        await server.close()
     }
 
     /// The question comes for every kind of database, when connecting and in

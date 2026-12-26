@@ -58,7 +58,7 @@ struct IconNameTests {
             NSApplication.shared.perform(setValue, with: false, with: isAsking)
         }
         var elements: [Element] = []
-        for _ in 0..<2_000 {
+        for _ in 0..<30_000 {
             host.layoutSubtreeIfNeeded()
             elements = Self.elements(below: host)
             if isDone(elements) { return elements }
@@ -131,7 +131,7 @@ struct IconNameTests {
         let table = TableTabState(object: SchemaObject(kind: .table, name: "t"))
         let loader = DiagramLoader(
             .table(DiagramServer.object("hub")), session: DiagramServer.hub(children: 1).session(),
-            reader: DiagramReader(connections: DiagramServer.connections())
+            reader: DiagramReader(connections: DiagramServer.connections(), limit: .seconds(600))
         )
         let diagram = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName())
         let places: [(String, AnyView, automatic: Bool)] = [

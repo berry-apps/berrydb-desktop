@@ -107,7 +107,7 @@ final class ReviewChangesSheetModel: Identifiable {
         self.cancelHint = cancelHint
         self.session = session
         self.fileName = fileName
-        target = WriteTarget(session: session)
+        target = WriteTarget(session: session, running: statements.map(\.sql))
         level = QueryService.level(of: statements.map(\.sql), on: session)
         savedSoFar = progress
         self.keepsPart = keepsPart
@@ -137,7 +137,7 @@ final class ReviewChangesSheetModel: Identifiable {
         explanation = nil
         self.session = session
         self.fileName = fileName
-        target = WriteTarget(session: session)
+        target = WriteTarget(session: session, running: content.statements.map(\.sql))
         level = QueryService.level(of: content.statements.map(\.sql), on: session)
         savedSoFar = { nil }
         self.keepsPart = keepsPart

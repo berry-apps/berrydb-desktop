@@ -21,18 +21,30 @@ public actor SwitchingConnection: DatabaseSwitching, TransactionStateReporting {
     public nonisolated let objectNamesCarryDatabase: Bool
     public private(set) var sent: [Statement] = []
     private var current: String
-    private let tables: [String: [String]]
+    private var tables: [String: [String]]
+    private let databases: @Sendable () throws -> [DatabaseInfo]
     private var isInTransaction = false
     /// Databases to move to, one after each half of a list.
     private var movesDuringLists: [String] = []
 
     /// `tables` holds the names of each database's tables; `current` is the
-    /// database the connection starts in.
-    public init(_ tables: [String: [String]], current: String, objectNamesCarryDatabase: Bool = false) {
+    /// database the connection starts in. `databases` is what the server
+    /// answers when it is asked for its databases.
+    public init(
+        _ tables: [String: [String]], current: String, objectNamesCarryDatabase: Bool = false,
+        databases: @escaping @Sendable () throws -> [DatabaseInfo] = { [] }
+    ) {
         self.tables = tables
         self.current = current
         self.objectNamesCarryDatabase = objectNamesCarryDatabase
+        self.databases = databases
     }
+
+    /// Takes the tables of a database away, as a drop on another connection
+    /// does.
+    public func drop(_ database: String) { tables[database] = nil }
+
+    fileprivate func listDatabases() throws -> [DatabaseInfo] { try databases() }
 
     /// Moves the connection halfway through each of the next lists, as a
     /// `USE` between two of its queries does.
@@ -109,7 +121,7 @@ private struct SwitchingIntrospector: Introspector {
     let connection: SwitchingConnection
     let database: String?
 
-    func databases() -> [DatabaseInfo] { [] }
+    func databases() async throws -> [DatabaseInfo] { try await connection.listDatabases() }
 
     func objects(in _: String?) async throws -> [SchemaObject] {
         let names = try await connection.list(half: 0, in: database) + connection.list(half: 1, in: database)

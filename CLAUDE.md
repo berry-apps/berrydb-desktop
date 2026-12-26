@@ -124,6 +124,10 @@ release.
 - When a library must be patched before upstream accepts the fix, fork it
   into the project owner's GitHub account or organisation, pin it by
   commit, and read the whole diff before every update.
+- Such a fork carries only changes written for this project. A pull request
+  by somebody else that upstream has not accepted does not go in, and its
+  code is not copied: write the fix from the public standard and the
+  library's documentation.
 
 ## Workarounds for upstream bugs
 

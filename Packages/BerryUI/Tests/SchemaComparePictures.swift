@@ -30,7 +30,7 @@ struct SchemaComparePictures {
     ) async throws {
         if compares {
             model.compare()
-            let deadline = ContinuousClock.now + .seconds(60)
+            let deadline = ContinuousClock.now + .seconds(240)
             while model.isRunning, model.progress.isEmpty {
                 guard ContinuousClock.now < deadline else {
                     Issue.record("no result for \(name)")

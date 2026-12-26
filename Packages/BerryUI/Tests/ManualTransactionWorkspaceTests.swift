@@ -126,7 +126,7 @@ struct ManualTransactionWorkspaceTests {
     /// edit the grid shows as applied. The trigger fails the statement the
     /// way SQLite's ROLLBACK conflict resolution does
     /// (https://www.sqlite.org/lang_createtrigger.html#raise).
-    @Test(.timeLimit(.minutes(3)))
+    @Test(.timeLimit(.minutes(5)))
     func aTransactionTheServerEndedTakesTheEditOutOfTheGrid() async throws {
         try await withGrid { workspace, session, grid in
             try await run(
@@ -148,7 +148,7 @@ struct ManualTransactionWorkspaceTests {
         for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}
     }
 
-    @Test(.timeLimit(.minutes(3)))
+    @Test(.timeLimit(.minutes(5)))
     func aRollbackTypedInTheEditorTakesTheEditOutOfTheGrid() async throws {
         try await withGrid { workspace, session, grid in
             #expect(await workspace.transaction.begin(session: session))
@@ -164,7 +164,7 @@ struct ManualTransactionWorkspaceTests {
     /// Going back to a savepoint leaves the edit before it applied and the
     /// transaction open, so the ROLLBACK that ends it has to reach the grid
     /// too.
-    @Test(.timeLimit(.minutes(3)))
+    @Test(.timeLimit(.minutes(5)))
     func eachRollbackTypedInTheEditorReachesTheGrid() async throws {
         try await withGrid { workspace, session, grid in
             #expect(await workspace.transaction.begin(session: session))
@@ -185,7 +185,7 @@ struct ManualTransactionWorkspaceTests {
 
     /// The banner's failure is about the transaction that ended, so it goes
     /// once another one is open.
-    @Test(.timeLimit(.minutes(3)))
+    @Test(.timeLimit(.minutes(5)))
     func theBannerDropsItsFailureOnceAnotherTransactionOpens() async throws {
         try await withGrid { workspace, session, _ in
             let transaction = workspace.transaction

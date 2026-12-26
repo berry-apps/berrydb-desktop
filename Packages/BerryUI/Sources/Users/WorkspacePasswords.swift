@@ -92,10 +92,11 @@ extension WorkspaceViewModel {
     }
 
     /// The same for the windows of MongoDB, whose settings are those of the
-    /// saved connection.
-    private static func useInOpenWindows(_ password: String, for account: SignInAccount, keptIn scope: DataSourceAccountScope?) {
+    /// saved connection. Which database a window works in does not matter:
+    /// `SignInAccount` names the one that keeps the account.
+    private static func useInOpenDataSources(_ password: String, for account: SignInAccount) {
         for workspace in openWorkspaces.allObjects {
-            guard let connection = workspace.dataSourceSession?.connection, connection.accountScope == scope,
+            guard let connection = workspace.dataSourceSession?.connection,
                   connection.signsIn(as: account.username), let config = workspace.openProfile?.makeConfig(password: nil),
                   SignInAccount(config) == account
             else { continue }
@@ -112,7 +113,7 @@ extension WorkspaceViewModel {
         let config = openProfile?.makeConfig(password: nil)
         var wanted = config.map(SignInAccount.init)
         wanted?.username = username
-        let account = wanted, scope = session.connection.accountScope
+        let account = wanted
         let exposure = config.flatMap(PasswordText.exposure)
         return PasswordChangeModel(
             accountText: username, isOwn: isOwn,
@@ -129,7 +130,7 @@ extension WorkspaceViewModel {
                     of: username, to: password, on: session, presenter: presenter
                 )
                 if outcome == .changed, let account {
-                    await WorkspaceViewModel.useInOpenWindows(password, for: account, keptIn: scope)
+                    await WorkspaceViewModel.useInOpenDataSources(password, for: account)
                 }
                 return outcome
             }

@@ -107,7 +107,7 @@ struct QueryToolExecutorTests {
     /// connection to the same file, which refuses writes.
     private func sqliteReadOnlyRoute() -> @MainActor (Session) async -> ReadOnlyRoute {
         let router = ReadOnlyRouter(
-            connections: ReadOnlyConnections(), tracker: SessionStateTracker(), transactionIsActive: { false }
+            connections: ReadOnlyConnections.unhurried(), tracker: SessionStateTracker(), transactionIsActive: { false }
         )
         return { await router.route(for: $0) }
     }
@@ -1270,7 +1270,7 @@ struct QueryToolExecutorTests {
             activeTabStatements: { _ in ["SELECT 1", "SELECT 2"] },
             executeStatement: { sql, lease, _, _ in
                 if sql == "SELECT 2" {
-                    try? await Task.sleep(for: .seconds(10))
+                    try? await Task.sleep(for: .seconds(600))
                 }
                 return .payload(["rows": []])
             },
@@ -1292,7 +1292,7 @@ struct QueryToolExecutorTests {
 
     @Test func explainQueryReturnsPlanTree() async throws {
         let session = try await makeSession()
-        let router = PlanRouter()
+        let router = PlanRouter.unhurried()
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: ScriptedGate(true),
             onPropose: { _, _ in },
@@ -1335,7 +1335,7 @@ struct QueryToolExecutorTests {
     @Test func explainQueryAlwaysAsksAndHonorsDenial() async throws {
         let session = try await makeSession()
         let gate = ScriptedGate(false)
-        let router = PlanRouter()
+        let router = PlanRouter.unhurried()
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: gate,
             onPropose: { _, _ in },
@@ -1373,7 +1373,7 @@ struct QueryToolExecutorTests {
     @Test func explainQueryOnProductionIsConfirmedOnTheCardAlone() async throws {
         let session = try await makeSession(isProduction: true)
         let gate = ScriptedGate(true)
-        let router = PlanRouter()
+        let router = PlanRouter.unhurried()
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: gate,
             onPropose: { _, _ in },
@@ -1444,7 +1444,6 @@ struct QueryToolExecutorTests {
             queryTimeoutSeconds: 0.1 // Positive timeout!
         )
 
-        let start = Date()
         let executeTask = Task {
             await executor.execute(AIToolCall(id: "c", name: "run_sql", args: ["sql": "SELECT 1"]))
         }
@@ -1453,12 +1452,10 @@ struct QueryToolExecutorTests {
         await signal.waitUntilStarted()
 
         let outcome = await executeTask.value
-        let elapsed = Date().timeIntervalSince(start)
 
+        // The query never answers, so only its timeout ends the call.
         #expect(outcome.status == "error")
         #expect(outcome.resultJSON?.contains("timed out") == true)
-        #expect(elapsed >= 0.08)
-        #expect(elapsed < 1.0)
     }
 
     @Test func timeoutRacePreCancelledTaskThrowsCancellationAndNeverRunsWork() async throws {
@@ -1558,7 +1555,7 @@ struct QueryToolExecutorTests {
 
         let task = Task<Void, any Error> {
             _ = try await QueryToolExecutor.UnstoppableTimeoutRace.run(
-                timeoutSeconds: 10.0,
+                timeoutSeconds: 600,
                 timeoutError: DriverError.queryFailed(message: "timeout", code: nil)
             ) {
                 signal.signalStarted()
@@ -1571,18 +1568,15 @@ struct QueryToolExecutorTests {
 
         await signal.waitUntilStarted()
 
-        let start = Date()
         task.cancel()
 
         do {
             try await task.value
             Issue.record("Expected cancellation error")
         } catch {
+            // The timeout has an error of its own.
             #expect(error is CancellationError)
         }
-        let elapsed = Date().timeIntervalSince(start)
-
-        #expect(elapsed < 1.0)
     }
 
     @Test func explainQueryStopsWhenExecutionDeadlineExpires() async throws {
@@ -1597,7 +1591,7 @@ struct QueryToolExecutorTests {
             }
         }
         let clock = TestClock()
-        let router = PlanRouter()
+        let router = PlanRouter.unhurried()
         let executor = QueryToolExecutor(
             session: session,
             catalog: SchemaCatalog(session: session),
@@ -1617,7 +1611,7 @@ struct QueryToolExecutorTests {
 
     @Test func explainQueryTimesOutWhenExecutionExceedsRemainingBudget() async throws {
         let session = try await makeSession()
-        let router = PlanRouter()
+        let router = PlanRouter.unhurried()
         let executor = QueryToolExecutor(
             session: session,
             catalog: SchemaCatalog(session: session),

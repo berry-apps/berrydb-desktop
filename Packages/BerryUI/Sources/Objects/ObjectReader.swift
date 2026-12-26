@@ -56,7 +56,9 @@ actor ObjectConnections {
     /// word, and so does a server while the Mac sleeps; the first read would
     /// then wait for its whole time limit.
     private let checkAfter: Duration
-    private static let checkLimit: Duration = .seconds(3)
+    private let checkLimit: Duration
+    /// The most one read, or the opening of the connection for it, may take.
+    private let readLimit: Duration
 
     nonisolated let reads: MetadataConnections
     nonisolated let counts: MetadataConnections
@@ -72,14 +74,17 @@ actor ObjectConnections {
 
     init(
         reads: MetadataConnections = MetadataConnections(), counts: MetadataConnections = MetadataConnections(),
-        countLimit: Duration = .seconds(1), checkAfter: Duration = .seconds(60)
+        countLimit: Duration = .seconds(1), checkAfter: Duration = .seconds(60), checkLimit: Duration = .seconds(3),
+        readLimit: Duration = MetadataConnections.statementTimeout
     ) {
         self.countLimit = countLimit
         self.checkAfter = checkAfter
+        self.checkLimit = checkLimit
+        self.readLimit = readLimit
         self.reads = reads
         self.counts = counts
-        reader = DiagramReader(connections: reads)
-        counter = DiagramReader(connections: counts)
+        reader = DiagramReader(connections: reads, limit: readLimit)
+        counter = DiagramReader(connections: counts, limit: readLimit)
     }
 
     /// False where only the session's own connection can read: a database in
@@ -90,10 +95,10 @@ actor ObjectConnections {
         if let last = refused[session.id], last.duration(to: .now) < Self.retryAfter { return false }
         await waitForRelease()
         do {
-            let connection = try await reads.connection(for: session, within: MetadataConnections.statementTimeout)
+            let connection = try await reads.connection(for: session, within: readLimit)
             if await !stillAnswers(connection) {
                 await reads.abandon(sessionID: session.id)
-                _ = try await reads.connection(for: session, within: MetadataConnections.statementTimeout)
+                _ = try await reads.connection(for: session, within: readLimit)
             }
             refused[session.id] = nil
             return true
@@ -113,7 +118,7 @@ actor ObjectConnections {
         // One caller asks.
         idleSince = nil
         do {
-            return try await DiagramReader.answer(within: Self.checkLimit) { await connection.ping() }
+            return try await DiagramReader.answer(within: checkLimit) { await connection.ping() }
         } catch {
             // A caller that was cancelled has not learned anything.
             return error is CancellationError

@@ -147,11 +147,15 @@ enum SchemaCompareText {
 
     /// What the comparison found, in one line. It says "no differences"
     /// without more only when nothing is in doubt; `doubts` has the reasons.
-    static func summary(of comparison: SchemaComparison) -> String {
+    ///
+    /// - Parameter countsDifferences: false beside a baseline, whose own line
+    ///   gives how many differ. That leaves out the accepted ones.
+    static func summary(of comparison: SchemaComparison, countsDifferences: Bool = true) -> String {
         let count = comparison.entries.count
         let differences = comparison.differences
         if count == 0 { return L("Neither side has a table or view that its account can see.") }
         if comparison.isClean { return L("No differences. Tables and views compared: \(count).") }
+        if differences > 0, !countsDifferences { return L("Tables and views compared: \(count).") }
         guard differences == 0 else { return L("Tables and views that differ: \(differences) of \(count).") }
         guard comparison.isWholeRecord else { return L("No differences in what could be compared.") }
         // Everything that was listed is the same, and more can be there.

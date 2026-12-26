@@ -185,9 +185,33 @@ struct PlanComparisonViewTests {
         #expect(try library.load(saves[1]).plan == plan())
         #expect(PlanComparisonText().save(saves[0]).hasSuffix(" · Measured · 20 ms"))
         #expect(PlanComparisonText().save(saves[1]).hasSuffix(" · Estimated · before"))
+        #expect(saves.map(\.databaseName) == ["shop", "shop"] && saves.map(\.isDatabaseKnown) == [true, true])
+        #expect(PlanComparisonText().save(saves[1]).contains(" · shop · "))
+        var unnamed = saves[1]
+        (unnamed.databaseName, unnamed.isDatabaseKnown) = (nil, nil)
+        #expect(PlanComparisonText().save(unnamed).contains(" · Database not recorded · "))
+        #expect(!PlanComparisonText().save(unnamed, hasDatabases: false).contains("not recorded"))
         #expect(library.saves(of: plan(statement: "SELECT 1")).isEmpty)
         // Of another connection.
         #expect(self.library(library.store).saves(of: plan()).isEmpty)
+    }
+
+    /// A save of an earlier version does not name its database.
+    @Test func theListMissesADatabaseOnlyWhereTheEngineHasThem() throws {
+        let store = try BerryStore(path: ":memory:")
+        for driverID in ["sqlite", "mysql"] {
+            let profile = ConnectionProfile(driverID: driverID, name: driverID)
+            try store.save(profile)
+            try store.saveQueryReplaySnapshot(QueryReplaySnapshotRecord(
+                profileID: profile.id, queryHash: driverID, sql: Self.sql, ts: Date(timeIntervalSince1970: 1_766_400_000),
+                durationMS: 0, planKind: .estimated, keptPlan: "{}", isPlanOnly: true
+            ))
+        }
+        let model = SavedPlansModel(openStore: { store })
+        model.load()
+        let missing: [String] = model.records.map { model.line(of: $0) }.filter { $0.contains("Database not recorded") }
+        #expect(model.records.count == 2 && missing.count == 1)
+        #expect(missing.first?.hasPrefix("mysql · ") == true)
     }
 
     @Test func whatIsNotSaved() throws {
@@ -344,6 +368,47 @@ struct PlanComparisonViewTests {
         let shown = ComparedPlan(plan: saves.after.plan, place: .shown)
         let unsaved = await library.schemaChanges(between: saves.before, and: shown, tables: tables)
         #expect(unsaved?.entries == nil)
+    }
+
+    /// Tables of the same names are in another database too.
+    @Test func theSchemaHistoryIsOfTheConnectionsOwnDatabase() async throws {
+        for (own, user, recorded, isShown) in [
+            ("shop", "ada", "shop", true), ("live", "ada", "shop", false),
+            // Saved without a name: the server takes the user's.
+            (nil, "shop", "shop", true), (nil, "ada", "shop", false),
+            // The plan of an earlier version, which left the name out too.
+            (nil, "ada", nil, true), ("shop", "ada", nil, false),
+        ] as [(String?, String, String?, Bool)] {
+            let store = try BerryStore(path: ":memory:")
+            let profile = ConnectionProfile(driverID: "postgres", name: "Shop", username: user, database: own)
+            try store.save(profile)
+            let library = self.library(store, profile.id)
+            var saves = try savesAroundAnIndex(library)
+            saves.before.plan.database = recorded
+            saves.after.plan.database = recorded
+            let tables = try await self.reading(saves.before, saves.after).tables
+            let changes = await library.schemaChanges(between: saves.before, and: saves.after, tables: tables)
+            #expect((changes != nil) == isShown, "\(own ?? "-"), \(user), \(recorded ?? "-")")
+        }
+    }
+
+    @Test func aPlanNamesTheDatabaseItWasMadeIn() throws {
+        func database(_ driver: DriverID, saved: String?, announced: String? = nil) throws -> String? {
+            let connection = RecordedConnection(matching: .contains)
+            connection.announceDatabase(announced)
+            let session = Session(
+                id: UUID(), profileID: nil, isProduction: false,
+                config: ConnectionConfig(driver: driver, name: "Shop", username: "ada", database: saved),
+                connection: connection, capabilities: Capabilities(), dialect: TestSQLDialect(),
+                driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+            )
+            return try #require(KeptPlan(plan().raw, of: Self.sql, on: session, version: nil, takenAt: Date())).database
+        }
+        #expect(try database(.postgres, saved: "shop") == "shop")
+        #expect(try database(.postgres, saved: nil) == "ada")
+        #expect(try database(.mysql, saved: "shop", announced: "archive") == "archive")
+        // Not the saved one, which the connection can have left.
+        #expect(try database(.mysql, saved: "shop") == nil)
     }
 
     // MARK: In an editor tab

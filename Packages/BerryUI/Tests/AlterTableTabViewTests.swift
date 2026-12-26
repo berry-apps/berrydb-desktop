@@ -54,7 +54,7 @@ struct AlterTableTabViewTests {
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
         var texts: Set<String> = []
-        for _ in 0..<100 {
+        for _ in 0..<7_500 {
             host.layoutSubtreeIfNeeded()
             texts = Self.fieldTexts(in: host)
             if shown.isSubset(of: texts), hidden.isDisjoint(with: texts) { break }

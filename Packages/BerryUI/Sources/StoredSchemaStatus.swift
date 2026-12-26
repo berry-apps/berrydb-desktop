@@ -10,6 +10,8 @@ struct StoredSchemaStatus: Equatable, Sendable {
         /// `hasSchemas` tells whether there are schemas to choose from.
         case saved(hasSchemas: Bool)
         case production, unsaved
+        /// The window shows another database than the connection's own.
+        case otherDatabase
         /// The app reads no schema of this kind of database.
         case notCovered
         case notOpen
@@ -19,7 +21,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case neverRead, reading, current
         /// The last read did not complete; nil when the cause is not known.
         case stopped(HarvestErrorCode?)
-        case tooManyTables, production, unsaved, notCovered, notConnected
+        case tooManyTables, production, unsaved, otherDatabase, notCovered, notConnected
     }
 
     /// What a person can do about it. Never one that cannot succeed.
@@ -48,6 +50,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case .notOpen: .notConnected
         case .notCovered: .notCovered
         case .unsaved: .unsaved
+        case .otherDatabase: .otherDatabase
         case .production: .production
         case .saved where isReading: .reading
         case .saved(let hasSchemas): Self.situation(of: state, hasSchemas: hasSchemas)
@@ -68,7 +71,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case .neverRead, .stopped: [.read]
         case .tooManyTables: [.chooseSchemas]
         case .production: hasCopy ? [.deleteCopy] : []
-        case .reading, .current, .unsaved, .notCovered, .notConnected: []
+        case .reading, .current, .unsaved, .otherDatabase, .notCovered, .notConnected: []
         }
     }
 
@@ -83,7 +86,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case .stopped(let code) where checkedAt != nil: L("The last attempt failed: \(SchemaCheckNote.reason(.failed(code))).")
         case .stopped(let code) where objectCount > 0:
             L("The schema was read only in part: \(SchemaCheckNote.reason(.failed(code))).")
-        case .neverRead, .stopped, .tooManyTables, .production, .unsaved, .notCovered, .notConnected: explanation
+        case .neverRead, .stopped, .tooManyTables, .production, .unsaved, .otherDatabase, .notCovered, .notConnected: explanation
         }
         guard situation != .current, let age else { return said }
         return situation == .reading ? said + " " + age : age + " " + said
@@ -99,6 +102,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case .tooManyTables: L("Too many tables")
         case .production: L("Production connection")
         case .unsaved: L("This connection is not saved")
+        case .otherDatabase: L("Only for the connection's own database")
         case .notCovered: L("Not available for this database")
         case .notConnected: L("No connection")
         }
@@ -113,6 +117,8 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case .tooManyTables: L("This database has more than 20,000 tables. Choose which schemas to read.")
         case .production: L("BerryDB does not read or update the stored schema of a production connection.")
         case .unsaved: L("Save the connection to use this screen.")
+        case .otherDatabase:
+            L("BerryDB keeps a copy of the schema only for the database that is saved in the connection. To use this screen here, save a connection to this database.")
         case .notCovered: L("This screen does not support this kind of database.")
         case .notConnected: L("Open a connection to use this screen.")
         }
@@ -128,7 +134,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case .neverRead: "tray"
         case .stopped, .tooManyTables: "exclamationmark.triangle"
         case .production: "lock"
-        case .unsaved, .notCovered: "info.circle"
+        case .unsaved, .otherDatabase, .notCovered: "info.circle"
         case .notConnected: "bolt.slash"
         }
     }
@@ -170,7 +176,7 @@ struct StoredSchemaFrame<Content: View>: View {
             Button(L("Delete"), role: .destructive) { panel.perform(.deleteCopy) }
             Button(L("Cancel"), role: .cancel) {}
         } message: {
-            Text(L("The recorded schema changes are deleted with it. A pinned schema baseline stays until it is removed in its own tab. Nothing changes in the database."))
+            Text(L("The recorded schema changes are deleted with it. A pinned schema baseline stays, with the definitions of the differences accepted in it, until it is removed in its own tab. Nothing changes in the database."))
         }
     }
 

@@ -20,20 +20,23 @@ public actor ProcessMCPServerConnection: MCPServerConnection {
     /// Set once stdout reaches EOF: no response can arrive after that.
     private var outputClosed = false
     private var outputReads: AsyncStream<Data>.Continuation?
+    private let requestTimeout: Duration
 
     public init(manifest: MCPServerManifest) {
         self.init(manifest: manifest, outputPipe: Pipe())
     }
 
-    init(manifest: MCPServerManifest, outputPipe: Pipe) {
+    /// `requestTimeout` is how long the server may take to answer a request.
+    init(manifest: MCPServerManifest, outputPipe: Pipe, requestTimeout: Duration = .seconds(30)) {
         serverID = manifest.id
+        self.requestTimeout = requestTimeout
         self.manifest = manifest
         outPipe = outputPipe
         // Writing to a pipe that no process reads raises SIGPIPE, and the app
         // keeps that signal's default action, which terminates it. A standalone
         // check on macOS 26.6 exited with status 141 when it wrote to the stdin
         // of a child that had already exited. With F_SETNOSIGPIPE (fcntl(2)) the
-        // write fails with EPIPE instead, and request(method:params:timeout:)
+        // write fails with EPIPE instead, and request(method:params:)
         // reports that error for the one request.
         _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
     }
@@ -168,7 +171,7 @@ public actor ProcessMCPServerConnection: MCPServerConnection {
         timeoutTasks.removeAll()
     }
 
-    private func request(method: String, params: [String: Any], timeout: Duration = .seconds(30)) async throws -> JSONRPC.Response {
+    private func request(method: String, params: [String: Any]) async throws -> JSONRPC.Response {
         guard !outputClosed else { throw MCPError.notRunning }
         nextID += 1
         let id = nextID
@@ -188,10 +191,10 @@ public actor ProcessMCPServerConnection: MCPServerConnection {
                 return
             }
             // Resolve whichever comes first: a matching response (ingest) or timeout.
-            timeoutTasks[id] = Task { [weak self] in
+            timeoutTasks[id] = Task { [weak self, requestTimeout] in
                 // nanoseconds, not Task.sleep(for:) — see AISession.swift's
                 // Duration.berryNanoseconds doc comment for why.
-                try? await Task.sleep(nanoseconds: timeout.berryNanoseconds)
+                try? await Task.sleep(nanoseconds: requestTimeout.berryNanoseconds)
                 guard !Task.isCancelled else { return }
                 await self?.fail(id: id, with: MCPError.timedOut)
             }

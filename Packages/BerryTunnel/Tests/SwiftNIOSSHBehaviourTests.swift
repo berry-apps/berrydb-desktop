@@ -17,7 +17,7 @@ import Testing
 /// one of them fails here before the tunnel code that no longer works around
 /// it misbehaves. The test of the defect is a known issue, which fails once
 /// the pinned revision no longer has it and names the workaround to remove.
-@Suite("swift-nio-ssh behaviour the tunnel relies on", .timeLimit(.minutes(1)))
+@Suite("swift-nio-ssh behaviour the tunnel relies on", .timeLimit(.minutes(5)))
 struct SwiftNIOSSHBehaviourTests {
     /// A CHANNEL_EOF sent after the server's own is accepted, so
     /// `GlueHandler` can end a channel's output without first taking the
@@ -226,7 +226,7 @@ private func hop(port: Int, knownHosts: KnownHostsStore = makeIsolatedKnownHosts
 /// only ends a wait that would otherwise never end: on a 3-vCPU CI runner,
 /// with the whole suite in one process, the work a condition waits for can
 /// itself wait 40 s or more for a thread of the cooperative pool.
-private func waitUntil(timeout: Duration = .seconds(150), _ condition: () -> Bool) async throws {
+private func waitUntil(timeout: Duration = .seconds(240), _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))

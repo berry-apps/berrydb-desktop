@@ -295,6 +295,33 @@ struct SchemaScriptTests {
         }
     }
 
+    private static let defaultsOfPostgres: [(String, [String])] = [
+        ("new_id()", ["new_id"]), ("app.new_id()", []), ("now()", []), ("'a'::character varying(20)", []), ("(1.5)::numeric(10,2)", []),
+        (#"("NewId"())::text"#, ["NewId"]), ("'new_id()'::text", []),
+        ("COALESCE(new_id(), 'a'::text)", ["new_id"]), ("(CURRENT_TIMESTAMP(3))::text", []),
+    ]
+
+    @Test("Case 4: a function of a recorded default is named when its schema is not recorded", arguments: defaultsOfPostgres)
+    func aRecordedFunctionOfPostgres(value: String, names: [String]) throws {
+        let id = Compared.column("id"), code = Compared.column("code", "text", default: value)
+        let one = [Compared.table("adds", [id, code]), Compared.table("differs", [code]), Compared.table("new", [id, code])]
+        let other = [Compared.table("adds", [id]), Compared.table("differs", [Compared.column("code", "text")])]
+        for origin in [SchemaSnapshot.Origin.history, .server] {
+            var source = Compared.snapshot(.postgres, one)
+            source.origin = origin
+            let target = Compared.snapshot(.postgres, other)
+            let builder = SchemaScriptBuilder(
+                comparison: try SchemaComparison(source: source, target: target), source: source, target: target, driver: .postgres,
+                dialect: PostgresDialect()
+            )
+            #expect(builder.items.count == 3)
+            for item in builder.items {
+                let script = try #require(builder.script(for: [item.id], read: read(other)))
+                #expect(script.left.isEmpty && builder.functionsWithoutSchema(in: script) == (origin == .history ? names : []), "\(item.id)")
+            }
+        }
+    }
+
     @Test("Case 4: a table that was not read is not removed, as it could not come back") func removingWhatWasNotRead() throws {
         let builder = try compare([], [Compared.table("orders", [], unread: .noAnswer)])
         #expect(try item(builder, "orders", .object, .drop).obstacle == .notRead(nil))
@@ -449,9 +476,27 @@ struct SchemaScriptTests {
         let chosen = Set(builder.items.map(\.id))
         #expect(Set(chosen.map(\.object.name)) == ["orders", "old"] && builder.items.count == 2, "\(chosen)")
         #expect(builder.isCurrent(now, for: chosen))
+        let changed = table("orders", type, ["chosen"], more: [Compared.column("other", "int", nullable: true)])
+        #expect(!builder.isCurrent([changed, now[1]], for: chosen))
         let removal = try item(builder, "old", .object, .drop)
         let script = try #require(builder.script(for: [removal.id], read: [:]))
         #expect(script.wayBack.first?.sql.contains(type) == true, "\(script.wayBack.map(\.sql))")
+    }
+
+    @Test("Case 9: a target beside a file is current until it changes") func aTargetBesideAFile() throws {
+        func orders(_ type: String) -> SchemaSnapshot.Object { Compared.table("orders", in: "dbo", [Compared.column("code", type)]) }
+        let file = try SchemaFile.snapshot(from: SchemaFile.data(of: Compared.snapshot(.sqlserver, [orders("nvarchar(80)")])))
+        var read = orders("nvarchar(40)")
+        read.listed = orders("nvarchar").definition
+        let target = Compared.snapshot(.sqlserver, [read])
+        let builder = SchemaScriptBuilder(
+            comparison: try SchemaComparison(source: file, target: target), source: file, target: target, driver: .sqlserver,
+            dialect: SQLServerDialect()
+        )
+        let chosen = Set(builder.items.map(\.id))
+        #expect(chosen.count == 1)
+        #expect(builder.isCurrent([orders("nvarchar(40)")], for: chosen))
+        #expect(!builder.isCurrent([orders("nvarchar(60)")], for: chosen))
     }
 
     @Test("Case 10: nothing chosen gives no script") func nothingChosen() throws {
@@ -654,12 +699,12 @@ struct SchemaScriptTests {
         #expect(withDefault == [[]])
     }
 
-    @Test("Case 8: a way back that the server refuses is not whole") func aWayBackThatNeedsACast() throws {
+    @Test("Case 8: a way back that the server refuses is told apart from one without a statement") func aWayBackThatNeedsACast() throws {
         func orders(_ type: String) -> [SchemaSnapshot.Object] { [Compared.table("orders", [Compared.column("code", type)])] }
-        for (old, new, isPartial) in [("integer", "text", true), ("integer", "bigint", false), ("text", "integer", false)] {
+        for (old, new, isRefused) in [("integer", "text", true), ("integer", "bigint", false), ("text", "integer", false)] {
             let builder = try compare(orders(new), orders(old))
             let script = try #require(builder.script(for: builder.usual, read: read(orders(old))))
-            #expect(script.wayBack.count == 1 && script.isWayBackPartial == isPartial, "\(old) \(new)")
+            #expect(script.wayBack.count == 1 && !script.isWayBackPartial && script.needsCastOnWayBack == isRefused, "\(old) \(new)")
         }
     }
 

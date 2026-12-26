@@ -63,6 +63,27 @@ struct SchemaScriptSQLiteTests {
         }
     }
 
+    @Test("Case 13: a key with a name of its own is linked to its own statement alone") func whoseStatementANamedKeyIs() async throws {
+        func tables(_ rule: String) -> [String] {
+            [
+                "CREATE TABLE buyer (id INTEGER PRIMARY KEY)",
+                "CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL, buyer INTEGER CONSTRAINT of_buyer REFERENCES buyer (id)\(rule))",
+            ]
+        }
+        try await run(tables(" ON DELETE CASCADE") + ["CREATE INDEX by_total ON orders (total)"], tables("")) { run in
+            let made = try await run.script { $0.usual }
+            let ids = made.builder.items.map(\.id)
+            let key = try #require(ids.first { if case .foreignKey = $0.part { true } else { false } })
+            let index = try #require(ids.first { $0.part == .index("by_total") })
+            #expect(ids.count == 2 && made.script.left.isEmpty)
+            for statement in made.script.statements where !statement.items.isEmpty {
+                let isIndex = statement.sql.hasPrefix("CREATE INDEX")
+                #expect(statement.items == [isIndex ? index : key], "\(statement.sql)")
+            }
+            #expect(made.script.statements.contains { $0.items == [key] } && made.script.statements.contains { $0.items == [index] })
+        }
+    }
+
     private static let pairsOfKeys: [([String], [String])] = [
         (["b (id)"], ["a (id) ON DELETE CASCADE", "b (id)"]), (["b (id)"], ["A ON DELETE CASCADE", "b (id)"]),
         (["a (id)"], ["a (id)", "b (id)"]), (["a (id) ON DELETE CASCADE", "b (id)"], ["b (id)"]), (["a (id)", "b (id)"], ["a (id)"]),

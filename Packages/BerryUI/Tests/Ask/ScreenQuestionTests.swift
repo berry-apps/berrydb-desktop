@@ -15,7 +15,7 @@ import Testing
 /// sent, and where the names in the answer lead. The assistant is a server on
 /// this Mac.
 @MainActor
-@Suite("Questions about a screen", .serialized, .timeLimit(.minutes(2)))
+@Suite("Questions about a screen", .serialized, .timeLimit(.minutes(5)))
 struct ScreenQuestionTests {
     private struct Assistant {
         let server: LoopbackAIServer

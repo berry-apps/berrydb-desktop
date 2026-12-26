@@ -171,7 +171,7 @@ actor Gate {
 /// tasks took over a minute, so a shorter limit failed coordinators that were
 /// correct.
 func waitUntil(_ condition: () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(150)
+    let deadline = ContinuousClock.now + .seconds(240)
     while !(await condition()) {
         guard ContinuousClock.now < deadline else {
             Issue.record("the awaited condition never held")

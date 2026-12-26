@@ -148,9 +148,9 @@ struct AppStorePurchasesTests {
     /// Waits for work started off the test's own call stack, such as the
     /// update listener.
     private func waitUntil(_ condition: @MainActor () -> Bool) async {
-        // Up to ten seconds: shared CI runners can be slow to schedule the
+        // Up to 150 seconds: shared CI runners can be slow to schedule the
         // listener task.
-        for _ in 0..<1000 where !condition() {
+        for _ in 0..<15_000 where !condition() {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
     }

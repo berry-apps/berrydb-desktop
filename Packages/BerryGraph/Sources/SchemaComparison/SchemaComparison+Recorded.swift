@@ -24,7 +24,7 @@ extension SchemaComparison {
 }
 
 extension SchemaSnapshot {
-    private func with(_ objects: [Object], of chosen: [String]? = nil) -> SchemaSnapshot {
+    func with(_ objects: [Object], of chosen: [String]? = nil) -> SchemaSnapshot {
         var snapshot = SchemaSnapshot(
             engine: engine, version: version, readAt: readAt, schemas: chosen ?? schemas, objects: objects, facts: facts
         )

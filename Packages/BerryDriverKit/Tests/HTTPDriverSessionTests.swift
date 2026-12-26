@@ -81,7 +81,7 @@ struct HTTPDriverSessionTests {
             delegate = session.urlSession.delegate
             #expect(delegate != nil)
         }
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(240)
         while delegate != nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }

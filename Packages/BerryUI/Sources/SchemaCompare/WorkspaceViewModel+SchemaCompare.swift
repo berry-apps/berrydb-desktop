@@ -7,7 +7,8 @@ import Foundation
 extension WorkspaceViewModel {
     /// Starts at the open connection when its schema can be compared.
     func makeSchemaCompare() -> SchemaCompareModel {
-        let open = profiles.first { $0.id == activeProfileID }
+        // It compares the connections' own databases.
+        let open = profiles.first { $0.id == schemaProfileID }
         let isComparable = open?.driver.flatMap { SchemaSnapshot.Engine(driver: $0) } != nil
         let model = SchemaCompareModel(
             source: isComparable ? open?.id : nil,

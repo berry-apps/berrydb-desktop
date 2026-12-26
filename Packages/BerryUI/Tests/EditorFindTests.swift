@@ -94,7 +94,7 @@ struct FindQueryTests {
                 outcome.isTimeout = !(error is CancellationError)
             }
         }
-        for _ in 0..<300 where outcome.isTimeout == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 0..<15_000 where outcome.isTimeout == nil { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(outcome.isTimeout == true)
     }
 }
@@ -109,7 +109,7 @@ struct EditorFindTests {
     }
 
     private func finish(_ finder: EditorFinder, _ location: SourceLocation = #_sourceLocation) async throws {
-        for _ in 0..<1_000 where finder.isSearching { try await Task.sleep(nanoseconds: 5_000_000) }
+        for _ in 0..<30_000 where finder.isSearching { try await Task.sleep(nanoseconds: 5_000_000) }
         try #require(!finder.isSearching, sourceLocation: location)
     }
 
@@ -496,11 +496,11 @@ struct EditorFindTests {
         finder.limit = .seconds(600)
         finder.bar.expression.performClick(nil)
         try type("(a+)+$", into: finder.bar.field)
-        for _ in 0..<3000 where finder.bar.status.stringValue.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 0..<15_000 where finder.bar.status.stringValue.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(finder.isSearching && finder.bar.status.stringValue == "Searching…")
         finder.limit = .milliseconds(50)
         try type("(a+)+c", into: finder.bar.field)
-        for _ in 0..<3000 where finder.isSearching { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 0..<15_000 where finder.isSearching { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(!finder.isSearching && finder.bar.status.stringValue == "Search took too long")
         #expect(finder.matches.isEmpty && !finder.bar.replaceEvery.isEnabled)
         // The tab or the window closes while the next search runs.

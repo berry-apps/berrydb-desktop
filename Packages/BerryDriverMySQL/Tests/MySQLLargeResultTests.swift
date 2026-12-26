@@ -42,10 +42,10 @@ struct MySQLLargeResultTests {
             do {
                 try await body(other)
             } catch {
-                await other.close()
+                await other.close(waitingForCancel: hangLimit)
                 throw error
             }
-            await other.close()
+            await other.close(waitingForCancel: hangLimit)
         }
     }
 
@@ -64,7 +64,7 @@ struct MySQLLargeResultTests {
         // Takes the connection's turn, so every statement has ended. It fails
         // when `body` closed the connection.
         _ = await Task { for try await _ in connection.execute("SELECT short_statement") {} }.result
-        await connection.close()
+        await connection.close(waitingForCancel: hangLimit)
         try await group.shutdownGracefully()
         if let failure { throw failure }
     }
@@ -201,7 +201,7 @@ struct MySQLLargeResultTests {
     @Test func closingAStalledConnectionEndsItsStatementFirst() async throws {
         try await withFixture(rows: Self.endless) { fixture, connection in
             let reader = try await stall(connection)
-            try await within { await connection.close() }
+            try await within(.seconds(480)) { await connection.close(waitingForCancel: hangLimit) }
 
             // The server can read what was sent before the close after it.
             try await fixture.stub.wait { $0.killed == 1 && $0.statementsClosed == 1 }

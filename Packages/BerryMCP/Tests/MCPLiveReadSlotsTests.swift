@@ -27,13 +27,13 @@ struct MCPLiveReadSlotsTests {
         #expect(admitted.names.isEmpty)
 
         await slots.release(a)
-        let c = try await withDeadline(.seconds(60)) { try await first.value }
+        let c = try await withDeadline(.seconds(240)) { try await first.value }
         #expect(admitted.names == ["first"])
         #expect(await slots.waiting == 1)
         #expect(await slots.inUse == 2)
 
         await slots.release(b)
-        let d = try await withDeadline(.seconds(60)) { try await second.value }
+        let d = try await withDeadline(.seconds(240)) { try await second.value }
         #expect(admitted.names == ["first", "second"])
         #expect(await slots.inUse == 2)
         await slots.release(c)
@@ -47,7 +47,7 @@ struct MCPLiveReadSlotsTests {
         let waiter = Task { try await slots.acquire(for: profile) }
         try await eventually { await slots.waiting == 1 }
         waiter.cancel()
-        let thrown = try await withDeadline(.seconds(60)) { () -> String in
+        let thrown = try await withDeadline(.seconds(240)) { () -> String in
             do {
                 _ = try await waiter.value
                 return "acquired"
@@ -73,7 +73,7 @@ struct MCPLiveReadSlotsTests {
             return try await slots.acquire(for: profile)
         }
         await #expect(throws: CancellationError.self) {
-            try await withDeadline(.seconds(60)) { try await cancelled.value }
+            try await withDeadline(.seconds(240)) { try await cancelled.value }
         }
         #expect(await slots.inUse == 0)
     }
@@ -87,7 +87,7 @@ struct MCPLiveReadSlotsTests {
         try await eventually { await slots.waiting == 1 }
         #expect(queued.names == ["second"])
         await slots.release(held)
-        _ = try await withDeadline(.seconds(60)) { try await waiter.value }
+        _ = try await withDeadline(.seconds(240)) { try await waiter.value }
         #expect(queued.names == ["second"])
     }
 }
@@ -109,20 +109,20 @@ extension MCPLiveReadSlotsTests {
         await slots.abandon(opening)
 
         await #expect(throws: MCPLiveReadError.openStillPending(retryAfterSeconds: 120)) {
-            try await withDeadline(.seconds(60)) { try await sameConnection.value }
+            try await withDeadline(.seconds(240)) { try await sameConnection.value }
         }
-        let otherTicket = try await withDeadline(.seconds(60)) { try await otherConnection.value }
+        let otherTicket = try await withDeadline(.seconds(240)) { try await otherConnection.value }
         #expect(await slots.inUse == 1)
         #expect(await slots.waiting == 0)
         #expect(await slots.pendingOpens(of: hanging) == 1)
         await #expect(throws: MCPLiveReadError.openStillPending(retryAfterSeconds: 120)) {
-            try await withDeadline(.seconds(60)) { try await slots.acquire(for: hanging) }
+            try await withDeadline(.seconds(240)) { try await slots.acquire(for: hanging) }
         }
 
         await slots.settle(hanging)
         #expect(await slots.pendingOpens(of: hanging) == 0)
         await slots.release(otherTicket)
-        _ = try await withDeadline(.seconds(60)) { try await slots.acquire(for: hanging) }
+        _ = try await withDeadline(.seconds(240)) { try await slots.acquire(for: hanging) }
         #expect(await slots.inUse == 1)
     }
 }
@@ -191,13 +191,13 @@ extension MCPLiveReadSlotsTests {
             try await eventually { await slots.waiting == 1 }
             queued.cancel()
             await #expect(throws: CancellationError.self) {
-                try await withDeadline(.seconds(60)) { try await queued.value }
+                try await withDeadline(.seconds(240)) { try await queued.value }
             }
             try await eventually { await slots.waiting == 0 }
             for blocker in blockers { await slots.release(blocker) }
         }
 
-        _ = try await withDeadline(.seconds(60)) { try await slots.acquire(for: hanging) }
+        _ = try await withDeadline(.seconds(240)) { try await slots.acquire(for: hanging) }
     }
 
     enum RetryEnd: CaseIterable, Sendable {

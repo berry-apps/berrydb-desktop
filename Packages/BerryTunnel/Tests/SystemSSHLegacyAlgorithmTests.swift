@@ -20,7 +20,7 @@ struct SystemSSHLegacyAlgorithmTests {
             supervisor: SystemSSHEngineTests.supervisor,
             processLog: SystemSSHProcessLog(
                 fileURL: server.directory.appendingPathComponent("ssh-processes-\(UUID().uuidString)")),
-            readinessTimeout: .seconds(20), signInDiagnoses: SSHSignInDiagnoses())
+            readinessTimeout: .seconds(240), signInDiagnoses: SSHSignInDiagnoses())
     }
 
     private func failure(_ body: () async throws -> Void) async -> (any Error)? {

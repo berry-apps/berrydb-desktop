@@ -40,7 +40,7 @@ struct RunAllSafeTrustTests {
         for try await _ in session.connection.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)") {}
         for try await _ in session.connection.execute("INSERT INTO t (id, name) VALUES (1, 'ann'), (2, 'bob')") {}
         let router = ReadOnlyRouter(
-            connections: ReadOnlyConnections(), tracker: SessionStateTracker(), transactionIsActive: { false }
+            connections: ReadOnlyConnections.unhurried(), tracker: SessionStateTracker(), transactionIsActive: { false }
         )
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: gate,

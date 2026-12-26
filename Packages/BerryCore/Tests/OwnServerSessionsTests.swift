@@ -298,7 +298,7 @@ struct OwnServerSessionsTests {
         await plans.closeAll()
 
         let assistant = ReadOnlyConnections(
-            ownSessions: registry, driverType: OwnConnectionServer.driverType, clock: .system
+            ownSessions: registry, driverType: OwnConnectionServer.driverType, clock: ManualTime().clock
         )
         await (try await assistant.lease(for: server.session(.postgres, profileID: profileID))).finish(failed: false)
         #expect(await seen.roles[OwnConnectionServer.readOnlySetup] == [.aiReadOnly])
@@ -318,7 +318,7 @@ struct OwnServerSessionsTests {
 
         let asked = server.session(.postgres)
         let assistant = ReadOnlyConnections(
-            ownSessions: registry, driverType: OwnConnectionServer.driverType, clock: .system
+            ownSessions: registry, driverType: OwnConnectionServer.driverType, clock: ManualTime().clock
         )
         await #expect(throws: ReadOnlyConnectionUnavailable.self) { _ = try await assistant.lease(for: asked) }
         #expect(await registry.roles(sessionID: asked.id, profileID: nil).isEmpty)
@@ -331,7 +331,7 @@ struct OwnServerSessionsTests {
     @Test func aReadOnlyConnectionIsRegisteredInTheGivenRegistry() async throws {
         let server = OwnConnectionServer(), registry = OwnServerSessions()
         let session = server.session(.postgres)
-        let pool = ReadOnlyConnections(ownSessions: registry, driverType: OwnConnectionServer.driverType, clock: .system)
+        let pool = ReadOnlyConnections(ownSessions: registry, driverType: OwnConnectionServer.driverType, clock: ManualTime().clock)
 
         let lease = try await pool.lease(for: session)
 

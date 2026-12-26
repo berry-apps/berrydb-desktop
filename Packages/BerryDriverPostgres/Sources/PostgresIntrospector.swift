@@ -17,12 +17,18 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
         await connection.endCatalogReads(scope, commit: commit)
     }
 
+    /// The databases this account can connect to.
     public func databases() async throws -> [DatabaseInfo] {
         let rows = try await connection.queryAll(
-            "SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY datname"
+            """
+            SELECT datname, datistemplate FROM pg_database
+            WHERE datallowconn AND has_database_privilege(oid, 'CONNECT')
+            ORDER BY datname
+            """
         )
-        return rows.compactMap {
-            if case .text(let name) = $0[0] { DatabaseInfo(name: name) } else { nil }
+        return rows.compactMap { row in
+            guard case .text(let name) = row[0] else { return nil }
+            return DatabaseInfo(name: name, isSystem: row[1] == .bool(true))
         }
     }
 

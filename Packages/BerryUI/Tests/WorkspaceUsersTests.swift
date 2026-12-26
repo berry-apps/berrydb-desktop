@@ -86,6 +86,7 @@ struct WorkspaceUsersTests {
     @Test func highPrivilegeOnProductionIsAskedBeforeTheUserIsCreated() async throws {
         let vm = try WorkspaceViewModel(storePath: NSTemporaryDirectory() + "berry-users-\(UUID().uuidString).sqlite")
         let connection = RecordedConnection(matching: .contains, replies: [])
+        connection.announceDatabase("shop")
         vm.session = Session(
             id: UUID(), profileID: nil, isProduction: true,
             config: ConnectionConfig(driver: .sqlserver, name: "Shop", database: "shop"),

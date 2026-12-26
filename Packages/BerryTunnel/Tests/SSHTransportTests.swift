@@ -310,7 +310,7 @@ private final class DisconnectCounter: Sendable {
 /// The time limit only catches a hang. On a 3-vCPU CI runner, with the
 /// whole suite in one process, a test here has waited about 48 s for
 /// threads of the cooperative pool before doing any work of its own.
-@Suite("SSH transport seam", .timeLimit(.minutes(3)))
+@Suite("SSH transport seam", .timeLimit(.minutes(5)))
 struct SSHTransportTests {
     @Test func forwardsThroughThePortAndTheSocket() async throws {
         let target = try await startTarget()
@@ -546,8 +546,8 @@ struct SSHTransportTests {
         #expect(viaPort.isEmpty && viaSocket.isEmpty)
         let portSpan = try #require(portLifetime.span)
         let socketSpan = try #require(socketLifetime.span)
-        #expect(portSpan < .seconds(30))
-        #expect(socketSpan < .seconds(30))
+        #expect(portSpan < .seconds(120))
+        #expect(socketSpan < .seconds(120))
         #expect(transport.openCount == 0)
         await tunnel.close()
     }

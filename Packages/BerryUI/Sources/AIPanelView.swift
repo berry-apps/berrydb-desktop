@@ -41,6 +41,7 @@ struct AIPanelView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let note = controller.databaseNote?() { AssistantDatabaseNote(text: note) }
             ZStack {
                 content
                 if showHistory {
@@ -724,6 +725,9 @@ struct AIPanelView: View {
             WindowEnvironmentBadge()
             Label(approval.title(), systemImage: approval.planOnly ? "text.magnifyingglass" : "play.rectangle")
                 .font(.subheadline.weight(.semibold))
+            if let place = controller.approvalPlace {
+                Text(verbatim: place).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let note = dangerNote(approval.warnedLevel) {
                 Label(note, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)

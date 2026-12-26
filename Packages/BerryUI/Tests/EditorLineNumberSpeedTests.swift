@@ -171,7 +171,7 @@ struct EditorLineNumberSpeedTests {
                 longest = max(longest, .now - last)
                 last = .now
                 await Task.yield()
-            } while finder.isSearching && .now - begin < .seconds(60)
+            } while finder.isSearching && .now - begin < .seconds(240)
             try #require(!finder.isSearching)
             longest = max(longest, .now - last)
             return (longest / .milliseconds(1), (ContinuousClock.now - begin) / .milliseconds(1))

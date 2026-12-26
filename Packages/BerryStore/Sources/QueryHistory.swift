@@ -127,10 +127,13 @@ public struct EditorSessionRecord: Identifiable, Codable, Sendable {
     /// The automatic row limit of the tab, 0 for none. Nil in a record from
     /// before v70.
     public var rowLimit: Int?
+    /// The database of the window the text was typed in, when it is another
+    /// one than the connection's own.
+    public var databaseName: String?
 
     public init(
         id: UUID, profileID: UUID?, title: String, text: String, updatedAt: Date = Date(),
-        savedQueryID: UUID? = nil, artifactID: UUID? = nil, rowLimit: Int? = nil
+        savedQueryID: UUID? = nil, artifactID: UUID? = nil, rowLimit: Int? = nil, databaseName: String? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -140,6 +143,7 @@ public struct EditorSessionRecord: Identifiable, Codable, Sendable {
         self.savedQueryID = savedQueryID
         self.artifactID = artifactID
         self.rowLimit = rowLimit
+        self.databaseName = databaseName
     }
 }
 

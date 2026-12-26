@@ -83,7 +83,7 @@ struct MCPProjectsSettingsModelTests {
     /// check, so no test opens a real connection.
     private func makeModel(
         _ store: BerryStore, _ box: KeyBox, auditBox: AuditKeyBox = AuditKeyBox(), helperURL: URL? = nil,
-        privilegeCheckLimit: Duration = MCPProjectsSettingsModel.defaultPrivilegeCheckLimit,
+        privilegeCheckLimit: Duration = .seconds(600),
         privilegeChecker: (@Sendable (ConnectionProfile) async throws -> [String])? = nil,
         now: @escaping @Sendable () -> Date = Date.init
     ) -> MCPProjectsSettingsModel {
@@ -1872,7 +1872,7 @@ struct MCPProjectsSettingsModelTests {
         // runner: with a 2-second release, a CI run that spent 18 seconds on
         // this test found the connection already closed.
         let safety = Task {
-            try await Task.sleep(for: .seconds(60))
+            try await Task.sleep(for: .seconds(240))
             hold.release()
         }
         defer { safety.cancel() }

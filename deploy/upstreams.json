@@ -120,12 +120,12 @@
       "location": "https://github.com/quangtaned/swift-nio-ssh.git",
       "upstream": "https://github.com/apple/swift-nio-ssh",
       "owner": "quangtaned",
-      "pin": "Package.swift revision:, and the same Package.resolved revision, on the branch berrydb/0.15.5-patched.",
+      "pin": "Package.swift revision:, and the same Package.resolved revision, on the branch berrydb/0.15.5-own.",
       "exception": {
-        "reason": "apple/swift-nio-ssh 0.15.5 (e5c5ca7) plus upstream pull requests 253, 267, 277 and 278, which the in-process tunnel needs and which no release includes yet, and tests of them. The source changes match the pull requests line for line.",
-        "tracking": "https://github.com/apple/swift-nio-ssh/pull/253 https://github.com/apple/swift-nio-ssh/pull/267 https://github.com/apple/swift-nio-ssh/pull/277 https://github.com/apple/swift-nio-ssh/pull/278",
-        "revision": "4466f6e7717a8bd5e48b09bced52fa62d84220cd",
-        "removal_condition": "Switch back to apple/swift-nio-ssh once a release includes pull requests 253, 267, 277 and 278. deploy/upstream-watch.json reports every apple/swift-nio-ssh release newer than 0.15.5."
+        "reason": "apple/swift-nio-ssh 0.15.5 (e5c5ca7) plus fixes that the in-process tunnel needs and that no release includes yet, and tests of them. Every change was written for this project: channel messages held during a key exchange, CHANNEL_EOF after the peer's, a maximum packet size above 0, and the project's own pull requests 277 and 278.",
+        "tracking": "https://github.com/apple/swift-nio-ssh/pull/277 https://github.com/apple/swift-nio-ssh/pull/278",
+        "revision": "6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5",
+        "removal_condition": "Switch back to apple/swift-nio-ssh once a release fixes all of this. deploy/upstream-watch.json reports every apple/swift-nio-ssh release newer than 0.15.5."
       }
     },
     {

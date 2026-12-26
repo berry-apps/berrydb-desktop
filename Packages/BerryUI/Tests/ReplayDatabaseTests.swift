@@ -1,4 +1,3 @@
-import BerryCore
 import BerryDriverKit
 import BerryDriverTestKit
 import BerryGraph
@@ -7,6 +6,7 @@ import GRDB
 import SwiftUI
 import Testing
 
+@testable import BerryCore
 @testable import BerryStore
 @testable import BerryUI
 
@@ -20,12 +20,17 @@ struct ReplayDatabaseTests {
     init() throws { store = try BerryStore(path: ":memory:") }
 
     /// The time of the run the save was compared with, nil for a first save.
-    private func save(_ durationMS: Double, in database: StatementDatabase, sameNames: Bool = false) async throws -> Double? {
+    private func save(
+        _ durationMS: Double, in database: StatementDatabase, sameNames: Bool = false,
+        openedIn: StatementDatabase = .unknown, own: StatementDatabase? = nil
+    ) async throws -> Double? {
         let main = RecordedConnection(matching: .contains), side = RecordedConnection(matching: .contains)
         let plans = SplitPlans(main: main, side: side)
+        var session = plans.session
+        session.openedIn = openedIn
         let outcome = await WorkspaceViewModel.saveQueryReplay(
             sql: sql, durationMS: durationMS, origin: .run, rowLimit: nil, database: database, entitled: true,
-            session: plans.session, router: plans.router, profileID: profileID, store: store,
+            session: session, router: plans.router, profileID: profileID, store: store, ownDatabase: own,
             isSameDatabase: { sameNames && $0.lowercased() == $1.lowercased() }
         )
         #expect(main.calls.isEmpty)
@@ -73,6 +78,15 @@ struct ReplayDatabaseTests {
         #expect(await previous(in: .unknown, own: own) == nil)
         #expect(await previous(in: .none, own: .none) == 1)
         #expect(await previous(in: own, own: .unknown) == nil)
+    }
+
+    /// In a window of another database the session opened there, and not in
+    /// the connection's own one.
+    @Test func aRunOfAnEarlierVersionIsNoneOfAnotherWindows() async throws {
+        try saveAsEarlierVersion(1)
+        let archive = StatementDatabase.named("archive")
+        #expect(try await save(2, in: archive, openedIn: archive, own: .unknown) == nil)
+        #expect(try await save(3, in: archive, openedIn: archive, own: .unknown) == 2)
     }
 
     /// The history and the saved runs of release 1.2.2 stay as they were.

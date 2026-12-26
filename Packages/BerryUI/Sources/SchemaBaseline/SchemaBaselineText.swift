@@ -48,11 +48,21 @@ enum SchemaBaselineText {
         L("Tables and views not checked: \(unchecked.count)")
     }
 
-    /// One table or view that is listed and not counted.
-    static func notChecked(isAccepted: Bool) -> String {
-        isAccepted
+    /// One table or view that is listed and not counted. `isGone` tells that
+    /// the account does not list it at all.
+    static func notChecked(isAccepted: Bool, isGone: Bool) -> String {
+        if isAccepted, isGone {
+            return L("Not checked: this account does not list it any more. It was dropped, or the account lost its right to it. The difference that was accepted is kept.")
+        }
+        return isAccepted
             ? L("Not checked: only a part of this can be seen at present, and that is as it was accepted.")
             : L("Not checked: this account does not see everything, so this can still be as in the baseline.")
+    }
+
+    /// Accepted ones that the list of differences does not show.
+    static func unseen(_ keys: [SchemaObjectKey]) -> String {
+        let names = keys.prefix(5).map(\.qualifiedName).joined(separator: ", ") + (keys.count > 5 ? ", …" : "")
+        return L("Accepted differences that cannot be seen at present: \(names).")
     }
 
     static func changed(_ count: Int) -> String {
@@ -107,6 +117,8 @@ enum SchemaBaselineText {
             L("Save the connection to pin a baseline for it.")
         case .notCovered:
             L("The schema of this kind of database cannot be compared.")
+        case .otherDatabase:
+            L("The baseline of a connection is for its own database. This window shows another one.")
         }
     }
 

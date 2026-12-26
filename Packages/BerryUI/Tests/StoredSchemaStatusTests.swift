@@ -38,6 +38,7 @@ struct StoredSchemaStatusTests {
             (.showing(checked: day, objects: 30_000, hint: "selectSchemas"), .tooManyTables, [.chooseSchemas]),
             (.showing(.production), .production, []),
             (.showing(.unsaved), .unsaved, []),
+            (.showing(.otherDatabase), .otherDatabase, []),
             (.showing(.notCovered), .notCovered, []),
             (.showing(.notOpen), .notConnected, []),
         ]
@@ -149,6 +150,7 @@ struct StoredSchemaPictures {
         let empty: [(String, StoredSchemaPanel)] = [
             ("never", .showing()), ("reading", .showing(isReading: true)), ("no-tables", .showing(checked: day)),
             ("failed", .showing(error: .permissionDenied)), ("production", .showing(.production)), ("unsaved", .showing(.unsaved)),
+            ("other-database", .showing(.otherDatabase)),
             ("not-covered", .showing(.notCovered)), ("not-connected", .showing(.notOpen)),
         ]
         let copy: [(String, StoredSchemaPanel)] = [

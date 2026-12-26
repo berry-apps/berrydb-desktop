@@ -115,7 +115,7 @@ struct SSHUserKnownHostsTests {
 
 /// What is sent to a server nobody has agreed to yet, through the in-process
 /// engine and a server in this process that counts sign-ins.
-@Suite("Agreeing to SSH servers", .timeLimit(.minutes(3)))
+@Suite("Agreeing to SSH servers", .timeLimit(.minutes(5)))
 struct SSHHostKeyAgreementTests {
     private func open(
         _ server: LoopbackSSHServer, store: KnownHostsStore, acceptsNew: Bool = false, isAttended: Bool = true

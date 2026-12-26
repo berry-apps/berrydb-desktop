@@ -346,21 +346,20 @@
       "location": "https://github.com/apple/swift-crypto",
       "ignored": {
         "Sources/CXKCP": {
-          "reason": "XKCP, read at swift-crypto 5.2.0. Only the Crypto target depends on it, under a condition that names Linux, Android, Windows, WASI, OpenBSD and FreeBSD, and imports it only where CryptoKit is missing. The README of swift-crypto says CryptoExtras brings it to every platform; Package.swift does not.",
+          "reason": "XKCP, read at swift-crypto 4.5.1. Only the Crypto target depends on it, under a condition that names Linux, Android, Windows, WASI and OpenBSD, or in a build made on FreeBSD, and imports it only where CryptoKit is missing. The README of swift-crypto says CryptoExtras brings it to every platform; Package.swift does not.",
           "packageManifest": {
             "mentions": "CXKCP",
             "lines": [
+              "\"CXKCP\",",
+              "\"CXKCPShims\",",
+              ".target(name: \"CXKCP\", condition: .when(platforms: platforms)),",
+              ".target(name: \"CXKCPShims\", condition: .when(platforms: platforms)),",
               "name: \"CXKCP\",",
               "name: \"CXKCPShims\",",
               "dependencies: [\"CXKCP\"],",
-              ".target(name: \"CXKCP\", condition: .when(platforms: nonDarwinPlatforms)),",
-              ".target(name: \"CXKCPShims\", condition: .when(platforms: nonDarwinPlatforms)),",
               ".testTarget(name: \"CXKCPTests\", dependencies: [\"CXKCP\"]),"
             ]
           }
-        },
-        "Sources/Crypto/vendored-sources.txt": {
-          "reason": "Read at swift-crypto 5.2.0: a list of paths in the package itself. Every listed source file present carries swift-crypto's own Apache-2.0 header."
         }
       },
       "contains": [

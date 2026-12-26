@@ -218,7 +218,7 @@ struct DynamoDBConnectionTests {
     /// failure. With `cancelCurrentQuery` made a no-op the test fails after
     /// the 60 s limit, and a correct run takes a few seconds at most even
     /// under a loaded parallel suite.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func cancelCurrentQueryAbortsAnInFlightSelect(paged: Bool) async throws {
         let (started, signalStarted) = AsyncStream.makeStream(of: Void.self)
         let (stopped, signalStopped) = AsyncStream.makeStream(of: Void.self)
@@ -394,7 +394,7 @@ extension DynamoDBConnectionTests {
     }
 
     /// The denial came first, but the user ended the read.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aStopWhileTheKeysAreReadIsNoDenial() async throws {
         let (started, signalStarted) = AsyncStream.makeStream(of: Void.self)
         let connection = try await makeConnection(host: Self.newHost()) { request, _ in

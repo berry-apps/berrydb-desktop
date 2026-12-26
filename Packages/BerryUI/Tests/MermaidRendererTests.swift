@@ -12,7 +12,7 @@ import Testing
 struct MermaidRendererTests {
     /// Longer than the app's limit: these tests check drawings, not the
     /// watchdog, and a loaded test machine can take seconds to load the page.
-    static let jobLimit: Duration = .seconds(60)
+    static let jobLimit: Duration = .seconds(240)
 
     static let flowchart = """
     flowchart LR
@@ -99,7 +99,7 @@ struct MermaidRendererTests {
     @Test func missingAssetReportsErrorInsteadOfBlank() async throws {
         var files = MermaidRenderer.bundledFiles
         files["mermaid.min.js"] = .some(nil)
-        let missing = MermaidRenderer(files: files)
+        let missing = MermaidRenderer(files: files, timeout: Self.jobLimit)
         #expect(await missing.result(source: Self.flowchart, isDark: false) == .failure(.rendererMissing))
         #expect(missing.renderer.webViewsCreated == 0)
     }
@@ -110,7 +110,7 @@ struct MermaidRendererTests {
         let record = FileManager.default.temporaryDirectory.appendingPathComponent("mermaid-record-\(UUID().uuidString).txt")
         defer { try? FileManager.default.removeItem(at: record) }
         try Data("version 11.17.2\nsha256 \(String(repeating: "0", count: 64))\n".utf8).write(to: record)
-        let renderer = MermaidRenderer(scriptRecord: record)
+        let renderer = MermaidRenderer(scriptRecord: record, timeout: Self.jobLimit)
         #expect(await renderer.result(source: Self.flowchart, isDark: false) == .failure(.rendererMissing))
         #expect(renderer.renderer.webViewsCreated == 0)
     }

@@ -249,9 +249,10 @@ struct SchemaCompareView: View {
     private func banner(_ outcome: SchemaCompareModel.Outcome) -> some View {
         let comparison = outcome.comparison
         let doubts = SchemaCompareText.doubts(of: comparison, outcome.name(.source), outcome.name(.target))
+        let summary = SchemaCompareText.summary(of: comparison, countsDifferences: baseline == nil)
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: BerryTheme.Space.sm) {
-                Label(SchemaCompareText.summary(of: comparison), systemImage: SchemaCompareText.symbol(of: comparison))
+                Label(summary, systemImage: SchemaCompareText.symbol(of: comparison))
                     .fixedSize(horizontal: false, vertical: true)
                 if model.phase == .comparing { ProgressView().controlSize(.small) }
                 Spacer()

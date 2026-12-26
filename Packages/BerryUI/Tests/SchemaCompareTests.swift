@@ -66,7 +66,7 @@ struct SchemaSidesReaderTests {
     }
 
     private func closed(_ manager: ConnectionManager, butFor count: Int = 0) async throws {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while await manager.openSessionCount > count {
             guard ContinuousClock.now < deadline else {
                 Issue.record("a connection of the comparison stays open")
@@ -167,7 +167,7 @@ struct SchemaCompareModelTests {
     }
 
     private func wait(_ condition: @MainActor () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while !condition() {
             guard ContinuousClock.now < deadline else {
                 Issue.record("the awaited condition never held")

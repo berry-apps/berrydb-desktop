@@ -79,7 +79,7 @@ struct BerryStoreJournalModeTests {
             seen.withLock { $0 = count }
             readDone.signal()
         }
-        let completed = readDone.wait(timeout: .now() + 2) == .success
+        let completed = readDone.wait(timeout: .now() + 240) == .success
         release.signal()
         writerDone.wait()
         if !completed { readDone.wait() }
@@ -265,7 +265,7 @@ struct BerryStoreJournalModeTests {
         let queue = DispatchQueue(label: "memory-manager-test", qos: .userInitiated)
         let manager = StoreMemoryManager(store: store, idle: 0.05, queue: queue)
         manager.touch()
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while store.releaseCount < 1, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }

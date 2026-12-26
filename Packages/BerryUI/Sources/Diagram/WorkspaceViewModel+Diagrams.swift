@@ -143,8 +143,8 @@ extension WorkspaceViewModel {
     func joinReader(for session: Session) -> DiagramJoinReader? {
         guard let store, let profile = profiles.first(where: { $0.id == session.profileID }), profile.historyEnabled else { return nil }
         let (names, driver) = (tableNames(of: session), session.config.driver)
-        return { [id = profile.id] in
-            let entries = (try? store.history(for: .profile(id), limit: DiagramText.checkedQueries)) ?? []
+        return { [id = profile.id, database = shownDatabase] in
+            let entries = (try? store.history(for: .profile(id), in: database, limit: DiagramText.checkedQueries)) ?? []
             return DiagramJoin.counts(in: entries.filter { $0.status == "success" }.map(\.sql), among: names, driver: driver)
         }
     }

@@ -36,7 +36,7 @@ struct TimeMachineTests {
         try await vm.refreshObjects()
         await vm.harvestGraphNow()
         let store = try #require(vm.store)
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while true {
             let state = try store.schemaGraphState(profileID: profile.id)
             if let read = state?.rulesCheckedAt, read == state?.lastCheckedAt { return }

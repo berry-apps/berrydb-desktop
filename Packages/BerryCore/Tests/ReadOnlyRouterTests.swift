@@ -7,7 +7,7 @@ import Testing
 /// Where a statement that runs without its own approval card goes. Uses the
 /// scripted driver of `ReadOnlyConnectionsTests`.
 @MainActor
-@Suite("Read-only routing", .timeLimit(.minutes(2)))
+@Suite("Read-only routing", .timeLimit(.minutes(5)))
 struct ReadOnlyRouterTests {
     private func router(
         _ pool: ReadOnlyConnections, tracker: SessionStateTracker = SessionStateTracker(),

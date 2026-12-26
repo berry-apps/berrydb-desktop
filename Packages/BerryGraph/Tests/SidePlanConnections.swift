@@ -4,6 +4,29 @@ import Foundation
 
 @testable import BerryCore
 
+extension ReadOnlyClock {
+    /// Real time with bounds sixty times as long: opening a scripted
+    /// connection must not run out of its 15 seconds while a loaded machine
+    /// keeps the test waiting between two steps.
+    static let unhurried = ReadOnlyClock(
+        now: { ContinuousClock.now },
+        sleep: { try await Task.sleep(for: $0 * 60) }
+    )
+}
+
+extension ReadOnlyConnections {
+    /// The connections of the registered drivers, on the `unhurried` clock.
+    static func unhurried(purpose: SideConnectionPurpose = .aiReadOnly) -> ReadOnlyConnections {
+        ReadOnlyConnections(purpose: purpose, driverType: DriverRegistry.driverType, clock: .unhurried)
+    }
+}
+
+extension PlanRouter {
+    static func unhurried() -> PlanRouter {
+        PlanRouter(readOnly: .unhurried(purpose: .plan), plain: PlanConnections())
+    }
+}
+
 /// The connections a plan router opens for one session: `side`, or none when
 /// it is nil, as on a server that lets the user connect once.
 struct SidePlanConnections {
@@ -14,7 +37,7 @@ struct SidePlanConnections {
         self.name = name
         SidePlanDriver.script.expect(side, for: name)
         router = PlanRouter(
-            readOnly: ReadOnlyConnections(purpose: .plan, driverType: { _ in SidePlanDriver.self }, clock: .system),
+            readOnly: ReadOnlyConnections(purpose: .plan, driverType: { _ in SidePlanDriver.self }, clock: .unhurried),
             plain: PlanConnections(driverType: { _ in SidePlanDriver.self })
         )
     }

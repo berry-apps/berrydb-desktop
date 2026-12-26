@@ -77,7 +77,7 @@ struct HostCompatibleStdioTransportTests {
         let first = Self.payload("a")
         let second = Self.payload("b")
 
-        let lines = try await withDeadline(.seconds(60)) {
+        let lines = try await withDeadline(.seconds(240)) {
             async let lines = readLines(output.read, count: 2)
             async let sentFirst: Void = transport.send(first)
             async let sentSecond: Void = transport.send(second)
@@ -103,8 +103,8 @@ struct HostCompatibleStdioTransportTests {
         let message = Data(#"{"jsonrpc":"2.0","id":1,"result":{}}"#.utf8)
 
         // Far smaller than the pipe, so the write completes before reading.
-        try await withDeadline(.seconds(60)) { try await transport.send(message) }
-        let lines = try await withDeadline(.seconds(60)) { await readLines(output.read, count: 1) }
+        try await withDeadline(.seconds(240)) { try await transport.send(message) }
+        let lines = try await withDeadline(.seconds(240)) { await readLines(output.read, count: 1) }
         await transport.disconnect()
 
         #expect(lines == [message])

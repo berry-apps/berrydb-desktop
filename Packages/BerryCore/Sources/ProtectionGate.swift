@@ -67,25 +67,46 @@ public struct WriteTarget: Equatable, Sendable {
     public let sessionID: UUID
     public let connectionName: String
     public let databaseName: String?
+    /// The statements run in a database that cannot be named, or in more than
+    /// one, which the question then says in place of a name.
+    public let isDatabaseUnknown: Bool
     public let driver: DriverID?
 
     public init(sessionID: UUID, connectionName: String, databaseName: String?, driver: DriverID?) {
         self.sessionID = sessionID
         self.connectionName = connectionName
         self.databaseName = databaseName
+        isDatabaseUnknown = false
         self.driver = driver
     }
 
-    public init(session: Session) {
-        self.init(
-            sessionID: session.id, connectionName: session.config.name,
-            databaseName: session.requiredDatabase ?? session.config.database, driver: session.config.driver
-        )
+    /// Names the database that the writes among `statements` run in: not the
+    /// one the connection was opened on, once a `USE` has moved it or one of
+    /// `statements` does.
+    public init(session: Session, running statements: [String] = []) {
+        self.init(session: session, database: .ofWrites(in: statements, on: session))
+    }
+
+    /// For a script, of which `estimate` is what was read ahead. It can go on
+    /// after a `USE` that failed, so what stands after one has no certain
+    /// database. `start` is the one it is started in, nil for that of the
+    /// connection.
+    init(session: Session, script estimate: ScriptEstimate?, startingIn start: StatementDatabase? = nil) {
+        let database: StatementDatabase = estimate?.changesDatabase == true ? .unknown : start ?? .next(on: session)
+        self.init(session: session, database: database)
+    }
+
+    private init(session: Session, database: StatementDatabase) {
+        sessionID = session.id
+        connectionName = session.config.name
+        databaseName = database.name
+        isDatabaseUnknown = database == .unknown
+        driver = session.config.driver
     }
 
     /// What a typed confirmation asks for when no single object is named:
-    /// the database, or the connection on an engine without database names
-    /// such as SQLite. Empty only when both are empty, and the gate refuses
+    /// the database, or the connection where the database is not known and on
+    /// an engine without database names such as SQLite. Empty only when both are empty, and the gate refuses
     /// an empty name rather than accept an empty field.
     var confirmationName: String {
         if let databaseName, !databaseName.isEmpty { return databaseName }

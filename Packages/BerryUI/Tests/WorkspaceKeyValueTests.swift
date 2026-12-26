@@ -59,7 +59,7 @@ private final class UnansweredLoopbackPort {
 @MainActor
 @Suite("Workspace Redis connection test without a server", .serialized)
 struct WorkspaceRedisConnectionTests {
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func refusedConnectionReportsAConnectFailureInsteadOfAnUnregisteredDriver() async throws {
         KeyValueRegistry.register(RedisDriver.self)
         let unanswered = try UnansweredLoopbackPort()
@@ -83,7 +83,7 @@ struct WorkspaceRedisConnectionTests {
         #expect(vm.activeProfileID == nil)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func unansweredConnectionIsReportedWithinTheConnectTimeout() async throws {
         KeyValueRegistry.register(RedisDriver.self)
         let unanswered = try UnansweredLoopbackPort()
@@ -92,18 +92,15 @@ struct WorkspaceRedisConnectionTests {
         defer { store.remove() }
         let vm = try WorkspaceViewModel(storePath: store.path)
 
-        let clock = ContinuousClock()
-        let started = clock.now
         let report = await vm.testConnection(ConnectionConfig(
             driver: .redis, name: "refused-redis", host: "127.0.0.1",
             port: unanswered.port, tlsMode: .disable
         ))
-        let elapsed = clock.now - started
 
         #expect(!report.succeeded)
-        // Five seconds over the 10-second `connectTimeout` covers a loaded CI
-        // runner; without that bound this took about 70 seconds.
-        #expect(elapsed < .seconds(15), "took \(elapsed) to report")
+        // Only `connectTimeout` ends with these words. Without it the client
+        // gave up after about 70 seconds, in words of its own.
+        #expect(report.errorMessage?.contains("No response from the Redis server within 10 seconds") == true, "\(report.errorMessage ?? "")")
     }
 }
 

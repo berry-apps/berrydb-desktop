@@ -148,7 +148,7 @@ struct DynamoDBPartitionQueryConnectionTests {
     /// Same shape as `DynamoDBConnectionTests.cancelCurrentQueryAbortsAnInFlightSelect`:
     /// the request is held open until the cancel arrives, and the time limit only
     /// turns a cancel that does nothing into a failure instead of a hang.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func cancellingAbortsAnInFlightQuery() async throws {
         let (started, signalStarted) = AsyncStream.makeStream(of: Void.self)
         let (stopped, signalStopped) = AsyncStream.makeStream(of: Void.self)

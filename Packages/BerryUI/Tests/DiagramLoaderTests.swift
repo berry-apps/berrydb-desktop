@@ -14,7 +14,7 @@ struct DiagramLoaderTests {
     typealias Server = DiagramServer
 
     private func loader(_ server: Server, _ table: SchemaObject, driver: DriverID = .postgres) -> DiagramLoader {
-        DiagramLoader(.table(table), session: server.session(driver: driver), reader: DiagramReader(connections: Server.connections()))
+        DiagramLoader(.table(table), session: server.session(driver: driver), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600)))
     }
 
     /// Starts the loader and waits for the reading it ends with.
@@ -57,7 +57,7 @@ struct DiagramLoaderTests {
         let server = Server.shop()
         let loader = DiagramLoader(
             .table(Server.object("orders")), session: server.session(isProduction: true),
-            reader: DiagramReader(connections: Server.connections())
+            reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
         )
         _ = try await reading(loader)
 
@@ -82,7 +82,7 @@ struct DiagramLoaderTests {
     private static let schema = DiagramSubject.schema("public", name: "public", catalog: nil)
 
     private func loader(ofSchemaOn server: Server, isProduction: Bool = false) -> DiagramLoader {
-        DiagramLoader(Self.schema, session: server.session(isProduction: isProduction), reader: DiagramReader(connections: Server.connections()))
+        DiagramLoader(Self.schema, session: server.session(isProduction: isProduction), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600)))
     }
 
     /// Names, then keys, then the columns of fifty tables at a time, on
@@ -220,7 +220,7 @@ struct DiagramLoaderTests {
         let server = Server.shop()
         let loader = DiagramLoader(
             .table(Server.object("orders")), session: server.session(isProduction: true),
-            reader: DiagramReader(connections: Server.connections())
+            reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
         )
         var first = try await reading(loader)
         first.remove(DiagramNodeID(TableRef(database: "public", name: "addresses")))
@@ -360,7 +360,7 @@ struct DiagramLoaderTests {
         )
         let connections = MetadataConnections(purpose: .diagram, driverType: { _ in SQLiteDriver.self })
         let loader = DiagramLoader(
-            .table(Server.object(table, schema: nil)), session: session, reader: DiagramReader(connections: connections)
+            .table(Server.object(table, schema: nil)), session: session, reader: DiagramReader(connections: connections, limit: .seconds(600))
         )
         let reading = try await reading(loader)
         await connections.closeAll()
@@ -406,7 +406,7 @@ struct DiagramLoaderTests {
             "two": .init(tables: [Server.table("orders"), Server.table("stores")], keys: [Server.key("orders", "store_id", to: "stores")]),
         ], home: "one", namesCarryDatabase: false)
         let session = server.session(driver: .sqlserver)
-        let reader = DiagramReader(connections: Server.connections())
+        let reader = DiagramReader(connections: Server.connections(), limit: .seconds(600))
         let first = DiagramLoader(.table(Server.object("orders", catalog: "one")), session: session, reader: reader)
         let second = DiagramLoader(.table(Server.object("orders", catalog: "two")), session: session, reader: reader)
 
@@ -434,7 +434,7 @@ struct DiagramLoaderTests {
         let server = Server.shop()
         server.ignore([step])
         let session = server.session()
-        let reader = DiagramReader(connections: Server.connections())
+        let reader = DiagramReader(connections: Server.connections(), limit: .seconds(600))
         let loader = DiagramLoader(.table(Server.object("orders")), session: session, reader: reader)
         loader.start()
         try await within { await server.waitUntilIgnoring() }
@@ -512,6 +512,7 @@ struct DiagramLoaderTests {
     private func workspace(_ server: Server, driver: DriverID = .postgres) throws -> WorkspaceViewModel {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         vm.diagramConnections = Server.connections()
+        vm.diagramReader = DiagramReader(connections: vm.diagramConnections, limit: .seconds(600))
         vm.session = server.session(driver: driver)
         return vm
     }

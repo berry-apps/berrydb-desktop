@@ -8,7 +8,7 @@ import Testing
 /// arrived, and unable to change anything afterwards, however late the calls
 /// it was suspended in return.
 @MainActor
-@Suite("AI turn stop", .timeLimit(.minutes(2)))
+@Suite("AI turn stop", .timeLimit(.minutes(5)))
 struct AITurnStopTests {
     @Test func aStopEndsTheTurnAtOnceAndKeepsThePartialAnswer() async throws {
         let store = try makeStore()

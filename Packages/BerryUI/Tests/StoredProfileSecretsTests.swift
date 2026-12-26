@@ -92,7 +92,7 @@ struct StoredProfileSecretsTests {
     /// it connects to the jump host, here a port nothing listens on, and the
     /// failure is that host refusing the connection. No SSH server is
     /// reached, so no host key is recorded in the known hosts the app uses.
-    @Test(.timeLimit(.minutes(1)), arguments: ["redis", "qdrant", "postgres"])
+    @Test(.timeLimit(.minutes(5)), arguments: ["redis", "qdrant", "postgres"])
     func theConnectPathSignsInWithTheStoredPasswords(driverID: String) async throws {
         KeyValueRegistry.register(RedisDriver.self)
         DataSourceRegistry.register(QdrantDriver.self)

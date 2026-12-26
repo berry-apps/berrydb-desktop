@@ -412,22 +412,22 @@ struct MCPPartitionQueryServiceTests {
     }
 
     @Test func aQueryPastItsTimeLimitIsCancelled() async throws {
-        let connection = ScriptedPartitionConnection(schema: orders, pages: [.success(page([]))], delay: .seconds(300))
-        // The open budget puts the whole request's bound at 240 + 1 + 2 s;
+        let connection = ScriptedPartitionConnection(schema: orders, pages: [.success(page([]))], delay: .seconds(7_200))
+        // The open budget puts the whole request's bound at 3,600 + 1 + 2 s;
         // it reports the same text as the query's own bound of 1 + 1 s, so
         // only the time taken shows which fired. The whole suite runs in
         // parallel on shared CI runners, where this 1 s deadline has been
         // observed to fire after 31 s, which a 40 s open budget could not
-        // separate from the request bound. With a 240 s budget the check
-        // below sits at half of it, far above any observed delay and far
-        // below the request bound.
-        let harness = Harness(connection: connection, openBudget: .seconds(240), limits: { _ in
+        // separate from the request bound. With a budget of an hour the
+        // check below sits at a sixth of it, far above any observed delay and
+        // far below the request bound.
+        let harness = Harness(connection: connection, openBudget: .seconds(3_600), limits: { _ in
             MCPResultLimits(maximumRows: 100, maximumCellBytes: 65_536, maximumSerializedBytes: 1_048_576, maximumElapsed: .seconds(1))
         })
         let clock = ContinuousClock()
         let started = clock.now
         let error = await harness.failure(harness.request(partitionKey: .string("c1")))
-        #expect(clock.now - started < .seconds(120))
+        #expect(clock.now - started < .seconds(600))
         #expect(error == .timedOut(seconds: 1))
         #expect(error?.description == "The query did not finish within 1 seconds.")
         try await eventually { await connection.sawCancellation }
@@ -437,10 +437,10 @@ struct MCPPartitionQueryServiceTests {
         let gate = SQLGate()
         let sql = HeldSQLConnection(gate: gate)
         let connection = ScriptedPartitionConnection(schema: orders, pages: [.success(page([]))])
-        // The SQL reads holding the slots get a 60 s open budget, far past
+        // The SQL reads holding the slots get a 600 s open budget, far past
         // the DynamoDB request's 3 s, so under load none of them can give
         // its slot up first: the request can only end refused for the cap.
-        let harness = Harness(connection: connection, openBudget: .seconds(60), sqlConnection: sql)
+        let harness = Harness(connection: connection, openBudget: .seconds(600), sqlConnection: sql)
         let liveReads = harness.liveReads
         let impatient = MCPPartitionQueryService(
             coordinator: liveReads.coordinator, openBudget: .seconds(3), slots: liveReads.slots
@@ -455,7 +455,7 @@ struct MCPPartitionQueryServiceTests {
         #expect(await slots.inUse == 4)
 
         let request = harness.request(partitionKey: .string("c1"))
-        let error: MCPPartitionQueryError? = try await withDeadline(.seconds(60)) {
+        let error: MCPPartitionQueryError? = try await withDeadline(.seconds(240)) {
             do {
                 _ = try await impatient.run(request)
                 return nil
@@ -470,7 +470,7 @@ struct MCPPartitionQueryServiceTests {
 
         await gate.open()
         for task in held {
-            _ = try await withDeadline(.seconds(60)) { try await task.value }
+            _ = try await withDeadline(.seconds(240)) { try await task.value }
         }
         try await eventually { await slots.inUse == 0 }
     }
@@ -634,7 +634,7 @@ private struct Harness {
         // outlast a loaded runner: in a release run on a 3-core runner,
         // anUnknownTableIsReported exceeded a 3 s budget and took 58 s in
         // all. Tests of the budget itself pass their own value.
-        openBudget: Duration = .seconds(60),
+        openBudget: Duration = .seconds(600),
         limits: (@Sendable (Bool) -> MCPResultLimits)? = nil,
         sqlConnection: HeldSQLConnection? = nil
     ) {
@@ -698,7 +698,7 @@ private struct Harness {
 
     func query(_ request: MCPPartitionQueryRequest) async throws -> MCPPartitionQueryResult {
         let service = self.service
-        return try await withDeadline(.seconds(60)) { try await service.run(request) }
+        return try await withDeadline(.seconds(240)) { try await service.run(request) }
     }
 
     /// The service's refusal; records an issue when it returned or threw anything else.

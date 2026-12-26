@@ -17,7 +17,9 @@ struct UserAccessModelTests {
             connection: connection, capabilities: Capabilities(userManagement: true), dialect: PostgresDialect(),
             driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: false
         )
-        let directory = AccountDirectory(connections: UserAccessCatalog.connections(to: connection, named: session.config.name))
+        var reader = AccountDirectory(connections: UserAccessCatalog.connections(to: connection, named: session.config.name))
+        reader.bound = .seconds(600)
+        let directory = reader
         let source = DatabaseUsersSource(
             place: DatabaseUsersSource.Place(sessionID: session.id, database: "shop"),
             accounts: { try await directory.accounts(on: session) },

@@ -15,12 +15,26 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         try await connection.queryAll(sql, in: database)
     }
 
+    private static let systemDatabases = ["master", "tempdb", "model", "msdb"]
+
+    /// The databases this account can use. `HAS_DBACCESS` is documented for a
+    /// server and a managed instance
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/has-dbaccess-transact-sql).
+    /// Azure SQL Database, edition 5, lists in a user database only that one
+    /// and `master`
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-databases-transact-sql),
+    /// so nothing is left out there.
     public func databases() async throws -> [DatabaseInfo] {
         let rows = try await queryAll(
-            "SELECT name FROM sys.databases WHERE database_id > 4 ORDER BY name"
+            """
+            SELECT name FROM sys.databases
+            WHERE HAS_DBACCESS(name) = 1 OR CAST(SERVERPROPERTY('EngineEdition') AS int) = 5
+            ORDER BY name
+            """
         )
-        return rows.compactMap {
-            if case .text(let name) = $0[0] { DatabaseInfo(name: name) } else { nil }
+        return rows.compactMap { row in
+            guard case .text(let name) = row[0] else { return nil }
+            return DatabaseInfo(name: name, isSystem: Self.systemDatabases.contains(name))
         }
     }
 

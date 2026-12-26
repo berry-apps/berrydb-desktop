@@ -22,10 +22,18 @@ enum DataSourceWriteGate {
         ProtectionPolicy(session.protection, softDeletionConfirms: QueryService.confirmsDataDeletion)
     }
 
-    /// These sessions keep no database name, so a typed confirmation that
-    /// names no single object asks for the connection's name.
-    static func target(for session: DataSourceSession) -> WriteTarget {
-        WriteTarget(sessionID: session.id, connectionName: session.displayName, databaseName: nil, driver: nil)
+    /// Without a database, as on Qdrant, a typed confirmation that names no
+    /// single object asks for the connection's name.
+    ///
+    /// - Parameter isAccount: the write is to an account. MongoDB can keep the
+    ///   accounts in another database than the one the connection works in,
+    ///   and the write then goes there.
+    static func target(for session: DataSourceSession, isAccount: Bool = false) -> WriteTarget {
+        let accounts = isAccount ? session.connection.accountScope?.accounts : nil
+        return WriteTarget(
+            sessionID: session.id, connectionName: session.displayName,
+            databaseName: accounts ?? session.workingDatabase, driver: nil
+        )
     }
 
     // MARK: Classification
@@ -116,11 +124,13 @@ enum DataSourceWriteGate {
     // MARK: Approval
 
     /// One approval for `operations` as a whole. Nil when refused.
+    /// `isAccount` as in `target`.
     static func authorize(
-        _ operations: [ClassifiedOperation], on session: DataSourceSession, presenter: (any WritePrompter)?
+        _ operations: [ClassifiedOperation], isAccount: Bool = false, on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> WriteAuthorization? {
         await ProtectionGate.authorize(
-            .classified(operations, target: target(for: session)), policy: policy(for: session), presenter: presenter
+            .classified(operations, target: target(for: session, isAccount: isAccount)),
+            policy: policy(for: session), presenter: presenter
         )
     }
 
@@ -356,7 +366,7 @@ enum DataSourceWriteGate {
         on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> String? {
         let operations = createUserOperations(username: username, roles: roles, on: session)
-        guard let authorization = await authorize(operations, on: session, presenter: presenter) else {
+        guard let authorization = await authorize(operations, isAccount: true, on: session, presenter: presenter) else {
             return WriteNotApprovedError().localizedDescription
         }
         defer { authorization.finish() }
@@ -374,7 +384,7 @@ enum DataSourceWriteGate {
         username: String, on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> String? {
         guard let authorization = await authorize(
-            dropUserOperations(username: username, on: session), on: session, presenter: presenter
+            dropUserOperations(username: username, on: session), isAccount: true, on: session, presenter: presenter
         ) else {
             return WriteNotApprovedError().localizedDescription
         }
@@ -391,7 +401,8 @@ enum DataSourceWriteGate {
         of username: String, to password: String, on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> PasswordChangeOutcome {
         let operations = passwordChangeOperations(username: username, on: session)
-        guard let authorization = await authorize(operations, on: session, presenter: presenter) else { return .declined }
+        let approval = await authorize(operations, isAccount: true, on: session, presenter: presenter)
+        guard let authorization = approval else { return .declined }
         defer { authorization.finish() }
         do {
             try await changePassword(of: username, to: password, on: session, authorization: authorization)

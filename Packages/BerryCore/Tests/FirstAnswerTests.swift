@@ -4,10 +4,10 @@ import Testing
 
 @testable import BerryCore
 
-@Suite("Answer within a bound", .timeLimit(.minutes(1)))
+@Suite("Answer within a bound", .timeLimit(.minutes(5)))
 struct FirstAnswerTests {
     @Test func aQuickAnswerIsReturned() async {
-        #expect(await boundedAnswer(within: .seconds(60)) { 5 } == 5)
+        #expect(await boundedAnswer(within: .seconds(600)) { 5 } == 5)
     }
 
     /// The work goes on after its cancellation, as a statement does that the

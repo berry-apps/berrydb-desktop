@@ -240,7 +240,7 @@ struct DynamoDBBulkIntrospectionTests {
         let manyTables = (0..<12).map { "Table\($0)" }
 
         let task = Task { try await introspector.tableDetails(refs(manyTables)) }
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(150)
         while started.wrappedValue == 0, Date() < deadline {
             try await Task.sleep(nanoseconds: 5_000_000)
         }

@@ -252,6 +252,9 @@ public struct AlertWritePrompter: WritePrompter {
 
     static func location(of target: WriteTarget) -> String {
         let connection = target.connectionName
+        if target.isDatabaseUnknown {
+            return String(localized: "Connection “\(connection)”, database not known", bundle: berryModuleBundle)
+        }
         if let database = target.databaseName, !database.isEmpty {
             return String(localized: "Connection “\(connection)”, database “\(database)”", bundle: berryModuleBundle)
         }

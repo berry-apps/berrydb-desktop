@@ -65,6 +65,13 @@ struct SchemaBaselineView: View {
             if let failure = model.decisionFailure {
                 Label(L("The answer was not kept. \(failure)"), systemImage: "exclamationmark.triangle").font(.callout)
             }
+            let unseen = model.unseenElsewhere
+            if !unseen.isEmpty {
+                WrappingBar(spacing: BerryTheme.Space.sm, startsAtLeading: true) {
+                    Label(SchemaBaselineText.unseen(unseen), systemImage: "eye.slash").font(.callout)
+                    Button(L("Count These Again")) { model.countAgain(unseen) }.controlSize(.small).disabled(model.isBusy)
+                }
+            }
             Group {
                 if let check = baseline.check { Text(SchemaBaselineText.times(check)) }
                 Text(SchemaBaselineText.source(baseline) + " " + SchemaBaselineText.pinned(baseline))
@@ -240,19 +247,23 @@ struct SchemaBaselineDecision: View {
     let entry: SchemaComparison.Entry
 
     var body: some View {
-        if entry.isDifference {
+        let isUnseen = model.isUnseen(entry.id)
+        if entry.isDifference || isUnseen {
             HStack(spacing: BerryTheme.Space.sm) {
                 if model.isAccepted(entry.id) {
                     Label(L("Accepted as intended. It counts again when this object changes."), systemImage: "checkmark.seal")
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
-                    Button(L("Count It Again")) { model.countAgain(entry.id) }
+                    Button(L("Count It Again")) { model.countAgain([entry.id]) }
                 } else {
                     if model.mayBeHidden(entry) {
-                        Label(SchemaBaselineText.notChecked(isAccepted: model.isUnseen(entry.id)), systemImage: "eye.slash")
+                        Label(SchemaBaselineText.notChecked(isAccepted: isUnseen, isGone: entry.target == nil), systemImage: "eye.slash")
                             .font(.callout).fixedSize(horizontal: false, vertical: true)
                     }
-                    Button(L("Accept as Intended")) { model.accept([entry]) }
-                        .help(L("Leaves this difference out of the count until the object changes once more"))
+                    if isUnseen { Button(L("Count It Again")) { model.countAgain([entry.id]) } }
+                    if entry.isDifference {
+                        Button(L("Accept as Intended")) { model.accept([entry]) }
+                            .help(L("Leaves this difference out of the count until the object changes once more"))
+                    }
                 }
             }
             .disabled(model.isBusy)

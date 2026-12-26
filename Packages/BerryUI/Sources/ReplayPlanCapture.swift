@@ -88,10 +88,10 @@ extension KeptPlan {
     /// read.
     init?(_ plan: RawPlan, of statement: String, on session: Session, version: String?, takenAt: Date) {
         guard let engine = Engine(session.config.driver, version: version) else { return nil }
-        let announced = (session.connection as? any CurrentDatabaseAnnouncing)?.announcedDatabase ?? session.config.database
+        let database = StatementDatabase.next(on: session).name
         let file = session.config.filePath.map { ($0 as NSString).lastPathComponent }
         self.init(
-            plan, engine: engine, statement: statement, serverVersion: version, database: announced ?? file, takenAt: takenAt
+            plan, engine: engine, statement: statement, serverVersion: version, database: database ?? file, takenAt: takenAt
         )
     }
 }

@@ -35,7 +35,7 @@ final class HelperProcess: @unchecked Sendable {
 
     /// Bound on every wait. Generous because CI runners queue work heavily;
     /// it exists to turn a hang into a failure, not to measure latency.
-    static let timeout: Duration = .seconds(30)
+    static let timeout: Duration = .seconds(150)
 
     let stdout = LineRecorder()
     let stderr = LineRecorder()

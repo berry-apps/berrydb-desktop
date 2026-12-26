@@ -9,6 +9,7 @@ extension WorkspaceViewModel {
     var manualBaseline: SchemaBaselineModel.Manual? {
         guard let session, SchemaSnapshot.Engine(driver: session.config.driver) != nil else { return .notCovered }
         guard session.profileID != nil, store != nil else { return .unsaved }
+        guard schemaProfileID != nil else { return .otherDatabase }
         guard intelligenceEntitled else { return .noLicence }
         return isSchemaReadOff ? .production : nil
     }
@@ -18,7 +19,7 @@ extension WorkspaceViewModel {
     /// stays when the store does not answer, and the error is returned.
     @discardableResult
     func reloadSchemaBaseline() async -> (any Error)? {
-        guard let store, let profileID = session?.profileID, activeProfileID == profileID else {
+        guard let store, let profileID = session?.profileID, schemaProfileID == profileID else {
             (pinnedSchema, isBaselineUnreadable, schemaDrifts) = (nil, false, [])
             return nil
         }
@@ -28,7 +29,7 @@ extension WorkspaceViewModel {
             let drifts = try? baselines.drifts(of: profileID)
             return (baseline: Result { try baselines.baseline(of: profileID) }, drifts: drifts)
         }.value
-        guard activeProfileID == profileID else { return nil }
+        guard schemaProfileID == profileID else { return nil }
         if let drifts = found.drifts { schemaDrifts = drifts }
         switch found.baseline {
         case let .success(baseline):
@@ -42,7 +43,7 @@ extension WorkspaceViewModel {
 
     /// A pass compared the schema with the baseline.
     func noteBaselineChecked(_ profileID: UUID) async {
-        guard activeProfileID == profileID, session?.profileID == profileID else { return }
+        guard schemaProfileID == profileID, session?.profileID == profileID else { return }
         await reloadSchemaStatus()
         await reloadSchemaBaseline()
         // While it pins or checks, the screen lists the differences itself.
@@ -50,7 +51,7 @@ extension WorkspaceViewModel {
     }
 
     func makeSchemaBaselineScreen() -> SchemaBaselineModel {
-        guard let store, let profile = profiles.first(where: { $0.id == session?.profileID }) else {
+        guard let store, let profile = profiles.first(where: { $0.id == schemaProfileID }), session?.profileID == profile.id else {
             return SchemaBaselineModel(profile: nil, work: SchemaBaselineModel.Work(manual: { [weak self] in self?.manualBaseline ?? .notCovered }))
         }
         let baselines = SchemaBaselines(store: store)

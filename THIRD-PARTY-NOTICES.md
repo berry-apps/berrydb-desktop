@@ -101,12 +101,12 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 | [Swift Atomics](https://github.com/apple/swift-atomics) | 1.3.1 | Apache-2.0 WITH Swift-exception | (c) 2020-2025 Apple Inc. and the Swift project authors |
 | [Swift Collections](https://github.com/apple/swift-collections) | 1.6.0 | Apache-2.0 WITH Swift-exception | (c) 2019-2026 Apple Inc. and the Swift project authors |
 | [Swift Configuration](https://github.com/apple/swift-configuration) | 1.2.0 | Apache-2.0; contains other code, see section 10 | 2025 The SwiftConfiguration Project |
-| [Swift Crypto](https://github.com/apple/swift-crypto) | 3.15.1 | Apache-2.0; contains other code, see section 10 | 2019 The SwiftCrypto Project |
+| [Swift Crypto](https://github.com/apple/swift-crypto) | 4.5.1 | Apache-2.0; contains other code, see section 10 | 2019 The SwiftCrypto Project |
 | [Swift Distributed Tracing](https://github.com/apple/swift-distributed-tracing) | 1.4.1 | Apache-2.0; contains other code, see section 10 | (c) 2020-2026 Apple Inc. and the Swift Distributed Tracing project authors |
 | [Swift Log](https://github.com/apple/swift-log) | 1.14.0 | Apache-2.0 | 2018, 2019 The SwiftLog Project |
 | [Swift Metrics](https://github.com/apple/swift-metrics) | 2.11.0 | Apache-2.0 | 2018, 2019 The SwiftMetrics Project |
 | [SwiftNIO](https://github.com/apple/swift-nio) | 2.101.3 | Apache-2.0; contains other code, see section 10 | 2017, 2018 The SwiftNIO Project |
-| [SwiftNIO SSH](https://github.com/quangtaned/swift-nio-ssh), a fork of [apple/swift-nio-ssh](https://github.com/apple/swift-nio-ssh); see the note below | `4466f6e7717a8bd5e48b09bced52fa62d84220cd` | Apache-2.0 | (c) 2019-2021 Apple Inc. and the SwiftNIO project authors |
+| [SwiftNIO SSH](https://github.com/quangtaned/swift-nio-ssh), a fork of [apple/swift-nio-ssh](https://github.com/apple/swift-nio-ssh); see the note below | `6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5` | Apache-2.0 | (c) 2019-2021 Apple Inc. and the SwiftNIO project authors |
 | [SwiftNIO SSL](https://github.com/apple/swift-nio-ssl) | 2.37.2 | Apache-2.0; contains other code, see section 10 | 2017, 2018 The SwiftNIO Project |
 | [SwiftNIO Transport Services](https://github.com/apple/swift-nio-transport-services) | 1.28.0 | Apache-2.0 | (c) 2017-2025 Apple Inc. and the SwiftNIO project authors |
 | [Swift Numerics](https://github.com/apple/swift-numerics) | 1.1.1 | Apache-2.0 WITH Swift-exception | (c) 2017-2025 Apple Inc. and the Swift Numerics project authors |
@@ -119,19 +119,19 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 **Sparkle** installs updates for the direct download build. The Mac App Store build is compiled without the package and its bundle holds no `Sparkle.framework`; `scripts/check-app-store-bundle.sh` fails an App Store bundle that does.
 
 **SwiftNIO SSH** comes from the project owner's fork, pinned to commit
-`4466f6e7717a8bd5e48b09bced52fa62d84220cd` on its branch
-`berrydb/0.15.5-patched`. It is apple/swift-nio-ssh release 0.15.5
-(`e5c5ca7f3a57d8a5361e8c773c9ef98d8db3ca7e`) with these upstream pull
-requests, none merged upstream yet, and tests of them:
+`6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5` on its branch
+`berrydb/0.15.5-own`. It is apple/swift-nio-ssh release 0.15.5
+(`e5c5ca7f3a57d8a5361e8c773c9ef98d8db3ca7e`) with changes written for this
+project, and tests of them:
 
-- [#253](https://github.com/apple/swift-nio-ssh/pull/253): child channel writes and window adjustments made during a key exchange are held back and sent after it, instead of dropped.
-- [#267](https://github.com/apple/swift-nio-ssh/pull/267): a channel's CHANNEL_EOF may follow the peer's.
+- Channel messages and replies to global requests made during a key exchange are held back and sent after it, instead of dropped (RFC 4253, section 7.1).
+- A channel's CHANNEL_EOF may follow the peer's, and needs no window space (RFC 4254, section 5.3).
+- A channel needs a maximum packet size above 0 (RFC 4254, section 5.1).
 - [#277](https://github.com/apple/swift-nio-ssh/pull/277): `NIOSSHHandler` passes `channelInactive` on.
 - [#278](https://github.com/apple/swift-nio-ssh/pull/278): closing a child channel fails the writes still queued on it.
 
 The changes keep the upstream licence, Apache License 2.0. The build
-returns to apple/swift-nio-ssh once a release includes all four pull
-requests.
+returns to apple/swift-nio-ssh once a release fixes all of this.
 
 ### 10. Code inside the Swift packages
 

@@ -21,6 +21,7 @@ extension WorkspaceViewModel {
     /// Reads the store away from the main thread.
     private func schemaReach(of changed: [ChangedName], on session: Session) async -> SchemaReach {
         guard let store, let profileID = session.profileID else { return SchemaReach() }
+        let schemaID = schemaProfileID, database = shownDatabase
         // Who turned the log off does not expect older entries to be used.
         let isLogged = profiles.first { $0.id == profileID }?.historyEnabled == true
         let listed = objects
@@ -28,12 +29,12 @@ extension WorkspaceViewModel {
         let driver = session.config.driver
         return await Task.detached(priority: .userInitiated) {
             var rules: [(ref: TableRef, rules: TableRules)] = []
-            for record in (try? store.schemaRules(profileID: profileID)) ?? [] {
+            for record in schemaID.flatMap({ try? store.schemaRules(profileID: $0) }) ?? [] {
                 guard let read = TableRules(json: record.rules) else { continue }
                 rules.append((TableRef(database: record.database, name: record.name), read))
             }
             var statements: [String]?
-            if isLogged, let entries = try? store.history(for: .profile(profileID), limit: DiagramText.checkedQueries) {
+            if isLogged, let entries = try? store.history(for: .profile(profileID), in: database, limit: DiagramText.checkedQueries) {
                 statements = entries.filter { $0.status == "success" }.map(\.sql)
             }
             return SchemaReach(of: changed, objects: listed, rules: rules, statements: statements, names: names, driver: driver)

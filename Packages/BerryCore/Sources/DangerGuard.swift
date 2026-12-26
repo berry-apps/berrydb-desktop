@@ -117,7 +117,7 @@ public enum DangerGuard {
     }
 
     public static func classify(_ sql: String, on session: Session) -> DangerLevel {
-        classify(sql, protection: session.protection, driver: session.config.driver, target: WriteTarget(session: session))
+        classify(sql, protection: session.protection, driver: session.config.driver, target: WriteTarget(session: session, running: [sql]))
     }
 
     /// Scalars the lexer read plus tokens the classifier visited. Tests

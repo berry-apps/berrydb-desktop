@@ -128,7 +128,7 @@ public enum QueryService {
     /// What `authorize` asks for these statements, so that a screen showing
     /// them can put the question on itself.
     public static func level(of statements: [String], on session: Session) -> DangerLevel {
-        let target = WriteTarget(session: session)
+        let target = WriteTarget(session: session, running: statements)
         return ProtectionGate.level(
             for: statements.map { DangerGuard.classify($0, driver: target.driver) },
             policy: policy(for: session), target: target
@@ -146,7 +146,7 @@ public enum QueryService {
         _ statements: [String], batchRepeats: [Int] = [], on session: Session,
         presenter: (any WritePrompter)? = writePrompter
     ) async -> WriteAuthorization? {
-        let target = WriteTarget(session: session)
+        let target = WriteTarget(session: session, running: statements)
         let request: WriteRequest = batchRepeats.isEmpty
             ? .sqlStatements(statements, target: target)
             : .repeatedBatch(statements, counts: batchRepeats, target: target)
@@ -159,7 +159,9 @@ public enum QueryService {
         _ statements: [String], highPrivileges: [String], on session: Session, presenter: (any WritePrompter)?
     ) async -> WriteAuthorization? {
         await ProtectionGate.authorize(
-            .accountCreation(statements, highPrivileges: highPrivileges, target: WriteTarget(session: session)),
+            .accountCreation(
+                statements, highPrivileges: highPrivileges, target: WriteTarget(session: session, running: statements)
+            ),
             policy: policy(for: session), presenter: presenter
         )
     }
@@ -183,12 +185,15 @@ public enum QueryService {
         presenter: (any WritePrompter)? = writePrompter
     ) async -> WriteAuthorization? {
         let policy = policy(for: session)
-        var estimate: WriteEstimate?
+        var script: ScriptEstimate?
         if let file, policy.asksBeforeScripts {
-            estimate = .script(await SQLScriptPrescan.estimate(of: file, driver: session.config.driver))
+            script = await SQLScriptPrescan.estimate(of: file, driver: session.config.driver)
         }
         return await ProtectionGate.authorize(
-            .sqlStream(name: name, byteCount: byteCount, estimate: estimate, target: WriteTarget(session: session)),
+            .sqlStream(
+                name: name, byteCount: byteCount, estimate: script.map(WriteEstimate.script),
+                target: WriteTarget(session: session, script: script)
+            ),
             policy: policy, presenter: presenter
         )
     }
@@ -745,7 +750,7 @@ public enum QueryService {
     /// is approved now on its own.
     private static func isApproved(_ sql: String, on session: Session, authorization: WriteAuthorization?) async -> Bool {
         let policy = policy(for: session)
-        let target = WriteTarget(session: session)
+        let target = WriteTarget(session: session, running: [sql])
         let operations = DangerGuard.classify(sql, driver: target.driver)
         let level = ProtectionGate.level(for: [operations], policy: policy, target: target)
         if level == .safe { return true }

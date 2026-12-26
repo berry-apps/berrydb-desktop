@@ -10,7 +10,7 @@ import Testing
 /// Several tests hold a connect, a statement or a ping; the time limit, with
 /// waits that poll rather than suspend, turns a pool that never lets one
 /// through into a failure instead of a stalled run.
-@Suite("Read-only connections", .timeLimit(.minutes(1)))
+@Suite("Read-only connections", .timeLimit(.minutes(5)))
 struct ReadOnlyConnectionsTests {
     @Test func opensOnFirstUseOncePerSessionAndPreparesBeforeHandingOut() async throws {
         let script = ROScript()
@@ -635,7 +635,7 @@ struct ReadOnlyConnectionsTests {
     ) async throws {
         let manager = ConnectionManager()
         let session = try await manager.open(config)
-        let pool = ReadOnlyConnections()
+        let pool = ReadOnlyConnections.unhurried()
         do {
             try await body(session, pool)
         } catch {
@@ -696,7 +696,7 @@ struct ReadOnlyConnectionsTests {
     /// Polls rather than suspends, so a test that its time limit cancels
     /// stops waiting.
     static func waitUntil(_ condition: () async -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while await !condition() {
             guard ContinuousClock.now < deadline else {
                 Issue.record("condition not met in time")
@@ -760,6 +760,23 @@ final class ManualTime: @unchecked Sendable {
     }
 }
 
+extension ReadOnlyConnections {
+    /// The connections of the registered drivers, for a test that opens them:
+    /// time stands still, so that a loaded machine cannot use up the 15
+    /// seconds for an open.
+    static func unhurried(purpose: SideConnectionPurpose = .aiReadOnly) -> ReadOnlyConnections {
+        ReadOnlyConnections(purpose: purpose, driverType: DriverRegistry.driverType, clock: ManualTime().clock)
+    }
+}
+
+extension PlanRouter {
+    static func unhurried() -> PlanRouter {
+        var router = PlanRouter(readOnly: .unhurried(purpose: .plan), plain: PlanConnections())
+        router.reviewTimeout = .seconds(600)
+        return router
+    }
+}
+
 /// Holds what one test's task stores for another to read.
 final class ROValueBox<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
@@ -790,7 +807,7 @@ actor ROGate {
     /// Polls, like `waitUntil`, so a pool that never reaches the gate fails
     /// the test instead of stalling it.
     func waitUntilReached() async {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while !isReached {
             guard ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(1))) != nil else {
                 Issue.record("the gate was not reached")

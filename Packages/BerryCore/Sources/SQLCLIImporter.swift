@@ -530,11 +530,13 @@ public enum SQLCLIImporter {
     /// `temporaryFiles`; when this throws, any already written is removed.
     /// `mysqlClient` is the flavour of the mysql binary that will run, nil
     /// when it was not recognised; it has no default so that a `.mysql`
-    /// caller cannot leave it out by accident.
+    /// caller cannot leave it out by accident. `database` is the one the tool
+    /// starts in, nil for the profile's.
     static func invocation(
         for executable: CLIExecutable,
         fileURL: URL,
         config: ConnectionConfig,
+        database: StatementDatabase? = nil,
         mysqlClient: MySQLClientFlavor?,
         tunnelLocalPort: Int?,
         inheritedEnvironment: [String: String],
@@ -662,12 +664,19 @@ public enum SQLCLIImporter {
         case .sqlite3:
             host = nil
         }
+        let opened: String? = if let database {
+            database.name
+        } else if config.driver == .sqlite {
+            config.filePath ?? config.database
+        } else {
+            config.database
+        }
         let arguments = buildArguments(
             for: executable,
             fileURL: fileURL,
             host: host,
             port: effective.port,
-            database: config.driver == .sqlite ? (config.filePath ?? config.database) : config.database,
+            database: opened,
             user: user,
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,

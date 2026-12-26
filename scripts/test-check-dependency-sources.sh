@@ -126,7 +126,7 @@ for section in ("github_actions", "python_packages", "native"):
         if e.get("exception"):
             print(section, e.get("repository") or e.get("name"))
 ' "$ROOT/deploy/upstreams.json")"
-[ "$EXCEPTIONS" = "swift-nio-ssh quangtaned 4466f6e7717a8bd5e48b09bced52fa62d84220cd True" ] \
+[ "$EXCEPTIONS" = "swift-nio-ssh quangtaned 6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5 True" ] \
     && pass "the only exception to an official upstream is the swift-nio-ssh fork, pinned by commit" \
     || fail "the only exception to an official upstream is the swift-nio-ssh fork, pinned by commit" "$EXCEPTIONS"
 
@@ -135,7 +135,7 @@ edit_json "$D/Package.resolved" "$(pin swift-nio-ssh)['state'] = {'revision': '5
 expect_fail "the swift-nio-ssh fork resolved at another commit fails" "$D" "5555555555"
 
 D="$(make_sandbox)"
-sed -i.bak 's/revision: "4466f6e7717a8bd5e48b09bced52fa62d84220cd"/branch: "berrydb\/0.15.5-patched"/' "$D/Package.swift"
+sed -i.bak 's/revision: "6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5"/branch: "berrydb\/0.15.5-own"/' "$D/Package.swift"
 expect_fail "the swift-nio-ssh fork declared by its branch fails" "$D" "branch"
 
 D="$(make_sandbox)"

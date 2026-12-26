@@ -196,7 +196,7 @@ struct QueryToolExecutorReadOnlyRoutingTests {
     /// suite runs in parallel on a loaded machine; it only costs time when
     /// the condition never holds.
     private func waitUntil(_ condition: () async -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while await !condition() {
             guard ContinuousClock.now < deadline, !Task.isCancelled else {
                 Issue.record("condition not met in time")

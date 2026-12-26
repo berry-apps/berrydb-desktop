@@ -201,6 +201,14 @@ public struct ImportSQLSheet: View {
                 bundle: bundle
             )
         }
+        if case ExternalToolError.databaseUnknown = error {
+            let name = CLIExecutable.mysql.binaryName
+            let useCLI = String(format: String(localized: "Import with %@", bundle: bundle), name)
+            return String(
+                localized: "\(name) was not started: the current database of the connection is not known. Choose the database again, or turn off \"\(useCLI)\" to import without the command-line client.",
+                bundle: bundle
+            )
+        }
         return cappedCLIError(error.localizedDescription, bundle: bundle)
     }
 
@@ -445,19 +453,19 @@ public struct ImportSQLSheet: View {
     /// reading ahead found in the file. Throws `DriverError.cancelled`
     /// without starting the tool when refused. `invocation` builds the
     /// arguments and environment for the session, given which client a
-    /// `mysql` binary is; it is called only for an approved run, since it
-    /// can export the keychain's roots to a file. `launcher` starts the
-    /// tool; nil is the app's own.
+    /// `mysql` binary is and the database that program starts in; it is
+    /// called only for an approved run, since it can export the keychain's
+    /// roots to a file. `launcher` starts the tool; nil is the app's own.
     nonisolated static func runApprovedClient(
         _ client: ExternalToolPlan,
         on session: Session,
         presenter: (any WritePrompter)? = QueryService.writePrompter,
         launcher: (any ExternalToolLauncher)? = nil,
-        invocation: @Sendable (MySQLClientFlavor?) throws -> CLIInvocation
+        invocation: @Sendable (MySQLClientFlavor?, StatementDatabase) throws -> CLIInvocation
     ) async throws -> ExternalToolOutput {
         let approved = try await ExternalToolGate.approve(client, on: session, presenter: presenter, launcher: launcher)
         defer { approved.finish() }
-        let built = try invocation(try await approved.mysqlClient())
+        let built = try invocation(try await approved.mysqlClient(), approved.database)
         defer { built.removeTemporaryFiles() }
         return try await approved.launch(built)
     }
@@ -470,6 +478,7 @@ public struct ImportSQLSheet: View {
         into session: Session,
         executable: CLIExecutable,
         mysqlClient: MySQLClientFlavor?,
+        startingIn database: StatementDatabase? = nil,
         options requested: ImportSQLOptions,
         inheritedEnvironment: [String: String]
     ) throws -> (invocation: CLIInvocation, scriptOptions: CLIScriptOptions) {
@@ -478,6 +487,7 @@ public struct ImportSQLSheet: View {
             for: executable,
             fileURL: fileURL,
             mysqlClient: mysqlClient,
+            database: database,
             inheritedEnvironment: inheritedEnvironment,
             scriptOptions: scriptOptions
         )
@@ -513,12 +523,13 @@ public struct ImportSQLSheet: View {
         let plan = ExternalToolPlan(
             executable: executable, executableURL: exeURL, fileURL: fileURL, scriptOptions: scriptOptions
         )
-        let output = try await runApprovedClient(plan, on: session, presenter: presenter, launcher: launcher) { mysqlClient in
+        let output = try await runApprovedClient(plan, on: session, presenter: presenter, launcher: launcher) { mysqlClient, database in
             try cliImport(
                 of: fileURL,
                 into: session,
                 executable: executable,
                 mysqlClient: mysqlClient,
+                startingIn: database,
                 options: options,
                 inheritedEnvironment: ProcessInfo.processInfo.environment
             ).invocation

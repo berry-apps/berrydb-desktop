@@ -112,7 +112,7 @@ private final class Messages: Sendable {
                 // wait is long because CI runs every test in one process on a
                 // 3-core runner, where the probe queued behind other tests
                 // for more than 5 s.
-                let ran = probeRan.wait(timeout: .now() + 60) == .success
+                let ran = probeRan.wait(timeout: .now() + 240) == .success
                 gate.signal()
                 done.resume(returning: ran)
             }

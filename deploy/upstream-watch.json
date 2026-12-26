@@ -45,7 +45,7 @@
       "pin": "swift-nio-ssh",
       "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
       "baseline": "0.15.5",
-      "why": "SSH transport of the in-process tunnel engine, pinned to a fork of 0.15.5 that adds pull requests 253, 267, 277 and 278. A newer release may include them, and then the fork goes (deploy/upstreams.json). Its advisory GHSA-998x-vgvp-xwpc never reached the global GitHub Advisory Database."
+      "why": "SSH transport of the in-process tunnel engine, pinned to the project's own fork of 0.15.5 with fixes that no release has. A newer release may have them, and then the fork goes (deploy/upstreams.json). Its advisory GHSA-998x-vgvp-xwpc never reached the global GitHub Advisory Database."
     },
     {
       "repo": "sparkle-project/Sparkle",

@@ -25,7 +25,8 @@ struct SchemaScriptDesigns {
         case index(UUID, String)
         case primaryKey(UUID)
         case check(UUID, String)
-        /// By its name, or else its columns.
+        /// By its name, or else its columns. On SQLite always by its columns,
+        /// since only the text of the table has its name.
         case foreignKey(UUID, String)
     }
 
@@ -100,7 +101,7 @@ struct SchemaScriptDesigns {
         case .addCheck(_, let check), .dropCheck(_, let check): own(.check(table, check.name ?? ""))
         case .renameConstraint(_, let from, let to):
             own(.index(table, from), .index(table, to), .check(table, from), .check(table, to), .primaryKey(table))
-        case .addForeignKey(_, let key), .dropForeignKey(_, let key): own(.foreignKey(table, Self.name(key.constraintName, key.pairs)))
+        case .addForeignKey(_, let key), .dropForeignKey(_, let key): own(.foreignKey(table, name(key.constraintName, key.pairs)))
         case .rebuildTable(_, let rebuild): rebuild.changes.reduce(into: []) { $0.formUnion(items(of: $1)) }
         }
     }
@@ -116,8 +117,9 @@ struct SchemaScriptDesigns {
         return ofTable[table] ?? []
     }
 
-    private static func name(_ name: String?, _ pairs: [ForeignKeyDesign.Pair]) -> String {
-        name ?? pairs.map(\.column).joined(separator: ", ")
+    private func name(_ name: String?, _ pairs: [ForeignKeyDesign.Pair]) -> String {
+        let columns = pairs.map(\.column).joined(separator: ", ")
+        return engine == .sqlite ? columns : name ?? columns
     }
 
     private mutating func own(_ element: Element, _ item: Item.ID) { owners[element, default: []].insert(item) }
@@ -519,14 +521,19 @@ struct SchemaScriptDesigns {
             let old = table.foreignKeys.remove(at: place)
             if engine == .sqlite { replaced = old.id }
             parts[old.id, default: []].insert(item.id)
-            own(.foreignKey(table.id, Self.name(old.constraintName, old.pairs)), item.id)
+            own(.foreignKey(table.id, name(old.constraintName, old.pairs)), item.id)
         }
         guard item.id.action != .drop, let key = lookup.foreignKey(of: change, named: item.sourceName, in: entry, .source) else { return }
         var new = builder.source.foreignKey(key, made: one.rules?.systemNames)
         if let replaced { new.id = replaced }
         table.foreignKeys.append(new)
         parts[new.id, default: []].insert(item.id)
-        own(.foreignKey(table.id, Self.name(new.constraintName, new.pairs)), item.id)
+        own(.foreignKey(table.id, name(new.constraintName, new.pairs)), item.id)
+        guard engine == .sqlite else { return }
+        // The copy of a table is written before its columns are renamed.
+        let former = Dictionary(lookup.renamedColumns(of: entry).map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        for place in new.pairs.indices { new.pairs[place].column = former[new.pairs[place].column] ?? new.pairs[place].column }
+        own(.foreignKey(table.id, name(nil, new.pairs)), item.id)
     }
 
     /// Whether both are one key of the target, which was read as a design and

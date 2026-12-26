@@ -18,7 +18,7 @@ import Testing
 /// The server stops reading, so an upload of the window its channel has
 /// stays in the client: the sockets between the two take less than a
 /// quarter of it (1.8 MB at most in measurements on macOS 27.3).
-@Suite("A connection opened during an upload through the tunnel", .timeLimit(.minutes(3)))
+@Suite("A connection opened during an upload through the tunnel", .timeLimit(.minutes(5)))
 struct SSHChannelOpenDuringUploadTests {
     /// The window `LoopbackSSHServer` gives a channel, 64 packets of 128 KiB
     /// (`Constants.channelWindowSizePacketMultiple` of swift-nio-ssh).
@@ -139,11 +139,14 @@ struct SSHChannelOpenDuringUploadTests {
         try await waitUntil { try await waitingOpens(on: connection) == 1 }
         #expect(try await waitingOpens(on: connection) == 1)
 
+        // The tunnel signs in again by itself, and a try that failed replaces
+        // the reason, so the status is read from the stream of all of them.
+        let statuses = tunnel.statuses()
         await server.close()
         try await second.end().get()
         #expect(channels.all.count == 1)
-        try await waitUntil { !tunnel.isConnected && tunnel.status.problem != nil }
-        #expect(tunnel.status.problem == .ended(.connectionClosed))
+        let dropped = await statuses.first { !$0.isConnected }
+        #expect(dropped?.problem == .ended(.connectionClosed))
         await tunnel.close()
     }
 
@@ -470,7 +473,7 @@ private func hop(
 /// only ends a wait that would otherwise never end: on a 3-vCPU CI runner,
 /// with the whole suite in one process, the work a condition waits for can
 /// itself wait 40 s or more for a thread of the cooperative pool.
-private func waitUntil(timeout: Duration = .seconds(150), _ condition: () async throws -> Bool) async throws {
+private func waitUntil(timeout: Duration = .seconds(240), _ condition: () async throws -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while try await !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))

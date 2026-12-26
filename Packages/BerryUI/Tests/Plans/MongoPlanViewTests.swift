@@ -181,11 +181,11 @@ struct MongoPlanViewTests {
 
     @Test func stopEndsWaiting() async {
         let connection = ExplainingConnection {
-            try await Task.sleep(for: .seconds(60))
+            try await Task.sleep(for: .seconds(3_600))
             return ""
         }
         let state = makeState("db.a.find({})")
-        state.explain(on: makeSession(connection), measuring: .seconds(60))
+        state.explain(on: makeSession(connection), measuring: .seconds(600))
         state.cancel()
         await state.waitUntilFinished()
         #expect(!state.isRunning && state.results.first?.plan?.buffer.state == .cancelled)

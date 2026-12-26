@@ -15,6 +15,8 @@ public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
     package let liveProtection: LiveProtection
     let live: ReopenableConnection<any DataSourceConnection>
     public var connection: any DataSourceConnection { live.current }
+    /// Nil where the server does not hold several databases.
+    var workingDatabase: String? { (connection as? any DatabaseListing)?.workingDatabase }
     public let kind: DataSourceKind
     public let capabilities: DataSourceCapabilities
     public let driverDisplayName: String

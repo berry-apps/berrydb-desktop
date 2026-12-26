@@ -72,6 +72,7 @@ struct CommandPaletteEntryTests {
             toggleAI: {},
             backup: {},
             goToTable: {},
+            openDatabaseList: { didRun.append("openDatabaseList") },
             openDiagram: { didRun.append("openDiagram") },
             commandPalette: {}
         )
@@ -106,6 +107,12 @@ struct CommandPaletteEntryTests {
         statements?.perform()
         #expect(didRun.last == "showStatements")
 
+        // The server has more than one database.
+        let databases = built.first { $0.action == "open_another_database" }
+        #expect(databases?.isEnabled == true)
+        databases?.perform()
+        #expect(didRun.last == "openDatabaseList")
+
         // hasSession is false -> "New Table…" is disabled.
         #expect(built.first { $0.title == "New Table…" }?.isEnabled == false)
 
@@ -137,6 +144,7 @@ struct CommandPaletteEntryTests {
         let entries = CommandPaletteEntries.build(from: actions)
         #expect(entries.first { $0.title == "Open Diagram" }?.isEnabled == false)
         #expect(entries.first { $0.action == "costly_statements" }?.isEnabled == false)
+        #expect(entries.first { $0.action == "open_another_database" }?.isEnabled == false)
         let ids = entries.map(\.action)
         #expect(ids.allSatisfy { !$0.isEmpty })
         #expect(Set(ids).count == ids.count)

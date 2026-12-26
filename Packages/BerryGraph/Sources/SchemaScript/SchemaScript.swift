@@ -47,6 +47,11 @@ public struct SchemaScript: Sendable, Equatable {
     public let left: [SchemaScriptItem.ID: SchemaScriptObstacle]
     /// Changes for which no statement leads back.
     public let isWayBackPartial: Bool
+    /// Whether PostgreSQL refuses a statement of the way back as it is
+    /// written.
+    public var needsCastOnWayBack: Bool {
+        wayBack.flatMap(\.notes).contains { if case .needsCast = $0 { true } else { false } }
+    }
     /// New columns that the target has at the end, and the source elsewhere.
     public let columnsAtEnd: [SchemaScriptItem.ID]
     /// Whether the engine has a form that gets less in the way of others.

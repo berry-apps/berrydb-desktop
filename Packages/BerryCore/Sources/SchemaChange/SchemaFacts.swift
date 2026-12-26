@@ -138,7 +138,7 @@ extension PlanRouter {
     /// Nil when the server took longer than `reviewTimeout`. Opening the
     /// connection has a limit of its own.
     private func answer(_ sql: String, on session: Session) async throws -> ActivityRows? {
-        let timeout = Self.reviewTimeout
+        let timeout = reviewTimeout
         guard ReadOnlyConnections.supports(session) else {
             let connections = plain
             return try await boundedResult(within: timeout) {

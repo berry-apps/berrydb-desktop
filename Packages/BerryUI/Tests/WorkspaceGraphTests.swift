@@ -452,7 +452,7 @@ struct WorkspaceGraphTests {
     /// session's own connection must be sent nothing.
     private func savedRun(
         of sql: String, durationMS: Double = 12, rowLimit: Int? = nil, isProduction: Bool = false,
-        side: RecordedConnection, within planBound: Duration = ReplayPlanCapture.bound
+        side: RecordedConnection, within planBound: Duration = .seconds(600)
     ) async throws -> (outcome: ReplaySaveOutcome, stored: [QueryReplaySnapshotRecord]) {
         let main = RecordedConnection(matching: .contains)
         let plans = SplitPlans(main: main, side: side, isProduction: isProduction)
@@ -946,7 +946,7 @@ struct WorkspaceGraphTests {
         #expect(store.releaseCount > releases)
         // Minutes, not seconds: a parallel run on a three-core CI runner left
         // awaiting tests unscheduled for over a minute.
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while vm.graphLoads == loaded, ContinuousClock.now < deadline {
             _ = await vm.graphObjects()
             try await Task.sleep(for: .milliseconds(5))

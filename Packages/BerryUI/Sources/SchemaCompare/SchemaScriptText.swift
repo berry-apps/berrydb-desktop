@@ -206,17 +206,22 @@ enum SchemaScriptText {
         var lines: [String] = []
         if script.isWayBackPartial {
             lines.append(L("The way back is not complete: BerryDB has no statement for a part of it."))
-            let casts = script.wayBack.flatMap(\.notes).contains { if case .needsCast = $0 { true } else { false } }
-            if casts { lines.append(L("On the way back PostgreSQL refuses to turn text into another type until a conversion is added by hand.")) }
             let written = Set(script.statements.flatMap(\.items))
             for item in builder?.items ?? [] where written.contains(item.id) {
                 guard let obstacle = item.unrestored else { continue }
                 lines.append(L("Not restored in full: \(fullTitle(item)). \(loss(obstacle, in: builder))"))
             }
         }
+        if script.needsCastOnWayBack {
+            lines.append(L("On the way back PostgreSQL refuses to turn text into another type until a conversion is added by hand."))
+        }
         if !isWayBack, !script.columnsAtEnd.isEmpty {
             let names = script.columnsAtEnd.compactMap { builder?.item($0) }.map { "\($0.id.object.qualifiedName).\($0.sourceName ?? "")" }
             lines.append(L("These columns stand elsewhere in the source and come last in the target: \(names.joined(separator: ", "))"))
+        }
+        let functions: [String] = isWayBack ? [] : builder?.functionsWithoutSchema(in: script) ?? []
+        if !functions.isEmpty {
+            lines.append(L("The history does not tell the schema of these functions in defaults. Check that the target finds the right ones: \(functions.joined(separator: ", "))"))
         }
         if !isWayBack {
             let written = Set(script.statements.flatMap(\.items))

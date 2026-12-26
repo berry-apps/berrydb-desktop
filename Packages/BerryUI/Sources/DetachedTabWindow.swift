@@ -3,14 +3,29 @@ import BerryCore
 import BerryDriverKit
 import SwiftUI
 
-/// Bridge that lets detached-tab windows reach the main workspace's view model
-/// (D1). One workspace per app for now, so a single weak
-/// reference is enough; the window looks its tab up by id.
-@MainActor
-public final class DetachedWorkspace {
-    public static let shared = DetachedWorkspace()
-    public weak var viewModel: WorkspaceViewModel?
-    private init() {}
+/// Names a tab in a window of its own together with its workspace, since
+/// several windows can each have detached tabs.
+public struct DetachedTabTarget: Codable, Hashable, Sendable {
+    let workspaceID: UUID
+    let tabID: String
+}
+
+extension WorkspaceViewModel {
+    static func workspace(for target: DetachedTabTarget) -> WorkspaceViewModel? {
+        openWorkspaces.allObjects.first { $0.workspaceID == target.workspaceID }
+    }
+
+    /// Names a tab that is in a window of its own for that window.
+    func detachedTarget(_ tabID: String) -> DetachedTabTarget {
+        DetachedTabTarget(workspaceID: workspaceID, tabID: tabID)
+    }
+
+    func showDetachedTabs(with openWindow: OpenWindowAction) {
+        showDetachedTab = { [weak self] tabID in
+            guard let self else { return }
+            openWindow(id: "detached-tab", value: self.detachedTarget(tabID))
+        }
+    }
 }
 
 /// One tab moved into its own independent window (D1). The content
@@ -21,16 +36,20 @@ public struct DetachedTabWindow: View {
     /// The smallest content of the window. Every tab has to fit it.
     static let minimumSize = CGSize(width: 640, height: 420)
 
-    public let tabID: String
+    public let target: DetachedTabTarget?
+    /// Holds on to the workspace, whose main window can close first.
+    @State private var owner: WorkspaceViewModel?
     @Environment(\.openWindow) private var openWindow
 
-    public init(tabID: String) {
-        self.tabID = tabID
+    public init(target: DetachedTabTarget?) {
+        self.target = target
     }
 
+    private var tabID: String { target?.tabID ?? "" }
+
     public var body: some View {
-        if let viewModel = DetachedWorkspace.shared.viewModel,
-           let tab = viewModel.tab(for: tabID) {
+        if let target, let viewModel = owner ?? WorkspaceViewModel.workspace(for: target),
+           let tab = viewModel.tab(for: target.tabID) {
             content(tab, viewModel: viewModel)
                 .tunnelBanner(viewModel.tunnelWatch)
                 .environment(viewModel)
@@ -46,14 +65,15 @@ public struct DetachedTabWindow: View {
                     mayClose: { window, close in
                         viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs, window: window, then: close)
                     },
-                    onOpen: { viewModel.detachedWindows.add($0, of: tabID) }
+                    onOpen: { viewModel.detachedWindows.add($0, of: target.tabID) }
                 ))
                 // The one of the main window may be gone with it.
                 .onAppear {
-                    if viewModel.isClosed { viewModel.showDetachedTab = { openWindow(id: "detached-tab", value: $0) } }
+                    owner = viewModel
+                    if viewModel.isClosed { viewModel.showDetachedTabs(with: openWindow) }
                 }
                 .onDisappear {
-                    viewModel.closeDetachedTab(tabID)
+                    viewModel.closeDetachedTab(target.tabID)
                 }
         } else {
             ContentUnavailableView(

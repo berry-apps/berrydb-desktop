@@ -346,6 +346,94 @@ struct SchemaBaselineTests {
         }
     }
 
+    @Test("Case 12: a right that is granted keeps the answer about a table, unless it shows what nobody has seen", arguments: [("id > 0", 0), ("id > 1", 1)])
+    func aGrantedRight(definition: String, counted: Int) throws {
+        let (_, baselines) = try make("mysql")
+        func table(_ definition: String?, _ indexes: String...) -> Object {
+            var rules = TableRules()
+            rules.indexes = indexes.map { TableRules.Index(name: $0, method: "btree", isUnique: false, parts: [.init("id")]) }
+            if let definition { rules.constraints = [.init(name: "positive", kind: .check, definition: definition)] } else { rules.unknown = ["checks"] }
+            return shop("int", rules)
+        }
+        try baselines.pin(schema([table("id > 0")], at: day(1), .mariadb), from: .file(name: "staging"), for: profile, at: day(1))
+        let hidden = schema([table(nil, "by_id")], at: day(2), .mariadb, seesEverything: false)
+        _ = try check(baselines, hidden)
+        _ = try decide(baselines, .accept(try shown(baselines, hidden)), on: hidden, at: day(2))
+
+        let told = try check(baselines, schema([table(definition, "by_id")], at: day(3), .mariadb))
+        #expect(told.counted == counted && told.accepted == 1 - counted && told.problem == nil && told.unchecked == nil)
+        // What was told since is part of the answer.
+        let other = try check(baselines, schema([table("id > 2", "by_id")], at: day(4), .mariadb))
+        #expect(other.counted == 1 && other.accepted == 0)
+    }
+
+    @Test("Case 12: a check that a granted right shows in a table the baseline does not have counts")
+    func aGrantedRightToANewTable() throws {
+        let (_, baselines) = try make("mysql")
+        func log(_ constraints: [TableRules.Constraint], unknown: [String]? = nil) -> Object {
+            Compared.table("log", [Compared.column("id")], rules: TableRules(constraints: constraints, unknown: unknown))
+        }
+        try baselines.pin(schema([notes], at: day(1), .mariadb), from: .file(name: "staging"), for: profile, at: day(1))
+        let hidden = schema([notes, log([], unknown: ["checks"])], at: day(2), .mariadb, seesEverything: false)
+        _ = try check(baselines, hidden)
+        _ = try decide(baselines, .accept(try shown(baselines, hidden)), on: hidden, at: day(2))
+        let positive = TableRules.Constraint(name: "positive", kind: .check, definition: "id > 0")
+        let told = try check(baselines, schema([notes, log([positive])], at: day(3), .mariadb))
+        #expect(told.counted == 1 && told.accepted == 0)
+    }
+
+    @Test("Case 12: a query that is told after a right was granted is compared with the baseline", arguments: [("SELECT 1 AS id", 0), ("SELECT 2 AS id", 1)])
+    func aGrantedViewDefinition(query: String, counted: Int) throws {
+        let (_, baselines) = try make("sqlserver")
+        func view(_ query: String?, _ type: String) -> Object {
+            Object(
+                key: SchemaObjectKey(database: "dbo", name: "one", kind: "view"),
+                definition: SchemaDefinition(columns: [Compared.column("id", type)], indexes: []),
+                rules: TableRules(viewText: query, unknown: query == nil ? ["view_text"] : nil)
+            )
+        }
+        try baselines.pin(schema([view("SELECT 1 AS id", "int")], at: day(1), .sqlserver), from: .file(name: "staging"), for: profile, at: day(1))
+        let hidden = schema([view(nil, "bigint")], at: day(2), .sqlserver, seesEverything: false)
+        _ = try check(baselines, hidden)
+        _ = try decide(baselines, .accept(try shown(baselines, hidden)), on: hidden, at: day(2))
+        let told = try check(baselines, schema([view(query, "bigint")], at: day(3), .sqlserver))
+        #expect(told.counted == counted && told.accepted == 1 - counted && told.problem == nil)
+    }
+
+    @Test("Case 7: ignoring more while an accepted table is hidden keeps the answer, and ignoring less does not", arguments: [true, false])
+    func whatIsIgnoredWhileATableIsHidden(isMore: Bool) throws {
+        let (_, baselines) = try make("sqlserver")
+        let first = schema([orders(), notes], at: day(1), .sqlserver)
+        try baselines.pin(first, from: .now, for: profile, at: day(1))
+        _ = try check(baselines, first)
+        if !isMore { _ = try decide(baselines, .ignore([.comments]), on: first, at: day(1)) }
+        let changed = schema([orders("by_id", comment: "Number"), notes], at: day(2), .sqlserver)
+        _ = try check(baselines, changed)
+        _ = try decide(baselines, .accept(try shown(baselines, changed)), on: changed, at: day(2))
+        let hidden = schema([notes], at: day(3), .sqlserver, seesEverything: false)
+        _ = try check(baselines, hidden)
+        let choice: SchemaBaselines.Decision = isMore ? .ignore([.comments]) : .ignore([], again: [.comments])
+        #expect(try decide(baselines, choice, on: hidden, at: day(3)).accepted.map(\.key.name) == ["orders"])
+        let back = try check(baselines, schema([orders("by_id", comment: "Number"), notes], at: day(4), .sqlserver))
+        #expect(back.counted == (isMore ? 0 : 1) && back.accepted == (isMore ? 1 : 0))
+    }
+
+    @Test("What an earlier version of the app wrote about an accepted table is still read")
+    func anAnswerOfAnEarlierVersion() throws {
+        let (store, baselines) = try make()
+        try baselines.pin(schema([orders()], at: day(1)), from: .now, for: profile, at: day(1))
+        let changed = schema([orders("by_id")], at: day(2))
+        _ = try check(baselines, changed)
+        let id = try decide(baselines, .accept(try shown(baselines, changed)), on: changed, at: day(2)).id
+        try store.updateSchemaBaseline(profileID: profile, id: id) { record -> SchemaDriftMove? in
+            record.acceptedJSON = record.acceptedJSON.replacingOccurrences(of: #""ignored":[],"#, with: "")
+            return nil
+        }
+        let old = try #require(try baselines.baseline(of: profile)?.accepted.first)
+        #expect(old.ignored == nil && old.state != nil)
+        #expect(try check(baselines, changed).accepted == 1)
+    }
+
     @Test("Case 13: a dropped table is told beside a schema that is not recorded any more, also after a failed pass")
     func aDroppedTableBesideAnUnrecordedSchema() throws {
         let (_, baselines) = try make("sqlserver")

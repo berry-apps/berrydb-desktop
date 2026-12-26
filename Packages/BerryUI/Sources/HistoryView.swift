@@ -2,6 +2,27 @@ import BerryCore
 import BerryStore
 import SwiftUI
 
+/// The statements that Clear All deletes, and how it asks for that.
+struct HistoryClearing: Equatable {
+    var scope = HistoryScope.all
+    var database: HistoryDatabase?
+
+    var question: String {
+        if let database { return L("Delete the history of the database “\(database.name)”?") }
+        return scope == .all ? L("Delete the history of every connection?") : L("Delete the whole history of this connection?")
+    }
+
+    func detail(isSearching: Bool) -> String {
+        let unknown = database.map {
+            $0.includesUnknown
+                ? L("Statements whose database is not recorded are deleted too.")
+                : L("Statements whose database is not recorded are kept.")
+        }
+        let search = isSearching ? L("This includes statements that the search does not show.") : nil
+        return [unknown, search, L("This cannot be undone.")].compactMap(\.self).joined(separator: " ")
+    }
+}
+
 /// Query history viewer: searchable, paged list of executed statements
 /// for the active profile, with one-click insert into a new query tab. Search
 /// and paging happen in SQLite (`WorkspaceViewModel.refreshHistory`/
@@ -22,10 +43,20 @@ struct HistoryView: View {
     /// Opens the recorded schema change that a statement made. False when
     /// there is none; nil where no schema is recorded.
     var onShowChange: ((QueryHistoryEntry) async -> Bool)?
+    /// The database on screen, whose statements are shown unless `showsAll`.
+    /// Nil where the server has one, or none is open.
+    var database: String?
+    /// Whether statements that do not say where they ran are among them.
+    var listsUnknown = true
+    var showsAll: Binding<Bool> = .constant(true)
+    var clearing = HistoryClearing()
+    /// Clear All would keep every statement that is listed.
+    var clearsNothing = false
     let onClose: () -> Void
 
     @State private var search = ""
     @State private var withoutChange: UUID?
+    @State private var asksToClear = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,6 +64,16 @@ struct HistoryView: View {
                 Image(systemName: "clock.arrow.circlepath").accessibilityHidden(true)
                 Text(L("History")).font(.headline)
                 Spacer()
+                // At one entry, those around it are shown wherever they ran.
+                if let database, focus == nil {
+                    Picker(L("Database"), selection: showsAll) {
+                        Text(verbatim: database).tag(false)
+                        Text(L("All Databases")).tag(true)
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 180)
+                    .help(L("Which database's statements are listed"))
+                }
                 TextField(L("Search history"), text: $search)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 240)
@@ -54,7 +95,7 @@ struct HistoryView: View {
                 ContentUnavailableView(
                     L("No history yet"),
                     systemImage: "clock",
-                    description: Text(L("Executed statements appear here"))
+                    description: Text(emptyNote)
                 )
                 .frame(maxHeight: .infinity)
             } else {
@@ -66,11 +107,20 @@ struct HistoryView: View {
             Divider()
             HStack {
                 Button(role: .destructive) {
-                    onClear()
+                    asksToClear = true
                 } label: {
-                    Label(L("Clear All"), systemImage: "trash")
+                    Label(L("Clear All…"), systemImage: "trash")
                 }
-                .disabled(entries.isEmpty)
+                .disabled(entries.isEmpty || clearsNothing)
+                .help(clearsNothing ? L("Nothing tells in which database these statements ran. Choose All Databases to delete them.") : "")
+                .confirmationDialog(clearing.question, isPresented: $asksToClear, titleVisibility: .visible) {
+                    Button(L("Delete"), role: .destructive) { onClear() }
+                    Button(L("Cancel"), role: .cancel) {}
+                } message: {
+                    Text(clearing.detail(isSearching: !search.isEmpty))
+                }
+                // A `USE` can change what the question is about.
+                .onChange(of: clearing) { asksToClear = false }
                 Spacer()
                 Button(L("Close")) { onClose() }
             }
@@ -81,6 +131,15 @@ struct HistoryView: View {
         // go through SQLite (keyset paging), not a client-side filter.
         .task { onSearch(search) }
         .onChange(of: search) { onSearch(search) }
+        .onChange(of: showsAll.wrappedValue) { onSearch(search) }
+        // A `USE` moved the connection.
+        .onChange(of: database) { onSearch(search) }
+    }
+
+    private var emptyNote: String {
+        guard let database, !showsAll.wrappedValue else { return L("Executed statements appear here") }
+        guard listsUnknown else { return L("Statements that ran in “\(database)” appear here. Choose All Databases to see the others.") }
+        return L("Statements that ran in “\(database)” appear here, with those whose database is not recorded. Choose All Databases to see the others.")
     }
 
     private var list: some View {
@@ -137,6 +196,9 @@ struct HistoryView: View {
                         Label(database, systemImage: "cylinder")
                             .lineLimit(1).truncationMode(.middle).help(L("Ran in the database \(database)"))
                             .accessibilityLabel(L("Ran in the database \(database)"))
+                    } else if database != nil {
+                        Text(L("Database not recorded"))
+                            .help(L("Nothing tells which database this statement ran in: it is from an earlier version, or it moved the connection."))
                     }
                     Text(verbatim: "\(entry.durationMS) ms")
                     if let rowCount = entry.rowCount {

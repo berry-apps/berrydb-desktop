@@ -11,15 +11,16 @@ struct DeadlinePassed: Error, CustomStringConvertible {
 /// both wait for threads of the shared cooperative pool, and Swift Testing
 /// starts every test of the run at once, so a test's own work can queue
 /// behind the start of every other test. On the 3-core macos-15 CI runner,
-/// tests that await nothing took about 34 seconds to finish and a full run
-/// took 58 seconds, so waits of 5 and 10 seconds expired before calls that
-/// answer in milliseconds were scheduled again. 120 seconds is about twice
-/// that run and stays under the 3-minute no-output watchdog in ci.yml, so a
-/// real hang still fails the test with its name. Revisit once the CI
+/// tests that await nothing took up to 90 seconds to finish and the longest
+/// process of a run 104 seconds, so waits of 5 and 10 seconds expired before
+/// calls that answer in milliseconds were scheduled again. 240 seconds is more
+/// than twice that and stays under the 5 minutes without output after which
+/// scripts/run-test-suite.sh ends a run, so a real hang still fails the test
+/// with its name. Revisit once the CI
 /// toolchain includes swift-testing's cap of twice the core count on test
 /// cases run in parallel (https://github.com/swiftlang/swift-testing/pull/1390,
 /// merged after the Swift 6.1 release that CI uses).
-public let hangLimit = Duration.seconds(120)
+public let hangLimit = Duration.seconds(240)
 
 /// `body`'s result, or `DeadlinePassed` once `limit` passes, so a driver
 /// call that never returns fails its test instead of stalling the suite.

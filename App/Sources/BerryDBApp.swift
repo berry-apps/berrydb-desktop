@@ -31,8 +31,8 @@ struct BerryDBApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
-            WorkspaceView(checkForUpdates: appStoreAwareCheckForUpdates)
+        WindowGroup(id: WorkspaceView.windowID, for: DatabaseWorkspaceTarget.self) { $target in
+            WorkspaceView(databaseTarget: $target, checkForUpdates: appStoreAwareCheckForUpdates)
                 .frame(minWidth: WorkspaceView.minimumSize.width, minHeight: WorkspaceView.minimumSize.height)
                 .onOpenURL { url in
                     if url.pathExtension.lowercased() == "sql" {
@@ -81,8 +81,8 @@ struct BerryDBApp: App {
 
  // A tab moved into its own window (D1) — same document and
         // session as the main workspace.
-        WindowGroup(id: "detached-tab", for: String.self) { $tabID in
-            DetachedTabWindow(tabID: tabID ?? "")
+        WindowGroup(id: "detached-tab", for: DetachedTabTarget.self) { $target in
+            DetachedTabWindow(target: target)
         }
         .windowToolbarStyle(.unifiedCompact)
         .defaultSize(width: 900, height: 620)

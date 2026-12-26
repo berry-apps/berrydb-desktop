@@ -34,9 +34,12 @@ final class RedisPool: Sendable {
         self.database = database
     }
 
-    /// - Parameter single: `configuration` for a connection beside the pool.
+    /// - Parameters:
+    ///   - single: `configuration` for a connection beside the pool.
+    ///   - connectTimeout: how long the server may take for its first answer.
     static func open(
-        _ address: ValkeyServerAddress, _ configuration: ValkeyClientConfiguration, single: ValkeyConnectionConfiguration
+        _ address: ValkeyServerAddress, _ configuration: ValkeyClientConfiguration, single: ValkeyConnectionConfiguration,
+        within connectTimeout: Duration
     ) async throws -> RedisPool {
         let client = ValkeyClient(address, configuration: configuration, logger: Logger(label: "berrydb.redis"))
         let running = Task { await client.run() }
@@ -49,7 +52,7 @@ final class RedisPool: Sendable {
         // without shortening the breaker that an open session relies on to
         // ride out a brief outage.
         do {
-            try await pool.ping(within: RedisConnection.connectTimeout) { await Self.refusal(at: address, single) }
+            try await pool.ping(within: connectTimeout) { await Self.refusal(at: address, single, within: connectTimeout) }
             // Says at once when the server refuses the number.
             try await pool.run { _ in }
         } catch {
@@ -124,9 +127,11 @@ final class RedisPool: Sendable {
 
     /// Why the server does not let the client sign on, in its own words. Nil
     /// when it does, or does not answer.
-    private static func refusal(at address: ValkeyServerAddress, _ configuration: ValkeyConnectionConfiguration) async -> (any Error)? {
+    private static func refusal(
+        at address: ValkeyServerAddress, _ configuration: ValkeyConnectionConfiguration, within connectTimeout: Duration
+    ) async -> (any Error)? {
         do {
-            try await RedisChannel.open(address, configuration, within: RedisConnection.connectTimeout).close()
+            try await RedisChannel.open(address, configuration, within: connectTimeout).close()
             return nil
         } catch let reason as KeyValueServerError {
             // Servers without HELLO repeat its arguments, and the password is

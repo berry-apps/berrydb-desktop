@@ -590,8 +590,8 @@ final class SignInHandler: ChannelInboundHandler, RemovableChannelHandler {
 /// stays active with nothing parsed any more, and the keepalive, which
 /// counts the raw bytes the server sends, would not end it. Channel writes
 /// made during a key exchange wait in `NIOSSHHandler` until this side's
-/// NEWKEYS, at the pinned revision, and fail only when the handler leaves
-/// the closed pipeline, so after a failed key exchange this close is also
+/// NEWKEYS, at the pinned revision, and fail only when the connection
+/// closes, so after a failed key exchange this close is also
 /// what ends those writes. A refused write from a channel never reaches
 /// this handler: it only fails that write's promise
 /// (`NIOSSHHandler.writeFromChildChannel` at 0.15.5).

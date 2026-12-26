@@ -8,7 +8,7 @@ import Testing
 /// The Processes view on a server that lists operations in place of
 /// sessions.
 @MainActor
-@Suite("Operation list", .timeLimit(.minutes(2)))
+@Suite("Operation list", .timeLimit(.minutes(5)))
 struct OperationListTests {
     nonisolated static func operation(
         _ id: Int64, _ state: SessionActivityState = .active, kind: String = "query", user: String = "shop_app", app: String = "checkout",

@@ -267,7 +267,7 @@ struct MCPConnectionCoordinatorTests {
     }
 
     @Test func cancellingAPartitionRequestClosesItsSession() async throws {
-        let connection = ScriptedPartitionConnection(schema: Self.schema, pages: [], delay: .seconds(30))
+        let connection = ScriptedPartitionConnection(schema: Self.schema, pages: [], delay: .seconds(3_600))
         let coordinator = partitionCoordinator(driver: .dynamodb, connection: connection)
         let task = Task {
             try await coordinator.coordinator.withPartitionSession(
@@ -280,17 +280,15 @@ struct MCPConnectionCoordinatorTests {
                 return try await session.reader.queryPartition(query)
             }
         }
-        for _ in 0..<2000 where await connection.queries.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<30_000 where await connection.queries.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         await coordinator.coordinator.cancel(requestID: "slow")
         #expect(await connection.queries.count == 1)
-        let started = ContinuousClock.now
         do {
             _ = try await task.value
             Issue.record("the cancelled request returned a page")
         } catch let error as DriverError {
             guard case .cancelled = error else { throw error }
         }
-        #expect(ContinuousClock.now - started < .seconds(10))
         #expect(await connection.closeCalls == 1)
     }
 
@@ -428,7 +426,7 @@ struct MCPConnectionCoordinatorTests {
         let fixture = Fixture()
         let task = Task {
             try await fixture.coordinator.withSQLSession(requestID: "slow", profileID: fixture.profile.id) { _ in
-                try await Task.sleep(for: .seconds(30))
+                try await Task.sleep(for: .seconds(3_600))
             }
         }
         await fixture.tracker.waitForOpen()
@@ -444,7 +442,7 @@ struct MCPConnectionCoordinatorTests {
         let tasks = ["a", "b", "c"].map { id in
             Task {
                 try await fixture.coordinator.withSQLSession(requestID: id, profileID: fixture.profile.id) { _ in
-                    try await Task.sleep(for: .seconds(30))
+                    try await Task.sleep(for: .seconds(3_600))
                 }
             }
         }
@@ -707,7 +705,7 @@ struct MCPConnectionCoordinatorTests {
             try await coordinator.withSQLSession(requestID: "hung-driver-cancel", profileID: profileID) { _ in
                 started.continuation.yield()
                 do {
-                    try await Task.sleep(for: .seconds(10))
+                    try await Task.sleep(for: .seconds(3_600))
                     observed.continuation.yield(false)
                 } catch {
                     observed.continuation.yield(true)
@@ -731,7 +729,7 @@ struct MCPConnectionCoordinatorTests {
         let request = Task {
             try await fixture.coordinator.withSQLSession(requestID: "caller", profileID: fixture.profile.id) { _ in
                 started.continuation.yield()
-                try await Task.sleep(for: .seconds(30))
+                try await Task.sleep(for: .seconds(3_600))
             }
         }
         for await _ in started.stream { break }

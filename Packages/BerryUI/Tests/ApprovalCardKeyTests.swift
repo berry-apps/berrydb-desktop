@@ -106,7 +106,7 @@ struct ApprovalCardKeyTests {
             return controller.pendingMCPApproval != nil
         }
         let asking = Task { await card.ask(controller) }
-        for _ in 0..<2_000 where !isAsking() { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<30_000 where !isAsking() { try await Task.sleep(for: .milliseconds(5)) }
         try #require(isAsking())
         try await panel.settle()
         try await focus()
@@ -219,7 +219,7 @@ struct ApprovalCardKeyTests {
         let panel = try open()
         defer { panel.window.close() }
         let asking = Task { await Card.write.ask(panel.controller) }
-        for _ in 0..<2_000 where panel.controller.pendingApproval == nil { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<30_000 where panel.controller.pendingApproval == nil { try await Task.sleep(for: .milliseconds(5)) }
         try await ViewSnapshot.write(
             "approval-card", size: CGSize(width: 340, height: 420), prepare: { root in
                 root.window?.selectNextKeyView(nil)

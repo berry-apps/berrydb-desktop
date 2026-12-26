@@ -466,7 +466,7 @@ struct MCPRelayServerTests {
         // Refusals still in their handshake can hold every handshake slot
         // for a moment, and a host beyond the limit is closed unanswered.
         var served = false
-        for _ in 0..<50 where !served {
+        for _ in 0..<1_500 where !served {
             let client = try RelayClient(path: folder.socket.path)
             try? client.handshake(cwd: "/")
             served = await client.line() == Self.okLine

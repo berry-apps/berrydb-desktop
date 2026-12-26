@@ -49,7 +49,7 @@ public struct SavedPlansView: View {
                     Text(verbatim: record.sql.split(whereSeparator: \.isWhitespace).prefix(60).joined(separator: " "))
                         .font(.callout.monospaced())
                         .lineLimit(2)
-                    Text(verbatim: model.connection(of: record) + " · " + PlanComparisonText().save(record))
+                    Text(verbatim: model.line(of: record))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -136,7 +136,7 @@ final class SavedPlansModel {
     }
     @ObservationIgnored private var store: BerryStore?
     @ObservationIgnored private let openStore: () throws -> BerryStore
-    @ObservationIgnored private var names: [UUID: String] = [:]
+    @ObservationIgnored private var connections: [UUID: ConnectionProfile] = [:]
     @ObservationIgnored private(set) var reading: Task<Void, Never>?
 
     init(openStore: @escaping () throws -> BerryStore = { try BerryStore.open() }) { self.openStore = openStore }
@@ -146,7 +146,7 @@ final class SavedPlansModel {
             let store = try store ?? openStore()
             self.store = store
             records = try store.savedPlans()
-            names = Dictionary(try store.allProfiles().map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            connections = Dictionary(try store.allProfiles().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             failure = nil
             if let selectedID, !records.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
         } catch {
@@ -154,7 +154,14 @@ final class SavedPlansModel {
         }
     }
 
-    func connection(of record: SavedPlanRecord) -> String { names[record.profileID] ?? L("Deleted connection") }
+    func connection(of record: SavedPlanRecord) -> String { connections[record.profileID]?.name ?? L("Deleted connection") }
+
+    /// What the list says below the statement.
+    func line(of record: SavedPlanRecord) -> String {
+        // Of a deleted connection nothing here tells the engine.
+        let hasDatabases = connections[record.profileID]?.hasDatabases ?? true
+        return connection(of: record) + " · " + PlanComparisonText().save(record, hasDatabases: hasDatabases)
+    }
 
     func library(for record: SavedPlanRecord) -> PlanLibrary { PlanLibrary(store: store, profileID: record.profileID) }
 

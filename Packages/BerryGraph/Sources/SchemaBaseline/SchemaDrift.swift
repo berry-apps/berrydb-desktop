@@ -34,6 +34,7 @@ struct SchemaDrift: Sendable {
         var counted = 0
         var hidden: Set<SchemaObjectKey> = []
         var unread: Set<SchemaObjectKey> = []
+        var asAccepted: [SchemaObjectKey: SchemaComparison.Entry]?
         for entry in comparison.entries {
             let own = marks.removeValue(forKey: entry.id)
             let isDifference = entry.isDifference
@@ -47,6 +48,16 @@ struct SchemaDrift: Sendable {
             }
             var standing: Standing?
             if let own { standing = try Self.standing(of: own, entry, in: comparison, current, settings) }
+            if standing == .toldInFull {
+                let before = try asAccepted ?? Self.entries(as: accepted, baseline, current, settings)
+                asAccepted = before
+                if let own, let then = before[entry.id], Self.isStillAccepted(own, then, entry, in: comparison) {
+                    kept.append(SchemaBaselines.accepted(entry, in: comparison))
+                    if isUnread { unread.insert(entry.id) }
+                    continue
+                }
+                standing = .another
+            }
             if standing != .same {
                 if isDifference, !comparison.mayBeHidden(entry, lostRights: lostRights) {
                     counted += 1
@@ -81,6 +92,9 @@ struct SchemaDrift: Sendable {
     private enum Standing {
         /// All that can be seen of it is as it was accepted.
         case same
+        /// The same, and nothing is hidden that was seen then. More of it can
+        /// be told by now, or it is compared in another way.
+        case toldInFull
         /// Something that can be seen is another.
         case another
         /// What it was then is not kept.
@@ -110,7 +124,42 @@ struct SchemaDrift: Sendable {
             let canBeHidden = own.sawEverything == true && comparison.mayHideTargets && change.onlyLacks
             return canBeHidden ? .same : .another
         }
-        return change.lacksMoreThanSource ? .same : .another
+        return change.lacksMoreThanSource ? .same : .toldInFull
+    }
+
+    /// The baseline beside the present schema with each accepted object as it
+    /// was then.
+    private static func entries(
+        as accepted: [SchemaBaseline.Accepted], _ baseline: SchemaSnapshot, _ current: SchemaSnapshot, _ settings: SchemaComparison.Settings
+    ) throws -> [SchemaObjectKey: SchemaComparison.Entry] {
+        let objects = accepted.compactMap { own in own.state.flatMap(SchemaFile.object(from:)) }
+        let states = Dictionary(objects.map { ($0.key, $0) }, uniquingKeysWith: { _, last in last })
+        let then = current.with(current.objects.map { states[$0.key] ?? $0 })
+        let entries = try SchemaComparison(source: baseline, target: then, settings: settings).entries
+        return Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Whether what is told now and was not then, such as after a right was
+    /// granted, is as in the baseline. Anything else of it nobody has seen, nor
+    /// what was ignored then and is compared now.
+    private static func isStillAccepted(
+        _ own: SchemaBaseline.Accepted, _ then: SchemaComparison.Entry, _ entry: SchemaComparison.Entry, in comparison: SchemaComparison
+    ) -> Bool {
+        guard entry.isDifference, let ignored = own.ignored, comparison.spelling.target.ignored.isSuperset(of: ignored) else { return false }
+        // Of an object that only the connection has, the baseline tells nothing.
+        let isAsMuchTold = then.gaps == entry.gaps && then.unrecorded == entry.unrecorded
+        guard entry.source != nil || isAsMuchTold else { return false }
+        return then.outcome == entry.outcome && then.definition == entry.definition && told(then.rules) == told(entry.rules)
+    }
+
+    /// Without the values that are listed because the server did not give them.
+    private static func told(_ rules: [TableRuleChange]) -> [TableRuleChange] {
+        rules.compactMap { change -> TableRuleChange? in
+            guard change.kind == .changed else { return change }
+            let facts = change.facts.filter { $0.isUnreadable != true }
+            if facts.isEmpty { return nil }
+            return TableRuleChange(part: change.part, kind: change.kind, name: change.name, relation: change.relation, facts: facts)
+        }
     }
 
     /// The first of them that holds. How many were not checked is told beside
@@ -145,7 +194,10 @@ extension SchemaComparison {
     /// - Parameter lostRights: whether the account saw everything before. Then
     ///   parts of an object can be left out too, such as the constraints that
     ///   MariaDB lists only to an account with more than SELECT. For another
-    ///   account what is missing in an object it still sees is a change.
+    ///   account what is missing in an object it still sees is a change. That
+    ///   includes a column whose own right was revoked on MySQL and MariaDB,
+    ///   which list a column only to an account with a right to it
+    ///   (https://dev.mysql.com/doc/refman/8.4/en/information-schema-introduction.html).
     public func mayBeHidden(_ entry: Entry, lostRights: Bool) -> Bool {
         guard mayHideTargets else { return false }
         return entry.outcome == .onlyInSource || (lostRights && entry.onlyLacks)

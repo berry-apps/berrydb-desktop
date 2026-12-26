@@ -51,7 +51,7 @@ struct ReadOnlyApprovalCardTests {
 
     /// Waits for the card a task asked for, up to 150 seconds.
     private func waitForCard(on controller: AIPanelController) async {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while controller.pendingApproval == nil {
             guard ContinuousClock.now < deadline, !Task.isCancelled else {
                 Issue.record("no card in time")
@@ -96,7 +96,7 @@ struct ReadOnlyApprovalCardTests {
         defer { try? FileManager.default.removeItem(atPath: path) }
         let manager = ConnectionManager()
         let session = try await manager.open(.sqlite(path: path))
-        let pool = ReadOnlyConnections()
+        let pool = ReadOnlyConnections.unhurried()
         await pool.close(sessionID: session.id)
         let router = ReadOnlyRouter(connections: pool, tracker: SessionStateTracker(), transactionIsActive: { false })
         let closedSessionRoute = await router.route(for: session)

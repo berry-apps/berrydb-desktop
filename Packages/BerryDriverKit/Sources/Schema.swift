@@ -3,7 +3,13 @@
 
 public struct DatabaseInfo: Sendable, Hashable {
     public let name: String
-    public init(name: String) { self.name = name }
+    /// The server's own, as `mysql` or `tempdb`, or a template for new ones.
+    public let isSystem: Bool
+
+    public init(name: String, isSystem: Bool = false) {
+        self.name = name
+        self.isSystem = isSystem
+    }
 }
 
 public enum SchemaObjectKind: String, Sendable, Hashable {

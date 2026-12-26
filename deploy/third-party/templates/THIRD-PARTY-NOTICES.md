@@ -90,18 +90,18 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 
 **SwiftNIO SSH** comes from the project owner's fork, pinned to commit
 `{{swift-nio-ssh.revision}}` on its branch
-`berrydb/0.15.5-patched`. It is apple/swift-nio-ssh release 0.15.5
-(`e5c5ca7f3a57d8a5361e8c773c9ef98d8db3ca7e`) with these upstream pull
-requests, none merged upstream yet, and tests of them:
+`berrydb/0.15.5-own`. It is apple/swift-nio-ssh release 0.15.5
+(`e5c5ca7f3a57d8a5361e8c773c9ef98d8db3ca7e`) with changes written for this
+project, and tests of them:
 
-- [#253](https://github.com/apple/swift-nio-ssh/pull/253): child channel writes and window adjustments made during a key exchange are held back and sent after it, instead of dropped.
-- [#267](https://github.com/apple/swift-nio-ssh/pull/267): a channel's CHANNEL_EOF may follow the peer's.
+- Channel messages and replies to global requests made during a key exchange are held back and sent after it, instead of dropped (RFC 4253, section 7.1).
+- A channel's CHANNEL_EOF may follow the peer's, and needs no window space (RFC 4254, section 5.3).
+- A channel needs a maximum packet size above 0 (RFC 4254, section 5.1).
 - [#277](https://github.com/apple/swift-nio-ssh/pull/277): `NIOSSHHandler` passes `channelInactive` on.
 - [#278](https://github.com/apple/swift-nio-ssh/pull/278): closing a child channel fails the writes still queued on it.
 
 The changes keep the upstream licence, Apache License 2.0. The build
-returns to apple/swift-nio-ssh once a release includes all four pull
-requests.
+returns to apple/swift-nio-ssh once a release fixes all of this.
 
 ### 10. Code inside the Swift packages
 

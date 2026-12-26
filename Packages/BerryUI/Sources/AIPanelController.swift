@@ -794,6 +794,10 @@ public final class AIPanelController {
 
     /// Profile for persistence — nil for quick-open (memory only).
     private var currentProfileID: UUID?
+    /// What the panel says about the database it works in. It is asked each
+    /// time the panel is drawn: a `USE` can lead to tables of the same names,
+    /// which do not bind the controller again.
+    var databaseNote: (() -> String?)?
     /// Suppresses persistence while `bind` restores settings.
     private var isRestoring = false
 
@@ -1211,16 +1215,29 @@ public final class AIPanelController {
 
     // MARK: - Bind to the active session
 
+    /// What a conversation is stored under. "Yes, run it" means another table
+    /// in another database, so each one has conversations of its own; those
+    /// of the connection's own database keep the key of earlier versions.
+    static func connectionKey(profileID: UUID?, database: String?) -> String? {
+        guard let profileID else { return nil }
+        guard let database else { return profileID.uuidString }
+        return "\(profileID.uuidString)/\(database)"
+    }
+
     /// Rebuilds the AI session for a (possibly nil) workspace connection.
  /// Restores this connection's saved AI settings (+ consent), or
  /// applies defaults — AI off by default on production.
+    ///
+    /// - Parameter database: the one the window is for, when it is not the
+    ///   connection's own.
     public func bind(
         session: Session?,
         dataSourceSession: DataSourceSession? = nil,
         collections: [CollectionRef] = [],
         catalog: SchemaCatalog?,
         objects: [SchemaObject],
-        profileID: UUID?
+        profileID: UUID?,
+        database: String? = nil
     ) {
         // WorkspaceView calls bind() on every schema change too (objects/
         // collections), not just connection switches — including ones the
@@ -1481,7 +1498,7 @@ public final class AIPanelController {
         let capabilityHost = LocalCapabilityHost(executor: toolRouter)
         self.capabilityHost = capabilityHost
         let toolExecutor: any AIToolExecutor = capabilityHost
-        let connectionKey = currentProfileID?.uuidString
+        let connectionKey = Self.connectionKey(profileID: currentProfileID, database: database)
         let existingThreadID = aiSession?.currentThreadID
         let existingDialect = aiSession?.currentDialect
         let existingConnectionKey = aiSession?.currentConnectionKey
@@ -1500,7 +1517,7 @@ public final class AIPanelController {
         // rebuild when it's provably the SAME connection (e.g. a reconnect
         // that minted a fresh Session.id — ConnectionManager.open always
         // does) reconnecting mid-session, not a genuine switch to a
-        // different connection. Matching on `dialect` alone let two
+        // different connection or database. Matching on `dialect` alone let two
         // different connections of the same dialect (e.g. two Postgres
         // servers) bleed one's chat into the other's the instant the user
         // switched. `existingConnectionKey` is nil for profileless
@@ -2090,6 +2107,15 @@ public final class AIPanelController {
         )
         guard case .approved(let typed) = answer else { return nil }
         return typed ?? ""
+    }
+
+    /// Where a statement that is approved runs.
+    var approvalPlace: String? {
+        if let session {
+            let statements = pendingApproval.map { [$0.sql] } ?? []
+            return AlertWritePrompter.location(of: WriteTarget(session: session, running: statements))
+        }
+        return dataSourceSession.map { AlertWritePrompter.location(of: DataSourceWriteGate.target(for: $0)) }
     }
 
     private func requestCardAnswer(

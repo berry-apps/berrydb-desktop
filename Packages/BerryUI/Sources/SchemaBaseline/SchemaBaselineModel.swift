@@ -19,8 +19,9 @@ final class SchemaBaselineModel {
     /// Why the connection is checked only when somebody asks for it.
     enum Manual: Equatable, Sendable, CaseIterable {
         case production, noLicence
-        /// The two that have no baseline either.
-        case unsaved, notCovered
+        /// Those that have no baseline either. The one of a connection is
+        /// of its own database, not of another one in a window.
+        case unsaved, notCovered, otherDatabase
     }
 
     enum Phase: Equatable {
@@ -119,7 +120,7 @@ final class SchemaBaselineModel {
 
     var manual: Manual? { work.manual() }
     /// Whether the connection can have a baseline at all.
-    var canPin: Bool { profile != nil && manual != .unsaved && manual != .notCovered }
+    var canPin: Bool { profile != nil && manual != .unsaved && manual != .notCovered && manual != .otherDatabase }
     var isBusy: Bool { phase == .pinning || phase == .checking }
     /// What did not work, in the words of the screen.
     var failure: String? {
@@ -301,6 +302,14 @@ final class SchemaBaselineModel {
     /// Whether it was accepted, and only a part of it can be seen by now.
     func isUnseen(_ key: SchemaObjectKey) -> Bool { unseenKeys.contains(key) }
 
+    /// Those of them that are not in the list of differences, where each has its
+    /// answer beside it. Nothing until there is a list.
+    var unseenElsewhere: [SchemaObjectKey] {
+        guard !unseenKeys.isEmpty, let entries = compare?.outcome?.comparison.entries else { return [] }
+        let listed = Set(entries.filter(\.isDifference).map(\.id))
+        return unseenKeys.subtracting(listed).sorted { $0.qualifiedName < $1.qualifiedName }
+    }
+
     /// Whether the account may just not see it, so that it is listed and not
     /// counted.
     func mayBeHidden(_ entry: SchemaComparison.Entry) -> Bool {
@@ -326,7 +335,7 @@ final class SchemaBaselineModel {
         decide(accepting: chosen.map(\.id)) { .accept(chosen.map { SchemaBaselines.accepted($0, in: comparison) }) }
     }
 
-    func countAgain(_ key: SchemaObjectKey) { decide { .countAgain([key]) } }
+    func countAgain(_ keys: [SchemaObjectKey]) { decide { .countAgain(keys) } }
 
     private func ignore(_ difference: SchemaComparison.Ignorable, _ isIgnored: Bool) {
         decide { isIgnored ? .ignore([difference]) : .ignore([], again: [difference]) }

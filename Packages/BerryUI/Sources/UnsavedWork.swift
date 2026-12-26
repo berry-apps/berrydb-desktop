@@ -249,9 +249,9 @@ extension WorkspaceViewModel {
     /// meant.
     ///
     /// The text of a cell still being edited counts too, so it is staged
-    /// first.
+    /// first. `elsewhere` is what the step also ends in other windows.
     func confirmingUnsavedWork(
-        in tabs: [WorkspaceTab]? = nil, before step: UnsavedWork.Step,
+        in tabs: [WorkspaceTab]? = nil, before step: UnsavedWork.Step, elsewhere: UnsavedWork? = nil,
         window: NSWindow? = NSApp?.keyWindow ?? NSApp?.mainWindow,
         then action: @escaping @MainActor () -> Void
     ) {
@@ -262,7 +262,11 @@ extension WorkspaceViewModel {
             // A text that its cell refuses is not staged, so no question would
             // name it. The grid says why, and the next attempt goes on.
             guard !isTyping || editableGrids.allSatisfy({ $0.editError == nil }) else { return }
-            let work = unsavedWork(in: tabs, before: step)
+            var work = unsavedWork(in: tabs, before: step)
+            if let elsewhere {
+                work.items += elsewhere.items
+                if elsewhere.mayFinishOnServer { work.mayFinishOnServer = true }
+            }
             guard !work.items.isEmpty || step.alwaysAsks else { return action() }
             askAboutUnsavedWork(work, window) { [self] answer in
                 switch answer {
@@ -302,16 +306,31 @@ extension WorkspaceViewModel {
 
     /// Deletes `profile` after a question that always comes: its settings and
     /// passwords cannot be brought back. The question names what is unsaved
-    /// in the open connection, or the texts kept for one that is not open.
+    /// in every window of the connection, and the texts kept for databases
+    /// that no window shows.
     func confirmingDeletion(of profile: ConnectionProfile, window: NSWindow? = NSApp?.keyWindow ?? NSApp?.mainWindow) {
         let step = UnsavedWork.Step.deletingConnection(profile.name)
-        guard activeProfileID != profile.id else {
-            return confirmingUnsavedWork(before: step, window: window) { [self] in delete(profile: profile) }
+        let others = Self.openWorkspaces.allObjects.filter { $0 !== self && $0.activeProfileID == profile.id }
+        var elsewhere = UnsavedWork(step: step, items: keptTexts(of: profile, notIn: others + [self]).map { .text(of: $0) })
+        for work in others.map({ $0.unsavedWork(before: step) }) {
+            elsewhere.items += work.items
+            if work.mayFinishOnServer { elsewhere.mayFinishOnServer = true }
         }
-        let kept = ((try? store?.editorSessions(profileID: profile.id)) ?? []).filter { !$0.text.allSatisfy(\.isWhitespace) }
-        askAboutUnsavedWork(UnsavedWork(step: step, items: kept.map { .text(of: $0.title) }), window) { [self] answer in
+        guard activeProfileID != profile.id else {
+            return confirmingUnsavedWork(before: step, elsewhere: elsewhere, window: window) { [self] in delete(profile: profile) }
+        }
+        askAboutUnsavedWork(elsewhere, window) { [self] answer in
             if case .discard = answer { delete(profile: profile) }
         }
+    }
+
+    /// The titles of the texts kept for `profile` that no tab holds.
+    private func keptTexts(of profile: ConnectionProfile, notIn workspaces: [WorkspaceViewModel]) -> [String] {
+        let open = Set(workspaces.flatMap(\.tabs).map(\.id))
+        let kept = (try? store?.editorSessions(profileID: profile.id)) ?? []
+        return kept.filter { text in
+            !text.text.allSatisfy(\.isWhitespace) && !open.contains("editor:\(text.id.uuidString)")
+        }.map(\.title)
     }
 
     /// Builds the sample database of `profile` again after a question that

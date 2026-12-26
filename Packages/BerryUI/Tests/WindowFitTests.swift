@@ -513,11 +513,10 @@ struct WindowFitTests {
             vm.openAlterTable(manyColumns)
             vm.select(try #require(vm.objects.first { $0.name == "customers" }))
             #expect(await vm.transaction.begin(session: session))
-            let before = DetachedWorkspace.shared.viewModel
-            DetachedWorkspace.shared.viewModel = vm
-            defer { DetachedWorkspace.shared.viewModel = before }
             for tab in vm.tabs {
-                let window = WorkspacePanes.openWindow(DetachedTabWindow(tabID: tab.id), size: DetachedTabWindow.minimumSize)
+                let window = WorkspacePanes.openWindow(
+                    DetachedTabWindow(target: vm.detachedTarget(tab.id)), size: DetachedTabWindow.minimumSize
+                )
                 try await settle(window, DetachedTabWindow.minimumSize)
                 try save("detached-\(tab.systemImage)", window)
                 #expect(misfits(in: window).isEmpty, "\(tab.title): \(misfits(in: window))")

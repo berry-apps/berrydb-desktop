@@ -135,7 +135,7 @@ public struct SchemaBaselines: Sendable {
         let target = comparison.targetOrigin == .history ? entry.target : nil
         return SchemaBaseline.Accepted(
             entry.id, mark: SchemaDrift.mark(of: entry, in: comparison), state: target.flatMap { try? SchemaFile.text(of: $0) },
-            sawEverything: !comparison.mayHideTargets
+            sawEverything: !comparison.mayHideTargets, ignored: comparison.spelling.target.ignored
         )
     }
 

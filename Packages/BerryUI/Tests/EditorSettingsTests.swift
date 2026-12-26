@@ -130,7 +130,7 @@ struct EditorSettingsTests {
         #expect(host.editor.gutter.lines[1].height == host.editor.gutter.lines[0].height)
         host.editor.lastFind.query.text = "end"
         host.editor.perform(.next)
-        for _ in 0..<1_000 where host.editor.finder?.isSearching == true { try await Task.sleep(nanoseconds: 5_000_000) }
+        for _ in 0..<30_000 where host.editor.finder?.isSearching == true { try await Task.sleep(nanoseconds: 5_000_000) }
         host.layOut()
         let match = try #require(host.textView.findHighlights.first)
         #expect(host.textView.visibleRect.contains(match.frame))

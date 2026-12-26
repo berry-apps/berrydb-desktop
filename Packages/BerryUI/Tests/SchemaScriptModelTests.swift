@@ -86,7 +86,7 @@ final class ScriptTarget {
 @Suite("Schema script screen")
 struct SchemaScriptModelTests {
     private func wait(_ condition: @MainActor () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while !condition() {
             guard ContinuousClock.now < deadline else {
                 Issue.record("the awaited condition never held")
@@ -179,6 +179,15 @@ struct SchemaScriptModelTests {
         // Whoever has only the changes reads it too.
         #expect(model.remarks.contains(line) && model.text(ofWayBack: false).contains("-- \(line)"), "\(model.remarks)")
         #expect(model.text(ofWayBack: true).contains("-- \(line)") && model.text(ofWayBack: true).contains("CREATE TABLE"))
+    }
+
+    @Test("Case 8: a statement that the server refuses is not said to be missing") func aWayBackThatNeedsACast() async throws {
+        let model = try await ready(ScriptTarget(
+            [ComparedShops.table("orders", [("code", "text")])], [ComparedShops.table("orders", [("code", "integer")])]
+        ))
+        #expect(model.script?.wayBack.count == 1)
+        #expect(model.remarks.contains(L("On the way back PostgreSQL refuses to turn text into another type until a conversion is added by hand.")))
+        #expect(!model.remarks.contains(L("The way back is not complete: BerryDB has no statement for a part of it.")))
     }
 
     @Test("Case 9: a target that changed holds the script back") func aTargetThatChanged() async throws {

@@ -82,6 +82,9 @@ public struct SavedPlanRecord: Codable, Sendable, Equatable, FetchableRecord, Id
     public var planKind: ReplayPlanKind?
     public var isPlanOnly: Bool
     public var note: String?
+    /// As `QueryReplaySnapshotRecord` has them.
+    public var databaseName: String?
+    public var isDatabaseKnown: Bool?
 }
 
 public enum QueryReplayRecord {

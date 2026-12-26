@@ -365,7 +365,7 @@ struct CollectionPagesTests {
         await state.buffer.waitUntilFinished()
         // It is asked for after the documents, and nothing tells when it is
         // there. The limit is only for a count that never comes.
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(240)
         while state.estimatedCount == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(state.estimatedCount == 4_200_000)
         state.filterText = "{ a: 1 }"
@@ -390,7 +390,7 @@ struct CollectionPagesTests {
         state.filterText = "{ a: 1 }"
         state.run()
         await state.buffer.waitUntilFinished()
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(240)
         while state.hasOwnCollation == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(state.hasOwnCollation == collates)
         #expect(try asksForCollation() == collates)

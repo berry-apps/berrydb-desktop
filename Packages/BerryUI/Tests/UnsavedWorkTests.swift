@@ -304,7 +304,7 @@ struct UnsavedTabsTests {
             if let field = view as? NSTextField, field.isEditable, field.stringValue == text { return field }
             return view.subviews.lazy.compactMap(find).first
         }
-        for _ in 0..<100 {
+        for _ in 0..<7_500 {
             host.layoutSubtreeIfNeeded()
             if let field = find(host) { return field }
             try await Task.sleep(for: .milliseconds(20))
@@ -1095,7 +1095,7 @@ struct UnsavedDocumentTests {
         window.makeFirstResponder(typing)
         typing.selectAll(nil)
         typing.insertText(#"{"name": "An"}"#, replacementRange: typing.selectedRange())
-        for _ in 0..<100 where !state.isEditingDocument { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<7_500 where !state.isEditingDocument { try await Task.sleep(for: .milliseconds(20)) }
         #expect(state.isEditingDocument)
         press("\u{1b}", keyCode: 53, in: window)
         #expect(asked == [[.document(in: "users")]])

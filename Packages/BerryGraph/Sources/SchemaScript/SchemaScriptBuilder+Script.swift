@@ -204,9 +204,7 @@ extension SchemaScriptBuilder {
         }
         steps += designs.adjustments.compactMap(\.restoring)
         steps += views.back().last
-        // PostgreSQL refuses these as they are written.
-        let isRefused = steps.contains { step in step.notes.contains { if case .needsCast = $0 { true } else { false } } }
-        return (steps, isPartial || isRefused)
+        return (steps, isPartial)
     }
 
     /// A column of the primary key gets that again from the change of the
@@ -245,6 +243,52 @@ extension SchemaScriptBuilder {
             }
             return isConverted ? .withoutData : nil
         default: return nil
+        }
+    }
+}
+
+extension SchemaScriptBuilder {
+    /// The functions in the defaults that `script` writes whose schema the
+    /// source does not tell.
+    ///
+    /// The history of PostgreSQL has a default as `pg_get_expr` gave it under
+    /// the search path of the account: `new_id()` for `app.new_id()`
+    /// (https://www.postgresql.org/docs/current/functions-info.html). Where the
+    /// script runs, that finds nothing or a function of another schema. Only
+    /// the usual ones of the server itself are left out.
+    public func functionsWithoutSchema(in script: SchemaScript) -> [String] {
+        guard engine == .postgres, comparison.sourceOrigin == .history else { return [] }
+        let written = Set(script.statements.flatMap(\.items))
+        var names: Set<String> = []
+        for entry in comparison.entries {
+            let isNew = entry.target == nil && written.contains(Item.ID(object: entry.id, part: .object, action: .create))
+            let changed = (entry.definition?.columnsChanged ?? []).filter { $0.from.defaultValue != $0.to.defaultValue }.map(\.name)
+            for column in entry.source?.definition?.columns ?? [] {
+                let part = Item.Part.column(column.name)
+                let isAdded = written.contains(Item.ID(object: entry.id, part: part, action: .create))
+                let isChanged = changed.contains(column.name) && written.contains(Item.ID(object: entry.id, part: part, action: .change))
+                if isNew || isAdded || isChanged { names.formUnion(Self.unqualifiedCalls(in: column.defaultValue ?? "")) }
+            }
+        }
+        return names.sorted()
+    }
+
+    private static func unqualifiedCalls(in expression: String) -> [String] {
+        let known: Set<String> = [
+            "now", "nextval", "gen_random_uuid", "uuidv4", "uuidv7", "random", "md5", "timezone", "date_trunc", "to_char", "lower", "upper",
+            "clock_timestamp", "statement_timestamp", "transaction_timestamp", "jsonb_build_object", "json_build_object",
+        ]
+        let tokens = CatalogToken.all(in: expression)
+        return tokens.indices.dropLast().compactMap { place -> String? in
+            let token = tokens[place]
+            // The server puts a name with capitals in quotes and writes its own
+            // words, such as COALESCE, in capitals.
+            let isName = token.kind == .quotedName || (token.kind == .word && token.text == token.text.lowercased())
+            guard isName, tokens[place + 1].text == "(" else { return nil }
+            // A name behind a dot has its schema, and one behind `::` is a type,
+            // as is `varying` of `character varying(20)`.
+            let before = place > 0 ? tokens[place - 1].text : ""
+            return [".", ":", "character", "bit"].contains(before) || known.contains(token.name) ? nil : token.name
         }
     }
 }

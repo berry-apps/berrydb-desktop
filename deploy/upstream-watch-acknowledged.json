@@ -42,8 +42,8 @@
     },
     {
       "id": "GHSA-998x-vgvp-xwpc",
-      "pin": "quangtaned/swift-nio-ssh@4466f6e7717a",
-      "reason": "The pin is a fork of apple/swift-nio-ssh 0.15.5. The advisory names <= 0.14.0 and the fix 0.14.1, and the 0.14.1 tag of apple/swift-nio-ssh is an ancestor of 4466f6e7717a8bd5e48b09bced52fa62d84220cd (git merge-base --is-ancestor 0.14.1 4466f6e). The fork changes only Sources/NIOSSH/Child Channels, Sources/NIOSSH/Connection State Machine/SSHConnectionStateMachine.swift and Sources/NIOSSH/NIOSSHHandler.swift over 0.15.5, none of the ECDSA signature parsing the advisory concerns."
+      "pin": "quangtaned/swift-nio-ssh@6bfeaf375b1a",
+      "reason": "The pin is a fork of apple/swift-nio-ssh 0.15.5. The advisory names <= 0.14.0 and the fix 0.14.1, and the 0.14.1 tag of apple/swift-nio-ssh is an ancestor of 6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5 (git merge-base --is-ancestor 0.14.1 6bfeaf3). The fork changes only Sources/NIOSSH/Child Channels, Sources/NIOSSH/Connection State Machine/SSHConnectionStateMachine.swift, Sources/NIOSSH/Constants.swift and Sources/NIOSSH/NIOSSHHandler.swift over 0.15.5, none of the ECDSA signature parsing the advisory concerns."
     }
   ]
 }

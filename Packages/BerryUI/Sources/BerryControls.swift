@@ -200,6 +200,40 @@ extension View {
     }
 }
 
+// MARK: - Filter field
+
+/// What is typed here narrows the list below it.
+struct FilterField: View {
+    let prompt: String
+    @Binding var text: String
+    var focus: FocusState<Bool>.Binding?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let focus { field.focused(focus) } else { field }
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").font(.caption)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(L("Clear"))
+            }
+        }
+    }
+
+    private var field: some View {
+        TextField(prompt, text: $text)
+            .textFieldStyle(.plain)
+            .font(BerryTheme.Typeface.sidebarRow)
+    }
+}
+
 // MARK: - Resize divider
 
 /// A 1px neutral divider that turns macOS-blue on hover — the handle between

@@ -280,6 +280,7 @@ struct UserDesignTests {
         _ driver: DriverID, dialect: any SQLDialect, isProduction: Bool
     ) -> (Session, RecordedConnection) {
         let connection = RecordedConnection(matching: .contains, replies: [])
+        connection.announceDatabase("shop")
         let session = Session(
             id: UUID(), profileID: nil, isProduction: isProduction,
             config: ConnectionConfig(driver: driver, name: "Shop", database: "shop"),

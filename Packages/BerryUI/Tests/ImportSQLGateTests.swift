@@ -499,7 +499,7 @@ struct ImportSQLGateTests {
         )) {
             _ = try await ImportSQLSheet.runApprovedClient(
                 plan, on: session, presenter: RecordingToolPrompter(.approved(typed: "shop")), launcher: launcher
-            ) { _ in
+            ) { _, _ in
                 try session.cliInvocation(
                     for: .psql, fileURL: script, mysqlClient: nil, inheritedEnvironment: [:],
                     scriptOptions: CLIScriptOptions(stopOnError: true, singleTransaction: true)
@@ -556,11 +556,80 @@ struct ImportSQLGateTests {
         await #expect(throws: ExternalToolError.fileDiffers(approved: script.lastPathComponent)) {
             _ = try await ImportSQLSheet.runApprovedClient(
                 plan, on: session, presenter: RecordingToolPrompter(.approved(typed: "shop")), launcher: launcher
-            ) { _ in
+            ) { _, _ in
                 try session.cliInvocation(for: .psql, fileURL: other, mysqlClient: nil, inheritedEnvironment: [:])
             }
         }
         #expect(launcher.commands.isEmpty)
+    }
+
+    private static func answeringVersion() -> RecordingToolLauncher {
+        RecordingToolLauncher { command in
+            command.arguments.last == "--version"
+                ? ExternalToolOutput(terminationStatus: 0, standardOutput: Data("mysql  Ver 8.4.13 for macos15 on arm64".utf8))
+                : ExternalToolOutput(terminationStatus: 0)
+        }
+    }
+
+    /// After a `USE` the connection is no longer in the saved database.
+    @Test func mysqlStartsInTheDatabaseTheQuestionNames() async throws {
+        /// The connection moves on while the question is on the screen.
+        struct Presenter: WritePrompter {
+            let connection: RecordedConnection
+            let log: RecordingToolPrompter
+            func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+                connection.announceDatabase("later")
+                return await log.present(prompt)
+            }
+        }
+        let script = try ExternalToolFixture.temporaryScript("DROP TABLE t;\n")
+        defer { try? FileManager.default.removeItem(at: script) }
+        let session = ExternalToolFixture.session(driver: .mysql, isProduction: true)
+        let connection = try #require(session.connection as? RecordedConnection)
+        connection.announceDatabase("archive")
+        let log = RecordingToolPrompter(.approved(typed: "archive"))
+        let launcher = Self.answeringVersion()
+
+        try await importScript(
+            script, into: session, executable: .mysql, presenter: Presenter(connection: connection, log: log), launcher: launcher
+        )
+
+        #expect(log.prompts.map(\.target.databaseName) == ["archive"])
+        let run = try #require(launcher.commands.last)
+        #expect(run.arguments.filter { $0.hasPrefix("--database") } == ["--database=archive"])
+    }
+
+    @Test func mysqlIsNotStartedInAnUnknownDatabase() async throws {
+        let script = try ExternalToolFixture.temporaryScript("DROP TABLE t;\n")
+        defer { try? FileManager.default.removeItem(at: script) }
+        let session = ExternalToolFixture.session(driver: .mysql, isProduction: true)
+        try #require(session.connection as? RecordedConnection).announceDatabase(nil)
+        let prompter = RecordingToolPrompter(.approved(typed: "Shop"))
+        let launcher = RecordingToolLauncher()
+
+        await #expect(throws: ExternalToolError.databaseUnknown) {
+            try await importScript(script, into: session, executable: .mysql, presenter: prompter, launcher: launcher)
+        }
+
+        #expect(prompter.prompts.isEmpty && launcher.commands.isEmpty)
+        let english = try ImportSQLSheet.cliFailureMessage(ExternalToolError.databaseUnknown, bundle: ExternalToolFixture.english())
+        #expect(english.contains("not known") && english.contains("Import with mysql"))
+    }
+
+    @Test func mysqlIsNotStartedInAnotherDatabaseThanTheApprovedOne() async throws {
+        let script = try ExternalToolFixture.temporaryScript("SELECT 1;\n")
+        defer { try? FileManager.default.removeItem(at: script) }
+        let session = ExternalToolFixture.session(driver: .mysql, isProduction: false)
+        try #require(session.connection as? RecordedConnection).announceDatabase("archive")
+        let launcher = Self.answeringVersion()
+        let plan = ExternalToolPlan(executable: .mysql, executableURL: ExternalToolFixture.mysql, fileURL: script)
+
+        await #expect(throws: ExternalToolError.databaseDiffers) {
+            _ = try await ImportSQLSheet.runApprovedClient(plan, on: session, presenter: nil, launcher: launcher) { client, _ in
+                try session.cliInvocation(for: .mysql, fileURL: script, mysqlClient: client, inheritedEnvironment: [:])
+            }
+        }
+        #expect(launcher.commands.allSatisfy { $0.arguments.last == "--version" })
     }
 
     /// mysql has no option for a single transaction. The import is refused
