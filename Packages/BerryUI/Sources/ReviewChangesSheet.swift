@@ -113,13 +113,7 @@ struct ReviewChangesSheet: View {
             }
             if let error = model.error {
                 // The end of a long message names what was not applied.
-                CappedScrollView(limit: 100) {
-                    Label(error, systemImage: "xmark.octagon.fill")
-                        .foregroundStyle(.red)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                CappedScrollView(limit: 100) { errorText(error) }
             }
             if let error = model.fileError { errorText(error) }
             if model.isPartlyApplied {
@@ -163,6 +157,14 @@ struct ReviewChangesSheet: View {
             }
         }
         .padding(12)
+    }
+
+    private func errorText(_ error: String) -> some View {
+        Label(error, systemImage: "xmark.octagon.fill")
+            .foregroundStyle(.red)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
