@@ -22,7 +22,7 @@ struct TableDesignerPictures {
     ]
 
     /// `orders` with edits that can run, and with `isBlocked` some that cannot.
-    private static func draft(isBlocked: Bool) -> TableDesignDraft {
+    static func draft(isBlocked: Bool) -> TableDesignDraft {
         var id = read("id", "bigint")
         id.isPrimaryKey = true
         var gross = read("gross", "numeric(12,2)")
@@ -50,7 +50,7 @@ struct TableDesignerPictures {
         return draft
     }
 
-    private func designer(
+    func designer(
         _ draft: TableDesignDraft, driver: DriverID = .postgres, others: [String] = [], onAnother: (() -> Void)? = nil
     ) -> some View {
         TableDesignerSheet(
@@ -97,6 +97,10 @@ struct TableDesignerPictures {
             try await ViewSnapshot.write(name, size: CGSize(width: 1_000, height: 620), designer(Self.draft(isBlocked: isBlocked)))
             try await ViewSnapshot.write(
                 "\(name)-narrow", size: CGSize(width: 480, height: 420), designer(Self.draft(isBlocked: isBlocked))
+            )
+            // Two rows of panes beside the assistant, in the smallest window.
+            try await ViewSnapshot.write(
+                "\(name)-lowest", size: CGSize(width: 320, height: 190), designer(Self.draft(isBlocked: isBlocked))
             )
         }
     }

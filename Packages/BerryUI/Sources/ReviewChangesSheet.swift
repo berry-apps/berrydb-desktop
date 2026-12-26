@@ -161,14 +161,17 @@ struct ReviewChangesSheet: View {
 }
 
 /// As tall as its content up to `limit`, where it starts to scroll, so that
-/// long texts leave the rest of a window its room.
+/// long texts leave the rest of a window its room. With `least` it gives way
+/// down to that height where the parts around it need the room.
 struct CappedScrollView<Content: View>: View {
     private let limit: CGFloat
+    private let least: CGFloat
     private let content: Content
     @State private var contentHeight: CGFloat = 20
 
-    init(limit: CGFloat, @ViewBuilder content: () -> Content) {
+    init(limit: CGFloat, least: CGFloat = .infinity, @ViewBuilder content: () -> Content) {
         self.limit = limit
+        self.least = least
         self.content = content()
     }
 
@@ -177,7 +180,7 @@ struct CappedScrollView<Content: View>: View {
             content
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
-        .frame(height: min(contentHeight, limit))
+        .frame(minHeight: min(contentHeight, limit, least), maxHeight: min(contentHeight, limit))
         .scrollIndicatorsFlash(onAppear: true)
     }
 }

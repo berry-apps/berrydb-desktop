@@ -121,6 +121,7 @@ struct TableDesignerSheet: View {
                 }
             } else {
                 form.scrollsSideways(under: Self.leastFormWidth)
+                if isNarrow { noticesBelow(original: nil) }
             }
             Divider()
             footer
@@ -539,14 +540,23 @@ struct TableDesignerSheet: View {
     }
 
     /// The same notices across the whole width, with a scroll bar once they
-    /// would take more than their share of a small window.
+    /// would take more than their share of a small window. The reason is with
+    /// them: a pane can be as low as 190 points, and two lines more in the
+    /// footer, which does not scroll, would push its buttons out of the pane.
+    /// - Parameter original: nil for a new table, which has only the reason.
     @ViewBuilder
-    private func noticesBelow(original: TableDesign) -> some View {
-        if hasNotices {
+    private func noticesBelow(original: TableDesign?) -> some View {
+        let reason = self.reason
+        let listed = hasNotices ? original : nil
+        if reason != nil || listed != nil {
             Divider()
-            CappedScrollView(limit: 160) {
-                noticesList(original: original)
-                    .padding(.bottom, 8)
+            CappedScrollView(limit: 160, least: 44) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let reason { reason.padding(.horizontal, 10).padding(.top, 6) }
+                    if let listed { noticesList(original: listed) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 8)
             }
             .background(.quaternary.opacity(0.15))
             .accessibilityElement(children: .contain)
@@ -651,28 +661,25 @@ struct TableDesignerSheet: View {
     /// Why Review Changes is not to be had, or was refused. Which edits of an
     /// existing table cannot be applied is in its notices. On a read-only
     /// connection no tick and no other name helps.
-    @ViewBuilder
-    private var reason: some View {
-        if isReadOnly {
-            AccessNote(text: ReadOnlyText.reason, symbol: "lock.fill", color: .secondary)
-        } else if let first = design.validationErrors.first {
-            AccessNote(text: designErrorMessage(first), symbol: "exclamationmark.triangle", color: .orange)
-        } else if editingExisting == nil, let edit = alteration.blocked.first {
-            AccessNote(text: blockedEditMessage(edit), symbol: "exclamationmark.triangle", color: .orange)
-        } else if let ticks = alteration.missingTicks(
-            acknowledging: draft.acknowledgedDrops, conversions: draft.acknowledgedConversions
-        ) {
-            AccessNote(text: ticks, symbol: "checklist", color: .secondary)
-        } else if let reviewError {
-            Label(reviewError, systemImage: "xmark.octagon.fill")
-                .font(.caption)
-                .foregroundStyle(.red)
+    private var reason: AccessNote? {
+        if isReadOnly { return AccessNote(text: ReadOnlyText.reason, symbol: "lock.fill", color: .secondary) }
+        if let first = design.validationErrors.first {
+            return AccessNote(text: designErrorMessage(first), symbol: "exclamationmark.triangle", color: .orange)
         }
+        if editingExisting == nil, let edit = alteration.blocked.first {
+            return AccessNote(text: blockedEditMessage(edit), symbol: "exclamationmark.triangle", color: .orange)
+        }
+        let ticks = alteration.missingTicks(acknowledging: draft.acknowledgedDrops, conversions: draft.acknowledgedConversions)
+        if let ticks { return AccessNote(text: ticks, symbol: "checklist", color: .secondary) }
+        guard let reviewError else { return nil }
+        return AccessNote(text: reviewError, symbol: "xmark.octagon.fill", color: .red)
     }
 
     private var footer: some View {
         WrappingBar(spacing: 10) {
-            HStack(spacing: 0) { reason }
+            HStack(spacing: 0) {
+                if !isNarrow { reason }
+            }
             if !others.isEmpty {
                 Toggle(L("Together with: \(others.joined(separator: ", "))"), isOn: $draft.isReviewedTogether)
                     .toggleStyle(.checkbox)
