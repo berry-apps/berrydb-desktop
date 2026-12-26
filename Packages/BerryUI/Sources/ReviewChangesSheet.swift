@@ -128,7 +128,7 @@ struct ReviewChangesSheet: View {
                 Button(model.isPartlyApplied ? L("Close") : L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(model.isCommitting)
-                    .accessibilityHint(L("Runs nothing and keeps the changes."))
+                    .accessibilityHint(model.isPartlyApplied ? L("Runs nothing more.") : L("Runs nothing and keeps the changes."))
                 Button { model.commit() } label: {
                     if model.isCommitting {
                         ProgressView().controlSize(.small)

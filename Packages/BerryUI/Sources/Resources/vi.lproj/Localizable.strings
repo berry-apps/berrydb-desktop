@@ -1520,6 +1520,7 @@
 "Copy SQL" = "Sao chép SQL";
 "Copies every statement shown here." = "Sao chép mọi câu lệnh đang hiện ở đây.";
 "Runs nothing and keeps the changes." = "Không chạy gì và giữ lại các thay đổi.";
+"Runs nothing more." = "Không chạy thêm gì.";
 "Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes." = "Một phần các câu lệnh này đã nằm trong cơ sở dữ liệu nên không thể chạy lại. Đóng trình thiết kế và mở lại bảng để làm các thay đổi còn lại.";
 "Runs the statements shown here." = "Chạy các câu lệnh đang hiện ở đây.";
 "Statement %lld of %lld" = "Câu lệnh %1$lld trên %2$lld";
