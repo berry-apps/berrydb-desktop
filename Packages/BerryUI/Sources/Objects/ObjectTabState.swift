@@ -79,6 +79,13 @@ public final class ObjectTabState {
         case stopped
     }
 
+    /// Why the shown section is missing or out of date.
+    enum Obstacle {
+        case gone
+        case waiting(Waiting)
+        case failed(QueryFailure)
+    }
+
     /// What a new list of the schema says about the object.
     enum Listing {
         case listed
@@ -117,6 +124,8 @@ public final class ObjectTabState {
     /// open. It is from before the transaction, and a commit makes it out of
     /// date without another list of the schema.
     @ObservationIgnored private var readBesideTransaction: Set<Section> = []
+    /// What failed on that connection the last time.
+    private var failedInTransaction: Set<Section> = []
     /// Why the rows were not counted the last time.
     private(set) var uncounted: Uncounted?
     /// The last count that nobody asked for found only the connection of the
@@ -185,12 +194,30 @@ public final class ObjectTabState {
         }
     }
 
+    /// Without its answer the shown section has nothing to show.
+    var isReadingContent: Bool {
+        switch section {
+        case .overview: detail.isReading
+        case .definition: definition.isReading
+        }
+    }
+
     /// Why the shown section could not be read the last time.
     var failure: QueryFailure? {
         switch section {
         case .overview: detail.failure
         case .definition: definition.failure
         }
+    }
+
+    /// While the tab waits for a transaction, an error of the other connection
+    /// is most often a time limit behind a lock of that transaction, so the
+    /// wait is named and not the error. An error on the connection of the
+    /// transaction answers a click on Read Now and is shown.
+    var obstacle: Obstacle? {
+        if isGone { return .gone }
+        if let waiting, failure == nil || !failedInTransaction.contains(section) { return .waiting(waiting) }
+        return failure.map(Obstacle.failed)
     }
 
     /// When the oldest part of the shown section was read. The numbers say
@@ -390,12 +417,12 @@ public final class ObjectTabState {
         case .failure(let failure):
             if await noteIfGone(.overview, access) { return }
             guard !Task.isCancelled else { return }
-            detail.fail(failure)
+            fail(.overview, failure, access)
             markStopped(.overview, withStats: withStats)
             noteUnseen(.overview, access)
             return
         case .stopped(let failure):
-            detail.fail(failure)
+            fail(.overview, failure, access)
             return markStopped(.overview, withStats: withStats)
         case .refused:
             return wait(.noConnection, in: .overview)
@@ -463,10 +490,10 @@ public final class ObjectTabState {
         case .failure(let failure):
             if await noteIfGone(.definition, access) { return }
             guard !Task.isCancelled else { return }
-            definition.fail(failure)
+            fail(.definition, failure, access)
             noteUnseen(.definition, access)
         case .stopped(let failure):
-            definition.fail(failure)
+            fail(.definition, failure, access)
         case .refused:
             wait(.noConnection, in: .definition)
         }
@@ -479,6 +506,14 @@ public final class ObjectTabState {
             includingOpenChanges.insert(section)
         } else {
             includingOpenChanges.remove(section)
+        }
+    }
+
+    private func fail(_ section: Section, _ failure: QueryFailure, _ access: ObjectReader.Access) {
+        if access == .inTransaction { failedInTransaction.insert(section) } else { failedInTransaction.remove(section) }
+        switch section {
+        case .overview: detail.fail(failure)
+        case .definition: definition.fail(failure)
         }
     }
 

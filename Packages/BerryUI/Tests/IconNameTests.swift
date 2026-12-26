@@ -91,6 +91,25 @@ struct IconNameTests {
         #expect(shown == [Element(name: "Delete"), Element(name: "Delete saved query Monthly sales"), Element(name: "History", isSelected: true)])
     }
 
+    /// Neither a slow server nor an error leaves the pane without the name
+    /// of what it is about.
+    @Test(arguments: [true, false]) func theTabOfAnObjectNamesItFromTheFirstMoment(isAnswered: Bool) async throws {
+        let server = ObjectServer()
+        if isAnswered { server.fail(.detail, with: DriverError.notConnected) } else { server.ignore([.detail]) }
+        let state = ObjectTabState(
+            ObjectSamples.object(), at: .overview, driver: .postgres, database: "shop", reader: server.reader, pasteboard: .withUniqueName()
+        )
+        state.show(.overview)
+        if isAnswered { await state.waitUntilRead() }
+        #expect(!state.hasContent)
+        let view = ObjectTabView(state: state, isConnectionLost: false) { _ in }
+        _ = try await elements(in: view, size: CGSize(width: 600, height: 400)) { shown in
+            shown.contains { $0.name == "orders" || $0.value == "orders" }
+        }
+        state.close()
+        server.answer()
+    }
+
     /// The part of an approval card that takes Return shows nothing itself.
     @Test func whatTakesReturnInACardSaysWhichCardItIs() async throws {
         let card = Text(verbatim: "DELETE FROM orders").modifier(ReturnInCard(title: "Run this?", action: {}))

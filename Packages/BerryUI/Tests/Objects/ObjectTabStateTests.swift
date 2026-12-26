@@ -304,6 +304,38 @@ struct ObjectTabStateTests {
         #expect(server.asked == server.askedInTransaction)
     }
 
+    /// The other connection waited for a lock of the transaction until its
+    /// time limit. That is said, and not the limit. The answer to Read Now is
+    /// shown, also when it is an error.
+    @Test(arguments: ObjectTabState.Section.allCases)
+    func aFailureBehindATransactionNamesTheTransaction(_ section: ObjectTabState.Section) async {
+        let server = ObjectServer(), state = makeState(at: section, server)
+        let question: ObjectServer.Question = section == .overview ? .detail : .definition
+        server.fail(question, with: DriverError.queryFailed(message: "canceling statement due to statement timeout", code: nil))
+        server.change { $0.isTransactionOpen = true }
+        state.show(section)
+        await state.waitUntilRead()
+        guard case .waiting(.unseen)? = state.obstacle else {
+            Issue.record("\(String(describing: state.obstacle))")
+            return
+        }
+
+        server.fail(question, with: DriverError.queryFailed(message: "permission denied", code: nil))
+        state.read()
+        await state.waitUntilRead()
+        #expect(server.askedInTransaction.contains(question))
+        guard case .failed(let failure)? = state.obstacle else {
+            Issue.record("\(String(describing: state.obstacle))")
+            return
+        }
+        #expect(failure.message == "permission denied")
+
+        server.fail(question, with: nil)
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.obstacle == nil)
+    }
+
     /// Another connection does not see a table that the transaction made.
     @Test func aTableOfTheOpenTransactionIsNotGone() async {
         let server = ObjectServer(), state = makeState(server)
@@ -675,9 +707,11 @@ struct ObjectTabStateTests {
 
 @Suite("Texts of an object tab")
 struct ObjectTextTests {
-    private func facts(_ driver: DriverID, _ stats: TableStats, _ kind: SchemaObjectKind = .table) -> [ObjectFact] {
+    private func facts(
+        _ driver: DriverID, _ stats: TableStats, _ kind: SchemaObjectKind = .table, at date: Date = ObjectSamples.day
+    ) -> [ObjectFact] {
         var reading = ObjectReading<TableStats>()
-        reading.finish(stats, at: ObjectSamples.day)
+        reading.finish(stats, at: date)
         return ObjectText.facts(of: ObjectSamples.object("orders", kind), on: driver, reading, isRead: true)
     }
 
@@ -702,6 +736,20 @@ struct ObjectTextTests {
             let note = try #require(fact.note), detail = try #require(fact.detail(now: now))
             #expect(detail == note + " · " + ReadTime.text(ObjectSamples.day, now: now))
         }
+    }
+
+    /// The numbers come a moment after the columns, whose time stands at the
+    /// bottom. The same minute is not said again.
+    @Test func aTimeThatIsOnThePageIsNotSaidAgain() throws {
+        // At noon, so that no time zone puts a minute into the next day.
+        let read = ObjectSamples.day.addingTimeInterval(12 * 3_600), now = read.addingTimeInterval(600)
+        let rows = try #require(facts(.sqlite, stats(), at: read.addingTimeInterval(20)).first)
+        #expect(rows.detail(now: now, besides: read) == "Counted")
+        #expect(rows.spoken(now: now, besides: read).hasSuffix("Counted"))
+        let time = ReadTime.text(read.addingTimeInterval(20), now: now), earlier = read.addingTimeInterval(-120)
+        #expect(rows.detail(now: now, besides: earlier) == "Counted · " + time)
+        #expect(rows.spoken(now: now, besides: earlier).hasSuffix("Read at " + time))
+        #expect(rows.detail(now: now) == "Counted · " + time)
     }
 
     /// The day is said when it is another one.

@@ -6,12 +6,17 @@ import SwiftUI
 /// The page of a table or view: what it is, its numbers, and its columns,
 /// indexes and keys. The lists are lazy, since a table can have more than a
 /// thousand columns and be referred to by as many others.
-struct ObjectOverviewView: View {
+///
+/// The name stands there from the first moment. Until the columns are read,
+/// `missing` takes the place of the lists, and the header stays where it is
+/// when they come.
+struct ObjectOverviewView<Missing: View>: View {
     let state: ObjectTabState
-    let detail: TableDetail
+    let detail: TableDetail?
     /// Whether another tab can be opened from here.
     let isUsable: Bool
     let onAction: (ObjectAction) -> Void
+    @ViewBuilder let missing: Missing
     @State private var scroller = PageScroller()
 
     private var object: SchemaObject { state.object }
@@ -22,35 +27,57 @@ struct ObjectOverviewView: View {
             let isLegacy = NSScroller.preferredScrollerStyle == .legacy
             let bar = isLegacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
             let widths = ObjectListWidths(total: geometry.size.width - bar)
-            ScrollView {
+            if let detail {
+                page(detail, widths)
+            } else {
+                VStack(spacing: 0) {
+                    inPage(header(widths))
+                    missing.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .padding(.trailing, bar)
+            }
+        }
+    }
+
+    private func page(_ detail: TableDetail, _ widths: ObjectListWidths) -> some View {
+        ScrollView {
+            inPage(
                 LazyVStack(alignment: .leading, spacing: 0) {
                     header(widths)
-                    ForEach(parts) { part in
-                        partHeader(part, widths)
-                        rows(of: part, widths)
+                    ForEach(parts(of: detail)) { part in
+                        partHeader(part, detail, widths)
+                        rows(of: part, detail, widths)
                     }
                 }
-                .padding(.horizontal, ObjectListWidths.margin)
                 .padding(.bottom, BerryTheme.Space.lg)
-                .frame(maxWidth: ObjectListWidths.widest, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .scrolledByKeys(scroller)
+            )
         }
+        .scrolledByKeys(scroller)
+    }
+
+    /// Within the margins of the page, and no wider than the eye can follow.
+    private func inPage(_ content: some View) -> some View {
+        content
+            .padding(.horizontal, ObjectListWidths.margin)
+            .frame(maxWidth: ObjectListWidths.widest, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// A view has no keys of its own, and only a materialized one has
     /// indexes.
-    private var parts: [ObjectPart] {
+    private func parts(of detail: TableDetail) -> [ObjectPart] {
         if object.kind == .table { return state.hasForeignKeys ? ObjectPart.allCases : [.columns, .indexes] }
         return detail.indexes.isEmpty ? [.columns] : [.columns, .indexes]
     }
 
     // MARK: What it is
 
+    /// Without the columns only while they are read: nothing is known about
+    /// an object that could not be.
+    private var showsFacts: Bool { detail != nil || (state.detail.isReading && !state.isGone) }
+
     private func header(_ widths: ObjectListWidths) -> some View {
-        let facts = facts, place = ObjectText.place(of: object, in: state.database)
-        let countHelp = ObjectText.countHelp(on: state.driver, holdsUpStatements: state.countHoldsUpStatements)
+        let place = ObjectText.place(of: object, in: state.database)
         return VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
             VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
                 Text(verbatim: object.name)
@@ -61,28 +88,31 @@ struct ObjectOverviewView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .accessibilityLabel(place.joined(separator: ", "))
-                if ObjectText.hasComments(state.driver) { comment }
+                if showsFacts, ObjectText.hasComments(state.driver) { comment }
             }
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
-            LazyVGrid(
-                columns: Array(
-                    repeating: GridItem(.flexible(maximum: ObjectListWidths.widestFact), spacing: ObjectListWidths.gap, alignment: .topLeading),
-                    count: widths.factColumns(for: facts.count)
-                ),
-                alignment: .leading, spacing: BerryTheme.Space.md
-            ) {
-                ForEach(facts) { fact in
-                    ObjectFactView(fact: fact, countHelp: countHelp, isUsable: isUsable) { action in
-                        switch action {
-                        case .count: state.countRows()
-                        case .stopCounting: state.stopCounting()
-                        }
+            if showsFacts { factGrid(widths) }
+        }
+        .padding(.top, BerryTheme.Space.lg)
+    }
+
+    private func factGrid(_ widths: ObjectListWidths) -> some View {
+        let facts = facts
+        let countHelp = ObjectText.countHelp(on: state.driver, holdsUpStatements: state.countHoldsUpStatements)
+        let column = GridItem(.flexible(maximum: ObjectListWidths.widestFact), spacing: ObjectListWidths.gap, alignment: .topLeading)
+        return LazyVGrid(
+            columns: Array(repeating: column, count: widths.factColumns(for: facts.count)), alignment: .leading, spacing: BerryTheme.Space.md
+        ) {
+            ForEach(facts) { fact in
+                ObjectFactView(fact: fact, pageReadAt: state.readAt, countHelp: countHelp, isUsable: isUsable) { action in
+                    switch action {
+                    case .count: state.countRows()
+                    case .stopCounting: state.stopCounting()
                     }
                 }
             }
         }
-        .padding(.top, BerryTheme.Space.lg)
     }
 
     /// It comes with the numbers, after the columns. One line has its place
@@ -100,11 +130,11 @@ struct ObjectOverviewView: View {
 
     // MARK: Lists
 
-    private func partHeader(_ part: ObjectPart, _ widths: ObjectListWidths) -> some View {
+    private func partHeader(_ part: ObjectPart, _ detail: TableDetail, _ widths: ObjectListWidths) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(verbatim: part.title(on: state.driver)).font(.headline)
-                if let number = count(of: part), number > 0 {
+                if let number = count(of: part, in: detail), number > 0 {
                     Text(verbatim: number.formatted())
                         .font(.callout)
                         .monospacedDigit()
@@ -121,7 +151,7 @@ struct ObjectOverviewView: View {
     }
 
     /// Nil while it is not known.
-    private func count(of part: ObjectPart) -> Int? {
+    private func count(of part: ObjectPart, in detail: TableDetail) -> Int? {
         switch part {
         case .columns: detail.columns.count
         case .indexes: detail.indexes.count
@@ -131,7 +161,7 @@ struct ObjectOverviewView: View {
     }
 
     @ViewBuilder
-    private func rows(of part: ObjectPart, _ widths: ObjectListWidths) -> some View {
+    private func rows(of part: ObjectPart, _ detail: TableDetail, _ widths: ObjectListWidths) -> some View {
         switch part {
         case .columns:
             if detail.columns.isEmpty { note(ObjectText.empty(part)) }
@@ -259,6 +289,8 @@ private extension View {
 
 private struct ObjectFactView: View {
     let fact: ObjectFact
+    /// The time that the line at the bottom says.
+    let pageReadAt: Date?
     let countHelp: String
     let isUsable: Bool
     let onAction: (ObjectFact.Action) -> Void
@@ -267,7 +299,7 @@ private struct ObjectFactView: View {
         VStack(alignment: .leading, spacing: 2) {
             words
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(fact.spoken())
+                .accessibilityLabel(fact.spoken(besides: pageReadAt))
             if let action = fact.action { button(action) }
         }
     }
@@ -299,7 +331,7 @@ private struct ObjectFactView: View {
                     .monospacedDigit()
                     .textSelection(.enabled)
             }
-            if let note = fact.detail() {
+            if let note = fact.detail(besides: pageReadAt) {
                 Group {
                     if let mark = fact.mark {
                         EvidenceLabel(mark: mark, text: note)
@@ -350,8 +382,11 @@ private struct ObjectColumnRow: View {
             cell(ObjectText.nullability(column), ObjectListWidths.nullability)
                 .foregroundStyle(column.isNullable ? .secondary : .primary)
             cell(column.defaultValue ?? "", widths.defaultValue)
+            // On a second line where the pane is only just wide enough for a
+            // table: some languages need more room than English.
             Text(verbatim: role ?? "")
-                .help(role ?? "")
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(width: widths.role, alignment: .leading)
         }
         .font(.callout)

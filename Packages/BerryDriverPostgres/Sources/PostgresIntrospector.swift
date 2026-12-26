@@ -241,8 +241,8 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
     /// The server's own estimate of the live rows, `pg_total_relation_size`
     /// (table, indexes and TOAST) and the comment, without a scan of the
     /// table. PostgreSQL has no storage engine, so `engine` is always nil.
-    /// The estimate is 0 and not nil until the first ANALYZE or VACUUM of a
-    /// new table, and is given as it is.
+    /// The estimate of a table that has no statistics yet is 0 and not nil,
+    /// and is given as it is.
     ///
     /// It is read with the function behind `pg_stat_user_tables` and not from
     /// that view, which groups over every table of the database

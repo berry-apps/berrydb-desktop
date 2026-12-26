@@ -84,6 +84,23 @@ struct ObjectTabPictures {
         try await write("object-dynamodb", await makeState(of: ObjectSamples.object(schema: nil), driver: .dynamodb, database: "eu-west-1", dynamo))
     }
 
+    /// Just above the width from which the columns stand in a table. The words
+    /// for a key that is both are the longest there.
+    @Test func aKeyThatIsBothInAPaneJustWideEnough() async throws {
+        let server = ObjectServer()
+        server.change {
+            $0.detail = ObjectSamples.detail("order_items", [
+                ObjectSamples.column("order_id", "bigint", isKey: true), ObjectSamples.column("position", "integer", isKey: true),
+                ObjectSamples.column("product_id", "bigint"), ObjectSamples.column("note", "text", isNullable: true),
+            ])
+            $0.keys = [
+                ObjectSamples.key("order_items", ["order_id"], to: "orders"), ObjectSamples.key("order_items", ["product_id"], to: "products"),
+            ]
+        }
+        let state = await makeState(of: ObjectSamples.object("order_items"), server)
+        try await write("object-both-keys-narrowest-table", state, size: CGSize(width: 630, height: 720))
+    }
+
     @Test func aPartitionedTable() async throws {
         let server = ObjectServer()
         server.change {
@@ -182,7 +199,7 @@ struct ObjectTabPictures {
         for section in ObjectTabState.Section.allCases {
             let state = ObjectTabState(ObjectSamples.object(), at: section, driver: .postgres, database: "shop", reader: server.reader)
             state.show(section)
-            try await write("object-\(section.rawValue)-reading", state, settle: .milliseconds(900))
+            try await write("object-\(section.rawValue)-reading", state, looks: ViewSnapshot.Look.allCases, settle: .milliseconds(900))
             state.close()
         }
         server.answer()
@@ -214,7 +231,9 @@ struct ObjectTabPictures {
         for section in ObjectTabState.Section.allCases {
             let server = ObjectServer(), question: ObjectServer.Question = section == .overview ? .detail : .definition
             server.fail(question, with: Self.error)
-            try await write("object-\(section.rawValue)-failed", await makeState(at: section, server))
+            let failed = await makeState(at: section, server)
+            try await write("object-\(section.rawValue)-failed", failed)
+            try await write("object-\(section.rawValue)-failed-narrow", failed, size: Self.narrowest)
             server.fail(question, with: nil)
             let state = await makeState(at: section, server)
             server.fail(question, with: Self.error)
@@ -242,9 +261,24 @@ struct ObjectTabPictures {
         let server = ObjectServer(), state = await makeState(server)
         server.change { $0.isTransactionOpen = true }
         try await write("object-transaction-open", state)
+        try await write("object-transaction-open-narrow", state, size: Self.narrowest)
         state.schemaWasListed(.listed)
         try await write("object-transaction-changed", state, looks: ViewSnapshot.Look.allCases)
         try await write("object-transaction-changed-narrow", state, size: Self.narrowest)
+
+        // Behind a lock of the transaction, with and without what was read.
+        let locked = ObjectServer(), before = await makeState(locked)
+        locked.fail(.detail, with: DriverError.queryFailed(message: "canceling statement due to statement timeout", code: nil))
+        locked.change { $0.isTransactionOpen = true }
+        before.read()
+        await before.waitUntilRead()
+        try await write("object-transaction-locked-with-content", before)
+        let first = await makeState(locked)
+        try await write("object-transaction-locked", first)
+        // Read Now was answered with an error.
+        first.read()
+        await first.waitUntilRead()
+        try await write("object-transaction-read-now-failed", first)
 
         let alone = ObjectServer()
         alone.change {

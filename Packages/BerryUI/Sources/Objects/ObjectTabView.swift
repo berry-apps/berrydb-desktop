@@ -122,17 +122,26 @@ struct ObjectTabView: View {
     @ViewBuilder
     private var notice: some View {
         if state.hasContent {
-            if state.isGone {
+            switch state.obstacle {
+            case .gone:
                 TabNotice(ObjectText.goneReason(keepsContent: true), isWarning: true) { tryAgain }
                 Divider()
-            } else if let failure = state.failure {
-                TabNotice(ObjectText.notReadAgain(failure), isWarning: true) { tryAgain }
-                Divider()
-            } else if let waiting = state.waiting {
+            case .waiting(let waiting):
                 TabNotice(ObjectText.reason(for: waiting, keepsContent: true)) { readNow }
                 Divider()
+            case .failed(let failure):
+                TabNotice(ObjectText.notReadAgain(failure), isWarning: true) { readAfterFailure }
+                Divider()
+            case nil:
+                EmptyView()
             }
         }
+    }
+
+    /// Reads where the failed reading was, and says so.
+    @ViewBuilder
+    private var readAfterFailure: some View {
+        if state.waiting == nil { tryAgain } else { readNow }
     }
 
     private var tryAgain: some View {
@@ -149,23 +158,32 @@ struct ObjectTabView: View {
 
     @ViewBuilder
     private var content: some View {
-        if state.hasContent {
-            switch state.section {
-            case .overview:
-                if let detail = state.detail.value {
-                    ObjectOverviewView(state: state, detail: detail, isUsable: !state.isGone && !isConnectionLost, onAction: onAction)
-                }
-            case .definition:
-                if let text = state.definition.value, !text.isEmpty {
-                    definition(text)
-                } else {
-                    ContentUnavailableView(
-                        L("No definition"), systemImage: "curlybraces",
-                        description: Text(L("The database lists “\(state.object.name)” and gives no text for its definition."))
-                    )
-                }
+        switch state.section {
+        case .overview:
+            ObjectOverviewView(
+                state: state, detail: state.detail.value, isUsable: !state.isGone && !isConnectionLost, onAction: onAction
+            ) { missing }
+        case .definition:
+            if let text = state.definition.value {
+                if text.isEmpty { noDefinition } else { definition(text) }
+            } else {
+                missing
             }
-        } else if state.isGone {
+        }
+    }
+
+    private var noDefinition: some View {
+        ContentUnavailableView(
+            L("No definition"), systemImage: "curlybraces",
+            description: Text(L("The database lists “\(state.object.name)” and gives no text for its definition."))
+        )
+    }
+
+    /// What stands in place of a section that was not read.
+    @ViewBuilder
+    private var missing: some View {
+        switch state.obstacle {
+        case .gone:
             ContentUnavailableView {
                 Label(ObjectText.gone(state.object), systemImage: "questionmark.square.dashed")
             } description: {
@@ -173,20 +191,9 @@ struct ObjectTabView: View {
             } actions: {
                 tryAgain
             }
-        } else if let failure = state.failure, !state.isReading {
-            VStack(spacing: 0) {
-                QueryErrorView(
-                    failure: failure,
-                    title: state.section == .overview ? L("The columns could not be read") : L("The definition could not be read")
-                )
-                HStack {
-                    tryAgain
-                    Spacer(minLength: 0)
-                }
-                .controlSize(.small)
-                .padding(BerryTheme.Space.md)
-            }
-        } else if let waiting = state.waiting, !state.isReading {
+        case .failed(let failure) where !state.isReadingContent:
+            failed(failure)
+        case .waiting(let waiting) where !state.isReadingContent:
             ContentUnavailableView {
                 Label(L("Not read yet"), systemImage: "hourglass")
             } description: {
@@ -194,8 +201,27 @@ struct ObjectTabView: View {
             } actions: {
                 readNow
             }
-        } else {
+        default:
             LateProgress(text: state.section == .overview ? L("Reading the columns…") : L("Reading the definition…"))
+        }
+    }
+
+    /// The button stands right below the message, which scrolls only when it
+    /// is longer than the pane.
+    private func failed(_ failure: QueryFailure) -> some View {
+        let title = state.section == .overview ? L("The columns could not be read") : L("The definition could not be read")
+        let error = QueryErrorView(failure: failure, title: title)
+        return VStack(alignment: .leading, spacing: 0) {
+            ViewThatFits(in: .vertical) {
+                error.fixedSize(horizontal: false, vertical: true)
+                error
+            }
+            .layoutPriority(1)
+            readAfterFailure
+                .controlSize(.small)
+                .padding(.horizontal, BerryTheme.Space.md)
+                .padding(.bottom, BerryTheme.Space.md)
+            Spacer(minLength: 0)
         }
     }
 
@@ -241,8 +267,12 @@ struct ObjectTabView: View {
             }
             Spacer(minLength: 0)
             if state.hasContent, let isIncluded = state.includesOpenChanges {
+                // On more lines where it does not fit beside the time.
                 Text(verbatim: ObjectText.openTransaction(isIncluded: isIncluded))
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let readAt = state.readAt {
                 Text(verbatim: DiagramText.readAt(readAt, isConnectionLost: isConnectionLost))

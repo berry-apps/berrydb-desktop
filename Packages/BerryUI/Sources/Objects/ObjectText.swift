@@ -21,16 +21,27 @@ struct ObjectFact: Identifiable, Equatable {
     var id: Kind { kind }
 
     /// The note with the time, which is that of the value.
-    func detail(now: Date = Date()) -> String? {
-        let time = readAt.map { ReadTime.text($0, now: now) }
+    /// - Parameter shown: the time that stands on the page already, and is not
+    ///   said again.
+    func detail(now: Date = Date(), besides shown: Date? = nil) -> String? {
+        let time = time(now: now, besides: shown)
         let parts = [note, time].compactMap(\.self)
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// The whole fact for VoiceOver.
-    func spoken(now: Date = Date()) -> String {
-        let time = readAt.map { L("Read at \(ReadTime.text($0, now: now))") }
-        return label + ": " + [value, note, time].compactMap(\.self).joined(separator: ", ")
+    func spoken(now: Date = Date(), besides shown: Date? = nil) -> String {
+        let readTime = time(now: now, besides: shown).map { L("Read at \($0)") }
+        return label + ": " + [value, note, readTime].compactMap(\.self).joined(separator: ", ")
+    }
+
+    /// Two readings of one minute look the same, though the numbers come a
+    /// moment after the columns.
+    private func time(now: Date, besides shown: Date?) -> String? {
+        guard let readAt else { return nil }
+        let text = ReadTime.text(readAt, now: now)
+        if let shown, ReadTime.text(shown, now: now) == text { return nil }
+        return text
     }
 }
 
