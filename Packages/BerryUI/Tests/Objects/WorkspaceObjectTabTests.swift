@@ -272,7 +272,8 @@ struct WorkspaceObjectTabTests {
                 reads: MetadataConnections(driverType: { _ in nil }), counts: MetadataConnections(driverType: { _ in nil })
             )
             let ref = TableRef(name: "customers")
-            #expect(try await connections.canRead(fixture.session) == false)
+            let canRead = try await connections.canRead(fixture.session)
+            #expect(!canRead)
             let free = makeReader(connections, fixture)
             #expect(try await free.detail(ref, .apart).columns.count == 2)
             await #expect(throws: ObjectReader.Refusal.countsOnlyWhenAsked) { _ = try await free.stats(ref, .apart, false) }
