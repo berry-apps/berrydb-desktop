@@ -783,7 +783,7 @@ struct MongoWireClientTLSServerNameTests {
         let transport = MongoSocketTransport(
             host: "127.0.0.1", port: Int(port), useTLS: true, connectTimeout: .milliseconds(300)
         )
-        let outcome = try await within(.seconds(5)) {
+        let outcome = try await within {
             do {
                 try await transport.connect()
                 return "connected"
@@ -830,8 +830,8 @@ struct MongoWireClientTLSServerNameTests {
         )
         try await within { try await transport.connect() }
         try await Task.sleep(nanoseconds: 600_000_000)
-        try await within(.seconds(5)) { try await transport.send(Data([1])) }
-        let data = try await within(.seconds(5)) { await received.stream.first { _ in true } }
+        try await within { try await transport.send(Data([1])) }
+        let data = try await within { await received.stream.first { _ in true } }
         await transport.close()
         accepted.cancelAll()
         #expect(data == Data([1]))

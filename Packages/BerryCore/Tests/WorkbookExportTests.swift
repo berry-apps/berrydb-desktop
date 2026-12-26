@@ -505,7 +505,7 @@ struct WorkbookExportTests {
         #expect(workbook.cells["A1"]?.value == "second")
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aCancelledWorkbookLeavesNoFile() async throws {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }

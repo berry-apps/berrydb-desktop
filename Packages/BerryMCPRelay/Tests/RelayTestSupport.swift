@@ -71,7 +71,7 @@ final class RelayClient: @unchecked Sendable {
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno)!) }
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        var timeout = timeval(tv_sec: 120, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
@@ -117,7 +117,7 @@ final class RelayClient: @unchecked Sendable {
     }
 
     /// The next line without its newline, or nil at end of stream or after
-    /// ten seconds without one.
+    /// two minutes without one.
     func line() async -> String? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global().async {
@@ -229,9 +229,9 @@ func stopSoon(_ relay: MCPRelayServer) {
     Task { await relay.stop() }
 }
 
-/// Whether `condition` holds within five seconds.
+/// Whether `condition` holds within 150 seconds.
 func eventually(_ condition: @escaping @Sendable () -> Bool) async -> Bool {
-    for _ in 0..<500 {
+    for _ in 0..<15_000 {
         if condition() { return true }
         try? await Task.sleep(for: .milliseconds(10))
     }

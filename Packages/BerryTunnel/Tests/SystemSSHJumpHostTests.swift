@@ -11,7 +11,7 @@ import Testing
 @Suite("System SSH engine through jump hosts", .serialized)
 struct SystemSSHJumpHostTests {
     private func engine(_ log: SystemSSHProcessLog) -> SystemSSHEngine {
-        SystemSSHEngine(supervisor: SystemSSHEngineTests.supervisor, processLog: log, readinessTimeout: .seconds(20))
+        SystemSSHEngine(supervisor: SystemSSHEngineTests.supervisor, processLog: log, readinessTimeout: .seconds(240))
     }
 
     private func log(_ server: LocalSSHServer) -> SystemSSHProcessLog {
@@ -90,7 +90,7 @@ struct SystemSSHJumpHostTests {
             store.trust(host: "127.0.0.1", port: port, fingerprint: fingerprint)
         }
         let transport = try await ssh.connect(through: [hops[0]], to: hops[1], forwardingTo: target)
-        for _ in 0..<250 where transport.algorithms.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<7_500 where transport.algorithms.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(transport.algorithms.map(\.server) == hops.map { "\($0.host):\($0.port)" })
         #expect(transport.algorithms.allSatisfy { $0.hostKeyType.hasPrefix("rsa-sha2-") && !$0.keyExchange.isEmpty })
         await transport.close()
@@ -132,7 +132,7 @@ struct SystemSSHJumpHostTests {
         #expect(tree.filter { $0.path.hasSuffix("/ssh") }.count == 3)
 
         await tunnel.close()
-        for _ in 0..<250 where tree.contains(where: \.isRunning) {
+        for _ in 0..<7_500 where tree.contains(where: \.isRunning) {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(tree.filter(\.isRunning).isEmpty)
@@ -357,7 +357,7 @@ struct SystemSSHJumpHostTests {
         #expect(proxies.map { ($0.path as NSString).lastPathComponent } == ["ssh"])
 
         await tunnel.close()
-        for _ in 0..<250 where proxies.contains(where: \.isRunning) {
+        for _ in 0..<7_500 where proxies.contains(where: \.isRunning) {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(proxies.allSatisfy { !$0.isRunning })
@@ -382,7 +382,7 @@ struct SystemSSHJumpHostTests {
         #expect(proxies.allSatisfy { getpgid($0.pid) == getpgid(ssh.pid) })
 
         kill(supervisor.pid, SIGKILL)
-        for _ in 0..<250 where proxies.contains(where: \.isRunning) || tunnel.transport.isConnected {
+        for _ in 0..<7_500 where proxies.contains(where: \.isRunning) || tunnel.transport.isConnected {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(proxies.allSatisfy { !$0.isRunning })

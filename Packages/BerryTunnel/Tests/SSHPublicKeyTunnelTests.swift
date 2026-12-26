@@ -102,7 +102,7 @@ private func readGreetingBlocking(port: Int) throws -> String {
     let fd = socket(AF_INET, SOCK_STREAM, 0)
     guard fd >= 0 else { throw SocketFailure(description: "socket: errno \(errno)") }
     defer { close(fd) }
-    var timeout = timeval(tv_sec: 8, tv_usec: 0)
+    var timeout = timeval(tv_sec: 120, tv_usec: 0)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     var address = sockaddr_in()
     address.sin_family = sa_family_t(AF_INET)

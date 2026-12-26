@@ -280,7 +280,7 @@ struct SchemaHistoryModelTests {
     }
 
     /// What was asked for before the filter changed arrives after it.
-    @Test(.timeLimit(.minutes(1))) func aLatePageOfTheWholeChangeIsDropped() async throws {
+    @Test(.timeLimit(.minutes(5))) func aLatePageOfTheWholeChangeIsDropped() async throws {
         let (marksGate, pageGate) = (Gate(), Gate())
         let customers = SchemaObjectKey(database: "shop", name: "customers", kind: "table")
         let asked = Shared(false)

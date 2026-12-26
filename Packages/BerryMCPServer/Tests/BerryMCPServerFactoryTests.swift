@@ -574,10 +574,10 @@ struct BerryMCPServerFactoryTests {
         let tracker = live.tracker
         try await withSession(store: liveStore(), roots: .declared(["file:///work/b"]), liveReads: live.liveReads) { client in
             let call = try await client.send(Self.readCall(billingID, sql: "SELECT n FROM numbers"))
-            try await withDeadline(.seconds(60)) { await log.waitForStatement() }
+            try await withDeadline(.seconds(240)) { await log.waitForStatement() }
             try await client.cancelRequest(call.requestID, reason: "stopped")
-            try await withDeadline(.seconds(60)) { await log.waitForCancellations(1) }
-            try await withDeadline(.seconds(60)) { await tracker.waitForCloses(1) }
+            try await withDeadline(.seconds(240)) { await log.waitForCancellations(1) }
+            try await withDeadline(.seconds(240)) { await tracker.waitForCloses(1) }
             // `cancelRequest` resumes the client's own pending request with
             // `CancellationError` before it sends the notification, so this
             // shows only that the client stopped waiting, not that the
@@ -611,9 +611,9 @@ struct BerryMCPServerFactoryTests {
         let arguments: [String: Value] = ["connection_id": .string(billing.id.uuidString), "sql": "SELECT n FROM numbers"]
         let task = Task { try await tool.call(arguments, context: context, metadata: metadata) }
         let log = connection.log
-        try await withDeadline(.seconds(60)) { await log.waitForStatement() }
+        try await withDeadline(.seconds(240)) { await log.waitForStatement() }
         task.cancel()
-        let outcome = try await withDeadline(.seconds(60)) { () -> String in
+        let outcome = try await withDeadline(.seconds(240)) { () -> String in
             do {
                 let result = try await task.value
                 return "returned \(result)"
@@ -625,7 +625,7 @@ struct BerryMCPServerFactoryTests {
         }
         #expect(outcome == "cancelled")
         let tracker = live.tracker
-        try await withDeadline(.seconds(60)) { await tracker.waitForCloses(1) }
+        try await withDeadline(.seconds(240)) { await tracker.waitForCloses(1) }
     }
 
     // MARK: DynamoDB queries
@@ -828,9 +828,9 @@ struct BerryMCPServerFactoryTests {
         let metadata = try metadata()
         let arguments: [String: Value] = ["connection_id": .string(orders.id.uuidString), "table": "orders", "partition_key": "c1"]
         let task = Task { try await tool.call(arguments, context: context, metadata: metadata) }
-        try await withDeadline(.seconds(60)) { await connection.waitForQuery() }
+        try await withDeadline(.seconds(240)) { await connection.waitForQuery() }
         task.cancel()
-        let outcome = try await withDeadline(.seconds(60)) { () -> String in
+        let outcome = try await withDeadline(.seconds(240)) { () -> String in
             do {
                 let result = try await task.value
                 return "returned \(result)"
@@ -842,7 +842,7 @@ struct BerryMCPServerFactoryTests {
         }
         #expect(outcome == "cancelled")
         let tracker = live.tracker
-        try await withDeadline(.seconds(60)) { await tracker.waitForCloses(1) }
+        try await withDeadline(.seconds(240)) { await tracker.waitForCloses(1) }
     }
 
     // MARK: Audit log
@@ -968,9 +968,9 @@ struct BerryMCPServerFactoryTests {
             store: liveStore(), roots: .declared(["file:///work/b"]), liveReads: live.liveReads, audit: audit
         ) { client in
             let call = try await client.send(Self.readCall(billingID, sql: "SELECT n FROM numbers"))
-            try await withDeadline(.seconds(60)) { await log.waitForStatement() }
+            try await withDeadline(.seconds(240)) { await log.waitForStatement() }
             try await client.cancelRequest(call.requestID, reason: "stopped")
-            try await withDeadline(.seconds(60)) {
+            try await withDeadline(.seconds(240)) {
                 while MCPAuditLog.read(from: url).isEmpty {
                     try await Task.sleep(for: .milliseconds(5))
                 }

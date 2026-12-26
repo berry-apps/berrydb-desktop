@@ -844,6 +844,8 @@ struct LibSQLDriverTests {
     func queryCancellation() async throws {
         let host = "cancel-\(UUID().uuidString).test"
         defer { LibSQLStubURLProtocol.unregister(host: host) }
+        let held = HeldRequest()
+        defer { held.release() }
 
         LibSQLStubURLProtocol.register(host: host) { request, data in
             guard let url = request.url else { throw URLError(.badURL) }
@@ -855,7 +857,7 @@ struct LibSQLDriverTests {
                     try jsonData(["results": [okExecuteResult(cols: [["name": "1"]], rows: [[["type": "integer", "value": "1"]]]), okCloseResult()]])
                 )
             }
-            Thread.sleep(forTimeInterval: 0.25)
+            held.hold()
             return (makeHTTPResponse(url: url), try jsonData(["results": [okExecuteResult(), okCloseResult()]]))
         }
 
@@ -866,7 +868,7 @@ struct LibSQLDriverTests {
         defer { Task { await conn.close() } }
 
         let cancelTrigger = Task {
-            try? await Task.sleep(for: .milliseconds(30))
+            await held.waitUntilBegun()
             conn.cancelCurrentQuery()
         }
         defer { cancelTrigger.cancel() }
@@ -1175,6 +1177,8 @@ struct LibSQLDriverTests {
     func lostTransactionAcrossAllDropPaths() async throws {
         let host = "lost-tx-\(UUID().uuidString).test"
         defer { LibSQLStubURLProtocol.unregister(host: host) }
+        let held = HeldRequest()
+        defer { held.release() }
 
         let scenario = OSAllocatedUnfairLock<String>(initialState: "normal")
         let serverWrites = OSAllocatedUnfairLock<[String]>(initialState: [])
@@ -1210,7 +1214,7 @@ struct LibSQLDriverTests {
                 return (makeHTTPResponse(url: url, headers: ["Content-Length": "\(payload.count)"]), payload)
             }
             if sql == "SELECT slow_in_tx()" && currentScenario == "cancel" {
-                Thread.sleep(forTimeInterval: 0.25)
+                held.hold()
             }
             if sql == "INSERT INTO t VALUES ('expired')" && currentScenario == "expired" {
                 return (
@@ -1272,7 +1276,7 @@ struct LibSQLDriverTests {
         scenario.withLock { $0 = "cancel" }
         _ = try await collect(conn.execute("BEGIN"))
         let cancelTrigger = Task {
-            try? await Task.sleep(for: .milliseconds(30))
+            await held.waitUntilBegun()
             conn.cancelCurrentQuery()
         }
         do {

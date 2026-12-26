@@ -155,7 +155,7 @@ struct DiagnosticLogTests {
     /// A turn starts its section and ends its log on the main actor, which
     /// must not wait for the file. With the queue held, a call that waited
     /// for it would never return.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func startSectionAndScheduleFlushDoNotWaitForTheQueue() throws {
         let (log, url) = makeLog()
         defer { try? FileManager.default.removeItem(at: url) }

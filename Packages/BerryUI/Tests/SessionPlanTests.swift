@@ -10,7 +10,7 @@ import Testing
 
 /// The plan of a running statement in the Processes view.
 @MainActor
-@Suite("Session plan", .timeLimit(.minutes(2)))
+@Suite("Session plan", .timeLimit(.minutes(5)))
 struct SessionPlanTests {
     nonisolated static let document = """
         [{"Plan": {"Node Type": "Aggregate", "Strategy": "Plain", "Startup Cost": 4100.2, "Total Cost": 4100.3, "Plan Rows": 1, "Plans": [

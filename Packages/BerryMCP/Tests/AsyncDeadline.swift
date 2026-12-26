@@ -55,7 +55,7 @@ private final class ResumeOnce<T: Sendable>: Sendable {
 /// limit is checked in the loop itself, so a failed wait stops polling
 /// rather than running on for the rest of the test process.
 func eventually(_ condition: @escaping @Sendable () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(150)
+    let deadline = ContinuousClock.now + .seconds(240)
     while await !condition() {
         guard ContinuousClock.now < deadline else { throw DeadlineExceeded() }
         try await Task.sleep(for: .milliseconds(5))

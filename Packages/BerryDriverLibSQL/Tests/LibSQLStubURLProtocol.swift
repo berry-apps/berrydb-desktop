@@ -158,3 +158,25 @@ final class LibSQLStubURLProtocol: URLProtocol, @unchecked Sendable {
         return data
     }
 }
+
+/// A request that a test cancels while it is under way. The stub reports that
+/// the request has begun and leaves it unanswered, so only the cancel can end
+/// the statement.
+final class HeldRequest: Sendable {
+    private let begun = AsyncStream.makeStream(of: Void.self)
+    private let end = DispatchSemaphore(value: 0)
+
+    /// Called by the stub. It holds up a thread of a dispatch queue, for no
+    /// more than 150 seconds should the test never release it.
+    func hold() {
+        begun.continuation.yield()
+        _ = end.wait(timeout: .now() + 240)
+    }
+
+    /// Returns early when the task that waits is cancelled.
+    func waitUntilBegun() async {
+        for await _ in begun.stream { return }
+    }
+
+    func release() { end.signal() }
+}

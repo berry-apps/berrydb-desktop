@@ -88,7 +88,7 @@ private final class Host {
     }
 
     func wait(until isDone: () -> Bool) async throws {
-        for _ in 0..<3_000 where !isDone() { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 0..<15_000 where !isDone() { try await Task.sleep(nanoseconds: 10_000_000) }
         try #require(isDone())
     }
 }

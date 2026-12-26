@@ -195,7 +195,7 @@ struct DynamoDBQueryTabTests {
         fixture.state.form.partitionText = "c1"
         fixture.state.run(on: fixture.session)
         #expect(fixture.state.isRunning)
-        for _ in 0..<2000 {
+        for _ in 0..<30_000 {
             if await !fixture.requests().isEmpty { break }
             try await Task.sleep(for: .milliseconds(5))
         }

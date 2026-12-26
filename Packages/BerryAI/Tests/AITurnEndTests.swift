@@ -13,7 +13,7 @@ import Testing
 /// the order of things, never how long they took.
 @MainActor
 // The limit turns a turn that never ends into a failure.
-@Suite("AI turn end", .timeLimit(.minutes(2)))
+@Suite("AI turn end", .timeLimit(.minutes(5)))
 struct AITurnEndTests {
     // MARK: - The answer is complete, the stream is not
 
@@ -471,7 +471,7 @@ struct AITurnEndTests {
 /// end that.
 @MainActor
 func eventually(_ condition: () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(150)
+    let deadline = ContinuousClock.now + .seconds(240)
     while !condition() {
         guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
         try? await Task.sleep(nanoseconds: 1_000_000)

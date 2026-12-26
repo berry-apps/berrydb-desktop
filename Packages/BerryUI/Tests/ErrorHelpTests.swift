@@ -29,7 +29,7 @@ private extension AIPanelController {
 /// assistant receives and back into the editor. The assistant is a server on
 /// this Mac.
 @MainActor
-@Suite("Help with a failed statement", .serialized, .timeLimit(.minutes(2)))
+@Suite("Help with a failed statement", .serialized, .timeLimit(.minutes(5)))
 struct ErrorHelpTests {
     private static let insert = "INSERT INTO users (email, age) VALUES ('ann@example.com', 41)"
     private static let duplicate: DriverError = {

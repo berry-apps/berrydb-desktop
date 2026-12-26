@@ -171,6 +171,7 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
             tunnel: nil, recordHistory: false
         )
         vm.diagramConnections = MetadataConnections(purpose: .diagram, driverType: { _ in SteppedDriver.self })
+        vm.diagramReader = DiagramReader(connections: vm.diagramConnections, limit: .seconds(600))
         vm.session = session
         vm.catalog = SchemaCatalog(session: session)
         try await vm.refreshObjects()

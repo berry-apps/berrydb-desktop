@@ -16,7 +16,7 @@ import Testing
 /// busy with other builds, the one minute it had before failed tests that
 /// were only slow.
 @MainActor
-@Suite("Grid after a rollback on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty), .timeLimit(.minutes(3)))
+@Suite("Grid after a rollback on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty), .timeLimit(.minutes(5)))
 struct PostgresGridRollbackTests {
     private struct Fixture {
         let session: Session

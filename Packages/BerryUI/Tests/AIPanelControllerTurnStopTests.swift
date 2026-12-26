@@ -13,7 +13,7 @@ import Testing
 /// stream. The panel talks to a server on this Mac over real connections, so
 /// the order of the two is what a server would see.
 @MainActor
-@Suite("AI panel turn stop", .timeLimit(.minutes(2)))
+@Suite("AI panel turn stop", .timeLimit(.minutes(5)))
 struct AIPanelControllerTurnStopTests {
     enum WayOut: CaseIterable, Sendable {
         case stopButton, panelClosed, workspaceClosed, newChat, otherThread, deletedThread, otherConnection, turnedOff
@@ -183,7 +183,7 @@ struct AIPanelControllerTurnStopTests {
     }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while !condition() {
             guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
             try? await Task.sleep(nanoseconds: 1_000_000)
@@ -224,7 +224,7 @@ struct AIPanelControllerTurnStopTests {
             controller.draft = text
             let prepared = try #require(controller.prepareSend())
             let send = Task { await controller.send(prepared) }
-            let deadline = ContinuousClock.now + .seconds(150)
+            let deadline = ContinuousClock.now + .seconds(240)
             while controller.transcript.last?.text != "Two tab", ContinuousClock.now < deadline {
                 try await Task.sleep(nanoseconds: 1_000_000)
             }

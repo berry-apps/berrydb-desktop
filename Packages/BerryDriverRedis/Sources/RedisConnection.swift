@@ -15,10 +15,17 @@ public actor RedisConnection: KeyValueConnection {
     /// database first.
     private var pool: RedisPool
     private var isClosed = false
+    private let connectTimeout: Duration
     /// Counts the calls of `selectDatabase`, so that the last one wins.
     private var selections = 0
 
     public init(config: ConnectionConfig) async throws {
+        try await self.init(config: config, connectTimeout: Self.connectTimeout)
+    }
+
+    /// `connectTimeout` is a parameter so a test can give a loaded machine
+    /// more time.
+    init(config: ConnectionConfig, connectTimeout: Duration) async throws {
         var configuration = ValkeyClientConfiguration()
         if let password = config.password, !password.isEmpty {
             configuration.authentication = .init(
@@ -40,7 +47,8 @@ public actor RedisConnection: KeyValueConnection {
 
         address = Self.serverAddress(for: config)
         self.configuration = configuration
-        pool = try await RedisPool.open(address, configuration, single: channelConfiguration)
+        self.connectTimeout = connectTimeout
+        pool = try await RedisPool.open(address, configuration, single: channelConfiguration, within: connectTimeout)
     }
 
     /// Through an SSH tunnel with TLS the tunnel's Unix domain socket, not
@@ -102,7 +110,7 @@ public actor RedisConnection: KeyValueConnection {
         let selection = selections
         var selected = configuration
         selected.databaseNumber = index
-        let newPool = try await RedisPool.open(address, selected, single: channelConfiguration)
+        let newPool = try await RedisPool.open(address, selected, single: channelConfiguration, within: connectTimeout)
         guard !isClosed, selection == selections else {
             newPool.stop()
             throw CancellationError()
@@ -476,7 +484,7 @@ public actor RedisConnection: KeyValueConnection {
         let limit = timeLimit ?? .seconds(86_400)
         (configuration.commandTimeout, configuration.blockingCommandTimeout) = (limit, limit)
         configuration.databaseNumber = database
-        return try await RedisChannel.open(address, configuration, within: Self.connectTimeout)
+        return try await RedisChannel.open(address, configuration, within: connectTimeout)
     }
 
     public nonisolated func cancelCurrentQuery() {

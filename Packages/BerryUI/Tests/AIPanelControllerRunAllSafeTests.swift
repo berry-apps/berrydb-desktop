@@ -51,6 +51,8 @@ struct AIPanelControllerRunAllSafeTests {
         let path = NSTemporaryDirectory() + "berrydb-run-all-safe-\(UUID().uuidString).sqlite"
         FileManager.default.createFile(atPath: path, contents: nil)
         let workspace = try WorkspaceViewModel(storePath: store.path)
+        workspace.readOnlyConnections = .unhurried()
+        workspace.planRouter = .unhurried()
         await workspace.openSQLiteFile(at: URL(fileURLWithPath: path))
         let session = try #require(workspace.session)
         for try await _ in session.connection.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)") {}
@@ -78,7 +80,7 @@ struct AIPanelControllerRunAllSafeTests {
             finished.value = true
             return outcome.status
         }
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while controller.pendingApproval == nil, !finished.value, ContinuousClock.now < deadline {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
@@ -220,7 +222,7 @@ struct AIPanelControllerRunAllSafeTests {
         let pending = Task { @MainActor in
             await controller.requestApproval(sql: "SELECT 1", danger: .safe, readOnly: true, timeoutSeconds: 120)
         }
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while controller.pendingApproval == nil, ContinuousClock.now < deadline {
             try await Task.sleep(nanoseconds: 1_000_000)
         }

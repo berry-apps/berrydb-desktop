@@ -290,7 +290,7 @@ struct ReviewChangesSheetModelTests {
             let details = ObjectTabState(
                 SchemaObject(kind: .table, name: "t"), at: .overview, driver: .sqlite, database: "shop",
                 reader: ObjectReader(
-                    session: fixture.session, catalog: SchemaCatalog(session: fixture.session), connections: ObjectConnections(),
+                    session: fixture.session, catalog: SchemaCatalog(session: fixture.session), connections: ObjectConnections(readLimit: .seconds(600)),
                     isTransactionOpen: { false }
                 )
             )

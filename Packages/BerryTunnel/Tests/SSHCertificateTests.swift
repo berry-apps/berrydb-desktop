@@ -228,7 +228,7 @@ struct SystemSSHCertificateTests {
         let log = server.directory.appendingPathComponent("ssh-processes-\(UUID().uuidString)")
         let engine = SystemSSHEngine(
             supervisor: SystemSSHEngineTests.supervisor, processLog: SystemSSHProcessLog(fileURL: log),
-            readinessTimeout: .seconds(20))
+            readinessTimeout: .seconds(240))
         return try await SSHTunnel.open(
             jumps: jumps, hop: try server.hop(credential: credential, knownHosts: knownHosts),
             targetHost: "127.0.0.1", targetPort: server.port, engine: engine)

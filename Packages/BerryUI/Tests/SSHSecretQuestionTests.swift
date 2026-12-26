@@ -29,7 +29,7 @@ private let hasKeychain: Bool = {
 }()
 
 @MainActor
-@Suite("SSH passwords asked for in the workspace", .timeLimit(.minutes(3)))
+@Suite("SSH passwords asked for in the workspace", .timeLimit(.minutes(5)))
 struct SSHSecretQuestionTests {
     private let knownHosts = KnownHostsStore(
         fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)"))

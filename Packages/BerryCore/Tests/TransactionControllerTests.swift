@@ -506,7 +506,7 @@ struct TransactionControllerRefusedEndTests {
 /// and the driver reports that as `commitRolledBack`. What was applied in the
 /// transaction is undone, so whatever still shows it has to be told, whoever
 /// sent the COMMIT.
-@Suite("Transaction controller after a commit that saved nothing", .timeLimit(.minutes(3)))
+@Suite("Transaction controller after a commit that saved nothing", .timeLimit(.minutes(5)))
 @MainActor
 struct TransactionControllerRolledBackCommitTests {
     /// Counts the calls of `onRollback`, and waits for one.

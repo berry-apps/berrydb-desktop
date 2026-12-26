@@ -13,7 +13,7 @@ struct SQLiteRelatedItemsTests {
         let events = Mutex<[String]>([])
         private let holds = Mutex<[String: Hold]>([:])
 
-        var registrar: SQLiteRelatedItems.Registrar { registrar(deadline: .seconds(10)) }
+        var registrar: SQLiteRelatedItems.Registrar { registrar(deadline: .seconds(240)) }
 
         func registrar(deadline: DispatchTimeInterval) -> SQLiteRelatedItems.Registrar {
             SQLiteRelatedItems.Registrar(
@@ -24,7 +24,7 @@ struct SQLiteRelatedItemsTests {
         }
 
         /// Makes the next `event` (for example "claim a.db-wal") signal
-        /// `entered` and then wait for `release`, at most 5 seconds so a
+        /// `entered` and then wait for `release`, at most 300 seconds so a
         /// test that never releases it still ends.
         func hold(_ event: String) -> Hold {
             let hold = Hold()
@@ -40,7 +40,7 @@ struct SQLiteRelatedItemsTests {
             let event = "\(call) \(presenter.presentedItemURL?.lastPathComponent ?? "?")"
             if let hold = holds.withLock({ $0.removeValue(forKey: event) }) {
                 hold.entered.signal()
-                _ = hold.release.wait(timeout: .now() + 5)
+                _ = hold.release.wait(timeout: .now() + 300)
             }
             events.withLock { $0.append(event) }
         }
@@ -55,7 +55,7 @@ struct SQLiteRelatedItemsTests {
         let value = Mutex<Value?>(nil)
     }
 
-    /// Runs `body` on a thread of its own and waits for it at most 5
+    /// Runs `body` on a thread of its own and waits for it at most 150
     /// seconds, so a registrar call that blocks fails the test instead of
     /// hanging the test process.
     private func onThread<Value: Sendable>(_ body: @escaping @Sendable () -> Value) -> Value? {
@@ -66,7 +66,7 @@ struct SQLiteRelatedItemsTests {
             box.value.withLock { $0 = value }
             finished.signal()
         }.start()
-        guard finished.wait(timeout: .now() + 5) == .success else { return nil }
+        guard finished.wait(timeout: .now() + 240) == .success else { return nil }
         return box.value.withLock { $0 }
     }
 
@@ -80,10 +80,10 @@ struct SQLiteRelatedItemsTests {
         #expect(onThread { items.remove() } != nil, "remove did not return")
     }
 
-    /// Polls for at most 5 seconds; work the registrar queued without
+    /// Polls for at most 150 seconds; work the registrar queued without
     /// waiting finishes on its own queue.
     private func eventually(_ condition: () -> Bool) -> Bool {
-        let end = ContinuousClock.now + .seconds(5)
+        let end = ContinuousClock.now + .seconds(240)
         while !condition() {
             guard ContinuousClock.now < end else { return false }
             Thread.sleep(forTimeInterval: 0.01)
@@ -177,12 +177,12 @@ struct SQLiteRelatedItemsTests {
             let items = SQLiteRelatedItems(databasePath: NSTemporaryDirectory() + "related/slow.db", registrar: registrar)
             first.value.withLock { $0 = items }
         }.start()
-        #expect(slow.entered.wait(timeout: .now() + 5) == .success)
+        #expect(slow.entered.wait(timeout: .now() + 240) == .success)
         let waiting = try open("queued.db", registrar)
         #expect(eventually { first.value.withLock { $0 } != nil })
 
         slow.release.signal()
-        #expect(queued.entered.wait(timeout: .now() + 5) == .success)
+        #expect(queued.entered.wait(timeout: .now() + 240) == .success)
         remove(waiting)
         queued.release.signal()
 
@@ -242,7 +242,7 @@ struct SQLiteRelatedItemsTests {
             }.start()
         }
         var completed = 0
-        while completed < workers, finished.wait(timeout: .now() + 30) == .success { completed += 1 }
+        while completed < workers, finished.wait(timeout: .now() + 240) == .success { completed += 1 }
 
         #expect(completed == workers)
         #expect(overlap.state.withLock { $0.most } == 1)
@@ -349,7 +349,7 @@ struct SQLiteRelatedItemsTests {
         }
 
         var completed = 0
-        let deadline = DispatchTime.now() + .seconds(30)
+        let deadline = DispatchTime.now() + .seconds(240)
         while completed < workers, finished.wait(timeout: deadline) == .success {
             completed += 1
         }

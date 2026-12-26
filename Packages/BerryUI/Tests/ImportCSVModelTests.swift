@@ -396,7 +396,7 @@ struct ImportCSVModelTests {
                 model.run { onProgress in
                     starts += 1
                     onProgress(7)
-                    try? await Task.sleep(for: .seconds(60))
+                    try? await Task.sleep(for: .seconds(3_600))
                     return ImportOutcome(text: "", kind: Task.isCancelled ? .cancelled : .done)
                 }
             }

@@ -9,7 +9,7 @@ import Testing
 /// trigger refuses the rows, as a full disk or a store held by another
 /// process does.
 @MainActor
-@Suite("AI conversation the store cannot take", .timeLimit(.minutes(2)))
+@Suite("AI conversation the store cannot take", .timeLimit(.minutes(5)))
 struct AIUnsavedConversationTests {
     @Test(arguments: ["ai_thread", "ai_message"])
     func whatWasSaidMeanwhileIsSavedOnceAndInOrder(refused table: String) async throws {

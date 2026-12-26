@@ -163,7 +163,9 @@ struct OverlappingScopeTests {
             ),
         ])
         try await withSession(driver, on: connection) { session in
-            _ = try await within {
+            // Each of the many steps waits for a thread, which can take longer
+            // than `hangLimit` in all.
+            _ = try await within(.seconds(480)) {
                 try await TransactionScope.run(on: session) { runner -> (Void, TransactionScope.End) in
                     try await runner.run("INSERT 1")
                     _ = try await TransactionScope.run(on: session) { inner -> (Void, TransactionScope.End) in

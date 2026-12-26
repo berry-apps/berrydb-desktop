@@ -31,7 +31,7 @@ struct DiagramKeptTests {
         func letGo() { gate.signal() }
 
         func read() -> [DiagramJoin: Int] {
-            if gate.wait(timeout: .now() + 60) == .timedOut { Issue.record("The history was never let go.") }
+            if gate.wait(timeout: .now() + 240) == .timedOut { Issue.record("The history was never let go.") }
             gate.signal()
             return [:]
         }
@@ -43,7 +43,7 @@ struct DiagramKeptTests {
         waitingFor history: HeldHistory? = nil
     ) async throws -> DiagramTabState {
         let subject = DiagramDocument.open(id)?.subject ?? .saved(id, kept.refs, name: "Shop", catalog: kept.catalog)
-        let loader = DiagramLoader(subject, session: server.session(), reader: DiagramReader(connections: Server.connections()))
+        let loader = DiagramLoader(subject, session: server.session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600)))
         let state = DiagramTabState(loader: loader, database: kept.database, driver: .postgres, pasteboard: .withUniqueName(), joinReader: {
             guard let history else { return nil }
             return { history.read() }
@@ -620,7 +620,7 @@ struct DiagramKeptTests {
 
     /// Nothing moves on a diagram without a name, and it says why once.
     @Test func draggingATableOffersToKeepTheDiagram() async throws {
-        let loader = DiagramLoader(.table(Server.object("orders")), session: Server.shop().session(), reader: DiagramReader(connections: Server.connections()))
+        let loader = DiagramLoader(.table(Server.object("orders")), session: Server.shop().session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600)))
         let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName())
         state.load()
         try await Server.wait { state.canKeep }

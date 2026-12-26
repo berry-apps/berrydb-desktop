@@ -36,7 +36,7 @@ struct RedisRefusedSignOnTests {
         do {
             let connection = try await RedisConnection(config: ConnectionConfig(
                 driver: .redis, name: "refusing", host: "127.0.0.1", port: port, password: "s3cret", tlsMode: .disable
-            ))
+            ), connectTimeout: .seconds(240))
             await connection.close()
         } catch {
             try await server.close()
@@ -48,7 +48,7 @@ struct RedisRefusedSignOnTests {
     /// Saving a string relies on SET with KEEPTTL, which came with HELLO in
     /// Redis 6.0. A server that does not know the one is never asked for the
     /// other.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aServerWithoutHelloIsTooOld() async throws {
         guard #available(macOS 15, *) else { return }
         await #expect(throws: RedisConnection.ServerTooOld.self) {
@@ -56,7 +56,7 @@ struct RedisRefusedSignOnTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aWrongPasswordIsSaid() async throws {
         guard #available(macOS 15, *) else { return }
         let message = "WRONGPASS invalid username-password pair or user is disabled."

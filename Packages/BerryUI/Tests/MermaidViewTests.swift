@@ -60,7 +60,7 @@ struct MermaidViewTests {
     }
 
     private func drawn(_ source: String) async throws -> MermaidRendering {
-        try await waitUntil(seconds: 90) { MermaidRenderer.shared.cachedResult(source: source, isDark: false) != nil }
+        try await waitUntil(seconds: 150) { MermaidRenderer.shared.cachedResult(source: source, isDark: false) != nil }
         return try #require(try MermaidRenderer.shared.cachedResult(source: source, isDark: false)?.get())
     }
 
@@ -128,7 +128,7 @@ struct MermaidViewTests {
         let source = "flowchart LR\n  A --> <b>\(UUID().uuidString.prefix(8))"
         let (window, hosting) = host(MermaidBlock(source: source).frame(width: 500), size: NSSize(width: 600, height: 400))
         _ = window
-        try await waitUntil(seconds: 60) { MermaidRenderer.shared.cachedResult(source: source, isDark: false) != nil }
+        try await waitUntil(seconds: 150) { MermaidRenderer.shared.cachedResult(source: source, isDark: false) != nil }
         guard case .failure(.invalidSource(let message))? = MermaidRenderer.shared.cachedResult(source: source, isDark: false) else {
             Issue.record("expected a parse error")
             return

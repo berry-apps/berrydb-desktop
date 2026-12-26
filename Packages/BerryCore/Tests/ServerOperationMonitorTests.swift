@@ -5,7 +5,7 @@ import Testing
 
 @testable import BerryCore
 
-@Suite("ServerOperationMonitor", .timeLimit(.minutes(2)))
+@Suite("ServerOperationMonitor", .timeLimit(.minutes(5)))
 struct ServerOperationMonitorTests {
     /// A server that runs one operation, and says what it was asked.
     private actor Server: OperationMonitoring {
@@ -93,7 +93,7 @@ struct ServerOperationMonitorTests {
     }
 
     private static func monitor(
-        _ servers: [Server], listBound: Duration = .seconds(60), firstWaits: Bool = false
+        _ servers: [Server], listBound: Duration = .seconds(600), firstWaits: Bool = false
     ) -> (ServerOperationMonitor, Openings) {
         let openings = Openings(servers, firstWaits: firstWaits)
         let monitor = ServerOperationMonitor(
@@ -219,7 +219,7 @@ struct ServerOperationMonitorTests {
         #expect(await openings.count == 2)
 
         openings.wait.continuation.finish()
-        for _ in 0..<1_000 {
+        for _ in 0..<15_000 {
             if await late.isClosed { break }
             try await Task.sleep(for: .milliseconds(10))
         }

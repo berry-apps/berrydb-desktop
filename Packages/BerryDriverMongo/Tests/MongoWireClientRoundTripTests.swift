@@ -117,7 +117,7 @@ final class MongoQueuedReplyTransport: MongoTransport, @unchecked Sendable {
 /// One connection carries one request and its reply at a time. The cases
 /// start commands that overlap, as a sidebar refresh and a grid reload do
 /// after a write, and check that each caller reads its own reply.
-@Suite("MongoWireClient — overlapping commands", .timeLimit(.minutes(1)))
+@Suite("MongoWireClient — overlapping commands", .timeLimit(.minutes(5)))
 struct MongoWireClientRoundTripTests {
     /// Echoes the command's `ping` value, and refuses a command named `fail`.
     private static let echo: MongoQueuedReplyTransport.Handler = { request in

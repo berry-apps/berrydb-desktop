@@ -7,7 +7,7 @@ import Testing
 
 /// Which connection a plan is made on, and that the session's own one is
 /// left alone, on connections that record what they are sent.
-@Suite("Plan router", .timeLimit(.minutes(1)))
+@Suite("Plan router", .timeLimit(.minutes(5)))
 struct PlanRouterTests {
     private static let on = "SET SHOWPLAN_XML ON"
     private static let off = "SET SHOWPLAN_XML OFF"
@@ -815,7 +815,7 @@ struct PlanRouterTests {
 
 /// The plan stored with a saved run, which is measured where the server
 /// itself keeps the connection from writing and never made on the session's.
-@Suite("Plan of a saved run", .timeLimit(.minutes(1)))
+@Suite("Plan of a saved run", .timeLimit(.minutes(5)))
 struct PlanAsideTests {
     private static let analyze = "EXPLAIN (ANALYZE, VERBOSE, BUFFERS, SETTINGS, FORMAT JSON)"
     private static let estimate = "EXPLAIN (VERBOSE, FORMAT JSON)"

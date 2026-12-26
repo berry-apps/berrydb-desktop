@@ -107,7 +107,7 @@ private struct Fixture: Sendable {
     ) async throws -> MCPLiveReadResult {
         let request = MCPLiveReadRequest(profileID: profile, dialect: engine.dialect, sql: sql, parameters: parameters)
         let service = self.service
-        return try await withDeadline(.seconds(60)) { try await service.run(request) }
+        return try await withDeadline(.seconds(240)) { try await service.run(request) }
     }
 
     /// The service's refusal of `sql`; records an issue when it returned

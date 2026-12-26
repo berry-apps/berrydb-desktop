@@ -600,7 +600,7 @@ struct DiagramCanvasTests {
     private func editing(_ asked: Asked, refusal: String? = nil, edits: SchemaEdits? = nil) -> DiagramSchemaEditing {
         let server = Server(tables: Server.shopTables, keys: Server.shopKeys)
         let loader = DiagramLoader(
-            .table(Server.object("orders")), session: server.session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object("orders")), session: server.session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
         )
         let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName())
         return DiagramSchemaEditing(perform: { asked.commands.append($0) }, refusal: refusal, steps: DiagramUndo(state: state, edits: edits))

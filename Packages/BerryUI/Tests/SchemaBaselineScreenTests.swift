@@ -110,7 +110,7 @@ struct SchemaBaselineScreenTests {
     private let notes = ComparedShops.table("notes", [("id", "bigint")])
 
     private func wait(_ condition: @MainActor () throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while !(try condition()) {
             guard ContinuousClock.now < deadline else {
                 Issue.record("the awaited condition never held")
@@ -223,7 +223,7 @@ struct SchemaBaselineScreenTests {
 
     /// Until so many wait for a place.
     private func wait(for count: Int, at gate: HarvestPassGate) async throws {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(240)
         while await gate.waitingCount != count {
             guard ContinuousClock.now < deadline else {
                 Issue.record("\(count) never waited for a place")
@@ -713,7 +713,7 @@ struct SchemaBaselinePictures {
 
     private func write(_ name: String, _ model: SchemaBaselineModel, selecting table: String? = nil) async throws {
         await model.refresh()
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(240)
         while let compare = model.compare, compare.phase != .done {
             guard ContinuousClock.now < deadline else {
                 Issue.record("no result for \(name)")

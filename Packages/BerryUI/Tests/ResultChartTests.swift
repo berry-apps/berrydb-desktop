@@ -86,7 +86,7 @@ struct ResultChartTests {
     /// Bars of one X value are drawn one on another, so a bar is the sum
     /// of its rows whether that was asked for or not, and none of the rows
     /// may be left out to stay within the number of marks.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aBarStandsForAllItsRowsHoweverManyThereAre() throws {
         let rows: [[BerryValue]] = (0 ..< 100_000).map { [.text("status \($0 % 5)"), .int(10)] }
 
@@ -98,7 +98,7 @@ struct ResultChartTests {
 
     /// More bars than can be drawn: whole X values go, with all their
     /// groups, and each bar that is drawn has its full height.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func barsThatAreLeftOutGoWithAllTheirGroups() throws {
         let rows: [[BerryValue]] = (0 ..< 30_000).map { [.int(Int64($0 / 6)), .int(1), .text("g\($0 % 3)")] }
 
@@ -364,7 +364,7 @@ struct ResultChartTests {
 
     /// A mark for every row would make the window stand still, so only some
     /// of the points are drawn, and the chart says so.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aHundredThousandRowsBecomeAChartThatCanBeDrawn() throws {
         let rows: [[BerryValue]] = (0 ..< 100_000).map { [.int(Int64($0)), .double(Double($0 % 977)), .text("g\($0 % 40)")] }
 

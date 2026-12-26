@@ -330,10 +330,10 @@ struct PaneFocusTests {
 }
 
 /// The limit only ends a test that would hang. CI stops a run that prints
-/// nothing for three minutes, so it is shorter than that.
+/// nothing for five minutes, so it is shorter than that.
 @MainActor
 private func wait(_ what: Comment, until isTrue: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(150)
+    let deadline = ContinuousClock.now + .seconds(240)
     while !isTrue(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
     try #require(isTrue(), what)
 }

@@ -12,7 +12,7 @@ import Testing
 ///
 /// A failure prints its seed. With `firstSeed` set to that and `cases` to 1
 /// it is the only one that runs.
-@Suite("Values planted in a question about an error", .timeLimit(.minutes(2)))
+@Suite("Values planted in a question about an error", .timeLimit(.minutes(5)))
 struct PlantedValueTests {
     private static let firstSeed: UInt64 = 374_000, cases = 100
 

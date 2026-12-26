@@ -9,7 +9,7 @@ import Testing
 /// The panel's balance after a completed turn: the turn's own price at once,
 /// then the server's figures, once per turn and only when they include it.
 @MainActor
-@Suite("AI panel balance after a turn", .timeLimit(.minutes(2)))
+@Suite("AI panel balance after a turn", .timeLimit(.minutes(5)))
 struct AIPanelControllerTurnBalanceTests {
     private typealias Balance = AIPanelController.Balance
 
@@ -114,7 +114,7 @@ struct AIPanelControllerTurnBalanceTests {
     }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while !condition() {
             guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
             try? await Task.sleep(nanoseconds: 1_000_000)

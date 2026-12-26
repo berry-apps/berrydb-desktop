@@ -616,10 +616,10 @@ struct SchemaChangeHistoryTests {
             // A backup changes nothing. A script of a file can, also one that
             // failed, and none of its statements is here.
             vm.runningWork.start(.runningBackup(of: "shop")) { _ in }
-            await vm.runningWork.stopAndWait(atMost: .seconds(30))
+            await vm.runningWork.stopAndWait(atMost: .seconds(240))
             #expect(try await origins(in: vm)["first.elsewhere"] == .notFound)
             vm.runningWork.start(.runningImport(of: "shop.sql", isUndone: false)) { _ in }
-            await vm.runningWork.stopAndWait(atMost: .seconds(30))
+            await vm.runningWork.stopAndWait(atMost: .seconds(240))
             let afterScript = try await origins(in: vm)
             #expect(afterScript["first.elsewhere"] == .unknown(.incomplete))
             #expect(afterScript["first.typed"] == found["first.typed"])

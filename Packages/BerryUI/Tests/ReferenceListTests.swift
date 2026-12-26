@@ -197,7 +197,7 @@ struct ReferenceListTests {
 
     private func sideReads() -> PlanRouter {
         PlanRouter(
-            readOnly: ReadOnlyConnections(purpose: .plan, driverType: { _ in SQLiteDriver.self }, clock: .system),
+            readOnly: ReadOnlyConnections(purpose: .plan, driverType: { _ in SQLiteDriver.self }, clock: .unhurried),
             plain: PlanConnections(driverType: { _ in SQLiteDriver.self })
         )
     }
@@ -206,7 +206,7 @@ struct ReferenceListTests {
         let catalog = SchemaCatalog(session: session), orders = grid.object.ref
         return ReferenceSource(
             tableName: "customers", table: { try await catalog.referencedTable(by: "customer", of: orders) },
-            rows: { try await $0.rows(matching: $1, current: $2, showing: $3, on: session, through: router) },
+            rows: { try await $0.rows(matching: $1, current: $2, showing: $3, on: session, through: router, timeout: .seconds(600)) },
             chosenColumns: { _ in nil }, choose: { _, _ in }, hasOpenTransaction: { false }, pause: .zero
         )
     }

@@ -11,7 +11,7 @@ import Testing
 /// the list answers from a queue, so a test can make the second read differ
 /// from the first, as a server does when a session ends or runs something
 /// else while the confirmation is open.
-@Suite("Process kill", .timeLimit(.minutes(2)))
+@Suite("Process kill", .timeLimit(.minutes(5)))
 struct ProcessKillTests {
     private static let columns = [
         "pid", "user", "db", "state", "query", "seconds", "application", "client", "session_start",
@@ -65,9 +65,14 @@ struct ProcessKillTests {
         )
         let ownSessions = OwnServerSessions()
         let pool = MetadataConnections(purpose: purpose, ownSessions: ownSessions) { _ in MonitorScriptedDriver.self }
+        // Only the tests of a limit set a short one.
+        var monitor = ServerActivityMonitor(connections: pool, ownSessions: ownSessions)
+        monitor.lockWaitBound = .seconds(600)
+        monitor.listBound = .seconds(600)
+        monitor.planBound = .seconds(600)
+        monitor.lockWaitLife = 600
         return Fixture(
-            session: session, script: script, main: main, pool: pool,
-            monitor: ServerActivityMonitor(connections: pool, ownSessions: ownSessions), ownSessions: ownSessions
+            session: session, script: script, main: main, pool: pool, monitor: monitor, ownSessions: ownSessions
         )
     }
 
@@ -607,7 +612,7 @@ struct ProcessKillTests {
         #expect(await fixture.pool.cachedSessionCount == 0)
 
         wait.continuation.finish()
-        for _ in 0..<1_000 {
+        for _ in 0..<15_000 {
             if await fixture.script.closes > 0 { break }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -625,7 +630,7 @@ struct ProcessKillTests {
         await fixture.script.failList(with: DriverError.connectionLost("gone"))
         await fixture.script.holdPings(until: wait.stream)
         let old = Task { try await fixture.monitor.listing(for: fixture.session) }
-        for _ in 0..<1_000 {
+        for _ in 0..<15_000 {
             if await fixture.script.pings > 0 { break }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -643,7 +648,7 @@ struct ProcessKillTests {
 
     private static func plan(_ fixture: Fixture, in monitor: ServerActivityMonitor? = nil) async throws -> RunningPlan {
         let listing = try await fixture.monitor.listing(for: fixture.session)
-        let router = PlanRouter()
+        let router = PlanRouter.unhurried()
         defer { Task { await router.closeAll() } }
         return try await (monitor ?? fixture.monitor).plan(
             of: try #require(listing.sessions.first), listedIn: listing, on: fixture.session, through: router
@@ -885,7 +890,7 @@ private actor MonitorScript {
 
     func run(_ sql: String) async throws -> (columns: [String], rows: [[BerryValue]])? {
         executed.append(sql)
-        if sql == held { try await Task.sleep(for: .seconds(60)) }
+        if sql == held { try await Task.sleep(for: .seconds(600)) }
         if sql == listStatement {
             if let listFailure { throw listFailure }
             guard let answer = lists.first else { return nil }

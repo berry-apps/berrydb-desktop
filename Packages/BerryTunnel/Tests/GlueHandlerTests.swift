@@ -77,7 +77,7 @@ struct GlueHandlerTests {
         buffer.writeString("hello")
         try await localPeer.writeAndFlush(buffer).get()
 
-        for _ in 0..<200 where received.received != "hello" {
+        for _ in 0..<15_000 where received.received != "hello" {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         #expect(received.received == "hello")
@@ -143,7 +143,7 @@ struct GlueHandlerTests {
 
         // Without the end of input passed on, the local client waits for
         // bytes that never come; a bound keeps that a failure, not a hang.
-        let closed = await closes(localPeer, within: .seconds(5))
+        let closed = await closes(localPeer, within: .seconds(240))
         #expect(closed)
         #expect(received.received == "bye")
 
@@ -214,7 +214,7 @@ struct GlueHandlerTests {
         let channels = accepted.channels
         #expect(channels.count == 2)
         for channel in channels {
-            #expect(await closes(channel, within: .seconds(5)))
+            #expect(await closes(channel, within: .seconds(240)))
         }
 
         try? await localServer.close()
@@ -281,16 +281,16 @@ struct GlueHandlerTests {
         try await gate.held.get()
 
         // The client's connect can complete before the server has accepted.
-        for _ in 0..<500 where accepted.channels.isEmpty {
+        for _ in 0..<15_000 where accepted.channels.isEmpty {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         let localChannel = try #require(accepted.channels.first)
         localChannel.pipeline.fireUserInboundEventTriggered(ChannelEvent.inputClosed)
-        #expect(await localEnded.ends(within: .seconds(5)) == .endOfInput)
+        #expect(await localEnded.ends(within: .seconds(240)) == .endOfInput)
 
         gate.release()
         let forwardedChannel = try await forwarded.get()
-        #expect(await targetEnded.ends(within: .seconds(5)) == .endOfInput)
+        #expect(await targetEnded.ends(within: .seconds(240)) == .endOfInput)
 
         try? await client.close()
         try? await forwardedChannel.close()
@@ -353,7 +353,7 @@ struct GlueHandlerTests {
 
         gate.release()
         let forwardedChannel = try await forwarded.get()
-        #expect(await targetRead.reaches(sent, within: .seconds(10)), "the target read \(targetRead.value) bytes")
+        #expect(await targetRead.reaches(sent, within: .seconds(240)), "the target read \(targetRead.value) bytes")
 
         try? await client.close()
         try? await forwardedChannel.close()
@@ -368,7 +368,7 @@ struct GlueHandlerTests {
     private static func halfCloseThenReadSlowly(port: Int) throws -> Int {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         defer { close(fd) }
-        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        var timeout = timeval(tv_sec: 120, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)

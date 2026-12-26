@@ -221,7 +221,7 @@ struct DiagramKeyboardTests {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         let loader = DiagramLoader(
-            .table(Server.object("hub")), session: Server.hub(children: 12).session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object("hub")), session: Server.hub(children: 12).session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
         )
         let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: pasteboard)
         state.load()

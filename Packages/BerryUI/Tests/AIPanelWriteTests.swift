@@ -58,7 +58,7 @@ struct AIPanelWriteTests {
             finished.value = true
             return outcome
         }
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while controller.pendingApproval == nil, !finished.value, ContinuousClock.now < deadline {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
@@ -70,7 +70,7 @@ struct AIPanelWriteTests {
     private func outcome(
         of started: (call: Task<ToolOutcome, Never>, finished: Finished), controller: AIPanelController
     ) async throws -> ToolOutcome {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while !started.finished.value, ContinuousClock.now < deadline {
             if controller.pendingApproval != nil {
                 Issue.record("a second card was shown")

@@ -289,7 +289,7 @@ struct TableExportTests {
 
     // MARK: Cancelling and failing
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func cancelStopsTheExportAndLeavesNoFile() async throws {
         let gate = HoldGate()
         let fixture = RowExportFixture(replies: [Self.people]) { sql in

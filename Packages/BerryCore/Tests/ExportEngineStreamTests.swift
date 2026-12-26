@@ -25,7 +25,7 @@ struct ExportEngineStreamTests {
     /// Iterating a cancelled `AsyncThrowingStream` ends as if the stream had
     /// finished, so without a check of its own the export would return a row
     /// count for a file that stops half way.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func cancelledExportThrowsAndLeavesNoFile() async throws {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }

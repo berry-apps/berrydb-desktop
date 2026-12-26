@@ -49,7 +49,7 @@ struct ProductionAutoRunTests {
         // off: without a route, an engine with a read-only connection gets a
         // card for every automatic run, and the test could not fail.
         let router = ReadOnlyRouter(
-            connections: ReadOnlyConnections(), tracker: SessionStateTracker(), transactionIsActive: { false }
+            connections: ReadOnlyConnections.unhurried(), tracker: SessionStateTracker(), transactionIsActive: { false }
         )
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: gate,

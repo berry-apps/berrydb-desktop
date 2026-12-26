@@ -195,7 +195,7 @@ struct RowRequirementTests {
         FileManager.default.createFile(atPath: path, contents: nil)
         defer { try? FileManager.default.removeItem(atPath: path) }
         try await AlterationFixture.run(.sqlite(path: path), setup: setup, cleanup: []) { fixture in
-            let router = PlanRouter()
+            let router = PlanRouter.unhurried()
             try await body(fixture, router)
             await router.closeAll()
         }

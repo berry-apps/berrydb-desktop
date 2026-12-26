@@ -34,6 +34,8 @@ public struct PlanRouter: Sendable {
     let readOnly: ReadOnlyConnections
     /// The others.
     let plain: PlanConnections
+    /// How long one statement for a review of a schema change may take.
+    var reviewTimeout: Duration = PlanRouter.reviewTimeout
     private let tracker: SessionStateTracker
 
     /// How long a plan on the read-only connection may take. The user can

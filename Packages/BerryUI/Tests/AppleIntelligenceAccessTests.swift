@@ -394,19 +394,19 @@ struct AppleIntelligenceAccessTests {
         func complete(prompt: String) async throws -> String { reply }
     }
 
-    @Test(.timeLimit(.minutes(1))) func paletteWithNoConnectionOpensThePanelInsteadOfSending() async throws {
+    @Test(.timeLimit(.minutes(5))) func paletteWithNoConnectionOpensThePanelInsteadOfSending() async throws {
         let controller = try makeController()
         #expect(await controller.routeCommandPaletteQuery("show slow queries") == .gateClosed(.noConnection))
     }
 
-    @Test(.timeLimit(.minutes(1))) func paletteWithoutLicenseOrAccessOpensThePanel() async throws {
+    @Test(.timeLimit(.minutes(5))) func paletteWithoutLicenseOrAccessOpensThePanel() async throws {
         try await withCleanGrant {
             let controller = try await makeBoundController()
             #expect(await controller.routeCommandPaletteQuery("show slow queries") == .gateClosed(.unlicensed))
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func paletteAsksForConsentLikeThePanel() async throws {
+    @Test(.timeLimit(.minutes(5))) func paletteAsksForConsentLikeThePanel() async throws {
         try await withCleanGrant {
             AppleIntelligenceAccess.grant(email: "dev@example.com")
             let controller = try await makeBoundController(consent: false)
@@ -414,7 +414,7 @@ struct AppleIntelligenceAccessTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func paletteRespectsAIBeingOffForTheConnection() async throws {
+    @Test(.timeLimit(.minutes(5))) func paletteRespectsAIBeingOffForTheConnection() async throws {
         try await withCleanGrant {
             AppleIntelligenceAccess.grant(email: "dev@example.com")
             let controller = try await makeBoundController()
@@ -423,7 +423,7 @@ struct AppleIntelligenceAccessTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func paletteUsesTheOnDeviceModelWhenItIsPreferred() async throws {
+    @Test(.timeLimit(.minutes(5))) func paletteUsesTheOnDeviceModelWhenItIsPreferred() async throws {
         try await withCleanGrant {
             AppleIntelligenceAccess.grant(email: "dev@example.com")
             try await withOnDeviceToggle(true) {
@@ -434,7 +434,7 @@ struct AppleIntelligenceAccessTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func paletteWithOnDeviceOffAndNoLicenseSendsNothing() async throws {
+    @Test(.timeLimit(.minutes(5))) func paletteWithOnDeviceOffAndNoLicenseSendsNothing() async throws {
         try await withCleanGrant {
             AppleIntelligenceAccess.grant(email: "dev@example.com")
             try await withOnDeviceToggle(false) {

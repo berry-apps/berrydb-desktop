@@ -32,7 +32,7 @@ struct PlanHarvesterTests {
     @Test func flagsFullScanUntilIndexed() async throws {
         let session = try await makeSession()
         defer { Task { await session.connection.close() } }
-        let router = PlanRouter()
+        let router = PlanRouter.unhurried()
 
         let query = "SELECT * FROM users WHERE email = 'a'"
 
@@ -58,7 +58,7 @@ struct PlanHarvesterTests {
         defer { Task { await session.connection.close() } }
 
         let result = await PlanHarvester.analyze(
-            statements: ["INSERT INTO users (id, email) VALUES (3, 'c')"], session: session, through: PlanRouter()
+            statements: ["INSERT INTO users (id, email) VALUES (3, 'c')"], session: session, through: PlanRouter.unhurried()
         ) { .run }
         #expect(result.insights.isEmpty)
     }

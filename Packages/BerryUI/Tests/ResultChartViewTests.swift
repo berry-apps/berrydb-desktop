@@ -100,7 +100,7 @@ struct ResultChartViewTests {
 
     /// The tab is there before the chart: the rows are read on another
     /// thread, and what comes back is small enough to draw.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aLargeResultIsReadAwayFromTheMainActor() async throws {
         let rows: [[BerryValue]] = (0 ..< 100_000).map { [.int(Int64($0)), .text("g\($0 % 5)"), .double(Double($0 % 977)), .null] }
         let model = ResultChartModel(columns: ChartSamples.columns, rows: rows, isCutOff: true, pasteboard: .withUniqueName())

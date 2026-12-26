@@ -159,12 +159,12 @@ struct SupervisorLifecycleTests {
         /// release dry run once found stderr still empty right after the
         /// supervisor had exited with its message written.
         func waitForOutputToEnd() throws {
-            try waitUntil(seconds: 10) { outputText.isComplete && errorText.isComplete }
+            try waitUntil { outputText.isComplete && errorText.isComplete }
         }
 
         /// The exit status, or 128 plus the signal, as `Process` reports it.
         func waitForExit() throws -> Int32 {
-            try waitUntil(seconds: 10) { !isRunning }
+            try waitUntil { !isRunning }
             let raw = status ?? 0
             return raw & 0x7f == 0 ? (raw >> 8) & 0xff : raw & 0x7f
         }
@@ -322,7 +322,7 @@ struct SupervisorLifecycleTests {
         #expect(isAlive(sentinel) && isAlive(ssh))
 
         kill(parent.pid, SIGKILL)
-        try waitUntil(seconds: 10) { !isAlive(sentinel) && !isAlive(ssh) }
+        try waitUntil { !isAlive(sentinel) && !isAlive(ssh) }
         try waitUntil { !FileManager.default.fileExists(atPath: sandbox.socket(0)) }
     }
 
@@ -338,7 +338,7 @@ struct SupervisorLifecycleTests {
         #expect(getpgid(ssh) == sentinel)
 
         kill(supervisor.pid, SIGKILL)
-        try waitUntil(seconds: 10) { !isAlive(ssh) && !isAlive(sentinel) }
+        try waitUntil { !isAlive(ssh) && !isAlive(sentinel) }
     }
 
     /// The app and the supervisor killed together, as by `killall -9` or
@@ -353,7 +353,7 @@ struct SupervisorLifecycleTests {
 
         kill(supervisorPID, SIGKILL)
         kill(parent.pid, SIGKILL)
-        try waitUntil(seconds: 10) { !isAlive(ssh) && !isAlive(sentinel) }
+        try waitUntil { !isAlive(ssh) && !isAlive(sentinel) }
     }
 
     @Test func aNormalEndAlsoEndsTheStoppedGroupMember() throws {
@@ -492,7 +492,7 @@ final class Collected: @unchecked Sendable {
 struct Timeout: Error {}
 
 /// Polls `condition` every 20 ms.
-func waitUntil(seconds: Double = 5, _ condition: () throws -> Bool) throws {
+func waitUntil(seconds: Double = 150, _ condition: () throws -> Bool) throws {
     let deadline = Date().addingTimeInterval(seconds)
     while try !condition() {
         guard Date() < deadline else { throw Timeout() }

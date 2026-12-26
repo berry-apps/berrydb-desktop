@@ -85,7 +85,7 @@ struct SettingsWindowTests {
         window.contentView = host
         defer { window.contentView = nil }
         func wait(until isDone: () -> Bool) async throws {
-            for _ in 0..<2_000 where !isDone() {
+            for _ in 0..<30_000 where !isDone() {
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(5))
             }

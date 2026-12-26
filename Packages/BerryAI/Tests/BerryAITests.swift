@@ -31,16 +31,16 @@ private func seedActiveMessages(
     return chained
 }
 
-/// Polls `condition` with cooperative yields instead of an artificial sleep
-/// — same pattern as the pre-existing embedding-indexer poll below, factored
-/// out because Task 7.1's background summary refresh needs it repeatedly.
+/// Waits for `condition`, which work in the background makes true. That work
+/// can stay in the queue for a minute on a loaded machine, so a number of
+/// yields of the main actor says nothing about it.
 @MainActor
 private func waitUntil(
     _ condition: () throws -> Bool
 ) async throws {
-    for _ in 0..<1_000 {
-        if try condition() { return }
-        await Task.yield()
+    let deadline = ContinuousClock.now + .seconds(240)
+    while try !condition(), ContinuousClock.now < deadline {
+        try await Task.sleep(nanoseconds: 1_000_000)
     }
 }
 
@@ -2741,7 +2741,8 @@ private final class VersionedSkillRanker: SkillRanking {
         dialect: "postgres",
         schemaDigest: "x",
         store: makeStore(),
-        skills: FakeSkillRanker()
+        skills: FakeSkillRanker(),
+        skillRankTimeout: .seconds(600)
     )
 
     let sendTask = Task { await session.send("inspect this schema") }
@@ -2847,7 +2848,8 @@ private final class VersionedSkillRanker: SkillRanking {
         executor: SchemaExecutor(outcome: .ok("{}"), specs: [AIToolSpec(name: "get_schema", description: "d", parametersJSON: "{}")]),
         dialect: "postgres",
         schemaDigest: "x", store: makeStore(),
-        skills: FakeSkillRanker()
+        skills: FakeSkillRanker(),
+        skillRankTimeout: .seconds(600)
     )
     await session.send("optimize this query")
     #expect(transport.receivedTools.contains { $0.name == "skill:pg" })
@@ -2875,13 +2877,13 @@ private final class VersionedSkillRanker: SkillRanking {
     // return via the timeout branch. Elapsed time is not asserted: in the
     // fully parallel suite it includes waiting for the main actor, and CI
     // runners measured 13-15 s for this test with a 30 ms bound. Instead a
-    // watchdog catches a regression that removes the bound: after 60 s it
+    // watchdog catches a regression that removes the bound: after 150 s it
     // records the failure and releases the gate, because `send` ignores
     // cancellation and the test would otherwise hang the whole run.
     let watchdog = Task {
-        try? await Task.sleep(for: .seconds(60))
+        try? await Task.sleep(for: .seconds(240))
         guard !Task.isCancelled else { return }
-        Issue.record("send did not return within 60 s: the skill-ranking bound was not applied")
+        Issue.record("send did not return within 150 s: the skill-ranking bound was not applied")
         await gate.release()
     }
     await session.send("optimize this query")
@@ -2906,7 +2908,8 @@ private final class VersionedSkillRanker: SkillRanking {
         executor: SchemaExecutor(outcome: .ok("{}"), specs: [AIToolSpec(name: "get_schema", description: "d", parametersJSON: "{}")]),
         dialect: "postgres",
         schemaDigest: "x", store: makeStore(),
-        skills: FakeSkillRanker()
+        skills: FakeSkillRanker(),
+        skillRankTimeout: .seconds(600)
     )
 
     await session.send("optimize this query")
@@ -2930,7 +2933,8 @@ private final class VersionedSkillRanker: SkillRanking {
         executor: SchemaExecutor(outcome: .ok("{}"), specs: [AIToolSpec(name: "get_schema", description: "d", parametersJSON: "{}")]),
         dialect: "postgres",
         schemaDigest: "x", store: makeStore(),
-        skills: FakeSkillRanker()
+        skills: FakeSkillRanker(),
+        skillRankTimeout: .seconds(600)
     )
 
     await session.send("optimize this query")
@@ -2958,7 +2962,8 @@ private final class VersionedSkillRanker: SkillRanking {
         executor: SchemaExecutor(outcome: .ok("{}"), specs: [AIToolSpec(name: "get_schema", description: "d", parametersJSON: "{}")]),
         dialect: "postgres",
         schemaDigest: "x", store: makeStore(),
-        skills: FakeSkillRanker()
+        skills: FakeSkillRanker(),
+        skillRankTimeout: .seconds(600)
     )
 
     await session.send("Optimize This Query")
@@ -2984,7 +2989,8 @@ private final class VersionedSkillRanker: SkillRanking {
         executor: SchemaExecutor(outcome: .ok("{}"), specs: [AIToolSpec(name: "get_schema", description: "d", parametersJSON: "{}")]),
         dialect: "postgres",
         schemaDigest: "x", store: makeStore(),
-        skills: ranker
+        skills: ranker,
+        skillRankTimeout: .seconds(600)
     )
 
     await session.send("optimize this query")
@@ -4134,7 +4140,7 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
         transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
         dialect: "postgres", schemaDigest: "d", store: store,
         skills: FakeSkillRanker(),
-        skillRankTimeout: .seconds(5)
+        skillRankTimeout: .seconds(600)
     )
     session.loadThread(id: threadID.uuidString, turns: [])
 

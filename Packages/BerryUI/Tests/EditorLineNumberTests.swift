@@ -95,7 +95,7 @@ final class EditorHost: NSObject {
     /// the end of the event ends the step of undo it made. Ending the step
     /// by hand instead leaves the undo manager unable to begin the next one.
     func endUndoStep() async throws {
-        for _ in 0..<1_000 where textView.undoManager?.groupingLevel != 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        for _ in 0..<30_000 where textView.undoManager?.groupingLevel != 0 { try await Task.sleep(nanoseconds: 5_000_000) }
         try #require(textView.undoManager?.groupingLevel == 0)
     }
 
@@ -502,7 +502,7 @@ struct EditorLineNumberTests {
         let editor = try #require(editor(in: root))
         #expect(editor.goToLineBox == nil)
         document.goToLineRequestID += 1
-        for _ in 0..<200 where editor.goToLineBox == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 0..<15_000 where editor.goToLineBox == nil { try await Task.sleep(nanoseconds: 10_000_000) }
         let box = try #require(editor.goToLineBox)
         #expect(box.field.currentEditor() != nil)
         window.contentView = nil
@@ -543,7 +543,7 @@ struct EditorLineNumberTests {
         let host = EditorHost("ab")
         host.editor.showGoToLine()
         host.window.makeFirstResponder(host.textView)
-        for _ in 0..<100 where host.editor.goToLineBox != nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 0..<15_000 where host.editor.goToLineBox != nil { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(host.editor.goToLineBox == nil)
         #expect(host.window.firstResponder === host.textView)
     }

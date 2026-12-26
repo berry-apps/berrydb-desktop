@@ -144,7 +144,7 @@ private func connection(_ replies: RecordedConnection.Reply..., held: HeldStatem
 /// What a session does when its SSH connection drops and comes back. The
 /// session is given its new connection by hand here, although the tunnel
 /// stays down: only `reopen` is looked at, which the tunnel's return calls.
-@Suite("Session reopening", .timeLimit(.minutes(3)))
+@Suite("Session reopening", .timeLimit(.minutes(5)))
 struct SessionReopeningTests {
     /// The driver only sees its connection end, so the reason comes from the
     /// SSH server, also in Test Connection.

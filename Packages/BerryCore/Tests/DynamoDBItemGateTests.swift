@@ -105,7 +105,7 @@ struct DynamoDBItemGateTests {
 
     /// The error of the driver says nothing about the tunnel, which is back
     /// up when it arrives.
-    @Test(.timeLimit(.minutes(3)))
+    @Test(.timeLimit(.minutes(5)))
     func aReadWhoseErrorComesAfterTheReturnWasInterrupted() async throws {
         let knownHosts = FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: knownHosts) }

@@ -41,7 +41,7 @@ struct DiagramExportTests {
         answer: @escaping @MainActor (DiagramExportOptions) -> Void = { _ in }
     ) async throws -> DiagramTabState {
         let loader = DiagramLoader(
-            .table(Server.object(table)), session: server.session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object(table)), session: server.session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
         )
         let exporter = DiagramExporter(defaults: place.defaults) { options, name in
             answer(options)
@@ -404,7 +404,7 @@ struct DiagramExportTests {
         let place = try Place()
         var titles: [String?] = []
         let loader = DiagramLoader(
-            .table(Server.object("orders")), session: Server.shop().session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object("orders")), session: Server.shop().session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
         )
         let exporter = DiagramExporter(defaults: place.defaults, runPrint: { operation, _ in
             titles.append(operation.jobTitle)
@@ -439,7 +439,7 @@ struct DiagramExportTests {
 
     /// The dialog belongs to the window of the click, and a second click asks
     /// for no second one.
-    @Test(.timeLimit(.minutes(1))) func onePrintAtATimeInTheWindowOfTheClick() async throws {
+    @Test(.timeLimit(.minutes(5))) func onePrintAtATimeInTheWindowOfTheClick() async throws {
         let (dialogs, dialog) = AsyncStream.makeStream(of: Void.self)
         let (answers, answer) = AsyncStream.makeStream(of: Void.self)
         var windows: [NSWindow?] = []
@@ -463,7 +463,7 @@ struct DiagramExportTests {
 
     /// Without the window of the click nothing is printed, and the tab says
     /// so. The operation asks nothing here: it writes a file.
-    @Test(.timeLimit(.minutes(1))) func printingNeedsItsWindowAndEndsWithTheSheet() async throws {
+    @Test(.timeLimit(.minutes(5))) func printingNeedsItsWindowAndEndsWithTheSheet() async throws {
         _ = NSApplication.shared
         let place = try Place()
         let file = place.folder.appendingPathComponent("sheet.pdf")

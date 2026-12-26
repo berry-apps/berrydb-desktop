@@ -89,11 +89,11 @@ struct EditorMeasurementTests {
         let review = try #require(document.measurementToReview)
         #expect(review.measurement.statement == Self.write && side.statements.isEmpty && !document.isRunning)
 
-        document.measure(review, within: .seconds(60), on: plans.session, presenter: Answers(isApproved: false))
+        document.measure(review, within: .seconds(600), on: plans.session, presenter: Answers(isApproved: false))
         try await until { await !document.isRunning }
         #expect(side.statements.isEmpty && document.results.isEmpty)
 
-        document.measure(review, within: .seconds(60), on: plans.session, presenter: Answers(isApproved: true))
+        document.measure(review, within: .seconds(600), on: plans.session, presenter: Answers(isApproved: true))
         guard case .plan = try await finish(document).plan?.reading else {
             Issue.record("not read")
             return
@@ -188,7 +188,7 @@ struct EditorMeasurementTests {
         document.measure(on: plans.session)
         try await until { await document.measurementToReview != nil }
         document.measure(
-            try #require(document.measurementToReview), within: .seconds(60), on: plans.session, presenter: Answers(isApproved: true)
+            try #require(document.measurementToReview), within: .seconds(600), on: plans.session, presenter: Answers(isApproved: true)
         )
         try await until { await !document.isRunning }
         #expect(document.failedResult?.plan?.isRolledBack == false)
@@ -234,7 +234,7 @@ struct EditorMeasurementTests {
         document.measure(on: plans.session)
         try await until { await document.measurementToReview != nil }
         document.measure(
-            try #require(document.measurementToReview), within: .seconds(60), on: plans.session, presenter: Answers(isApproved: true)
+            try #require(document.measurementToReview), within: .seconds(600), on: plans.session, presenter: Answers(isApproved: true)
         )
         try await until { await !document.isRunning }
         #expect(document.failedResult?.failure?.message == "duplicate key" && document.failedResult?.plan?.isRolledBack == true)
@@ -257,7 +257,7 @@ struct EditorMeasurementTests {
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
             characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
         ))
-        for _ in 0..<100 where started.isEmpty {
+        for _ in 0..<7_500 where started.isEmpty {
             _ = window.performKeyEquivalent(with: back)
             try await Task.sleep(for: .milliseconds(20))
         }

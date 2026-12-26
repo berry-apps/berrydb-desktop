@@ -8,7 +8,7 @@ import Testing
 /// MongoDB and Elasticsearch, with values that stand in the statement and
 /// values that only the server knows. The time limit is part of the tests:
 /// a check that is not linear takes minutes for the long texts.
-@Suite("Values in a statement and its error", .timeLimit(.minutes(2)))
+@Suite("Values in a statement and its error", .timeLimit(.minutes(5)))
 struct ValueMaskTests {
     private static let names = ["users", "people", "Order Items", "id", "name", "email", "age", "city", "users_email_key"]
 

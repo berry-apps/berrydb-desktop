@@ -27,7 +27,7 @@
 # subprocess from a task on the test process's cooperative pool, and the
 # helper gives up after its shipped 30 s reply timeout.
 #
-# When the output stops for TEST_WATCHDOG_QUIET_SECONDS (default 180), the
+# When the output stops for TEST_WATCHDOG_QUIET_SECONDS (default 300), the
 # script prints what it can find about the cause, kills what it found and
 # exits 1:
 #
@@ -77,9 +77,9 @@
 # few tests print less: on the macos-15 runner the log had not one line of
 # the call after 197 s, when a sample showed it at its last test but one.
 #
-# With the 180 s of silence and one poll of 20 s before them, a hung run ends
-# within 11 minutes of its last output, plus the time to read the crash
-# reports, and a hung call of WindowFitTests within 20. The CI job, the
+# With the 300 s of silence and one poll of 20 s before them, a hung run ends
+# within 13 minutes of its last output, plus the time to read the crash
+# reports, and a hung call of WindowFitTests within 28. The CI job, the
 # shortest of the jobs that run this script, is cancelled after 60 minutes,
 # and its test step ends about 30 minutes in.
 #
@@ -94,7 +94,7 @@ set -u
 
 log="${1:-test-output.log}"
 [ "$#" -gt 0 ] && shift
-quiet_limit="${TEST_WATCHDOG_QUIET_SECONDS:-180}"
+quiet_limit="${TEST_WATCHDOG_QUIET_SECONDS:-300}"
 poll="${TEST_WATCHDOG_POLL_SECONDS:-20}"
 swift="${SWIFT:-swift}"
 reports="${TEST_WATCHDOG_CRASH_REPORTS:-$HOME/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports}"

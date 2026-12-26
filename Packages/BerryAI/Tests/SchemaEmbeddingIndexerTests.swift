@@ -65,7 +65,7 @@ private final class EmbeddingStub: AITransport, @unchecked Sendable {
             _maxInFlight = max(_maxInFlight, inFlight)
         }
         if let waitsUntil {
-            let deadline = ContinuousClock.now + .seconds(20)
+            let deadline = ContinuousClock.now + .seconds(240)
             while !lock.withLock({ waitsUntil(text, _requests.count, _maxInFlight) }), ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(1))
             }

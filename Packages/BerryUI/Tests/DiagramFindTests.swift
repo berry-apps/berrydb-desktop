@@ -25,7 +25,7 @@ struct DiagramFindTests {
         let pasteboard = NSPasteboard.withUniqueName()
 
         init(_ subject: DiagramSubject, on server: Server = .shop(), objects: [String] = [], size: CGSize = CGSize(width: 900, height: 500)) {
-            let loader = DiagramLoader(subject, session: server.session(), reader: DiagramReader(connections: Server.connections()))
+            let loader = DiagramLoader(subject, session: server.session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600)))
             state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: pasteboard)
             window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false

@@ -26,7 +26,7 @@ struct SchemaScriptPictures {
     }
 
     private func settled(_ model: SchemaScriptModel) async throws {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(240)
         while model.phase != .done {
             guard ContinuousClock.now < deadline else {
                 Issue.record("the script was not written")

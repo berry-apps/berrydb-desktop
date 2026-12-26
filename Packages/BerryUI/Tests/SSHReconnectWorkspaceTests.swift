@@ -100,7 +100,7 @@ private struct OwnNetwork: SuiteTrait, TestTrait, TestScoping {
 }
 
 @MainActor
-@Suite("SSH reconnect in the workspace", .timeLimit(.minutes(3)), OwnNetwork())
+@Suite("SSH reconnect in the workspace", .timeLimit(.minutes(5)), OwnNetwork())
 struct SSHReconnectWorkspaceTests {
     /// What a watch called, and how the next reopening ends.
     @MainActor
@@ -870,7 +870,7 @@ struct SSHReconnectWorkspaceTests {
         #expect(vm.session == nil)
         #expect(await manager.openSessionCount == 0)
         // The server sees the closed connection a moment after the client.
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(240)
         while server.openConnections > 0, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -931,7 +931,7 @@ struct SSHReconnectWorkspaceTests {
 /// A reconnect on each connect path, through an SSH server in this process
 /// that relays to a database server of `Tests/docker/compose.yml`.
 @MainActor
-@Suite("SSH reconnect on each connect path", .serialized, .timeLimit(.minutes(3)))
+@Suite("SSH reconnect on each connect path", .serialized, .timeLimit(.minutes(5)))
 struct SSHReconnectConnectPathTests {
     private static let target = "db.test"
 

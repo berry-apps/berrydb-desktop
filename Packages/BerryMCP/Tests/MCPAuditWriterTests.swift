@@ -68,7 +68,7 @@ private func makeTempDir() throws -> URL {
         #expect(mkfifo(url.path, 0o600) == 0)
         let lines = LineBox()
         let writer = MCPAuditWriter(url: url, diagnostics: { lines.append($0) })
-        let finished = await completes(within: .seconds(5)) {
+        let finished = await completes(within: .seconds(240)) {
             await writer.record(MCPAuditLogTests.sample())
             await writer.record(MCPAuditLogTests.sample())
         }
@@ -92,7 +92,7 @@ private func makeTempDir() throws -> URL {
         try FileManager.default.createSymbolicLink(at: url, withDestinationURL: target)
         let lines = LineBox()
         let writer = MCPAuditWriter(url: url, diagnostics: { lines.append($0) })
-        let finished = await completes(within: .seconds(5)) {
+        let finished = await completes(within: .seconds(240)) {
             await writer.record(MCPAuditLogTests.sample())
             await writer.record(MCPAuditLogTests.sample())
         }

@@ -26,6 +26,8 @@ struct WorkspaceReadOnlyConnectionTests {
     private func openWorkspace() async throws -> (WorkspaceViewModel, Session) {
         DriverRegistry.register(SQLiteDriver.self)
         let viewModel = try WorkspaceViewModel(storePath: store.path)
+        viewModel.readOnlyConnections = .unhurried()
+        viewModel.planRouter = .unhurried()
         await viewModel.openSQLiteFile(at: tempDatabase())
         return (viewModel, try #require(viewModel.session))
     }
@@ -39,7 +41,7 @@ struct WorkspaceReadOnlyConnectionTests {
     /// Waits up to 150 seconds for work the workspace runs on a task it
     /// does not keep, such as disconnect's rollback.
     private func waitUntil(_ what: String, _ condition: () async -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while await !condition() {
             guard ContinuousClock.now < deadline, !Task.isCancelled else {
                 Issue.record("\(what) did not happen in time")

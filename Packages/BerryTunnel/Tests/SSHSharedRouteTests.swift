@@ -129,7 +129,7 @@ private func isWaiting(_ phase: SSHTunnelStatus.Phase) -> Bool {
     return false
 }
 
-@Suite("Shared SSH route", .timeLimit(.minutes(3)))
+@Suite("Shared SSH route", .timeLimit(.minutes(5)))
 struct SSHSharedRouteTests {
     private let clock = ManualClock()
     private let network = SSHNetwork(watchingTheSystem: false)

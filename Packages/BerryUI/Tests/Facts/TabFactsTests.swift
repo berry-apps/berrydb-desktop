@@ -411,6 +411,7 @@ struct TabFactsTests {
         let server = DiagramServer.shop()
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         vm.diagramConnections = DiagramServer.connections()
+        vm.diagramReader = DiagramReader(connections: vm.diagramConnections, limit: .seconds(600))
         vm.session = server.session(driver: .postgres)
         vm.openDiagram(of: DiagramServer.object("orders"))
         guard case .diagram(let diagram)? = vm.activeTab else { throw DriverError.notConnected }
@@ -617,7 +618,7 @@ struct TabFactsTests {
         )
         let shell = MongoShellTabState(title: "Shell", text: Self.script)
         shell.run(session: session, applyWrites: { DataSourceBatchOutcome(succeeded: $0.count, outcome: .succeeded) })
-        for _ in 0..<3_000 where shell.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<15_000 where shell.isRunning { try await Task.sleep(for: .milliseconds(10)) }
         try #require(!shell.isRunning)
         #expect(shell.results.count == 1)
         return shell

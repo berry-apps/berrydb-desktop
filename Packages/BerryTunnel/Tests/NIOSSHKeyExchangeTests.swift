@@ -14,7 +14,7 @@ import Testing
 /// starts them through `NIOSSHHandler._rekey()`, the hook SwiftNIO SSH
 /// keeps for its own tests. `SSHRekeyDockerTests` runs the same transfers
 /// against OpenSSH's sshd.
-@Suite("SwiftNIO SSH engine across key exchanges the server starts", .timeLimit(.minutes(2)))
+@Suite("SwiftNIO SSH engine across key exchanges the server starts", .timeLimit(.minutes(5)))
 struct NIOSSHKeyExchangeTests {
     static let echoTarget = SSHForwardTarget(host: "echo.internal", port: 7)
 
@@ -60,7 +60,7 @@ struct NIOSSHKeyExchangeTests {
         // on their own, which only a failure does that early.
         var keyExchanges = 0
         var duringTransfer = 0
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while echo.bytesEchoed < total, !done.withLockedValue({ $0 }), ContinuousClock.now < deadline {
             let bytesWereMoving = echo.bytesEchoed > 0
             try await server.keyExchange()
@@ -370,7 +370,7 @@ private func hop(
 /// only ends a wait that would otherwise never end: on a 3-vCPU CI runner,
 /// with the whole suite in one process, the work a condition waits for can
 /// itself wait 40 s or more for a thread of the cooperative pool.
-private func waitUntil(timeout: Duration = .seconds(150), _ condition: () -> Bool) async throws {
+private func waitUntil(timeout: Duration = .seconds(240), _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))

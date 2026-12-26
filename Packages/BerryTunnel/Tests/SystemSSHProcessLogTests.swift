@@ -34,7 +34,7 @@ final class SystemSSHProcessLogTests {
     }
 
     private func waitForExit(_ process: Process) {
-        for _ in 0..<250 where process.isRunning { usleep(20_000) }
+        for _ in 0..<7_500 where process.isRunning { usleep(20_000) }
     }
 
     @Test func identifiesARunningProcessByPIDStartTimeAndPath() throws {

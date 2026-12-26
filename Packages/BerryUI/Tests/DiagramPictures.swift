@@ -19,7 +19,7 @@ struct DiagramPictures {
 
     private func state(_ server: Server, of table: String, driver: DriverID = .postgres) -> DiagramTabState {
         let loader = DiagramLoader(
-            .table(Server.object(table)), session: server.session(driver: driver), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object(table)), session: server.session(driver: driver), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
         )
         let state = DiagramTabState(loader: loader, database: "shop", driver: driver, pasteboard: .withUniqueName())
         state.load()
@@ -178,7 +178,7 @@ struct DiagramPictures {
         let large = DiagramTabState(
             loader: DiagramLoader(
                 .schema("public", name: "public", catalog: nil), session: Server.large(tables: 150).session(),
-                reader: DiagramReader(connections: Server.connections())
+                reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
             ),
             database: "shop", driver: .postgres, pasteboard: .withUniqueName()
         )
@@ -197,7 +197,7 @@ struct DiagramPictures {
         func tab(_ tables: [TableDetail], _ keys: [ForeignKeyConstraint], logs: Bool = true) async throws -> DiagramTabState {
             let loader = DiagramLoader(
                 .schema("public", name: "public", catalog: nil), session: Server(tables: tables, keys: keys).session(),
-                reader: DiagramReader(connections: Server.connections())
+                reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
             )
             let state = DiagramTabState(
                 loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName(), joinReader: { Server.joinReader(logs ? joins : nil) }
@@ -469,14 +469,14 @@ struct DiagramPictures {
         func open(_ server: Server, driver: DriverID = .postgres) -> DiagramTabState {
             let loader = DiagramLoader(
                 .schema("public", name: "public", catalog: nil), session: server.session(driver: driver),
-                reader: DiagramReader(connections: Server.connections())
+                reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
             )
             let state = DiagramTabState(loader: loader, database: "shop", driver: driver, pasteboard: .withUniqueName())
             state.load()
             return state
         }
         func openGroup(_ id: DiagramNodeID, of state: DiagramTabState, _ server: Server) async throws -> DiagramTabState {
-            let loader = DiagramLoader(try #require(state.group(id)), session: server.session(driver: .postgres), reader: DiagramReader(connections: Server.connections()))
+            let loader = DiagramLoader(try #require(state.group(id)), session: server.session(driver: .postgres), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600)))
             let group = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName())
             group.load()
             try await finish(group)

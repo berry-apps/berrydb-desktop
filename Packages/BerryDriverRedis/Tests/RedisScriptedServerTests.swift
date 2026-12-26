@@ -132,7 +132,7 @@ struct RedisScriptedServerTests {
     private func connect(to port: Int) async throws -> RedisConnection {
         try await RedisConnection(config: ConnectionConfig(
             driver: .redis, name: "scripted", host: "127.0.0.1", port: port, database: "3", tlsMode: .disable
-        ))
+        ), connectTimeout: .seconds(240))
     }
 
     @available(macOS 15, *)
@@ -150,7 +150,7 @@ struct RedisScriptedServerTests {
     }
 
     /// The client drops the refusal, and the connection stays on database 0.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aConnectionWhoseDatabaseWasRefusedIsNotUsed() async throws {
         guard #available(macOS 15, *) else { return }
         try await withServers(1) { servers, ports in
@@ -186,7 +186,7 @@ struct RedisScriptedServerTests {
     }
 
     /// One for the client and one that is waited for, however much is read.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aConnectionIsAskedOnceForItsDatabase() async throws {
         guard #available(macOS 15, *) else { return }
         try await withServers(1) { servers, ports in
@@ -197,7 +197,7 @@ struct RedisScriptedServerTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aReplicaLeadsToItsPrimary() async throws {
         guard #available(macOS 15, *) else { return }
         try await withServers(2) { servers, ports in

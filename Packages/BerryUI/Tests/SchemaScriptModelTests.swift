@@ -86,7 +86,7 @@ final class ScriptTarget {
 @Suite("Schema script screen")
 struct SchemaScriptModelTests {
     private func wait(_ condition: @MainActor () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(150)
+        let deadline = ContinuousClock.now + .seconds(240)
         while !condition() {
             guard ContinuousClock.now < deadline else {
                 Issue.record("the awaited condition never held")

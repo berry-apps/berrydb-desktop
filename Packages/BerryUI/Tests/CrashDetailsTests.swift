@@ -318,7 +318,7 @@ final class CrashDetailsTests {
     }
 
     private static func wait(_ window: NSWindow, until isDone: @MainActor () -> Bool) async throws {
-        for _ in 0..<2_000 where !isDone() {
+        for _ in 0..<30_000 where !isDone() {
             window.contentView?.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(5))
         }

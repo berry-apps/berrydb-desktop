@@ -14,7 +14,7 @@ import Testing
 /// connections here are scripted, so what a real server does is checked by
 /// `PostgresTransactionScopeTests`, `MySQLTransactionScopeTests` and
 /// `SQLServerTransactionScopeTests`.
-@Suite("Transactions the server ends unannounced", .timeLimit(.minutes(3)))
+@Suite("Transactions the server ends unannounced", .timeLimit(.minutes(5)))
 @MainActor
 struct UnannouncedTransactionEndTests {
     private struct Fixture {

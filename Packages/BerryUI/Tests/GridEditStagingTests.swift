@@ -262,7 +262,7 @@ struct GridEditStagingTests {
 
     /// A ROLLBACK that waited for a save ends the transaction before the
     /// grid has shown what was saved in it.
-    @Test(.timeLimit(.minutes(3)))
+    @Test(.timeLimit(.minutes(5)))
     func aRollbackThatWaitedForASaveReachesTheGrid() async throws {
         let held = HeldStatement("'three'")
         let (session, connection) = recorded(hold: held.hold)

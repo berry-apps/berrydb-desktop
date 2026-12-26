@@ -730,7 +730,7 @@ struct SSHAgentServerTests {
         // it does on any socket whose peer is gone (observed on macOS 27.3),
         // so a later write raised SIGPIPE.
         var on: Int32 = 1
-        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        var timeout = timeval(tv_sec: 120, tv_usec: 0)
         guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0,
               setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
         else {
@@ -750,11 +750,11 @@ struct SSHAgentServerTests {
         return descriptor
     }
 
-    /// Waits up to five seconds for the agent to close `descriptor`'s
+    /// Waits up to two minutes for the agent to close `descriptor`'s
     /// connection; true once it has.
     private static func waitForClose(_ descriptor: Int32) -> Bool {
         var event = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-        guard poll(&event, 1, 5000) == 1 else { return false }
+        guard poll(&event, 1, 120_000) == 1 else { return false }
         var byte: UInt8 = 0
         return recv(descriptor, &byte, 1, MSG_PEEK) == 0
     }

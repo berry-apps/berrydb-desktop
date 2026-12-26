@@ -21,7 +21,7 @@ final class ProbeMessages: NSObject, WKScriptMessageHandler {
 /// Waits until `condition` holds or `seconds` of wall-clock time pass, so a
 /// loaded runner does not turn a slow callback into a failure.
 @MainActor
-func waitUntil(seconds: Int = 30, _ condition: () -> Bool) async throws {
+func waitUntil(seconds: Int = 150, _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(seconds)
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -68,7 +68,7 @@ struct SandboxedWebRendererTests {
     ]
 
     private func renderer(
-        _ page: Page, probe: ProbeMessages? = nil, timeout: Duration = .seconds(10)
+        _ page: Page, probe: ProbeMessages? = nil, timeout: Duration = .seconds(240)
     ) -> SandboxedWebRenderer {
         SandboxedWebRenderer(
             name: "test", files: page.files, contentSecurityPolicy: Self.policy, timeout: timeout,
@@ -178,7 +178,7 @@ struct SandboxedWebRendererTests {
         let probe = ProbeMessages()
         let renderer = SandboxedWebRenderer(
             name: "test", files: page.files,
-            contentSecurityPolicy: withPolicy ? MermaidRenderer.contentSecurityPolicy : nil,
+            contentSecurityPolicy: withPolicy ? MermaidRenderer.contentSecurityPolicy : nil, timeout: .seconds(240),
             configure: { configuration in probe.install(configuration) }
         )
         _ = try await evaluate("return 'loaded'", in: renderer)
@@ -236,7 +236,7 @@ struct SandboxedWebRendererTests {
 
     @Test func watchdogRecyclesWebViewAndQueueContinues() async throws {
         let page = try Page(Self.probePage)
-        let renderer = renderer(page)
+        let renderer = renderer(page, timeout: .seconds(10))
         _ = try await evaluate("return 'loaded'", in: renderer)
         weak var stuck: WKWebView?
         stuck = renderer.webView

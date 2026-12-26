@@ -527,11 +527,13 @@ public final class WorkspaceViewModel {
     /// the user's own statements on the session's connection.
     @ObservationIgnored var metadataConnections = MetadataConnections()
     /// One read-only connection per open session, for the statements the
-    /// assistant runs without a card; see `ReadOnlyConnections`.
-    let readOnlyConnections = ReadOnlyConnections()
+    /// assistant runs without a card; see `ReadOnlyConnections`. Replaced by
+    /// tests.
+    @ObservationIgnored var readOnlyConnections = ReadOnlyConnections()
     /// Makes the plans of this workspace's sessions, on connections apart
-    /// from the user's statements and from the assistant's.
-    let planRouter = PlanRouter()
+    /// from the user's statements and from the assistant's. Replaced by
+    /// tests.
+    @ObservationIgnored var planRouter = PlanRouter()
     /// One connection per open session for the Processes view, apart from
     /// the catalog connection: a pass reads in one transaction, and on
     /// PostgreSQL a session list read inside it would show the activity as
@@ -547,7 +549,7 @@ public final class WorkspaceViewModel {
     /// catalog connection: a pass holds that one from its first statement to
     /// its last, and a diagram would open only after it. Replaced by tests.
     @ObservationIgnored var diagramConnections = MetadataConnections(purpose: .diagram)
-    @ObservationIgnored private(set) lazy var diagramReader = DiagramReader(connections: diagramConnections)
+    @ObservationIgnored lazy var diagramReader = DiagramReader(connections: diagramConnections)
     /// The readings of the open diagrams.
     @ObservationIgnored var diagramLoaders: [DiagramLoader] = []
     /// The last close of the connection that the diagrams share.
