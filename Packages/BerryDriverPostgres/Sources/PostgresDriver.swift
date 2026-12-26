@@ -161,15 +161,6 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
     // a login-capable role is what this app calls a "user". `host` is
     // ignored: Postgres roles have no host-scoping concept.
 
-    public func listUsersSQL() -> String? {
-        """
-        SELECT rolname AS user, NULL AS host, rolsuper AS superuser, rolcanlogin AS can_login
-        FROM pg_roles
-        WHERE rolname NOT LIKE 'pg\\_%'
-        ORDER BY rolname
-        """
-    }
-
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
         "CREATE ROLE \(quoteIdentifier(username)) WITH LOGIN PASSWORD \(plainQuotedString(password))"
     }

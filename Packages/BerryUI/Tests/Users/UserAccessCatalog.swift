@@ -38,24 +38,31 @@ enum UserAccessCatalog {
         ]
     }
 
-    static func connections(to connection: RecordedConnection) -> MetadataConnections {
-        ScriptedCatalogDriver.current.withLock { $0 = connection }
+    /// A pool that opens `connection` for sessions whose configuration has
+    /// the name `name`.
+    static func connections(to connection: RecordedConnection, named name: String) -> MetadataConnections {
+        ScriptedCatalogDriver.byName.withLock { $0[name] = connection }
         return MetadataConnections(purpose: .monitor, driverType: { _ in ScriptedCatalogDriver.self })
+    }
+
+    /// A name of its own for each test, so that suites that run at the same
+    /// time do not get each other's connection.
+    static func config(database: String = "shop") -> ConnectionConfig {
+        ConnectionConfig(driver: .postgres, name: "Shop \(UUID().uuidString)", database: database)
     }
 }
 
-/// A driver is a type, so the connection it answers with is in a variable of
-/// the process. Suites that run at the same time can get each other's, and all
-/// of them answer alike.
+/// A driver is a type, so the connections it answers with are in a variable of
+/// the process.
 struct ScriptedCatalogDriver: DatabaseDriver {
-    static let current = Mutex<RecordedConnection?>(nil)
+    static let byName = Mutex<[String: RecordedConnection]>([:])
     static let id = DriverID.postgres
     static let displayName = "Scripted"
     static let capabilities = Capabilities()
     static let dialect: any SQLDialect = PostgresDialect()
 
     func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
-        guard let connection = Self.current.withLock({ $0 }) else { throw DriverError.notConnected }
+        guard let connection = Self.byName.withLock({ $0[config.name] }) else { throw DriverError.notConnected }
         return connection
     }
 }

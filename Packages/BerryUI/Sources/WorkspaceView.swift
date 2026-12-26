@@ -1865,6 +1865,9 @@ public struct WorkspaceView: View {
                 if viewModel.canHaveHistory(object) {
                     Button(L("Show Changes in Time Machine")) { viewModel.openSchemaHistory(of: object) }
                 }
+                if viewModel.usersSource != nil, viewModel.userManagementSupported {
+                    Button(L("Who Can Reach This?")) { showAccess(to: object) }
+                }
             }
             Divider()
             ReadOnlyMenuNote()
@@ -1895,6 +1898,15 @@ public struct WorkspaceView: View {
                 .startsWrite()
             }
         }
+    }
+
+    /// Loaded first: the first load on a connection forgets what was chosen
+    /// on the one before.
+    private func showAccess(to object: SchemaObject) {
+        viewModel.loadUsers(into: usersModel)
+        usersModel.show(.tables)
+        usersModel.select(object.ref)
+        viewModel.openTool(.users)
     }
 
     /// The drop item of an object's context menu. An object no statement
@@ -2820,7 +2832,7 @@ public struct WorkspaceView: View {
                     grantOptions: viewModel.userGrantOptions,
                     tables: viewModel.tablesWithPrivileges,
                     onReload: { viewModel.loadUsers(into: usersModel) },
-                    onDrop: { username, host in await viewModel.dropUser(username: username, host: host) },
+                    onDrop: { account in await viewModel.dropAccount(account) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
                     designRejection: { design in viewModel.userDesignRejection(design) },
                     onCreate: { design in await viewModel.applyUserDesign(design) },

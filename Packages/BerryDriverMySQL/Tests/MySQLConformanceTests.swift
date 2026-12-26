@@ -297,12 +297,12 @@ struct MySQLConformanceTests {
             )
             try await harness.exec(conn, [create])
 
-            let listSQL = try #require(dialect.listUsersSQL())
+            let listSQL = "SELECT CAST(User AS CHAR) FROM mysql.user"
             let listed = try await harness.drain(conn.execute(listSQL))
             #expect(listed.rows.contains { row in
                 if case .text(username) = row[0] { return true }
                 return false
-            }, "newly created user must appear in listUsersSQL")
+            }, "newly created user must be in mysql.user")
 
             let grant = try #require(dialect.grantSQL(
                 privilege: "SELECT", on: "berrydb_test", to: username, host: host
@@ -337,7 +337,7 @@ struct MySQLConformanceTests {
             #expect(!afterDrop.rows.contains { row in
                 if case .text(username) = row[0] { return true }
                 return false
-            }, "dropped user must no longer appear in listUsersSQL")
+            }, "dropped user must be gone from mysql.user")
         } catch {
             await cleanup()
             throw error

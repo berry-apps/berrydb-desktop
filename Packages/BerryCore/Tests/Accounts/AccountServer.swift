@@ -68,6 +68,19 @@ struct AccountServer {
         await manager.close(session.id)
     }
 
+    func access(of name: AccountName, on session: Session? = nil) async throws -> AccountAccess {
+        let session = session ?? self.session
+        let listing = try await directory.accounts(on: session)
+        let account = try #require(listing.accounts.first { $0.name == name }, "\(name) is not listed")
+        return try await directory.access(of: account, in: listing, on: session)
+    }
+
+    func reach(_ name: AccountName, _ table: TableRef, on session: Session? = nil) async throws -> TableAccess? {
+        let session = session ?? self.session
+        let listing = try await directory.accounts(on: session)
+        return try await directory.access(to: table, in: listing, on: session).first { $0.account.name == name }
+    }
+
     /// Whether `username` can sign in, and a query as it.
     func signIn(_ username: String, _ password: String, database: String? = nil, run sql: String = "SELECT 1") async throws {
         let session = try await manager.open(Self.config(server, username: username, password: password, database: database))

@@ -50,10 +50,15 @@ public struct ObjectAccess: Sendable, Identifiable {
     public let object: AccessObject
     public let entries: [AccessEntry]
     /// The privileges that count, in the engine's words and in alphabetical
-    /// order: granted, active and not denied here or further up. Empty for an
-    /// owner, whose rights have no list.
+    /// order: granted, active and not denied here or further up. With them
+    /// those on the rows, or to run the routine, that are held on a
+    /// containing object. Empty for one with every right.
     public let effective: [String]
-    public let isOwner: Bool
+    /// The entries on containing objects that give what `entries` do not.
+    public let fromAbove: [AccessEntry]
+    /// As the owner of the object or of what contains it, or as an
+    /// administrator whom nothing else gives a right here.
+    public let hasEveryRight: Bool
     /// The privilege that is missing on a containing object, which keeps this
     /// one out of reach.
     public let missingGate: AccessGate?
@@ -87,9 +92,13 @@ public struct AccountAccess: Sendable {
     public let administrator: AdministratorAccess?
     /// The user a SQL Server login has in the database of `scope`.
     public let databaseUser: AccountName?
+    /// The memberships of the account itself and of its database user, as the
+    /// catalog lists them.
+    public let memberships: [RoleMembership]
     /// The roles the account is in, each with the path to it.
     public let roles: [MembershipPath]
-    /// Who is in the account, when it is a role.
+    /// Who is in the account. On MySQL, and on PostgreSQL, one that can sign
+    /// in can have members like a role.
     public let members: [MembershipPath]
     public let objects: [ObjectAccess]
 }
@@ -108,11 +117,18 @@ public struct TableAccess: Sendable, Identifiable {
     public let verbs: Set<AccessVerb>
     /// Only on some columns.
     public let columnVerbs: Set<AccessVerb>
+    /// Those of `verbs` that are denied on some columns.
+    public let deniedColumnVerbs: Set<AccessVerb>
     /// The entries behind it, denials included.
     public let entries: [AccessEntry]
     public let missingGate: AccessGate?
 
     public var id: AccountName { account.name }
+
+    /// It reaches the table by what everybody has and by nothing else.
+    public var isOpenToAll: Bool {
+        administrator == nil && missingGate == nil && entries.allSatisfy(\.isEveryone)
+    }
 }
 
 /// Follows memberships from accounts to the privileges their roles hold.
@@ -168,17 +184,23 @@ public struct AccessResolver: Sendable {
 
     /// Whose grants count for `account`: its own, its roles' and everybody's.
     public func holders(for account: AccountName) -> [AccountName] {
+        var found = [account]
+        found += roles(of: account).map(\.name)
+        found += scope.everyone
+        for everyone in scope.everyone { found += roles(of: everyone).map(\.name) }
         var seen: Set<AccountName> = []
-        return ([account] + roles(of: account).map(\.name) + scope.everyone + scope.everyone.flatMap { roles(of: $0).map(\.name) })
-            .filter { seen.insert($0).inserted }
+        return found.filter { seen.insert($0).inserted }
     }
 
     private func ways(of account: AccountName) -> [AccountName: MembershipPath] {
         var ways = [account: MembershipPath(path: [], isActive: true)]
         for role in roles(of: account) { ways[role.name] = role }
         for everyone in scope.everyone where ways[everyone] == nil {
-            ways[everyone] = MembershipPath(path: [], isActive: true)
-            for role in roles(of: everyone) where ways[role.name] == nil { ways[role.name] = role }
+            let isActive = scope.everyoneIsActive
+            ways[everyone] = MembershipPath(path: [], isActive: isActive)
+            for role in roles(of: everyone) where ways[role.name] == nil {
+                ways[role.name] = MembershipPath(path: role.path, isActive: isActive && role.isActive)
+            }
         }
         return ways
     }
@@ -195,22 +217,23 @@ public struct AccessResolver: Sendable {
             byObject[entry.grant.object, default: []].append(entry)
         }
         let judge = Judge(rules: rules, scope: scope, entries: entries)
-        let administrator = self.administrator(account.name, ways: ways)
+        let administrator = self.administrator(account.name, ways: ways, entries: entries)
         let isUnlimited = administrator?.isUnlimited == true
-        let objects = order.map { object in
-            let own = byObject[object] ?? []
-            let isOwner = own.contains { $0.grant.kind == .owned && $0.isActive }
+        let objects = order.map { object -> ObjectAccess in
+            let (effective, fromAbove) = judge.effective(on: object, isUnlimited: isUnlimited)
+            let hasEveryRight = judge.isOwned(object) || (isUnlimited && effective.isEmpty)
             return ObjectAccess(
-                object: object, entries: own, effective: judge.effective(own, on: object), isOwner: isOwner,
-                missingGate: isUnlimited ? nil : judge.missingGate(for: object)
+                object: object, entries: byObject[object] ?? [], effective: effective, fromAbove: fromAbove,
+                hasEveryRight: hasEveryRight, missingGate: isUnlimited ? nil : judge.missingGate(for: object)
             )
         }
+        let own = roles[account.name] ?? []
+        let databaseUser = own.map(\.role).first { AccessEntry.shownRoles([$0]).isEmpty }
+        let ofUser = databaseUser.flatMap { roles[$0] } ?? []
         return AccountAccess(
-            account: account, scope: scope, administrator: administrator,
-            databaseUser: (roles[account.name] ?? []).map(\.role).first { AccessEntry.shownRoles([$0]).isEmpty },
+            account: account, scope: scope, administrator: administrator, databaseUser: databaseUser, memberships: own + ofUser,
             roles: roles(of: account.name).filter { !AccessEntry.shownRoles($0.path).isEmpty && !$0.name.isEveryone },
-            members: account.kind == .role ? members(of: account.name) : [],
-            objects: objects.sorted { Self.isInOrder($0.object, $1.object) }
+            members: members(of: account.name), objects: objects.sorted { Self.isInOrder($0.object, $1.object) }
         )
     }
 
@@ -224,18 +247,18 @@ public struct AccessResolver: Sendable {
             let ways = self.ways(of: account.name)
             let entries = self.entries(of: ways.keys.flatMap { byHolder[$0] ?? [] }, ways: ways)
             let judge = Judge(rules: rules, scope: scope, entries: entries)
-            let reaching = entries.filter { judge.concernsRows($0) }
-            let administrator = self.administrator(account.name, ways: ways)
+            let reaching = entries.filter { judge.concerns(table, $0) }
+            let administrator = self.administrator(account.name, ways: ways, entries: entries)
             guard administrator != nil || reaching.contains(where: { $0.grant.kind != .denied }) else { return nil }
-            let gate = judge.missingGate(for: table)
-            let (verbs, columnVerbs) = judge.verbs(on: table)
             let isUnlimited = administrator?.isUnlimited == true
+            let gate = isUnlimited ? nil : judge.missingGate(for: table)
+            var found = judge.verbs(on: table)
+            if isUnlimited { found = RowVerbs(table: Set(AccessVerb.allCases)) }
+            if gate != nil { found = RowVerbs() }
             return TableAccess(
-                account: account, administrator: administrator,
-                verbs: isUnlimited ? Set(AccessVerb.allCases) : gate == nil ? verbs : [],
-                columnVerbs: isUnlimited || gate != nil ? [] : columnVerbs.subtracting(verbs),
-                entries: reaching.sorted { Self.isInOrder($0.grant.object, $1.grant.object) },
-                missingGate: isUnlimited ? nil : gate
+                account: account, administrator: administrator, verbs: found.table, columnVerbs: found.columns.subtracting(found.table),
+                deniedColumnVerbs: found.deniedColumns, entries: reaching.sorted { Self.isInOrder($0.grant.object, $1.grant.object) },
+                missingGate: gate
             )
         }.sorted { $0.account.name.text.localizedStandardCompare($1.account.name.text) == .orderedAscending }
     }
@@ -246,11 +269,29 @@ public struct AccessResolver: Sendable {
         }
     }
 
-    private func administrator(_ account: AccountName, ways: [AccountName: MembershipPath]) -> AdministratorAccess? {
-        if accounts[account]?.isAdministrator == true { return .itself }
-        let through = ways.values.filter { !$0.path.isEmpty && accounts[$0.name]?.isAdministrator == true }
-        if rules.administratorIsInherited, let way = Self.shortest(through.filter(\.isActive)) { return .through(way.path) }
-        return Self.shortest(through).map { .possible($0.path) }
+    private func administrator(
+        _ account: AccountName, ways: [AccountName: MembershipPath], entries: [AccessEntry]
+    ) -> AdministratorAccess? {
+        // One that a restriction limits cannot do everything.
+        var limited: Set<AccountName> = []
+        if rules.denials == .ownServerGrant {
+            for entry in entries where entry.grant.kind == .denied { limited.insert(entry.grant.holder) }
+        }
+        func isAdministrator(_ name: AccountName) -> Bool {
+            accounts[name]?.isAdministrator == true && !limited.contains(name)
+        }
+        if isAdministrator(account) { return .itself }
+        if rules.administratorIsInherited {
+            let through = ways.values.filter { !$0.path.isEmpty && isAdministrator($0.name) }
+            if let way = Self.shortest(through.filter(\.isActive)) { return .through(way.path) }
+            return Self.shortest(through).map { .possible($0.path) }
+        }
+        // `SET ROLE` needs a membership that allows it at each step
+        // (https://www.postgresql.org/docs/16/sql-set-role.html).
+        let settable = walk(from: account) { name in
+            (roles[name] ?? []).filter { $0.allowsSetRole != false }.map { ($0.role, true) }
+        }
+        return Self.shortest(settable.filter { isAdministrator($0.name) }).map { .possible($0.path) }
     }
 
     private static func shortest(_ ways: [MembershipPath]) -> MembershipPath? {
@@ -272,83 +313,156 @@ public struct AccessResolver: Sendable {
 }
 
 extension AccessObject {
-    /// Whether what is held on this object reaches `other`. The database of a
-    /// MySQL grant is a pattern, matched before the grants get here.
-    func contains(_ other: AccessObject) -> Bool {
-        guard level != other.level else { return self == other }
-        switch level {
-        case .server: return true
-        case .database: return other.level != .server && (database == other.database || database == nil)
-        case .schema: return other.level > .schema && database == other.database && schema == other.schema
-        case .table: return other.level == .column && database == other.database && schema == other.schema && name == other.name
-        case .column, .routine: return false
-        }
+    func isColumn(of table: AccessObject) -> Bool {
+        level == .column && database == table.database && schema == table.schema && name == table.name
     }
 }
 
-/// Weighs the entries of one account against each other.
+/// What can be done to the rows of one table.
+struct RowVerbs {
+    /// To all of it, or to all but the columns of `deniedColumns`.
+    var table: Set<AccessVerb> = []
+    /// To some of its columns.
+    var columns: Set<AccessVerb> = []
+    var deniedColumns: Set<AccessVerb> = []
+}
+
+/// Weighs the active entries of one account against each other. They are
+/// kept by the object they are held on, so that each of thousands of objects
+/// looks at those above it alone.
 private struct Judge {
     let rules: AccessRules
-    let entries: [AccessEntry]
-    /// Entries above the tables and denials: the few that are asked about for
-    /// each of thousands of objects.
-    private let containing: [AccessEntry]
-    private let denials: [AccessEntry]
-    private let hasPatterns: Bool
+    let scope: AccessScope
+    private let onServer: [AccessEntry]
+    /// The entries on databases, whose names are patterns on some engines.
+    private let onDatabases: [AccessEntry]
+    private var onDatabase: [String: [AccessEntry]] = [:]
+    private let byObject: [AccessObject: [AccessEntry]]
 
     init(rules: AccessRules, scope: AccessScope, entries: [AccessEntry]) {
         self.rules = rules
-        self.entries = entries
-        containing = entries.filter { $0.isActive && $0.grant.object.level <= .schema }
-        denials = entries.filter { $0.isActive && $0.grant.kind == .denied }
-        hasPatterns = switch scope.product {
-        case .mysql, .mariadb: true
-        default: false
+        self.scope = scope
+        let active = entries.filter(\.isActive)
+        onServer = active.filter { $0.grant.object.level == .server }
+        onDatabases = active.filter { $0.grant.object.level == .database }
+        byObject = Dictionary(grouping: active) { $0.grant.object }
+        let databases = Set(entries.compactMap(\.grant.object.database))
+        for database in databases { onDatabase[database] = Self.covering(database, onDatabases, scope: scope) }
+    }
+
+    private static func covering(_ database: String, _ entries: [AccessEntry], scope: AccessScope) -> [AccessEntry] {
+        entries.filter { entry in
+            guard let pattern = entry.grant.object.database else { return true }
+            return scope.covers(pattern, database: database)
         }
     }
 
-    /// Only the grants that reach the table were read, so a database whose
-    /// name is a pattern reaches it too.
-    private func reaches(_ object: AccessObject, _ target: AccessObject) -> Bool {
-        if hasPatterns, object.level == .database, target.level > .database { return true }
-        return object.contains(target)
+    /// What is held on the objects that contain `object`.
+    private func above(_ object: AccessObject) -> [AccessEntry] {
+        guard object.level != .server else { return [] }
+        var found = onServer
+        guard object.level != .database else { return found }
+        if let database = object.database {
+            found += onDatabase[database] ?? Self.covering(database, onDatabases, scope: scope)
+        } else {
+            found += onDatabases
+        }
+        if object.level > .schema, let schema = object.schema {
+            found += byObject[AccessObject(.schema, database: object.database, schema: schema)] ?? []
+        }
+        if object.level == .column {
+            found += byObject[AccessObject(.table, database: object.database, schema: object.schema, name: object.name)] ?? []
+        }
+        return found
     }
 
-    func concernsRows(_ entry: AccessEntry) -> Bool {
-        if entry.grant.kind == .owned { return rules.owningCovers.contains(entry.grant.object.level) }
-        return entry.grant.privileges.contains { !AccessVerb.verbs(of: $0).isEmpty }
+    /// What is held on `object` and on all that contains it.
+    private func reaching(_ object: AccessObject) -> [AccessEntry] { above(object) + (byObject[object] ?? []) }
+
+    func concerns(_ table: AccessObject, _ entry: AccessEntry) -> Bool {
+        let place = entry.grant.object
+        if place.level == .column, !place.isColumn(of: table) { return false }
+        if entry.grant.kind == .owned { return rules.owningCovers.contains(place.level) }
+        return entry.grant.privileges.contains { !verbs(of: $0).isEmpty }
     }
 
-    /// A denial counts for everyone but the owner. One on a table does not
-    /// reach a grant on its column, a rule SQL Server keeps for the sake of
-    /// old applications
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/deny-transact-sql).
-    private func isDenied(_ privilege: String, on object: AccessObject) -> Bool {
+    private func verbs(of privilege: String) -> Set<AccessVerb> {
+        rules.emptiesTables.contains(privilege) ? [.delete] : AccessVerb.verbs(of: privilege)
+    }
+
+    func isOwned(_ object: AccessObject) -> Bool { isOwned(object, by: reaching(object)) }
+
+    private func isOwned(_ object: AccessObject, by reaching: [AccessEntry]) -> Bool {
+        reaching.contains { entry in
+            guard entry.grant.kind == .owned else { return false }
+            return entry.grant.object == object || rules.owningCovers.contains(entry.grant.object.level)
+        }
+    }
+
+    /// Whether one of `denials`, all of which reach the object asked about,
+    /// takes `privilege` away from `entry`. With `verb`, whether it takes
+    /// away what the privilege does to rows; emptying a table is denied only
+    /// by the word that allows it.
+    private func isDenied(_ privilege: String, _ verb: AccessVerb?, of entry: AccessEntry, by denials: [AccessEntry]) -> Bool {
         denials.contains { denial in
-            let place = denial.grant.object
-            guard place.contains(object), !(place.level == .table && object.level == .column) else { return false }
-            return denial.grant.privileges.contains { $0 == privilege || $0 == "CONTROL" }
+            switch rules.denials {
+            case .ownServerGrant:
+                guard entry.grant.object.level == .server, entry.grant.holder == denial.grant.holder else { return false }
+            case .everyGrant:
+                // One on a table does not reach a grant on its column, a rule
+                // SQL Server keeps for the sake of old applications
+                // (https://learn.microsoft.com/en-us/sql/t-sql/statements/deny-transact-sql).
+                if denial.grant.object.level == .table, entry.grant.object.level == .column { return false }
+            }
+            return denial.grant.privileges.contains { word in
+                if word == privilege || word == "CONTROL" { return true }
+                guard let verb, !rules.emptiesTables.contains(privilege) else { return false }
+                return AccessVerb.verbs(of: word).contains(verb)
+            }
         }
     }
 
-    private func isOwned(_ object: AccessObject) -> Bool {
-        entries.contains { entry in
-            entry.isActive && entry.grant.kind == .owned && (entry.grant.object == object
-                || (rules.owningCovers.contains(entry.grant.object.level) && entry.grant.object.contains(object)))
+    /// Whether `word`, held on a containing object, is a right to the rows
+    /// or the routine at `level`.
+    private func isPassedDown(_ word: String, to level: AccessObject.Level) -> Bool {
+        switch level {
+        case .routine: word == "EXECUTE"
+        case .principal: false
+        case .server, .database, .schema, .table, .column: !verbs(of: word).isEmpty
         }
     }
 
-    func effective(_ own: [AccessEntry], on object: AccessObject) -> [String] {
-        let granted = own.filter { $0.isActive && $0.grant.kind == .granted }.flatMap(\.grant.privileges)
-        guard !denials.isEmpty, !isOwned(object) else { return Set(granted).sorted() }
-        return Set(granted).filter { !isDenied($0, on: object) }.sorted()
+    /// The words that count on `object`, and the entries further up that
+    /// give those of them that nothing on the object itself does. What an
+    /// administrator holds on the server is said once, not at each object.
+    func effective(on object: AccessObject, isUnlimited: Bool) -> (words: [String], fromAbove: [AccessEntry]) {
+        let above = self.above(object), here = byObject[object] ?? []
+        let owned = isOwned(object, by: above + here)
+        let denials: [AccessEntry] = owned ? [] : (above + here).filter { $0.grant.kind == .denied }
+        var words: Set<String> = []
+        for entry in here where entry.grant.kind == .granted {
+            words.formUnion(entry.grant.privileges.filter { !isDenied($0, nil, of: entry, by: denials) })
+        }
+        guard !owned, !isUnlimited else { return (words.sorted(), []) }
+        var fromAbove: [AccessEntry] = []
+        for entry in above where entry.grant.kind == .granted {
+            let reaching = entry.grant.privileges.filter { word in
+                guard isPassedDown(word, to: object.level), !words.contains(word) else { return false }
+                return !isDenied(word, nil, of: entry, by: denials)
+            }
+            guard !reaching.isEmpty else { continue }
+            words.formUnion(reaching)
+            var part = entry.grant
+            part.privileges = reaching
+            fromAbove.append(AccessEntry(grant: part, path: entry.path, isActive: true))
+        }
+        return (words.sorted(), fromAbove)
     }
 
     func missingGate(for object: AccessObject) -> AccessGate? {
         for (level, privilege) in rules.gates.sorted(by: { $0.key < $1.key }) where level < object.level {
             let gate = AccessObject(level, database: object.database, schema: level == .schema ? object.schema : nil)
-            let isOpen = containing.contains { entry in
-                guard entry.grant.object.contains(gate) else { return false }
+            let isOpen = reaching(gate).contains { entry in
                 if entry.grant.kind == .owned { return entry.grant.object == gate }
                 return entry.grant.privileges.contains(privilege)
             }
@@ -357,26 +471,31 @@ private struct Judge {
         return nil
     }
 
-    /// What can be done to all of `table`, and to some of its columns.
-    func verbs(on table: AccessObject) -> (table: Set<AccessVerb>, columns: Set<AccessVerb>) {
-        if isOwned(table) { return (Set(AccessVerb.allCases), []) }
-        var whole: Set<AccessVerb> = [], columns: Set<AccessVerb> = []
-        for entry in entries where entry.isActive && entry.grant.kind == .granted {
-            let verbs = entry.grant.privileges.map(AccessVerb.verbs).reduce(into: Set<AccessVerb>()) { $0.formUnion($1) }
-            if reaches(entry.grant.object, table) {
-                whole.formUnion(verbs)
-            } else if entry.grant.object.level == .column {
-                columns.formUnion(verbs.filter { !isDeniedVerb($0, on: entry.grant.object) })
+    /// What can be done to `table` and to its columns.
+    func verbs(on table: AccessObject) -> RowVerbs {
+        let reaching = self.reaching(table)
+        if isOwned(table, by: reaching) { return RowVerbs(table: Set(AccessVerb.allCases)) }
+        var found = RowVerbs()
+        let denials = reaching.filter { $0.grant.kind == .denied }
+        for entry in reaching where entry.grant.kind == .granted { found.table.formUnion(verbs(given: entry, denials)) }
+        for (object, entries) in byObject where object.isColumn(of: table) {
+            let onColumn = entries.filter { $0.grant.kind == .denied }
+            for entry in entries where entry.grant.kind == .granted {
+                found.columns.formUnion(verbs(given: entry, denials + onColumn))
+            }
+            for denial in onColumn {
+                for word in denial.grant.privileges { found.deniedColumns.formUnion(AccessVerb.verbs(of: word)) }
             }
         }
-        return (whole.filter { !isDeniedVerb($0, on: table) }, columns)
+        found.deniedColumns.formIntersection(found.table)
+        return found
     }
 
-    private func isDeniedVerb(_ verb: AccessVerb, on object: AccessObject) -> Bool {
-        denials.contains { denial in
-            let place = denial.grant.object
-            guard place.contains(object), !(place.level == .table && object.level == .column) else { return false }
-            return denial.grant.privileges.contains { AccessVerb.verbs(of: $0).contains(verb) }
+    private func verbs(given entry: AccessEntry, _ denials: [AccessEntry]) -> Set<AccessVerb> {
+        var found: Set<AccessVerb> = []
+        for word in entry.grant.privileges {
+            for verb in verbs(of: word) where !isDenied(word, verb, of: entry, by: denials) { found.insert(verb) }
         }
+        return found
     }
 }

@@ -125,12 +125,9 @@ public protocol SQLDialect: Sendable {
     //
     // All nil-when-unsupported, same shape as processListSQL/killSessionSQL —
     // SQLite (no user concept) overrides none of these and gets nil for
-    // every one via the default implementations below.
+    // every one via the default implementations below. The accounts are read
+    // through `AccountReading`.
 
-    /// Lists this DBMS's users/roles — nil when unsupported. Columns
-    /// normalized to: user, host, superuser, can_login. `host` is NULL for a
-    /// DBMS without host-scoped users (Postgres); MySQL populates it.
-    func listUsersSQL() -> String?
     /// Creates a new login-capable user — nil when unsupported. `host` is
     /// ignored where the DBMS has no host-scoped users (Postgres); MySQL
     /// defaults to `%` when nil.
@@ -235,7 +232,6 @@ extension SQLDialect {
 
     public func killSessionSQL(id: String) -> String? { nil }
 
-    public func listUsersSQL() -> String? { nil }
     public func createUserSQL(username: String, password: String, host: String?) -> String? { nil }
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? { nil }
     public func passwordRejection(_ password: String) -> String? { nil }

@@ -78,7 +78,7 @@ struct UserAccessStatementTests {
 
     @Test func theDatabaseOfAMySQLGrantIsAPattern() {
         let scope = AccessScope(reader: AccountName("me"), product: .mysql(matchesWildcards: true))
-        func covers(_ pattern: String, _ database: String) -> Bool { MySQLDialect.covers(pattern, database: database, scope: scope) }
+        func covers(_ pattern: String, _ database: String) -> Bool { scope.covers(pattern, database: database) }
         #expect(covers("shop", "shop"))
         #expect(!covers("shop", "shop2"))
         #expect(covers("shop%", "shop2"))
@@ -88,7 +88,10 @@ struct UserAccessStatementTests {
         #expect(!covers(#"s\_op"#, "shop"))
         #expect(covers("a%b%c", "axxbyyc"))
         #expect(!covers("a%b%c", "axxbyy"))
-        #expect(!MySQLDialect.covers("shop%", database: "shop2", scope: AccessScope(reader: AccountName("me"), product: .mysql(matchesWildcards: false))))
+        let literal = AccessScope(reader: AccountName("me"), product: .mysql(matchesWildcards: false))
+        #expect(!literal.covers("shop%", database: "shop2"))
+        let sqlServer = AccessScope(reader: AccountName("me"), product: .sqlServer)
+        #expect(!sqlServer.covers("s_op", database: "shop"))
     }
 
     @Test func mysqlNamesAreSplitAtTheLastSign() {
@@ -124,9 +127,163 @@ struct UserAccessStatementTests {
         let column = AccessObject(.column, database: "sh`op", name: "orders", column: "to`tal")
         let perColumn = try #require(mysql.statement(for: AccessGrant(AccountName("a'b", host: "%"), ["SELECT"], on: column), scope: onMySQL))
         #expect(perColumn.hasPrefix("GRANT SELECT (`to``tal`) ON `sh``op`.`orders` TO "))
-        let routine = AccessObject(.routine, database: "shop", name: "pay", routineKind: "PROCEDURE")
+        let routine = AccessObject(.routine, database: "shop", name: "pay", classWord: "PROCEDURE")
         #expect(mysql.statement(for: AccessGrant(AccountName("r", host: ""), ["EXECUTE"], on: routine), scope: onMySQL)
             == "GRANT EXECUTE ON PROCEDURE `shop`.`pay` TO `r`")
+    }
+
+    /// The server takes a grant of its own scope in `master` alone, and
+    /// `dbo` is neither made nor given a role.
+    @Test func grantsOnTheServerAreCopiedForMaster() {
+        let owner = AccountInfo(AccountName("owner")), dbo = AccountName("dbo", database: "shop")
+        let scope = AccessScope(reader: AccountName("sa"), database: "shop", product: .sqlServer)
+        let resolver = AccessResolver(scope: scope, rules: SQLServerDialect().accessRules, accounts: [owner], memberships: [
+            RoleMembership(owner.name, in: AccountName("dbcreator")), RoleMembership(owner.name, in: dbo),
+            RoleMembership(dbo, in: AccountName("db_owner", database: "shop")),
+        ])
+        let login = AccessObject(.principal, name: "audit", classWord: "LOGIN")
+        let access = resolver.access(of: owner, grants: [
+            AccessGrant(owner.name, ["CONNECT SQL"], on: .server), AccessGrant(dbo, ["CONNECT"], on: AccessObject(.database, database: "shop")),
+            AccessGrant(owner.name, ["IMPERSONATE"], on: login),
+        ])
+        #expect(access.hasStatements)
+        #expect(access.statements(dialect: SQLServerDialect()) == [
+            "USE [master]", "ALTER SERVER ROLE [dbcreator] ADD MEMBER [owner]", "GRANT CONNECT SQL TO [owner]",
+            "GRANT IMPERSONATE ON LOGIN::[audit] TO [owner]",
+        ])
+    }
+
+    /// A copy that leaves the options out gives more than the original: a
+    /// member inherits unless the statement says that it does not.
+    @Test func aCopiedMembershipKeepsItsOptions() {
+        let app = AccountName("app"), staff = AccountName("staff")
+        let since16 = RoleMembership(app, in: staff, isActive: false, isGrantable: true, allowsSetRole: true)
+        #expect(PostgresDialect().statements(for: [since16])
+            == [#"GRANT "staff" TO "app" WITH ADMIN TRUE, INHERIT FALSE, SET TRUE"#])
+        #expect(PostgresDialect().statements(for: [RoleMembership(app, in: staff, isActive: false)]) == [#"GRANT "staff" TO "app""#])
+
+        let user = AccountName("app", host: "%")
+        let one = RoleMembership(user, in: AccountName("a", host: "%"), isGrantable: true, isDefault: true)
+        let two = RoleMembership(user, in: AccountName("b", host: "%"), isDefault: true)
+        let three = RoleMembership(user, in: AccountName("c", host: "%"), isActive: false)
+        #expect(MySQLDialect().statements(for: [one, two, three]) == [
+            "GRANT `a`@`%` TO `app`@`%` WITH ADMIN OPTION", "GRANT `b`@`%` TO `app`@`%`", "GRANT `c`@`%` TO `app`@`%`",
+            "SET DEFAULT ROLE `a`@`%`, `b`@`%` TO `app`@`%`",
+        ])
+        let ofMariaDB = RoleMembership(user, in: AccountName("staff", host: ""), isDefault: true)
+        #expect(MySQLDialect().statements(for: [ofMariaDB]) == ["GRANT `staff` TO `app`@`%`", "SET DEFAULT ROLE `staff` FOR `app`@`%`"])
+    }
+
+    // MARK: Dropping
+
+    /// `DROP USER` on a role of MariaDB names the account of that name at
+    /// the host `%`, and `DROP LOGIN` on a server role nothing at all.
+    @Test func eachKindOfAccountIsDroppedByItsOwnStatement() {
+        func role(_ name: AccountName) -> AccountInfo { AccountInfo(name, kind: .role, canSignIn: false) }
+        let mysql = MySQLDialect(), sqlServer = SQLServerDialect(), postgres = PostgresDialect()
+        #expect(mysql.dropStatement(for: role(AccountName("staff", host: ""))) == "DROP ROLE `staff`")
+        #expect(mysql.dropStatement(for: role(AccountName("staff", host: "%"))) == "DROP USER `staff`@`%`")
+        #expect(mysql.dropStatement(for: AccountInfo(AccountName("app", host: "10.0.%"))) == "DROP USER `app`@`10.0.%`")
+        #expect(sqlServer.dropStatement(for: AccountInfo(AccountName("app"))) == "DROP LOGIN [app]")
+        #expect(sqlServer.dropStatement(for: role(AccountName("sta]ff"))) == "DROP SERVER ROLE [sta]]ff]")
+        #expect(sqlServer.dropStatement(for: AccountInfo(AccountName("app", database: "shop"))) == nil)
+        #expect(postgres.dropStatement(for: role(AccountName("staff"))) == #"DROP ROLE "staff""#)
+        for dialect in [mysql, sqlServer, postgres] as [any AccountReading] {
+            #expect(dialect.dropStatement(for: AccountInfo(AccountName("own", host: "%"), isPermanent: true)) == nil)
+        }
+    }
+
+    /// The confirmation asks for the name of the role.
+    @Test func droppingAServerRoleIsDroppingAnAccount() {
+        let drop = DangerGuard.classify("DROP SERVER ROLE [staff]", driver: .sqlserver)
+        #expect(drop.map(\.effect) == [.accountDrop])
+        #expect(drop.first?.typedName == "staff")
+        #expect(DangerGuard.classify("ALTER SERVER ROLE [staff] ADD MEMBER [app]", driver: .sqlserver).map(\.effect) == [.privilege])
+        #expect(DangerGuard.classify("CREATE SERVER ROLE [staff]", driver: .sqlserver).map(\.effect) == [.privilege])
+        // SERVER alone is a source of foreign tables.
+        #expect(DangerGuard.classify("DROP SERVER remote", driver: .postgres).map(\.effect) == [.schemaDrop(.drop)])
+    }
+
+    // MARK: What the catalogs say
+
+    @Test func mysqlAccountsAreToldApart() async throws {
+        let columns = ["name", "host", "plugin", "superuser", "locked", "is_role"]
+        func row(_ name: String, host: String = "%", locked: String = "N", isRole: String = "N") -> [BerryValue] {
+            [.text(name), .text(host), .text("caching_sha2_password"), .int(0), .text(locked), .text(isRole)]
+        }
+        let accounts = ActivityRows(columns: columns, rows: [
+            row("app"), row("asleep", locked: "Y"), row("mysql.sys", locked: "Y"), row("staff", locked: "Y"),
+        ])
+        let catalog = Catalog([
+            ("mysql.user", accounts), ("AS found", ActivityRows(columns: ["found"], rows: [[.int(1)]])),
+            ("DISTINCT FROM_USER", ActivityRows(columns: ["name", "host"], rows: [[.text("staff"), .text("%")]])),
+        ])
+        let scope = AccessScope(reader: AccountName("root", host: "%"), product: .mysql(matchesWildcards: true))
+        let found = try await MySQLDialect().accounts(catalog, scope: scope)
+        // A locked account others were granted is a role; a locked one alone
+        // is not.
+        #expect(found.map(\.kind) == [.password, .password, .password, .role])
+        #expect(found.map(\.canSignIn) == [true, false, false, false])
+        #expect(found.map(\.isPermanent) == [false, false, true, false])
+    }
+
+    @Test func aLockedMariaDBAccountCannotSignIn() async throws {
+        let accounts = ActivityRows(columns: ["name", "host", "plugin", "superuser", "locked", "is_role"], rows: [
+            [.text("app"), .text("%"), .text("ed25519"), .int(0), .text("N"), .text("N")],
+        ])
+        let catalog = Catalog([
+            ("mysql.user", accounts), ("AS found", ActivityRows(columns: ["found"], rows: [[.int(1)]])),
+            ("mysql.global_priv", ActivityRows(columns: ["name", "host"], rows: [[.text("app"), .text("%")]])),
+        ])
+        let scope = AccessScope(reader: AccountName("root", host: "%"), product: .mariadb)
+        #expect(try await MySQLDialect().accounts(catalog, scope: scope).map(\.canSignIn) == [false])
+    }
+
+    /// `information_schema` shows a reader without the whole `mysql`
+    /// database its own privileges alone, and the list would look complete.
+    @Test(arguments: [("1", "SELECT ON mysql.*"), ("5", nil)] as [(String, String?)])
+    func aMySQLReaderWhoSeesOnlyItselfIsTold(grantees: String, missing: String?) async throws {
+        let catalog = Catalog([
+            ("CURRENT_USER()", ActivityRows(columns: ["reader", "version", "grantees"], rows: [[.text("app@%"), .text("8.4.0"), .text(grantees)]])),
+        ])
+        #expect(try await MySQLDialect().accessScope(catalog, database: nil).missingPrivilege == missing)
+    }
+
+    /// A mandatory role takes effect once it is activated, as any other.
+    @Test(arguments: ["ON", "OFF"])
+    func mandatoryRolesWaitForTheirActivation(value: String) async throws {
+        let variables = ActivityRows(columns: ["Variable_name", "Value"], rows: [
+            [.text("mandatory_roles"), .text("staff@%")], [.text("activate_all_roles_on_login"), .text(value)],
+        ])
+        let catalog = Catalog([
+            ("CURRENT_USER()", ActivityRows(columns: ["reader", "version", "grantees"], rows: [[.text("root@%"), .text("8.4.0"), .text("4")]])),
+            ("SHOW GLOBAL VARIABLES", variables),
+        ])
+        let scope = try await MySQLDialect().accessScope(catalog, database: nil)
+        #expect(scope.everyoneIsActive == (value == "ON"))
+        let app = AccountInfo(AccountName("app", host: "%")), staff = AccountName("staff", host: "%", isEveryone: true)
+        let resolver = AccessResolver(scope: scope, rules: MySQLDialect().accessRules, accounts: [app], memberships: [])
+        let access = resolver.access(of: app, grants: [AccessGrant(staff, ["SELECT"], on: .server)])
+        let expected: [String] = value == "ON" ? ["SELECT"] : []
+        #expect(access.objects.map(\.effective) == [expected])
+    }
+
+    /// `Orders` and `orders` are two tables where names have a case, and the
+    /// catalog answers for both.
+    @Test(arguments: ["0", "1"])
+    func grantsOfATableWithAnotherCaseAreItsOwnOnlyWhereCaseIsIgnored(mode: String) async throws {
+        let accounts = ActivityRows(columns: ["name", "host", "plugin"], rows: [[.text("app"), .text("%"), .text("")]])
+        let privileges = ActivityRows(columns: ["level", "db", "name", "col", "grantee", "privilege", "grantable"], rows: [
+            [.text("column"), .text("shop"), .text("Orders"), .text("total"), .text("'app'@'%'"), .text("SELECT"), .text("NO")],
+        ])
+        let catalog = Catalog([
+            ("AS mode", ActivityRows(columns: ["mode"], rows: [[.text(mode)]])), ("PRIVILEGE_TYPE", privileges), ("mysql.user", accounts),
+        ])
+        let scope = AccessScope(reader: AccountName("root", host: "%"), product: .mysql(matchesWildcards: true))
+        let table = TableRef(database: "shop", name: "orders")
+        let grants = try await MySQLDialect().grants(on: table, catalog, scope: scope)
+        let expected: [String] = mode == "0" ? [] : ["orders"]
+        #expect(grants.compactMap(\.object.name) == expected)
     }
 
     /// What comes through a role or from everybody is not the account's own.

@@ -11,12 +11,16 @@ public struct AccountListing: Sendable {
     }
 }
 
-/// Reads accounts and their privileges on the session's monitor connection:
-/// a read that the server refuses there cannot end the transaction the user
-/// has open, and none waits for the user's own statements. Every statement
-/// goes through `QueryService` and none into the history.
+/// Reads accounts and their privileges on a connection of their own: a read
+/// that the server refuses there cannot end the transaction the user has
+/// open, and none waits for the user's own statements. Every statement goes
+/// through `QueryService` and none into the history.
 public struct AccountDirectory: Sendable {
     private let connections: MetadataConnections
+
+    /// How long the server may take for one answer in all. A connection that
+    /// broke without a word would keep a read waiting for good.
+    var bound: Duration = .seconds(60)
 
     /// `connections` is a pool opened for `SideConnectionPurpose.monitor`.
     public init(connections: MetadataConnections) {
@@ -67,43 +71,29 @@ public struct AccountDirectory: Sendable {
         )
     }
 
-    /// Runs `body` with the monitor connection, and gives a connection up
-    /// that no longer answers, so that the next read connects again.
-    func reading<Value: Sendable>(
-        _ session: Session, _ body: (any AccountReading, any ActivityQuerying) async throws -> Value
+    /// Runs `body` with the side connection, and gives a connection up that
+    /// no longer answers, so that the next read connects again.
+    private func reading<Value: Sendable>(
+        _ session: Session, _ body: @escaping @Sendable (any AccountReading, any ActivityQuerying) async throws -> Value
     ) async throws -> Value {
         guard let dialect = session.dialect as? any AccountReading else {
             throw DriverError.unsupported("This engine does not list its accounts.")
         }
-        let connection = try await connections.connection(for: session)
+        let connection = try await connections.connection(for: session, within: bound)
+        let server = MonitorQuerying(session: session, connection: connection)
+        let found: Value?
         do {
-            return try await body(dialect, SideConnectionReader(session: session, connection: connection))
+            found = try await boundedResult(within: bound, of: { try await body(dialect, server) })
         } catch {
-            if !(error is AccessReadRefused), await !connection.ping() { await connections.discard(sessionID: session.id) }
+            if !(error is AccessReadRefused), await !connection.ping() {
+                await connections.discard(connection, sessionID: session.id)
+            }
             throw error
         }
-    }
-}
-
-/// Reads through a side connection of `session`.
-struct SideConnectionReader: ActivityQuerying {
-    let session: Session
-    let connection: any DriverConnection
-
-    func rows(_ statement: String) async throws -> ActivityRows {
-        var columns: [String] = []
-        var rows: [[BerryValue]] = []
-        let connection = connection
-        let events = QueryService.execute(
-            statement, on: session, autoLimit: nil, recordHistory: false, via: { connection.execute($0) }
-        )
-        for try await event in events {
-            switch event {
-            case .columns(let metas): columns = metas.map(\.name)
-            case .rows(let batch): rows += batch
-            case .complete: break
-            }
+        guard let found else {
+            await connections.abandon(connection, sessionID: session.id)
+            throw ServerActivityMonitor.noAnswer(within: bound)
         }
-        return ActivityRows(columns: columns, rows: rows)
+        return found
     }
 }

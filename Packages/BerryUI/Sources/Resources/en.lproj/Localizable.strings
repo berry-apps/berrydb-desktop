@@ -1425,6 +1425,27 @@
 "Object" = "Object";
 "Privileges" = "Privileges";
 "Source" = "Source";
+"Drop Role" = "Drop Role";
+"Who Can Reach This?" = "Who Can Reach This?";
+"Show %@" = "Show %@";
+"%lld more like every account" = "%lld more like every account";
+"It can act as this account, with all its rights." = "It can act as this account, with all its rights.";
+"Not included: default privileges for future tables, row-level security, large objects, foreign servers and the system schemas." = "Not included: default privileges for future tables, row-level security, large objects, foreign servers and the system schemas.";
+"Not included: PROXY grants, and what views and routines read with the rights of their definer." = "Not included: PROXY grants, and what views and routines read with the rights of their definer.";
+"Not included: access through Windows and Entra groups, row-level security, and permissions on endpoints, types, assemblies, certificates and keys." = "Not included: access through Windows and Entra groups, row-level security, and permissions on endpoints, types, assemblies, certificates and keys.";
+"The server keeps this account." = "The server keeps this account.";
+"It exists only in the database “%@”." = "It exists only in the database “%@”.";
+"Reaches the files or programs of the server, which can be used to become a superuser." = "Reaches the files or programs of the server, which can be used to become a superuser.";
+"Also a role for others" = "Also a role for others";
+"%@ held on %@" = "%@ held on %@";
+"the whole server" = "the whole server";
+"the database “%@”" = "the database “%@”";
+"the schema “%@”" = "the schema “%@”";
+"the table “%@”" = "the table “%@”";
+"Table or view" = "Table or view";
+"except some columns: %@" = "except some columns: %@";
+"This account is a superuser. The statements below do not make it one." = "This account is a superuser. The statements below do not make it one.";
+"Read at" = "Read at";
 
 /* follow-up: prepareSend() found nowhere to route a turn (Apple-Intelligence-only access with on-device off, and no real license to fall back to) */
 "Editing needs cloud AI — on-device doesn't support it yet. Add a trial, license, or credit in License settings to edit this message." = "Editing needs cloud AI — on-device doesn't support it yet. Add a trial, license, or credit in License settings to edit this message.";

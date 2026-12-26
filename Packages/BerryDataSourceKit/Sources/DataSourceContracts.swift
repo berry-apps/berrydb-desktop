@@ -76,8 +76,7 @@ public protocol DataSourceConnection: Actor {
 
     /// Where the accounts are kept when that is not the working database.
     nonisolated var accountScope: DataSourceAccountScope? { get }
-    /// Lists this connection's users and their roles — matches
-    /// `SQLDialect.listUsersSQL()`'s intent for the DataSource family.
+    /// Lists this connection's users and their roles.
     func listUsers() async throws -> [DataSourceUserInfo]
     /// Creates a new user with an initial set of roles (curated built-in
     /// roles, e.g. Mongo's `read`/`readWrite`/`dbAdmin` — no custom-role

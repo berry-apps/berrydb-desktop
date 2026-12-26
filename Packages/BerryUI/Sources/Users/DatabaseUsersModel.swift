@@ -5,6 +5,14 @@ import Observation
 
 /// What the Users tab reads, bound to one connection.
 struct DatabaseUsersSource: Sendable {
+    /// The connection and the database it reads. The accounts of one place
+    /// say nothing about another.
+    struct Place: Sendable, Equatable {
+        var sessionID: UUID
+        var database: String?
+    }
+
+    var place: Place
     var accounts: @Sendable () async throws -> AccountListing
     var access: @Sendable (AccountInfo, AccountListing) async throws -> AccountAccess
     var tableAccess: @Sendable (TableRef, AccountListing) async throws -> [TableAccess]
@@ -35,6 +43,8 @@ final class DatabaseUsersModel {
     private(set) var loadError: String?
     private(set) var access: Reading<AccountAccess> = .none
     private(set) var tableAccess: Reading<[TableAccess]> = .none
+    /// When the access that is shown was read.
+    private(set) var readAt = Date.distantPast
     var subject = Subject.accounts
     var filter = ""
     /// Accounts the server made for itself are left out until asked for.
@@ -47,14 +57,15 @@ final class DatabaseUsersModel {
     @ObservationIgnored private var reading: Task<Void, Never>?
 
     /// Reads the list, and again what is chosen. Another load that still
-    /// runs is dropped.
+    /// runs is dropped. The model lives as long as its window, so nothing of
+    /// the connection before may stay on the screen or be acted on.
     func load(from source: DatabaseUsersSource?) {
+        if self.source?.place != source?.place { forget() }
         self.source = source
         loading?.cancel()
         reading?.cancel()
         guard let source else {
-            listing = nil
-            (access, tableAccess) = (.none, .none)
+            isLoading = false
             return
         }
         isLoading = true
@@ -78,7 +89,13 @@ final class DatabaseUsersModel {
         }
     }
 
-    func reload() { load(from: source) }
+    private func forget() {
+        listing = nil
+        loadError = nil
+        (access, tableAccess) = (.none, .none)
+        (selection, table) = (nil, nil)
+        filter = ""
+    }
 
     func waitForReads() async {
         await loading?.value
@@ -90,6 +107,16 @@ final class DatabaseUsersModel {
         selection = account
         access = .none
         readChoice()
+    }
+
+    /// Chooses an account that another one's access names, and shows the list
+    /// it is in.
+    func open(_ account: AccountName) {
+        guard let found = listing?.accounts.first(where: { $0.name == account }) else { return }
+        if found.isSystem { showsSystemAccounts = true }
+        show(.accounts)
+        filter = ""
+        select(account)
     }
 
     func select(_ table: TableRef?) {
@@ -124,6 +151,7 @@ final class DatabaseUsersModel {
                 let result = await Self.read { try await source.access(account, listing) }
                 guard let self, !Task.isCancelled else { return }
                 self.access = result
+                self.readAt = Date()
             }
         case .tables:
             guard let table else { return }
@@ -132,6 +160,7 @@ final class DatabaseUsersModel {
                 let result = await Self.read { try await source.tableAccess(table, listing) }
                 guard let self, !Task.isCancelled else { return }
                 self.tableAccess = result
+                self.readAt = Date()
             }
         }
     }
@@ -154,6 +183,11 @@ final class DatabaseUsersModel {
                 && (filter.isEmpty || account.name.text.localizedStandardContains(filter))
         }
         return (shown.filter { $0.name.database == nil }, shown.filter { $0.name.database != nil })
+    }
+
+    /// Who reaches the chosen table, without the accounts the list hides.
+    func shown(_ access: [TableAccess]) -> [TableAccess] {
+        showsSystemAccounts ? access : access.filter { !$0.account.isSystem }
     }
 
     var hiddenSystemCount: Int {

@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverSQLite
 import BerryDriverTestKit
@@ -21,7 +22,7 @@ struct WorkspaceUsersTests {
         let vm = try WorkspaceViewModel(storePath: path)
         let session = Session(
             id: UUID(), profileID: UUID(), isProduction: false,
-            config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
+            config: UserAccessCatalog.config(),
             connection: RecordedConnection(matching: .contains, replies: (transactionIsOpen ? [] : [.noTransactionIsOpen(.postgres)]) + replies),
             capabilities: Capabilities(transactions: true, userManagement: true), dialect: PostgresDialect(),
             driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: true
@@ -37,7 +38,7 @@ struct WorkspaceUsersTests {
     @Test func listUsersDoesNotRecordHistory() async throws {
         let (vm, session) = try workspace([])
         let side = RecordedConnection(matching: .contains, replies: UserAccessCatalog.postgres)
-        vm.monitorConnections = UserAccessCatalog.connections(to: side)
+        vm.accountConnections = UserAccessCatalog.connections(to: side, named: session.config.name)
         let model = DatabaseUsersModel()
         let recorded = try await HistoryRecorder.statements(of: session, control: "SELECT 1") {
             vm.loadUsers(into: model)
@@ -113,7 +114,7 @@ struct WorkspaceUsersTests {
         let refused = DriverError.queryFailed(message: "role \"app\" cannot be dropped", code: nil)
         let (vm, session) = try workspace([.fails("DROP ROLE", with: refused)], transactionIsOpen: true)
 
-        #expect(await vm.dropUser(username: "app", host: nil) == refused.localizedDescription)
+        #expect(await vm.dropAccount(AccountInfo(AccountName("app"))) == refused.localizedDescription)
 
         #expect(try #require(session.connection as? RecordedConnection).statements == [
             "SAVEPOINT berrydb_apply_1", #"DROP ROLE "app""#,
@@ -129,7 +130,7 @@ struct WorkspaceUsersTests {
             id: UUID(), profileID: nil, isProduction: false,
             config: ConnectionConfig(driver: .mysql, name: "Shop", database: "shop"),
             connection: connection, capabilities: Capabilities(transactions: true, userManagement: true),
-            dialect: TestSQLDialect(transactions: .mysql, dropUser: { username, _ in "DROP USER \(username)" }),
+            dialect: MySQLDialect(),
             driverDisplayName: "MySQL", tunnel: nil, recordHistory: false
         )
         vm.session = session
@@ -137,11 +138,33 @@ struct WorkspaceUsersTests {
         #expect(await TransactionController(session: session).begin(session: session))
 
         let prompter = Prompter(approves: true)
-        let message = await vm.dropUser(username: "app", host: nil, presenter: prompter)
+        let message = await vm.dropAccount(AccountInfo(AccountName("app", host: "%")), presenter: prompter)
 
         #expect(message == writeFailureMessage(OpenTransactionRefusal.schemaChange))
         #expect(prompter.levels.isEmpty)
-        #expect(!connection.statements.contains("DROP USER app"))
+        #expect(!connection.statements.contains { $0.hasPrefix("DROP USER") })
+    }
+
+    /// A role of MariaDB is dropped as one: its empty host must not become
+    /// the account of the same name at `%`. An account the server keeps is
+    /// not dropped at all.
+    @Test func theDroppedAccountIsTheChosenOne() async throws {
+        let vm = try WorkspaceViewModel(storePath: NSTemporaryDirectory() + "berry-users-\(UUID().uuidString).sqlite")
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql)])
+        vm.session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .mysql, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: true, userManagement: true), dialect: MySQLDialect(),
+            driverDisplayName: "MariaDB", tunnel: nil, recordHistory: false
+        )
+        let staff = AccountInfo(AccountName("staff", host: ""), kind: .role, canSignIn: false)
+        let prompter = Prompter(approves: true)
+        #expect(await vm.dropAccount(staff, presenter: prompter) == nil)
+        #expect(prompter.levels == [.typedConfirm(objectName: "staff", reason: .dropAccount)])
+        #expect(connection.statements.filter { $0.hasPrefix("DROP") } == ["DROP ROLE `staff`"])
+
+        let kept = AccountInfo(AccountName("mysql.sys", host: "localhost"), isSystem: true, isPermanent: true)
+        #expect(await vm.dropAccount(kept, presenter: prompter) != nil)
+        #expect(connection.statements.filter { $0.hasPrefix("DROP") }.count == 1)
     }
 
     private final class Prompter: WritePrompter, @unchecked Sendable {

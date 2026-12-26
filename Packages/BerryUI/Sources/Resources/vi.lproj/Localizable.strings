@@ -1425,6 +1425,27 @@
 "Object" = "Đối tượng";
 "Privileges" = "Quyền";
 "Source" = "Nguồn";
+"Drop Role" = "Xóa vai trò";
+"Who Can Reach This?" = "Ai truy cập được?";
+"Show %@" = "Hiện %@";
+"%lld more like every account" = "%lld tài khoản khác như mọi tài khoản";
+"It can act as this account, with all its rights." = "Có thể thay mặt tài khoản này với mọi quyền của nó.";
+"Not included: default privileges for future tables, row-level security, large objects, foreign servers and the system schemas." = "Không gồm: quyền mặc định cho bảng sau này, bảo mật theo dòng, đối tượng lớn, server ngoài và các schema hệ thống.";
+"Not included: PROXY grants, and what views and routines read with the rights of their definer." = "Không gồm: quyền PROXY, và những gì view và routine đọc bằng quyền của người tạo ra chúng.";
+"Not included: access through Windows and Entra groups, row-level security, and permissions on endpoints, types, assemblies, certificates and keys." = "Không gồm: truy cập qua nhóm Windows và Entra, bảo mật theo dòng, và quyền trên endpoint, kiểu, assembly, chứng chỉ và khóa.";
+"The server keeps this account." = "Server luôn giữ tài khoản này.";
+"It exists only in the database “%@”." = "Chỉ tồn tại trong cơ sở dữ liệu “%@”.";
+"Reaches the files or programs of the server, which can be used to become a superuser." = "Dùng được tệp hoặc chương trình của server, từ đó có thể trở thành superuser.";
+"Also a role for others" = "Cũng là vai trò của tài khoản khác";
+"%@ held on %@" = "%1$@ có trên %2$@";
+"the whole server" = "toàn bộ server";
+"the database “%@”" = "cơ sở dữ liệu “%@”";
+"the schema “%@”" = "schema “%@”";
+"the table “%@”" = "bảng “%@”";
+"Table or view" = "Bảng hoặc view";
+"except some columns: %@" = "trừ một số cột: %@";
+"This account is a superuser. The statements below do not make it one." = "Tài khoản này là superuser. Các câu lệnh dưới đây không cấp quyền đó.";
+"Read at" = "Đọc lúc";
 
 /* follow-up: prepareSend() found nowhere to route a turn (Apple-Intelligence-only access with on-device off, and no real license to fall back to) */
 "Editing needs cloud AI — on-device doesn't support it yet. Add a trial, license, or credit in License settings to edit this message." = "Sửa tin nhắn cần AI đám mây — on-device chưa hỗ trợ. Vào phần License để thêm bản dùng thử, license hoặc nạp tiền, rồi sửa lại tin nhắn này.";

@@ -274,16 +274,6 @@ public struct SQLServerDialect: SQLDialect {
  // MARK: User management — SQL Server logins are server-level
     // (like Postgres roles, not host-scoped like MySQL) — `host` is ignored.
 
-    public func listUsersSQL() -> String? {
-        """
-        SELECT name AS user, NULL AS host, IS_SRVROLEMEMBER('sysadmin', name) AS superuser,
-               CASE WHEN is_disabled = 0 THEN 1 ELSE 0 END AS can_login
-        FROM sys.sql_logins
-        WHERE name NOT LIKE '##%'
-        ORDER BY name
-        """
-    }
-
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
         "CREATE LOGIN \(quoteIdentifier(username)) WITH PASSWORD = \(plainQuotedString(password))"
     }

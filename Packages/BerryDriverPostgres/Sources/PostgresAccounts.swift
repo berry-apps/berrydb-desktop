@@ -1,8 +1,8 @@
 import BerryDriverKit
 
 /// Roles and privileges from the catalogs every role may read, so nothing is
-/// hidden from the reader. Objects of the system catalog are left out: every
-/// role can read them.
+/// hidden from the reader. The objects of the system schemas are left out,
+/// which the view says.
 extension PostgresDialect: AccountReading {
     /// The owner of a schema or of the database holds no right to the tables
     /// in it, and a table in a schema without USAGE cannot be named
@@ -26,9 +26,13 @@ extension PostgresDialect: AccountReading {
     /// reserves it (https://www.postgresql.org/docs/current/sql-createrole.html).
     static let everyone = AccountName("PUBLIC", isEveryone: true)
 
+    /// The role with the identifier 10 is the one `initdb` made, and owns the
+    /// catalog (`BOOTSTRAP_SUPERUSERID` in
+    /// https://github.com/postgres/postgres/blob/master/src/include/catalog/pg_authid.dat).
     public func accounts(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [AccountInfo] {
         let sql = """
-            SELECT rolname AS name, rolsuper AS superuser, rolcanlogin AS can_login, rolname LIKE 'pg\\_%' AS is_system
+            SELECT rolname AS name, rolsuper AS superuser, rolcanlogin AS can_login, rolname LIKE 'pg\\_%' AS is_system,
+                   oid = 10 AS is_first
             FROM pg_roles ORDER BY rolname
             """
         return try await rows(sql, server).compactMap { row in
@@ -36,7 +40,7 @@ extension PostgresDialect: AccountReading {
             let canSignIn = row.flag("can_login")
             return AccountInfo(
                 AccountName(name), kind: canSignIn ? .password : .role, isAdministrator: row.flag("superuser"),
-                canSignIn: canSignIn, isSystem: row.flag("is_system")
+                canSignIn: canSignIn, isSystem: row.flag("is_system"), isPermanent: row.flag("is_system") || row.flag("is_first")
             )
         }
     }
@@ -53,18 +57,22 @@ extension PostgresDialect: AccountReading {
     public func memberships(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [RoleMembership] {
         let isPerMembership = if case .postgres(let version) = scope.product { version >= 160_000 } else { false }
         let sql = """
-            SELECT m.rolname AS member, r.rolname AS role, bool_or(\(isPerMembership ? "a.inherit_option" : "m.rolinherit")) AS active
+            SELECT m.rolname AS member, r.rolname AS role, bool_or(\(isPerMembership ? "a.inherit_option" : "m.rolinherit")) AS active,
+                   bool_or(a.admin_option) AS grantable, \(isPerMembership ? "bool_or(a.set_option)" : "NULL::boolean") AS settable
             FROM pg_auth_members a JOIN pg_roles m ON m.oid = a.member JOIN pg_roles r ON r.oid = a.roleid
             \(isPerMembership ? "WHERE a.inherit_option OR a.set_option" : "")
             GROUP BY m.rolname, r.rolname
             UNION ALL
-            SELECT o.rolname, r.rolname, true
+            SELECT o.rolname, r.rolname, true, false, NULL
             FROM pg_database d JOIN pg_roles o ON o.oid = d.datdba CROSS JOIN pg_roles r
             WHERE d.datname = current_database() AND r.rolname = 'pg_database_owner'
             """
         return try await rows(sql, server).compactMap { row in
             guard let member = row.text("member"), let role = row.text("role") else { return nil }
-            return RoleMembership(AccountName(member), in: AccountName(role), isActive: row.flag("active"))
+            return RoleMembership(
+                AccountName(member), in: AccountName(role), isActive: row.flag("active"), isGrantable: row.flag("grantable"),
+                allowsSetRole: row.text("settable") == nil ? nil : row.flag("settable")
+            )
         }
     }
 
@@ -183,6 +191,7 @@ extension PostgresDialect: AccountReading {
             switch holder.name {
             case "pg_read_all_data": privileges = ["SELECT", "USAGE"]
             case "pg_write_all_data": privileges = ["DELETE", "INSERT", "UPDATE", "USAGE"]
+            case "pg_maintain": privileges = ["MAINTAIN"]
             default: return nil
             }
             return AccessGrant(holder, privileges, on: AccessObject(.database, database: scope.database))
@@ -200,10 +209,11 @@ extension PostgresDialect: AccountReading {
             case .database: return "ALTER DATABASE \(quoteIdentifier(object.database ?? "")) OWNER TO \(holder)"
             case .schema: return "ALTER SCHEMA \(place) OWNER TO \(holder)"
             case .table: return "ALTER TABLE \(place) OWNER TO \(holder)"
-            case .server, .column, .routine: return nil
+            case .server, .column, .routine, .principal: return nil
             }
         }
-        guard !grant.privileges.isEmpty else { return nil }
+        // A predefined role holds its rights without a statement.
+        guard !grant.privileges.isEmpty, !grant.holder.name.hasPrefix("pg_") else { return nil }
         let words = grant.privileges.joined(separator: ", ")
         let option = grant.isGrantable ? " WITH GRANT OPTION" : ""
         switch object.level {
@@ -226,10 +236,29 @@ extension PostgresDialect: AccountReading {
             // (https://www.postgresql.org/docs/11/sql-grant.html).
             let hasProcedures = if case .postgres(let version) = scope.product { version >= 110_000 } else { true }
             return "GRANT \(words) ON \(hasProcedures ? "ROUTINE" : "FUNCTION") \(place)\(object.column ?? "()") TO \(holder)\(option)"
+        case .principal:
+            return nil
         }
     }
 
-    public func statement(for membership: RoleMembership) -> String? {
-        "GRANT \(quoteIdentifier(membership.role.name)) TO \(quoteIdentifier(membership.member.name))"
+    /// Since version 16 a membership says itself whether it inherits, and
+    /// what is not written is taken from the member's attribute
+    /// (https://www.postgresql.org/docs/16/sql-grant.html). The owner of the
+    /// database is in `pg_database_owner` without a statement, and none can
+    /// add a member to it.
+    public func statements(for memberships: [RoleMembership]) -> [String] {
+        memberships.filter { $0.role.name != "pg_database_owner" }.map { membership in
+            let sql = "GRANT \(quoteIdentifier(membership.role.name)) TO \(quoteIdentifier(membership.member.name))"
+            guard let allowsSetRole = membership.allowsSetRole else {
+                return membership.isGrantable ? sql + " WITH ADMIN OPTION" : sql
+            }
+            func word(_ flag: Bool) -> String { flag ? "TRUE" : "FALSE" }
+            let options = "ADMIN \(word(membership.isGrantable)), INHERIT \(word(membership.isActive)), SET \(word(allowsSetRole))"
+            return "\(sql) WITH \(options)"
+        }
+    }
+
+    public func dropStatement(for account: AccountInfo) -> String? {
+        account.isPermanent ? nil : dropUserSQL(username: account.name.name, host: nil)
     }
 }

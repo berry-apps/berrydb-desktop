@@ -66,18 +66,21 @@ public struct AccountInfo: Sendable, Hashable, Identifiable {
     public var canSignIn: Bool
     /// Made by the server for its own work.
     public var isSystem: Bool
+    /// The server does not let anybody drop it.
+    public var isPermanent: Bool
 
     public var id: AccountName { name }
 
     public init(
         _ name: AccountName, kind: Kind = .password, isAdministrator: Bool = false, canSignIn: Bool = true,
-        isSystem: Bool = false
+        isSystem: Bool = false, isPermanent: Bool = false
     ) {
         self.name = name
         self.kind = kind
         self.isAdministrator = isAdministrator
         self.canSignIn = canSignIn
         self.isSystem = isSystem
+        self.isPermanent = isPermanent
     }
 }
 
@@ -88,11 +91,26 @@ public struct RoleMembership: Sendable, Hashable {
     /// False when the member has to ask for the role first, with `SET ROLE`,
     /// before its privileges count.
     public var isActive: Bool
+    /// The member may give the role to others.
+    public var isGrantable: Bool
+    /// The role is active from the member's sign-in on: a default role of
+    /// MySQL and MariaDB.
+    public var isDefault: Bool
+    /// Whether `SET ROLE` lets the member become the role. Nil where a
+    /// membership does not say, which is every engine but PostgreSQL 16 and
+    /// later.
+    public var allowsSetRole: Bool?
 
-    public init(_ member: AccountName, in role: AccountName, isActive: Bool = true) {
+    public init(
+        _ member: AccountName, in role: AccountName, isActive: Bool = true, isGrantable: Bool = false, isDefault: Bool = false,
+        allowsSetRole: Bool? = nil
+    ) {
         self.member = member
         self.role = role
         self.isActive = isActive
+        self.isGrantable = isGrantable
+        self.isDefault = isDefault
+        self.allowsSetRole = allowsSetRole
     }
 }
 
@@ -100,6 +118,9 @@ public struct RoleMembership: Sendable, Hashable {
 public struct AccessObject: Sendable, Hashable {
     public enum Level: Int, Sendable, Hashable, Comparable, CaseIterable {
         case server, database, schema, table, column, routine
+        /// A login, a user or a role that others hold rights on, such as SQL
+        /// Server's IMPERSONATE.
+        case principal
 
         public static func < (one: Level, other: Level) -> Bool { one.rawValue < other.rawValue }
     }
@@ -108,24 +129,25 @@ public struct AccessObject: Sendable, Hashable {
     /// On MySQL and MariaDB the text of the grant, which can hold wildcards.
     public var database: String?
     public var schema: String?
-    /// The table or the routine.
+    /// The table, the routine or the principal.
     public var name: String?
     /// The column, or the arguments of a routine as the engine writes them,
     /// with their parentheses.
     public var column: String?
-    /// `FUNCTION` or `PROCEDURE`, where a grant on a routine has to say which.
-    public var routineKind: String?
+    /// The word a statement needs in front of the name: `FUNCTION` or
+    /// `PROCEDURE`, or the class of a principal, such as `LOGIN`.
+    public var classWord: String?
 
     public init(
         _ level: Level, database: String? = nil, schema: String? = nil, name: String? = nil, column: String? = nil,
-        routineKind: String? = nil
+        classWord: String? = nil
     ) {
         self.level = level
         self.database = database
         self.schema = schema
         self.name = name
         self.column = column
-        self.routineKind = routineKind
+        self.classWord = classWord
     }
 
     public static let server = AccessObject(.server)
@@ -185,6 +207,8 @@ public struct AccessScope: Sendable, Equatable {
     public var missingPrivilege: String?
     /// Principals every account belongs to.
     public var everyone: [AccountName]
+    /// False when an account has to ask for them with `SET ROLE` first.
+    public var everyoneIsActive: Bool
     /// Which server speaks the dialect, for a reader that has to tell.
     public var product: Product
 
@@ -199,13 +223,49 @@ public struct AccessScope: Sendable, Equatable {
 
     public init(
         reader: AccountName, database: String? = nil, missingPrivilege: String? = nil, everyone: [AccountName] = [],
-        product: Product
+        everyoneIsActive: Bool = true, product: Product
     ) {
         self.reader = reader
         self.database = database
         self.missingPrivilege = missingPrivilege
         self.everyone = everyone
+        self.everyoneIsActive = everyoneIsActive
         self.product = product
+    }
+
+    /// Whether a grant on the database `pattern` holds in `database`. On
+    /// MySQL and MariaDB `%` and `_` are wildcards there, and `\` makes one
+    /// an ordinary character
+    /// (https://dev.mysql.com/doc/refman/8.4/en/grant.html#grant-quoting).
+    /// Compared here, since the server's `LIKE` reads the backslash by the
+    /// `sql_mode`.
+    public func covers(_ pattern: String, database: String) -> Bool {
+        let matchesWildcards = switch product {
+        case .mysql(let matches): matches
+        case .mariadb: true
+        case .postgres, .sqlServer, .azureSQLDatabase: false
+        }
+        guard matchesWildcards, pattern.utf8.contains(where: { $0 == UInt8(ascii: "%") || $0 == UInt8(ascii: "_") }) else {
+            return pattern == database
+        }
+        var reached: Set<Int> = [0]
+        let name = Array(database.unicodeScalars)
+        var isEscaped = false
+        for scalar in pattern.unicodeScalars {
+            if scalar == "\\", !isEscaped {
+                isEscaped = true
+                continue
+            }
+            if scalar == "%", !isEscaped {
+                reached = Set((reached.min() ?? name.count + 1)..<(name.count + 1))
+            } else {
+                let isAny = scalar == "_" && !isEscaped
+                reached = Set(reached.filter { $0 < name.count && (isAny || name[$0] == scalar) }.map { $0 + 1 })
+            }
+            if reached.isEmpty { return false }
+            isEscaped = false
+        }
+        return reached.contains(name.count)
     }
 }
 
@@ -221,11 +281,31 @@ public struct AccessRules: Sendable {
     /// privileges. False on PostgreSQL, where it takes `SET ROLE`
     /// (https://www.postgresql.org/docs/current/role-membership.html).
     public var administratorIsInherited: Bool
+    /// What a denial stops.
+    public var denials: Denials
+    /// Privileges that let their holder empty a table with `TRUNCATE`.
+    public var emptiesTables: Set<String>
 
-    public init(owningCovers: Set<AccessObject.Level>, gates: [AccessObject.Level: String] = [:], administratorIsInherited: Bool = true) {
+    public enum Denials: Sendable, Hashable {
+        /// Every grant of the privilege, whoever holds it, and nothing for an
+        /// administrator: SQL Server's DENY.
+        case everyGrant
+        /// The denied holder's own privilege on the whole server, and that of
+        /// an administrator too: MySQL's partial revokes. What a role or a
+        /// grant on the database gives is not touched
+        /// (https://dev.mysql.com/doc/refman/8.4/en/partial-revokes.html).
+        case ownServerGrant
+    }
+
+    public init(
+        owningCovers: Set<AccessObject.Level>, gates: [AccessObject.Level: String] = [:], administratorIsInherited: Bool = true,
+        denials: Denials = .everyGrant, emptiesTables: Set<String> = []
+    ) {
         self.owningCovers = owningCovers
         self.gates = gates
         self.administratorIsInherited = administratorIsInherited
+        self.denials = denials
+        self.emptiesTables = emptiesTables
     }
 }
 
@@ -259,7 +339,13 @@ public protocol AccountReading: SQLDialect {
     /// The statement that makes `grant` again, or nil where the engine has
     /// none. `scope` tells servers of one dialect apart.
     func statement(for grant: AccessGrant, scope: AccessScope) -> String?
-    func statement(for membership: RoleMembership) -> String?
+    /// The statements that make `memberships` again: those of one account
+    /// and, on SQL Server, of its database user.
+    func statements(for memberships: [RoleMembership]) -> [String]
+    /// The statement that drops `account`, or nil for one that this
+    /// statement cannot name: an account of a single database, or one the
+    /// server keeps.
+    func dropStatement(for account: AccountInfo) -> String?
 }
 
 extension AccountReading {

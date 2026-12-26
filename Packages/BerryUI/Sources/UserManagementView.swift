@@ -13,7 +13,7 @@ struct UserManagementView: View {
     /// The tables to choose from, as the sidebar lists them.
     let tables: [TableRef]
     let onReload: () -> Void
-    let onDrop: (_ username: String, _ host: String?) async -> String?
+    let onDrop: (AccountInfo) async -> String?
     let designPreview: (UserDesign) -> [String]
     let designRejection: (UserDesign) -> String?
     let onCreate: (UserDesign) async -> String?
@@ -63,6 +63,7 @@ struct UserManagementView: View {
         HStack {
             Image(systemName: "person.2").accessibilityHidden(true)
             Text(L("Users")).font(.headline)
+            if model.isLoading, model.listing != nil { ProgressView().controlSize(.small) }
             Spacer()
             Button {
                 showCreateSheet = true
@@ -178,16 +179,20 @@ struct UserManagementView: View {
 
     @ViewBuilder
     private func actions(for account: AccountInfo) -> some View {
-        Button(L("Drop User"), role: .destructive) { drop(account) }
-            .disabled(droppingUser != nil || account.name.database != nil)
+        let refusal = UserAccessText.dropRefusal(account)
+        Button(account.kind == .role ? L("Drop Role") : L("Drop User"), role: .destructive) { drop(account) }
+            .disabled(droppingUser != nil || refusal != nil)
             .startsWrite()
+        // A line of a menu is always visible, where a tooltip is not.
+        if let refusal { Text(verbatim: refusal) }
+        ReadOnlyMenuNote()
     }
 
     private func drop(_ account: AccountInfo) {
         guard droppingUser == nil else { return }
         droppingUser = account.name
         Task {
-            dropError = await onDrop(account.name.name, account.name.host.flatMap { $0.isEmpty ? nil : $0 })
+            dropError = await onDrop(account)
             droppingUser = nil
             if dropError == nil { onReload() }
         }
@@ -210,14 +215,19 @@ struct UserManagementView: View {
         switch model.subject {
         case .accounts:
             reading(model.access, hint: L("Choose a user to see what it can do.")) { access in
-                AccountAccessView(access: access) {
+                AccountAccessView(access: access, readAt: model.readAt, open: { model.open($0) }) {
                     (session?.dialect as? any AccountReading).map(access.statements) ?? []
                 }
+                // The filter is for the objects of one account.
+                .id(access.account.name)
             }
         case .tables:
             reading(model.tableAccess, hint: L("Choose a table to see who can reach it.")) { access in
                 if let table = model.table, let scope = model.listing?.scope {
-                    TableAccessView(table: table, access: access, scope: scope)
+                    TableAccessView(
+                        table: table, access: model.shown(access), scope: scope, readAt: model.readAt, open: { model.open($0) }
+                    )
+                    .id(table)
                 }
             }
         }

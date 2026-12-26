@@ -314,12 +314,12 @@ struct PostgresConformanceTests {
             let create = try #require(dialect.createUserSQL(username: username, password: "s3cret!", host: nil))
             try await harness.exec(conn, [create])
 
-            let listSQL = try #require(dialect.listUsersSQL())
+            let listSQL = "SELECT rolname FROM pg_roles"
             let listed = try await harness.drain(conn.execute(listSQL))
             #expect(listed.rows.contains { row in
                 if case .text(username) = row[0] { return true }
                 return false
-            }, "newly created role must appear in listUsersSQL")
+            }, "newly created role must be in pg_roles")
 
             let grant = try #require(dialect.grantSQL(
                 privilege: "CONNECT", on: "berrydb_test", to: username, host: nil
@@ -354,7 +354,7 @@ struct PostgresConformanceTests {
             #expect(!afterDrop.rows.contains { row in
                 if case .text(username) = row[0] { return true }
                 return false
-            }, "dropped role must no longer appear in listUsersSQL")
+            }, "dropped role must be gone from pg_roles")
         } catch {
             await cleanup()
             throw error

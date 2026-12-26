@@ -140,6 +140,118 @@ struct UserAccessResolverTests {
         #expect(resolver.access(to: orders, grants: [schema, granted]).first?.columnVerbs == [])
     }
 
+    /// An object that is listed because of a denial alone still has what its
+    /// schema gives.
+    @Test func aDenialLeavesWhatTheSchemaGives() throws {
+        let resolver = sqlServer([app], [RoleMembership(app.name, in: user)])
+        let grants = [AccessGrant(user, ["INSERT", "SELECT"], on: sales), AccessGrant(user, ["SELECT"], on: orders, kind: .denied)]
+        let table = try #require(resolver.access(of: app, grants: grants).objects.first { $0.object == orders })
+        #expect(table.effective == ["INSERT"])
+        #expect(table.fromAbove.map(\.grant.object) == [sales])
+        #expect(table.fromAbove.map(\.grant.privileges) == [["INSERT"]])
+        #expect(resolver.access(to: orders, grants: grants).first?.verbs == [.insert])
+    }
+
+    /// "read" alone would hide the first thing an audit asks about.
+    @Test func aDeniedColumnIsPartOfTheAnswer() throws {
+        var salary = orders
+        (salary.level, salary.column) = (.column, "salary")
+        let resolver = sqlServer([app], [RoleMembership(app.name, in: user)])
+        let grants = [AccessGrant(user, ["INSERT", "SELECT"], on: orders), AccessGrant(user, ["SELECT"], on: salary, kind: .denied)]
+        let reach = try #require(resolver.access(to: orders, grants: grants).first)
+        #expect(reach.verbs == [.read, .insert])
+        #expect(reach.deniedColumnVerbs == [.read])
+        #expect(resolver.access(of: app, grants: grants).objects.first { $0.object == salary }?.effective == ["INSERT"])
+    }
+
+    @Test func aRightThatEmptiesATableDeletesItsRows() throws {
+        let rules = AccessRules(owningCovers: [], emptiesTables: ["ALTER"])
+        let resolver = AccessResolver(
+            scope: AccessScope(reader: AccountName("sa"), database: "shop", product: .sqlServer), rules: rules, accounts: [app],
+            memberships: [RoleMembership(app.name, in: user)]
+        )
+        let grants = [AccessGrant(user, ["ALTER"], on: orders), AccessGrant(user, ["DELETE"], on: orders, kind: .denied)]
+        #expect(resolver.access(to: orders, grants: grants).first?.verbs == [.delete])
+    }
+
+    // MARK: Restrictions of MySQL
+
+    private func mysql(_ accounts: [AccountInfo], _ memberships: [RoleMembership] = []) -> AccessResolver {
+        AccessResolver(
+            scope: AccessScope(reader: AccountName("root", host: "%"), product: .mysql(matchesWildcards: false)),
+            rules: AccessRules(owningCovers: [], denials: .ownServerGrant, emptiesTables: ["DROP"]), accounts: accounts,
+            memberships: memberships
+        )
+    }
+
+    /// A restriction limits an administrator like anybody else, and leaves
+    /// the privileges it does not name.
+    @Test func aRestrictionLimitsAnAdministrator() throws {
+        let boss = AccountInfo(AccountName("boss", host: "%"), isAdministrator: true)
+        let hr = AccessObject(.database, database: "hr"), staff = AccessObject(.table, database: "hr", name: "staff")
+        let grants = [
+            AccessGrant(boss.name, ["DELETE", "INSERT", "SELECT", "SUPER", "UPDATE"], on: .server),
+            AccessGrant(boss.name, ["SELECT", "UPDATE"], on: hr, kind: .denied),
+        ]
+        let access = mysql([boss]).access(of: boss, grants: grants)
+        #expect(access.administrator == nil)
+        #expect(access.objects.first { $0.object == hr }?.effective == ["DELETE", "INSERT"])
+        #expect(mysql([boss]).access(to: staff, grants: grants).first?.verbs == [.insert, .delete])
+        #expect(mysql([boss]).access(of: boss, grants: [grants[0]]).administrator == .itself)
+    }
+
+    /// It takes the holder's privilege on the whole server away, not what a
+    /// role or a grant inside the database gives.
+    @Test func aRestrictionLeavesOtherWays() throws {
+        let one = AccountInfo(AccountName("one", host: "%")), two = AccountInfo(AccountName("two", host: "%"))
+        let readers = AccountName("readers", host: "%")
+        let staff = AccessObject(.table, database: "hr", name: "staff"), hr = AccessObject(.database, database: "hr")
+        var grants = [AccessGrant(one.name, ["SELECT"], on: staff), AccessGrant(readers, ["SELECT"], on: .server)]
+        for name in [one.name, two.name] {
+            grants.append(AccessGrant(name, ["SELECT"], on: .server))
+            grants.append(AccessGrant(name, ["SELECT"], on: hr, kind: .denied))
+        }
+        let resolver = mysql([one, two], [RoleMembership(two.name, in: readers)])
+        #expect(resolver.access(to: staff, grants: grants).map(\.verbs) == [[.read], [.read]])
+        #expect(mysql([two]).access(to: staff, grants: grants).map(\.verbs) == [[]])
+    }
+
+    /// The database of a grant is a pattern in the view of one account too.
+    @Test func aPatternReachesTheTablesOfItsDatabases() throws {
+        let resolver = AccessResolver(
+            scope: AccessScope(reader: AccountName("root", host: "%"), product: .mysql(matchesWildcards: true)),
+            rules: AccessRules(owningCovers: []), accounts: [app], memberships: []
+        )
+        let table = AccessObject(.table, database: "shop_1", name: "orders")
+        let access = resolver.access(of: app, grants: [
+            AccessGrant(app.name, ["SELECT"], on: AccessObject(.database, database: "shop%")), AccessGrant(app.name, ["INSERT"], on: table),
+        ])
+        #expect(access.objects.first { $0.object == table }?.effective == ["INSERT", "SELECT"])
+    }
+
+    /// An account that can sign in is a role for those it was granted to.
+    @Test func membersAreListedWhateverTheKind() {
+        let group = AccountInfo(AccountName("group"))
+        let resolver = postgres([app, group], [RoleMembership(app.name, in: group.name)])
+        #expect(resolver.access(of: group, grants: []).members.map(\.path) == [[app.name]])
+    }
+
+    /// A superuser role cannot be reached by a membership that does not
+    /// allow `SET ROLE`, however it is inherited.
+    @Test func becomingASuperuserTakesSetRoleAtEachStep() {
+        let admins = role("admins", isAdministrator: true), staff = role("staff")
+        func resolver(_ first: Bool?, _ second: Bool?) -> AccessResolver {
+            postgres([app, admins, staff], [
+                RoleMembership(app.name, in: staff.name, allowsSetRole: first),
+                RoleMembership(staff.name, in: admins.name, allowsSetRole: second),
+            ])
+        }
+        #expect(resolver(true, true).access(of: app, grants: []).administrator == .possible([staff.name, admins.name]))
+        #expect(resolver(nil, nil).access(of: app, grants: []).administrator == .possible([staff.name, admins.name]))
+        #expect(resolver(true, false).access(of: app, grants: []).administrator == nil)
+        #expect(resolver(false, true).access(of: app, grants: []).administrator == nil)
+    }
+
     @Test func anOwnerIsNotDenied() throws {
         let resolver = sqlServer([app], [RoleMembership(app.name, in: user)])
         let grants = [
@@ -157,14 +269,23 @@ struct UserAccessResolverTests {
         #expect(AccountName("app", host: "%") != AccountName("app", host: "localhost"))
     }
 
-    /// Ten thousand objects for one account are weighed in one pass over
-    /// each: the work does not multiply.
-    @Test func manyObjectsKeepTheirOwnEntries() {
-        let grants = openGates + (0..<10_000).map {
-            AccessGrant(app.name, ["SELECT"], on: AccessObject(.table, database: "shop", schema: "sales", name: "t\($0)"))
+    /// Each of ten thousand objects is weighed against those above it alone,
+    /// also when there is a denial.
+    @Test(arguments: [false, true])
+    func manyObjectsKeepTheirOwnEntries(withDenial: Bool) {
+        var grants = openGates
+        for number in 0..<10_000 {
+            let table = AccessObject(.table, database: "shop", schema: "sales", name: "t\(number)")
+            grants.append(AccessGrant(app.name, ["SELECT"], on: table))
+        }
+        if withDenial {
+            let one = AccessObject(.table, database: "shop", schema: "sales", name: "t0")
+            grants.append(AccessGrant(app.name, ["SELECT"], on: one, kind: .denied))
         }
         let access = postgres([app], []).access(of: app, grants: grants)
         #expect(access.objects.count == 10_002)
-        #expect(access.objects.allSatisfy { $0.entries.count == 1 && $0.missingGate == nil })
+        #expect(access.objects.allSatisfy { $0.missingGate == nil })
+        let readable = access.objects.filter { $0.effective == ["SELECT"] }
+        #expect(readable.count == (withDenial ? 9_999 : 10_000))
     }
 }

@@ -260,6 +260,8 @@ Table alteration on MySQL
 Table alteration on Postgres
 Table alteration on SQL Server
 TLS through an SSH tunnel
+User access on real servers
+User access on SQL Server
 User grants on real servers
 User passwords in history on real servers
 Whole foreign keys on libSQL
