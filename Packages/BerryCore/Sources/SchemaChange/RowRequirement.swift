@@ -187,7 +187,10 @@ private struct RowQueryWriter {
         switch affinity {
         case .number: condition = rewritten(as: "NUMERIC")
         case .real:
-            let isRounded = "typeof(\(value)) = 'integer' AND CAST(CAST(\(value) AS REAL) AS INTEGER) <> \(value)"
+            // Not cast back to an integer, which stops at the largest one:
+            // 9223372036854775807 would come back as itself, and the
+            // column holds 9223372036854775808 (tried with SQLite 3.54.0).
+            let isRounded = "typeof(\(value)) = 'integer' AND CAST(\(value) AS REAL) <> \(value)"
             condition = "(\(isRounded)) OR (\(rewritten(as: "REAL")))"
         case .text: condition = "typeof(\(value)) = 'real' AND CAST(\(text) AS REAL) <> \(value)"
         case .blob: return nil

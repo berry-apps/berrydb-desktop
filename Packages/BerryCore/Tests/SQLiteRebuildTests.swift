@@ -267,6 +267,26 @@ struct SQLiteRebuildTests {
         }
     }
 
+    /// REAL holds a whole number up to 2^53, and only some above it.
+    @Test(arguments: [
+        ("5", true), ("9007199254740992", true), ("-9223372036854775808", true),
+        ("9007199254740993", false), ("9223372036854775807", false),
+    ])
+    func aNumberThatRealWouldRoundIsRefused(number: String, isKept: Bool) async throws {
+        let table = "CREATE TABLE users (id INTEGER, name TEXT, PRIMARY KEY (id, name))"
+        try await onFile([table, "INSERT INTO users VALUES (\(number), 'a')"]) { fixture, _ in
+            let change = try await alteration(fixture, of: Self.users) { design in try update("id", in: &design) { $0.type = "REAL" } }
+            if isKept {
+                try await change.apply(on: fixture.session)
+            } else {
+                let error = try await #require(throws: RowsInTheWayError.self) { try await change.apply(on: fixture.session) }
+                #expect(error.requirement.rule == .sameKey(column: "id", isRowNumber: false))
+            }
+            let kept = try await fixture.rows("SELECT typeof(id) FROM users WHERE id = \(number)")
+            #expect(kept == [[.text(isKept ? "real" : "integer")]])
+        }
+    }
+
     /// The column was the number before, so there is nothing to ask.
     @Test func aNumberedTableIsNotAskedAgain() async throws {
         try await onFile { fixture, _ in
