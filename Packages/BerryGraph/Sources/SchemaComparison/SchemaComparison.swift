@@ -480,11 +480,14 @@ private struct Matching {
         }
         var rules: [TableRuleChange] = []
         if let oldRules, let newRules {
+            let ignoresCase = settings.ignored.contains(.nameCase)
+            var nameCase = TableRuleChange.NameCase.counts
+            if takesCasesForOne { nameCase = ignoresCase ? .ignored : .listed }
             let all = TableRuleChange.all(
                 from: oldRules, to: newRules, names: !settings.ignored.contains(.names), comments: !settings.ignored.contains(.comments),
                 validity: true, options: true, made: (source.serverNames(of: one), target.serverNames(of: other)),
                 readsBackslashes: source.engine.readsBackslashes,
-                nameCase: !takesCasesForOne ? .counts : settings.ignored.contains(.nameCase) ? .ignored : .listed
+                nameCase: nameCase
             )
             let oneSided = Set((definition?.columnsAdded ?? []) + (definition?.columnsRemoved ?? []))
             // A column that is on one side only is reported as such.

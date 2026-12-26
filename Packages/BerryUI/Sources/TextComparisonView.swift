@@ -15,7 +15,9 @@ struct TextComparisonView: View, Equatable {
     /// With `equatable()` the texts are compared once, not at each redraw of
     /// what is around them.
     nonisolated static func == (one: Self, other: Self) -> Bool {
-        one.before == other.before && one.after == other.after && one.marksAlike == other.marksAlike && one.beforeTitle == other.beforeTitle && one.afterTitle == other.afterTitle
+        guard one.before == other.before, one.after == other.after else { return false }
+        guard one.beforeTitle == other.beforeTitle, one.afterTitle == other.afterTitle else { return false }
+        return one.marksAlike == other.marksAlike
     }
 
     var body: some View {
