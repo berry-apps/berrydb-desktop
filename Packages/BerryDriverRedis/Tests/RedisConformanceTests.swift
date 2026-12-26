@@ -343,6 +343,30 @@ struct RedisConformanceTests {
         await conn.close()
     }
 
+    /// A thousand of these would be a gigabyte.
+    @Test func aListOfLargeItemsComesInSmallParts() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key: KeyValueBytes = "berry:conformance:large-items:\(UUID().uuidString)"
+        let script: KeyValueBytes = "for i = 1, 24 do redis.call('RPUSH', KEYS[1], i .. string.rep('x', 1048576)) end"
+        try await seed(["EVAL", script, "1", key])
+        var items: [KeyValueBytes] = []
+        var next: String?
+        for part in 0..<24 {
+            let page = try await conn.page(key, after: next)
+            guard case .list(let found) = page.value else { Issue.record("no list"); break }
+            #expect(!found.isEmpty && found.count < 12, "part \(part)")
+            items += found
+            next = page.next
+            if next == nil { break }
+        }
+        #expect(next == nil)
+        #expect(items.count == 24)
+        #expect(Set(items).count == 24)
+        try await conn.write(.delete(key: key))
+        await conn.close()
+    }
+
     /// Equal elements stay, before and after the chosen one.
     @Test func removingAListElementLeavesItsEquals() async throws {
         guard #available(macOS 15, *) else { return }

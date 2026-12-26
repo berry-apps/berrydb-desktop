@@ -14,6 +14,14 @@ struct RedisAnswerTests {
         #expect(RedisConnection.keyType(named: nil) == KeyValueType.none)
     }
 
+    @Test func aPartOfLargeMembersHasFewerOfThem() {
+        guard #available(macOS 15, *) else { return }
+        let part = RedisConnection.maxCollectionBytes
+        #expect(RedisConnection.membersAtOnce(size: part * 10, total: 100) == 10)
+        #expect(RedisConnection.membersAtOnce(size: part * 10, total: 10_000_000) == RedisConnection.maxCollectionMembers)
+        #expect(RedisConnection.membersAtOnce(size: part * 10, total: 1) == 1, "one is always read")
+    }
+
     /// Only a server that does not know the command has no expiry for fields.
     @Test(arguments: [
         ("ERR unknown command 'HPEXPIRETIME', with args beginning with: 'h' 'FIELDS' '1' 'f' ", true),

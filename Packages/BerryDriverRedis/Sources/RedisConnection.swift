@@ -104,7 +104,10 @@ public actor RedisConnection: KeyValueConnection {
     /// never buffered: batches of 500-1000. A hash, list, set, sorted set or
     /// stream can hold millions of entries in real Redis usage, so each one
     /// comes in parts of this size, and the reader asks for the next.
-    private static let maxCollectionMembers = 1000
+    static let maxCollectionMembers = 1000
+    /// What the members of one part may take together, as far as the server
+    /// can estimate it: a thousand can be a thousand files.
+    static let maxCollectionBytes = 8 << 20
     /// A string above this many bytes is not loaded without being asked for,
     /// and shows only its first `shownOfLongString`.
     static let maxStringUnasked = 1 << 20
@@ -154,10 +157,14 @@ public actor RedisConnection: KeyValueConnection {
     }
 
     private static func page(_ key: KeyValueBytes, after next: String?, on connection: RedisPool.Lease) async throws -> KeyValuePage {
-        let batch = KeyValueBytes(String(Self.maxCollectionMembers))
+        let about = await connection.results(of: [["TYPE", key], ["MEMORY", "USAGE", key]])
+        let type = Self.keyType(named: try about[0].get().text)
+        // A login can lack the right to ask for the size.
+        let size = (try? about[1].get())?.integer
+        let limit = try await Self.membersAtOnce(of: key, type, taking: size, on: connection)
+        let batch = KeyValueBytes(String(limit))
         let cursor = KeyValueBytes(next ?? "0")
         let count: KeyValueBytes, read: [KeyValueBytes]
-        let type = Self.keyType(named: try await connection.send(["TYPE", key]).text)
         switch type {
         case .none, .unknown:
             return KeyValuePage(value: .none)
@@ -176,7 +183,7 @@ public actor RedisConnection: KeyValueConnection {
         case .list:
             let start = Int(next ?? "0") ?? 0
             count = "LLEN"
-            read = ["LRANGE", key, KeyValueBytes(String(start)), KeyValueBytes(String(start + Self.maxCollectionMembers - 1))]
+            read = ["LRANGE", key, KeyValueBytes(String(start)), KeyValueBytes(String(start + limit - 1))]
         case .stream:
             (count, read) = ("XLEN", ["XRANGE", key, KeyValueBytes(next ?? "-"), "+", "COUNT", batch])
         }
@@ -215,9 +222,33 @@ public actor RedisConnection: KeyValueConnection {
                 guard let id = entry.items.first?.text else { return nil }
                 return KeyValueStreamEntry(id: id, fields: Self.fields(in: entry.items.last?.items ?? []))
             }
-            let isFull = entries.count == Self.maxCollectionMembers
+            let isFull = entries.count == limit
             return page(.stream(entries), next: isFull ? entries.last.flatMap { Self.streamID(after: $0.id) } : nil)
         }
+    }
+
+    /// How many members a part has. Only a value that is large is counted
+    /// first, which takes one more round trip.
+    private static func membersAtOnce(
+        of key: KeyValueBytes, _ type: KeyValueType, taking size: Int?, on connection: RedisPool.Lease
+    ) async throws -> Int {
+        guard let size, size > maxCollectionBytes else { return maxCollectionMembers }
+        let count: KeyValueBytes
+        switch type {
+        case .hash: count = "HLEN"
+        case .set: count = "SCARD"
+        case .sortedSet: count = "ZCARD"
+        case .list: count = "LLEN"
+        case .stream: count = "XLEN"
+        case .string, .none, .unknown, .other: return maxCollectionMembers
+        }
+        guard let total = try await connection.send([count, key]).integer, total > 0 else { return maxCollectionMembers }
+        return membersAtOnce(size: size, total: total)
+    }
+
+    static func membersAtOnce(size: Int, total: Int) -> Int {
+        let fitting = Double(maxCollectionBytes) / Double(size) * Double(total)
+        return max(Int(min(fitting, Double(maxCollectionMembers))), 1)
     }
 
     /// Names and values in turn, as the older protocol lists them.
