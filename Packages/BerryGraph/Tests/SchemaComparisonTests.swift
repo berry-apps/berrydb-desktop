@@ -537,6 +537,15 @@ struct SchemaComparisonTests {
         other.isValidated = false
         #expect(facts(try difference(TableRules(constraints: [check]), TableRules(constraints: [other])).rules.first) == ["validated"])
 
+        // As PostgreSQL and SQL Server tell it, which always know it.
+        var valid = check
+        valid.isValidated = true
+        #expect(facts(try difference(TableRules(constraints: [valid]), TableRules(constraints: [other])).rules.first) == ["validated"])
+        #expect(facts(try difference(TableRules(constraints: [other]), TableRules(constraints: [valid])).rules.first) == ["validated"])
+        #expect(try compare(
+            [Compared.table("t", plain, rules: TableRules(constraints: [check]))], [Compared.table("t", plain, rules: TableRules(constraints: [valid]))]
+        ).isClean)
+
         let index = TableRules.Index(name: "i", method: "btree", isUnique: false, parts: [.init("a")])
         var partial = index
         partial.filter = "(a IS NOT NULL)"
@@ -551,6 +560,23 @@ struct SchemaComparisonTests {
         comment = TableRules.Column(name: "a")
         comment.collation = "C"
         #expect(facts(try difference(TableRules(), TableRules(columns: [comment])).rules.first) == ["collation"])
+    }
+
+    /// PostgreSQL does not say whether a foreign key holds for all rows while
+    /// its triggers are off.
+    @Test func aForeignKeyThatWasNotValidatedIsListedBesideAnUnknownOne() throws {
+        func side(_ isValidated: Bool?) -> [SchemaSnapshot.Object] {
+            let key = TableRules.ForeignKey(ForeignKeyConstraint(
+                source: TableRef(database: "public", name: "t"), target: TableRef(database: "public", name: "p"), name: "k", ordinal: 0,
+                pairs: [.init(column: "a", referencedColumn: "id")], onDelete: .noAction, onUpdate: .noAction,
+                isEnforced: false, isValidated: isValidated
+            ))
+            return [Compared.table("t", [Compared.column("a")], rules: TableRules(foreignKeys: [key]))]
+        }
+        for (one, other) in [(Bool?.none, Bool?.some(false)), (.some(false), .none)] {
+            #expect(facts(try compare(side(one), side(other)).entries.first?.rules.first) == ["validated"])
+        }
+        #expect(try compare(side(nil), side(true)).isClean)
     }
 
     /// What decides which rows a table takes or a view shows, on each engine.

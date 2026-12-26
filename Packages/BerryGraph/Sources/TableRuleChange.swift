@@ -57,7 +57,9 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// those of the table or view. In one database an unused index is mostly
     /// one that is being built, and rules stored by an earlier version of the
     /// app have no options. `made` has the names each server chose: two of
-    /// them are no difference, and are given beside another one. `options`
+    /// them are no difference, and are given beside another one. `validity` tells
+    /// what the server does not use, enforce or has not validated, also beside
+    /// a side that does not know it. `options`
     /// also takes in the type of a column that only the rules have.
     /// `readsBackslashes` is for the queries of MySQL and MariaDB, as in
     /// `CatalogToken`, and `nameCase` for names the engine takes for one,
@@ -69,12 +71,12 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         folded: @escaping (String) -> String = { $0.lowercased() }
     ) -> [TableRuleChange] {
         func constraints(_ rules: TableRules, _ names: ServerNames) -> [Item] {
-            rules.constraints.map { Item($0).named(names.constraints) }
+            rules.constraints.map { Item($0).named(names.constraints, tellsOff: validity) }
         }
         func indexes(_ rules: TableRules, _ names: ServerNames) -> [Item] {
-            rules.indexes.map { Item($0, validity: validity).named(names.constraints) }
+            rules.indexes.map { Item($0, validity: validity).named(names.constraints, tellsOff: validity) }
         }
-        func keys(_ rules: TableRules, _ names: ServerNames) -> [Item] { rules.foreignKeys.map { Item($0).named(names.foreignKeys) } }
+        func keys(_ rules: TableRules, _ names: ServerNames) -> [Item] { rules.foreignKeys.map { Item($0).named(names.foreignKeys, tellsOff: validity) } }
         let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
         var changes: [TableRuleChange] = []
         if !hidden.contains("constraints") {
@@ -208,6 +210,7 @@ private struct Item {
     /// The name it is found by on the other side.
     private(set) var pairing: String?
     private(set) var isNamedByServer = false
+    private var tellsOff = false
     var relation: String?
     /// What makes it another item than its neighbours, apart from its name.
     let shape: String
@@ -220,6 +223,8 @@ private struct Item {
     /// Nil in these also means that the engine has nothing of the kind, which
     /// is not worth a word.
     private static let quiet: Set<String> = ["enforced", "validated", "method", "valid"]
+
+    private static let states: Set<String> = ["enforced", "validated"]
 
     init(_ constraint: TableRules.Constraint) {
         part = switch constraint.kind {
@@ -276,9 +281,13 @@ private struct Item {
         unknown = Self.unknown(column.unknown, in: facts)
     }
 
-    /// - Parameter made: the names the server chose, as in `ServerNames`.
-    func named(_ made: [String: String]) -> Item {
+    /// - Parameters:
+    ///   - made: the names the server chose, as in `ServerNames`.
+    ///   - tellsOff: whether "not enforced" and "not validated" are told
+    ///     beside a side that does not know it.
+    func named(_ made: [String: String], tellsOff: Bool) -> Item {
         var item = self
+        item.tellsOff = tellsOff
         item.pairing = ServerNames.pairing(name, made)
         item.isNamedByServer = name.map { made[$0] != nil } ?? false
         return item
@@ -297,8 +306,9 @@ private struct Item {
 
     func change(from old: Item) -> TableRuleChange? {
         let differing: [Fact] = zip(old.facts, facts).compactMap { before, after in
-            guard before.value != after.value, !old.unknown.contains(before.name) else { return nil }
-            let isUnreadable = unknown.contains(after.name)
+            let isOff = tellsOff && Self.states.contains(after.name) && (before.value == "false" || after.value == "false")
+            guard before.value != after.value, isOff || !old.unknown.contains(before.name) else { return nil }
+            let isUnreadable = !isOff && unknown.contains(after.name)
             if isUnreadable, Self.quiet.contains(after.name) { return nil }
             return Fact(
                 name: after.name, before: before.value, after: after.value, isUnreadable: isUnreadable ? true : nil,
