@@ -374,6 +374,36 @@ struct SchemaDesignSQLiteTests {
         }
     }
 
+    /// Two alterations that wait while another one has turned the setting off
+    /// must not take that for what they have to leave behind.
+    @Test func alterationsThatWaitLeaveTheSettingAsItWas() async throws {
+        try await withTables { fixture, users in
+            let session = fixture.session
+            let child = try await TableDesign.load(TableRef(name: "c"), from: session.connection.introspector)
+            var (renamed, renamedChild) = (users, child)
+            renamed.columns[1].name = "label"
+            renamedChild.columns[0].name = "owner"
+            let alterations = [
+                TableAlteration(original: users, edited: renamed, driver: .sqlite),
+                TableAlteration(original: child, edited: renamedChild, driver: .sqlite),
+            ]
+            let waiting = try await session.alone(for: .schemaChange) {
+                try await fixture.rows("PRAGMA legacy_alter_table = OFF")
+                // Detached, since a plain task would belong to this turn.
+                let tasks = alterations.map { alteration in
+                    Task.detached { try await alteration.apply(on: session) }
+                }
+                try await session.gate.untilQueued(2)
+                try await fixture.rows("PRAGMA legacy_alter_table = ON")
+                return tasks
+            }
+            for task in waiting { _ = try await task.value }
+            #expect(try await fixture.detail(TableRef(name: "usr")).columns.map(\.name) == ["id", "label"])
+            #expect(try await fixture.detail(TableRef(name: "c")).columns.map(\.name) == ["owner"])
+            #expect(try await fixture.rows("PRAGMA legacy_alter_table") == [[.int(1)]])
+        }
+    }
+
     @Test func aFailureLeavesAllTablesAndTheSettingAsTheyWere() async throws {
         try await withTables { fixture, original in
             try await fixture.rows("PRAGMA legacy_alter_table = ON")
