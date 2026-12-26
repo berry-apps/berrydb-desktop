@@ -70,6 +70,16 @@ public struct SchemaComparison: Sendable, Equatable {
         public let fact: String?
     }
 
+    /// A type or function in the schema of one side that the other side names
+    /// too, where both sides say the same: `public.citext` in `public` and in
+    /// `tenant1`. Whether the other side has one of its own is not known.
+    public struct SharedName: Sendable, Hashable {
+        /// The side in whose schema it is.
+        public let side: Side
+        /// With the schema.
+        public let name: String
+    }
+
     public enum Outcome: String, Sendable, CaseIterable {
         case onlyInSource, onlyInTarget, different
         /// No difference was found, and something could not be compared.
@@ -89,6 +99,7 @@ public struct SchemaComparison: Sendable, Equatable {
         public let gaps: [Gap]
         /// Renames to offer, with this entry's table as the one in the source.
         public let suggestions: [Rename]
+        public var shared: Set<SharedName> = []
 
         public func object(_ side: Side) -> SchemaSnapshot.Object? { side == .source ? source : target }
 
@@ -119,7 +130,7 @@ public struct SchemaComparison: Sendable, Equatable {
     public let entries: [Entry]
     /// The schemas of different names that were compared with each other.
     public let schemaPair: SchemaPair?
-    private let spellings: [Side: ComparableSpelling]
+    private let spelling: ComparablePair
 
     public struct SchemaPair: Sendable, Equatable {
         public let source: String
@@ -136,10 +147,13 @@ public struct SchemaComparison: Sendable, Equatable {
     /// that is called otherwise on the other side, and under the names of the
     /// source.
     public func compared(_ entry: Entry, on side: Side) -> SchemaSnapshot.Object? {
-        guard let object = entry.object(side), let spelling = spellings[side] else { return nil }
+        guard let object = entry.object(side) else { return nil }
+        let definitions = spelling.definitions(entry.source, entry.target, without: .init())
+        let rules = spelling.rules(entry.source, entry.target)
+        let isSource = side == .source
         return SchemaSnapshot.Object(
-            key: object.key, definition: spelling.definition(object, without: .init()), rules: spelling.rules(object),
-            unread: object.unread
+            key: object.key, definition: isSource ? definitions.source : definitions.target,
+            rules: isSource ? rules.source : rules.target, unread: object.unread
         )
     }
 
@@ -151,8 +165,8 @@ public struct SchemaComparison: Sendable, Equatable {
         guard source.engine == target.engine else { throw Failure.differentEngines(source.engine, target.engine) }
         let pair = Self.pair(source, target, settings)
         schemaPair = pair
-        let matching = Matching(target, pair: pair, settings: settings)
-        spellings = [.source: matching.source, .target: matching.target]
+        let matching = Matching(source, target, pair: pair, settings: settings)
+        spelling = matching.spelling
         var targets = Dictionary(
             target.objects.map { (matching.place(ofTarget: $0.key), $0) }, uniquingKeysWith: { first, _ in first }
         )
@@ -197,15 +211,21 @@ private struct Matching {
 
     let pair: Comparison.SchemaPair?
     let settings: Comparison.Settings
-    let source: ComparableSpelling
-    let target: ComparableSpelling
+    let spelling: ComparablePair
 
-    init(_ snapshot: SchemaSnapshot, pair: Comparison.SchemaPair?, settings: Comparison.Settings) {
-        let engine = snapshot.engine
+    private var source: ComparableSpelling { spelling.source }
+    private var target: ComparableSpelling { spelling.target }
+
+    init(_ one: SchemaSnapshot, _ snapshot: SchemaSnapshot, pair: Comparison.SchemaPair?, settings: Comparison.Settings) {
         self.pair = pair
         self.settings = settings
-        source = ComparableSpelling(engine: engine, ignored: settings.ignored, ownSchema: pair?.source)
-        var target = ComparableSpelling(engine: engine, ignored: settings.ignored, ownSchema: pair?.target)
+        func own(_ schema: String?, in snapshot: SchemaSnapshot) -> ComparableSpelling {
+            var side = ComparableSpelling(engine: snapshot.engine, ignored: settings.ignored, ownSchema: schema)
+            guard let schema else { return side }
+            side.ownObjects = Set(snapshot.objects.filter { $0.key.database == schema }.map { $0.key.name.lowercased() })
+            return side
+        }
+        var target = own(pair?.target, in: snapshot)
         func schema(_ rename: Comparison.Rename) -> String? { rename.schema == pair?.source ? pair?.target ?? rename.schema : rename.schema }
         let renames = Self.applicable(settings.renames, to: snapshot, schema)
         let tables = renames.filter { $0.column == nil }
@@ -215,7 +235,7 @@ private struct Matching {
             let table = tables.first { $0.schema == rename.schema && $0.table == rename.table }?.target ?? rename.table
             return ComparableSpelling.ColumnRename(schema: schema(rename), table: table, here: rename.target, name: column)
         }
-        self.target = target
+        spelling = ComparablePair(source: own(pair?.source, in: one), target: target)
     }
 
     /// Without the renames that no longer fit the target. One to a name that
@@ -264,17 +284,17 @@ private struct Matching {
         let id = one?.key ?? other?.key ?? SchemaObjectKey(database: nil, name: "", kind: "table")
         func make(
             _ outcome: Comparison.Outcome, _ definition: SchemaDefinitionDiff? = nil, _ rules: [TableRuleChange] = [],
-            _ suggestions: [Comparison.Rename] = []
+            _ suggestions: [Comparison.Rename] = [], _ shared: Set<Comparison.SharedName> = []
         ) -> Comparison.Entry {
             Comparison.Entry(
                 id: id, source: one, target: other, outcome: outcome, definition: definition, rules: rules, gaps: gaps,
-                suggestions: suggestions
+                suggestions: suggestions, shared: shared
             )
         }
         guard let one else { return make(.onlyInTarget) }
         guard let other else { return make(.onlyInSource) }
 
-        let (oldRules, newRules) = (source.rules(one), target.rules(other))
+        let (oldRules, newRules, sharedByRules) = spelling.rules(one, other)
         var covered = ComparableSpelling.Covered()
         if let oldRules, let newRules {
             covered.indexes = true
@@ -283,7 +303,8 @@ private struct Matching {
         }
         var definition: SchemaDefinitionDiff?
         var suggestions: [Comparison.Rename] = []
-        if let old = source.definition(one, without: covered), let new = target.definition(other, without: covered) {
+        let spelled = spelling.definitions(one, other, without: covered)
+        if let old = spelled.source, let new = spelled.target {
             let diff = SchemaDefinition.diff(from: old, to: new).ignoringOrder(settings.ignored.contains(.columnOrder))
             if !diff.isEmpty { definition = diff }
             suggestions = columnRenames(in: diff, old, new, of: one.key)
@@ -300,7 +321,7 @@ private struct Matching {
         }
         let isDifferent = definition != nil || !rules.isEmpty
         let unchanged: Comparison.Outcome = gaps.isEmpty ? .equal : .notCompared
-        return make(isDifferent ? .different : unchanged, definition, rules, suggestions)
+        return make(isDifferent ? .different : unchanged, definition, rules, suggestions, sharedByRules.union(spelled.shared))
     }
 
     /// A primary key or unique constraint and the index the server keeps for

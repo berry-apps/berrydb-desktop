@@ -3,18 +3,21 @@ import BerryStore
 import Foundation
 
 /// Brings the definitions of one side to a spelling in which two databases
-/// with the same schema read the same: without the name of a schema that is
-/// called otherwise on the other side, without what the server or the version
-/// adds, and under the names a confirmed rename gives.
+/// with the same schema read the same: without what the server or the version
+/// adds, and under the names a confirmed rename gives. The name of a schema
+/// that is called otherwise on the other side is left to `ComparablePair`,
+/// which sees both.
 ///
 /// Two texts are only made equal where the engine takes them for one. What is
 /// left is reported, so a doubt ends in a difference and not in silence.
 struct ComparableSpelling: Sendable, Equatable {
     let engine: SchemaSnapshot.Engine
     let ignored: Set<SchemaComparison.Ignorable>
-    /// The schema whose name is left out, because its counterpart has
-    /// another one.
+    /// The schema whose counterpart has another name.
     var ownSchema: String?
+    /// The tables and views in it, in lower case: a doubt about the case is
+    /// better a difference than none.
+    var ownObjects: Set<String> = []
     /// The tables that go by another name here, with the name to use.
     var tables: [TableRename] = []
     /// The same for the columns of each table, by the name the table has
@@ -45,7 +48,8 @@ struct ComparableSpelling: Sendable, Equatable {
         var defaults: Set<String> = []
     }
 
-    /// Without what `covered` names.
+    /// Without what `covered` names. Types and defaults are as the server
+    /// wrote them where `ComparablePair` spells them.
     func definition(_ object: SchemaSnapshot.Object, without covered: Covered) -> SchemaDefinition? {
         guard let definition = object.definition else { return nil }
         let names = columnNames(of: object.key)
@@ -53,7 +57,7 @@ struct ComparableSpelling: Sendable, Equatable {
             let name = names[column.name] ?? column.name
             return SchemaDefinition.Column(
                 name: name, type: columnType(column.type), nullable: column.nullable,
-                defaultValue: covered.defaults.contains(name) ? nil : column.defaultValue.map(defaultValue),
+                defaultValue: covered.defaults.contains(name) ? nil : column.defaultValue,
                 primaryKey: !covered.keys && column.primaryKey
             )
         }
@@ -72,8 +76,16 @@ struct ComparableSpelling: Sendable, Equatable {
     /// MySQL gives a text without its quotes, so its spaces belong to the
     /// value
     /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html).
-    private func defaultValue(_ sql: String) -> String { engine == .mysql ? sql : text(sql, columns: [:]) }
+    var defaultsAreSQL: Bool { engine != .mysql }
 
+    /// Whether the type of a column can name a schema.
+    var typesHaveSchemas: Bool { engine == .postgres || engine == .sqlserver }
+
+    /// Whether a collation is an object of a schema.
+    var collationsHaveSchemas: Bool { engine == .postgres }
+
+    /// Its conditions, expressions and query are as the server wrote them;
+    /// `ComparablePair` spells them.
     func rules(_ object: SchemaSnapshot.Object) -> TableRules? {
         guard var rules = object.rules else { return nil }
         let names = columnNames(of: object.key)
@@ -84,18 +96,14 @@ struct ComparableSpelling: Sendable, Equatable {
             let constraint = rules.constraints[place]
             rules.constraints[place].name = constraint.name.map { self.constraint($0, of: object.key.name) }
             rules.constraints[place].columns = constraint.columns.map { $0.map(renamed) }
-            rules.constraints[place].definition = constraint.definition.map { text($0, columns: names) }
         }
         for place in rules.indexes.indices {
             let index = rules.indexes[place]
             rules.indexes[place].name = constraint(index.name, of: object.key.name)
             rules.indexes[place].included = index.included.map { $0.map(renamed) }
-            rules.indexes[place].filter = index.filter.map { text($0, columns: names) }
             rules.indexes[place].parts = index.parts.map { part in
-                let isExpression = part.isExpression == true
-                return TableRules.Index.Part(
-                    isExpression ? text(part.text, columns: names) : renamed(part.text), isExpression: isExpression, options: part.options
-                )
+                guard part.isExpression != true else { return part }
+                return TableRules.Index.Part(renamed(part.text), options: part.options)
             }
         }
         for place in rules.foreignKeys.indices {
@@ -108,7 +116,6 @@ struct ComparableSpelling: Sendable, Equatable {
             rules.foreignKeys[place].referencedTable = key.referencedTable.map { table(schema: key.referencedSchema, $0) }
             if key.referencedSchema == ownSchema { rules.foreignKeys[place].referencedSchema = nil }
         }
-        rules.viewText = rules.viewText.map(query)
         return rules
     }
 
@@ -117,7 +124,7 @@ struct ComparableSpelling: Sendable, Equatable {
         tables.first { $0.here == name && $0.schema == schema }?.name ?? name
     }
 
-    private func columnNames(of table: SchemaObjectKey) -> [String: String] {
+    func columnNames(of table: SchemaObjectKey) -> [String: String] {
         let own = columns.filter { $0.table == table.name && $0.schema == table.database }
         return Dictionary(own.map { ($0.here, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
@@ -145,7 +152,7 @@ struct ComparableSpelling: Sendable, Equatable {
             var facts = TableRules.Column(name: names[column.name] ?? column.name)
             facts.collation = ignored.contains(.collation) ? nil : column.collation.map(Self.collation)
             facts.comment = ignored.contains(.comments) ? nil : column.comment
-            facts.expression = column.expression.map { text($0, columns: names) }
+            facts.expression = column.expression
             facts.generation = column.generation
             facts.identity = column.identity
             facts.onUpdate = column.onUpdate
@@ -183,11 +190,12 @@ struct ComparableSpelling: Sendable, Equatable {
                 of: #"^(tinyint|smallint|mediumint|int|bigint|year)\(\d+\)"#, with: "$1", options: [.regularExpression, .caseInsensitive]
             )
         case .sqlite:
-            return joined(CatalogToken.all(in: type).map { token in
-                (kind: token.kind, text: token.kind == .word ? token.text.lowercased() : token.text)
+            return SpelledText.joined(CatalogToken.all(in: type).map { token in
+                let text = token.kind == .word ? token.text.lowercased() : token.text
+                return SpelledText.Piece(kind: token.kind, text: text, space: "")
             })
         case .postgres, .sqlserver:
-            return text(type, columns: [:])
+            return type
         }
     }
 
@@ -213,72 +221,100 @@ struct ComparableSpelling: Sendable, Equatable {
 
     // MARK: - Texts
 
-    private typealias Word = (kind: CatalogToken.Kind, text: String)
+    private struct Token {
+        let kind: CatalogToken.Kind
+        let text: String
+        /// Without its quotes.
+        let name: String
+        let space: String
 
-    /// A default, a condition or an expression, with one spacing and without
-    /// the parentheses around all of it, which SQL Server adds: `((0))`.
-    func text(_ sql: String, columns: [String: String]) -> String {
-        let tokens = CatalogToken.all(in: sql)
-        let new = replacements(of: tokens, columns: columns)
-        var words: [Word] = []
-        for (token, text) in zip(tokens, new) where token.kind != .comment {
-            if let text { words.append((kind: token.kind, text: text)) }
-        }
-        while let inner = Self.unwrapped(words) { words = inner }
-        return joined(words)
+        var isName: Bool { kind == .word || kind == .quotedName }
     }
 
-    /// The query of a view with its own line breaks.
-    private func query(_ sql: String) -> String {
-        guard ownSchema != nil || !tables.isEmpty else { return sql }
-        let tokens = CatalogToken.all(in: sql)
-        var result = ""
+    /// A default, a condition or an expression, without the parentheses
+    /// around all of it, which SQL Server adds: `((0))`. A query keeps its
+    /// comments.
+    func spelled(_ sql: String, columns: [String: String] = [:], isQuery: Bool = false) -> SpelledText {
+        var words = tokens(of: sql).tokens
+        if !isQuery {
+            words.removeAll { $0.kind == .comment }
+            while let inner = Self.unwrapped(words) { words = inner }
+        }
+        let isAlsoATable = namesATableLikeTheSchema(words)
+        let pieces = words.indices.map { place -> SpelledText.Piece in
+            let token = words[place]
+            let own = reference(at: place, in: words, isAlsoATable: isAlsoATable)
+            var text = token.text
+            if own == nil, token.isName, let name = renamed(token.name, columns: columns) { text = Self.quoted(name, like: token) }
+            return SpelledText.Piece(kind: token.kind, text: text, space: token.space, reference: own)
+        }
+        return SpelledText(pieces: pieces, isQuery: isQuery)
+    }
+
+    /// Where brackets quote no names they are a subscript or the elements of
+    /// an array, whose tokens count like all others.
+    private func tokens(of sql: String) -> (tokens: [Token], rest: String) {
+        var result: [Token] = []
         var end = sql.startIndex
-        for (token, text) in zip(tokens, replacements(of: tokens, columns: [:])) {
-            result.append(contentsOf: sql[end..<token.source.startIndex])
-            result.append(text ?? "")
+        for token in CatalogToken.all(in: sql) {
+            let space = String(sql[end..<token.source.startIndex])
             end = token.source.endIndex
+            guard token.source.first == "[", !bracketsQuoteNames else {
+                result.append(Token(kind: token.kind, text: token.text, name: token.name, space: space))
+                continue
+            }
+            let isClosed = token.source.count > 1 && token.source.last == "]"
+            let inside = token.source.dropFirst().dropLast(isClosed ? 1 : 0)
+            let inner = tokens(of: String(inside))
+            result.append(Token(kind: .symbol, text: "[", name: "[", space: space))
+            result += inner.tokens
+            if isClosed { result.append(Token(kind: .symbol, text: "]", name: "]", space: inner.rest)) }
         }
-        result.append(contentsOf: sql[end...])
-        return result
+        return (result, String(sql[end...]))
     }
 
-    /// What stands for each token, nil for one that is left out: the name of
-    /// the own schema and the dot behind it.
-    private func replacements(of tokens: [CatalogToken], columns: [String: String]) -> [String?] {
-        var result: [String?] = tokens.map(\.text)
-        let isName = { (token: CatalogToken) in token.kind == .word || token.kind == .quotedName }
-        for (place, token) in tokens.enumerated() {
-            guard result[place] != nil else { continue }
-            switch token.kind {
-            case .word, .quotedName:
-                if token.source.first == "[", !bracketsQuoteNames {
-                    // The subscript or the elements of an array.
-                    let inside = String(token.source.dropFirst().dropLast())
-                    result[place] = "[" + text(inside, columns: columns) + "]"
-                    continue
-                }
-                let isQualifier = place + 2 < tokens.count && tokens[place + 1].text == "." && isName(tokens[place + 2])
-                let follows = place > 0 && tokens[place - 1].text == "."
-                if isQualifier, !follows, isOwnSchema(token.name) {
-                    result[place] = nil
-                    result[place + 1] = nil
-                } else if let name = renamed(token.name, columns: columns) {
-                    result[place] = Self.quoted(name, like: token)
-                }
-            case .string:
-                // `nextval('app.orders_id_seq'::regclass)`
-                let isObject = place + 3 < tokens.count && tokens[place + 1].text == ":" && tokens[place + 2].text == ":"
-                    && tokens[place + 3].isWord("regclass")
-                if isObject, let own = ownSchema {
-                    for prefix in ["'\(own).", "'\"\(own)\"."] where token.text.hasPrefix(prefix) {
-                        result[place] = "'\(token.text.dropFirst(prefix.count))"
-                    }
-                }
-            case .comment, .symbol: break
-            }
+    // MARK: - The own schema
+
+    /// Whether the text calls something by the name of the schema that is not
+    /// the schema: `billing.id` in `FROM billing.billing`, or an alias.
+    private func namesATableLikeTheSchema(_ tokens: [Token]) -> Bool {
+        guard ownSchema != nil else { return false }
+        return tokens.indices.contains { place in
+            let isQualifier = place + 1 < tokens.count && tokens[place + 1].text == "."
+            return tokens[place].isName && !isQualifier && isOwnSchema(tokens[place].name)
         }
-        return result
+    }
+
+    private func reference(at place: Int, in tokens: [Token], isAlsoATable: Bool) -> SpelledText.Reference? {
+        guard let ownSchema else { return nil }
+        let token = tokens[place]
+        switch token.kind {
+        case .word, .quotedName:
+            guard isOwnSchema(token.name), place + 2 < tokens.count, tokens[place + 1].text == ".", tokens[place + 2].isName else { return nil }
+            let isInside = place > 0 && tokens[place - 1].text == "."
+            // On the others only a schema stands in front of a table.
+            if isInside, engine != .sqlserver { return nil }
+            let name = tokens[place + 2].name
+            let before = tokens[..<place].suffix(2).map { $0.text.lowercased() }
+            // `NEXT VALUE FOR app.numbers`, and MariaDB's `nextval(`app`.`numbers`)`.
+            let isSequence = before.last == "for" || before == ["nextval", "("]
+            let isObject = isSequence || ownObjects.contains(name.lowercased())
+            let isCalled = place + 3 < tokens.count && tokens[place + 3].text == "("
+            guard isObject || isCalled || before == [":", ":"] || !isAlsoATable else { return nil }
+            return SpelledText.Reference(name: "\(ownSchema).\(name)", isOwnObject: isObject, hasCounterpart: !isInside, rest: "")
+        case .string:
+            // `nextval('app.orders_id_seq'::regclass)`
+            let quoted = ownSchema.replacingOccurrences(of: "\"", with: "\"\"").replacingOccurrences(of: "'", with: "''")
+            guard let prefix = ["'\(quoted).", "'\"\(quoted)\"."].first(where: { token.text.hasPrefix($0) }) else { return nil }
+            let rest = token.text.dropFirst(prefix.count)
+            let isCast = place + 3 < tokens.count && tokens[place + 1].text == ":" && tokens[place + 2].text == ":"
+            let type = isCast ? tokens[place + 3].text.lowercased() : ""
+            return SpelledText.Reference(
+                name: "\(ownSchema).\(rest.dropLast())", isOwnObject: type == "regclass", hasCounterpart: type.hasPrefix("reg"),
+                rest: "'\(rest)"
+            )
+        case .comment, .symbol: return nil
+        }
     }
 
     /// The others can show what was typed, in whatever case.
@@ -292,41 +328,21 @@ struct ComparableSpelling: Sendable, Equatable {
         columns[name] ?? tables.first { $0.here == name }?.name
     }
 
-    private static func quoted(_ name: String, like token: CatalogToken) -> String {
-        guard token.kind == .quotedName, let open = token.source.first, let close = token.source.last else { return name }
+    private static func quoted(_ name: String, like token: Token) -> String {
+        guard token.kind == .quotedName, let open = token.text.first, let close = token.text.last else { return name }
         return "\(open)\(name.replacingOccurrences(of: String(close), with: "\(close)\(close)"))\(close)"
     }
 
-    private static func unwrapped(_ words: [Word]) -> [Word]? {
-        guard words.count > 2, words.first?.text == "(", words.last?.text == ")" else { return nil }
+    private static func unwrapped(_ tokens: [Token]) -> [Token]? {
+        guard tokens.count > 2, tokens.first?.text == "(", tokens.last?.text == ")" else { return nil }
         var depth = 0
-        for (place, word) in words.enumerated() where word.kind == .symbol {
-            if word.text == "(" { depth += 1 }
-            if word.text == ")" { depth -= 1 }
-            if depth == 0 { return place == words.count - 1 ? Array(words.dropFirst().dropLast()) : nil }
+        for (place, token) in tokens.enumerated() where token.kind == .symbol {
+            if token.text == "(" { depth += 1 }
+            if token.text == ")" { depth -= 1 }
+            if depth == 0 { return place == tokens.count - 1 ? Array(tokens.dropFirst().dropLast()) : nil }
         }
         return nil
     }
 
-    /// One spacing for all, which depends on the words and not on the spaces
-    /// that were between them.
-    private func joined(_ words: [Word]) -> String {
-        var result = ""
-        var last: Word?
-        for word in words {
-            if let last, needsSpace(last, word) { result += " " }
-            result += word.text
-            last = word
-        }
-        return result
-    }
-
     private var bracketsQuoteNames: Bool { engine == .sqlserver || engine == .sqlite }
-
-    private func needsSpace(_ first: Word, _ second: Word) -> Bool {
-        if second.text.hasPrefix("["), !bracketsQuoteNames { return false }
-        if [".", ":", "("].contains(first.text) || [".", ":", ",", ")", "("].contains(second.text) { return false }
-        // The signs of an operator, as in `>=`.
-        return !(first.kind == .symbol && second.kind == .symbol) || first.text == ")" || first.text == ","
-    }
 }

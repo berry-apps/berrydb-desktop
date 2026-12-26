@@ -116,6 +116,188 @@ struct SchemaComparisonTests {
         #expect(result.differences == 0 && result.entries.count == 1)
     }
 
+    // MARK: Two schemas of different names
+
+    private func comparePair(
+        _ engine: SchemaSnapshot.Engine, _ names: [String], _ source: [SchemaSnapshot.Object], _ target: [SchemaSnapshot.Object]
+    ) throws -> SchemaComparison {
+        try compare(engine, source, target, .init(sourceSchemas: [names[0]], targetSchemas: [names[1]]))
+    }
+
+    /// The query of a view in each of two schemas, which both have a table
+    /// `orders`. The name of the own schema is no difference, and only that.
+    @Test(arguments: [
+        (SchemaSnapshot.Engine.postgres, "SELECT id FROM dev.orders", "SELECT id FROM staging.orders", true),
+        // One that still reads the other schema, whichever side it is on.
+        (.postgres, "SELECT id FROM dev.orders", "SELECT id FROM dev.orders", false),
+        (.postgres, "SELECT id FROM staging.orders", "SELECT id FROM staging.orders", false),
+        (.postgres, "SELECT id FROM staging.orders", "SELECT id FROM dev.orders", false),
+        (.mysql, "select `dev`.`orders`.`id` AS `id` from `dev`.`orders`", "select `staging`.`orders`.`id` AS `id` from `staging`.`orders`", true),
+        (.mysql, "select `dev`.`orders`.`id` AS `id` from `dev`.`orders`", "select `dev`.`orders`.`id` AS `id` from `dev`.`orders`", false),
+        (.sqlserver, "SELECT id FROM [dev].[orders]", "SELECT id FROM [staging].[orders]", true),
+        (.sqlserver, "SELECT id FROM Dev.Orders", "SELECT id FROM Dev.Orders", false),
+        (.sqlserver, "SELECT id FROM shop.dev.orders", "SELECT id FROM shop.dev.orders", false),
+        // Another object, and a name without a schema.
+        (.postgres, "SELECT id FROM dev.orders", "SELECT id FROM staging.items", false),
+        (.sqlserver, "SELECT id FROM dev.orders", "SELECT id FROM orders", false),
+        // An alias that is called like the schema is not the schema.
+        (.postgres, "SELECT dev.id FROM dev.a dev JOIN dev.b staging ON true", "SELECT staging.id FROM staging.a dev JOIN staging.b staging ON true", false),
+        (.postgres, "SELECT dev.id FROM dev.orders dev", "SELECT dev.id FROM staging.orders dev", true),
+        // Inside the brackets of an array.
+        (.postgres, "SELECT ARRAY[dev.total(id)] FROM dev.orders", "SELECT ARRAY[staging.total(id)] FROM staging.orders", true),
+        (.postgres, "SELECT ARRAY[dev.total(id)] FROM dev.orders", "SELECT ARRAY[dev.sum(id)] FROM staging.orders", false),
+    ] as [(SchemaSnapshot.Engine, String, String, Bool)])
+    func aQueryIsEqualOnlyWhenEachSideReadsItsOwnSchema(
+        engine: SchemaSnapshot.Engine, one: String, other: String, areEqual: Bool
+    ) throws {
+        func side(_ schema: String, _ query: String) -> [SchemaSnapshot.Object] {
+            [Compared.table("orders", in: schema, [Compared.column("id")]), Compared.view("v", in: schema, query)]
+        }
+        let results = [
+            try comparePair(engine, ["dev", "staging"], side("dev", one), side("staging", other)),
+            try comparePair(engine, ["staging", "dev"], side("staging", other), side("dev", one)),
+        ]
+        for result in results {
+            #expect((result.differences == 0) == areEqual)
+            // What is shown marks a difference exactly when there is one.
+            let entry = try #require(result.entries.first { $0.id.name == "v" })
+            let shown = SchemaComparison.Side.allCases.map { result.compared(entry, on: $0)?.rules?.viewText }
+            #expect((shown[0] == shown[1]) == areEqual, "\(shown)")
+        }
+    }
+
+    @Test func whatDiffersInAQueryIsShownWithoutTheOwnSchema() throws {
+        let one = Compared.view("v", in: "dev", "SELECT a\n  FROM dev.orders"), other = Compared.view("v", in: "staging", "SELECT b\n  FROM staging.orders")
+        let result = try comparePair(.postgres, ["dev", "staging"], [one], [other])
+        let entry = try #require(result.entries.first)
+        #expect(entry.rules.first?.facts.first?.before == "SELECT a\n  FROM orders")
+        #expect(entry.rules.first?.facts.first?.after == "SELECT b\n  FROM orders")
+    }
+
+    /// A column in front of which the table stands, and the table has the
+    /// name of the schema.
+    @Test func aTableCalledLikeItsSchemaIsNotTheSchema() throws {
+        func side(_ schema: String) -> [SchemaSnapshot.Object] {
+            [
+                Compared.table("billing", in: schema, [Compared.column("id")]),
+                Compared.view("v", in: schema, "SELECT billing.id FROM \(schema).billing"),
+            ]
+        }
+        for names in [["billing", "billing_dev"], ["billing_dev", "billing"]] {
+            let result = try comparePair(.postgres, names, side(names[0]), side(names[1]))
+            #expect(result.differences == 0 && result.entries.allSatisfy { $0.shared.isEmpty }, "\(names)")
+        }
+    }
+
+    /// The types and functions of an extension are in one schema and used in
+    /// all. That they are not the own ones is said.
+    @Test func aTypeThatBothSidesNameAlikeIsEqualAndNamed() throws {
+        func side(_ schema: String) -> [SchemaSnapshot.Object] {
+            let id = Compared.column("id", "uuid", default: "public.uuid_generate_v4()")
+            return [Compared.table("t", in: schema, [id, Compared.column("name", "public.citext")])]
+        }
+        let both: [([String], SchemaComparison.Side)] = [(["public", "tenant1"], .source), (["tenant1", "public"], .target)]
+        for (names, owner) in both {
+            let result = try comparePair(.postgres, names, side(names[0]), side(names[1]))
+            let entry = try #require(result.entries.first)
+            #expect(entry.outcome == .equal)
+            #expect(entry.shared == [.init(side: owner, name: "public.citext"), .init(side: owner, name: "public.uuid_generate_v4")])
+        }
+    }
+
+    /// Two columns of a table in each of the schemas `dev` and `staging`.
+    @Test(arguments: [
+        (SchemaSnapshot.Engine.postgres, "dev.status", "staging.status", nil, nil, true),
+        (.postgres, "dev.status[]", "staging.status[]", nil, nil, true),
+        (.postgres, "dev.status", "staging.state", nil, nil, false),
+        // The type of the rows of a table.
+        (.postgres, "dev.orders", "staging.orders", nil, nil, true), (.postgres, "dev.orders", "dev.orders", nil, nil, false),
+        (.postgres, "bigint", "bigint", "nextval('dev.t_id_seq'::regclass)", "nextval('staging.t_id_seq'::regclass)", true),
+        (.postgres, "bigint", "bigint", "nextval('dev.t_id_seq'::regclass)", "nextval('dev.t_id_seq'::regclass)", false),
+        (.postgres, "bigint", "bigint", "nextval('staging.t_id_seq'::regclass)", "nextval('staging.t_id_seq'::regclass)", false),
+        (.postgres, "bigint", "bigint", "nextval('dev.t_id_seq'::regclass)", "nextval('staging.u_id_seq'::regclass)", false),
+        (.postgres, "text", "text", "'dev.x'::text", "'staging.x'::text", false),
+        (.sqlserver, "int", "int", "(NEXT VALUE FOR [dev].[numbers])", "(NEXT VALUE FOR [staging].[numbers])", true),
+        (.sqlserver, "int", "int", "(NEXT VALUE FOR [dev].[numbers])", "(NEXT VALUE FOR [dev].[numbers])", false),
+        (.mariadb, "int", "int", "nextval(`dev`.`numbers`)", "nextval(`staging`.`numbers`)", true),
+        (.mariadb, "int", "int", "nextval(`dev`.`numbers`)", "nextval(`dev`.`numbers`)", false),
+        // MySQL gives the characters of a text.
+        (.mysql, "varchar(20)", "varchar(20)", "dev.x", "staging.x", false),
+    ] as [(SchemaSnapshot.Engine, String, String, String?, String?, Bool)])
+    func aColumnIsEqualOnlyWhenEachSideUsesItsOwnSchema(
+        engine: SchemaSnapshot.Engine, type: String, otherType: String, value: String?, otherValue: String?, areEqual: Bool
+    ) throws {
+        func side(_ schema: String, _ type: String, _ value: String?) -> [SchemaSnapshot.Object] {
+            [
+                Compared.table("orders", in: schema, [Compared.column("id")]),
+                Compared.table("t", in: schema, [Compared.column("x", type, default: value)]),
+            ]
+        }
+        let (dev, staging) = (side("dev", type, value), side("staging", otherType, otherValue))
+        let results = [
+            try comparePair(engine, ["dev", "staging"], dev, staging), try comparePair(engine, ["staging", "dev"], staging, dev),
+        ]
+        for result in results {
+            #expect((result.differences == 0) == areEqual)
+            let entry = try #require(result.entries.first { $0.id.name == "t" })
+            #expect((result.compared(entry, on: .source)?.definition == result.compared(entry, on: .target)?.definition) == areEqual)
+            #expect(entry.shared.isEmpty)
+        }
+    }
+
+    @Test func aForeignKeyIntoTheOtherSchemaIsDifferent() throws {
+        func side(_ schema: String, to other: String) -> [SchemaSnapshot.Object] {
+            let key = TableRules.ForeignKey(ForeignKeyConstraint(
+                source: TableRef(database: schema, name: "t"), target: TableRef(database: other, name: "customers"), name: "k", ordinal: 0,
+                pairs: [.init(column: "x", referencedColumn: "id")], onDelete: .noAction, onUpdate: .noAction,
+                isEnforced: true, isValidated: true
+            ))
+            return [Compared.table("t", in: schema, [Compared.column("x")], rules: TableRules(foreignKeys: [key]))]
+        }
+        let names = ["dev", "staging"]
+        #expect(try comparePair(.postgres, names, side("dev", to: "dev"), side("staging", to: "staging")).differences == 0)
+        for target in names {
+            let result = try comparePair(.postgres, names, side("dev", to: target), side("staging", to: target))
+            #expect(facts(result.entries.first?.rules.first) == ["references"], "\(target)")
+        }
+    }
+
+    /// The names can be another on each side, so each text is read beside the
+    /// one it agrees with.
+    @Test func checksAndIndexesUseTheirOwnSchema() throws {
+        func rules(_ schema: String, _ names: [String], _ functions: [String]) -> TableRules {
+            let checks = zip(names, functions).map { name, function in
+                TableRules.Constraint(name: name, kind: .check, definition: "CHECK (\(schema).\(function)(x))")
+            }
+            var index = TableRules.Index(name: "i", method: "btree", isUnique: false, parts: [
+                .init("\(schema).key(x)", isExpression: true, options: "COLLATE \(schema).nocase DESC"),
+            ])
+            index.filter = "(\(schema).is_open(x))"
+            return TableRules(constraints: checks, indexes: [index])
+        }
+        func side(_ schema: String, _ rules: TableRules) -> [SchemaSnapshot.Object] {
+            [Compared.table("t", in: schema, [Compared.column("x")], rules: rules)]
+        }
+        let dev = side("dev", rules("dev", ["a", "b"], ["first", "second"]))
+        func result(_ staging: TableRules, _ ignored: Set<SchemaComparison.Ignorable> = []) throws -> SchemaComparison {
+            try compare(.postgres, dev, side("staging", staging), .init(sourceSchemas: ["dev"], targetSchemas: ["staging"], ignored: ignored))
+        }
+        #expect(try result(rules("staging", ["a", "b"], ["first", "second"])).differences == 0)
+        let crossed = rules("staging", ["b", "a"], ["first", "second"])
+        #expect(try result(crossed, [.names]).differences == 0)
+        #expect(try result(crossed).entries.first?.rules.flatMap(\.facts).map(\.name) == ["name", "name"])
+        #expect(try result(rules("staging", ["a", "b"], ["first", "third"])).differences == 1)
+        // Those of the other schema are named, for they may be shared.
+        let shared = try #require(try result(rules("dev", ["a", "b"], ["first", "second"])).entries.first)
+        #expect(shared.shared.map(\.name).sorted() == ["dev.first", "dev.is_open", "dev.key", "dev.nocase", "dev.second"])
+        // A function without a schema is one of the server.
+        var plain = rules("staging", ["c", "d"], ["second", "first"])
+        for place in plain.constraints.indices {
+            plain.constraints[place].definition = plain.constraints[place].definition?.replacingOccurrences(of: "staging.", with: "")
+        }
+        #expect(try result(plain, [.names]).entries.first?.rules.count == 4)
+    }
+
     @Test(arguments: [
         (SchemaSnapshot.Engine.mysql, "int(11)", "int", true), (.mysql, "bigint(20) unsigned", "bigint unsigned", true),
         (.mysql, "tinyint(1)", "tinyint", false), (.mysql, "int(5) unsigned zerofill", "int unsigned", false),

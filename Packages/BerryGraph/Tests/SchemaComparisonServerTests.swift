@@ -50,8 +50,12 @@ struct SchemaComparisonServerTests {
                 FOREIGN KEY (buyer) REFERENCES \(schema).buyer (id) ON DELETE CASCADE)
             """,
             "CREATE INDEX orders_total ON \(schema).orders (total)",
-            "CREATE VIEW \(schema).big AS SELECT o.id, b.code FROM \(schema).orders o JOIN \(schema).buyer b ON b.id = o.buyer WHERE o.total > 10",
+            view(in: schema, of: schema),
         ]
+    }
+
+    private func view(in schema: String, of other: String) -> String {
+        "CREATE VIEW \(schema).big AS SELECT o.id, b.code FROM \(other).orders o JOIN \(other).buyer b ON b.id = o.buyer WHERE o.total > 10"
     }
 
     @Test(arguments: comparisonServers)
@@ -99,10 +103,12 @@ struct SchemaComparisonServerTests {
             try await exec([
                 index, "CREATE UNIQUE INDEX orders_total ON \(other).orders (total)",
                 "ALTER TABLE \(other).buyer ADD note varchar(30)",
+                // The same words in both, which read the first schema.
+                "DROP VIEW \(other).big", view(in: other, of: Self.schemas[0]),
             ])
             let changed = try await compare()
             let names = changed.entries.filter { $0.outcome == .different }.map(\.id.name)
-            #expect(names == ["buyer", "orders"], "\(names)")
+            #expect(names == ["big", "buyer", "orders"], "\(names)")
             #expect(changed.entries.first { $0.id.name == "buyer" }?.definition?.columnsAdded == ["note"])
             #expect(changed.entries.first { $0.id.name == "orders" }?.rules.flatMap(\.facts).map(\.name) == ["unique"])
         } catch {
