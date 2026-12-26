@@ -323,7 +323,7 @@ private struct GridOnServer {
         }
     }
 
-    /// The trigger of a partition and a rule, `{t}` being the table.
+    /// The trigger of a partition, and a rule.
     func whatRunsBesideADeleteIsNamed() async throws {
         let table = texts + "_parts"
         try await behindTheGrid("CREATE TABLE \(table) (id INT PRIMARY KEY, name TEXT) PARTITION BY RANGE (id)")
@@ -332,7 +332,7 @@ private struct GridOnServer {
             try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one'), (2, 'two')")
             try await behindTheGrid("CREATE FUNCTION \(table)_f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN OLD; END'")
             try await behindTheGrid("CREATE TRIGGER \(table)_gone AFTER DELETE ON \(table)_1 FOR EACH ROW EXECUTE FUNCTION \(table)_f()")
-            try await behindTheGrid("CREATE RULE \(table)_also AS ON DELETE TO \(table) DO ALSO NOTHING")
+            try await behindTheGrid("CREATE RULE \(table)_also AS ON DELETE TO \(table) DO ALSO NOTIFY \(table)_gone")
             let grid = try await open(table)
             grid.stageDeleteRows([0])
             await grid.save(on: session)

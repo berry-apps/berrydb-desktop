@@ -198,7 +198,8 @@ struct GridUndoSaveTests {
             let grid = try await fixture.openTable()
             grid.stageEdit(row: 0, column: 1, text: "new")
             await grid.save(on: fixture.session)
-            await grid.staging.openUndo(on: fixture.session, facts: Task { nil }, readAgain: { _ in nil })?.value
+            let unknown: Task<UndoFacts?, Never> = Task { nil }
+            await grid.staging.openUndo(on: fixture.session, facts: unknown, readAgain: { _ in nil })?.value
             let review = try #require(grid.staging.review)
             #expect(review.statements.isEmpty)
             #expect(!review.canCommit)
