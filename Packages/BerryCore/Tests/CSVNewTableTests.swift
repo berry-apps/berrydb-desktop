@@ -93,6 +93,25 @@ struct CSVColumnProfileTests {
         #expect(try await profile(["2026-01-31T08:05:00Z"]).likelyKind(on: .mysql) == .text)
     }
 
+    /// As the database holds them, some letters would be refused or stored as
+    /// `?`. What takes every letter keeps the collation of the database.
+    @Test func aTextOnMySQLTakesEveryLetter() async throws {
+        let plain = try await profile(["a"]), letters = try await profile(["a", "Ấn 👍"])
+        func declared(_ profile: CSVColumnProfile, _ characterSet: String?, isKey: Bool = false) -> String? {
+            profile.declaration(for: .text, on: .mysql, isKey: isKey, characterSet: characterSet)
+        }
+        #expect(declared(letters, "utf8mb4") == "text")
+        #expect(declared(letters, nil) == "text CHARACTER SET utf8mb4")
+        #expect(declared(plain, nil) == "text")
+        for narrow in ["latin1", "utf8mb3", "utf8"] {
+            #expect(declared(plain, narrow) == "text CHARACTER SET utf8mb4", "\(narrow)")
+        }
+        #expect(declared(plain, "latin1", isKey: true) == "varchar(191) CHARACTER SET utf8mb4")
+        let number = try await profile(["5"])
+        #expect(number.declaration(for: .wholeNumber, on: .mysql, isKey: false, characterSet: "latin1") == "bigint")
+        #expect(letters.declaration(for: .text, on: .postgres, isKey: false, characterSet: nil) == "text")
+    }
+
     @Test func aTextHasRoomForTheLongest() async throws {
         let long = try await profile(["a", String(repeating: "ấ", count: 5_000)])
         #expect(long.type(for: .text, on: .sqlserver, isKey: false) == "nvarchar(max)")
@@ -194,11 +213,13 @@ private enum NewTableCheck {
             let rows = file.rows(hasHeader: true, removesFormulaProtection: false)
             let profiles = try CSVColumnProfile.all(of: rows, columnCount: file.columnCount, nullMarker: "")
             let names = CSVNames.columns(try #require(file.head.first).fields, on: driver)
+            let characterSet = try await SchemaCatalog(session: session).characterSetOfNewTables(in: nil)
             var columns: [ColumnDesign] = [], mapping: [CSVImporter.ColumnMapping] = []
             for (index, profile) in profiles.enumerated() {
                 let kind = profile.likelyKind(on: driver), isKey = keyed && index == 0
                 let type = try #require(profile.type(for: kind, on: driver, isKey: isKey))
-                columns.append(ColumnDesign(name: names[index], type: type, isNullable: !isKey, isPrimaryKey: isKey))
+                let declared = try #require(profile.declaration(for: kind, on: driver, isKey: isKey, characterSet: characterSet))
+                columns.append(ColumnDesign(name: names[index], type: declared, isNullable: !isKey, isPrimaryKey: isKey))
                 mapping.append(.init(
                     csvIndex: index, tableColumn: names[index], catalogType: type, isTruthValue: kind == .trueOrFalse
                 ))
@@ -409,6 +430,34 @@ struct MySQLCSVNewTableTests {
     func theTableHoldsTheFileOrIsSaidToStay(server: TestServer) async throws {
         DriverRegistry.register(MySQLDriver.self)
         try await NewTableCheck.all(GridFilterCheck.config(.mysql, server), leavesTable: true)
+    }
+
+    /// The database has no place for the letters of the file.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aTextKeepsItsLettersInANarrowDatabase(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let database = "berry_narrow_\(UUID().uuidString.prefix(8).lowercased())"
+        let narrow = ConnectionConfig(
+            driver: .mysql, name: server.label, host: server.host, port: server.port,
+            username: server.username, password: server.password, database: database
+        )
+        try await NewTableCheck.run(GridFilterCheck.config(.mysql, server)) { admin, _ in
+            try await NewTableCheck.send("CREATE DATABASE \(database) CHARACTER SET latin1", admin)
+            var failure: (any Error)?
+            do {
+                try await NewTableCheck.run(narrow) { session, name in
+                    #expect(try await SchemaCatalog(session: session).characterSetOfNewTables(in: nil) == "latin1")
+                    let result = try await NewTableCheck.importing("id,note\n1,Ấn 👍\n2,plain\n", into: name, session)
+                    #expect(result == .init(insertedRows: 2, failure: nil))
+                    let stored = try await NewTableCheck.texts("SELECT note FROM \(name) ORDER BY id", session)
+                    #expect(stored == [["Ấn 👍"], ["plain"]])
+                }
+            } catch {
+                failure = error
+            }
+            try? await NewTableCheck.send("DROP DATABASE \(database)", admin)
+            if let failure { throw failure }
+        }
     }
 
     @Test(arguments: TestServer.mysqlFamily)

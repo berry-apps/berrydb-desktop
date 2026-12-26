@@ -113,6 +113,20 @@ public actor SchemaCatalog {
         }
     }
 
+    /// The character set that a new table of `database` has on MySQL and
+    /// MariaDB unless it names one. Nil on the other engines, which are not
+    /// asked.
+    public func characterSetOfNewTables(in database: String?) async throws -> String? {
+        guard driver == .mysql else { return nil }
+        let query = "SELECT default_character_set_name FROM information_schema.schemata WHERE schema_name = DATABASE()"
+        let bound = session.requiring(database: database)
+        var found: String?
+        for try await event in QueryService.execute(query, on: bound, recordHistory: false, isBackground: true) {
+            if case .rows(let rows) = event { found = found ?? rows.first?.first?.displayString }
+        }
+        return found
+    }
+
     /// The tables whose rows change when all rows of `table` are deleted.
     /// Nil when a foreign key does not say what it does.
     public func dependents(of table: TableRef) async throws -> [DependentTable]? {

@@ -20,7 +20,7 @@ struct ImportCSVNewTableTests {
     /// `body` gets the tab with `text` as `Customers 2026.csv` and New Table
     /// chosen, once the types are found.
     private func open(
-        _ text: String, on driver: DriverID = .postgres, existing: [SchemaObject] = [],
+        _ text: String, on driver: DriverID = .postgres, existing: [SchemaObject] = [], characterSet: String? = nil,
         _ body: @MainActor (ImportCSVModel, ImportCSVNewTable) async throws -> Void
     ) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ImportCSVNewTable-\(UUID().uuidString)")
@@ -28,12 +28,13 @@ struct ImportCSVNewTableTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("Customers 2026.csv")
         try Data(text.utf8).write(to: url)
-        let model = ImportCSVModel(driver: driver, objects: { existing })
+        let model = ImportCSVModel(driver: driver, objects: { existing }, characterSet: { characterSet })
         model.open(url)
         await model.reading?.value
         model.chooseNewTable(schemas: ["audit", "public"])
         let table = try #require(model.newTable)
         await table.profiling?.value
+        await table.characterSetReading?.value
         try await body(model, table)
     }
 
@@ -90,6 +91,20 @@ struct ImportCSVNewTableTests {
             #expect(table.design.columns.map(\.name) == ["id", "full_name"])
             #expect(model.mapping.map(\.csvIndex) == [0, 1])
             #expect(model.targets == ["id", "full_name", nil])
+        }
+    }
+
+    /// The statement that is shown is the one that runs, so it says so there.
+    @Test func aNarrowDatabaseIsMadeUpForInTheStatement() async throws {
+        let file = "id,note\n1,An\n"
+        try await open(file, on: .mysql, characterSet: "latin1") { model, table in
+            #expect(table.design.columns.map(\.type) == ["bigint", "text CHARACTER SET utf8mb4"])
+            #expect(model.mapping.map(\.catalogType) == ["bigint", "text"])
+            let sql = try table.design.statements(driver: .mysql, dialect: MySQLDialect()).joined()
+            #expect(sql.contains("`note` text CHARACTER SET utf8mb4"))
+        }
+        try await open(file, on: .mysql, characterSet: "utf8mb4") { _, table in
+            #expect(table.design.columns.map(\.type) == ["bigint", "text"])
         }
     }
 

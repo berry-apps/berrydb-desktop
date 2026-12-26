@@ -191,6 +191,8 @@ public struct CSVColumnProfile: Sendable, Equatable {
     private var fractionsDiffer = false, aFractionEndsWithZero = false, aFractionHasOnlyZeros = false
     /// In UTF-16 units, as SQL Server counts, and never fewer than characters.
     private var longestLength = 0, longestLine = 0, mostBytes = 0
+    /// A letter takes more bytes than UTF-16 units unless it is an ASCII one.
+    private var isASCII = true
     /// The first line where the field is the text for NULL, is empty, or is
     /// written as `""`.
     private var markerLine: Int?, bareLine: Int?, quotedLine: Int?
@@ -229,7 +231,9 @@ public struct CSVColumnProfile: Sendable, Equatable {
         hasValues = true
         let length = value.utf16.count
         if length > longestLength { (longestLength, longestLine) = (length, record.line) }
-        mostBytes = max(mostBytes, value.utf8.count)
+        let byteCount = value.utf8.count
+        mostBytes = max(mostBytes, byteCount)
+        if byteCount != length { isASCII = false }
         // Text fits always, and most columns are found to be text early.
         guard misfits.count < CSVValueKind.allCases.count - 1 else { return }
         let number = CSVNumber(value), moment = CSVMoment(value)?.kind
@@ -318,6 +322,21 @@ public struct CSVColumnProfile: Sendable, Equatable {
         case .text:
             return textType(on: driver, isKey: isKey)
         }
+    }
+
+    /// As `type(for:on:isKey:)`, with what else a new table has to say. A text
+    /// without a character set gets that of the database on MySQL and MariaDB
+    /// (https://dev.mysql.com/doc/refman/8.4/en/charset-table.html), and one
+    /// that is not listed here has no place for some letters
+    /// (https://dev.mysql.com/doc/refman/8.4/en/charset-unicode.html).
+    /// `characterSet` is that of the database, and nil when it is not known.
+    /// Then the values of the file decide.
+    public func declaration(for kind: CSVValueKind, on driver: DriverID, isKey: Bool, characterSet: String?) -> String? {
+        guard let plain = type(for: kind, on: driver, isKey: isKey) else { return nil }
+        guard driver == .mysql, kind == .text else { return plain }
+        let takesEveryLetter = ["utf8mb4", "utf16", "utf16le", "utf32"]
+        let isEnough = characterSet.map { takesEveryLetter.contains($0.lowercased()) } ?? isASCII
+        return isEnough ? plain : plain + " CHARACTER SET utf8mb4"
     }
 
     private func textType(on driver: DriverID, isKey: Bool) -> String {
