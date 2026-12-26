@@ -3,7 +3,8 @@
 # package → embed the Mac App Store profile → sign with the Apple
 # Distribution identity → wrap in an installer package signed with the Mac
 # installer identity → validate with App Store Connect → upload, only when
-# BERRYDB_UPLOAD is 1. Produces dist/BerryDB-<version>.pkg.
+# BERRYDB_UPLOAD is 1. Produces dist/BerryDB-<version>.pkg, and beside it the
+# debug symbols of that build (deploy/symbols.sh).
 #
 # Usage: deploy/app-store.sh <version> <build>
 #
@@ -31,6 +32,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 # shellcheck source=deploy/sign.sh
 . "$ROOT/deploy/sign.sh"
+# shellcheck source=deploy/symbols.sh
+. "$ROOT/deploy/symbols.sh"
 
 fail() { echo "✗ $*" >&2; exit 1; }
 
@@ -74,6 +77,7 @@ export BERRYDB_APP_STORE=1
 export BERRYDB_BUILD_DIR=.build-app-store
 APP="dist/BerryDB.app"
 PKG="dist/BerryDB-${VERSION}.pkg"
+SYMBOLS="dist/BerryDB-${VERSION}-${BUILD}-app-store.dSYM"
 
 # berrydb-mcp reports the version embedded in its own Info.plist, so the
 # stamped copy must exist before the helper is linked (Package.swift).
@@ -90,6 +94,9 @@ bash scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-
 
 echo "▸ Building the App Store variant (release)…"
 swift build -c release --scratch-path "$BERRYDB_BUILD_DIR"
+
+echo "▸ Collecting the debug symbols…"
+make_symbols "$BERRYDB_BUILD_DIR/release/BerryApp" "$SYMBOLS"
 
 echo "▸ Packaging ${APP} (v${VERSION} build ${BUILD})…"
 BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" sh scripts/make_app.sh release
@@ -153,6 +160,7 @@ sign_app "$APP" "$APPSTORE_SIGNING_IDENTITY"
 # Mac App Store profile for this team and app that allows them.
 verify_app "$APP" "$APPLE_TEAM_ID"
 verify_profile "$APP" "$APPLE_TEAM_ID"
+keep_symbols "$SYMBOLS" "$APP/Contents/MacOS/BerryDB"
 
 # The bundle that is signed and packaged, not a rebuild of it.
 SKIP_BUILD=1 sh scripts/check-size.sh
