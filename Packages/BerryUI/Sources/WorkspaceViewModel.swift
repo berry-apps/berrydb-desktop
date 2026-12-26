@@ -211,13 +211,13 @@ public struct EditorLayoutRow: Identifiable, Sendable {
 
 /// Dependency overview for one table over the DSG (Graph Explorer).
 public struct TableGraphOverview: Sendable, Equatable {
-    public let table: String
+    public let table: SchemaObjectKey
     /// Tables this one references (FK/derive out).
-    public let dependsOn: [String]
+    public let dependsOn: [SchemaObjectKey]
     /// Tables that directly reference this one.
-    public let dependents: [String]
+    public let dependents: [SchemaObjectKey]
     /// Everything that would be affected if this table changed (transitive).
-    public let blastRadius: [String]
+    public let blastRadius: [SchemaObjectKey]
 }
 
 /// The Insight Panel's findings, and why the recent workload was not planned
@@ -2688,28 +2688,43 @@ public final class WorkspaceViewModel {
         )
     }
 
-    /// Reveals an object by name in the sidebar/tabs — the Insight Panel's
-    /// jump-to-node target.
-    public func revealObject(named name: String) {
-        guard let object = objects.first(where: { $0.name == name }) else { return }
-        select(object)
+    /// Opens the table or view that a finding, the graph or an answer of the
+    /// assistant names, or says why it cannot.
+    func reveal(_ key: SchemaObjectKey) {
+        let named = objects.filter { $0.name == key.name && isOfProfileDatabase($0) }
+        if let object = named.first(where: { $0.database == key.database }) {
+            select(object)
+        } else if key.database == nil, let object = named.first {
+            // A query plan names its table without the schema.
+            if named.count == 1 { select(object) } else {
+                quickActionError = L("\(named.count) schemas have a table named “\(key.name)”, and the finding does not say which one it is about. Open it in the sidebar.")
+            }
+        } else {
+            quickActionError = L("“\(key.qualifiedName)” is not in this database any more, or the sidebar lists another database now. Refresh the schema to look again.")
+        }
     }
 
-    /// Harvested table names for the active profile, for the Graph Explorer
+    /// The harvested tables of the active profile, for the Graph Explorer
     /// picker, collected off the main actor.
-    public func harvestedTableNames() async -> [String] {
+    public func harvestedTables() async -> [SchemaObjectKey] {
         guard let graph = await latestGraph() else { return [] }
         return await Task.detached(priority: .userInitiated) {
-            graph.nodes.values.filter { $0.kind == .table }.map(\.name).sorted()
+            Self.keys(of: graph.nodes.values.filter { $0.kind == .table })
         }.value
+    }
+
+    /// By name, and tables of one name by their schema.
+    nonisolated private static func keys(of nodes: [GraphNode]) -> [SchemaObjectKey] {
+        let keys = nodes.map { SchemaObjectKey(database: $0.database, name: $0.name, kind: $0.kind.rawValue) }
+        return keys.sorted { ($0.name, $0.database ?? "") < ($1.name, $1.database ?? "") }
     }
 
  /// Dependency overview for one table over the DSG
  /// what it depends on (FK/derive out), what depends on it
     /// directly, and its full blast radius (transitive reverse reachability).
-    /// Names, not node ids. Empty when nothing is harvested / table unknown.
+    /// Empty when nothing is harvested / table unknown.
     /// Computed off the main actor.
-    public func graphOverview(_ table: String) async -> TableGraphOverview {
+    public func graphOverview(_ table: SchemaObjectKey) async -> TableGraphOverview {
         let empty = TableGraphOverview(table: table, dependsOn: [], dependents: [], blastRadius: [])
         guard let graph = await latestGraph() else { return empty }
         return await Task.detached(priority: .userInitiated) {
@@ -2717,15 +2732,15 @@ public final class WorkspaceViewModel {
         }.value
     }
 
-    nonisolated private static func overview(of table: String, in graph: SchemaGraph) -> TableGraphOverview? {
-        guard let node = graph.nodes.values.first(where: { $0.kind == .table && $0.name == table }) else { return nil }
+    nonisolated private static func overview(of table: SchemaObjectKey, in graph: SchemaGraph) -> TableGraphOverview? {
+        guard let node = graph.nodes[GraphID.node(.table, database: table.database, name: table.name)] else { return nil }
         let kinds: Set<EdgeKind> = [.references, .derivesFrom]
-        func names(_ ids: [String]) -> [String] { ids.compactMap { graph.nodes[$0]?.name }.sorted() }
+        func keys(_ ids: [String]) -> [SchemaObjectKey] { Self.keys(of: ids.compactMap { graph.nodes[$0] }) }
         return TableGraphOverview(
             table: table,
-            dependsOn: names(graph.neighbors(of: node.id, direction: .outgoing, kinds: kinds)),
-            dependents: names(graph.neighbors(of: node.id, direction: .incoming, kinds: kinds)),
-            blastRadius: names(Array(graph.blastRadius(of: node.id)))
+            dependsOn: keys(graph.neighbors(of: node.id, direction: .outgoing, kinds: kinds)),
+            dependents: keys(graph.neighbors(of: node.id, direction: .incoming, kinds: kinds)),
+            blastRadius: keys(Array(graph.blastRadius(of: node.id)))
         )
     }
 
@@ -2739,14 +2754,23 @@ public final class WorkspaceViewModel {
     /// (`ImpactSimulator.simulate`'s own fallback). Without the Intelligence
     /// entitlement it is nil. The simulation runs off the main actor.
     public func simulateImpact(_ table: String) async -> ImpactSimulator.Report? {
+        await simulateImpact { graph in graph.nodes.values.first { $0.kind == .table && $0.name == table }?.id }
+    }
+
+    /// The same for a table that is told from others of its name.
+    func simulateImpact(of table: SchemaObjectKey) async -> ImpactSimulator.Report? {
+        let nodeID = GraphID.node(.table, database: table.database, name: table.name)
+        return await simulateImpact { _ in nodeID }
+    }
+
+    private func simulateImpact(changing node: @escaping @Sendable (SchemaGraph) -> String?) async -> ImpactSimulator.Report? {
         // Read before the graph loads: the workspace can disconnect or change
         // its connection meanwhile.
         guard intelligenceEntitled, let profileID = activeProfileID, let graph = await latestGraph() else { return nil }
         let workload = (try? store?.history(for: .profile(profileID)))?
             .filter { $0.status == "success" }.map(\.sql) ?? []
         return await Task.detached(priority: .userInitiated) {
-            let nodeID = graph.nodes.values.first { $0.kind == .table && $0.name == table }?.id ?? ""
-            return ImpactSimulator.simulate(changing: nodeID, in: graph, workload: workload)
+            ImpactSimulator.simulate(changing: node(graph) ?? "", in: graph, workload: workload)
         }.value
     }
 
@@ -3580,7 +3604,14 @@ public final class WorkspaceViewModel {
 
     public func loadDataSourceUsers() async throws -> [DataSourceUserInfo] {
         guard let dataSourceSession else { throw DataSourceError.notConnected }
-        return try await dataSourceSession.connection.listUsers()
+        do {
+            let users = try await dataSourceSession.connection.listUsers()
+            toolScreens.accounts = ToolScreens.Accounts(list: users)
+            return users
+        } catch {
+            toolScreens.accounts = ToolScreens.Accounts(failure: error.localizedDescription)
+            throw error
+        }
     }
 
     /// Creates a user, asking first on a production connection. Returns an
@@ -3681,6 +3712,10 @@ public final class WorkspaceViewModel {
 
     /// What the New Table tab holds, while it is open.
     private(set) var newTableDraft: TableDesignDraft?
+    /// What the Users tab lists.
+    private(set) var usersBuffer = ResultBuffer()
+    /// What the other tools have on the screen.
+    @ObservationIgnored var toolScreens = ToolScreens()
     /// Asks before unsaved work is lost; a test answers here instead.
     @ObservationIgnored var askAboutUnsavedWork: UnsavedWork.Asker = UnsavedWorkAlert.ask
 
@@ -3891,9 +3926,14 @@ public final class WorkspaceViewModel {
             csvImport = nil
         case .tool(.processes):
             closeProcessList()
+        case .tool(.users):
+            toolScreens.forget(.users)
+            forgetUsers()
         case .diagram(let state):
             closeDiagram(state)
-        case .tool, .alterTable, .mermaidDiagram:
+        case .tool(let kind):
+            toolScreens.forget(kind)
+        case .alterTable, .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
             state.cancel()
@@ -3922,7 +3962,14 @@ public final class WorkspaceViewModel {
         focusedGroupID = ""
         newTableDraft = nil
         csvImport = nil
+        toolScreens = ToolScreens()
+        forgetUsers()
         closeProcessList()
+    }
+
+    private func forgetUsers() {
+        usersBuffer.cancel()
+        usersBuffer = ResultBuffer()
     }
 
     /// An editor saves its text 800 ms after the last change
@@ -4228,50 +4275,9 @@ public final class WorkspaceViewModel {
         return nil
     }
 
- /// Snapshot of the active editor tab for the AI `read_current_tab` tool.
-    public func activeTabSnapshot() -> ActiveTabSnapshot? {
-        guard let tab = activeTab else { return nil }
-        switch tab {
-        case .editor(let document):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: document.title,
-                text: document.text,
-                cursorLocation: document.cursorLocation,
-                selectedRange: document.selectedRange,
-                pane: paneNumber(of: focusedGroupID)
-            )
-        case .mongoShell(let state):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: state.title,
-                text: state.text,
-                cursorLocation: state.text.count,
-                selectedRange: NSRange(location: state.text.count, length: 0),
-                pane: paneNumber(of: focusedGroupID)
-            )
-        case .qdrantQuery(let state):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: state.title,
-                text: state.rawJSON,
-                cursorLocation: state.rawJSON.count,
-                selectedRange: NSRange(location: state.rawJSON.count, length: 0),
-                pane: paneNumber(of: focusedGroupID)
-            )
-        case .elasticsearchQuery(let state):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: state.title,
-                text: state.rawJSON,
-                cursorLocation: state.rawJSON.count,
-                selectedRange: NSRange(location: state.rawJSON.count, length: 0),
-                pane: paneNumber(of: focusedGroupID)
-            )
-        default:
-            return nil
-        }
-    }
+    /// The text of the active tab when that is a query, for the tools of the
+    /// assistant that write into it.
+    public func activeTabSnapshot() -> ActiveTabSnapshot? { activeTab.flatMap { snapshot(of: $0) } }
 
     /// Panes in the order the UI numbers them: rows top→bottom, groups within a
  /// row left→right, so pane 1 is the top(-left) one.
@@ -4291,27 +4297,13 @@ public final class WorkspaceViewModel {
         guard !ordered.isEmpty else { return nil }
         let panes: [OpenTabsSnapshot.Pane] = ordered.enumerated().compactMap { index, group in
             guard let tab = tab(for: group.activeTabID ?? "") else { return nil }
-            let kind: String
-            var sql: String?
-            switch tab {
-            case .editor(let document): kind = "editor"; sql = document.text
-            case .table: kind = "table"
-            case .tool: kind = "tool"
-            case .alterTable: kind = "table"
-            case .collection: kind = "collection"
-            case .mongoShell: kind = "mongoShell"
-            case .qdrantQuery(let state): kind = "qdrantQuery"; sql = state.rawJSON
-            case .elasticsearchQuery(let state): kind = "elasticsearchQuery"; sql = state.rawJSON
-            case .mermaidDiagram: kind = "mermaidDiagram"
-            case .diagram: kind = "diagram"
-            }
             return OpenTabsSnapshot.Pane(
                 id: tab.id,
                 number: index + 1,
                 focused: group.id == focusedGroupID,
-                kind: kind,
+                kind: tab.kindName,
                 title: tab.title,
-                sql: sql
+                sql: (snapshot(of: tab)?.text).map { withoutSecrets($0) }
             )
         }
         return OpenTabsSnapshot(panes: panes)
@@ -4329,22 +4321,7 @@ public final class WorkspaceViewModel {
                 tabIDs: group.tabIDs
             )
         }
-        let tabInfos = tabs.map { tab -> UIGraphSnapshot.Tab in
-            let kind: String
-            switch tab {
-            case .editor: kind = "editor"
-            case .table: kind = "table"
-            case .tool: kind = "tool"
-            case .alterTable: kind = "alterTable"
-            case .collection: kind = "collection"
-            case .mongoShell: kind = "mongoShell"
-            case .qdrantQuery: kind = "qdrantQuery"
-            case .elasticsearchQuery: kind = "elasticsearchQuery"
-            case .mermaidDiagram: kind = "mermaidDiagram"
-            case .diagram: kind = "diagram"
-            }
-            return UIGraphSnapshot.Tab(id: tab.id, kind: kind, title: tab.title)
-        }
+        let tabInfos = tabs.map { UIGraphSnapshot.Tab(id: $0.id, kind: $0.kindName, title: $0.title) }
         return UIGraphSnapshot(panes: panes, tabs: tabInfos, activeTabID: activeTabID)
     }
 

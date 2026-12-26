@@ -16,6 +16,8 @@ final class SessionPlan {
     /// once it is here.
     private(set) var origin: (kind: RunningPlan.Kind, takenAt: Date, searchPath: String?)?
     var showsOriginal = false
+    /// By its place in the plan.
+    var selectedStep: Int?
     @ObservationIgnored private var task: Task<Void, Never>?
 
     /// `objects` are the tables of the database the session works in, when
@@ -134,7 +136,10 @@ struct SessionPlanView: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             Divider()
-            PlanResultView(plan: plan.result, buffer: plan.buffer, showsOriginal: plan.showsOriginal, onStop: plan.stop)
+            PlanResultView(
+                plan: plan.result, buffer: plan.buffer, showsOriginal: plan.showsOriginal, onStop: plan.stop,
+                onSelect: { plan.selectedStep = $0 }
+            )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }

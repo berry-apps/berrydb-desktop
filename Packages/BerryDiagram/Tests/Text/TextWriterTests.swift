@@ -17,6 +17,10 @@ struct TextWriterTests {
     private static let writers: [@Sendable (DiagramModel, DiagramDetail) -> WrittenDiagram] = [
         { MermaidWriter.text(of: $0, detail: $1) }, { DBMLWriter.text(of: $0, detail: $1) },
     ]
+    /// With the one that no other program reads.
+    private static let everyWriter: [@Sendable (DiagramModel, DiagramDetail) -> WrittenDiagram] = [
+        { MermaidWriter.text(of: $0, detail: $1) }, { DBMLWriter.text(of: $0, detail: $1) }, { PlainTextWriter.text(of: $0, detail: $1) },
+    ]
 
     /// The order in which a server lists tables and keys can change from one
     /// read to the next.
@@ -30,7 +34,7 @@ struct TextWriterTests {
             },
             relationships: model.relationships.reversed()
         )
-        for write in Self.writers {
+        for write in Self.everyWriter {
             for detail in [DiagramDetail.names, .keys, .all] { #expect(write(model, detail) == write(reversed, detail)) }
         }
     }
@@ -43,7 +47,7 @@ struct TextWriterTests {
                 SampleTable("p", ["id*"]), SampleTable("c", ["id*", "a_id", "b_id", "c_id"], keys: keys),
             ]).model
         }
-        for write in Self.writers {
+        for write in Self.everyWriter {
             let before = write(model(["c_id", "a_id"]), .all).text, after = write(model(["b_id", "c_id", "a_id"]), .all).text
             func others(_ text: String) -> [Substring] { text.split(separator: "\n").filter { !$0.contains("b_id") } }
             #expect(others(before) == others(after))
@@ -57,7 +61,7 @@ struct TextWriterTests {
             DiagramTable(id: DiagramNodeID(TableRef(name: "t\(index)")), ref: TableRef(name: "t\(index)"), state: state)
         }
         let model = DiagramModel(tables: tables, relationships: [])
-        for write in Self.writers { #expect(subjects(.columnsNotRead, of: write(model, .all)) == ["t0", "t1", "t2", "t3"]) }
+        for write in Self.everyWriter { #expect(subjects(.columnsNotRead, of: write(model, .all)) == ["t0", "t1", "t2", "t3"]) }
         #expect(MermaidWriter.text(of: model, detail: .all).text == """
             ---
             title: 'Not shown: the columns of 4 tables'
@@ -83,7 +87,7 @@ struct TextWriterTests {
         let id = ColumnInfo(name: "id", declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: true)
         let unnamed = TableDetail(ref: TableRef(name: ""), columns: [id], indexes: [], foreignKeys: [], uniqueKeys: [])
         let model = DiagramModel(details: states.details + [unnamed], constraints: states.constraints)
-        for write in Self.writers { #expect(subjects(.parentNotKnown, of: write(model, .all)) == ["app.children.hidden"]) }
+        for write in Self.everyWriter { #expect(subjects(.parentNotKnown, of: write(model, .all)) == ["app.children.hidden"]) }
     }
 
     /// The keys of a table do not say which one is primary, and a server
@@ -103,7 +107,7 @@ struct TextWriterTests {
                 relationships: []
             )
         }
-        for write in Self.writers { #expect(write(model(keys), .all) == write(model(keys.reversed()), .all)) }
+        for write in Self.everyWriter { #expect(write(model(keys), .all) == write(model(keys.reversed()), .all)) }
         #expect(lines(DBMLWriter.text(of: model(keys), detail: .all), with: "(") == [
             #"("a", "b") [pk]"#, #"("b", "a") [unique, name: 'turned']"#,
         ])

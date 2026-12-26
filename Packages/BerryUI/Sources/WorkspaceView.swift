@@ -31,7 +31,6 @@ public struct WorkspaceView: View {
     @State private var schemaScope: SchemaScopeModel?
     @State private var license: LicenseManager
     @State private var aiController: AIPanelController
-    @State private var usersBuffer = ResultBuffer()
     /// Forwarded to `AboutSheetView`'s "Check for Updates…" button — kept as
     /// a plain closure (not the app target's own `UpdaterControlling` type)
     /// so BerryUI stays decoupled from BerryApp. Defaults to `nil`, which
@@ -499,6 +498,7 @@ public struct WorkspaceView: View {
             viewModel.showDetachedTab = { openWindow(id: "detached-tab", value: $0) }
             aiController.onRefreshSchema = { viewModel.refreshSchema(harvestReason: .ownDDL) }
             aiController.readActiveTab = { viewModel.activeTabSnapshot() }
+            aiController.readTab = { viewModel.read($0, $1) }
             aiController.readOpenTabs = { viewModel.openTabsSnapshot() }
             aiController.activeTabStatements = { which in try viewModel.activeEditorStatements(for: which) }
             aiController.readOnlyRoute = { session in await viewModel.readOnlyRoute(for: session) }
@@ -2813,10 +2813,10 @@ public struct WorkspaceView: View {
             if viewModel.session != nil, viewModel.userManagementSupported {
                 UserManagementView(
                     session: viewModel.session,
-                    buffer: usersBuffer,
+                    buffer: viewModel.usersBuffer,
                     driver: viewModel.session?.config.driver ?? .sqlite,
                     grantOptions: viewModel.userGrantOptions,
-                    onReload: { viewModel.loadUsers(into: usersBuffer) },
+                    onReload: { viewModel.loadUsers(into: viewModel.usersBuffer) },
                     onDrop: { username, host in await viewModel.dropUser(username: username, host: host) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
                     designRejection: { design in viewModel.userDesignRejection(design) },
@@ -2847,7 +2847,8 @@ public struct WorkspaceView: View {
             InsightPanelView(
                 load: { await viewModel.analyzeInsights() },
                 dailyReview: { viewModel.latestDailyReview() },
-                onReveal: { viewModel.revealObject(named: $0) },
+                onReveal: { viewModel.reveal($0) },
+                onShow: { viewModel.toolScreens.insights = $0 },
                 onOpenSQL: { viewModel.newEditorTab(text: $0) },
                 onApply: { viewModel.recordInsightApplied($0) },
                 onDismissInsight: { viewModel.recordInsightDismissed($0) },
@@ -2858,10 +2859,11 @@ public struct WorkspaceView: View {
         case .graphExplorer:
             GraphExplorerView(
                 graphChangedAt: viewModel.graphChangedAt,
-                tables: { await viewModel.harvestedTableNames() },
+                tables: { await viewModel.harvestedTables() },
                 overview: { await viewModel.graphOverview($0) },
-                simulateImpact: { await viewModel.simulateImpact($0) },
-                onReveal: { viewModel.revealObject(named: $0) },
+                simulateImpact: { await viewModel.simulateImpact(of: $0) },
+                onReveal: { viewModel.reveal($0) },
+                onShow: { viewModel.toolScreens.graph = $0 },
                 onClose: close
             )
             .onAppear { viewModel.openGraphView() }
@@ -2876,6 +2878,7 @@ public struct WorkspaceView: View {
                 entries: { try await viewModel.timelineEntries(of: $0, only: $1, from: $2) },
                 reveal: { changed in viewModel.listedObject(changed).map { object in { viewModel.select(object) } } },
                 recorded: { try await viewModel.recordedObjects() },
+                onShow: { viewModel.toolScreens.history = $0 },
                 onClose: close
             )
         }

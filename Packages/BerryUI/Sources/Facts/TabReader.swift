@@ -1,0 +1,143 @@
+import BerryAI
+import BerryCore
+import BerryDriverKit
+import Foundation
+
+/// How much of a tab somebody may see who is not at this Mac.
+struct TabAccess {
+    /// Whether rows are given, as many as the assistant gets of a query.
+    var givesRows = false
+    /// Whether what the user wrote is given as it stands: the filter of a
+    /// table, a saved query. Without it, it is masked like all else.
+    var keepsOwnText = false
+    /// Names that a masked text keeps, beside those the sidebar lists.
+    var names: [String] = []
+    /// About how many characters of a tab are given at a time.
+    var limit = TabFacts.limit
+}
+
+/// Names of the schema and what the app itself says are always given.
+/// Everything else in a tab goes through here.
+@MainActor
+final class TabReader {
+    let access: TabAccess
+    var givesRows: Bool { access.givesRows }
+    var keepsOwnText: Bool { access.keepsOwnText }
+    let language: ValueMask.Language
+    private let names: [String]
+    private var masks: [[String]: ValueMask] = [:]
+    /// Whether a text was given that has placeholders in it.
+    private var hasMasked = false
+
+    init(names: [String], language: ValueMask.Language, access: TabAccess = TabAccess()) {
+        self.names = names + access.names
+        self.language = language
+        self.access = access
+    }
+
+    /// The text of a part with what its reader has to know to understand it.
+    func finished(_ part: TabFacts.Part) -> String {
+        guard hasMasked else { return part.text }
+        return part.text + "\n\nWords such as VALUE_1 and NAME_1 stand for values and names that were left out. Their numbers are for one text alone."
+    }
+
+    /// Every row that is given of one list.
+    static let rowLimit = QueryToolExecutor.sampleLimit
+
+    static let withoutRows = "Values of rows are kept back: the assistant may not read sample rows of this connection. Only columns and counts are given."
+
+    /// Making one goes through every name, so it is kept.
+    private func newMask(knowing others: [String]) -> ValueMask {
+        if let known = masks[others] { return known }
+        let made = ValueMask(names: names + others, language: language)
+        masks[others] = made
+        return made
+    }
+
+    /// A statement with its values left out, or why it is not given.
+    /// - Parameter others: Names that are not those of tables, such as the
+    ///   columns of the tables the statement reads.
+    func statement(_ text: String, knowing others: [String] = []) -> String {
+        guard text.utf8.count <= FailedQuery.statementLimit else { return "(not given: it has \(text.count) characters)" }
+        guard !ValueMask.isAboutSecrets(text) else { return Self.secret }
+        var mask = newMask(knowing: others)
+        guard let sent = mask.mask(statement: text) else { return "(not given: nothing tells where a quote or comment in it ends)" }
+        if sent != text { hasMasked = true }
+        return sent.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// What the user wrote, without the passwords in it.
+    func own(_ text: String, knowing others: [String] = [], limit: Int = 4_000) -> String {
+        guard keepsOwnText else { return TabFacts.cut(statement(text, knowing: others), to: limit) }
+        return TabFacts.cut(Self.withoutSecrets(text, language), to: limit)
+    }
+
+    /// In SQL the passwords are found and covered. Nothing finds them in a
+    /// script of another store, so one that could have some is not given.
+    static func withoutSecrets(_ text: String, _ language: ValueMask.Language) -> String {
+        switch language {
+        case .sql(let driver): SQLSecretRedactor.redact(text, driver: driver)
+        case .script: ValueMask.isAboutSecrets(text) ? secret : text
+        }
+    }
+
+    private static let secret = "(not given: it is about accounts, passwords, keys or tokens)"
+
+    /// What a person wrote in plain words: a note, a title. Nothing tells a
+    /// value in it from any other word, so it is given whole or not at all.
+    func words(_ text: String, limit: Int = 4_000) -> String {
+        guard keepsOwnText else { return "(kept back: a text of \(text.count) characters)" }
+        guard !ValueMask.isAboutSecrets(text) else { return Self.secret }
+        return TabFacts.cut(text, to: limit)
+    }
+
+    /// The words of a server or a library about `statement`, without the
+    /// values they repeat.
+    func error(_ message: String, code: String? = nil, of statement: String? = nil, knowing others: [String] = []) -> String {
+        let codes = code.map { " (code \($0))" } ?? ""
+        guard !ValueMask.isAboutSecrets(message, isMessage: true), !ValueMask.isAboutSecrets(statement ?? "") else {
+            return Self.secret + codes
+        }
+        var mask = newMask(knowing: others)
+        if let statement, statement.utf8.count > FailedQuery.statementLimit || mask.mask(statement: statement) == nil {
+            return "(not given: the statement it is about could not be read)" + codes
+        }
+        let words = mask.mask(message: message) + codes
+        if words != message + codes { hasMasked = true }
+        return ([words] + mask.resemblances).joined(separator: "\n")
+    }
+
+    /// Up to `rowLimit` rows as entries, or none when they are kept back.
+    func rows(_ count: Int, _ line: @escaping @MainActor (Int) -> String) -> [TabFacts.Entry] {
+        guard givesRows else { return [] }
+        return (0..<min(count, Self.rowLimit)).map { index in
+            TabFacts.Entry(.row, "row \(index + 1)") { "Row \(index + 1): " + line(index) }
+        }
+    }
+
+    /// What is said about the rows above them.
+    func note(onRows count: Int) -> [String] {
+        guard count > 0 else { return [] }
+        if !givesRows { return [Self.withoutRows] }
+        return count > Self.rowLimit ? ["The first \(Self.rowLimit) of the \(count) loaded rows are given."] : []
+    }
+
+    /// The most of one value that is given.
+    private static let valueLimit = 500
+
+    static func value(_ value: BerryValue) -> String {
+        guard let text = value.displayString else { return "NULL" }
+        return shortened(text)
+    }
+
+    static func shortened(_ text: String) -> String {
+        text.count > valueLimit ? text.prefix(valueLimit) + "… (\(text.count) characters)" : text
+    }
+}
+
+extension TabFacts.Kind {
+    static let row = Self("row")
+    static let column = Self("column")
+    static let table = Self("table")
+    static let result = Self("result")
+}

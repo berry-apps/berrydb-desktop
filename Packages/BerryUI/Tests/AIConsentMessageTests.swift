@@ -67,17 +67,61 @@ struct AIConsentMessageTests {
         #expect(message.contains("how often they ran"))
     }
 
+    /// `get_schema` in its mode `ddl` returns the whole definition of a table
+    /// or a view.
+    @Test(arguments: [
+        "names of tables, views and columns", "default values", "check conditions", "row security policies", "comments", "SQL of views, rules and triggers",
+        "counts for tables and indexes",
+    ])
+    func namesWhatADefinitionHolds(_ part: String) {
+        #expect(AIPanelView.consentMessage.contains(part))
+    }
+
+    /// `read_current_tab` reads a tab of any kind.
+    @Test(arguments: [
+        "open tabs", "filters", "errors", "query plans", "columns and row counts", "diagrams with their titles and notes", "table designs",
+        "schema history", "insights", "saved queries", "artifacts, backups and files to import", "database users and their rights",
+        "server activity: the user, database and statement of each session, without the values",
+    ])
+    func namesWhatATabHolds(_ part: String) {
+        #expect(AIPanelView.consentMessage.contains(part))
+    }
+
+    /// `get_ui_state`, `search_conversation`, `get_artifact`, `load_skill`
+    /// and the tools of other servers.
+    @Test(arguments: ["the conversation so far", "titles of your tabs", "recently did", "saved artifacts with their results", "skills you installed", "MCP servers you turned on"])
+    func namesWhatTheOtherToolsReturn(_ part: String) {
+        #expect(AIPanelView.consentMessage.contains(part))
+    }
+
+    /// The same switch holds back the sample rows and the rows of a tab.
+    @Test func namesTheSwitchForRows() {
+        #expect(AIPanelView.consentMessage.contains("only if you turn on “Allow sending sample rows”"))
+        #expect(!QueryToolExecutor.Options().allowSampleRows)
+    }
+
     /// Version 1 was accepted for a text that named neither the model
-    /// providers nor query history, so that acceptance has to be asked again.
+    /// providers nor query history, and version 2 for one that named table
+    /// and column names and the SQL of editors only.
     @Test func anAcceptanceOfTheTextWithoutTheseDisclosuresIsAskedAgain() {
-        #expect(AIPanelController.consentVersion > 1)
+        #expect(AIPanelController.consentVersion > 2)
     }
 
     @Test func isTranslatedForEveryShippedLanguage() throws {
-        let key = AIPanelView.consentMessage
-        #expect(localized(key, in: "en") == key)
-        let vietnamese = try #require(localized(key, in: "vi"), "vi.lproj has no entry for the consent message")
-        #expect(vietnamese != key)
-        #expect(vietnamese.contains("100"))
+        for paragraph in AIPanelView.consentParagraphs {
+            #expect(localized(paragraph, in: "en") == paragraph)
+            let vietnamese = try #require(localized(paragraph, in: "vi"), "vi.lproj has no entry for \(paragraph)")
+            #expect(vietnamese != paragraph)
+            #expect(vietnamese.contains("100") == paragraph.contains("100"))
+        }
+    }
+
+    /// The names of the switches are those of the settings, in each language.
+    @Test func namesTheSwitchesAsTheSettingsDo() throws {
+        for name in ["Auto-run safe SELECTs", "Allow sending sample rows"] {
+            let paragraph = try #require(AIPanelView.consentParagraphs.first { $0.contains("“\(name)”") })
+            let label = try #require(localized(name, in: "vi")), text = try #require(localized(paragraph, in: "vi"))
+            #expect(text.contains("“\(label)”"))
+        }
     }
 }

@@ -536,6 +536,8 @@ public final class AIPanelController {
     /// tools report no active tab. `activeTabStatements` takes the tool's raw
     /// "all"/"selection"/"cursor" so this controller never names `EditorDocument`.
     public var readActiveTab: (() -> ActiveTabSnapshot?)?
+    /// What any open tab shows, for `read_current_tab`.
+    @ObservationIgnored var readTab: ((TabRequest, TabAccess) -> TabAnswer?)?
     /// All open panes, numbered, so the AI can disambiguate a split (get_open_tabs).
     public var readOpenTabs: (() -> OpenTabsSnapshot?)?
     public var activeTabStatements: ((String) throws -> [String])?
@@ -1325,6 +1327,19 @@ public final class AIPanelController {
                         selectedRange: NSRange(), pane: tab.pane
                     )
                 },
+                readAnyTab: { [weak self] request in
+                    // A request that is still under way when the assistant is
+                    // turned off, or when its texts have to be agreed to again.
+                    guard let self, enabledForConnection, consentGiven else { return nil }
+                    let isAboutError = holdsErrorQuestion
+                    var access = TabAccess(givesRows: allowSampleRows && !isAboutError, keepsOwnText: !isAboutError)
+                    if isAboutError { access.names = askedNames }
+                    // The on-device loop cuts a longer answer, and with it
+                    // where the next part begins. The top of a part and its
+                    // entries each take up to the limit.
+                    if sendRoute == .onDevice { access.limit = LocalAgentLoop.maxToolResultChars * 2 / 5 }
+                    return readTab?(request, access)
+                },
                 readOpenTabs: { [weak self] in
                     guard let self, let tabs = readOpenTabs?() else { return nil }
                     guard holdsErrorQuestion else { return tabs }
@@ -1628,7 +1643,7 @@ public final class AIPanelController {
     /// a way a user who already accepted must see. An acceptance stored with
     /// an older version, or with none, counts as not given, so the screen
     /// shows again for that connection.
-    static let consentVersion = 2
+    static let consentVersion = 3
 
     /// The accepted version is kept in user defaults per connection profile,
     /// beside the acceptance in the store, so the store needs no migration.

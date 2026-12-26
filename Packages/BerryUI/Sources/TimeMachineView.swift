@@ -34,6 +34,7 @@ struct TimeMachineView: View {
         entries: @escaping SchemaHistoryModel.ReadEntries,
         reveal: @escaping (SchemaObjectKey) -> (() -> Void)?,
         recorded: @escaping SchemaHistoryModel.ReadRecorded = { [] },
+        onShow: @escaping @MainActor (ToolScreens.SchemaHistory) -> Void = { _ in },
         onClose: @escaping () -> Void
     ) {
         self.graphChangedAt = graphChangedAt
@@ -44,7 +45,8 @@ struct TimeMachineView: View {
         self.recorded = recorded
         self.onClose = onClose
         _model = State(initialValue: SchemaHistoryModel(
-            startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries, recorded: recorded
+            startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries, recorded: recorded,
+            onShow: onShow
         ))
     }
 

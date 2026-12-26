@@ -36,14 +36,22 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
     /// Human name of the table to reveal for this finding (the sidebar/tab jump
     /// target) — the owning table for index findings.
     public let targetName: String?
+    /// The schema of that table, by which it is told from another one of the
+    /// same name. Nil when the database has no schemas, or when nothing says
+    /// which it is: a query plan names the table alone.
+    public let targetSchema: String?
     /// A starting-point fix, or nil when the fix needs human judgement / more
  /// data (e.g. which column to index — that needs the workload).
     public let suggestedSQL: String?
+    /// The statement `detail` quotes the start of. It is one the user ran, so
+    /// it can hold values.
+    public let exampleSQL: String?
 
     public init(
         id: String, severity: Severity, category: Category,
         title: String, detail: String,
-        targetNode: String? = nil, targetName: String? = nil, suggestedSQL: String? = nil
+        targetNode: String? = nil, targetName: String? = nil, targetSchema: String? = nil,
+        suggestedSQL: String? = nil, exampleSQL: String? = nil
     ) {
         self.id = id
         self.severity = severity
@@ -52,7 +60,18 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
         self.detail = detail
         self.targetNode = targetNode
         self.targetName = targetName
+        self.targetSchema = targetSchema
         self.suggestedSQL = suggestedSQL
+        self.exampleSQL = exampleSQL
+    }
+
+    /// What `detail` puts before the statement it quotes.
+    static let exampleMark = " Example: "
+
+    /// `detail` without the statement it quotes.
+    public var reason: String {
+        guard exampleSQL != nil, let mark = detail.range(of: Self.exampleMark) else { return detail }
+        return String(detail[..<mark.lowerBound])
     }
 }
 

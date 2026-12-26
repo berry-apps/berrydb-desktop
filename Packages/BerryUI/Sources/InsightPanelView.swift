@@ -1,4 +1,5 @@
 import BerryGraph
+import BerryStore
 import SwiftUI
 
 /// Insight Panel: shows the offline analyzers'
@@ -12,7 +13,10 @@ struct InsightPanelView: View {
     /// ~20h old) computed once per day from the same analyzers as `load`,
     /// nil until the first one has been generated for this profile.
     let dailyReview: () -> DailyReviewSummary?
-    let onReveal: (String) -> Void
+    let onReveal: (SchemaObjectKey) -> Void
+    /// Hears of everything the panel shows, so that it can be read while the
+    /// panel is not in sight.
+    var onShow: (ToolScreens.Insights) -> Void = { _ in }
     let onOpenSQL: (String) -> Void
  /// Records that the user applied/dismissed an insight — id is
     /// `Insight.id`, stable across refreshes so repeat feedback accumulates.
@@ -20,10 +24,10 @@ struct InsightPanelView: View {
     let onDismissInsight: (String) -> Void
     let onClose: () -> Void
 
-    @State private var insights: [Insight] = []
-    @State private var workloadSkipped: ProbeSkipReason?
+    @State private var shown = ToolScreens.Insights()
     @State private var summary: DailyReviewSummary?
-    @State private var isLoading = false
+
+    private var insights: [Insight] { shown.list }
 
     private let order: [Insight.Severity] = [.critical, .warning, .info]
 
@@ -33,11 +37,11 @@ struct InsightPanelView: View {
                 Text(L("Database Insights")).font(.headline)
                 if !insights.isEmpty { architectureScoreBadge }
                 Spacer()
-                if isLoading { ProgressView().controlSize(.small) }
+                if shown.isLoading { ProgressView().controlSize(.small) }
                 Button { Task { await refresh() } } label: {
                     Label(L("Refresh"), systemImage: "arrow.clockwise")
                 }
-                .disabled(isLoading)
+                .disabled(shown.isLoading)
                 Button(L("Close")) { onClose() }
             }
             .padding()
@@ -45,7 +49,7 @@ struct InsightPanelView: View {
                 Divider()
                 dailyReviewSection(summary)
             }
-            if let workloadSkipped {
+            if let workloadSkipped = shown.workloadSkipped {
                 Divider()
                 Text(workloadNotAnalyzed(workloadSkipped))
                     .font(.caption).foregroundStyle(.secondary)
@@ -56,6 +60,7 @@ struct InsightPanelView: View {
             content
         }
         .task { await refresh() }
+        .onChange(of: shown, initial: true) { _, shown in onShow(shown) }
     }
 
  /// Database Architecture Score — computed live from
@@ -85,12 +90,12 @@ struct InsightPanelView: View {
     }
 
     private func refresh() async {
-        isLoading = true
+        shown.isLoading = true
         let report = await load()
-        insights = report.insights
-        workloadSkipped = report.workloadSkipped
+        shown.list = report.insights
+        shown.workloadSkipped = report.workloadSkipped
+        shown.isLoading = false
         summary = dailyReview()
-        isLoading = false
     }
 
  /// today's health snapshot — same severities as the list below,
@@ -137,19 +142,19 @@ struct InsightPanelView: View {
         if insights.isEmpty {
             ContentUnavailableView(
                 L("No insights"),
-                systemImage: isLoading ? "hourglass" : "checkmark.seal",
-                description: Text(isLoading
+                systemImage: shown.isLoading ? "hourglass" : "checkmark.seal",
+                description: Text(shown.isLoading
                     ? L("Analyzing schema and recent queries…")
                     : L("Connect and refresh the schema to analyze it."))
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List {
+            List(selection: $shown.selectedPlace) {
                 ForEach(order, id: \.self) { severity in
                     let group = insights.filter { $0.severity == severity }
                     if !group.isEmpty {
                         Section(sectionTitle(severity, count: group.count)) {
-                            ForEach(group) { row($0) }
+                            ForEach(group, id: \.place) { row($0) }
                         }
                     }
                 }
@@ -169,9 +174,9 @@ struct InsightPanelView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 14) {
-                if let name = insight.targetName {
+                if let table = insight.target {
                     Button {
-                        onReveal(name)
+                        onReveal(table)
                     } label: {
                         Label(L("Reveal"), systemImage: "arrow.right.circle")
                     }
@@ -187,7 +192,7 @@ struct InsightPanelView: View {
                 Spacer()
                 Button {
                     onDismissInsight(insight.id)
-                    insights.removeAll { $0.id == insight.id }
+                    shown.list.removeAll { $0.id == insight.id }
                 } label: {
                     Label(L("Dismiss"), systemImage: "xmark.circle")
                 }

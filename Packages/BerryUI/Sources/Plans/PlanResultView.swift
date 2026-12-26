@@ -17,6 +17,8 @@ struct PlanResultView: View {
     /// Asks for the time limit and measures again; nil where there is nothing
     /// to measure again.
     let onChangeLimit: (() -> Void)?
+    /// Called with the place of the selected step in the plan.
+    let onSelect: (Int?) -> Void
     /// What the user chose; nil leaves it to the width.
     @State private var showsDetails: Bool?
     @State private var selected: PlanOutline.Item?
@@ -25,7 +27,7 @@ struct PlanResultView: View {
     init(
         plan: PlanResult, buffer: ResultBuffer, failurePlace: ErrorExcerpt? = nil, goToFailure: (() -> Void)? = nil,
         failureNotes: [String] = [], failedQuery: FailedQuery? = nil, showsOriginal: Bool, showsDetails: Bool? = nil,
-        onStop: @escaping () -> Void = {}, onChangeLimit: (() -> Void)? = nil
+        onStop: @escaping () -> Void = {}, onChangeLimit: (() -> Void)? = nil, onSelect: @escaping (Int?) -> Void = { _ in }
     ) {
         self.plan = plan
         self.buffer = buffer
@@ -36,6 +38,7 @@ struct PlanResultView: View {
         self.showsOriginal = showsOriginal
         self.onStop = onStop
         self.onChangeLimit = onChangeLimit
+        self.onSelect = onSelect
         _showsDetails = State(initialValue: showsDetails)
     }
 
@@ -105,13 +108,18 @@ struct PlanResultView: View {
         }
     }
 
+    private func select(_ item: PlanOutline.Item?) {
+        selected = item
+        onSelect(item?.step.id)
+    }
+
     @ViewBuilder
     private func steps(_ outline: PlanOutline, showsDetails: Bool, width: CGFloat) -> some View {
         if let basis = outline.basis {
             let isNarrow = RowInspectorState.usesOverlay(width: width)
             let details = PlanStepDetails(item: selected, basis: basis, planAttributes: outline.attributes) { self.showsDetails = false }
             HSplitView {
-                PlanOutlineView(outline: outline, engineName: plan.engineName, onSelect: { selected = $0 }, target: target)
+                PlanOutlineView(outline: outline, engineName: plan.engineName, onSelect: { select($0) }, target: target)
                     .frame(minWidth: 160, maxWidth: .infinity, maxHeight: .infinity)
                 if showsDetails && !isNarrow {
                     // A split view gives a new pane as much as it takes, so

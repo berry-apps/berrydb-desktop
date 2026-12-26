@@ -207,7 +207,7 @@ public final class QueryToolExecutor: AIToolExecutor {
     }
 
  /// Sample of a run_sql result returned to the backend.
-    static let sampleLimit = 100
+    package static let sampleLimit = 100
  /// Fixed cap for get_sample_rows.
     private static let sampleRowsLimit = 20
     /// Bounded list size for get_schema mode="overview" (Task 6.1/6.2): large
@@ -235,6 +235,8 @@ public final class QueryToolExecutor: AIToolExecutor {
  /// Tab-aware closures. BerryUI supplies the
     /// real ones; defaults keep the DB-only tools working without a UI.
     private let readActiveTab: () -> ActiveTabSnapshot?
+    /// What a tab of any kind holds, nil when no such tab is open.
+    private let readAnyTab: (TabRequest) -> TabAnswer?
     /// The text of a saved version without its values, nil when the model may
     /// read it as it is.
     private let withoutValues: (String) -> String?
@@ -339,6 +341,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         options: Options = Options(),
         onPropose: @escaping (String, String?) -> Void,
         readActiveTab: @escaping () -> ActiveTabSnapshot? = { nil },
+        readAnyTab: @escaping (TabRequest) -> TabAnswer? = { _ in nil },
         readOpenTabs: @escaping () -> OpenTabsSnapshot? = { nil },
         activeTabStatements: @escaping (String) throws -> [String] = { _ in [] },
         createDebugTab: @escaping (String, String?) -> Void = { _, _ in },
@@ -368,6 +371,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         self.options = options
         self.onPropose = onPropose
         self.readActiveTab = readActiveTab
+        self.readAnyTab = readAnyTab
         self.readOpenTabs = readOpenTabs
         self.activeTabStatements = activeTabStatements
         self.createDebugTab = createDebugTab
@@ -448,11 +452,7 @@ public final class QueryToolExecutor: AIToolExecutor {
                     description: "Put MongoDB shell / NoSQL query script into the user's active query editor tab without executing it (automatically creates a new query tab if none is open). ALWAYS call this tool whenever writing, generating, or updating a query for the user.",
                     parametersJSON: #"{"type":"object","properties":{"query":{"type":"string","description":"The MongoDB shell query script (e.g. db.users.insertMany(...))."}},"required":["query"]}"#
                 ),
-                AIToolSpec(
-                    name: "read_current_tab",
-                    description: "Return the FOCUSED query tab's title, script text, cursor position and selection.",
-                    parametersJSON: #"{"type":"object","properties":{}}"#
-                ),
+                TabTool.spec,
                 AIToolSpec(
                     name: "get_open_tabs",
                     description: "List the user's open panes, numbered as shown in the UI (1 = top pane), each with its kind, title, focus, and query script. Call this when the user says \"this query/tab\" and more than one editor pane is open.",
@@ -495,8 +495,8 @@ public final class QueryToolExecutor: AIToolExecutor {
             AIToolSpec(name: "propose_sql", description: "Put SQL or NoSQL query into the user's active query editor tab without executing it (automatically creates a new query tab if none is open). Use this tool whenever writing, generating, or updating a query for the user.", parametersJSON: #"{"type":"object","properties":{"sql":{"type":"string"}},"required":["sql"]}"#),
             AIToolSpec(name: "run_sql", description: "Run one SQL statement through the approval gate and return up to 100 sampled rows.", parametersJSON: #"{"type":"object","properties":{"sql":{"type":"string"}},"required":["sql"]}"#),
             AIToolSpec(name: "get_sample_rows", description: "Return a few example rows from a table (only when the user has opted in).", parametersJSON: #"{"type":"object","properties":{"table":{"type":"string"}},"required":["table"]}"#),
-            AIToolSpec(name: "read_current_tab", description: "Return the FOCUSED SQL editor tab's title, text, cursor position and selection.", parametersJSON: #"{"type":"object","properties":{}}"#),
-            AIToolSpec(name: "get_open_tabs", description: "List the user's open panes, numbered as shown in the UI (1 = top pane), each with its kind (editor/table/tool), title, focus, and the editor's SQL. Call this when the user says \"this query/tab\" and more than one editor pane is open, then ask which pane number they mean.", parametersJSON: #"{"type":"object","properties":{}}"#),
+            TabTool.spec,
+            AIToolSpec(name: "get_open_tabs", description: "List the user's open panes, numbered as shown in the UI (1 = top pane), each with its id, kind, title, focus, and the editor's SQL. read_current_tab reads what the others show. Call this when the user says \"this query/tab\" and more than one editor pane is open, then ask which pane number they mean.", parametersJSON: #"{"type":"object","properties":{}}"#),
             AIToolSpec(name: "run_tab_statements", description: "Run the statements in the open SQL tab (all, the selection, or the one under the cursor), each through the approval gate.", parametersJSON: #"{"type":"object","properties":{"which":{"type":"string","enum":["all","selection","cursor"],"description":"Which statements to run."}},"required":["which"]}"#),
             AIToolSpec(name: "explain_query", description: "EXPLAIN the statement under the cursor and return the query plan tree.", parametersJSON: #"{"type":"object","properties":{"analyze":{"type":"boolean","description":"Use EXPLAIN ANALYZE (actually runs the statement)."}}}"#),
             AIToolSpec(name: "create_debug_tab", description: "Open a new SQL editor tab containing the given SQL.", parametersJSON: #"{"type":"object","properties":{"sql":{"type":"string"},"title":{"type":"string"}},"required":["sql"]}"#),
@@ -518,7 +518,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         case "propose_sql", "propose_query": propose(call.args["query"] ?? call.args["sql"], lease: lease)
         case "run_sql": await runSQL(call.args["sql"], lease: lease)
         case "get_sample_rows": await sampleRows(table: call.args["table"], lease: lease)
-        case "read_current_tab": readCurrentTab()
+        case "read_current_tab": readTab(TabRequest(call.args))
         case "get_open_tabs": openTabsList()
         case "run_tab_statements": await runTabStatements(which: call.args["which"], lease: lease)
         case "explain_query": await explainQuery(analyze: call.args["analyze"] == "true", lease: lease)
@@ -841,20 +841,14 @@ public final class QueryToolExecutor: AIToolExecutor {
 
  // MARK: - SQL-tab tools
 
- /// snapshot of the open editor tab. Metadata only, no DB access.
-    private func readCurrentTab() -> ToolOutcome {
-        guard let snapshot = readActiveTab() else {
-            return .failed("No SQL editor tab is currently active")
+    /// What the app holds of a tab. Nothing is asked of the database.
+    private func readTab(_ request: TabRequest) -> ToolOutcome {
+        guard let tab = readAnyTab(request) else {
+            return .failed(request.tabID == nil
+                ? "No tab is open that can be read"
+                : "No open tab has this id. get_ui_state lists the tabs that are open now.")
         }
-        var object: [String: Any] = [
-            "tab_id": snapshot.tabID,
-            "tab_title": snapshot.tabTitle,
-            "text": snapshot.text,
-            "cursor_location": snapshot.cursorLocation,
-            "selected_range": ["location": snapshot.selectedRange.location, "length": snapshot.selectedRange.length],
-        ]
-        if let pane = snapshot.pane { object["pane"] = pane }
-        return .ok(Self.json(object))
+        return .ok(Self.json(TabTool.answer(tab)))
     }
 
     /// List every open pane, numbered as the UI shows them, so the assistant can
@@ -876,6 +870,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             "pane_count": panes.count,
             "focused_pane": panes.first(where: { $0.focused })?.number ?? 0,
             "panes": serialized,
+            "note": TabTool.hint,
         ]))
     }
 

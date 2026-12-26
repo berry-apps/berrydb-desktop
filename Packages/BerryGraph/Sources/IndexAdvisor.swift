@@ -23,16 +23,17 @@ public enum IndexAdvisor {
             .sorted { $0.name < $1.name }
             .map { index in
                 let table = graph.neighbors(of: index.id, direction: .incoming, kinds: [.hasIndex])
-                    .compactMap { graph.nodes[$0]?.name }.first
+                    .compactMap { graph.nodes[$0] }.first
+                let name = table?.name
                 return Insight(
                     id: "index.unused.\(index.name)",
                     severity: .warning, category: .index,
                     title: "Unused index \(index.name)",
-                    detail: "\(index.name)\(table.map { " on \($0)" } ?? "") has 0 scans since stats were "
+                    detail: "\(index.name)\(name.map { " on \($0)" } ?? "") has 0 scans since stats were "
                         + "last reset; it only adds write overhead. Confirm it isn't reserved for a rare "
                         + "job before dropping.",
-                    targetNode: index.id, targetName: table,
-                    suggestedSQL: dropIndexSQL(index.name, table: table, dialect: dialect)
+                    targetNode: index.id, targetName: name, targetSchema: table?.database,
+                    suggestedSQL: dropIndexSQL(index.name, table: name, dialect: dialect)
                 )
             }
     }
@@ -52,7 +53,7 @@ public enum IndexAdvisor {
                     title: "Frequent sequential scans on \(table.name)",
                     detail: "\(table.name) has \(seq) sequential scans vs \(idx) index scans over ~\(rows) "
                         + "rows; a query-driven index may help. Check the workload (EXPLAIN) before adding one.",
-                    targetNode: table.id, targetName: table.name
+                    targetNode: table.id, targetName: table.name, targetSchema: table.database
                 )
             }
     }

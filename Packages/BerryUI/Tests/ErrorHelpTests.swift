@@ -275,6 +275,7 @@ struct ErrorHelpTests {
         let controller = assistant.controller, workspace = assistant.workspace
         workspace.newEditorTab(text: Self.insert)
         controller.readActiveTab = { workspace.activeTabSnapshot() }
+        controller.readTab = { workspace.read($0, $1) }
         controller.readOpenTabs = { workspace.openTabsSnapshot() }
         controller.activeTabStatements = { try workspace.activeEditorStatements(for: $0) }
         let artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "Mine")

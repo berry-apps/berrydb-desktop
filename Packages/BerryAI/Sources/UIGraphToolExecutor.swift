@@ -73,7 +73,7 @@ public final class UIGraphToolExecutor: AIToolExecutor {
         [
             AIToolSpec(
                 name: "get_ui_state",
-                description: "Return every open tab across every pane (not just each pane's active tab), which pane holds which tabs, the single globally-active tab, and the most recent tab/pane actions (survives app relaunch). Call this whenever the user says \"this tab\"/\"that query\" and it's ambiguous, or asks what they were doing earlier.",
+                description: "Return every open tab across every pane (not just each pane's active tab), which pane holds which tabs, the single globally-active tab, and the most recent tab/pane actions (survives app relaunch). Call this whenever the user says \"this tab\"/\"that query\" and it's ambiguous, or asks what they were doing earlier. read_current_tab reads what any of these tabs shows.",
                 parametersJSON: #"{"type":"object","properties":{}}"#
             ),
             AIToolSpec(
@@ -155,6 +155,7 @@ public final class UIGraphToolExecutor: AIToolExecutor {
             "panes": panes,
             "tabs": tabs,
             "recent_actions": recentActions,
+            "note": TabTool.hint,
         ]))
     }
 

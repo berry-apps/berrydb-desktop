@@ -974,11 +974,13 @@ struct QueryToolExecutorTests {
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: ScriptedGate(false),
             onPropose: { _, _ in },
-            readActiveTab: {
-                ActiveTabSnapshot(
+            readAnyTab: { request in
+                #expect(request == TabRequest())
+                let query = ActiveTabSnapshot(
                     tabID: "editor:tab-9", tabTitle: "Untitled", text: "SELECT 1;",
                     cursorLocation: 3, selectedRange: NSRange(location: 0, length: 0), pane: 1
                 )
+                return TabAnswer(tabID: "editor:tab-9", kind: "editor", title: "Untitled", pane: 1, query: query, facts: "One result: 3 rows.")
             }
         )
 
@@ -993,11 +995,44 @@ struct QueryToolExecutorTests {
         #expect(obj["pane"] as? Int == 1)
         let range = obj["selected_range"] as? [String: Any]
         #expect(range?["location"] as? Int == 0)
+        #expect(obj["facts"] as? String == "One result: 3 rows.")
+        #expect(obj["next_from"] == nil)
     }
 
-    @Test func readCurrentTabFailsWhenNoEditorActive() async throws {
+    /// A diagram has no text. The answer says how to get what it left out,
+    /// since a service can have a description of the tool that is older.
+    @Test func readCurrentTabReadsAPartOfAnyTab() async throws {
         let session = try await makeSession()
-        // Default readActiveTab returns nil.
+        var asked: [TabRequest] = []
+        let executor = QueryToolExecutor(
+            session: session, catalog: SchemaCatalog(session: session), gate: ScriptedGate(false),
+            onPropose: { _, _ in },
+            readAnyTab: { request in
+                asked.append(request)
+                return TabAnswer(tabID: "diagram:shop", kind: "diagram", title: "shop", pane: nil, facts: "Listed here: 40 of 312 tables.", next: 41)
+            }
+        )
+
+        let args = ["tab_id": " diagram:shop ", "from": "1", "find": ""]
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "read_current_tab", args: args))
+
+        #expect(asked == [TabRequest(tabID: "diagram:shop")])
+        let obj = decode(outcome)
+        #expect(obj["kind"] as? String == "diagram")
+        #expect(obj["facts"] as? String == "Listed here: 40 of 312 tables.")
+        #expect(obj["text"] == nil && obj["pane"] == nil)
+        #expect(obj["next_from"] as? Int == 41)
+        #expect((obj["more"] as? String)?.contains("tab_id diagram:shop and from 41") == true)
+        _ = await executor.execute(AIToolCall(id: "d", name: "read_current_tab", args: ["from": "41", "find": "orders"]))
+        #expect(asked.last == TabRequest(from: 41, find: "orders"))
+    }
+
+    @Test func readCurrentTabFailsWhenNoTabIsThere() async throws {
+        let session = try await makeSession()
+        // Default readAnyTab returns nil.
+        let unknown = await makeExecutor(session: session, gate: ScriptedGate(false))
+            .execute(AIToolCall(id: "c", name: "read_current_tab", args: ["tab_id": "editor:gone"]))
+        #expect(unknown.status == "error" && "\(unknown)".contains("get_ui_state"))
         let executor = makeExecutor(session: session, gate: ScriptedGate(false))
         let outcome = await executor.execute(AIToolCall(id: "c", name: "read_current_tab", args: [:]))
         #expect(outcome.status == "error")

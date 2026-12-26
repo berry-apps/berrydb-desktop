@@ -1,4 +1,5 @@
 import BerryGraph
+import BerryStore
 import SwiftUI
 
 /// Graph Explorer: pick a harvested table
@@ -9,30 +10,24 @@ import SwiftUI
 struct GraphExplorerView: View {
     /// When the stored schema last changed; a new value reloads the view.
     let graphChangedAt: Date?
-    let tables: () async -> [String]
-    let overview: (String) async -> TableGraphOverview
+    let tables: () async -> [SchemaObjectKey]
+    let overview: (SchemaObjectKey) async -> TableGraphOverview
  /// Quantified impact against real recent workload
  /// — nil only when the feature itself is unavailable, not for "no
     /// matches" (see `WorkspaceViewModel.simulateImpact`).
-    let simulateImpact: (String) async -> ImpactSimulator.Report?
-    let onReveal: (String) -> Void
+    let simulateImpact: (SchemaObjectKey) async -> ImpactSimulator.Report?
+    let onReveal: (SchemaObjectKey) -> Void
+    /// Hears of everything the explorer shows, so that it can be read while
+    /// the explorer is not in sight.
+    var onShow: (ToolScreens.GraphExplorer) -> Void = { _ in }
     let onClose: () -> Void
 
-    private struct Detail {
-        let table: String
-        let overview: TableGraphOverview
-        let impact: ImpactSimulator.Report?
-    }
-
     private struct DetailKey: Equatable {
-        let table: String?
+        let table: SchemaObjectKey?
         let changedAt: Date?
     }
 
-    @State private var allTables: [String] = []
-    @State private var tablesLoaded = false
-    @State private var selected: String?
-    @State private var detailShown: Detail?
+    @State private var shown = ToolScreens.GraphExplorer()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -43,10 +38,13 @@ struct GraphExplorerView: View {
             }
             .padding()
             Divider()
-            if !tablesLoaded {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if allTables.isEmpty {
+            if let allTables = shown.tables, !allTables.isEmpty {
+                HStack(spacing: 0) {
+                    tablePicker(allTables)
+                    Divider()
+                    detail
+                }
+            } else if shown.tables != nil {
                 ContentUnavailableView(
                     L("No graph yet"),
                     systemImage: "point.3.connected.trianglepath.dotted",
@@ -54,44 +52,45 @@ struct GraphExplorerView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                HStack(spacing: 0) {
-                    tablePicker
-                    Divider()
-                    detail
-                }
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: graphChangedAt) {
             let loaded = await tables()
             guard !Task.isCancelled else { return }
-            allTables = loaded
-            tablesLoaded = true
+            shown.tables = loaded
         }
-        .task(id: DetailKey(table: selected, changedAt: graphChangedAt)) {
-            guard let selected else {
-                detailShown = nil
+        .task(id: DetailKey(table: shown.selected, changedAt: graphChangedAt)) {
+            guard let selected = shown.selected else {
+                (shown.overview, shown.impact) = (nil, nil)
                 return
             }
             let dependencies = await overview(selected)
             let impact = await simulateImpact(selected)
             guard !Task.isCancelled else { return }
-            detailShown = Detail(table: selected, overview: dependencies, impact: impact)
+            (shown.overview, shown.impact) = (dependencies, impact)
         }
+        .onChange(of: shown, initial: true) { _, shown in onShow(shown) }
     }
 
-    private var tablePicker: some View {
-        List(allTables, id: \.self, selection: $selected) { name in
-            Label(name, systemImage: "tablecells").tag(name)
+    private func tablePicker(_ tables: [SchemaObjectKey]) -> some View {
+        List(tables, id: \.self, selection: $shown.selected) { table in
+            Label(title(of: table), systemImage: "tablecells").tag(table)
         }
         .frame(width: 220)
     }
 
+    /// The name alone unless another table has it too.
+    private func title(of table: SchemaObjectKey) -> String {
+        shown.repeated.contains(table.name) ? table.qualifiedName : table.name
+    }
+
     @ViewBuilder private var detail: some View {
-        if let selected, let shown = detailShown, shown.table == selected {
-            let o = shown.overview
+        if let o = shown.shown {
             ScrollView {
                 VStack(alignment: .leading, spacing: BerryTheme.Space.lg) {
-                    Text(selected).font(.title3.weight(.semibold))
+                    Text(title(of: o.table)).font(.title3.weight(.semibold))
                     group(L("Depends on"), systemImage: "arrow.up.right", o.dependsOn,
                           empty: L("References no other tables."))
                     group(L("Depended on by"), systemImage: "arrow.down.left", o.dependents,
@@ -103,7 +102,7 @@ struct GraphExplorerView: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-        } else if selected != nil {
+        } else if shown.selected != nil {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -116,19 +115,19 @@ struct GraphExplorerView: View {
         }
     }
 
-    private func group(_ title: String, systemImage: String, _ names: [String], empty: String) -> some View {
+    private func group(_ title: String, systemImage: String, _ tables: [SchemaObjectKey], empty: String) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-            Label("\(title) (\(names.count))", systemImage: systemImage)
+            Label("\(title) (\(tables.count))", systemImage: systemImage)
                 .font(.subheadline.weight(.semibold))
-            if names.isEmpty {
+            if tables.isEmpty {
                 Text(empty).font(.callout).foregroundStyle(.secondary)
             } else {
-                ForEach(names, id: \.self) { name in
+                ForEach(tables, id: \.self) { table in
                     HStack {
-                        Text(name)
+                        Text(self.title(of: table))
                         Spacer()
                         Button {
-                            onReveal(name)
+                            onReveal(table)
                         } label: {
                             Label(L("Reveal"), systemImage: "arrow.right.circle")
                         }
