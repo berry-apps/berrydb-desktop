@@ -591,9 +591,10 @@ struct TableDesignerSheet: View {
             // `schedulePreviewRefresh`, not called live here.
             ForEach(previewInsights) { insight in
                 VStack(alignment: .leading, spacing: 2) {
-                    Label(insight.title, systemImage: insightIcon(insight.severity))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(insightColor(insight.severity))
+                    AccessNote(
+                        text: insight.title, symbol: insightIcon(insight.severity), color: insightColor(insight.severity),
+                        font: .caption.weight(.semibold)
+                    )
                     Text(insight.detail)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
