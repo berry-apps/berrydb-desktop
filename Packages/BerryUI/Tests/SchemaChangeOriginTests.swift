@@ -267,6 +267,31 @@ struct SchemaChangeOriginTests {
         #expect(found(row(.changed, .viewQuery), "CREATE OR REPLACE VIEW public.orders AS SELECT 1") == "made 1")
     }
 
+    /// PostgreSQL checks a foreign key with triggers on both of its tables.
+    @Test func switchedTriggersAreLinkedToTheKeysTheyCheck() {
+        func row(_ subject: SchemaChangeRow.Subject, isEnforced: Bool) -> SchemaChangeRow {
+            SchemaChangeRow(kind: .changed, subject: subject, attributes: [
+                .init(name: .rule("enforced"), before: .flag(!isEnforced), after: .flag(isEnforced)),
+            ])
+        }
+        func found(_ row: SchemaChangeRow, _ table: String, _ clause: String) -> String {
+            origin(row, in: history(.postgres, [("ALTER TABLE \(table) \(clause)", "shop", .saved)]))
+        }
+        let key = SchemaChangeRow.Subject.foreignKey("(buyer) → public.customers (id)")
+        for table in ["public.orders", "public.customers", "customers"] {
+            #expect(found(row(key, isEnforced: false), table, "DISABLE TRIGGER ALL") == "possibly 1", "\(table)")
+            #expect(found(row(key, isEnforced: true), table, "ENABLE TRIGGER ALL") == "possibly 1", "\(table)")
+            #expect(found(row(key, isEnforced: false), table, "ENABLE TRIGGER ALL") == "not found", "\(table)")
+        }
+        #expect(found(row(key, isEnforced: false), "public.customers", "DISABLE TRIGGER \"RI_ConstraintTrigger_a_16401\"") == "possibly 1")
+        #expect(found(row(key, isEnforced: false), "public.orders", "DISABLE TRIGGER USER") == "not found")
+        for table in ["public.people", "archive.customers", "public.id"] {
+            #expect(found(row(key, isEnforced: false), table, "DISABLE TRIGGER ALL") == "not found", "\(table)")
+        }
+        // No trigger checks this one.
+        #expect(found(row(.constraint(.check, "positive"), isEnforced: false), "public.orders", "DISABLE TRIGGER ALL") == "not found")
+    }
+
     @Test func oneStatementIsLinkedFromEachObject() {
         let origins = history(.mysql, [("RENAME TABLE a TO b, orders TO bills", "shop", .saved), ("DROP TABLE x, y", "shop", .saved)])
         func whole(_ name: String, _ change: SchemaChangeKind) -> [String] {

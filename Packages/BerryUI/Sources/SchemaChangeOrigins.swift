@@ -198,8 +198,13 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         guard case .row(let row) = item, case .object(let table) = change.target,
               matchDatabase(table.catalog ?? statement.database) != nil else { return nil }
         if case .foreignKey(let text) = row.subject {
-            let target = [text.components(separatedBy: " → ").last ?? text] + Self.texts(of: row)
-            return refers(target, to: change.action, of: table) ? .possible : nil
+            let target = text.components(separatedBy: " → ").last ?? text
+            if case .foreignKeysChecked = change.action {
+                let referenced = target.components(separatedBy: " (").first ?? target
+                let name = table.schema.map { "\($0).\(table.name)" } ?? table.name
+                return mentions([name], in: [referenced]) ? matchForeignKey(text, row, with: change.action) : nil
+            }
+            return refers([target] + Self.texts(of: row), to: change.action, of: table) ? .possible : nil
         }
         // PostgreSQL and SQLite write the names in a query anew.
         if row.subject == .viewQuery {
@@ -410,6 +415,9 @@ struct SchemaChangeOrigins: Equatable, Sendable {
             let own = source.dropFirst().dropLast().components(separatedBy: ", ")
             return own.count == columns.count && zip(columns, own).allSatisfy { fits($0, $1) != nil } ? .exact : nil
         case .constraint(.altered, _): return row.kind == .changed ? .possible : nil
+        case .foreignKeysChecked(let isChecked):
+            let isIt = row.attributes.contains { $0.name == .rule("enforced") && $0.after == .flag(isChecked) }
+            return row.kind == .changed && isIt ? .possible : nil
         case .foreignKeyDropped, .constraint(.dropped, _): return row.kind == .removed ? .possible : nil
         case .columnDropped(let column): return row.kind == .removed && mentions([column], in: [source]) ? .possible : nil
         case let .columnRenamed(old, new): return mentions([old, new], in: [text] + Self.texts(of: row)) ? .possible : nil

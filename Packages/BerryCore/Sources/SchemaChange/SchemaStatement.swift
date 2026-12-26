@@ -63,6 +63,9 @@ public enum SchemaStatement {
         case index(Step, String?)
         case foreignKeyAdded(columns: [String])
         case foreignKeyDropped
+        /// The keys of the table and those that refer to it are checked from
+        /// then on, or no longer. It can be only one of them.
+        case foreignKeysChecked(Bool)
         /// No columns where the text names an index in their place.
         case primaryKeyAdded(columns: [String])
         case primaryKeyDropped
@@ -623,6 +626,8 @@ private struct Reader {
             rename(table, to: Name(schema: schema, name: table.name))
         case "SET" where setsStorage: break
         case "NO" where keyword() == "FORCE": break
+        case "ENABLE" where driver == .postgres, "DISABLE" where driver == .postgres:
+            if let isChecked = checksForeignKeys(after: verb) { add(table, .foreignKeysChecked(isChecked)) }
         // Another engine can build other indexes.
         case "ENGINE" where contains("INNODB") && !contains("CHARSET", "CHARACTER", "COLLATE"): add(table, .index(.altered, nil))
         case "VALIDATE" where take("CONSTRAINT"), "CHECK" where take("CONSTRAINT"), "NOCHECK" where take("CONSTRAINT"):
@@ -631,6 +636,21 @@ private struct Reader {
         case let word where Self.harmlessClauses.contains(word) && !contains("CHARSET", "CHARACTER", "COLLATE", "ENGINE"): break
         default: addUnread()
         }
+    }
+
+    /// Whether foreign keys are checked after ENABLE or DISABLE TRIGGER, nil
+    /// when it is about the triggers of users. PostgreSQL checks keys with
+    /// triggers of its own, which ALL includes and which can be named, too
+    /// (https://www.postgresql.org/docs/current/sql-altertable.html). One that
+    /// is enabled for replicas does not fire in an ordinary session.
+    private mutating func checksForeignKeys(after verb: String) -> Bool? {
+        let isForReplicas = take("REPLICA")
+        _ = take("ALWAYS")
+        guard take("TRIGGER") else { return nil }
+        if keyword() != "ALL" {
+            guard let name = identifier(), name.hasPrefix("RI_ConstraintTrigger") else { return nil }
+        }
+        return verb == "ENABLE" && !isForReplicas
     }
 
     /// On SQL Server SET can also give the table a second one for its history.

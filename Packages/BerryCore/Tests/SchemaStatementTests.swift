@@ -39,6 +39,7 @@ struct SchemaStatementTests {
         case let .index(step, name): "index \(name ?? "-") \(step)"
         case .foreignKeyAdded(let columns): "key \(columns.joined(separator: "+")) added"
         case .foreignKeyDropped: "key dropped"
+        case .foreignKeysChecked(let isChecked): isChecked ? "keys checked" : "keys not checked"
         case .primaryKeyAdded(let columns): "primary \(columns.joined(separator: "+")) added"
         case .primaryKeyDropped: "primary dropped"
         case let .constraint(step, name): "constraint \(name ?? "-") \(step)"
@@ -73,6 +74,9 @@ struct SchemaStatementTests {
             "orders: constraint k altered", "orders: constraint f altered",
         ]),
         ("ALTER TABLE orders DROP CONSTRAINT IF EXISTS k", ["orders: constraint k dropped?"]),
+        ("ALTER TABLE orders DISABLE TRIGGER ALL, ENABLE TRIGGER ALL", ["orders: keys not checked", "orders: keys checked"]),
+        ("ALTER TABLE orders ENABLE REPLICA TRIGGER ALL, ENABLE ALWAYS TRIGGER ALL", ["orders: keys not checked", "orders: keys checked"]),
+        ("ALTER TABLE orders DISABLE TRIGGER \"RI_ConstraintTrigger_c_16401\"", ["orders: keys not checked"]),
         ("ALTER TABLE orders ALTER COLUMN a TYPE bigint, ALTER b SET NOT NULL, ALTER c DROP DEFAULT", [
             "orders: column a type bigint (defaultValue+rules)", "orders: column b not null", "orders: column c default -",
         ]),
@@ -232,6 +236,7 @@ struct SchemaStatementTests {
             "ALTER PUBLICATION p ADD TABLE t", "CREATE POLICY p ON t USING (true)", "ALTER INDEX i SET (fillfactor = 50)",
             "ALTER TABLE t OWNER TO ada, ENABLE ROW LEVEL SECURITY, SET (fillfactor = 50), REPLICA IDENTITY FULL, NO FORCE ROW LEVEL SECURITY",
             "DROP FUNCTION f(int)", "CREATE TRIGGER g AFTER INSERT ON t EXECUTE FUNCTION f()",
+            "ALTER TABLE t DISABLE TRIGGER USER, ENABLE TRIGGER g, ENABLE ALWAYS TRIGGER h, DISABLE TRIGGER \"ALL\", DISABLE RULE r",
         ]),
         (.mysql, [
             "REPLACE INTO t VALUES (1)", "SHOW CREATE TABLE t", "DO SLEEP(1)", "OPTIMIZE TABLE t", "LOAD DATA INFILE 'x' INTO TABLE t",
@@ -243,7 +248,7 @@ struct SchemaStatementTests {
         (.sqlserver, [
             "DBCC CHECKDB", "EXEC sp_help 'dbo.t'", "PRINT 'x'", "DECLARE @a int = 1", "UPDATE STATISTICS dbo.t", "SELECT 1 INTO #t",
             "ALTER TABLE dbo.t REBUILD", "ALTER INDEX i ON dbo.t REORGANIZE", "ALTER TABLE dbo.t SET (LOCK_ESCALATION = AUTO)",
-            "ALTER TABLE dbo.t ALTER COLUMN a ADD SPARSE", "CREATE SYNONYM s FOR dbo.t", "CREATE USER ada", "DISABLE TRIGGER g ON dbo.t",
+            "ALTER TABLE dbo.t DISABLE TRIGGER ALL", "ALTER TABLE dbo.t ALTER COLUMN a ADD SPARSE", "CREATE SYNONYM s FOR dbo.t", "CREATE USER ada", "DISABLE TRIGGER g ON dbo.t",
         ]),
         (.sqlite, ["PRAGMA foreign_keys = ON", "ATTACH 'a.db' AS a", "REINDEX", "SAVEPOINT s"]),
     ])
