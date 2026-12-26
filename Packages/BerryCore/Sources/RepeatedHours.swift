@@ -114,6 +114,8 @@ extension ChangeSet {
         _ values: [(column: String, value: BerryValue)], to places: inout [RepeatedHours.Place], dialect: any MomentLiteralWriting
     ) {
         for (column, value) in values where !value.isNull {
+            // A zero date is no moment: a session of any zone reads it the same.
+            if case .text(let text) = value, text.hasPrefix("0000-00-00") { continue }
             guard let type = catalogType(of: column), dialect.isMomentType(type) else { continue }
             let isMoment = switch value {
             case .timestamp(_, let hasTimezone): hasTimezone
