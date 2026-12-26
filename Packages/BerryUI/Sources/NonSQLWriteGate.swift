@@ -310,13 +310,39 @@ enum KeyValueWriteGate {
     static func write(
         _ change: KeyValueChangeSet, on session: KeyValueSession, authorization: WriteAuthorization
     ) async throws {
+        try spend(authorization, on: operations(for: change), session: session)
+        try await session.connection.write(change)
+    }
+
+    /// One approval for commands that somebody typed, as a whole. Each is
+    /// classified as a read, a write or more; an unknown one is no read.
+    static func authorize(
+        _ commands: [KeyValueCommand], on session: KeyValueSession, presenter: (any WritePrompter)?
+    ) async -> WriteAuthorization? {
+        await ProtectionGate.authorize(
+            .classified(commands.map(\.operation), target: target(for: session)),
+            policy: policy(for: session), presenter: presenter
+        )
+    }
+
+    /// The only way a typed command reaches the server.
+    static func send(
+        _ command: KeyValueCommand, through channel: any KeyValueChannel, of session: KeyValueSession,
+        authorization: WriteAuthorization
+    ) async throws -> KeyValueReply {
+        try spend(authorization, on: [command.operation], session: session)
+        return try await channel.send(command.arguments, waits: command.info?.waits ?? false)
+    }
+
+    private static func spend(
+        _ authorization: WriteAuthorization, on operations: [ClassifiedOperation], session: KeyValueSession
+    ) throws {
         let policy = policy(for: session)
-        for operation in operations(for: change) {
+        for operation in operations {
             guard authorization.covers(operation, sessionID: session.id, policy: policy) else {
                 throw WriteNotApprovedError()
             }
         }
-        try await session.connection.write(change)
     }
 
     /// Approves `change`, then writes it.

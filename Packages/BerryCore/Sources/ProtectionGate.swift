@@ -120,6 +120,14 @@ public enum ProtectionGate {
         func confirm(_ reason: DangerReason) -> Ask { Ask(reason: reason, isTyped: false, typedName: nil) }
         func typed(_ reason: DangerReason) -> Ask { Ask(reason: reason, isTyped: true, typedName: operation.typedName) }
 
+        // Asked on every connection, whatever its policy says.
+        let fixed: Ask? = switch operation.effect {
+        case .schemaDrop(.database): typed(.emptyDatabase)
+        case .schemaDrop(.records): confirm(.clearRecords)
+        default: nil
+        }
+        if let fixed { return fixed }
+
         switch policy.writeGate {
         case .confirmEveryWrite:
             switch operation.effect {
@@ -129,6 +137,8 @@ public enum ProtectionGate {
                 return typed(.dropOnProduction)
             case .schemaDrop(.truncate):
                 return typed(.truncateOnProduction)
+            case .schemaDrop(.database), .schemaDrop(.records):
+                return fixed
             case .dataLossDDL:
                 return typed(.dropColumn)
             case .sessionControl:
@@ -195,6 +205,7 @@ public enum ProtectionGate {
     /// Ties keep the first statement's reason.
     private static func severity(_ reason: DangerReason) -> Int {
         switch reason {
+        case .emptyDatabase: 7
         case .updateWithoutWhere, .deleteWithoutWhere: 6
         case .terminateSession: 5
         case .unrecognizedOnProduction: 4
@@ -444,7 +455,10 @@ extension ProtectionGate {
     static func approves(_ prompt: WritePrompt, policy: ProtectionPolicy, presenter: (any WritePrompter)?) async -> Bool {
         if prompt.level == .safe { return true }
         if let name = prompt.expectedTypedName, name.isEmpty { return false }
-        guard let presenter else { return !policy.isProduction }
+        guard let presenter else {
+            // A database is never emptied unasked.
+            return !policy.isProduction && !prompt.operations.contains { $0.effect == .schemaDrop(.database) }
+        }
         switch await presenter.present(prompt) {
         case .declined:
             return false

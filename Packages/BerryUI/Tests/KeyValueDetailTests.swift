@@ -388,7 +388,7 @@ struct KeyValueDetailTests {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         await vm.connectKeyValue(profile: ConnectionProfile(driverID: StubKeys.id.rawValue, name: "cache"))
         defer { vm.disconnect() }
-        let browser = try #require(vm.keyBrowser)
+        let browser = try #require(vm.keyWorkspace?.browser)
         browser.select(.key("session:1"))
         await browser.selected?.load()
         #expect(vm.unsavedWork(before: .disconnecting).items.isEmpty)

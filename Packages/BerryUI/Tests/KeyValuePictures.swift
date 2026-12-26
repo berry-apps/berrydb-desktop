@@ -106,4 +106,26 @@ struct KeyValuePictures {
         model.select(.key("user:1"))
         try await ViewSnapshot.write("redis-list", size: Self.wide, KeyValueBrowserView(model: model))
     }
+
+    @Test func console() async throws {
+        let answers = FakeKeyChannels()
+        answers.answer("KEYS user:*", .list([.bytes("user:1"), .bytes("user:2"), .bytes("user:1:cart")]))
+        answers.answer("HGETALL user:1", .map([.init(key: .bytes("name"), value: .bytes("ann")), .init(key: .bytes("mail"), value: .bytes(""))]))
+        answers.answer("GET none", .null)
+        answers.answer("INCR user:1", .error("WRONGTYPE Operation against a key holding the wrong kind of value"))
+        answers.answer("LRANGE jobs 0 -1", .list((0..<100_000).map { .integer($0) }))
+        let model = KeyConsoleModel(database: 0, access: answers.access())
+        for text in ["LRANGE jobs 0 -1", "KEYS user:*", "HGETALL user:1\nGET none", "INCR user:1\nGET user:2\nDEL user:3"] {
+            model.input = text
+            model.run()
+            await model.waitUntilDone()
+        }
+        model.input = "zadd scores "
+        let view = KeyConsoleView(model: model, listDatabase: 3, onOpenKey: { _ in })
+        for (suffix, size) in [("wide", Self.wide), ("narrow", CGSize(width: 480, height: 480))] {
+            try await ViewSnapshot.write("redis-console-\(suffix)", size: size, view)
+        }
+        model.input = "cl"
+        try await ViewSnapshot.write("redis-console-names", size: Self.wide, view)
+    }
 }

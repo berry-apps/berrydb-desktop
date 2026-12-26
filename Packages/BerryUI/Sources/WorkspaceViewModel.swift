@@ -400,10 +400,13 @@ public final class WorkspaceViewModel {
  // Key-value (Redis) — third sibling, mutually
     // exclusive with both `session` and `dataSourceSession` above.
     public private(set) var keyValueSession: KeyValueSession? {
-        didSet { keyBrowser = keyValueSession.map(makeKeyBrowser) }
+        didSet {
+            keyWorkspace?.close()
+            keyWorkspace = keyValueSession.map(makeKeyWorkspace)
+        }
     }
-    /// The key list of `keyValueSession`, with what is typed there.
-    private(set) var keyBrowser: KeyBrowserModel?
+    /// What is open of `keyValueSession`, with what is typed there.
+    private(set) var keyWorkspace: KeyValueWorkspace?
     /// Sidebar/tree selection for collections — kept separate from
     /// `selectedObjectID` (SQL-shaped `SchemaObject.ID`) even though both
     /// happen to be `String`, so the two session kinds' state stays distinct.
@@ -4889,6 +4892,14 @@ public final class WorkspaceViewModel {
     func keyValuePage(_ key: KeyValueBytes, after next: String? = nil) async throws -> KeyValuePage {
         guard let keyValueSession else { throw KeyValueViewModelError.noConnection }
         return try await keyValueSession.connection.page(key, after: next)
+    }
+
+    private func makeKeyWorkspace(for session: KeyValueSession) -> KeyValueWorkspace {
+        KeyValueWorkspace(browser: makeKeyBrowser(for: session), channels: KeyChannelAccess(
+            open: { try await session.connection.openChannel(database: $0) },
+            authorize: { await KeyValueWriteGate.authorize($0, on: session, presenter: QueryService.writePrompter) },
+            send: { try await KeyValueWriteGate.send($0, through: $1, of: session, authorization: $2) }
+        ))
     }
 
     private func makeKeyBrowser(for session: KeyValueSession) -> KeyBrowserModel {

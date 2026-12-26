@@ -31,6 +31,10 @@ public enum DangerReason: Equatable, Sendable {
     case terminateSession
     /// Drops a user, role or login.
     case dropAccount
+    /// Removes every key of a key-value database.
+    case emptyDatabase
+    /// Clears what the server recorded, such as its slow commands.
+    case clearRecords
     /// A statement on production that could not be proven to be a read.
     case unrecognizedOnProduction
     /// A file run on production by a client tool such as psql or

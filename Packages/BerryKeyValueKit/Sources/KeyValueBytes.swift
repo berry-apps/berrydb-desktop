@@ -34,6 +34,15 @@ public struct KeyValueBytes: Hashable, Sendable, ExpressibleByStringInterpolatio
         return isPlain ? text : "\"" + Self.escaped(text, quotes: true) + "\""
     }
 
+    /// Between quotes even where none are needed, to tell a value from a word.
+    /// The end of one longer than `limit` is left out.
+    public func inQuotes(upTo limit: Int) -> String {
+        guard data.count <= limit else {
+            return KeyValueBytes(Self.withoutCutCharacter(data.prefix(limit))).inQuotes(upTo: limit) + "… (\(data.count) bytes)"
+        }
+        return "\"" + (text.map { Self.escaped($0, quotes: true) } ?? Self.escaped(data, quotes: true)) + "\""
+    }
+
     /// `quoted` for a preview, which has no room for a value of megabytes.
     public func quoted(upTo limit: Int) -> String {
         guard data.count > limit else { return quoted }
@@ -89,6 +98,14 @@ public struct KeyValueBytes: Hashable, Sendable, ExpressibleByStringInterpolatio
 extension KeyValueBytes: Comparable {
     /// The order of the bytes, which is the one the server sorts by.
     public static func < (left: KeyValueBytes, right: KeyValueBytes) -> Bool {
-        left.data.lexicographicallyPrecedes(right.data)
+        // Many times faster than `lexicographicallyPrecedes`, which matters
+        // when a million keys are sorted.
+        left.data.withUnsafeBytes { left in
+            right.data.withUnsafeBytes { right in
+                let shared = min(left.count, right.count)
+                let order = shared == 0 ? 0 : memcmp(left.baseAddress!, right.baseAddress!, shared)
+                return order == 0 ? left.count < right.count : order < 0
+            }
+        }
     }
 }

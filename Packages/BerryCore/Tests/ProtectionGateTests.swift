@@ -241,4 +241,17 @@ struct ProtectionGateTests {
         #expect(!offProduction.covers(wipe, sessionID: target.sessionID, policy: unlabelled))
         #expect(!offProduction.covers(dropUser, sessionID: target.sessionID, policy: unlabelled))
     }
+
+    /// No policy turns these two off.
+    @Test(arguments: [true, false], [true, false])
+    func emptyingADatabaseAndClearingARecordAlwaysAsk(_ isProduction: Bool, _ softDeletionConfirms: Bool) async {
+        let policy = ProtectionPolicy(isProduction: isProduction, softDeletionConfirms: softDeletionConfirms)
+        let target = WriteTarget(sessionID: UUID(), connectionName: "cache", databaseName: nil, driver: nil)
+        let flush = ClassifiedOperation(effect: .schemaDrop(.database), display: "FLUSHDB")
+        let reset = ClassifiedOperation(effect: .schemaDrop(.records), display: "SLOWLOG RESET")
+        #expect(ProtectionGate.level(for: [[flush]], policy: policy, target: target)
+            == .typedConfirm(objectName: "cache", reason: .emptyDatabase))
+        #expect(ProtectionGate.level(for: [[reset]], policy: policy, target: target) == .confirm(.clearRecords))
+        #expect(await ProtectionGate.authorize(.classified([flush], target: target), policy: policy, presenter: nil) == nil)
+    }
 }

@@ -2306,3 +2306,31 @@
 "%@ in %@ of %@ keys" = "%@ in %@ of %@ keys";
 "MEMORY USAGE did not work: %@" = "MEMORY USAGE did not work: %@";
 "Open the folder to see its keys" = "Open the folder to see its keys";
+
+/* The console of a key-value connection */
+"View" = "View";
+"Console" = "Console";
+"Command" = "Command";
+"Type a command and press Return. Pasted lines run one after the other." = "Type a command and press Return. Pasted lines run one after the other.";
+"Not run, because of the error above:" = "Not run, because of the error above:";
+"Copy the whole reply" = "Copy the whole reply";
+"%@ of %@ lines" = "%@ of %@ lines";
+"Show More" = "Show More";
+"Open this key" = "Open this key";
+"Open as Key" = "Open as Key";
+"Clear the replies" = "Clear the replies";
+"Closes the connection of the console, which ends the command" = "Closes the connection of the console, which ends the command";
+"The console is on database %lld, the key list on %lld. Names in replies open only when both are the same." = "The console is on database %lld, the key list on %lld. Names in replies open only when both are the same.";
+"Line %lld: a quote is not closed. Nothing was run." = "Line %lld: a quote is not closed. Nothing was run.";
+"Line %lld: a space is missing behind a closing quote. Nothing was run." = "Line %lld: a space is missing behind a closing quote. Nothing was run.";
+"%@ takes over the connection, so that the reply to the next command could not be read. It does not run here. Nothing was run." = "%@ takes over the connection, so that the reply to the next command could not be read. It does not run here. Nothing was run.";
+"Stopped. The next command opens a new connection." = "Stopped. The next command opens a new connection.";
+"The open transaction was not run." = "The open transaction was not run.";
+
+/* Confirmations of the console */
+"This removes every key of a database, or replaces all data of the server." = "This removes every key of a database, or replaces all data of the server.";
+"This clears a record that the server keeps, for everyone who looks at it." = "This clears a record that the server keeps, for everyone who looks at it.";
+"database emptied" = "database emptied";
+"server record cleared" = "server record cleared";
+"Removes every key of a database" = "Removes every key of a database";
+"Clears a record of the server" = "Clears a record of the server";

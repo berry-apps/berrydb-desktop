@@ -44,6 +44,9 @@ public protocol KeyValueConnection: Actor {
     func memoryUsage(of keys: [KeyValueBytes]) async throws -> [Int?]
     func write(_ change: KeyValueChangeSet) async throws
     nonisolated func cancelCurrentQuery()
+    /// A connection of its own on the numbered database, signed in as this one
+    /// is.
+    func openChannel(database: Int) async throws -> any KeyValueChannel
     func ping() async -> Bool
     func close() async
 }

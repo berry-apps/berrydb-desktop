@@ -47,4 +47,9 @@ struct KeyValueBytesTests {
         #expect(KeyValueReply.null.bytes == nil)
         #expect(KeyValueReply.map([.init(key: .bytes("a"), value: .integer(1))]).items == [.bytes("a"), .integer(1)])
     }
+
+    @Test func theyAreSortedByTheirBytes() {
+        let sorted: [KeyValueBytes] = ["", "Z", "a", "a:b", "ab", "é", KeyValueBytes(Data([0xFF]))]
+        #expect(sorted.reversed().sorted() == sorted)
+    }
 }

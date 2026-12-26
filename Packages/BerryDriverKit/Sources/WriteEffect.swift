@@ -15,6 +15,11 @@ public enum WriteEffect: Hashable, Sendable {
     public enum DropKind: Hashable, Sendable {
         case drop
         case truncate
+        /// Every key of a database or a server.
+        case database
+        /// What the server recorded for whoever looks after it, such as its
+        /// slow commands.
+        case records
     }
 
     /// Returns rows and changes nothing.

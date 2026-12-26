@@ -2306,3 +2306,31 @@
 "%@ in %@ of %@ keys" = "%@ trong %@ trên %@ khóa";
 "MEMORY USAGE did not work: %@" = "Không chạy được MEMORY USAGE: %@";
 "Open the folder to see its keys" = "Mở thư mục để xem các khóa";
+
+/* The console of a key-value connection */
+"View" = "Chế độ xem";
+"Console" = "Bảng lệnh";
+"Command" = "Lệnh";
+"Type a command and press Return. Pasted lines run one after the other." = "Gõ một lệnh rồi nhấn Return. Các dòng được dán chạy lần lượt.";
+"Not run, because of the error above:" = "Chưa chạy, vì lỗi ở trên:";
+"Copy the whole reply" = "Sao chép toàn bộ kết quả";
+"%@ of %@ lines" = "%@ trên %@ dòng";
+"Show More" = "Hiện thêm";
+"Open this key" = "Mở khóa này";
+"Open as Key" = "Mở như một khóa";
+"Clear the replies" = "Xóa các kết quả";
+"Closes the connection of the console, which ends the command" = "Đóng kết nối của bảng lệnh để kết thúc lệnh";
+"The console is on database %lld, the key list on %lld. Names in replies open only when both are the same." = "Bảng lệnh ở cơ sở dữ liệu %lld, danh sách khóa ở %lld. Tên trong kết quả chỉ mở được khi hai bên giống nhau.";
+"Line %lld: a quote is not closed. Nothing was run." = "Dòng %lld: dấu ngoặc kép chưa đóng. Chưa chạy gì.";
+"Line %lld: a space is missing behind a closing quote. Nothing was run." = "Dòng %lld: thiếu dấu cách sau dấu ngoặc đóng. Chưa chạy gì.";
+"%@ takes over the connection, so that the reply to the next command could not be read. It does not run here. Nothing was run." = "%@ chiếm kết nối nên không đọc được kết quả của lệnh kế tiếp. Lệnh này không chạy ở đây. Chưa chạy gì.";
+"Stopped. The next command opens a new connection." = "Đã dừng. Lệnh kế tiếp mở một kết nối mới.";
+"The open transaction was not run." = "Giao dịch đang mở chưa được chạy.";
+
+/* Confirmations of the console */
+"This removes every key of a database, or replaces all data of the server." = "Lệnh này xóa mọi khóa của một cơ sở dữ liệu, hoặc thay toàn bộ dữ liệu của máy chủ.";
+"This clears a record that the server keeps, for everyone who looks at it." = "Lệnh này xóa một nhật ký do máy chủ lưu, với mọi người xem nhật ký đó.";
+"database emptied" = "xóa sạch cơ sở dữ liệu";
+"server record cleared" = "xóa nhật ký máy chủ";
+"Removes every key of a database" = "Xóa mọi khóa của một cơ sở dữ liệu";
+"Clears a record of the server" = "Xóa một nhật ký của máy chủ";

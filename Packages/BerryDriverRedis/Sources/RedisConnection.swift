@@ -9,6 +9,8 @@ import Valkey
 public actor RedisConnection: KeyValueConnection {
     public nonisolated let id = UUID()
     private let address: ValkeyServerAddress
+    /// For `openChannel`, whose connection is not one of the pool.
+    private let channelConfiguration: ValkeyConnectionConfiguration
     private var configuration: ValkeyClientConfiguration
     private var client: ValkeyClient
     private var runTask: Task<Void, Never>
@@ -27,9 +29,16 @@ public actor RedisConnection: KeyValueConnection {
         if let database = config.database, let index = Int(database) {
             configuration.databaseNumber = index
         }
+        // The console has a Stop button in place of a time limit.
+        var channelConfiguration = ValkeyConnectionConfiguration(
+            authentication: configuration.authentication.map { .init(username: $0.username, password: $0.password) },
+            commandTimeout: .seconds(86_400), blockingCommandTimeout: .seconds(86_400)
+        )
         if let tls = try Self.tlsSettings(for: config) {
             configuration.tls = try .enable(tls.configuration, tlsServerName: tls.serverName)
+            channelConfiguration.tls = try .enable(NIOSSLContext(configuration: tls.configuration), tlsServerName: tls.serverName)
         }
+        self.channelConfiguration = channelConfiguration
 
         address = Self.serverAddress(for: config)
         self.configuration = configuration
@@ -441,6 +450,12 @@ public actor RedisConnection: KeyValueConnection {
         } catch KeyValueWriteError.valueChanged {
             throw KeyValueWriteError.listChanged
         }
+    }
+
+    public func openChannel(database: Int) async throws -> any KeyValueChannel {
+        var configuration = channelConfiguration
+        configuration.databaseNumber = database
+        return try await RedisChannel.open(address, configuration, within: Self.connectTimeout)
     }
 
     public nonisolated func cancelCurrentQuery() {

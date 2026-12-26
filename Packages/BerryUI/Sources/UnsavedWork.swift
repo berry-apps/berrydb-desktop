@@ -131,7 +131,7 @@ extension WorkspaceViewModel {
         let affected = (tabs ?? tabsEnding(with: step)).map { (tab: $0, items: unsavedItems(of: $0, before: step)) }
         var work = UnsavedWork(step: step, items: affected.flatMap(\.items))
         // The key browser stands in place of the tabs.
-        if tabs == nil, let keyBrowser { work.items += keyBrowser.unsavedKeys.map(UnsavedWork.Item.text(of:)) }
+        if tabs == nil, let keyBrowser = keyWorkspace?.browser { work.items += keyBrowser.unsavedKeys.map(UnsavedWork.Item.text(of:)) }
         if endsTransaction(step) {
             if transaction.isActive { work.items.append(.openTransaction) }
             // It runs on the connection, whichever tab it was started from.

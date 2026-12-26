@@ -195,6 +195,7 @@ Qdrant driver conformance
 Qdrant family smoke
 Query plans on servers with EXPLAIN
 Quitting during a statement
+Redis console connection
 Redis driver conformance
 Row limit on MySQL
 Row limit on Postgres

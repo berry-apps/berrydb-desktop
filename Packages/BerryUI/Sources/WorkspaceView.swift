@@ -2231,10 +2231,10 @@ public struct WorkspaceView: View {
             }
         } else if viewModel.isConnecting {
             ProgressView(viewModel.connectingStatus)
-        } else if let keyBrowser = viewModel.keyBrowser {
+        } else if let keyWorkspace = viewModel.keyWorkspace {
             // Redis has no tabs/collections: shown directly as the main
             // content, bypassing paneContainer entirely.
-            KeyValueBrowserView(model: keyBrowser).id(ObjectIdentifier(keyBrowser))
+            KeyValueWorkspaceView(workspace: keyWorkspace).id(ObjectIdentifier(keyWorkspace))
         } else if !viewModel.tabs.isEmpty {
             paneContainer
         } else if viewModel.session == nil && viewModel.dataSourceSession == nil {

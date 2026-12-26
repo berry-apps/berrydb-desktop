@@ -126,22 +126,30 @@ private struct KeySelectionBar: View {
             if let memory = model.memory[selection] {
                 Text(Self.text(for: memory)).font(.caption).foregroundStyle(.secondary)
             }
-            HStack {
-                if model.measuring == selection {
-                    ProgressView().controlSize(.small)
-                    Button(L("Stop")) { model.cancelMeasuring() }
-                } else {
-                    Button(L("Measure Memory")) { Task { await model.measure(selection) } }
-                        .help(L("Asks the server how much memory each of the scanned keys takes"))
-                }
-                if case .folder(let folder) = selection, !isComplete, !model.isScanning, model.pattern(for: folder) != nil {
-                    Button(L("Scan This Folder")) { Task { await model.scanFolder(folder) } }
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack { buttons }
+                VStack(alignment: .leading) { buttons }
             }
         }
         .buttonStyle(.compact)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(BerryTheme.Space.sm)
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        if model.measuring == selection {
+            HStack {
+                ProgressView().controlSize(.small)
+                Button(L("Stop")) { model.cancelMeasuring() }
+            }
+        } else {
+            Button(L("Measure Memory")) { Task { await model.measure(selection) } }
+                .help(L("Asks the server how much memory each of the scanned keys takes"))
+        }
+        if case .folder(let folder) = selection, !isComplete, !model.isScanning, model.pattern(for: folder) != nil {
+            Button(L("Scan This Folder")) { Task { await model.scanFolder(folder) } }
+        }
     }
 
     private var isComplete: Bool {
