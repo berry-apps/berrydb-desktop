@@ -81,8 +81,6 @@ struct SchemaHistoryModelTests {
         #expect(cursors.value == [nil, "page-2"])
     }
 
-    /// The oldest record that only added is what the first check found. Its
-    /// tables are not listed as added, and nothing of it is read.
     /// Comparing each row with each statement takes a while in a large change,
     /// so the view gets the answers ready made.
     @Test func theOriginsOfAChangeAreWorkedOutOnce() async throws {
@@ -113,6 +111,8 @@ struct SchemaHistoryModelTests {
         #expect(asked.value == [2])
     }
 
+    /// The oldest record that only added is what the first check found. Its
+    /// tables are not listed as added, and nothing of it is read.
     @Test func theFirstRecordedCheckIsNotReadAsAChange() async {
         let reads = Shared(0)
         let first = SchemaChangeRecord(
