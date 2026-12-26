@@ -395,7 +395,11 @@ extension TableDesign {
         var table = current
         table.id = original.id
         adopt(\.id, in: &table.columns, from: [original.columns, edited.columns]) { $0.name == $1.name }
-        adopt(\.id, in: &table.indexes, from: [original.indexes, edited.indexes]) { $0.name == $1.name }
+        let known = Set(original.indexes.map(\.id))
+        // One whose build did not end is not the index that is to be added.
+        adopt(\.id, in: &table.indexes, from: [original.indexes, edited.indexes]) { one, other in
+            one.name == other.name && (known.contains(one.id) || other.extras?.contains(TableRules.Index.incomplete) != true)
+        }
         adopt(\.id, in: &table.foreignKeys, from: [original.foreignKeys, edited.foreignKeys]) { one, other in
             if let name = one.constraintName, let otherName = other.constraintName { return name == otherName }
             return one.pairs == other.pairs && one.referencedTable == other.referencedTable

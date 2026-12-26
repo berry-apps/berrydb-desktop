@@ -103,6 +103,8 @@ extension TableAlteration {
         var open = 0..<0
         let all = 0..<statements.count
         let unfinished = error as? UnfinishedChangeError
+        // Looked up after the stop: the step did not do its work.
+        let isUndone = if case .invalidIndex? = unfinished?.remains { true } else { false }
         switch unfinished?.cause ?? error {
         case nil: applied = statements.count
         case let partial as PartialApplyError where partial.total != statements.count:
@@ -113,10 +115,10 @@ extension TableAlteration {
             open = all
         case let partial as PartialApplyError:
             applied = partial.applied.count
-            if partial.failedMayBeApplied { open = applied..<applied + 1 }
+            if partial.failedMayBeApplied, !isUndone { open = applied..<applied + 1 }
         case let undone as UndoneApplyError:
             applied = 0
-            if undone.failedMayBeApplied { open = undone.failedAt.index..<undone.failedAt.index + 1 }
+            if undone.failedMayBeApplied, !isUndone { open = undone.failedAt.index..<undone.failedAt.index + 1 }
         case is UnconfirmedApplyError:
             applied = 0
             open = all

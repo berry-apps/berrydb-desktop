@@ -213,6 +213,26 @@ struct SchemaRunTests {
         #expect(unclear.removed.isEmpty && unclear.unknown == Set(original.tables.map(\.id)))
     }
 
+    /// The server was asked after the stop: the index is there and incomplete.
+    /// Everything planned for the table is still to do.
+    @Test func aStoppedBuildOfAnIndexLeavesNothingOpen() throws {
+        let original = SchemaDesign(tables: [table("t", ["a"])])
+        var edited = original
+        edited.tables[0].columns.append(ColumnDesign(name: "b", type: "int"))
+        edited.tables[0].indexes = [IndexDesign(name: "i", columns: ["a"])]
+        let alteration = TableAlteration(original: original, edited: edited, driver: .postgres)
+        let statements = try alteration.plannedStatements(dialect: PostgresDialect())
+        try #require(statements.count == 2)
+        func run(_ applied: Int, _ remains: UnfinishedChangeError.Remains) -> SchemaRun {
+            let cause = stopped(after: applied, of: statements, mayBeApplied: true)
+            return alteration.run(of: statements, endedBy: UnfinishedChangeError(remains: remains, removal: nil, cause: cause))
+        }
+        let known = run(1, .invalidIndex("i"))
+        #expect(known.unknown.isEmpty && known.changes == statements[0].changes)
+        #expect(known.tables[0].columns.map(\.name) == ["id", "a", "b"] && known.tables[0].indexes.isEmpty)
+        #expect(run(1, .possibleIndex("i")).unknown == [original.tables[0].id])
+    }
+
     /// What such a statement makes of the table is only known from a reading,
     /// unless all statements ran: then the table is what was wanted.
     @Test func aTableWithAnotherKeyOrCheckIsLeftOpen() {

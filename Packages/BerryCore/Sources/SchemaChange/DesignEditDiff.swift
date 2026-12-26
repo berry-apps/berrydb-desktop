@@ -1000,6 +1000,9 @@ extension ColumnSpec {
 }
 
 extension TableRules.Index {
+    /// In `extras`: the server does not use the index.
+    static let incomplete = "INVALID"
+
     /// What it is beyond its name, columns and uniqueness, in the words of
     /// SQL; nil when the server did not give all of it. `more` is what
     /// `TableRulesReading.indexProperties` says of it.
@@ -1014,7 +1017,7 @@ extension TableRules.Index {
         if let included { extras.append("INCLUDE (\(included.joined(separator: ", ")))") }
         if let filter { extras.append("WHERE \(filter)") }
         let named = (properties ?? []) + more
-        if isValid == false, named.isEmpty { extras.append("INVALID") }
+        if isValid == false, named.isEmpty { extras.append(Self.incomplete) }
         return extras + named
     }
 }

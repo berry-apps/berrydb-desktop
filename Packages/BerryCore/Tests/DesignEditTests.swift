@@ -494,6 +494,22 @@ struct DesignEditTests {
         #expect(design.columns.map(\.id) == edited.columns.map(\.id))
     }
 
+    /// The index would leave the plan, although no query uses what is there.
+    @Test(arguments: [false, true])
+    func anIncompleteIndexIsNotThePlannedOne(isIncomplete: Bool) {
+        let original = table("p", columns: ["code"])
+        var edited = original
+        edited.indexes = [IndexDesign(name: "i", columns: ["code"])]
+        let current = readAgain(original) {
+            $0.indexes = [IndexDesign(name: "i", columns: ["code"])]
+            $0.indexes[0].extras = isIncomplete ? ["INVALID"] : []
+        }
+        let (now, design) = edited.rebased(from: original, onto: current, driver: .postgres)
+        #expect((now == design) != isIncomplete)
+        #expect(design.indexes.contains { $0.id == edited.indexes[0].id })
+        #expect(design.indexes.count == (isIncomplete ? 2 : 1))
+    }
+
     @Test func anEditOfWhatIsGoneIsDropped() {
         let original = table("p", columns: ["code"], keys: [("q_id", "q")])
         var edited = original
