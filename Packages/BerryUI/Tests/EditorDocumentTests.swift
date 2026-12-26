@@ -313,6 +313,24 @@ struct EditorDocumentShowplanTests {
         #expect(result.buffer.originalPlan.fileExtension == "sqlplan")
     }
 
+    /// Only what the server did tells whether the values are in the plan.
+    @Test(arguments: [true, false])
+    func aPlanWithoutTheValuesSaysSo(leavesOutValues: Bool) async throws {
+        let planXML = try PlanPicture.document("index-lookup", in: "mssql2022")
+        let session = session(on: SwitchedPlanConnection(plan: planXML, leavesOutValues: leavesOutValues))
+        let document = EditorDocument(title: "Plan", text: "SELECT * FROM orders WHERE customer_id = :id")
+        document.parameters.inputs[":id"] = ParameterInput(type: .integer, text: "5")
+        document.explain(on: session, presenter: nil)
+        while document.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+
+        let plan = try #require(document.results.first?.plan)
+        #expect(plan.isForAnyValue == leavesOutValues && plan.holdsParameterValues == !leavesOutValues)
+        #expect(plan.differencesFromRun.contains("Estimated without the parameter values") == leavesOutValues)
+        #expect(plan.canBeMeasured)
+        let namesMeasuring = plan.valuesNote?.hasSuffix("Run and Measure uses your values.") ?? false
+        #expect(namesMeasuring == leavesOutValues)
+    }
+
     /// On production, where a DELETE that runs is asked about and, with no
     /// one to ask, refused.
     @Test func thePlanOfAWriteIsShownWithoutAsking() async throws {

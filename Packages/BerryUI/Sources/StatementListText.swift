@@ -121,16 +121,32 @@ enum StatementListText {
     static func count(_ number: Double) -> String { number.formatted(.number.precision(.fractionLength(0))) }
 
     /// How much of the record is on show.
-    static func summary(_ listing: StatementListing, hidden: Int) -> String {
+    static func summary(_ listing: StatementListing) -> String {
         let read = listing.statements.count
-        let first = listing.available > read
-            ? L("First \(read) of \(listing.available) statements, sorted by \(title(of: listing.request.order))")
-            : (read == 1 ? L("1 statement") : L("\(read) statements"))
-        return hidden == 0 ? first : first + " · " + Self.hidden(hidden)
+        guard listing.available > read else { return read == 1 ? L("1 statement") : L("\(read) statements") }
+        return L("First \(read) of \(listing.available) statements, sorted by \(title(of: listing.request.order))")
     }
 
     static func hidden(_ count: Int, _ text: Lookup = { L($0) }) -> String {
         count == 1 ? text("1 system statement hidden") : text("\(count) system statements hidden")
+    }
+
+    /// What is hidden and how much it cost, since a costly statement of another
+    /// program can be among them. Short, for a narrow pane; `system` has the
+    /// kinds.
+    static func hiddenNote(_ count: Int, share: Double, _ text: Lookup = { L($0) }) -> String {
+        let part = PlanNumberText.share(share)
+        return text("\(hidden(count, text)), \(part) of the time of the statements read.")
+    }
+
+    /// Every kind of statement that `ListedStatementText.isSystem` knows.
+    static func system(_ text: Lookup = { L($0) }) -> String {
+        text("""
+            These kinds are hidden, whoever sent them: reads of the server's own tables, SHOW, questions without a table such as \
+            SELECT 1, changes of a setting, requests for a plan or for the columns of a query that do not run it, preparing a \
+            statement, stopping another one, and steps of a transaction without work of their own. BerryDB sends such statements \
+            in the background, and so do other programs.
+            """)
     }
 
     /// Why the list is empty although the server answered with one.

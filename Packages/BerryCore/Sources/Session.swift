@@ -1,9 +1,11 @@
 import BerryDriverKit
 import BerryTunnel
 import Foundation
+import os
 
-/// One logical connection — decoupled from the physical connection so it can
-/// later reconnect without losing tab state.
+/// One logical connection, which outlives the physical one: when an SSH
+/// tunnel drops, `ConnectionManager.reopen(_:)` gives every copy of this
+/// value the new connection.
 public struct Session: ProtectedSession, Sendable, Identifiable {
     public let id: UUID
     /// Saved profile this session was opened from (nil for quick-open) —
@@ -11,7 +13,8 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
     public let profileID: UUID?
     package let liveProtection: LiveProtection
     public let config: ConnectionConfig
-    public let connection: any DriverConnection
+    let live: OSAllocatedUnfairLock<LiveConnection>
+    public var connection: any DriverConnection { live.withLock { $0.connection } }
     public let capabilities: Capabilities
     public let dialect: any SQLDialect
     public let driverDisplayName: String
@@ -45,7 +48,8 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
         self.profileID = profileID
         liveProtection = LiveProtection(protection ?? ConnectionProtection(isProduction: isProduction))
         self.config = config
-        self.connection = connection
+        live = OSAllocatedUnfairLock(
+            initialState: LiveConnection(connection: connection, isReadOnly: config.isReadOnly))
         self.capabilities = capabilities
         self.dialect = dialect
         self.driverDisplayName = driverDisplayName
@@ -84,10 +88,17 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
     /// The endpoint the session's driver dialed. `config` keeps the profile's
     /// own host and port, which on an SSH profile is often reachable only
     /// from the bastion, so anything else that connects for this session
-    /// starts from this value.
+    /// starts from this value. It asks for read-only mode also when that was
+    /// turned on after the session had connected.
     public var effectiveConfig: ConnectionConfig {
-        config.throughTunnel(localPort: tunnel?.localPort, socketPath: tunnel?.localSocketPath)
+        var dialed = config
+        dialed.isReadOnly = config.isReadOnly || protection.isReadOnly
+        return dialed.throughTunnel(localPort: tunnel?.localPort, socketPath: tunnel?.localSocketPath)
     }
+
+    /// Whether the driver was told to open the present connection in
+    /// read-only mode.
+    package var isConnectedReadOnly: Bool { live.withLock { $0.isReadOnly } }
 
     /// Arguments and environment for a client tool that works on this
     /// session's database: it dials the session's tunnel when there is one
@@ -158,6 +169,38 @@ extension ConnectionConfig {
         guard let localPort else { return self }
         return replacingEndpoint(host: "127.0.0.1", port: localPort, socketPath: socketPath)
     }
+
+    /// Opens the profile's SSH tunnel, if it has one, and returns the
+    /// endpoint a driver dials with it. `knownHosts` nil is the app's store.
+    /// `isAttended` is false for work without a window, which never accepts a
+    /// server nobody has agreed to, whatever the profile says. `typed` is
+    /// what the person answered to `SSHSecretNeeded`.
+    package func openingTunnel(
+        knownHosts: KnownHostsStore? = nil, isAttended: Bool = true, typed: SSHTypedSecrets = SSHTypedSecrets(),
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
+    ) async throws -> (ConnectionConfig, SSHTunnel?) {
+        guard let ssh else { return (self, nil) }
+        guard let host else { throw DriverError.connectionFailed("Missing host") }
+        let tunnel = try await SSHTunnel.open(
+            ssh, targetHost: host, targetPort: port ?? defaultPort, knownHosts: knownHosts ?? .standard(),
+            isAttended: isAttended, typed: typed, progress: progress
+        )
+        return (throughTunnel(localPort: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
+    }
+
+    private var defaultPort: Int {
+        switch driver {
+        case .postgres: 5432
+        case .mysql: 3306
+        case .redis: 6379
+        case .sqlserver: 1433
+        case .mongodb: 27017
+        case .qdrant: 6333
+        case .elasticsearch: 9200
+        case .dynamodb, .libsql: 443
+        case .sqlite: 0
+        }
+    }
 }
 
 /// Per-step outcome of a connection test. `steps` holds every stage
@@ -184,26 +227,39 @@ public struct ConnectionTestReport: Sendable, Equatable {
 
     public let steps: [StepResult]
     public let errorMessage: String?
+    /// The SSH server's key, when the test ended because of it.
+    public let hostKey: SSHHostKeyQuestion?
+    /// The password or passphrase the test ended for.
+    public let sshSecret: SSHSecretNeeded?
 
     public var succeeded: Bool { errorMessage == nil }
 
     public init(steps: [StepResult], errorMessage: String?) {
         self.steps = steps
         self.errorMessage = errorMessage
+        hostKey = nil
+        sshSecret = nil
+    }
+
+    public init(steps: [StepResult], error: any Error) {
+        self.steps = steps
+        errorMessage = error.localizedDescription
+        hostKey = SSHHostKeyQuestion(error: error)
+        sshSecret = error as? SSHSecretNeeded
     }
 }
 
-/// Connection lifecycle. M1: open/close + test;
-/// automatic reconnect comes with M2 session restore.
+/// Opens, tests and closes connections, and gives a session whose SSH tunnel
+/// came back a new one (`reopen(_:)`).
 public actor ConnectionManager {
     public static let shared = ConnectionManager()
 
-    private var sessions: [UUID: Session] = [:]
+    var sessions: [UUID: Session] = [:]
     /// Where SSH host keys are trusted on first use; nil is the app's own
     /// `known_hosts`, looked up when a tunnel opens.
     private let knownHosts: KnownHostsStore?
-    private let driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
-    private let ownSessions: OwnServerSessions
+    let driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
+    let ownSessions: OwnServerSessions
 
     public init(knownHosts: KnownHostsStore? = nil) {
         self.init(knownHosts: knownHosts, driverType: DriverRegistry.driverType)
@@ -234,7 +290,9 @@ public actor ConnectionManager {
     /// tunnel → connect → ping sequence as `test`, but records the outcome and
     /// timing of each attempted step and stops at the first failure instead of
     /// throwing, so the UI can show exactly where a connection breaks.
-    public func testReport(_ config: ConnectionConfig) async -> ConnectionTestReport {
+    public func testReport(
+        _ config: ConnectionConfig, typed: SSHTypedSecrets = SSHTypedSecrets()
+    ) async -> ConnectionTestReport {
         guard let driverType = driverType(config.driver) else {
             return ConnectionTestReport(
                 steps: [],
@@ -250,11 +308,11 @@ public actor ConnectionManager {
         if config.ssh != nil {
             let started = clock.now
             do {
-                (effectiveConfig, tunnel) = try await prepareEndpoint(config)
+                (effectiveConfig, tunnel) = try await config.openingTunnel(knownHosts: knownHosts, typed: typed)
                 steps.append(.init(step: .tunnel, passed: true, seconds: Self.seconds(clock.now - started)))
             } catch {
                 steps.append(.init(step: .tunnel, passed: false, seconds: Self.seconds(clock.now - started)))
-                return ConnectionTestReport(steps: steps, errorMessage: error.localizedDescription)
+                return ConnectionTestReport(steps: steps, error: error)
             }
         } else {
             (effectiveConfig, tunnel) = (config, nil)
@@ -272,8 +330,7 @@ public actor ConnectionManager {
             steps.append(.init(step: .connect, passed: true, seconds: Self.seconds(clock.now - connectStarted)))
         } catch {
             steps.append(.init(step: .connect, passed: false, seconds: Self.seconds(clock.now - connectStarted)))
-            await tunnel?.close()
-            return ConnectionTestReport(steps: steps, errorMessage: error.localizedDescription)
+            return ConnectionTestReport(steps: steps, errorMessage: await tunnel.close(after: error).localizedDescription)
         }
 
         // 3. Ping.
@@ -308,6 +365,7 @@ public actor ConnectionManager {
         protection: ConnectionProtection? = nil,
         recordHistory: Bool = true,
         role: OwnSessionRole = .main,
+        typed: SSHTypedSecrets = SSHTypedSecrets(),
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> Session {
         guard let driverType = driverType(config.driver) else {
@@ -319,7 +377,8 @@ public actor ConnectionManager {
         var config = config
         protection.isReadOnly = protection.isReadOnly || config.isReadOnly
         config.isReadOnly = protection.isReadOnly
-        let (effectiveConfig, tunnel) = try await prepareEndpoint(config, progress: progress)
+        let (effectiveConfig, tunnel) = try await config.openingTunnel(
+            knownHosts: knownHosts, typed: typed, progress: progress)
 
         let sessionID = UUID()
         let connection: any DriverConnection
@@ -329,8 +388,7 @@ public actor ConnectionManager {
                 driver: driverType, ownSessions: ownSessions
             )
         } catch {
-            await tunnel?.close()
-            throw error
+            throw await tunnel.close(after: error)
         }
 
         var session = Session(
@@ -358,6 +416,15 @@ public actor ConnectionManager {
         await Self.close(session)
     }
 
+    /// As `close(_:)`, but behind the work that was given to the session
+    /// before. Closes at once when there is no connection to finish it on.
+    public func closeWhenIdle(_ sessionID: UUID) async {
+        guard let session = sessions[sessionID] else { return }
+        let turn = try? await session.enter(.statement, alone: true, quietly: true)
+        await close(sessionID)
+        turn?.leave()
+    }
+
     /// All at once, so that a server that does not answer holds back no other
     /// connection.
     public func closeAll() async {
@@ -372,36 +439,5 @@ public actor ConnectionManager {
         session.gate.close()
         await session.connection.close()
         await session.tunnel?.close()
-    }
-
-    /// SSH first, then swap the endpoint to the tunnel's local port
- ///.
-    private func prepareEndpoint(
-        _ config: ConnectionConfig, progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
-    ) async throws -> (ConnectionConfig, SSHTunnel?) {
-        guard let ssh = config.ssh else { return (config, nil) }
-        guard let targetHost = config.host else {
-            throw DriverError.connectionFailed("Missing host")
-        }
-        let targetPort = config.port ?? defaultPort(for: config.driver)
-        let tunnel = try await SSHTunnel.open(
-            ssh, targetHost: targetHost, targetPort: targetPort, knownHosts: knownHosts ?? .standard(),
-            progress: progress
-        )
-        return (config.throughTunnel(localPort: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
-    }
-
-    private func defaultPort(for driver: DriverID) -> Int {
-        switch driver {
-        case .postgres: 5432
-        case .mysql: 3306
-        case .redis: 6379
-        case .sqlserver: 1433
-        case .mongodb: 27017
-        case .qdrant: 6333
-        case .elasticsearch: 9200
-        case .dynamodb, .libsql: 443
-        case .sqlite: 0
-        }
     }
 }

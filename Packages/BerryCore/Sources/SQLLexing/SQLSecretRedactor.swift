@@ -12,8 +12,11 @@ import Foundation
 /// argument of a function, as in `password = crypt('…', gen_salt('bf'))`.
 /// `SECRET` introduces one in a credential, and so does a parameter such as
 /// `@rmtpassword`. A connection string holds one behind `password=` or `Pwd=`
-/// or in its address. Comments are read like SQL. Every other literal stays as
-/// it is, since history is searched, analysed and run again.
+/// or in its address, and one of a SPIDER table behind `password "`. OPENROWSET
+/// takes one as its fourth literal. A literal joined to one of these with `||`,
+/// `+` or CONCAT is a part of the password. Comments are read like SQL. Every
+/// other literal stays as it is, since history is searched, analysed and run
+/// again.
 ///
 /// Only the characters between the quotes are replaced, so the statement
 /// keeps its form.
@@ -24,6 +27,14 @@ public enum SQLSecretRedactor {
 
     public static func redact(_ text: String, driver: DriverID?) -> String {
         replacing(secrets(in: text, driver: driver).ranges, in: text, over: text.startIndex..<text.endIndex)
+    }
+
+    /// The comment of a column or another text that is no statement, read like
+    /// what stands inside a literal.
+    public static func redact(prose text: String) -> String {
+        guard mentionsPassword(text) else { return text }
+        let whole = text.startIndex..<text.endIndex
+        return replacing(secrets(in: whole, source: text).ranges, in: text, over: whole)
     }
 
     /// `message`, an error the server gave for `statements`, without their
@@ -122,7 +133,7 @@ public enum SQLSecretRedactor {
         return text.withUTF8 { bytes in
             for (index, byte) in bytes.enumerated() {
                 let first = byte | 0x20
-                guard first == 0x70 || first == 0x69 || first == 0x73 || first == 0x3A else { continue }
+                guard first == 0x70 || first == 0x69 || first == 0x73 || first == 0x6F || first == 0x3A else { continue }
                 for word in hints where word.utf8Start[0] == first && index + word.utf8CodeUnitCount <= bytes.count {
                     var offset = 1
                     while offset < word.utf8CodeUnitCount, bytes[index + offset] | 0x20 == word.utf8Start[offset] { offset += 1 }
@@ -133,7 +144,7 @@ public enum SQLSecretRedactor {
         }
     }
 
-    private static let hints: [StaticString] = ["password", "passwd", "pwd", "identified", "secret", "://"]
+    private static let hints: [StaticString] = ["password", "passwd", "pwd", "identified", "secret", "openrowset", "://"]
 
     /// The passwords in comments, which are the text between the tokens.
     private static func commented(
@@ -151,6 +162,7 @@ public enum SQLSecretRedactor {
     private static func secrets(in source: String, tokens: [SQLStatementClassifier.Token]) -> Secrets {
         var found = Secrets()
         var words = SecretWords()
+        let commas = concatenatingCommas(tokens)
         var index = 0
         while index < tokens.count {
             let token = tokens[index]
@@ -163,11 +175,16 @@ public enum SQLSecretRedactor {
             if token.kind == .string {
                 if let text = quoted(token, in: source) {
                     found.append(secrets(in: text, source: source, isSQL: words.runsText))
+                    if let next = joined(tokens, at: index, commas: commas),
+                       literal(tokens, at: next, source: source, acceptsQuotedName: false) != nil,
+                       UnlexedSecretScanner.endsInPassword(Array(source.utf8[text])) {
+                        index = appendJoined(tokens, at: index, commas: commas, source: source, to: &found)
+                    }
                 }
                 continue
             }
             let expected: SecretWords.Expected
-            if let word = token.word {
+            if let word = token.word ?? tableOption(token, in: source) {
                 // With no engine named, the `@` of a parameter stands alone.
                 let isParameter = index > 1 && tokens[index - 2].kind == .punctuation("@")
                 expected = words.read(isParameter ? "@" + word : word)
@@ -177,6 +194,12 @@ public enum SQLSecretRedactor {
                 continue
             }
             guard expected != .nothing else { continue }
+            if expected == .rowsetArguments {
+                if let password = rowsetPassword(tokens, at: index, source: source), !password.isEmpty {
+                    found.ranges.append(password)
+                }
+                continue
+            }
             var next = index
             if expected == .literalOrOperator, next < tokens.count,
                tokens[next].kind == .punctuation("=") || tokens[next].kind == .punctuation("(") {
@@ -193,10 +216,101 @@ public enum SQLSecretRedactor {
             while let (range, after) = literal(tokens, at: next, source: source, acceptsQuotedName: words.changesAccount) {
                 if !range.isEmpty { found.ranges.append(range) }
                 next = after
-                index = after
+                index = appendJoined(tokens, at: after, commas: commas, source: source, to: &found)
+                if index > after { break }
             }
         }
         return found
+    }
+
+    /// Adds the literals joined to the one before `index`, and returns the
+    /// index behind the last of them.
+    private static func appendJoined(
+        _ tokens: [SQLStatementClassifier.Token], at index: Int, commas: Set<Int>, source: String, to found: inout Secrets
+    ) -> Int {
+        var index = index
+        while let start = joined(tokens, at: index, commas: commas),
+              let (range, after) = literal(tokens, at: start, source: source, acceptsQuotedName: false) {
+            if !range.isEmpty { found.ranges.append(range) }
+            index = after
+        }
+        return index
+    }
+
+    /// Where the value goes on that is joined to the literal before `index`:
+    /// behind an operator, a comma of CONCAT, or at once. PostgreSQL shows an
+    /// expression with a cast at each literal and with parentheses around each
+    /// operator, as in `(('a'::text || 'b'::text) || 'c'::text)`.
+    private static func joined(_ tokens: [SQLStatementClassifier.Token], at index: Int, commas: Set<Int>) -> Int? {
+        func isPunctuation(_ index: Int, _ scalar: Unicode.Scalar) -> Bool {
+            index < tokens.count && tokens[index].kind == .punctuation(scalar)
+        }
+        var next = index
+        for _ in 0..<SecretWords.mostParentheses {
+            if isPunctuation(next, ")") {
+                next += 1
+            } else if isPunctuation(next, ":"), isPunctuation(next + 1, ":") {
+                next += 2
+                let limit = min(next + SecretWords.wordsOfAType, tokens.count)
+                while next < limit, tokens[next].word != nil { next += 1 }
+            } else {
+                break
+            }
+        }
+        let start: Int
+        if isPunctuation(next, "+") || commas.contains(next) {
+            start = next + 1
+        } else if isPunctuation(next, "|"), isPunctuation(next + 1, "|") {
+            start = next + 2
+        } else {
+            return next > index || next >= tokens.count ? nil : next
+        }
+        return (start..<min(start + SecretWords.mostParentheses, tokens.count)).first { !isPunctuation($0, "(") }
+    }
+
+    /// The commas between the arguments of CONCAT and CONCAT_WS.
+    private static func concatenatingCommas(_ tokens: [SQLStatementClassifier.Token]) -> Set<Int> {
+        var commas: Set<Int> = []
+        var concatenates: [Bool] = []
+        for (index, token) in tokens.enumerated() {
+            switch token.kind {
+            case .punctuation("("):
+                concatenates.append(index > 0 && tokens[index - 1].word.map(SecretWords.concatenates) == true)
+            case .punctuation(")"):
+                _ = concatenates.popLast()
+            case .punctuation(",") where concatenates.last == true:
+                commas.insert(index)
+            default:
+                break
+            }
+        }
+        return commas
+    }
+
+    /// The option of a SPIDER table that holds a password. MariaDB writes the
+    /// options of a table in the quotes of a name, as `` `REMOTE_PASSWORD`='…' ``
+    /// (`append_create_options` in `sql/sql_show.cc`).
+    private static func tableOption(_ token: SQLStatementClassifier.Token, in source: String) -> String? {
+        guard token.kind == .quotedIdentifier else { return nil }
+        let name = SQLStatementClassifier.unquoted(token.text(in: source)).uppercased()
+        return name == SecretWords.tableOption ? name : nil
+    }
+
+    /// The password among the arguments of OPENROWSET that open at `start`:
+    /// `('provider', 'server';'user';'password', …)`
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/openrowset-transact-sql).
+    private static func rowsetPassword(
+        _ tokens: [SQLStatementClassifier.Token], at start: Int, source: String
+    ) -> Range<String.Index>? {
+        guard start < tokens.count, tokens[start].kind == .punctuation("(") else { return nil }
+        var index = start + 1
+        for separator in SecretWords.rowsetSeparators {
+            guard let (_, after) = literal(tokens, at: index, source: source, acceptsQuotedName: true),
+                  after < tokens.count, tokens[after].kind == .punctuation(Unicode.Scalar(separator))
+            else { return nil }
+            index = after + 1
+        }
+        return literal(tokens, at: index, source: source, acceptsQuotedName: true)?.0
     }
 
     /// The literal at `index`, behind a prefix such as `N`, `U&` or
@@ -287,8 +401,9 @@ public enum SQLSecretRedactor {
         return String(result)
     }
 
-    /// Masks `secret` where `message` quotes it. An unquoted match is left
-    /// alone: a password such as `user` is also a word of the message. A
+    /// Masks `secret` where `message` quotes it, or has it in an address or a
+    /// connection string, behind `:` or `=`. Any other match is left alone: a
+    /// password such as `user` is also a word of the message. A
     /// server cuts a long excerpt short, so the start of a password counts
     /// too when it is long, or when the excerpt ends with it, as MySQL's
     /// does before `' at line`.
@@ -303,12 +418,16 @@ public enum SQLSecretRedactor {
             result.append(text[index])
             index += 1
             // `$` closes the tag of a dollar-quoted string.
-            guard ["'", "\"", "`", "$"].contains(text[index - 1]) else { continue }
+            let opener = text[index - 1]
+            let isInAddress = opener == ":" || opener == "="
+            guard isInAddress || ["'", "\"", "`", "$"].contains(opener) else { continue }
             var matched = 0
             while matched < secret.count, index + matched < text.count, text[index + matched] == secret[matched] { matched += 1 }
             let rest = text[(index + matched)...]
             let whole = matched == secret.count && !(rest.first.map(continuesWord) ?? false)
-            guard matched > 0, whole || matched >= 8 || rest.starts(with: excerptEnd) else { continue }
+            // MySQL cuts a connection string it quotes after 64 characters.
+            let isCut = rest.starts(with: excerptEnd) || (isInAddress && rest.first == "'")
+            guard matched > 0, whole || matched >= 8 || isCut else { continue }
             result.append(contentsOf: mask.unicodeScalars)
             index += matched
         }
@@ -335,7 +454,14 @@ private struct SecretWords {
         case literal
         /// The same, after one `=` or `(` when there is one.
         case literalOrOperator
+        /// The arguments of OPENROWSET follow.
+        case rowsetArguments
     }
+
+    /// https://mariadb.com/kb/en/spider-table-parameters/
+    static let tableOption = "REMOTE_PASSWORD"
+    /// What stands behind each literal before the password of OPENROWSET.
+    static let rowsetSeparators = [UInt8(ascii: ","), UInt8(ascii: ";"), UInt8(ascii: ";")]
 
     /// Set once the statement creates or alters an account, where a password
     /// in double quotes is a password and not a column name.
@@ -363,8 +489,14 @@ private struct SecretWords {
         // and MariaDB
         // (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-login-transact-sql,
         // https://dev.mysql.com/doc/refman/8.4/en/change-replication-source-to.html).
-        case "OLD_PASSWORD", "SOURCE_PASSWORD", "MASTER_PASSWORD":
+        case "OLD_PASSWORD", "SOURCE_PASSWORD", "MASTER_PASSWORD", Self.tableOption:
             return .literalOrOperator
+        // An option of a user mapping
+        // (https://www.postgresql.org/docs/current/postgres-fdw.html).
+        case "SSLPASSWORD":
+            return .literal
+        case "OPENROWSET":
+            return .rowsetArguments
         // https://learn.microsoft.com/en-us/sql/t-sql/statements/create-credential-transact-sql
         case "CREDENTIAL":
             if ["CREATE", "ALTER", "SCOPED"].contains(previous) { changesCredential = true }
@@ -413,6 +545,15 @@ private struct SecretWords {
         return .literal
     }
 
+    /// The most words in the name of a type for text, `character varying`.
+    static let wordsOfAType = 2
+    /// How many parentheses and casts are passed on the way from one literal
+    /// to the next, so that a text full of them is not read over and over.
+    static let mostParentheses = 16
+
+    /// Whether `word` is a function that joins its arguments into one text.
+    static func concatenates(_ word: String) -> Bool { word == "CONCAT" || word == "CONCAT_WS" }
+
     /// National, escape, Unicode, hexadecimal and bit prefixes, and MySQL's
     /// character set introducers.
     static func isLiteralPrefix(_ word: String) -> Bool {
@@ -432,6 +573,10 @@ private struct UnlexedSecretScanner {
     /// False for a value, in which only a connection string is looked for.
     private let isSQL: Bool
     private var position = 0
+    private let passed = Passed()
+    /// Whether the string behind a quote starts with a name and `=`, kept
+    /// since every word of the string can ask.
+    private var pair: (quote: Int?, first: Int, isPair: Bool)?
 
     /// UTF-8 offsets between the quotes of each password.
     static func secrets(in text: [UInt8], isSQL: Bool = true) -> (ranges: [Range<Int>], endIsUncertain: Bool) {
@@ -453,6 +598,22 @@ private struct UnlexedSecretScanner {
             guard let first = starts.min(), first < text.count else { return ([], false) }
             return ([first..<text.count], true)
         }
+    }
+
+    /// Whether the value `text` ends inside the password of a connection
+    /// string, or right before it, as `host=db password=` does.
+    static func endsInPassword(_ text: [UInt8]) -> Bool {
+        var scanner = UnlexedSecretScanner(text: text, backslashEscapes: false, isSQL: false)
+        while scanner.position < text.count {
+            guard isWordByte(text[scanner.position]) else {
+                scanner.position += 1
+                continue
+            }
+            let start = scanner.position
+            let word = scanner.readWord()
+            if scanner.connectionPassword(word, at: start, after: nil) != nil { return true }
+        }
+        return false
     }
 
     private init(text: [UInt8], backslashEscapes: Bool, isSQL: Bool) {
@@ -528,7 +689,16 @@ private struct UnlexedSecretScanner {
                     quote = tag
                     start = tag + 1
                 }
-                if let secret = connectionPassword(word, at: start, after: quote) ?? addressPassword(after: quote) {
+                if let secret = connectionPassword(word, at: start, after: quote) {
+                    if !secret.isEmpty { found.append(secret) }
+                    let end = secret.upperBound
+                    if end < text.count, appendJoined(after: end + 1, to: &found, quote: &quote) { continue }
+                    if !secret.isEmpty {
+                        position = end
+                        continue
+                    }
+                }
+                if let secret = addressPassword(word, after: quote) ?? parameterPassword(word, at: start) {
                     found.append(secret)
                     position = secret.upperBound
                     continue
@@ -540,15 +710,26 @@ private struct UnlexedSecretScanner {
                 continue
             }
             guard expected != .nothing else { continue }
+            if expected == .rowsetArguments {
+                if let password = rowsetPassword(at: position), !password.isEmpty { found.append(password) }
+                continue
+            }
             var next = afterBlanks(position)
+            // The name of a table option stands in quotes.
+            if expected == .literalOrOperator, next < text.count, text[next] == UInt8(ascii: "`") {
+                let sign = afterBlanks(next + 1)
+                if sign < text.count, text[sign] == UInt8(ascii: "=") { next = sign }
+            }
             if expected == .literalOrOperator, next < text.count, [UInt8(ascii: "="), UInt8(ascii: "(")].contains(text[next]) {
                 let assigns = text[next] == UInt8(ascii: "=")
                 next = afterBlanks(next + 1)
                 while assigns, let argument = firstArgument(at: next) { next = argument }
             }
+            var end: Int?
             while let (range, after) = literal(at: next) {
                 if !range.isEmpty { found.append(range) }
                 position = after
+                end = after
                 if Self.isQuote(text[after - 1]) { quote = after - 1 }
                 next = afterBlanks(after)
                 // The end of the executable comment that held the literal.
@@ -558,42 +739,215 @@ private struct UnlexedSecretScanner {
                 // it ends the string that holds this one.
                 guard next > after else { break }
             }
+            if let end { _ = appendJoined(after: end, to: &found, quote: &quote) }
         }
-        return found
+        // The password of OPENROWSET is found before what stands in front of it.
+        return Self.union(found, [])
     }
 
-    /// The value of `word` in a connection string, as in `host=db password=…`
-    /// or `Server=db;Pwd=…`. It can hold blanks and separators, so it goes on
+    /// Adds the literals joined to the one that ends at `end` and moves behind
+    /// them. False when there is none.
+    private mutating func appendJoined(after end: Int, to found: inout [Range<Int>], quote: inout Int?) -> Bool {
+        var end = end
+        var isJoined = false
+        while let start = joined(after: end), let (range, after) = literal(at: start) {
+            if !range.isEmpty { found.append(range) }
+            if Self.isQuote(text[after - 1]) { quote = after - 1 }
+            position = after
+            end = after
+            isJoined = true
+        }
+        return isJoined
+    }
+
+    /// Where the value goes on that is joined to the literal that ends at
+    /// `end`: behind an operator, a comma of CONCAT, or after blanks.
+    private func joined(after end: Int) -> Int? {
+        var next = afterBlanks(end)
+        var hasPassed = false
+        for _ in 0..<SecretWords.mostParentheses where next < text.count {
+            if text[next] == UInt8(ascii: ")") {
+                next = afterBlanks(next + 1)
+            } else if text[next...].starts(with: "::".utf8) {
+                next = afterBlanks(next + 2)
+                for _ in 0..<SecretWords.wordsOfAType where next < text.count && Self.isWordByte(text[next]) {
+                    next = afterBlanks(text[next...].firstIndex { !Self.isWordByte($0) } ?? text.count)
+                }
+            } else {
+                break
+            }
+            hasPassed = true
+        }
+        guard next < text.count else { return nil }
+        var start: Int
+        switch text[next] {
+        case UInt8(ascii: "+"): start = afterBlanks(next + 1)
+        case UInt8(ascii: "|") where text[next...].starts(with: "||".utf8): start = afterBlanks(next + 2)
+        case UInt8(ascii: ",") where concatenatingCommas().contains(next): start = afterBlanks(next + 1)
+        // A quote that touches the literal belongs to the string around it.
+        default: return next > end && !hasPassed ? next : nil
+        }
+        for _ in 0..<SecretWords.mostParentheses where start < text.count && text[start] == UInt8(ascii: "(") {
+            start = afterBlanks(start + 1)
+        }
+        return start
+    }
+
+    /// The commas between the arguments of CONCAT and CONCAT_WS. Behind a quote
+    /// that never closes nothing tells which commas these are, and none is
+    /// taken for one: a person who approves the statement has to see the
+    /// values in it that are no password.
+    private func concatenatingCommas() -> Set<Int> {
+        if let known = passed.commas { return known }
+        var commas: Set<Int> = []
+        addCommas(in: 0..<text.count, isComment: false, to: &commas)
+        passed.commas = commas
+        return commas
+    }
+
+    /// A comment is read like SQL, with parentheses of its own.
+    private func addCommas(in range: Range<Int>, isComment: Bool, to commas: inout Set<Int>) {
+        var concatenates: [Bool] = []
+        var isBehindName = false
+        var index = range.lowerBound
+        while index < range.upperBound {
+            let byte = text[index]
+            let following = index + 1 < range.upperBound ? text[index + 1] : 0
+            if Self.blanks.contains(byte) {
+                index += 1
+                continue
+            }
+            if Self.isWordByte(byte) {
+                let end = text[index..<range.upperBound].firstIndex { !Self.isWordByte($0) } ?? range.upperBound
+                isBehindName = SecretWords.concatenates(String(decoding: text[index..<end], as: UTF8.self).uppercased())
+                index = end
+                continue
+            }
+            if !isComment, byte == UInt8(ascii: "#") || (byte == UInt8(ascii: "-") && following == byte) {
+                let end = lineEnd(from: index)
+                addCommas(in: index + 1..<end, isComment: true, to: &commas)
+                index = end
+                continue
+            }
+            if !isComment, byte == UInt8(ascii: "/"), following == UInt8(ascii: "*") {
+                let end = commentClose(from: index + 2)
+                addCommas(in: index + 2..<end, isComment: true, to: &commas)
+                index = min(end + Self.commentEnd.count, text.count)
+                continue
+            }
+            if Self.isQuote(byte) || byte == UInt8(ascii: "`") {
+                let close = stringEnd(from: index)
+                guard close < range.upperBound else { return }
+                index = close
+            } else if byte == UInt8(ascii: "(") {
+                concatenates.append(isBehindName)
+            } else if byte == UInt8(ascii: ")") {
+                _ = concatenates.popLast()
+            } else if byte == UInt8(ascii: ","), concatenates.last == true {
+                commas.insert(index)
+            }
+            isBehindName = false
+            index += 1
+        }
+    }
+
+    /// The password among the arguments of OPENROWSET that open at `start`.
+    private func rowsetPassword(at start: Int) -> Range<Int>? {
+        let open = afterBlanks(start)
+        guard open < text.count, text[open] == UInt8(ascii: "(") else { return nil }
+        var index = afterBlanks(open + 1)
+        for separator in SecretWords.rowsetSeparators {
+            guard let (_, after) = literal(at: index) else { return nil }
+            let end = afterBlanks(after)
+            guard end < text.count, text[end] == separator else { return nil }
+            index = afterBlanks(end + 1)
+        }
+        return literal(at: index)?.0
+    }
+
+    /// The value of `word` in a connection string, as in `host=db password=…`,
+    /// `Server=db;Pwd=…` or `jdbc:mysql://db/shop?user=ann&password=…`. It can hold blanks and separators, so it goes on
     /// to the end of the string, which begins behind `quote` or with the text.
-    private func connectionPassword(_ word: String, at start: Int, after quote: Int?) -> Range<Int>? {
+    /// It is empty when the string ends behind the `=`.
+    private mutating func connectionPassword(_ word: String, at start: Int, after quote: Int?) -> Range<Int>? {
         func afterEquals(_ index: Int) -> Int? {
             let index = skip(Self.blanks, from: index)
             return index < text.count && text[index] == UInt8(ascii: "=") ? skip(Self.blanks, from: index + 1) : nil
         }
         guard SecretWords.namesPassword(word), !word.hasPrefix("@"), let value = afterEquals(position) else { return nil }
-        let first = skip(Self.blanks, from: quote.map { $0 + 1 } ?? 0)
-        let name = text[first...].firstIndex { !Self.isWordByte($0) } ?? text.count
-        let isPair = name > first && afterEquals(name) != nil
-        guard isPair || text[first..<start].last(where: { !Self.blanks.contains($0) }) == UInt8(ascii: ";") else { return nil }
+        if pair == nil || pair?.quote != quote {
+            let first = skip(Self.blanks, from: quote.map { $0 + 1 } ?? 0)
+            let name = text[first...].firstIndex { !Self.isWordByte($0) } ?? text.count
+            pair = (quote, first, name > first && afterEquals(name) != nil)
+        }
+        guard let (_, first, isPair) = pair else { return nil }
+        let isParameter = (quote != nil || !isSQL) && start > first && "?&".utf8.contains(text[start - 1])
+        let before = text[first..<start].last { !Self.blanks.contains($0) }
+        guard isPair || isParameter || before == UInt8(ascii: ";") else { return nil }
         let close = end(after: quote)
-        return value < close ? value..<close : nil
+        return min(value, close)..<close
     }
 
     /// The password of an address such as `postgresql://ann:…@db/shop`, whose
     /// first word has been read.
-    private func addressPassword(after quote: Int?) -> Range<Int>? {
+    ///
+    /// MySQL's FEDERATED, MariaDB's CONNECT and libpq end the password at the
+    /// first `@` and refuse only a `/` in it, so it can hold `?`, `#` and blanks
+    /// (`parse_url` in `storage/federated/ha_federated.cc`).
+    private func addressPassword(_ scheme: String, after quote: Int?) -> Range<Int>? {
         guard text[position...].starts(with: "://".utf8) else { return nil }
         let start = position + 3
-        let address = text[start..<max(start, end(after: quote))].prefix { !Self.blanks.contains($0) && !"/?#".utf8.contains($0) }
-        guard let colon = address.firstIndex(of: UInt8(ascii: ":")), let at = address.lastIndex(of: UInt8(ascii: "@")), colon < at
-        else { return nil }
-        return colon + 1 < at ? colon + 1..<at : nil
+        let rest = text[start..<max(start, end(after: quote))]
+        let address = rest.prefix { !Self.blanks.contains($0) && !"/?#".utf8.contains($0) }
+        if let password = Self.password(in: address, endingAt: address.lastIndex(of: UInt8(ascii: "@"))) { return password }
+        guard Self.databaseSchemes.contains(scheme) else { return nil }
+        let account = rest.prefix { $0 != UInt8(ascii: "/") && $0 != 0x0A }
+        return Self.password(in: account, endingAt: account.firstIndex(of: UInt8(ascii: "@")))
+    }
+
+    private static let databaseSchemes: Set<String> = ["MYSQL", "MARIADB", "POSTGRES", "POSTGRESQL"]
+
+    private static func password(in address: ArraySlice<UInt8>, endingAt at: Int?) -> Range<Int>? {
+        guard let at, let colon = address.firstIndex(of: UInt8(ascii: ":")), colon + 1 < at else { return nil }
+        return colon + 1..<at
+    }
+
+    /// The value of `word` among the parameters of a SPIDER table, which stand
+    /// in its comment or its connection string as `user "ann", password "…"`
+    /// (https://mariadb.com/kb/en/spider-table-parameters/). It can hold escaped
+    /// quotes, so it goes on to the end of the string.
+    private func parameterPassword(_ word: String, at start: Int) -> Range<Int>? {
+        guard !isSQL, SecretWords.namesPassword(word), !word.hasPrefix("@") else { return nil }
+        let before = text[..<start].last { !Self.blanks.contains($0) }
+        guard before == nil || before == UInt8(ascii: ",") else { return nil }
+        var open = skip(Self.blanks, from: position)
+        if open < text.count, text[open] == UInt8(ascii: "\\") { open += 1 }
+        guard open < text.count, Self.isQuote(text[open]) else { return nil }
+        var value = open + 1
+        // In a literal of single quotes, two stand for one.
+        if text[open] == UInt8(ascii: "'"), value < text.count, text[value] == text[open] { value += 1 }
+        guard value < text.count, text[value] != text[open] else { return nil }
+        return value..<text.count
     }
 
     /// Where the string behind `quote` ends, or the text.
     private func end(after quote: Int?) -> Int {
         guard let quote, Self.isQuote(text[quote]) else { return text.count }
-        return closingQuote(from: quote) ?? text.count
+        return stringEnd(from: quote)
+    }
+
+    /// Where the string that opens at `open` ends, or the text. A quote inside
+    /// a string that was read, doubled or escaped, has the same end. Only the
+    /// first of two has to be read from again.
+    private func stringEnd(from open: Int) -> Int {
+        let quote = text[open]
+        if let known = passed.strings[quote], known.contains(open),
+           open == known.lowerBound || open + 1 >= text.count || text[open + 1] != quote {
+            return known.upperBound
+        }
+        let end = closingQuote(from: open) ?? text.count
+        passed.strings[quote] = open..<end
+        return end
     }
 
     private func skip(_ bytes: Set<UInt8>, from index: Int) -> Int { text[index...].firstIndex { !bytes.contains($0) } ?? text.count }
@@ -641,23 +995,64 @@ private struct UnlexedSecretScanner {
     /// begins with.
     private func afterBlanks(_ start: Int) -> Int {
         var index = start
+        var opened: [Int] = []
+        defer { for comment in opened { passed.following[comment] = index } }
         while index < text.count {
             let following = index + 1 < text.count ? text[index + 1] : 0
             switch text[index] {
             case 0x09...0x0D, 0x20:
                 index += 1
             case UInt8(ascii: "-") where following == UInt8(ascii: "-"), UInt8(ascii: "#"):
-                while index < text.count, text[index] != 0x0A { index += 1 }
+                if let known = passed.following[index] {
+                    index = known
+                    return index
+                }
+                opened.append(index)
+                index = lineEnd(from: index)
             case UInt8(ascii: "/") where following == UInt8(ascii: "*"):
-                if let literal = literalOpening(commentAt: index) { return literal }
-                index += 2
-                while index < text.count, !text[index...].starts(with: [UInt8(ascii: "*"), UInt8(ascii: "/")]) { index += 1 }
-                index = min(index + 2, text.count)
+                if let known = passed.following[index] {
+                    index = known
+                    return index
+                }
+                opened.append(index)
+                if let literal = literalOpening(commentAt: index) {
+                    index = literal
+                    return index
+                }
+                index = min(commentClose(from: index + 2) + Self.commentEnd.count, text.count)
             default:
                 return index
             }
         }
         return index
+    }
+
+    /// What was found in the text before. Many words, literals and comments of
+    /// it ask for what follows them, and most get the same answer.
+    private final class Passed {
+        /// What follows the comment that starts at an offset.
+        var following: [Int: Int] = [:]
+        /// The latest stretches without a line end and without a `*/`.
+        var line = 0..<0
+        var block = 0..<0
+        /// The latest string of each kind of quote.
+        var strings: [UInt8: Range<Int>] = [:]
+        var commas: Set<Int>?
+    }
+
+    private func lineEnd(from start: Int) -> Int {
+        if !passed.line.contains(start) { passed.line = start..<(text[start...].firstIndex(of: 0x0A) ?? text.count) }
+        return passed.line.upperBound
+    }
+
+    /// The offset of the next `*/`, or the end of the text.
+    private func commentClose(from start: Int) -> Int {
+        if !passed.block.contains(start) {
+            var end = start
+            while end < text.count, !text[end...].starts(with: Self.commentEnd) { end += 1 }
+            passed.block = start..<end
+        }
+        return passed.block.upperBound
     }
 
     /// The literal at `start`: what stands between its quotes, and the

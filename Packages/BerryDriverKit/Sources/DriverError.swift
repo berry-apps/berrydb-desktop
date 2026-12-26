@@ -36,6 +36,13 @@ public enum DriverError: Error, Sendable {
  /// first use — a possible man-in-the-middle. The
     /// connection is refused; the UI offers to trust the new key explicitly.
     case sshHostKeyChanged(host: String, port: Int, stored: String, presented: String)
+    /// The SSH server showed a host key that nobody has agreed to yet. It was
+    /// sent no user name, password, key or signature. The UI shows the key's
+    /// type, as `ssh-keygen` names it, and its fingerprint, and asks.
+    case sshHostKeyUnknown(host: String, port: Int, keyType: String, fingerprint: String, listed: String?)
+    /// The person's own `known_hosts` marks the server's key as revoked.
+    /// Nothing in the app overrides that.
+    case sshHostKeyRevoked(host: String, port: Int, fingerprint: String)
     /// The SSH server at `host:port` shares no algorithm of a family with
     /// the system ssh except outdated ones, which ssh no longer offers by
     /// default, or accepts an RSA key only with a SHA-1 `ssh-rsa`
@@ -66,6 +73,31 @@ public enum DriverError: Error, Sendable {
     /// was undone by an error before its turn came. It was not sent, since it
     /// would have been saved outside of that transaction.
     case transactionUndone
+    /// The app held the statement back because of a lost connection.
+    case notSent(NotSentReason)
+
+    public enum NotSentReason: Sendable, Equatable {
+        /// The SSH connection dropped before the statement was sent. It can be
+        /// back by the time the person reads this.
+        case connectionDown
+        /// The transaction that was open went with the lost connection. The
+        /// first statement after it is held back, since it may have been
+        /// written for that transaction and would now be saved on its own.
+        case transactionLost
+        /// As `transactionLost`, but the transaction was being committed, and
+        /// nobody knows whether it was saved.
+        case commitUnanswered
+        /// A statement that can change the current database got no answer, so
+        /// the new connection can be in another one than the user expects.
+        case databaseInDoubt
+        /// Temporary tables, prepared statements, locks or the like went with
+        /// the lost connection. A write meant for a temporary table would now
+        /// reach the permanent one of the same name.
+        case temporaryStateLost
+        /// These settings went with the lost connection, and they can decide
+        /// what a statement changes, as `search_path` does.
+        case settingsLost([String])
+    }
     /// The connection is in read-only mode, and the statement was not sent.
     case refusedReadOnly(ReadOnlyRefusal)
 }
@@ -141,6 +173,14 @@ extension DriverError {
         )
     }
 
+    /// A statement that changes nothing, cut off by a lost connection.
+    public static var interrupted: DriverError {
+        .connectionLost(String(
+            localized: "This was still running when the connection dropped, so it was stopped. It was not sent again.",
+            bundle: driverKitModuleBundle
+        ))
+    }
+
     /// A write the server answered with an error after which it may have been
     /// carried out all the same. To whoever sent it that is the same as no
     /// answer, only the connection is not lost.
@@ -198,6 +238,22 @@ extension DriverError: LocalizedError {
                 localized: "The SSH host key for \(host):\(port) has changed. This could be a man-in-the-middle attack. The connection was refused.",
                 bundle: driverKitModuleBundle
             )
+        case .sshHostKeyUnknown(let host, let port, let keyType, let fingerprint, let listed):
+            if let listed {
+                return String(
+                    localized: "The SSH server \(host):\(String(port)) showed the key \(keyType) \(fingerprint), and your known_hosts file lists it with \(listed). To connect, compare the key in a BerryDB window and trust the server.",
+                    bundle: driverKitModuleBundle
+                )
+            }
+            return String(
+                localized: "Nobody has agreed yet to the key of the SSH server \(host):\(String(port)). It is \(keyType) \(fingerprint). To connect, compare the key in a BerryDB window and trust the server.",
+                bundle: driverKitModuleBundle
+            )
+        case .sshHostKeyRevoked(let host, let port, let fingerprint):
+            return String(
+                localized: "Your known_hosts file marks the key of the SSH server \(host):\(String(port)) as revoked (\(fingerprint)). The connection was refused.",
+                bundle: driverKitModuleBundle
+            )
         case .sshLegacyAlgorithmsRequired(let host, let port, let algorithms)
             where algorithms == [Self.sshSHA1SignInAlgorithm]:
             return String(
@@ -237,6 +293,36 @@ extension DriverError: LocalizedError {
                 localized: "This was not run. An error undid the open transaction while it was waiting for its turn.",
                 bundle: driverKitModuleBundle
             )
+        case .notSent(.connectionDown):
+            return String(
+                localized: "This was not sent, because the SSH connection dropped. Run it again once the connection is back.",
+                bundle: driverKitModuleBundle
+            )
+        case .notSent(.transactionLost):
+            return String(
+                localized: "This was not run. The connection was lost while a transaction was open. That transaction is gone, and what it had not committed was not saved. Run this again to go on without it.",
+                bundle: driverKitModuleBundle
+            )
+        case .notSent(.commitUnanswered):
+            return String(
+                localized: "This was not run. The connection was lost while a transaction was being committed, so it is not known whether that transaction was saved. Check the data, then run this again.",
+                bundle: driverKitModuleBundle
+            )
+        case .notSent(.databaseInDoubt):
+            return String(
+                localized: "This was not run. The connection was lost during a statement that can change the current database, so another database than you expect can be the current one now. Check it or choose it with USE, then run this again.",
+                bundle: driverKitModuleBundle
+            )
+        case .notSent(.temporaryStateLost):
+            return String(
+                localized: "This was not run. The connection was lost, and with it temporary tables, prepared statements, locks or other state of the session. A name can now stand for a permanent table instead of a temporary one. Create again what you need, or run this again to go on without it.",
+                bundle: driverKitModuleBundle
+            )
+        case .notSent(.settingsLost(let names)):
+            return String(
+                localized: "This was not run. The connection was lost, and with it these settings: \(names.formatted(.list(type: .and))). They can decide what a statement writes, and where. Set them again, or run this again to go on without them.",
+                bundle: driverKitModuleBundle
+            )
         case .refusedReadOnly(.change):
             return String(
                 localized: "This connection is read-only. This would change something, so it was not sent.",
@@ -259,7 +345,7 @@ extension DriverError: LocalizedError {
             )
         case .refusedReadOnly(.planOfWrite):
             return String(
-                localized: "This connection is read-only. MySQL and MariaDB make no plan there for a statement that writes, so it was not sent.",
+                localized: "This connection is read-only. MySQL and MariaDB make no plan there for a statement that writes, so it was not sent. To see the plan of the SELECT that finds its rows, if it has one, use Explain on the statement instead.",
                 bundle: driverKitModuleBundle
             )
         }
@@ -329,6 +415,16 @@ extension PlanRequestRefused: LocalizedError {
         case .wouldRunTheStatement:
             String(
                 localized: "Not explained. This plan runs the statement, which is allowed only on a read-only connection.",
+                bundle: driverKitModuleBundle
+            )
+        case .onlyWrites:
+            String(
+                localized: "Not explained. On a read-only connection, MySQL and MariaDB make plans only for queries, and BerryDB cannot tell which query finds the rows of this statement. An INSERT of values has none.",
+                bundle: driverKitModuleBundle
+            )
+        case .needsReconnect:
+            String(
+                localized: "Not explained. This connection was opened before its read-only mode was turned on, so the server would not refuse a change. Reconnect, then explain again.",
                 bundle: driverKitModuleBundle
             )
         }

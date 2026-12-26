@@ -65,7 +65,8 @@ public enum TransactionScope {
         /// joins the one that is open.
         /// Off, each statement stands on its own and may itself control
         /// transactions, as in a script imported without wrapping. Other work
-        /// can then run between two of them.
+        /// can then run between two of them, and a lost connection ends the
+        /// run as it ends a transaction.
         public var opensTransaction: Bool
         /// The statements are schema changes. On an engine where those
         /// commit the open transaction none is opened, since its rollback
@@ -73,7 +74,7 @@ public enum TransactionScope {
         public var changesSchema: Bool
         /// Undoes a failed statement alone, through a savepoint, and goes on,
         /// so a run reports every failure instead of the first one and the
-        /// errors it causes.
+        /// errors it causes. A lost connection ends the run all the same.
         public var continueOnError: Bool
         public var recordHistory: Bool
         /// Covers the statements that need approval; nil asks for each one.
@@ -152,7 +153,11 @@ public enum TransactionScope {
         on session: Session, options: Options = Options(), isolation: isolated (any Actor)? = #isolation,
         _ body: (TransactionScopeRunner) async throws -> (Value, End)
     ) async throws -> Outcome<Value> {
-        let hold = options.opensTransaction ? try await session.enter(options.work, alone: true) : nil
+        let hold: SessionGate.Hold? = if options.opensTransaction {
+            try await session.enter(options.work, alone: true)
+        } else {
+            try session.startRun(options.work)
+        }
         defer { hold?.leave() }
         let held = SessionGate.held + [hold].compactMap(\.self)
         let runner = TransactionScopeRunner(session: session, options: options, held: held)
@@ -588,7 +593,7 @@ public actor TransactionScopeRunner {
             // ends. One that lives and refused the ROLLBACK can still have
             // the transaction.
             let failed = await rollBack()
-            wasUndone = failed?.isLostConnection != false
+            wasUndone = failed?.endsWithConnection != false
         }
         return error
     }
@@ -626,7 +631,7 @@ public actor TransactionScopeRunner {
     private func undoInOpenTransaction(savepoint: String, after cause: (any Error)?) async throws {
         phase = .ended(committed: false)
         let reported = (cause as? TransactionEndedByServer)?.cause ?? cause
-        if reported?.isLostConnection == true {
+        if reported?.endsWithConnection == true {
             // The transaction went with the connection, and the caller
             // reports that.
             await recordLostTransaction()
@@ -646,7 +651,7 @@ public actor TransactionScopeRunner {
             try await sendOwn(undo)
             if let release = transactions.releaseSavepoint(savepoint) { try await sendOwn(release) }
         } catch {
-            guard await recordLostTransaction(), !error.isLostConnection else { throw error }
+            guard await recordLostTransaction(), !error.endsWithConnection else { throw error }
             tracker.announceUndone(sessionID: session.id)
             throw OpenTransactionLost(cause: reported ?? error)
         }
@@ -812,10 +817,13 @@ public actor TransactionScopeRunner {
     }
 
     /// Counts `failure`, then returns it when the run goes on past it and
-    /// throws its error otherwise. A cancelled run never goes on.
+    /// throws its error otherwise. A cancelled run never goes on, nor does one
+    /// whose connection is gone: a new one has nothing of what it set up.
     private func report(_ failure: StatementFailure) throws -> StatementFailure {
         count(failure)
-        guard options.continueOnError, !failure.error.isCancellation else { throw failure.error }
+        guard options.continueOnError, !failure.error.isCancellation, !failure.error.endsWithConnection else {
+            throw failure.error
+        }
         return failure
     }
 
@@ -905,9 +913,16 @@ func firstNumber(of events: AsyncThrowingStream<ResultEvent, any Error>) async -
 extension Error {
     /// The user or the caller stopped the statement, so the server did not
     /// refuse it.
-    var isCancellation: Bool {
+    package var isCancellation: Bool {
         if case DriverError.cancelled? = self as? DriverError { return true }
         return self is CancellationError
+    }
+
+    /// The connection that the work began on is gone, whether this statement
+    /// was sent or held back for that.
+    package var endsWithConnection: Bool {
+        if case DriverError.notSent? = self as? DriverError { return true }
+        return isLostConnection
     }
 
     /// The connection is gone, and with it any transaction it held.

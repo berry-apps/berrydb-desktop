@@ -77,6 +77,20 @@ struct PlanComparisonViewTests {
         #expect(source.contains(" · shop · PostgreSQL 16.4 · Estimated, not run"))
     }
 
+    /// In the window of the saved plans and beside another plan.
+    @Test func aPlanInPlaceOfAWriteKeepsItsLabel() {
+        let label = L("Plan of the SELECT only")
+        var kept = plan()
+        #expect(PlanResult(kept, statement: Self.sql, connectionName: "shop").differencesFromRun.isEmpty)
+        kept.standsForWrite = true
+        var opened = PlanResult(kept, statement: Self.sql, connectionName: "shop")
+        #expect(opened.differencesFromRun == [label] && opened.substituteNotice == nil)
+        opened.reading = .unreadable(isTooLarge: false)
+        #expect(opened.substituteNotice != nil)
+        let source = PlanComparisonText().source(ComparedPlan(plan: kept, place: .shown), isMeasured: false)
+        #expect(source.hasSuffix(label), "\(source)")
+    }
+
     @Test func whatTheTopLineSays() {
         func title(_ total: PlanComparison.Total, _ change: PlanComparison.Change = .same) -> String {
             PlanComparisonText().verdict(PlanComparison(rows: [.init(before: 0, after: 0, change: change)], total: total)).title

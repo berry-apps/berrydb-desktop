@@ -6,6 +6,7 @@ import BerryStore
 import Foundation
 import SwiftUI
 import Testing
+import os
 
 @testable import BerryCore
 @testable import BerryUI
@@ -282,6 +283,43 @@ struct WorkspaceObjectTabTests {
             let busy = makeReader(connections, fixture, isTransactionOpen: true)
             await #expect(throws: ObjectReader.Refusal.transactionIsOpen) { _ = try await busy.detail(ref, .apart) }
             #expect(try await busy.detail(ref, .inTransaction).columns.count == 2)
+            await connections.closeAll()
+        }
+    }
+
+    /// The connection went with the SSH tunnel, also for a read that has not
+    /// noticed yet.
+    @Test func aLostConnectionIsNotUsedAgain() async throws {
+        try await withSideConnections { vm, fixture in
+            let connections = vm.objectConnections, session = fixture.session
+            let first = try await connections.reads.connection(for: session)
+            try await connections.read(for: session, in: nil) { _ in
+                await connections.abandon(sessionID: session.id)
+            }
+            let second = try await connections.reads.connection(for: session)
+            #expect(second.id != first.id)
+        }
+    }
+
+    /// What was refused while the tunnel was down says nothing about the
+    /// server.
+    @Test func aRefusalFromBeforeTheReturnIsForgotten() async throws {
+        try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
+            let isUp = OSAllocatedUnfairLock(initialState: false)
+            let driver: @Sendable (DriverID) -> (any DatabaseDriver.Type)? = { _ in
+                guard isUp.withLock({ $0 }) else { return nil }
+                return SQLiteDriver.self
+            }
+            let connections = ObjectConnections(
+                reads: MetadataConnections(driverType: driver), counts: MetadataConnections(driverType: driver)
+            )
+            let beforeTheReturn = try await connections.canRead(fixture.session)
+            isUp.withLock { $0 = true }
+            let stillRefused = try await connections.canRead(fixture.session)
+            #expect(!beforeTheReturn && !stillRefused)
+            await connections.abandon(sessionID: fixture.session.id)
+            let afterTheReturn = try await connections.canRead(fixture.session)
+            #expect(afterTheReturn)
             await connections.closeAll()
         }
     }

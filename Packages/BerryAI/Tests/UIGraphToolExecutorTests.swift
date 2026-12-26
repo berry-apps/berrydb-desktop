@@ -78,6 +78,31 @@ struct UIGraphToolExecutorTests {
         #expect(actions.first?["description"] as? String == "Opened SQL tab \"Untitled\"")
     }
 
+    /// The note about an action repeats the title of its tab, so a
+    /// conversation without values gets neither. A table is called by its name.
+    @Test func titlesThatCanHaveAValueAreKeptBack() async throws {
+        let store = try BerryStore(path: ":memory:"), profileID = UUID()
+        try store.recordWorkspaceAction(WorkspaceActionRecord(
+            profileID: profileID, kind: "tab_closed", description: "Closed tab \"Orders of ann@example.com\""
+        ))
+        let snapshot = UIGraphSnapshot(
+            panes: [.init(id: "group-1", number: 1, focused: true, tabIDs: ["editor:a", "table:b"])],
+            tabs: [
+                .init(id: "editor:a", kind: "editor", title: "Orders of ann@example.com"), .init(id: "table:b", kind: "table", title: "users"),
+            ],
+            activeTabID: "editor:a"
+        )
+        for hides in [false, true] {
+            let executor = UIGraphToolExecutor(store: store, profileID: profileID, hidesTitles: { hides }, snapshot: { snapshot })
+            let outcome = await executor.execute(AIToolCall(id: "c", name: "get_ui_state", args: [:]))
+            #expect((outcome.resultJSON ?? "").contains("example.com") != hides)
+            let titles = (decode(outcome)["tabs"] as? [[String: Any]] ?? []).compactMap { $0["title"] as? String }
+            #expect(titles == [hides ? "(kept back)" : "Orders of ann@example.com", "users"])
+            let actions = decode(outcome)["recent_actions"] as? [[String: Any]] ?? []
+            #expect(actions.count == 1 && actions.first?["kind"] as? String == "tab_closed")
+        }
+    }
+
     @Test func neighborsReturnsPaneToTabContainment() async throws {
         let store = try BerryStore(path: ":memory:")
         let executor = UIGraphToolExecutor(store: store, profileID: nil, snapshot: sampleSnapshot)

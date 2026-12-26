@@ -1,7 +1,7 @@
 # Local MCP Server Architecture
 
 Status: **metadata tools and live reads**. `berrydb-mcp` runs as a stdio MCP
-server over the app's store opened read-only. It serves seven metadata tools
+server over the app's store opened read-only. It serves eight metadata tools
 and two kinds of resources for one selected project, and, when the project has
 a connection with live reads turned on, `berrydb_execute_read_query` for a
 SQL connection and `berrydb_dynamodb_query` for a DynamoDB connection (see
@@ -100,11 +100,12 @@ structured content
 |---|---|---|
 | `berrydb_status` | none | Which project the session serves, or why none (see [Status](#status)). Always listed. |
 | `berrydb_list_connections` | none | The project's connections: ID, name, driver, `environment` (`production` when the connection carries the production label or its live reads run under a sealed one, else `unlabeled`), capabilities and the state of the stored schema. `capabilities` holds `schema` and `graph`, plus `execute_read_query` or `dynamodb_query` for a connection that live-read tool runs on. `graph_harvested_at` is the time of the last pass that changed the schema (a pass that found it unchanged, or that only refreshed statistics, does not move it), or null when the connection was never harvested or its stored schema holds no table or view. `checked_at` and `stale` are as above. `stale_reason` is, for a stale schema, the code of the failure that stopped its last pass (`connection_failed`, `timeout`, `cancelled`, `store_write_failed` or `introspection_failed`), never text a server wrote, and null otherwise. `detail_coverage` is `{detailed, total}`: how many stored tables and views have had their columns read. `scope` lists the schemas the harvest is limited to, or is null for the default scope: every user schema, except on MySQL and MariaDB, where it is the connection's database when the profile names one. `hint` is `selectSchemas` when the catalog is too large to harvest whole and schemas should be selected in the app, else null. |
-| `berrydb_get_schema` | `connection_id`; optional `object_names` (at most 50), `detail` (`overview` or `full`, default `overview`), `offset` (0 or more, default 0) | One page of tables and views from `offset`: at most 200 objects, and at `full` detail as many as fit an estimated 512 KB, never fewer than one. The page reports `total` (all matching objects), `omitted_count` (those after the page), `next_offset` (pass it back as `offset`; null on the last page), `harvested_at` (when the schema last changed, as `graph_harvested_at`, omitted when none), `checked_at` and `stale`. `full` adds columns, indexes and foreign keys. An object with `detail_pending: true` is listed but its columns have not been read yet, so its `columns`, `indexes` and `foreign_keys` are empty: at `overview` the flag says whether a definition exists, at `full` it marks a definition still missing. |
+| `berrydb_get_schema` | `connection_id`; optional `object_names` (at most 50), `detail` (`overview` or `full`, default `overview`), `offset` (0 or more, default 0) | One page of tables and views from `offset`: at most 200 objects, and at `full` detail as many as fit an estimated 512 KB, never fewer than one. The page reports `total` (all matching objects), `omitted_count` (those after the page), `next_offset` (pass it back as `offset`; null on the last page), `harvested_at` (when the schema last changed, as `graph_harvested_at`, omitted when none), `checked_at` and `stale`. `full` adds columns, indexes and foreign keys, and `rules`: constraints, how each index is built, what each foreign key does on delete and update, collations, comments, generated and identity columns and the query of a view, in the server's own words. `unknown` inside them lists what the server did not give, and `rules_pending: true` marks rules that were not read yet. `(kept back)` stands for each default, comment, check, expression, condition and query that the project does not share (see [Texts of the schema](#texts-of-the-schema)), and for a comment that may hold a password and the default of a column whose name says that it holds a secret. An object with `detail_pending: true` is listed but its columns have not been read yet, so its `columns`, `indexes` and `foreign_keys` are empty: at `overview` the flag says whether a definition exists, at `full` it marks a definition still missing. |
 | `berrydb_search_schema` | `connection_id`, `query` (1–200 characters after trimming); optional `limit` (1–200, default 50) | Case-insensitive, literal substring matches over table, view, column and index names, each with `name`, `kind` and, where known, `database` and `table` (the owner of a column or index), ordered by kind (table, view, column, index), then database, owning table and name; plus `checked_at` and `stale`. |
 | `berrydb_graph_query` | `connection_id`, `operation`; `node` for `neighbors` and `blast_radius`, `from` and `to` for `path`, optional `limit` (1–50) for `top_centrality` | The dependency-graph answer. The name lists of `neighbors`, `blast_radius` and `circular_dependencies` are capped at 500; a `path` is returned whole, bounded only by the 1 MiB result ceiling. `circular_dependencies` takes no further argument. |
 | `berrydb_get_graph_stats` | `connection_id`; optional `object` | Harvested statistics (rows, size, scans) for every table, or for one table and its indexes. A summary lists the first 500 tables by name and the unused indexes of those tables, at most 500 names. |
-| `berrydb_get_schema_changes` | `connection_id`; optional `since` (at most 64 characters), `limit` (1–200, default 50) | The schema changes the app recorded, oldest first, with `next_since`, `checked_at` and `stale`. Each entry has `at`, `kind` (`added`, `changed`, `removed`, `relation_added` or `relation_removed`), `name`, `database` where it has one and `object_kind` (`table` or `view`). A `changed` entry carries `diff` (columns and indexes added, removed or changed, and whether the columns were reordered) when both versions have a readable definition; a relation entry carries `relation`, as `source.column -> target.column`, and is named after its source table. `since` left out lists every change, an ISO 8601 time for the changes written at or after it, or the `next_since` of an earlier page; `next_since` is opaque, is null once no entry remains, and resumes at the same entry however many changes are written later. A page can stop inside one change, since a first harvest records every object as one change. Only the changes of passes that completed are listed, those written at or before `checked_at`, so a pass still running is not listed until a later one completes; a connection never checked returns an empty page. |
+| `berrydb_get_schema_changes` | `connection_id`; optional `since` (at most 64 characters), `limit` (1–200, default 50) | The schema changes the app recorded, oldest first, with `next_since`, `checked_at` and `stale`. Each entry has `at`, `kind` (`added`, `changed`, `removed`, `relation_added`, `relation_removed` or `rules_changed`), `name`, `database` where it has one and `object_kind` (`table` or `view`). A `changed` entry carries `diff` (columns and indexes added, removed or changed, and whether the columns were reordered) when both versions have a readable definition; a relation entry carries `relation`, as `source.column -> target.column`, and is named after its source table. A `rules_changed` entry carries `rules`: the constraints, foreign key actions, indexes, column details and view queries that changed, each with its facts before and after. Unless the project shares the texts of the schema, the `definition` of a check, exclusion constraint or view, `expression` and `filter` are only named and `(kept back)` stands for each default, as it always does for the default of a column whose name says that it holds a secret. `since` left out lists every change, an ISO 8601 time for the changes written at or after it, or the `next_since` of an earlier page; `next_since` is opaque, is null once no entry remains, and resumes at the same entry however many changes are written later. A page can stop inside one change, since a first harvest records every object as one change. Only the changes of passes that completed are listed, those written at or before `checked_at`, so a pass still running is not listed until a later one completes; a connection never checked returns an empty page. |
+| `berrydb_get_er_diagram` | `connection_id`; optional `format` (`mermaid`, `dbml` or `text`, default `mermaid`), `detail` (`names`, `keys` or `all`, default `keys`) and one of `schema`, `tables` (1–50 names) or `table` with `distance` (1–5, default 1) | The tables of the scope and the foreign keys between them as text in `diagram`, written by the code behind the app's own export; every table when no scope is given. `text` is plain words, table by table. Also `table_count`, `relationship_count` (keys between two tables of the diagram), `notes`, `checked_at` and `stale`. `notes` say what the diagram does not show: keys that lead out of the scope or into it, views, columns not read yet, and that no relationships are declared when there are none. A scope of more than 200 tables, or a text over 45 KB, is an `isError` result with the number of tables and how to ask for fewer; a diagram is never cut. Unique constraints, delete and update rules and whether a key is enforced come from the stored rules. Until those of a table are read, a one-to-one relationship of it can be drawn as one-to-many, and a key over several columns that an earlier version stored without a name can appear as several until the schema is read again; `notes` say both, name each key whose delete or update rule is not known, which the text itself does not tell from no action, and say which delete and update rules and unique keys Mermaid has no place for. Default values, checks, comments and the queries of views are never part of it. |
 | `berrydb_dynamodb_query` | `connection_id`, `table`, `partition_key`; optional `index_name`, `sort_key` (`{op, value, value2}`, `op` one of `eq`, `lt`, `le`, `gt`, `ge`, `between` and `begins_with`, `value2` for `between` only), `projection` (at most 50 attribute names), `limit` (1–100), `cursor` | One page of one DynamoDB `Query` on the table or on `index_name`, read from the database. A key value is a string or an integer and takes the type of the key attribute it is for: a string for `S`, an integer or a decimal string for `N`, base64 for `B`. `items` are objects keyed by attribute name, each value DynamoDB attribute-value JSON such as `{"S": "…"}`, so a 38-digit number or a binary value comes back exactly. Also `item_count`, `key_schema` (the table's partition and sort key, and the index's when one was queried), `next_cursor` (absent on the last page), `consumed_capacity_units` (absent when DynamoDB reports none), `redacted_attributes`, `omitted_attributes` (`{item, name, bytes}` per attribute left out for size), `skipped_items` (`{index, bytes}` per item too large for the page), `truncated` and `elapsed_ms`. Pass `next_cursor` back as `cursor`, with the same other arguments, for the next page; the cursor is sealed to this helper process and this query, and any other use is refused. Listed only while the project has a DynamoDB connection with live reads on (see [Read-only enforcement layers](#read-only-enforcement-layers)). |
 
 With no project selected, `tools/list` returns only `berrydb_status` and
@@ -452,7 +453,7 @@ host that its tool list changed
 ([Tools: Capabilities](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#capabilities)).
 A host that keeps the `tools/list` answer it fetched when the session
 started goes on showing only `berrydb_status` after its project is enabled,
-or all seven tools after it is disabled, until a new agent session starts;
+or all eight tools after it is disabled, until a new agent session starts;
 the settings pane says so.
 
 ### Status
@@ -556,6 +557,8 @@ public struct MCPProfileAccess: Codable, Sendable, Equatable {
     public let profileID: UUID
     public var liveRead: Bool             // default false
     public var redactedColumns: [String]
+    public var liveReadUntil: Date?
+    public var sharesTexts: Bool          // default false
 }
 ```
 
@@ -574,8 +577,9 @@ profile leaves the others' tags valid. The helper verifies tags on every
 request: a bad project tag or a missing key disables live reads for the
 whole project, and `berrydb_status` reports it as `integrity:
 "unavailable"`; a bad row tag disables live reads for that profile only,
-which makes that connection unavailable to the live-read tool. Schema and graph access
-continue regardless, since they expose nothing the same-user adversary
+which makes that connection unavailable to the live-read tool. The texts of
+the schema are kept back in both cases. Other schema and graph access
+continues regardless, since it exposes nothing the same-user adversary
 cannot already read from the store file directly.
 
 Each profile-access tag also covers a fingerprint of the connection endpoint
@@ -585,7 +589,9 @@ database (for DynamoDB these fields carry the endpoint override, access key
 ID and region), TLS mode and certificate/key paths, MongoDB additional hosts
 and replica set, the MongoDB authentication mechanism and application name
 (both left out while unset, so older seals still verify), the Elasticsearch
-API-key switch, and SSH enabled/host/port/user/key path. Without it, a process that can write the store file could
+API-key switch, SSH enabled/host/port/user/key path, and, left out while
+unset, the name in the SSH config file and the server its saved SSH password
+is for. Without it, a process that can write the store file could
 point a live-read profile at a server it controls and receive the credentials
 the helper reads from Keychain. The app computes the fingerprint from the
 stored profile when it seals the row; the helper recomputes it from the
@@ -656,6 +662,35 @@ The same holds for the audit key's item: a same-user process that pre-creates
 `dev.berrydb.mcp.audit-key` chooses the key, and the file then identifies
 query shapes to that process; it still reveals nothing to a recipient of the
 file.
+
+### Texts of the schema
+
+Defaults, comments, checks, exclusion constraints, the expressions of
+generated columns, the conditions and expressions of indexes, the arguments
+of virtual tables and view queries are written by people and can hold values.
+`sharesTexts` decides whether `berrydb_get_schema` and
+`berrydb_get_schema_changes` give them. `berrydb_get_er_diagram` never does.
+It is set per connection of a project, in the **AI Agents** settings, and is
+off for every project until a person turns it on, those made before the
+setting existed included.
+
+While it is off, the tools give every other fact (names, kinds, columns,
+whether something is enforced, the actions of foreign keys) and `(kept back)`
+in the place of each text, so an agent knows that a text exists: a partial
+index does not read as an index of all rows. `TableRules.withoutTexts` builds
+that form from a list of what may be given, so a fact added later is left out
+until it is named there. The labels of an ENUM are a part of the type of its
+column and are given either way. So is the text of a primary key or unique
+constraint, which holds names and words such as `DEFERRABLE`, unless a comment
+or a quoted value is in it.
+
+While it is on, a comment that may hold a password and the default of a column
+whose name says that it holds a secret stay kept back.
+
+The setting is sealed with the profile-access row, whether live reads are on
+or off, and a row whose tag does not verify shares no texts. The payload has
+the field only while it is on, so rows sealed before it existed keep
+verifying.
 
 ## Read-only enforcement layers
 
@@ -729,7 +764,10 @@ the SSH tunnel, the connection, the read-only session) is reported as fixed
 text and the driver's error is never forwarded, because a connect error can
 name a host, a user or a file path: `BerryDB could not connect to this
 database.`, `BerryDB could not open a read-only session on this database,
-so the query did not run.`, or `BerryDB could not open a connection to this
+so the query did not run.`, one text each for an SSH server that is not
+trusted yet, an SSH password or passphrase that is missing or was refused,
+and an SSH password saved for another server than the SSH config file now
+names, or `BerryDB could not open a connection to this
 database within 15 seconds.` once the open budget in [Limits](#limits) has
 passed. A connection the driver reports as lost while the connection or
 its read-only session opens gets the first of those texts; once the
@@ -1083,7 +1121,7 @@ Implemented:
 - `berrydb-mcp` as a stdio MCP server over the store opened read-only, with
   the host compatibility rules recorded in
   [`../mcp-server-compatibility.md`](../mcp-server-compatibility.md).
-- The seven metadata tools and the two kinds of resources above, served from
+- The eight metadata tools and the two kinds of resources above, served from
   the persisted schema and dependency graph.
 - A versioned catalog store with one row per table, incremental harvest that
   rereads only what changed, and the schema change feed behind
@@ -1106,7 +1144,8 @@ Implemented:
   policy, the privilege check and warning, the production-labeled limits
   with the label sealed into the access row, a cap of 4 live reads at once
   per helper process, and, in **AI Agents**, the per-connection **Live
-  reads** switch, redacted columns and the production consent.
+  reads** switch, redacted columns, the production consent and whether the
+  texts of the schema are shared.
 - DynamoDB live reads: `berrydb_dynamodb_query`, one `Query` per call on
   one partition of a table or index (never a `Scan`), with typed keys, a
   continuation cursor sealed to the helper process and the query, the

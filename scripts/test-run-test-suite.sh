@@ -18,11 +18,12 @@ stand_in() {
     cat > "$TMP/swift" <<STUB
 #!/bin/bash
 echo "\$*" >> "$TMP/swift.calls"
+if [ "$1 \$4" = 'windows BerryUITests\.WindowFitTests' ]; then /bin/sleep 5; exit 0; fi
 if [ "\$2" = "--skip-build" ]; then echo "later suite: \$4"; [ "$1" = crash ] && exit 1; [ "$1 \$4" = 'later BerryCoreTests\.' ] && exit 4; exit 0; fi
 # swift test prints the signal line right after the last output, without a
 # line break of its own, and exits 1.
 case "$1" in
-    pass | later) echo "main suite"; exit 0 ;;
+    pass | later | windows) echo "main suite"; exit 0 ;;
     fail) echo "main suite"; exit 3 ;;
     hang) echo "main suite"; /bin/sleep 600 & echo \$! > "$TMP/sleeper"; wait ;;
     # The test process died on SIGSEGV, and ReportCrash writes its report
@@ -158,6 +159,16 @@ if [ "$status" -eq 4 ] && grep -q "later suite: BerryMCPStdioTests" "$TMP/test-o
     pass "a later suite's failure alone fails the run"
 else
     fail "a later suite's failure alone fails the run" "status $status, log: $(cat "$TMP/test-output.log")"
+fi
+
+# The tests of whole windows print nothing for longer than the limit of the
+# other calls.
+stand_in windows
+run; status=$?
+if [ "$status" -eq 0 ] && grep -q "later suite: BerryMCPStdioTests" "$TMP/test-output.log" && ! grep -q "No test output" "$TMP/stdout"; then
+    pass "the call of the window tests may be silent for longer"
+else
+    fail "the call of the window tests may be silent for longer" "status $status, output: $(cat "$TMP/stdout")"
 fi
 
 # A release run: every swift test call runs the configuration that the first

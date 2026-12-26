@@ -53,6 +53,7 @@ public struct AlertWritePrompter: WritePrompter {
         lines += WriteEstimateText.lines(for: prompt)
         lines += objectLines(prompt)
         lines += parameterLines(prompt.parameters)
+        if let note = prompt.note { lines.append(note) }
         lines.append(levelText(of: prompt.protection))
         guard let typed = ask(
             message: message,
@@ -260,12 +261,13 @@ public struct AlertWritePrompter: WritePrompter {
     /// When the connection asks, so that a question too many or too few can be
     /// traced to its setting.
     static func levelText(of protection: ConnectionProtection) -> String {
-        switch protection.confirmation {
+        let level = switch protection.confirmation {
         case .everyWrite where protection.isProduction: L("A production connection asks before every write.")
         case .everyWrite: L("This connection asks before every write.")
         case .destructive: L("This connection asks before statements that delete or drop something.")
         case .never: L("This connection asks only before a session is ended, an account is dropped, a database is emptied or a log is cleared.")
         }
+        return protection.asksForOwner ? level + " " + L("macOS then asks for Touch ID or the password.") : level
     }
 
     /// "3 deletes, 1 drop" for the operations that change something. Nil

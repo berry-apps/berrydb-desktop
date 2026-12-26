@@ -64,6 +64,8 @@ public final class MySQLStatementStubServer: Sendable {
         public var lastExecuteLength = 0
         /// Commands refused because their packets were out of order.
         public var outOfOrder = 0
+        /// The text of each COMMIT and ROLLBACK, refused ones included.
+        public var endings: [String] = []
     }
 
     /// A statement answered with two rows of one text column. The packet
@@ -104,17 +106,19 @@ public final class MySQLStatementStubServer: Sendable {
     private let model: StubModel
 
     /// With `refusesPrepare` every prepare fails with error 1295, as for a
-    /// statement the prepared-statement protocol does not support.
+    /// statement the prepared-statement protocol does not support. With
+    /// `refusesLongEndings` a COMMIT or ROLLBACK of more than that word fails
+    /// with error 1064, as for a server that does not know the rest.
     /// `maxAllowedPacket` and `version` are only what the server says when
     /// asked.
     public init(
-        refusesPrepare: Bool = false, manyRows: Int = 0, maxAllowedPacket: Int = 64 << 20,
+        refusesPrepare: Bool = false, refusesLongEndings: Bool = false, manyRows: Int = 0, maxAllowedPacket: Int = 64 << 20,
         version: String = "8.4.13"
     ) async throws {
         // One loop for every connection, so the model needs no lock.
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         let model = StubModel(
-            loop: loop, refusesPrepare: refusesPrepare, manyRows: manyRows,
+            loop: loop, refusesPrepare: refusesPrepare, refusesLongEndings: refusesLongEndings, manyRows: manyRows,
             maxAllowedPacket: maxAllowedPacket, version: version)
         self.model = model
         channel = try await ServerBootstrap(group: loop)
@@ -184,6 +188,7 @@ public final class MySQLStatementStubServer: Sendable {
 private final class StubModel: @unchecked Sendable {
     let loop: EventLoop
     let refusesPrepare: Bool
+    let refusesLongEndings: Bool
     let manyRows: Int
     let maxAllowedPacket: Int
     let version: String
@@ -195,9 +200,12 @@ private final class StubModel: @unchecked Sendable {
     private var sessions: [Int: StubSession] = [:]
     private var lastID = 0
 
-    init(loop: EventLoop, refusesPrepare: Bool, manyRows: Int, maxAllowedPacket: Int, version: String) {
+    init(
+        loop: EventLoop, refusesPrepare: Bool, refusesLongEndings: Bool, manyRows: Int, maxAllowedPacket: Int, version: String
+    ) {
         self.loop = loop
         self.refusesPrepare = refusesPrepare
+        self.refusesLongEndings = refusesLongEndings
         self.manyRows = manyRows
         self.maxAllowedPacket = maxAllowedPacket
         self.version = version
@@ -443,7 +451,11 @@ private final class StubSession: ChannelInboundHandler {
             send(Self.row(model.version))
         } else if sql == "SELECT @@max_allowed_packet" {
             send(Self.row(String(model.maxAllowedPacket)))
-        } else if ["SET ", "START ", "COMMIT", "ROLLBACK"].contains(where: sql.hasPrefix) {
+        } else if ["COMMIT", "ROLLBACK"].contains(where: sql.hasPrefix) {
+            model.observed.endings.append(sql)
+            let isRefused = model.refusesLongEndings && sql.contains(" ")
+            send([isRefused ? Self.error(1064, "You have an error in your SQL syntax") : Self.ok])
+        } else if ["SET ", "START "].contains(where: sql.hasPrefix) {
             send([Self.ok])
         } else {
             execute(sql, asText: true)

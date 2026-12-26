@@ -19,6 +19,8 @@ public struct SettingsWindowView: View {
                 .tabItem { Label(L("Assistant"), systemImage: "sparkles") }
             ShortcutSettingsView()
                 .tabItem { Label(L("Shortcuts"), systemImage: "keyboard") }
+            SSHServersSettingsView()
+                .tabItem { Label(L("SSH"), systemImage: "lock.shield") }
             MCPProjectsSettingsView()
                 .tabItem { Label(L("AI Agents"), systemImage: "terminal") }
         }

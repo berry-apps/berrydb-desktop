@@ -1,3 +1,4 @@
+import BerryDriverTestKit
 import Crypto
 import Darwin
 import Foundation
@@ -408,6 +409,35 @@ struct SSHAgentSessionTests {
         #expect(reader.isAtEnd)
     }
 
+    /// ssh asks with the plain key for a sign-in that names the certificate.
+    /// The plain key itself, SHA-1 and another certificate are not signed.
+    @Test(arguments: [("ed25519", 0, "ssh-ed25519"), ("rsa-2048", 2, "rsa-sha2-256"), ("rsa-2048", 4, "rsa-sha2-512")])
+    func onlyTheCertificateIsSignedInWith(type: String, flags: Int, algorithm: String) async throws {
+        let files = try SSHTestCertificates()
+        let path = try files.makeKey("me", type: type)
+        let certificate = try SSHCertificate.read(atPath: try files.sign("me"))
+        let other = try SSHCertificate.read(atPath: try files.sign("me", identity: "other"))
+        let own = try await SSHTunnel.loadPrivateKey(atPath: path, passphrase: nil)
+        let identity = SSHIdentity(signer: .file(own), certificate: certificate)
+        func reply(_ name: String, _ blob: [UInt8], flags: Int) throws -> [UInt8] {
+            let agent = SSHAgentSession(hop: SSHAgentHop(
+                username: "berry", identity: identity, allowsSHA1SignIn: true, trustsHostKey: { _ in true }))
+            #expect(try bind(agent) == [6])
+            let data = userauthRequest(
+                session: session, user: "berry", algorithm: name, keyBlob: blob, hostBoundTo: hostBlob)
+            return agent.response(to: signRequest(keyBlob: own.publicKeyBlob, data: data, flags: flags))
+        }
+        let name = algorithm + SSHCertificate.suffix
+        let signed = try reply(name, certificate.blob, flags: flags)
+        #expect(signed.first == 14)
+        #expect(try reply(name, other.blob, flags: flags) == [5])
+        #expect(try reply(algorithm, own.publicKeyBlob, flags: flags) == [5])
+        #expect(try reply(name, own.publicKeyBlob, flags: flags) == [5])
+        guard type.hasPrefix("rsa") else { return }
+        #expect(try reply("ssh-rsa" + SSHCertificate.suffix, certificate.blob, flags: 0) == [5])
+        #expect(try reply("ssh-rsa", own.publicKeyBlob, flags: 0) == [5])
+    }
+
     @Test(arguments: [(2, "rsa-sha2-256"), (4, "rsa-sha2-512"), (0, "ssh-rsa")])
     func anRSAKeySignsWithTheAlgorithmOfTheFlags(flags: Int, algorithm: String) throws {
         let rsa = try decodedKey("rsa")
@@ -438,6 +468,50 @@ struct SSHAgentSessionTests {
         let agent = makeSession()
         #expect(try bind(agent) == [6])
         #expect(agent.response(to: signRequest(keyBlob: key.publicKeyBlob, data: validRequest())).first == 14)
+    }
+
+    /// The person's agent is asked for the same signatures and no others:
+    /// after a verified bind, for the hop's user and key, with SHA-2.
+    @Test func aKeyOfThePersonsAgentSignsOnlyTheSignIn() throws {
+        let rsa = try decodedKey("rsa")
+        let fake = try FakeSSHAgent.holding([key, rsa])
+        let outcome = SSHAgentOutcome()
+        let agent = SSHAgentSession(hop: SSHAgentHop(
+            username: "berry", identity: try fake.identity(1), allowsSHA1SignIn: true, outcome: outcome,
+            trustsHostKey: { _ in true }))
+        let asked = fake.requests.count
+        func reply(user: String = "berry", blob: [UInt8], flags: Int, algorithm: String) -> [UInt8] {
+            let data = userauthRequest(session: session, user: user, algorithm: algorithm, keyBlob: blob)
+            return agent.response(to: signRequest(keyBlob: blob, data: data, flags: flags))
+        }
+
+        #expect(reply(blob: rsa.publicKeyBlob, flags: 4, algorithm: "rsa-sha2-512") == [5])
+        #expect(try bind(agent) == [6])
+        #expect(reply(blob: rsa.publicKeyBlob, flags: 0, algorithm: "ssh-rsa") == [5])
+        #expect(reply(user: "root", blob: rsa.publicKeyBlob, flags: 4, algorithm: "rsa-sha2-512") == [5])
+        #expect(reply(blob: key.publicKeyBlob, flags: 0, algorithm: "ssh-ed25519") == [5])
+        #expect(fake.requests.count == asked)
+
+        for (flags, algorithm) in [(2, "rsa-sha2-256"), (4, "rsa-sha2-512")] {
+            #expect(reply(blob: rsa.publicKeyBlob, flags: flags, algorithm: algorithm).first == 14)
+        }
+        #expect(fake.requests.count == asked + 2)
+        #expect(outcome.problem == nil)
+    }
+
+    /// An agent that ignores the hash flags answers with a SHA-1 signature,
+    /// which goes no further.
+    @Test func aSHA1SignatureOfThePersonsAgentIsRefused() throws {
+        let rsa = try decodedKey("rsa")
+        let fake = try FakeSSHAgent.holding([rsa], flags: 0)
+        let outcome = SSHAgentOutcome()
+        let agent = SSHAgentSession(hop: SSHAgentHop(
+            username: "berry", identity: try fake.identity(), outcome: outcome, trustsHostKey: { _ in true }))
+        #expect(try bind(agent) == [6])
+        let data = userauthRequest(
+            session: session, user: "berry", algorithm: "rsa-sha2-512", keyBlob: rsa.publicKeyBlob)
+        #expect(agent.response(to: signRequest(keyBlob: rsa.publicKeyBlob, data: data, flags: 4)) == [5])
+        #expect(outcome.problem == .malformed)
     }
 
     @Test func aSignatureIsRefusedBeforeASessionBind() throws {
@@ -812,58 +886,23 @@ struct SSHAgentServerTests {
 /// ssh is configured to make for it.
 @Suite("System ssh agent host key trust")
 struct SystemSSHAgentTrustTests {
-    final class Folder {
-        let files: SystemSSHFiles
-        init() throws {
-            files = SystemSSHFiles(directory: try SSHTunnel.makeSocketDirectory(prefix: "bt-trust-"))
-        }
-        deinit { try? FileManager.default.removeItem(atPath: files.directory) }
-    }
-
     private static func key(_ byte: UInt8) -> SSHHostPublicKey {
         SSHHostPublicKey(wireBlob: Data(string("ssh-ed25519") + SSHWire.string([UInt8](repeating: byte, count: 32))))!
     }
 
-    private func hop(_ store: KnownHostsStore) throws -> SSHHop {
-        SSHHop(host: "10.0.0.9", port: 2222, username: "berry", credential: .privateKey(try decodedKey("ed25519")),
-               knownHosts: store)
+    @Test func aPinnedKeyTrustsThatKeyAlone() {
+        #expect(SystemSSHEngine.trusts(Self.key(1), check: .pinnedKey(Self.key(1))))
+        #expect(!SystemSSHEngine.trusts(Self.key(2), check: .pinnedKey(Self.key(1))))
     }
 
-    @Test func aPinnedKeyTrustsThatKeyAlone() throws {
-        let folder = try Folder()
-        let hop = try hop(makeIsolatedKnownHosts())
-        #expect(SystemSSHEngine.trusts(Self.key(1), check: .pinnedKey(Self.key(1)), hop: hop, index: 0, files: folder.files))
-        #expect(!SystemSSHEngine.trusts(Self.key(2), check: .pinnedKey(Self.key(1)), hop: hop, index: 0, files: folder.files))
-    }
-
-    @Test func aPinnedFingerprintTrustsAKeyWithThatFingerprint() throws {
-        let folder = try Folder()
-        let hop = try hop(makeIsolatedKnownHosts())
+    @Test func aPinnedFingerprintTrustsAKeyWithThatFingerprint() {
         let check = SystemSSHConfig.HostKeyCheck.pinnedFingerprint(Self.key(1).fingerprint)
-        #expect(SystemSSHEngine.trusts(Self.key(1), check: check, hop: hop, index: 0, files: folder.files))
-        #expect(!SystemSSHEngine.trusts(Self.key(2), check: check, hop: hop, index: 0, files: folder.files))
+        #expect(SystemSSHEngine.trusts(Self.key(1), check: check))
+        #expect(!SystemSSHEngine.trusts(Self.key(2), check: check))
     }
 
-    /// On first use the agent signs only for the key ssh accepted and wrote
-    /// under the server's alias, and for nothing before ssh has written one.
-    @Test func aFirstUseTrustsTheKeySSHRecordedForThatServer() throws {
-        let folder = try Folder()
-        let hop = try hop(makeIsolatedKnownHosts())
-        #expect(!SystemSSHEngine.trusts(Self.key(1), check: .firstUse, hop: hop, index: 1, files: folder.files))
-        try folder.files.write(
-            "hop0 \(Self.key(2).openSSHString)\nhop1 \(Self.key(1).openSSHString)\n", to: folder.files.knownHosts)
-        #expect(SystemSSHEngine.trusts(Self.key(1), check: .firstUse, hop: hop, index: 1, files: folder.files))
-        #expect(!SystemSSHEngine.trusts(Self.key(2), check: .firstUse, hop: hop, index: 1, files: folder.files))
-    }
-
-    /// A pin another connection recorded while ssh was signing in decides.
-    @Test func aFirstUseDefersToAPinRecordedMeanwhile() throws {
-        let folder = try Folder()
-        let store = makeIsolatedKnownHosts()
-        let hop = try hop(store)
-        try folder.files.write("hop0 \(Self.key(1).openSSHString)\n", to: folder.files.knownHosts)
-        _ = store.evaluate(host: hop.host, port: hop.port, key: Self.key(2))
-        #expect(!SystemSSHEngine.trusts(Self.key(1), check: .firstUse, hop: hop, index: 0, files: folder.files))
-        #expect(SystemSSHEngine.trusts(Self.key(2), check: .firstUse, hop: hop, index: 0, files: folder.files))
+    /// Nothing is signed for a server nobody has agreed to, even if ssh asked.
+    @Test func aServerWithoutAPinIsSignedInToWithNothing() {
+        #expect(!SystemSSHEngine.trusts(Self.key(1), check: .unknown))
     }
 }

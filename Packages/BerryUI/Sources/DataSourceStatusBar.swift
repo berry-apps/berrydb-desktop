@@ -59,6 +59,16 @@ struct DataSourceStatusBar: View {
                 Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true).foregroundStyle(.red)
                 Text(message).lineLimit(1).textSelection(.enabled).help(message)
             }
+            if let collection, let progress = collection.comparisonBeforeDelete {
+                ProgressView().controlSize(.small)
+                Text(L("Comparing with the server: \(progress.compared) of \(progress.total)"))
+                Button(L("Stop")) { collection.stopComparing() }
+                    .buttonStyle(.link)
+                    .accessibilityHint(L("Stops before anything is deleted."))
+            }
+            if collection?.wasDeleteStopped == true {
+                Text(L("Stopped. Nothing was deleted.")).foregroundStyle(.secondary)
+            }
             if let writeError {
                 Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true).foregroundStyle(.red)
                 Text(writeError).lineLimit(1).textSelection(.enabled).help(writeError)

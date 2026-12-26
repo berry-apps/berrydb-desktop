@@ -73,7 +73,7 @@ package struct SQLiteRules: Sendable {
     /// and the view goes on with that. A column that a trigger only writes is
     /// not checked, see `TriggerWrites`.
     package func dependents(on table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
-        guard let rules, rules.unknown?.contains("constraints") != true else { return nil }
+        guard let rules, rules.hasEveryCheck else { return nil }
         let rows = try await query(
             "SELECT type, name, sql, tbl_name FROM sqlite_schema WHERE type IN ('view', 'trigger') ORDER BY type DESC, name"
         )

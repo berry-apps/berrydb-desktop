@@ -90,7 +90,7 @@ struct SystemSSHUserNameTests {
         let config = SystemSSHConfig(
             host: "bastion.example.com", port: 22, username: name,
             target: SSHForwardTarget(host: "db.internal", port: 5432), forwardSocketPath: "./f",
-            keepAlive: SSHKeepAlive(interval: .seconds(15), maxMissed: 3), hostKeyCheck: .firstUse,
+            keepAlive: SSHKeepAlive(interval: .seconds(15), maxMissed: 3), hostKeyCheck: .unknown,
             agentSocketPath: "./a0", publicKeyPath: "/tmp/bs-test/id.pub", knownHostsPath: "/tmp/bs-test/known_hosts")
         try Data(config.render().utf8).write(to: directory.appendingPathComponent(SystemSSHFiles.configName))
 

@@ -56,6 +56,45 @@ struct CSVImporterTests {
 
     // MARK: One question
 
+    /// The connection is replaced while the question is open, and another
+    /// window is told what was lost with it. Neither the rows are sent nor
+    /// what empties the table before them.
+    @Test(arguments: [CSVImporter.Mode.add, .replace])
+    func anImportConfirmedForALostConnectionDoesNotRun(mode: CSVImporter.Mode) async throws {
+        struct ApprovesAfterwards: WritePrompter {
+            let meanwhile: @Sendable () async -> Void
+
+            func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+                await meanwhile()
+                return .approved(typed: prompt.expectedTypedName)
+            }
+        }
+        let connection = RecordedConnection(
+            matching: .contains, replies: [Self.tableHoldsRows, .rows("COUNT(*)", columns: ["count"], rows: [[.int(0)]])]
+        )
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let prompter = ApprovesAfterwards {
+            _ = session.suspend()
+            session.gate.resume(refusingNext: [.transactionLost])
+            let told = await #expect(throws: DriverError.self) {
+                for try await _ in QueryService.execute("SELECT 1", on: session) {}
+            }
+            #expect(told?.localizedDescription == DriverError.notSent(.transactionLost).localizedDescription)
+        }
+
+        let error = await #expect(throws: DriverError.self) {
+            _ = try await CSVImporter.import(
+                records: [CSVParser.Record(line: 2, fields: ["1"])], into: TableRef(name: "people"),
+                mapping: [.init(csvIndex: 0, tableColumn: "id")], mode: mode, from: Self.file, on: session, presenter: prompter
+            )
+        }
+
+        #expect(error?.localizedDescription == DriverError.notSent(.connectionDown).localizedDescription)
+        #expect(inserts(connection).isEmpty)
+        #expect(!connection.statements.contains { $0.hasPrefix("DELETE") })
+    }
+
     @Test func productionImportPromptsOnce() async throws {
         let connection = RecordedConnection(matching: .contains, replies: [Self.tableHoldsRows])
         let session = session(on: connection)
@@ -173,7 +212,7 @@ struct CSVImporterTests {
 
     // MARK: The approval
 
-    /// The batch holding 4 fails and is replayed row by row, all under the
+    /// The batch holding 4 fails and is replayed in parts, all under the
     /// answer already given.
     @Test func pinpointUsesSameAuthorization() async throws {
         let connection = RecordedConnection(
@@ -192,6 +231,28 @@ struct CSVImporterTests {
         ])
     }
 
+    /// Each refused half is undone, so the first refused row of a large
+    /// statement takes few tries.
+    @Test(arguments: [1, 2, 499, 500, 501, 700, 999, 1_000])
+    func theFirstRefusedRowOfALargeStatementIsFoundInHalves(refusedRow: Int) async throws {
+        let connection = RecordedConnection(
+            matching: .contains,
+            replies: [.fails("('\(refusedRow)')", with: Self.refused), .fails("('1000')", with: DriverError.queryFailed(message: "later", code: nil))]
+        )
+        let session = session(on: connection, isProduction: false)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await CSVImporter.import(
+            records: (1...1_000).map { CSVParser.Record(line: $0 + 1, fields: ["\($0)"]) },
+            into: TableRef(name: "people"), mapping: [.init(csvIndex: 0, tableColumn: "id")], batchSize: 1_000, on: session
+        )
+
+        #expect(result == .init(insertedRows: 0, failure: .init(line: refusedRow + 1, message: Self.refused.localizedDescription)))
+        #expect(inserts(connection).count <= 12)
+        #expect(connection.statements.last == "ROLLBACK")
+        #expect(!connection.statements.contains("COMMIT"))
+    }
+
     /// The replay would wait for the limit again and blame the first line.
     @Test func aLimitOfTheServerIsNoLinesFault() async throws {
         var fields = ServerErrorFields()
@@ -206,6 +267,23 @@ struct CSVImporterTests {
         #expect(result.insertedRows == 0)
         #expect(result.failure == CSVImporter.Failure(line: 4, lastLine: 5, message: limit.localizedDescription))
         #expect(inserts(connection).count == 2)
+    }
+
+    /// The batch with 4 is refused, and the limit ends its replay at 3.
+    @Test func aLimitDuringTheReplayBlamesNoLine() async throws {
+        var fields = ServerErrorFields()
+        fields.isStop = true
+        let limit = DriverError.queryFailed(message: "statement timeout", code: nil, fields: fields)
+        let connection = RecordedConnection(
+            matching: .contains, replies: [Self.tableHoldsRows, .fails("('4')", with: Self.refused), .fails("('3')", with: limit)]
+        )
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await importFiveRows(on: session, presenter: RecordingPrompter(.typeExpectedName))
+
+        #expect(result.failure == CSVImporter.Failure(line: 4, lastLine: 5, message: Self.refused.localizedDescription))
+        #expect(inserts(connection).count == 3)
     }
 
     /// It ends with the import, whether that succeeds, fails or throws.

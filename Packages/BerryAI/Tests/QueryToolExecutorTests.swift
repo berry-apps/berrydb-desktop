@@ -7,6 +7,30 @@ import Testing
 
 @testable import BerryAI
 
+/// A server with one view, as MySQL describes it.
+private actor ViewConnection: DriverConnection {
+    nonisolated let id = UUID()
+
+    nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    nonisolated func cancelCurrentQuery() {}
+    func setDatabase(_ name: String) async throws {}
+    nonisolated var introspector: any Introspector { ViewIntrospector() }
+    func ping() async -> Bool { true }
+    func close() async {}
+}
+
+private struct ViewIntrospector: Introspector {
+    func databases() async throws -> [DatabaseInfo] { [] }
+    func objects(in database: String?) async throws -> [SchemaObject] { [SchemaObject(kind: .view, name: "late_orders", database: "shop")] }
+    func tableDetail(_ ref: TableRef) async throws -> TableDetail { throw DriverError.unsupported("not scripted") }
+    func tableStats(_ ref: TableRef) async throws -> TableStats { throw DriverError.unsupported("not scripted") }
+    func ddl(of object: SchemaObject) async throws -> String {
+        "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`10.0.0.1` SQL SECURITY DEFINER VIEW `\(object.name)` AS select 1"
+    }
+}
+
 /// Approval gate that records what it was asked and returns a scripted answer.
 @MainActor
 private final class ScriptedGate: AIApprovalGate {
@@ -293,6 +317,28 @@ struct QueryToolExecutorTests {
         #expect(ddl.contains("host=db password=\(SQLSecretRedactor.mask)") && ddl.contains("name FROM t"))
     }
 
+    /// SQLite keeps the text of a view as it was written, so it stands in for
+    /// the definitions of other servers.
+    @Test func getSchemaDDLHidesThePasswordOfARemoteTable() async throws {
+        let session = try await makeSession()
+        let forms = [
+            "mysql://ann:hun#ter2@db/shop/t", "jdbc:mysql://db/shop?user=ann&password=hunter2",
+            #"host "db", password "hunter2""#, "backend/t",
+        ]
+        let columns = forms.enumerated().map { "'\($1)' AS c\($0)" }.joined(separator: ", ")
+        try await drain("CREATE VIEW remote AS SELECT \(columns), name FROM t", on: session)
+        let executor = makeExecutor(session: session, gate: ScriptedGate(false))
+        let outcome = await executor.execute(
+            AIToolCall(id: "c", name: "get_schema", args: ["mode": "ddl", "tables": "remote"])
+        )
+        let entry = try #require((decode(outcome)["objects"] as? [[String: Any]])?.first)
+        let ddl = try #require(entry["ddl"] as? String)
+        #expect(!ddl.contains("hun") && !ddl.contains("ter2"))
+        #expect(ddl.contains("mysql://ann:\(SQLSecretRedactor.mask)@db/shop/t"))
+        #expect(ddl.contains(#"host "db", password "\#(SQLSecretRedactor.mask)"#))
+        #expect(ddl.contains("'backend/t' AS c3, name FROM t"))
+    }
+
     /// A table's DDL holds all of its constraints and comments, so a wide
     /// one must not fill the model's context, nor be cut unsaid.
     @Test func getSchemaDDLIsBoundedAndNamesWhatIsMissing() async throws {
@@ -309,6 +355,54 @@ struct QueryToolExecutorTests {
         #expect(ddl.count < QueryToolExecutor.ddlCharacterLimit + 100)
         #expect(ddl.contains("\n-- Cut here: "))
         #expect(payload["omitted"] as? [String] == ["t"])
+    }
+
+    /// As MySQL and MariaDB write them, with `ANSI_QUOTES` and a role too.
+    @Test(arguments: [
+        (
+            "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`10.0.0.1` SQL SECURITY DEFINER VIEW `v` AS select 'DEFINER=`a`@`b` '",
+            "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v` AS select 'DEFINER=`a`@`b` '"
+        ),
+        ("CREATE DEFINER=\"ann \"\"x\"@\"%\" VIEW v AS select 1", "CREATE VIEW v AS select 1"),
+        ("CREATE DEFINER=`a``b c`@`%` TRIGGER t", "CREATE TRIGGER t"),
+        ("CREATE DEFINER=`admins` SQL SECURITY INVOKER VIEW v", "CREATE SQL SECURITY INVOKER VIEW v"),
+        ("CREATE TABLE t (a int) COMMENT 'DEFINER=`a`@`b` '", "CREATE TABLE t (a int) COMMENT 'DEFINER=`a`@`b` '"),
+        ("CREATE VIEW v AS SELECT 1", "CREATE VIEW v AS SELECT 1"),
+        (
+            "CREATE TABLE `t` (\n  `a` int DEFAULT NULL COMMENT ') ENGINE=FEDERATED'\n) ENGINE=FEDERATED DEFAULT CHARSET=utf8mb4 CONNECTION='mysql://ann:x@10.0.0.1:3306/shop/t'",
+            "CREATE TABLE `t` (\n  `a` int DEFAULT NULL COMMENT ') ENGINE=FEDERATED'\n) ENGINE=FEDERATED\n-- The options of the table are not given."
+        ),
+        (
+            "CREATE TABLE `t` (\n  `a` int\n) ENGINE=SPIDER COMMENT='wrapper \"mysql\"'\n PARTITION BY HASH (`a`)\n(PARTITION p0 COMMENT = 'host \"10.0.0.1\"')",
+            "CREATE TABLE `t` (\n  `a` int\n) ENGINE=SPIDER\n-- The options of the table are not given."
+        ),
+        ("CREATE TABLE `t` (\n  `a` int\n) ENGINE=InnoDB COMMENT='notes'", "CREATE TABLE `t` (\n  `a` int\n) ENGINE=InnoDB COMMENT='notes'"),
+        (
+            "CREATE TABLE `t` (\n  `a` int\n) ENGINE=SPHINX CONNECTION='sphinx://10.0.0.1:9312/t'",
+            "CREATE TABLE `t` (\n  `a` int\n) ENGINE=SPHINX\n-- The options of the table are not given."
+        ),
+        (
+            "CREATE TRIGGER stamp ON orders WITH EXECUTE AS N'o''neil' AFTER INSERT AS EXEC as user = 'ann'; SELECT 'ann'",
+            "CREATE TRIGGER stamp ON orders WITH EXECUTE AS N'(left out)' AFTER INSERT AS EXEC as user = '(left out)'; SELECT 'ann'"
+        ),
+        ("CREATE TRIGGER stamp ON orders WITH EXECUTE AS OWNER AFTER INSERT AS SELECT 'a'", "CREATE TRIGGER stamp ON orders WITH EXECUTE AS OWNER AFTER INSERT AS SELECT 'a'"),
+    ])
+    func aDefinitionComesWithoutTheAccountsInIt(ddl: String, expected: String) {
+        #expect(QueryToolExecutor.withoutAccounts(ddl) == expected)
+    }
+
+    @Test func getSchemaDDLGivesNoAccount() async throws {
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: .sqlite(path: ":memory:"),
+            connection: ViewConnection(), capabilities: Capabilities(), dialect: SQLiteDialect(),
+            driverDisplayName: "MySQL", tunnel: nil, recordHistory: false
+        )
+        let executor = makeExecutor(session: session, gate: ScriptedGate(false))
+        let outcome = await executor.execute(
+            AIToolCall(id: "c", name: "get_schema", args: ["mode": "ddl", "tables": "late_orders"])
+        )
+        let entry = try #require((decode(outcome)["objects"] as? [[String: Any]])?.first)
+        #expect(entry["ddl"] as? String == "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `late_orders` AS select 1")
     }
 
     @Test func getSchemaDDLModeRequiresNonEmptyTables() async throws {
@@ -987,11 +1081,13 @@ struct QueryToolExecutorTests {
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: ScriptedGate(false),
             onPropose: { _, _ in },
-            readActiveTab: {
-                ActiveTabSnapshot(
+            readAnyTab: { request in
+                #expect(request == TabRequest())
+                let query = ActiveTabSnapshot(
                     tabID: "editor:tab-9", tabTitle: "Untitled", text: "SELECT 1;",
                     cursorLocation: 3, selectedRange: NSRange(location: 0, length: 0), pane: 1
                 )
+                return TabAnswer(tabID: "editor:tab-9", kind: "editor", title: "Untitled", pane: 1, query: query, facts: "One result: 3 rows.")
             }
         )
 
@@ -1006,11 +1102,45 @@ struct QueryToolExecutorTests {
         #expect(obj["pane"] as? Int == 1)
         let range = obj["selected_range"] as? [String: Any]
         #expect(range?["location"] as? Int == 0)
+        #expect(obj["facts"] as? String == "One result: 3 rows.")
+        #expect(obj["note"] as? String == TabTool.isData)
+        #expect(obj["next_from"] == nil)
     }
 
-    @Test func readCurrentTabFailsWhenNoEditorActive() async throws {
+    /// A diagram has no text. The answer says how to get what it left out,
+    /// since a service can have a description of the tool that is older.
+    @Test func readCurrentTabReadsAPartOfAnyTab() async throws {
         let session = try await makeSession()
-        // Default readActiveTab returns nil.
+        var asked: [TabRequest] = []
+        let executor = QueryToolExecutor(
+            session: session, catalog: SchemaCatalog(session: session), gate: ScriptedGate(false),
+            onPropose: { _, _ in },
+            readAnyTab: { request in
+                asked.append(request)
+                return TabAnswer(tabID: "diagram:shop", kind: "diagram", title: "shop", pane: nil, facts: "Listed here: 40 of 312 tables.", next: 41)
+            }
+        )
+
+        let args = ["tab_id": " diagram:shop ", "from": "1", "find": ""]
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "read_current_tab", args: args))
+
+        #expect(asked == [TabRequest(tabID: "diagram:shop")])
+        let obj = decode(outcome)
+        #expect(obj["kind"] as? String == "diagram")
+        #expect(obj["facts"] as? String == "Listed here: 40 of 312 tables.")
+        #expect(obj["text"] == nil && obj["pane"] == nil)
+        #expect(obj["next_from"] as? Int == 41)
+        #expect((obj["more"] as? String)?.contains("tab_id diagram:shop and from 41") == true)
+        _ = await executor.execute(AIToolCall(id: "d", name: "read_current_tab", args: ["from": "41", "find": "orders"]))
+        #expect(asked.last == TabRequest(from: 41, find: "orders"))
+    }
+
+    @Test func readCurrentTabFailsWhenNoTabIsThere() async throws {
+        let session = try await makeSession()
+        // Default readAnyTab returns nil.
+        let unknown = await makeExecutor(session: session, gate: ScriptedGate(false))
+            .execute(AIToolCall(id: "c", name: "read_current_tab", args: ["tab_id": "editor:gone"]))
+        #expect(unknown.status == "error" && "\(unknown)".contains("get_ui_state"))
         let executor = makeExecutor(session: session, gate: ScriptedGate(false))
         let outcome = await executor.execute(AIToolCall(id: "c", name: "read_current_tab", args: [:]))
         #expect(outcome.status == "error")
@@ -1820,6 +1950,19 @@ struct QueryToolExecutorTests {
         #expect(try store.artifactVersions(artifactID: artifactID).map(\.payload) == ["SELECT 1"])
     }
 
+    /// The title is kept back from the model alone: the user finds the
+    /// artifact by it.
+    @Test func anArtifactKeepsTheTitleThatTheModelDoesNotGet() async throws {
+        let store = try BerryStore(path: ":memory:"), host = FakeTabHost(tabID: "editor:tab-1", tabTitle: "Orders of zqann")
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(false), store: store, profileID: UUID(), host: host, withoutValues: { _ in "" }
+        )
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "propose_sql", args: ["sql": "SELECT 1"]))
+        #expect(decode(outcome)["tab_title"] as? String == "(kept back)")
+        let artifactID = try #require(host.artifactID)
+        #expect(try store.artifact(id: artifactID)?.title == "Orders of zqann")
+    }
+
     @Test func runningSQLOnALinkedTabAppendsAVersionInsteadOfANewArtifact() async throws {
         let session = try await makeSession()
         let store = try BerryStore(path: ":memory:")
@@ -1946,7 +2089,7 @@ struct QueryToolExecutorTests {
     /// either, nor does the result, which repeats the statements.
     @Test(arguments: ["get_artifact", "get_artifact_overview", "read_artifact_chunk"])
     func aSavedVersionIsReadWithoutItsValues(tool: String) async throws {
-        let store = try BerryStore(path: ":memory:"), artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "One")
+        let store = try BerryStore(path: ":memory:"), artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "Orders of zqann")
         try store.saveArtifact(artifact)
         try store.appendArtifactVersion(
             artifactID: artifact.id, payload: "SELECT 'zqann'", resultSnapshotJSON: #"{"statements":[{"sql":"SELECT 'zqann'"}]}"#

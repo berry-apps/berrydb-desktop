@@ -34,6 +34,8 @@ final class StatementListModel {
     private(set) var shown: [CostlyStatement] = []
     /// How many statements of the list are hidden for being the server's.
     private(set) var hiddenCount = 0
+    /// Their part of the time of all statements that were read.
+    private(set) var hiddenShare = 0.0
     var selection: CostlyStatement.ID?
     private(set) var plan: Plan?
     /// A statement whose plan is made only after an answer to `showPlan`.
@@ -134,7 +136,13 @@ final class StatementListModel {
         let words = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let visible = hidesSystem ? all.filter { !$0.isSystem } : all
         hiddenCount = all.count - visible.count
+        let whole = Self.time(of: all)
+        hiddenShare = whole > 0 ? 1 - Self.time(of: visible) / whole : 0
         shown = words.isEmpty ? visible : visible.filter { $0.text.localizedCaseInsensitiveContains(words) }
+    }
+
+    private static func time(of statements: [CostlyStatement]) -> Double {
+        statements.reduce(0) { sum, statement in sum + statement.total }
     }
 
     /// For a tab that closes.

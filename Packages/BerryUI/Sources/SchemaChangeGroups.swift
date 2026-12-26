@@ -376,7 +376,7 @@ enum SchemaChangeText {
         switch name {
         case "definition": L("Definition")
         case "name": L("Name")
-        case "type": L("Type")
+        case "type", "exact_type": L("Type")
         case "comment": L("Comment")
         case "references": L("Refers to")
         case "on_delete": "ON DELETE"
@@ -398,13 +398,20 @@ enum SchemaChangeText {
         case "default": L("Default")
         case "columns": L("Columns")
         case "constraints": L("Constraints")
+        case "checks": L("Checks")
         case "referenced_table": L("Refers to")
         default: name.replacingOccurrences(of: "_", with: " ")
         }
     }
 
-    static func value(_ value: SchemaChangeRow.Attribute.Value) -> String {
+    static func before(_ attribute: SchemaChangeRow.Attribute) -> String { value(attribute.before, of: attribute.name) }
+    static func after(_ attribute: SchemaChangeRow.Attribute) -> String { value(attribute.after, of: attribute.name) }
+
+    static func value(_ value: SchemaChangeRow.Attribute.Value, of name: SchemaChangeRow.Attribute.Name? = nil) -> String {
         switch value {
+        // A server that does not say it leaves both facts out. "None" beside
+        // "no" would read as the same.
+        case .none where name == .rule("validated") || name == .rule("enforced"): L("not known")
         case let .text(text): text
         case let .flag(flag): flag ? L("yes") : L("no")
         case .none: L("none")
@@ -417,8 +424,8 @@ enum SchemaChangeText {
         var parts = [[caption(of: row), name(of: row)].compactMap { $0 }.joined(separator: ": ")]
         parts += row.attributes.map { attribute in
             let name = Self.name(of: attribute.name)
-            let before = value(attribute.before)
-            let after = value(attribute.after)
+            let before = Self.before(attribute)
+            let after = Self.after(attribute)
             return L("\(name): was \(before), now \(after)")
         }
         return parts.joined(separator: ". ")

@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryDriverTestKit
+import BerryTunnel
 import Foundation
 import Testing
 
@@ -14,12 +15,13 @@ struct DynamoDBItemGateTests {
     private static let item: DynamoDBItem = ["id": .string("a"), "secret": .number("1")]
 
     private func makeSession(
-        _ connection: ScriptedItemConnection, _ protection: ConnectionProtection = ConnectionProtection()
+        _ connection: ScriptedItemConnection, _ protection: ConnectionProtection = ConnectionProtection(),
+        tunnel: SSHTunnel? = nil
     ) -> Session {
         Session(
             id: UUID(), profileID: UUID(), protection: protection,
             config: ConnectionConfig(driver: .dynamodb, name: "Shop", database: "eu-west-1"), connection: connection,
-            capabilities: Capabilities(), dialect: SQLiteDialect(), driverDisplayName: "DynamoDB", tunnel: nil,
+            capabilities: Capabilities(), dialect: SQLiteDialect(), driverDisplayName: "DynamoDB", tunnel: tunnel,
             recordHistory: true
         )
     }
@@ -89,6 +91,45 @@ struct DynamoDBItemGateTests {
         }
         let scan = try DynamoDBRead(table: "orders").request()
         #expect(DynamoDBItemGate.operation(of: scan).effect == .read)
+    }
+
+    @Test func nothingIsSentWhileThereIsNoConnection() async throws {
+        let connection = ScriptedItemConnection(details: Self.details)
+        let session = makeSession(connection)
+        _ = session.suspend()
+        let request = try DynamoDBRead(table: "orders").request()
+        let error = await #expect(throws: DriverError.self) { try await DynamoDBItemGate.send(request, on: session) }
+        #expect(error?.localizedDescription == DriverError.notSent(.connectionDown).localizedDescription)
+        #expect(await connection.requests.isEmpty)
+    }
+
+    /// The error of the driver says nothing about the tunnel, which is back
+    /// up when it arrives.
+    @Test(.timeLimit(.minutes(3)))
+    func aReadWhoseErrorComesAfterTheReturnWasInterrupted() async throws {
+        let knownHosts = FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: knownHosts) }
+        let server = try await LoopbackSSHServer.start()
+        let tunnel = try await SSHTunnel.open(
+            SSHConfig(
+                host: "127.0.0.1", port: server.port,
+                username: LoopbackSSHServer.username, password: LoopbackSSHServer.password, acceptsNewHostKeys: true),
+            targetHost: "db.test", targetPort: 8000, knownHosts: KnownHostsStore(fileURL: knownHosts))
+        let held = HeldStatement()
+        let connection = ScriptedItemConnection(
+            details: Self.details, answers: [.failure(DriverError.notConnected)], hold: { await held.hold("") }
+        )
+        let session = makeSession(connection, tunnel: tunnel)
+        let request = try DynamoDBRead(table: "orders").request()
+        let reading = Task { try await DynamoDBItemGate.send(request, on: session, recordHistory: false) }
+        try await until { await connection.requests.count == 1 }
+        _ = session.suspend()
+        session.gate.resume(refusingNext: [])
+        held.release()
+        let error = await #expect(throws: DriverError.self) { try await reading.value }
+        #expect(error?.localizedDescription == DriverError.interrupted.localizedDescription)
+        await tunnel.close()
+        await server.close()
     }
 
     @Test func requestsEnterTheHistory() async throws {

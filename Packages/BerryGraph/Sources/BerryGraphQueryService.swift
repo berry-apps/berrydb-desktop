@@ -244,8 +244,13 @@ public struct BerryGraphQueryService: Sendable {
             public let type: String
             public let nullable: Bool
             public let primaryKey: Bool
+            /// The default as the server gives it, without a password in it:
+            /// `TableRules.keptBack` where the name of the column says that
+            /// it holds a secret. Nil also for a listing without the rules.
+            public var defaultValue: String?
 
-            public init(name: String, type: String, nullable: Bool, primaryKey: Bool) {
+            public init(name: String, type: String, nullable: Bool, primaryKey: Bool, defaultValue: String? = nil) {
+                self.defaultValue = defaultValue
                 self.name = name
                 self.type = type
                 self.nullable = nullable
@@ -295,13 +300,13 @@ public struct BerryGraphQueryService: Sendable {
         public let name: String
         public let database: String?
         public let kind: NodeKind
-        public let columns: [Column]
+        public var columns: [Column]
         public let indexes: [Index]
         public let foreignKeys: [ForeignKey]
         public let detailPending: Bool
         /// Constraints, how the indexes are built and what the foreign keys
         /// do, in the server's own words.
-        public let rules: TableRules?
+        public var rules: TableRules?
         /// Whether `rules` has not been read yet; nil for a listing that does
         /// not have them.
         public let rulesPending: Bool?
@@ -332,7 +337,7 @@ public struct BerryGraphQueryService: Sendable {
     /// client paging by `nextOffset` reads an explicit end rather than a
     /// missing key; `harvestedAt` is left out when nil.
     public struct SchemaListing: Equatable, Sendable, Codable {
-        public let objects: [SchemaObject]
+        public var objects: [SchemaObject]
         public let omittedCount: Int
         public let harvestedAt: Date?
         public let total: Int
@@ -536,7 +541,8 @@ public struct BerryGraphQueryService: Sendable {
     /// also stops before an object whose estimated size would take it past
     /// `maxBytes`, though never below one object.
     ///
-    /// `includesRules` adds the rules to a full listing. Checks, comments and
+    /// `includesRules` adds the rules and the defaults of columns to a full
+    /// listing. Checks, comments and
     /// the text of views can say more of a business than names and types, so
     /// a caller has to ask for them.
     ///
@@ -609,8 +615,12 @@ public struct BerryGraphQueryService: Sendable {
         let own = rules?[ObjectKey(row)]
         return SchemaObject(
             name: row.name, database: row.database, kind: kind,
-            columns: definition.columns.sorted { $0.name < $1.name }.map {
-                SchemaObject.Column(name: $0.name, type: $0.type, nullable: $0.nullable, primaryKey: $0.primaryKey)
+            columns: definition.columns.sorted { $0.name < $1.name }.map { column in
+                let value = rules == nil ? nil : column.withoutSecrets().defaultValue
+                return SchemaObject.Column(
+                    name: column.name, type: column.type, nullable: column.nullable, primaryKey: column.primaryKey,
+                    defaultValue: value
+                )
             },
             indexes: definition.indexes.map { SchemaObject.Index(name: $0.name, columns: $0.columns, unique: $0.unique) },
             foreignKeys: foreignKeys[ObjectKey(database: row.database, name: row.name)] ?? [],

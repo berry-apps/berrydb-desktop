@@ -79,8 +79,20 @@ extension FakeKeyChannels {
         KeyChannelAccess(
             open: { [self] database, _ in try open(database) },
             authorize: { await KeyValueWriteGate.authorize($0, on: session, presenter: prompter) },
-            send: { try await KeyValueWriteGate.send($0, through: $1, of: session, authorization: $2) }
+            send: { try await KeyValueWriteGate.send($0, through: $1, of: session, authorization: $2) },
+            line: { session.live.line }
         )
+    }
+}
+
+extension GateTestSessions {
+    /// One that opens again after `live.suspend()`, as after a drop of its
+    /// SSH connection.
+    static func reopenableKeyValue() -> KeyValueSession {
+        KeyValueSession(
+            profileID: nil, connection: GateTestKeyValueConnection(),
+            capabilities: KeyValueCapabilities(write: true, ttl: true), driverDisplayName: "Redis",
+            displayName: connectionName, connect: { GateTestKeyValueConnection() })
     }
 }
 
@@ -435,6 +447,80 @@ struct KeyConsoleTests {
         await run("PING", in: console)
         #expect(server.opened == [0, 2])
         #expect(console.state == KeyConsoleState(database: 2))
+    }
+
+    /// The connection of the console goes with the SSH connection too, and a
+    /// command behind the drop needs no second try.
+    @Test func theConsoleGoesOnAfterALostSSHConnection() async throws {
+        let session = GateTestSessions.reopenableKeyValue()
+        let prompter = GateTestPrompter(.decline)
+        let console = KeyConsoleModel(database: 0, access: server.access(on: session, prompter: prompter))
+        await run("SELECT 2", in: console)
+        session.live.suspend()
+        await run("FLUSHDB", in: console)
+        #expect(console.problem == DriverError.notSent(.connectionDown).localizedDescription)
+        #expect(console.input == "FLUSHDB")
+        #expect(prompter.prompts.isEmpty, "nothing asks about what cannot be sent")
+        try await session.reopen()
+        await run("GET k", in: console)
+        #expect(console.entries.last?.outcome == .reply)
+        #expect(console.problem == nil)
+        #expect(server.sent == ["SELECT 2", "GET k"])
+        #expect(server.opened == [2, 2])
+    }
+
+    /// EXEC would answer for a transaction that is gone, and without WATCH it
+    /// overwrites what another client changed.
+    @Test(arguments: ["MULTI", "WATCH k", "AUTH ann s3cret"])
+    func whatTheLostConnectionHadIsNotAssumed(first: String) async throws {
+        let session = GateTestSessions.reopenableKeyValue()
+        let console = KeyConsoleModel(
+            database: 0, access: server.access(on: session, prompter: GateTestPrompter(.approve)))
+        await run(first, in: console)
+        session.live.suspend()
+        try await session.reopen()
+        await run("GET k", in: console)
+        #expect(server.sent.count == 1)
+        #expect(console.problem?.contains("SSH") == true)
+        #expect(console.state == KeyConsoleState(database: 0))
+        #expect(console.input == "GET k")
+        await run("GET k", in: console)
+        #expect(server.sent.last == "GET k")
+        #expect(server.opened == [0, 0])
+    }
+
+    /// The command can meet the drop before the console knows of it. MULTI and
+    /// EXEC typed next would run without the watch.
+    @Test func aWatchLostWithACommandIsSaid() async throws {
+        let console = makeConsole()
+        await run("WATCH k", in: console)
+        server.fail("GET k", KeyValueConnectionError.lost)
+        await run("GET k", in: console)
+        guard case .failed(let message)? = console.entries.last?.outcome else {
+            Issue.record("the loss is not shown"); return
+        }
+        #expect(message.contains("WATCH"))
+
+        server.runBehindReply { console.stop() }
+        await run("WATCH k", in: console)
+        server.runBehindReply(nil)
+        #expect(console.problem?.contains("WATCH") == true, "Stop ends the watch too")
+    }
+
+    /// Nothing is said of a watch that is over, nor after a command that only
+    /// reads.
+    @Test(arguments: ["WATCH k\nUNWATCH", "WATCH k\nMULTI\nDISCARD", "CLIENT LIST"])
+    func whatIsOverIsNotMissed(first: String) async throws {
+        let session = GateTestSessions.reopenableKeyValue()
+        let console = KeyConsoleModel(
+            database: 0, access: server.access(on: session, prompter: GateTestPrompter(.approve)))
+        await run(first, in: console)
+        session.live.suspend()
+        try await session.reopen()
+        await run("GET k", in: console)
+        #expect(console.problem == nil)
+        #expect(server.sent.last == "GET k")
+        #expect(console.entries.last?.outcome == .reply)
     }
 
     /// The connection can go after the server has run the commands.

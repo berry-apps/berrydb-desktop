@@ -36,13 +36,21 @@ final class SchemaHistoryModel {
         var parts: [SchemaObjectKey: [SchemaChangeOrigins.Part]] = [:]
     }
 
-    private(set) var marks: Marks = .loading
+    private(set) var marks: Marks = .loading { didSet { tell() } }
+    /// Nil while they are read for the first time, false when that failed.
+    var isLoaded: Bool? {
+        switch marks {
+        case .loading: nil
+        case .failed: false
+        case .loaded: true
+        }
+    }
     /// The marks to choose from, newest first. Of one `object`, those that
     /// touched it, with the counts of what they did to it. Not the first
     /// record: what the first check found is not a change. `isRecorded` tells
     /// an object that did not change from one that is not in the history.
-    private(set) var shown: (marks: [SchemaChangeRecord], object: SchemaObjectKey?, isRecorded: Bool) = ([], nil, true)
-    private(set) var detail: Detail?
+    private(set) var shown: (marks: [SchemaChangeRecord], object: SchemaObjectKey?, isRecorded: Bool) = ([], nil, true) { didSet { tell() } }
+    private(set) var detail: Detail? { didSet { tell() } }
     var selectedID: Int64? {
         didSet { if selectedID != oldValue { loadDetail() } }
     }
@@ -55,6 +63,9 @@ final class SchemaHistoryModel {
     @ObservationIgnored private let readOrigins: ReadOrigins
     typealias ReadRecorded = @MainActor () async throws -> [SchemaObjectKey]
     @ObservationIgnored private let readRecorded: ReadRecorded
+    /// Hears of everything that is shown, as values: held by the window, the
+    /// model would hold the window in turn.
+    @ObservationIgnored private let onShow: @MainActor (ToolScreens.SchemaHistory) -> Void
     /// The change to open at, until the marks that hold it have loaded.
     @ObservationIgnored private var startID: Int64?
     /// The table or view asked for, or nil for all. `shown` follows once its
@@ -65,7 +76,8 @@ final class SchemaHistoryModel {
 
     init(
         startID: Int64? = nil, object: SchemaObjectKey? = nil, marks: @escaping ReadMarks, entries: @escaping ReadEntries,
-        recorded: @escaping ReadRecorded = { [] }, origins: @escaping ReadOrigins = { _, _ in nil }
+        recorded: @escaping ReadRecorded = { [] }, origins: @escaping ReadOrigins = { _, _ in nil },
+        onShow: @escaping @MainActor (ToolScreens.SchemaHistory) -> Void = { _ in }
     ) {
         self.startID = startID
         self.object = object
@@ -73,6 +85,11 @@ final class SchemaHistoryModel {
         readEntries = entries
         readRecorded = recorded
         readOrigins = origins
+        self.onShow = onShow
+    }
+
+    private func tell() {
+        onShow(ToolScreens.SchemaHistory(marks: marks, shown: shown.marks, object: shown.object, detail: detail))
     }
 
     /// Opens at `id` once it is among the marks; right away when it already

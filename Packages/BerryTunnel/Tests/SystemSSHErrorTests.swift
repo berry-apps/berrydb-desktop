@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerrySSHSupervisorCore
 import Testing
 
 @testable import BerryTunnel
@@ -34,8 +35,26 @@ struct SystemSSHErrorTests {
         SystemSSHError.driverError(status: status, stderr: stderr, route: [
             SystemSSHError.Server(
                 alias: "hop0", host: "bastion.example", port: 2222, username: "berry", label: nil, stored: stored,
-                askpassPresented: askpass),
+                askpassPresented: askpass.map { Askpass.PresentedKey(type: "ED25519", fingerprint: $0) }),
         ])
+    }
+
+    /// Only a server that could not be reached or left early is tried again
+    /// without anybody asking. Text a server chose, such as a banner, next
+    /// to one of those lines does not make a refusal pass for one.
+    @Test func onlyAnUnreachableServerIsWorthAnotherTry() {
+        let passing = [
+            "ssh: connect to host 127.0.0.1 port 1: Connection refused\n",
+            "ssh: Could not resolve hostname db.invalid: nodename nor servname provided, or not known\n",
+            "kex_exchange_identification: read: Connection reset by peer\nConnection reset by 127.0.0.1 port 22\n",
+        ]
+        for stderr in passing { #expect(SystemSSHError.canPass(stderr: stderr), "\(stderr)") }
+        let final = [
+            "", Self.changedKey, "Host key verification failed.\n",
+            "berry@10.0.0.2: Permission denied (publickey).\n",
+            "berry@10.0.0.2: Permission denied (publickey).\nConnection closed by UNKNOWN port 65535\n",
+        ]
+        for stderr in final { #expect(!SystemSSHError.canPass(stderr: stderr), "\(stderr)") }
     }
 
     @Test func aChangedKeyNamesBothFingerprints() {
@@ -107,7 +126,8 @@ struct SystemSSHErrorTests {
     ) -> SystemSSHError.Server {
         SystemSSHError.Server(
             alias: "hop\(index)", host: host, port: port, username: username, label: label, stored: stored,
-            askpassPresented: askpass, asksAboutHostKey: asks, signedIn: signedIn)
+            askpassPresented: askpass.map { Askpass.PresentedKey(type: "ED25519", fingerprint: $0) },
+            asksAboutHostKey: asks, signedIn: signedIn)
     }
 
     private func throughRoute(_ stderr: String, route: [SystemSSHError.Server] = route) -> DriverError {

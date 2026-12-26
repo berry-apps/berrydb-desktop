@@ -5,6 +5,8 @@ import Foundation
 import Synchronization
 import Testing
 
+@testable import BerryTunnel
+
 @Suite("MCP live read service")
 struct MCPLiveReadServiceTests {
     @Test func aReadReturnsColumnsAndRowsAsArrays() async throws {
@@ -219,6 +221,45 @@ struct MCPLiveReadServiceTests {
             throw DriverError.queryFailed(message: "password authentication failed for user \"alice\" on db.internal.example", code: nil)
         })
         #expect(await rejected.failure("SELECT 1") == .connectionFailed)
+    }
+
+    /// Nobody is there to agree to a new SSH server, so the agent is told how
+    /// the user does; the server is not named.
+    @Test func anSSHServerNobodyAgreedToSaysHowToApproveIt() async throws {
+        let unknown = Harness(open: {
+            throw DriverError.sshHostKeyUnknown(
+                host: "bastion.internal.example", port: 22, keyType: "ED25519", fingerprint: "SHA256:x", listed: nil)
+        })
+        let error = await unknown.failure("SELECT 1")
+        #expect(error == .sshServerNotTrusted)
+        #expect(error?.description.contains("BerryDB window") == true)
+        #expect(error?.description.contains("internal") == false)
+    }
+
+    /// An agent cannot answer a question for a password, so it is told what
+    /// the user can do; no server is named.
+    @Test func anSSHPasswordNobodyCanTypeSaysWhatIsMissing() async throws {
+        func failure(_ withheld: SSHSecretNeeded.WithheldPassword?) async -> MCPLiveReadError? {
+            let harness = Harness(open: {
+                throw SSHSecretNeeded(
+                    kind: .password, wasWrong: false, server: "ops@bastion.internal.example:22",
+                    message: "SSH: bastion.internal.example", withheldPassword: withheld)
+            })
+            return await harness.failure("SELECT 1")
+        }
+        let missing = await failure(nil)
+        #expect(missing == .sshSecretNeeded)
+        let elsewhere = await failure(.savedFor("ops@old.internal.example:22"))
+        #expect(elsewhere == .sshPasswordForAnotherServer)
+        let unknown = await failure(.savedForUnknownServer)
+        #expect(unknown == .sshPasswordForAnotherServer)
+        // One text for both, so it does not say that the password is for
+        // another server.
+        #expect(unknown?.description.contains("no SSH password that is known to be for the server") == true)
+        for error in [missing, elsewhere] {
+            #expect(error?.description.contains("editing the connection in BerryDB") == true)
+            #expect(error?.description.contains("internal") == false)
+        }
     }
 
     /// Once the session is open, a connection the driver reports as lost

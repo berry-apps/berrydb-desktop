@@ -536,6 +536,8 @@ public final class AIPanelController {
     /// tools report no active tab. `activeTabStatements` takes the tool's raw
     /// "all"/"selection"/"cursor" so this controller never names `EditorDocument`.
     public var readActiveTab: (() -> ActiveTabSnapshot?)?
+    /// What any open tab shows, for `read_current_tab`.
+    @ObservationIgnored var readTab: ((TabRequest, TabAccess) -> TabAnswer?)?
     /// All open panes, numbered, so the AI can disambiguate a split (get_open_tabs).
     public var readOpenTabs: (() -> OpenTabsSnapshot?)?
     public var activeTabStatements: ((String) throws -> [String])?
@@ -748,6 +750,11 @@ public final class AIPanelController {
  // Per-connection settings. Changes persist unless restoring.
     public var enabledForConnection = false {
         didSet {
+            // A turn goes on asking the tools until its answer is whole.
+            if !enabledForConnection {
+                aiSession?.stopTurn()
+                paletteSession?.stopTurn()
+            }
             persistSettings()
             schemaEmbeddingConsentChanged()
         }
@@ -894,6 +901,7 @@ public final class AIPanelController {
                 await license.noteAccountState(pending, answeredFor: token)
             }
         }
+        Self.all.add(self)
         // Nothing else purges `ai_pending_interaction` rows past their
         // expiry — an interaction the user starts but never resumes (closes
         // the app, abandons the chat) would otherwise sit in store.sqlite
@@ -1247,15 +1255,12 @@ public final class AIPanelController {
         isRestoring = true
         let saved = profileID.flatMap { loadSettings?($0) }
         let acceptedVersion = profileID.map { UserDefaults.standard.integer(forKey: Self.consentVersionKey($0)) } ?? 0
-        consentGiven = (saved?.consentGiven ?? false) && acceptedVersion >= Self.consentVersion
-        allowSampleRows = saved?.allowSampleRows ?? false
-        // The store's own default for a connection with nothing saved yet.
-        storedAutoApproveSelects = saved?.autoApproveSelects ?? true
-        autoApproveSelects = ProductionAutoRun.restored(
-            stored: saved?.autoApproveSelects, isProduction: isProduction, profileID: profileID, defaults: .standard
-        )
-        enabledMCPServers = saved?.enabledMCPServers ?? []
-        trustedMCPServers = saved?.trustedMCPServers ?? []
+        let hasAgreed = (saved?.consentGiven ?? false) && acceptedVersion >= Self.consentVersion
+        consentGiven = hasAgreed
+        // The switch means what the text said when it was turned on. A later
+        // text can put more under it, so it is asked for with the text.
+        allowSampleRows = hasAgreed && (saved?.allowSampleRows ?? false)
+        restore(saved)
         // Off by default on production when nothing is stored.
         let hasConnection = session != nil || dataSourceSession != nil
         enabledForConnection = saved?.enabled ?? (hasConnection && !isProduction)
@@ -1284,9 +1289,20 @@ public final class AIPanelController {
         let collectionNames = collections.map(\.name)
         let schemaNames = isNoSQL ? collectionNames : objects.flatMap { [$0.name, $0.database, $0.catalog].compactMap(\.self) }
 
+        // Asked at every call: a question about an error or a screen can come
+        // at any time. Without the panel nothing tells that there was none.
+        let withoutValues: (String) -> String? = { [weak self] text in
+            guard let self else { return "" }
+            return holdsMaskedQuestion ? masked(text, schemaNames) : nil
+        }
+        let withoutValuesInHistory: (String) -> String? = { [weak self] text in
+            guard let self else { return "" }
+            return holdsMaskedQuestion ? masked(text, schemaNames, ofHistory: true) : nil
+        }
+
         let skillExecutor = SkillToolExecutor(directory: Self.skillsDirectory)
         let uiGraphExecutor = UIGraphToolExecutor(
-            store: store, profileID: currentProfileID,
+            store: store, profileID: currentProfileID, hidesTitles: { [weak self] in self?.holdsMaskedQuestion ?? true },
             snapshot: { [weak self] in self?.uiGraphSnapshot?() }
         )
         var routes: [String: any AIToolExecutor] = [
@@ -1314,30 +1330,44 @@ public final class AIPanelController {
                     guard let self else { return }
                     // It was made without the comments and values of the tab,
                     // so it does not take the place of them.
-                    if holdsErrorQuestion { createDebugTab?(sql, title) } else { onPropose?(sql, title) }
+                    if holdsMaskedQuestion { createDebugTab?(sql, title) } else { onPropose?(sql, title) }
                 },
                 readActiveTab: { [weak self] in
                     guard let self, let tab = readActiveTab?() else { return nil }
-                    guard holdsErrorQuestion else { return tab }
+                    guard holdsMaskedQuestion else { return tab }
                     // The places are those of the text in the editor.
                     return ActiveTabSnapshot(
                         tabID: tab.tabID, tabTitle: tab.tabTitle, text: masked(tab.text, schemaNames), cursorLocation: 0,
                         selectedRange: NSRange(), pane: tab.pane
                     )
                 },
+                readAnyTab: { [weak self] request in
+                    // A request that is still under way when the assistant is
+                    // turned off, or when its texts have to be agreed to again.
+                    guard let self, enabledForConnection, consentGiven else { return nil }
+                    let isMasked = holdsMaskedQuestion
+                    var access = TabAccess(givesRows: allowSampleRows && !isMasked, keepsOwnText: !isMasked)
+                    if isMasked { access.names = askedNames }
+                    // The on-device loop cuts a longer answer, and with it
+                    // where the next part begins. The top of a part and its
+                    // entries each take up to the limit.
+                    if sendRoute == .onDevice { access.limit = LocalAgentLoop.maxToolResultChars * 3 / 8 }
+                    return readTab?(request, access)
+                },
                 readOpenTabs: { [weak self] in
                     guard let self, let tabs = readOpenTabs?() else { return nil }
-                    guard holdsErrorQuestion else { return tabs }
+                    guard holdsMaskedQuestion else { return tabs }
                     return OpenTabsSnapshot(panes: tabs.panes.map { pane in
                         OpenTabsSnapshot.Pane(
-                            id: pane.id, number: pane.number, focused: pane.focused, kind: pane.kind, title: pane.title,
+                            id: pane.id, number: pane.number, focused: pane.focused, kind: pane.kind,
+                            title: KeptTitle.of(pane.title, kind: pane.kind),
                             sql: pane.sql.map { self.masked($0, schemaNames) }
                         )
                     })
                 },
                 activeTabStatements: { [weak self] which in
                     guard let self else { return [] }
-                    if holdsErrorQuestion { throw TabIsNotRead() }
+                    if holdsMaskedQuestion { throw TabIsNotRead() }
                     return try activeTabStatements?(which) ?? []
                 },
                 createDebugTab: { [weak self] sql, title in self?.createDebugTab?(sql, title) },
@@ -1356,10 +1386,7 @@ public final class AIPanelController {
                 profileID: currentProfileID,
                 resolveArtifactID: { [weak self] tabID in self?.resolveArtifactID?(tabID) },
                 linkArtifact: { [weak self] tabID, artifactID in self?.linkArtifact?(tabID, artifactID) },
-                withoutValues: { [weak self] text in
-                    guard let self, holdsErrorQuestion else { return nil }
-                    return masked(text, schemaNames)
-                },
+                withoutValues: withoutValues,
                 readOnlyRoute: routeAutomaticRuns,
                 planRouter: { [weak self] in self?.planRouter }
             )
@@ -1373,6 +1400,7 @@ public final class AIPanelController {
         // executor stands alone. DSG is SQL-only (!isNoSQL).
  // Skills are always available; graph_query only with a DSG.
         if !isNoSQL, let profileID = currentProfileID, let graphExecutor = makeGraphExecutor?(profileID) {
+            (graphExecutor as? GraphToolExecutor)?.withoutValues = withoutValuesInHistory
             routes["graph_query"] = graphExecutor
             routes["get_stats"] = graphExecutor
  // preview_migration — same
@@ -1386,7 +1414,7 @@ public final class AIPanelController {
             // harvested DSG (plus query history).
             routes["simulate_impact"] = SimulateImpactToolExecutor(simulateImpact: { [weak self] table in
                 await self?.simulateImpact?(table) ?? nil
-            })
+            }, withoutValues: withoutValuesInHistory)
  // get_daily_review — same
             // Intelligence-tier availability as the other bridges here.
             routes["get_daily_review"] = GetDailyReviewToolExecutor(
@@ -1437,7 +1465,7 @@ public final class AIPanelController {
         // "ai" tier like History itself, available for SQL and NoSQL alike.
         routes["get_slow_queries"] = GetSlowQueriesToolExecutor(slowestQueries: { [weak self] limit in
             self?.slowestQueries?(limit) ?? []
-        })
+        }, isRequest: { isNoSQL || StoredRequest.isOne($0) }, withoutValues: withoutValuesInHistory)
  // skill:<name> and mcp:<server>:<tool> route by prefix.
         capabilityHost?.invalidate()
         if let old = mcpExecutor { Task { await old.disconnectAll() } }
@@ -1537,15 +1565,16 @@ public final class AIPanelController {
         let entryExecutor = PerformUIActionToolExecutor(currentEntries: { [weak self] in
             self?.uiActionEntries?() ?? []
         })
+        let isNoSQL = dataSourceSession != nil
         var routes: [String: any AIToolExecutor] = [
             "perform_ui_action": entryExecutor,
             "get_slow_queries": GetSlowQueriesToolExecutor(slowestQueries: { [weak self] limit in
                 self?.slowestQueries?(limit) ?? []
-            }),
+            }, isRequest: { isNoSQL || StoredRequest.isOne($0) }),
         ]
  // Read-only analysis bridges — SQL-only, same as the
         // main chat session's own gating for these tools.
-        if dataSourceSession == nil, let profileID = currentProfileID, let graphExecutor = makeGraphExecutor?(profileID) {
+        if !isNoSQL, let profileID = currentProfileID, let graphExecutor = makeGraphExecutor?(profileID) {
             routes["graph_query"] = graphExecutor
             routes["get_stats"] = graphExecutor
             routes["simulate_impact"] = SimulateImpactToolExecutor(simulateImpact: { [weak self] table in
@@ -1604,6 +1633,10 @@ public final class AIPanelController {
     public func setMCPServer(_ id: String, enabled: Bool) {
         if enabled { enabledMCPServers.insert(id) } else { enabledMCPServers.remove(id) }
         persistSettings()
+        reconnectMCPServers()
+    }
+
+    private func reconnectMCPServers() {
         aiSession?.clearRejectedCapabilities()
         guard let mcpExecutor else { return }
         let servers = enabledMCPServers
@@ -1628,7 +1661,7 @@ public final class AIPanelController {
     /// a way a user who already accepted must see. An acceptance stored with
     /// an older version, or with none, counts as not given, so the screen
     /// shows again for that connection.
-    static let consentVersion = 2
+    static let consentVersion = 3
 
     /// The accepted version is kept in user defaults per connection profile,
     /// beside the acceptance in the store, so the store needs no migration.
@@ -1640,14 +1673,45 @@ public final class AIPanelController {
     /// restoring or for a profileless quick-open connection).
     private func persistSettings() {
         guard !isRestoring, let profileID = currentProfileID else { return }
-        saveSettings?(profileID, AIConnectionSettings(
+        let settings = AIConnectionSettings(
             enabled: enabledForConnection,
             allowSampleRows: allowSampleRows,
             autoApproveSelects: storedAutoApproveSelects,
             consentGiven: consentGiven,
             enabledMCPServers: enabledMCPServers,
             trustedMCPServers: trustedMCPServers
-        ))
+        )
+        saveSettings?(profileID, settings)
+        for other in Self.all.allObjects where other !== self && other.currentProfileID == profileID { other.take(settings) }
+    }
+
+    /// The panels of all windows. Several can show the same connection, whose
+    /// settings are the same in each.
+    private static let all = NSHashTable<AIPanelController>.weakObjects()
+
+    /// Applies what was set for this connection in another window.
+    private func take(_ settings: AIConnectionSettings) {
+        let mayEmbed = enabledForConnection && consentGiven
+        let changesServers = enabledMCPServers != settings.enabledMCPServers
+        isRestoring = true
+        restore(settings)
+        consentGiven = settings.consentGiven
+        allowSampleRows = settings.allowSampleRows
+        enabledForConnection = settings.enabled
+        isRestoring = false
+        if changesServers { reconnectMCPServers() }
+        if mayEmbed != (enabledForConnection && consentGiven) { schemaEmbeddingConsentChanged() }
+    }
+
+    /// The settings that no consent stands above, `saved` or the defaults.
+    private func restore(_ saved: AIConnectionSettings?) {
+        // The store's own default for a connection with nothing saved yet.
+        storedAutoApproveSelects = saved?.autoApproveSelects ?? true
+        autoApproveSelects = ProductionAutoRun.restored(
+            stored: saved?.autoApproveSelects, isProduction: isProduction, profileID: currentProfileID, defaults: .standard
+        )
+        enabledMCPServers = saved?.enabledMCPServers ?? []
+        trustedMCPServers = saved?.trustedMCPServers ?? []
     }
 
     /// Where a prompt typed into the panel or the command palette may go.
@@ -1780,14 +1844,15 @@ public final class AIPanelController {
         fileprivate let answerID: UUID
     }
 
-    /// The conversation got a failed statement without its values, which the
-    /// tools that read a tab would give it at the next message.
-    private var holdsErrorQuestion: Bool { transcript.contains { $0.role == .user && ErrorQuestion.Kind(asking: $0.text) != nil } }
+    /// The conversation got a failed statement or a screen without the values,
+    /// which the tools that read a tab would give it at the next message.
+    private var holdsMaskedQuestion: Bool { transcript.contains { $0.role == .user && AskedQuestion($0.text) != nil } }
     /// The columns of the last question, which `bind` is not told.
     @ObservationIgnored private var askedNames: [String] = []
 
     private struct TabIsNotRead: LocalizedError {
-        let errorDescription: String? = "The statements of a tab are not read in a conversation about an error. The user can run them."
+        let errorDescription: String? =
+            "The statements of a tab are not read in a conversation with a question about an error or a screen. The user can run them."
     }
 
     private var maskLanguage: ValueMask.Language { dataSourceSession == nil ? .sql(session?.config.driver) : .script }
@@ -1795,19 +1860,33 @@ public final class AIPanelController {
     /// A tool that is given `VALUE_1` would write it into a tab, a file or the
     /// database in the place of the user's value.
     private func refusal(of call: AIToolCall, _ names: [String]) -> String? {
-        guard holdsErrorQuestion,
+        guard holdsMaskedQuestion,
               call.args.values.contains(where: { ValueMask.hasPlaceholder($0, names: names + askedNames, in: maskLanguage) })
         else { return nil }
         return "Not done: the text has words such as VALUE_1 or NAME_1, which stand for what was left out of this conversation. "
-            + "Write the statement in your answer instead. Suggest a Fix, below the error, puts back what was left out."
+            + "Write the statement in your answer instead. The user puts back what was left out, or Suggest a Fix, below an error, does."
     }
 
-    private func masked(_ text: String, _ names: [String]) -> String {
+    /// Making one goes through every name, and a list of queries has many
+    /// texts, so the last one is kept as it was before it read a text.
+    private func newMask(knowing names: [String]) -> ValueMask {
         let language = maskLanguage
-        var mask = ValueMask(names: names + askedNames, language: language)
+        if let lastMask, lastMask.names == names, lastMask.language == language { return lastMask.mask }
+        let mask = ValueMask(names: names, language: language)
+        lastMask = (names, language, mask)
+        return mask
+    }
+    @ObservationIgnored private var lastMask: (names: [String], language: ValueMask.Language, mask: ValueMask)?
+
+    /// - Parameter ofHistory: The text is one of up to hundreds that ran, so
+    ///   nobody wants it corrected, and the tool says the note once for all.
+    private func masked(_ text: String, _ names: [String], ofHistory: Bool = false) -> String {
+        var mask = newMask(knowing: names + askedNames)
+        mask.looksForMisspellings = !ofHistory
         guard text.utf8.count <= FailedQuery.statementLimit, !ValueMask.isAboutSecrets(text), let masked = mask.mask(statement: text) else {
-            return "The text is not given in a conversation about an error."
+            return "The text is not given in a conversation with a question about an error or a screen."
         }
+        guard !ofHistory else { return masked }
         let note = "Values and unknown words are left out here too. The numbers of VALUE_1 and NAME_1 are for this text alone."
         return ([note, masked] + mask.resemblances).joined(separator: "\n\n")
     }
@@ -1822,8 +1901,14 @@ public final class AIPanelController {
         if let fix { useFix?(fix) }
     }
 
-    /// Whether a question about an error can be asked now.
-    var canAskAboutError: Bool { !isTurnInProgress && !isInteractionPending }
+    /// The answers whose names lead to a screen, by the turn. Gone with the
+    /// app: a screen of an earlier day shows something else.
+    private var screenLinks: [UUID: ScreenLinks] = [:]
+    func links(in answer: UUID) -> ScreenLinks? { screenLinks[answer] }
+    @ObservationIgnored var openScreenItem: ((ScreenLinks.Link, ScreenLinks.Origin) -> Void)?
+
+    /// Whether a question can be asked as a message of its own now.
+    var canAskAlone: Bool { !isTurnInProgress && !isInteractionPending }
 
     /// Where a question goes and with whose consent. Taken at the click: the
     /// tables it names are read afterwards, and by then the panel can belong
@@ -1837,7 +1922,7 @@ public final class AIPanelController {
     /// Nil while the gate is closed: the panel shows why.
     func destination() -> Destination? {
         let route = sendRoute
-        guard let aiSession, canAskAboutError else { return nil }
+        guard let aiSession, canAskAlone else { return nil }
         if case .closed = route { return nil }
         return Destination(session: aiSession, conversation: aiSession.threadSwitchID, route: route)
     }
@@ -1850,30 +1935,59 @@ public final class AIPanelController {
         // The values are for this question: what the conversation keeps, and
         // sends along with the next message, has none.
         guard let masked = await question.content(kind),
-              let content = includingValues ? await question.content(kind, includingValues: true) : masked,
-              let now = self.destination(), now.session === destination.session, now.conversation == destination.conversation,
+              let content = includingValues ? await question.content(kind, includingValues: true) : masked
+        else { return }
+        let line = masked.statement.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        await askAlone(
+            content.text, keptAs: masked.text, note: includingValues ? ErrorQuestion.valuesNote : nil,
+            title: line.isEmpty ? kind.title : "\(kind.title): \(line)", knowing: question.knownNames, to: destination
+        ) { [weak self] answer in
+            guard kind == .fix, let statement = content.correction(in: answer.text) else { return }
+            self?.offeredFix = Fix(
+                query: query, statement: statement, droppedComments: content.droppedComments(in: statement), answerID: answer.id
+            )
+        }
+    }
+
+    /// Asks about a screen. The text is the one Ask shows under What Is Sent,
+    /// and the conversation keeps it whole.
+    func ask(_ question: ScreenQuestion, _ asked: ScreenQuestion.Asked, to destination: Destination) async {
+        let text = question.text(for: asked)
+        await askAlone(
+            text, keptAs: text, title: "\(asked.title) (\(question.topic))", knowing: question.names, to: destination
+        ) { [weak self] answer in
+            if !question.links.isEmpty { self?.screenLinks[answer.id] = question.links }
+        }
+    }
+
+    /// Sends `text` with no tools and nothing of the conversation. Nothing is
+    /// sent once `destination` is another one than at the click.
+    /// - Parameters:
+    ///   - kept: What the conversation keeps, with `note` below it.
+    ///   - names: What a masked text of a later tool call keeps as well.
+    ///   - finish: Called with an answer that arrived whole.
+    private func askAlone(
+        _ text: String, keptAs kept: String, note: String? = nil, title: String, knowing names: [String], to destination: Destination,
+        finish: @escaping (AITurn) -> Void
+    ) async {
+        guard let now = self.destination(), now.session === destination.session, now.conversation == destination.conversation,
               now.route == destination.route
         else { return }
         let aiSession = destination.session
-        let kept = includingValues ? masked.text + "\n\n" + ErrorQuestion.valuesNote : masked.text
-        let line = masked.statement.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         let provider: (any LocalCompletionProvider)?
         switch destination.route {
         case .closed: return
-        case .noCloudAccess: return aiSession.admitBlocked(masked.text, reason: LicenseWording.noCloudAccessInPanel())
+        case .noCloudAccess: return aiSession.admitBlocked(kept, reason: LicenseWording.noCloudAccessInPanel())
         case .onDevice: provider = makeOnDeviceProvider()
         case .backend: provider = nil
         }
         autoApproveSafeThisTurn = false
-        guard let admission = aiSession.admitAlone(
-            content.text, keptAs: kept, title: line.isEmpty ? kind.title : "\(kind.title): \(line)", provider: provider
-        ) else { return }
+        let keptWhole = [kept, note].compactMap(\.self).joined(separator: "\n\n")
+        guard let admission = aiSession.admitAlone(text, keptAs: keptWhole, title: title, provider: provider) else { return }
         offeredFix = nil
-        askedNames = question.knownNames
+        askedNames = names
         func run() async {
-            let answer = await aiSession.run(admission)
-            guard kind == .fix, let answer, let statement = content.correction(in: answer.text) else { return }
-            offeredFix = Fix(query: query, statement: statement, droppedComments: content.droppedComments(in: statement), answerID: answer.id)
+            if let answer = await aiSession.run(admission) { finish(answer) }
         }
         if provider == nil { await refreshingBalance(of: aiSession, after: run) } else { await run() }
     }

@@ -52,7 +52,8 @@ struct SessionDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(isFolded ? BerryTheme.Space.sm : BerryTheme.Space.md)
+        .padding(.horizontal, isFolded ? BerryTheme.Space.sm : BerryTheme.Space.md)
+        .padding(.vertical, isFolded ? BerryTheme.Space.xs : BerryTheme.Space.md)
         .background(BerryTheme.panel)
         .onGeometryChange(for: Bool.self) { $0.size.height < 205 } action: { isLow = $0 }
         .accessibilityElement(children: .contain)

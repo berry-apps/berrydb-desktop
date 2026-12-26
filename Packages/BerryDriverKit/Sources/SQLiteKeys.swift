@@ -1,3 +1,5 @@
+import Foundation
+
 /// The keys of a SQLite file, which libSQL keeps the same catalog as.
 ///
 /// Each read is one `SELECT` over the pragmas' table-valued functions, which
@@ -62,7 +64,9 @@ package struct SQLiteKeys: Sendable {
             guard let source = row.text(0), let id = row.integer(1), let position = row.integer(2),
                   let written = row.text(3), let column = row.text(4) else { continue }
             let parent = parents[Self.folded(written)]
-            pairs.append(.init(column: column, referencedColumn: parent?.column(writtenAs: row.text(5), at: Int(position))))
+            // Without the parent, what the key spells is all there is.
+            let referenced = parent.map { $0.column(writtenAs: row.text(5), at: Int(position)) } ?? row.text(5)
+            pairs.append(.init(column: column, referencedColumn: referenced))
             // The key ends where the next row starts another one.
             if rows.indices.contains(index + 1), rows[index + 1].integer(2) != 0 { continue }
             keys.append(ForeignKeyConstraint(
@@ -179,5 +183,32 @@ package struct SQLiteKeys: Sendable {
         let columns = info.compactMap { $0.text(2) }
         guard mayBeUniqueKey(index: row), !columns.isEmpty, columns.count == info.count else { return nil }
         return UniqueKey(name: row.text(3) == "c" ? row.text(1) : nil, columns: columns)
+    }
+}
+
+package extension TableDetail {
+    /// The table with its column marked as never NULL when it is the ID of
+    /// the row. SQLite's catalog says that such a column may be NULL, as it
+    /// was not declared NOT NULL.
+    ///
+    /// That is a primary key of the one type INTEGER, unless it was declared
+    /// as INTEGER PRIMARY KEY DESC, which makes it an ordinary column that
+    /// can hold NULL, like a primary key of any other type
+    /// (https://www.sqlite.org/lang_createtable.html#rowid). Only an ordinary
+    /// column needs an index to be a key. With UNIQUE beside it the row's ID
+    /// has such an index too and stays as the catalog says.
+    func markingRowID() -> TableDetail {
+        let keys = columns.filter(\.isPrimaryKey)
+        guard keys.count == 1, let key = keys.first, key.declaredType.caseInsensitiveCompare("INTEGER") == .orderedSame,
+              !indexes.contains(where: { $0.name.hasPrefix("sqlite_autoindex_") && $0.columns == [key.name] })
+        else { return self }
+        let marked = columns.map { column in
+            guard column.isPrimaryKey else { return column }
+            return ColumnInfo(
+                name: column.name, declaredType: column.declaredType, isNullable: false, defaultValue: column.defaultValue,
+                isPrimaryKey: true
+            )
+        }
+        return TableDetail(ref: ref, columns: marked, indexes: indexes, foreignKeys: foreignKeys, uniqueKeys: uniqueKeys)
     }
 }

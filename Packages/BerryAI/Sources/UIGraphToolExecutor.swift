@@ -62,10 +62,16 @@ public final class UIGraphToolExecutor: AIToolExecutor {
     private let store: BerryStore
     private let profileID: UUID?
     private let snapshot: () -> UIGraphSnapshot?
+    /// Whether the conversation gets no values, and so no title that can have
+    /// one. The notes about recent actions repeat the titles.
+    private let hidesTitles: () -> Bool
 
-    public init(store: BerryStore, profileID: UUID?, snapshot: @escaping () -> UIGraphSnapshot?) {
+    public init(
+        store: BerryStore, profileID: UUID?, hidesTitles: @escaping () -> Bool = { false }, snapshot: @escaping () -> UIGraphSnapshot?
+    ) {
         self.store = store
         self.profileID = profileID
+        self.hidesTitles = hidesTitles
         self.snapshot = snapshot
     }
 
@@ -73,7 +79,7 @@ public final class UIGraphToolExecutor: AIToolExecutor {
         [
             AIToolSpec(
                 name: "get_ui_state",
-                description: "Return every open tab across every pane (not just each pane's active tab), which pane holds which tabs, the single globally-active tab, and the most recent tab/pane actions (survives app relaunch). Call this whenever the user says \"this tab\"/\"that query\" and it's ambiguous, or asks what they were doing earlier.",
+                description: "Return every open tab across every pane (not just each pane's active tab), which pane holds which tabs, the single globally-active tab, and the most recent tab/pane actions (survives app relaunch). Call this whenever the user says \"this tab\"/\"that query\" and it's ambiguous, or asks what they were doing earlier. read_current_tab reads what any of these tabs shows.",
                 parametersJSON: #"{"type":"object","properties":{}}"#
             ),
             AIToolSpec(
@@ -140,21 +146,27 @@ public final class UIGraphToolExecutor: AIToolExecutor {
 
     private func getUIState(_ graph: SchemaGraph) -> ToolOutcome {
         let snapshot = snapshot()
+        let withoutTitles = hidesTitles()
         let panes = (snapshot?.panes ?? []).map { pane -> [String: Any] in
             ["pane": pane.number, "focused": pane.focused, "tabs": pane.tabIDs]
         }
         let tabs = (snapshot?.tabs ?? []).map { tab -> [String: Any] in
-            ["id": tab.id, "kind": tab.kind, "title": tab.title, "active": tab.id == snapshot?.activeTabID]
+            let title = withoutTitles ? KeptTitle.of(tab.title, kind: tab.kind) : tab.title
+            return ["id": tab.id, "kind": tab.kind, "title": title, "active": tab.id == snapshot?.activeTabID]
         }
         let recentActions = graph.nodes.values
             .filter { $0.kind == .action }
             .sorted { ($0.attrs["created_at"] ?? "") > ($1.attrs["created_at"] ?? "") }
-            .map { ["kind": $0.attrs["kind"] ?? "", "description": $0.name, "at": $0.attrs["created_at"] ?? ""] as [String: Any] }
+            .map { action -> [String: Any] in
+                let description = withoutTitles ? KeptTitle.text : action.name
+                return ["kind": action.attrs["kind"] ?? "", "description": description, "at": action.attrs["created_at"] ?? ""]
+            }
         return .ok(Self.json([
             "active_tab_id": snapshot?.activeTabID as Any,
             "panes": panes,
             "tabs": tabs,
             "recent_actions": recentActions,
+            "note": TabTool.hint,
         ]))
     }
 

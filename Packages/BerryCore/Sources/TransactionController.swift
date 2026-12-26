@@ -86,10 +86,19 @@ public final class TransactionController {
     /// The change that a failed statement made itself can arrive after its
     /// failure is in `lastError`, so only a state other than the one it left
     /// takes the failure away.
+    ///
+    /// A COMMIT without an answer went with its connection, so its transaction
+    /// is no longer open. That says nothing about what became of it, and only
+    /// the next transaction takes the message away.
     private func transactionChanged() {
         changes += 1
         if isActive { onOpen?() }
-        if lastError != nil, isActive != wasActiveAtFailure { lastError = nil }
+        guard let lastError, isActive != wasActiveAtFailure else { return }
+        if !isActive, lastError == DriverError.writeOutcomeUnknown.localizedDescription {
+            wasActiveAtFailure = false
+        } else {
+            self.lastError = nil
+        }
     }
 
     /// Opens a transaction if manual mode is on and none is open yet.

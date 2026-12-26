@@ -6,6 +6,7 @@ import BerryDriverSQLite
 import BerryDriverTestKit
 import BerryKeyValueKit
 import BerryStore
+import BerryTunnel
 import SwiftUI
 import Testing
 
@@ -20,7 +21,6 @@ import Testing
 struct WindowFitTests {
     enum Layout: CaseIterable { case onePane, twoRows, twoColumns, withAssistant }
 
-    static let long = "Phép kiểm tra lược đồ chưa chạy xong vì máy chủ không trả lời yêu cầu đọc danh sách bảng, cột và khóa ngoại"
     private static let day = Date(timeIntervalSince1970: 1_797_000_000)
 
     /// What lies outside the window, under its toolbar or over another pane.
@@ -132,6 +132,44 @@ struct WindowFitTests {
             vm.focusTab(tab.id, inGroup: first.id)
             try await expectFit("\(layout)-\(names[tab.id] ?? "\(index)-\(tab.title.prefix(12))")".replacingOccurrences(of: "/", with: "-"), window)
         }
+    }
+
+    /// Runs `body` while the window says that its SSH connection is lost, and
+    /// `loss` with it.
+    private func withLostTunnel(
+        _ vm: WorkspaceViewModel, _ loss: SessionLoss = SessionLoss(hadTransaction: true), _ body: @MainActor () async throws -> Void
+    ) async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let server = try await LoopbackSSHServer.start()
+        let ssh = SSHConfig(
+            host: "127.0.0.1", port: server.port,
+            username: LoopbackSSHServer.username, password: LoopbackSSHServer.password, acceptsNewHostKeys: true)
+        let tunnel = try await SSHTunnel.open(
+            ssh, targetHost: "db.test", targetPort: 5432, knownHosts: KnownHostsStore(fileURL: file))
+        let watch = TunnelWatch(tunnel, suspend: { loss }, reopen: {}, ask: { _ in false })
+        vm.tunnelWatch = watch
+        await server.close()
+        let result: Result<Void, any Error>
+        do {
+            // Of the status, which follows the connection: a stop before that
+            // has no tries to end.
+            try await until { !tunnel.status.isConnected }
+            // Without further tries the strip stays as it is.
+            watch.stop()
+            try await until { @MainActor in
+                guard case .down(let status) = watch.state else { return false }
+                return status.phase == .stopped(.byPerson)
+            }
+            try await body()
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        watch.end()
+        vm.tunnelWatch = nil
+        await tunnel.close()
+        try result.get()
     }
 
     /// Two lines instead of a letter in each: the width of a pane beside the
@@ -287,8 +325,22 @@ struct WindowFitTests {
             vm.schemaCheck = .unchanged(since: Self.day)
             // The banner of an open transaction takes room in most of them.
             #expect(await vm.transaction.begin(session: session))
-            vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
-            try await expectEachTabFits(vm, layout, names)
+            try await withLostTunnel(vm) { try await expectEachTabFits(vm, layout, names) }
+        }
+    }
+
+    /// The longest notice scrolls, so that a pane keeps its place.
+    @Test(arguments: Layout.allCases)
+    func aNoticeOfEverythingThatWasLostFits(layout: Layout) async throws {
+        try await withSample { vm, _ in
+            vm.schemaCheck = .unchanged(since: Self.day)
+            vm.newEditorTab(text: "SELECT 1;")
+            let loss = SessionLoss(
+                hadTransaction: true, settings: (1...40).map { "setting_number_\($0)" }, hadOtherState: true,
+                commitUnanswered: true, databaseInDoubt: true
+            )
+            let names = Dictionary(uniqueKeysWithValues: vm.tabs.enumerated().map { ($1.id, "everything-lost-\($0)") })
+            try await withLostTunnel(vm, loss) { try await expectEachTabFits(vm, layout, names) }
         }
     }
 
@@ -307,12 +359,11 @@ struct WindowFitTests {
             #expect(vm.schemaStatus.hasCopy && vm.schemaStatus.actions == [.read])
             for kind in [WorkspaceToolKind.insights, .graphExplorer, .timeline] { vm.openTool(kind) }
             #expect(await vm.transaction.begin(session: session))
-            vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
             var names: [String: String] = [:]
             for tab in vm.tabs {
                 if case .tool(let kind) = tab { names[tab.id] = "failed-reading-\(kind.rawValue)" }
             }
-            try await expectEachTabFits(vm, layout, names)
+            try await withLostTunnel(vm) { try await expectEachTabFits(vm, layout, names) }
         }
     }
 
@@ -428,10 +479,9 @@ struct WindowFitTests {
             await model.waitForLoad()
             model.selection = try #require(model.sessions.first).key
         }
-        vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
         var names: [String: String] = [:]
         for (index, tab) in vm.tabs.enumerated() { names[tab.id] = "\(kind)-\(index)-\(tab.systemImage)" }
-        try await expectEachTabFits(vm, layout, names)
+        try await withLostTunnel(vm) { try await expectEachTabFits(vm, layout, names) }
     }
 
     @Test(arguments: [false, true])
@@ -441,13 +491,14 @@ struct WindowFitTests {
         await vm.connectKeyValue(profile: ConnectionProfile(driverID: StubKeys.id.rawValue, name: "cache"))
         defer { vm.disconnect() }
         try #require(vm.keyValueSession != nil)
-        vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
-        let (_, window) = try WorkspacePanes.openSmallestWindow(vm, showsAIPanel: showsAssistant)
-        defer { close(window) }
         let workspace = try #require(vm.keyWorkspace)
-        for part in [KeyValueWorkspace.Part.keys, .console, .server] {
-            workspace.part = part
-            try await expectFit("redis-\(part)-\(showsAssistant)", window, hasOnlyColumns: part != .keys)
+        try await withLostTunnel(vm) {
+            let (_, window) = try WorkspacePanes.openSmallestWindow(vm, showsAIPanel: showsAssistant)
+            defer { close(window) }
+            for part in [KeyValueWorkspace.Part.keys, .console, .server] {
+                workspace.part = part
+                try await expectFit("redis-\(part)-\(showsAssistant)", window, hasOnlyColumns: part != .keys)
+            }
         }
     }
 

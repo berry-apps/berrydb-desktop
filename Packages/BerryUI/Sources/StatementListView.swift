@@ -9,6 +9,7 @@ import SwiftUI
 /// while its tab is in front.
 struct StatementListView: View {
     @Bindable private var model: StatementListModel
+    @State private var showsKinds = false
     private let driver: DriverID
     private let onOpen: (String) -> Void
     private let onClose: () -> Void
@@ -67,7 +68,7 @@ struct StatementListView: View {
             .background(BerryTheme.bento, in: RoundedRectangle(cornerRadius: BerryTheme.Radius.control))
             Toggle(L("Hide System Statements"), isOn: $model.hidesSystem)
                 .toggleStyle(.checkbox)
-                .help(L("Statements that only read the server's own tables, change a setting or ask for a plan. BerryDB sends such statements in the background, and so do other tools."))
+                .help(StatementListText.system())
             Spacer(minLength: 0)
             if model.state == .loading { ProgressView().controlSize(.small) }
             ReloadButton { model.reload() }.fixedSize().disabled(model.state == .loading)
@@ -100,6 +101,26 @@ struct StatementListView: View {
                     symbol: "pause.circle", color: .orange
                 ) {}
             }
+            // An empty list says it in its place.
+            if model.hiddenCount > 0, !model.shown.isEmpty || !model.search.trimmingCharacters(in: .whitespaces).isEmpty {
+                notice(
+                    StatementListText.hiddenNote(model.hiddenCount, share: model.hiddenShare),
+                    symbol: "line.3.horizontal.decrease.circle", color: .secondary
+                ) {
+                    Button { showsKinds = true } label: { Image(systemName: "info.circle") }
+                        .buttonStyle(.borderless)
+                        .help(L("Which statements are hidden"))
+                        .accessibilityLabel(L("Which statements are hidden"))
+                        .popover(isPresented: $showsKinds, arrowEdge: .bottom) {
+                            Text(StatementListText.system())
+                                .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(width: 300)
+                                .padding()
+                        }
+                    Button(L("Show Them")) { model.hidesSystem = false }
+                }
+            }
         }
     }
 
@@ -123,7 +144,7 @@ struct StatementListView: View {
     private var footer: some View {
         HStack(spacing: BerryTheme.Space.sm) {
             if let listing = model.listing {
-                Text(StatementListText.summary(listing, hidden: model.hiddenCount)).lineLimit(1).truncationMode(.tail)
+                Text(StatementListText.summary(listing)).lineLimit(1).truncationMode(.tail)
                 if model.hasMore { Button(L("Read More")) { model.readMore() }.buttonStyle(.link).disabled(model.state == .loading) }
                 Spacer()
                 Text(times(of: listing)).lineLimit(1)

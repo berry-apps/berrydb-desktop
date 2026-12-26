@@ -37,6 +37,8 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
     case timeline
     /// The schemas of two connections side by side.
     case compareSchemas
+    /// The schema the open connection should have, and what differs from it.
+    case schemaBaseline
  /// User & permission management — a tab,
     /// not a modal, same reasoning as `.insights`.
     case users
@@ -55,6 +57,7 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .graphExplorer: "point.3.connected.trianglepath.dotted"
         case .timeline: "clock.arrow.2.circlepath"
         case .compareSchemas: "square.split.2x1"
+        case .schemaBaseline: "pin"
         case .users: "person.2"
         }
     }
@@ -73,6 +76,7 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .graphExplorer: L("Graph Explorer")
         case .timeline: L("Time Machine")
         case .compareSchemas: L("Compare Schemas")
+        case .schemaBaseline: L("Schema Baseline")
         case .users: L("Users")
         }
     }
@@ -396,20 +400,58 @@ public final class WorkspaceViewModel {
     public private(set) var errorMessage: String?
     public private(set) var isConnecting = false {
         didSet {
-            if !isConnecting { isUnlockingSSHKey = false }
+            if !isConnecting {
+                (isUnlockingSSHKey, isWaitingForSSHAgent) = (false, false)
+                // The windows were closed while this connected.
+                if isClosed, detachedTabIDs.isEmpty { closeTunnel() }
+            }
         }
     }
     /// The SSH tunnel of the attempt in progress is deriving the key from
     /// its private key's passphrase, which takes a second or more
     /// (`SSHTunnelProgress`).
     public private(set) var isUnlockingSSHKey = false
+    /// The person's SSH agent takes its time to sign: it may be asking them.
+    public private(set) var isWaitingForSSHAgent = false
+    /// Ends the wait for the servers of the attempt in progress.
+    @ObservationIgnored private var stopWaiting: (() -> Void)?
+    @ObservationIgnored private var wasStopped = false
     /// Counts `beginConnect` calls, so a progress report that arrives after
     /// its attempt ended is recognised.
     private var connectAttempt = 0
 
     /// What the view shows while `isConnecting`.
     public var connectingStatus: String {
-        isUnlockingSSHKey ? L("Unlocking the SSH key…") : L("Connecting…")
+        if isWaitingForSSHAgent {
+            return L("Waiting for your SSH agent. It may ask you to agree or to touch a device…")
+        }
+        return isUnlockingSSHKey ? L("Unlocking the SSH key…") : L("Connecting…")
+    }
+
+    /// Ends the attempt in progress, also one that waits for the person.
+    public func cancelConnecting() {
+        guard let stopWaiting else { return }
+        wasStopped = true
+        stopWaiting()
+    }
+
+    /// Runs what an attempt waits for, so that `cancelConnecting` can end it.
+    /// `close` gets what was opened all the same when that came too late.
+    func waiting<Value: Sendable>(
+        for work: @escaping @MainActor () async throws -> Value, closing close: @MainActor (Value) async -> Void
+    ) async throws -> Value {
+        let task = Task { try await work() }
+        stopWaiting = { task.cancel() }
+        defer { stopWaiting = nil }
+        let value = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        guard wasStopped else { return value }
+        await close(value)
+        throw CancellationError()
+    }
+
+    /// What a failed attempt shows: nothing when the person ended it.
+    private func connectFailure(_ error: any Error) -> String? {
+        wasStopped || error is CancellationError ? nil : error.localizedDescription
     }
 
     /// License tier gating: when false, the Database
@@ -465,7 +507,7 @@ public final class WorkspaceViewModel {
 
     /// Runs the schema harvest passes of this workspace's connections, off the
     /// main actor. Nil when the store did not open.
-    @ObservationIgnored private var harvestCoordinator: HarvestCoordinator?
+    @ObservationIgnored private(set) var harvestCoordinator: HarvestCoordinator?
     /// One catalog connection per open session, so a pass never waits behind
     /// the user's own statements on the session's connection.
     let metadataConnections = MetadataConnections()
@@ -530,6 +572,12 @@ public final class WorkspaceViewModel {
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
     public internal(set) var schemaCheck: SchemaCheckNote?
+    /// The baseline of the active profile and how its last check ended, and
+    /// when the schema differed from it, the latest first.
+    var pinnedSchema: SchemaBaseline?
+    /// Whether it has a baseline that this version of the app cannot read.
+    var isBaselineUnreadable = false
+    var schemaDrifts: [SchemaDriftRecord] = []
     /// The stored schema of the active profile, as of the last pass.
     private var storedSchema: GraphReader.State?
     /// Passes this workspace waits for, by session.
@@ -674,7 +722,8 @@ public final class WorkspaceViewModel {
         }
         harvestCoordinator = HarvestCoordinator(
             store: store, introspector: introspector, dropConnection: dropConnection,
-            onRulesRead: { [weak self] profileID in await self?.noteRulesRead(profileID) }, passGate: passGate
+            onRulesRead: { [weak self] profileID in await self?.noteRulesRead(profileID) },
+            onBaselineChecked: { [weak self] profileID in await self?.noteBaselineChecked(profileID) }, passGate: passGate
         )
     }
 
@@ -710,8 +759,9 @@ public final class WorkspaceViewModel {
     /// read-only and plan connections close, and the full graph it cached is
     /// dropped whatever the graph views reported. The session itself is left
     /// open; without a tab in a window of its own, its open transaction is
-    /// ended by closing its connection, and what the tracker recorded of the
-    /// connection is forgotten. No statement can reach a read-only connection
+    /// ended by closing its connection, what the tracker recorded of the
+    /// connection is forgotten, and a session with an SSH tunnel is closed
+    /// (`closeTunnel()`). No statement can reach a read-only connection
     /// by that, since once closed the pool opens none again, for any session,
     /// so a turn still running gets the card. Nothing else stops them,
     /// because the view model is not released with its window (see
@@ -765,10 +815,11 @@ public final class WorkspaceViewModel {
 
     /// Ends the open transaction, whose locks would otherwise stay until the
     /// app quits, and forgets what the tracker recorded of the connection.
-    /// Without one the session is left alone. The caller has cancelled what
-    /// runs; the backups, restores and imports get the time to undo or remove
-    /// what they leave half done.
+    /// Without one a session that has no tunnel is left alone. The caller has
+    /// cancelled what runs; the backups, restores and imports get the time to
+    /// undo or remove what they leave half done.
     private func endOfSession() -> @Sendable () async -> Void {
+        closeTunnel()
         guard let session else { return { [runningWork] in await runningWork.stopAndWait() } }
         // What it refreshes is off the screen, over closed connections.
         transaction.onRollback = nil
@@ -792,6 +843,34 @@ public final class WorkspaceViewModel {
             // Forgotten while an import runs, its own transaction would count
             // as the user's.
             if session.gate.running == nil { SessionStateTracker.shared.forget(sessionID: session.id) }
+        }
+    }
+
+    /// Closes the session whose windows are gone if it has an SSH tunnel.
+    /// After each drop that would sign in again, and connect to the database,
+    /// where nobody can see or stop it. What is being saved from a grid or a
+    /// designer, a write that was sent and a command-line client finish first;
+    /// an import is stopped and undone first. Quitting waits for none of them.
+    private func closeTunnel() {
+        guard tunnelWatch != nil else { return }
+        forgetTunnel()
+        let work = runningWork
+        if let session {
+            Task { [connectionManager] in
+                await work.waitUntilEnded()
+                await connectionManager.closeWhenIdle(session.id)
+                SessionStateTracker.shared.forget(sessionID: session.id)
+            }
+        } else if let old = dataSourceSession {
+            Task {
+                await work.waitUntilEnded()
+                await old.closeWhenIdle()
+            }
+        } else if let old = keyValueSession {
+            Task {
+                await work.waitUntilEnded()
+                await old.closeWhenIdle()
+            }
         }
     }
 
@@ -1012,9 +1091,11 @@ public final class WorkspaceViewModel {
     var isReadOnlySession: Bool { openProtection?.isReadOnly ?? false }
 
     /// The mode was turned on after this window connected, and the engine has
-    /// one of its own, which it is given only when a connection opens.
+    /// one of its own, which it is given only when a connection opens. One
+    /// lost with its SSH tunnel comes back in the mode by itself.
     var readOnlyAwaitsReconnect: Bool {
-        guard let config = session?.config, config.driver.enforcesReadOnlyMode, !config.isReadOnly else { return false }
+        if let tunnelWatch, tunnelWatch.state != .connected { return false }
+        guard let session, session.config.driver.enforcesReadOnlyMode, !session.isConnectedReadOnly else { return false }
         return openProfile?.isReadOnly == true
     }
 
@@ -1221,41 +1302,142 @@ public final class WorkspaceViewModel {
 
  // MARK: - Profile CRUD
 
+    /// Saves what the connection editor holds. Taking the check of the owner
+    /// away needs that check itself. False when macOS did not confirm, and
+    /// nothing is saved then.
+    func saveEdited(profile: ConnectionProfile, secrets: ConnectionSecrets) async -> Bool {
+        var mayTurnOff = false
+        if let saved = savedProfile(id: profile.id), saved.asksForOwner, !profile.asksForOwner {
+            // By the name the connection had, which is the one it is known by.
+            guard await OwnerAuthentication.confirms(OwnerQuestion(connectionName: saved.name, action: .turnOff)) else { return false }
+            mayTurnOff = true
+        }
+        save(profile: profile, secrets: secrets, mayTurnOffOwnerCheck: mayTurnOff)
+        return true
+    }
+
+    /// As it is stored now, since another window can have saved it.
+    private func savedProfile(id: UUID) -> ConnectionProfile? {
+        let stored = (try? store?.allProfiles()) ?? profiles
+        return stored.first { $0.id == id }
+    }
+
     public func save(profile: ConnectionProfile, secrets: ConnectionSecrets) {
+        save(profile: profile, secrets: secrets, mayTurnOffOwnerCheck: false)
+    }
+
+    private func save(profile edited: ConnectionProfile, secrets: ConnectionSecrets, mayTurnOffOwnerCheck: Bool) {
+        var profile = edited
+        if !mayTurnOffOwnerCheck, savedProfile(id: edited.id)?.asksForOwner == true { profile.asksForOwner = true }
         do {
+            let before = try store?.allProfiles().first { $0.id == profile.id }
             try store?.save(profile)
- // Single Keychain write point — only freshly typed secrets
-            // are written; empty means "keep what is stored".
-            var allStored = true
-            if let dbPassword = secrets.dbPassword {
-                allStored = KeychainService.savePassword(dbPassword, kind: .database, profileID: profile.id) && allStored
+            afterCopyingSecrets(of: profile.id) { [self] in
+                if !storeSecrets(secrets, of: profile, replacing: before) { takeBack(profile, for: before) }
             }
-            if let sshPassword = secrets.sshPassword {
-                allStored = KeychainService.savePassword(sshPassword, kind: .ssh, profileID: profile.id) && allStored
-            }
-            if let passphrase = secrets.sshPassphrase {
-                allStored = KeychainService.savePassword(passphrase, kind: .sshPassphrase, profileID: profile.id) && allStored
-            }
-            if let apiKey = secrets.elasticsearchAPIKey {
-                allStored = KeychainService.savePassword(apiKey, kind: .elasticsearchAPIKey, profileID: profile.id) && allStored
-            }
-            if let jumpHosts = secrets.sshJumpHosts {
-                allStored = KeychainService.savePassword(jumpHosts, kind: .sshJumpHosts, profileID: profile.id) && allStored
-            }
-            let keychainMessage = L("The connection was saved, but its password could not be stored in the Keychain.")
-            if !allStored {
-                storeError = keychainMessage
-            } else if storeError == keychainMessage {
-                // A later successful save retires the earlier Keychain warning.
-                storeError = nil
-            }
-            // A window that has the connection open has to hear of a stricter
-            // setting, and no window may write its older copy of the profile
-            // back when it reorders its list.
-            reloadProfiles()
-            for workspace in Self.openWorkspaces.allObjects where workspace !== self { workspace.reloadProfiles() }
+            reloadProfilesEverywhere()
         } catch {
             storeError = error.localizedDescription
+        }
+    }
+
+    /// A window that has the connection open has to hear of a stricter
+    /// setting, and no window may write its older copy of the profile back
+    /// when it reorders its list.
+    private func reloadProfilesEverywhere() {
+        reloadProfiles()
+        for workspace in Self.openWorkspaces.allObjects where workspace !== self { workspace.reloadProfiles() }
+    }
+
+    /// Stores `before` again in place of `profile`, unless the connection was
+    /// deleted meanwhile.
+    private func takeBack(_ profile: ConnectionProfile, for before: ConnectionProfile?) {
+        guard let before else { return }
+        do {
+            guard try store?.allProfiles().contains(where: { $0.id == profile.id }) == true else { return }
+            try store?.save(before)
+            reloadProfilesEverywhere()
+        } catch {
+            storeError = error.localizedDescription
+        }
+    }
+
+    /// The one place that writes a connection's secrets: those that were
+    /// typed. An empty one keeps what is stored, except where `profile` no
+    /// longer uses it, or where it is a password for another server or user
+    /// than in `before`. False, with nothing stored, when such a password
+    /// could not be removed: the connection would send it to the new server.
+    private func storeSecrets(
+        _ secrets: ConnectionSecrets, of profile: ConnectionProfile, replacing before: ConnectionProfile?
+    ) -> Bool {
+        var allStored = true
+        var secrets = secrets
+        var unused: [KeychainService.SecretKind] = []
+        var misplaced: [KeychainService.SecretKind] = []
+        let endsTunnel = before?.sshEnabled == true && !profile.sshEnabled
+        if profile.sshAsksForSecrets || endsTunnel {
+            (secrets.sshPassword, secrets.sshPassphrase, secrets.sshJumpHosts) = (nil, nil, nil)
+            unused = [.ssh, .sshPassphrase, .sshJumpHosts]
+        } else if let before, profile.sshEnabled {
+            // The SSH config file can lead to another server under the same
+            // name. A connection that asked each time stores nothing, so what
+            // is still there is left over, and its server is not known.
+            let isLeftOver = before.sshAsksForSecrets
+            let isForSameServer = profile.hasSSHHost(of: before) && profile.sshPasswordServer == before.sshPasswordServer
+            if isLeftOver || !isForSameServer { misplaced.append(.ssh) }
+            // All jump hosts are in one item, which is then written anew.
+            if isLeftOver || profile.hasMovedJumpHost(since: before) { misplaced.append(.sshJumpHosts) }
+        }
+        let notChanged = L("The connection was not changed: an SSH password saved for another server could not be removed from the Keychain. BerryDB may ask for its SSH passwords again.")
+        guard secretRemover(misplaced, profile.id) else {
+            storeError = notChanged
+            return false
+        }
+        let allRemoved = secretRemover(unused, profile.id)
+        if let dbPassword = secrets.dbPassword {
+            allStored = KeychainService.savePassword(dbPassword, kind: .database, profileID: profile.id) && allStored
+        }
+        if let sshPassword = secrets.sshPassword {
+            allStored = KeychainService.savePassword(sshPassword, kind: .ssh, profileID: profile.id) && allStored
+        }
+        if let passphrase = secrets.sshPassphrase {
+            allStored = KeychainService.savePassword(passphrase, kind: .sshPassphrase, profileID: profile.id) && allStored
+        }
+        if let apiKey = secrets.elasticsearchAPIKey {
+            allStored = KeychainService.savePassword(apiKey, kind: .elasticsearchAPIKey, profileID: profile.id) && allStored
+        }
+        if let jumpHosts = secrets.sshJumpHosts {
+            allStored = KeychainService.savePassword(jumpHosts, kind: .sshJumpHosts, profileID: profile.id) && allStored
+        }
+        let keychainMessage = L("The connection was saved, but its password could not be stored in the Keychain.")
+        let notRemoved = L("The connection was saved, but an SSH password saved earlier could not be removed from the Keychain.")
+        if !allStored {
+            storeError = keychainMessage
+        } else if !allRemoved {
+            storeError = notRemoved
+        } else if let shown = storeError, [keychainMessage, notRemoved, notChanged].contains(shown) {
+            // A later successful save retires the earlier Keychain warning.
+            storeError = nil
+        }
+        return true
+    }
+
+    /// Runs `body` now, or after `duplicate` has copied the secrets of the
+    /// profile `id`: the copies would replace or bring back what it changes.
+    private func afterCopyingSecrets(of id: UUID, _ body: @escaping @MainActor () -> Void) {
+        guard let clone = pendingSecretClones[id] else { return body() }
+        waitForSecrets(of: id, Task {
+            await clone.value
+            body()
+        })
+    }
+
+    /// Lets `storedSecrets(of:)` wait for `writing`.
+    private func waitForSecrets(of id: UUID, _ writing: Task<Void, Never>) {
+        pendingSecretClones[id] = writing
+        Task { [weak self] in
+            await writing.value
+            if self?.pendingSecretClones[id] == writing { self?.pendingSecretClones[id] = nil }
         }
     }
 
@@ -1263,7 +1445,7 @@ public final class WorkspaceViewModel {
         do {
             try store?.deleteProfile(id: profile.id)
  // Never leave orphaned secrets behind.
-            KeychainService.deleteSecrets(profileID: profile.id)
+            afterCopyingSecrets(of: profile.id) { KeychainService.deleteSecrets(profileID: profile.id) }
             if activeProfileID == profile.id {
                 disconnect()
             }
@@ -1303,14 +1485,11 @@ public final class WorkspaceViewModel {
                 }
             }
         }
-        pendingSecretClones[destID] = clone
-        Task { [weak self] in
-            await clone.value
-            self?.pendingSecretClones[destID] = nil
-        }
+        waitForSecrets(of: destID, clone)
     }
 
-    /// In-flight Keychain clones from `duplicate`, awaited by `storedSecrets(of:)`.
+    /// The Keychain copies that `duplicate` is making, and what was saved
+    /// meanwhile, awaited by `storedSecrets(of:)`.
     private var pendingSecretClones: [UUID: Task<Void, Never>] = [:]
 
  /// Manually re-read the live schema — clears the per-session cache
@@ -1386,6 +1565,8 @@ public final class WorkspaceViewModel {
         let profileID: UUID
         let field: ProfileFileField
         public let lastPath: String
+        /// The folder of the person's OpenSSH configuration is asked for.
+        var isSSHFolder = false
     }
 
     /// Set when the last connect attempt stopped on a file that must be
@@ -1431,6 +1612,11 @@ public final class WorkspaceViewModel {
                     storeError = error.localizedDescription
                 }
             }
+            if let missing = SSHConfigAccess.missing(for: access.effective) {
+                disconnect()
+                ask(for: missing, of: access.effective)
+                return nil
+            }
             return OpenedFiles(profile: access.effective, tokens: access.tokens)
         case let .failure(needed):
             // The error view replaces the workspace, so the connection behind
@@ -1442,6 +1628,19 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// Reports what a connection linked to the SSH config file needs. A key
+    /// file chosen now is used in place of the one the file names.
+    private func ask(for missing: SSHConfigAccess.Missing, of profile: ConnectionProfile) {
+        switch missing {
+        case .folder(let path):
+            fileChoiceRequest = FileChoiceRequest(
+                profileID: profile.id, field: .sshKey, lastPath: path, isSSHFolder: true)
+        case .key(let path):
+            fileChoiceRequest = FileChoiceRequest(profileID: profile.id, field: .sshKey, lastPath: path)
+        }
+        errorMessage = missing.message(for: profile)
+    }
+
     /// Number of files the open connection holds access to.
     var heldFileAccessCount: Int { fileAccessTokens.count }
 
@@ -1450,6 +1649,7 @@ public final class WorkspaceViewModel {
     public func applyChosenFile(_ url: URL) async {
         guard let request = fileChoiceRequest,
               var profile = profiles.first(where: { $0.id == request.profileID }) else { return }
+        if request.isSSHFolder { return await connect(profile: profile) }
         do {
             let bookmark = try FileBookmark.make(for: url)
             profile[keyPath: request.field.path] = url.path
@@ -1481,7 +1681,7 @@ public final class WorkspaceViewModel {
         guard !isConnecting, !isResettingSample else { return false }
         isConnecting = true
         connectAttempt += 1
-        watchWhenConnectBegan = tunnelWatch
+        wasStopped = false
         errorMessage = nil
         fileChoiceRequest = nil
         return true
@@ -1509,6 +1709,8 @@ public final class WorkspaceViewModel {
         switch progress {
         case .unlockingKey: isUnlockingSSHKey = true
         case .unlockingKeyEnded: isUnlockingSSHKey = false
+        case .waitingForAgent: isWaitingForSSHAgent = true
+        case .waitingForAgentEnded: isWaitingForSSHAgent = false
         }
     }
 
@@ -1568,9 +1770,15 @@ public final class WorkspaceViewModel {
         return await Task.detached { StoredProfileSecrets.read(for: profile, using: reader) }.value
     }
 
-    /// Where `storedSecrets(of:)` reads; tests replace the Keychain with
-    /// items of their own, so no test writes to the login keychain.
+    /// Where `storedSecrets(of:)` reads. A test that connects gives it items
+    /// of its own and needs none in the login keychain.
     var secretReader: StoredProfileSecrets.Reader = StoredProfileSecrets.keychain
+
+    /// Removes what a saved connection may no longer use, false when an item
+    /// stays. A test gives one that refuses.
+    var secretRemover: ([KeychainService.SecretKind], UUID) -> Bool = {
+        KeychainService.deleteSecrets($0, profileID: $1)
+    }
 
     /// Stores the new password of an account for a saved connection the
     /// person chose; tests replace the Keychain here too.
@@ -1845,17 +2053,20 @@ public final class WorkspaceViewModel {
                 await old.tunnel?.close()
                 keyValueSession = nil
             }
-            var newSession = try await connectionManager.open(
-                config, profileID: profileID, protection: protection,
-                recordHistory: recordHistory, progress: sshProgressHandler()
-            )
+            let (manager, progress, typed) = (connectionManager, sshProgressHandler(), typedSSHSecrets)
+            var newSession = try await waiting {
+                try await manager.open(
+                    config, profileID: profileID, protection: protection,
+                    recordHistory: recordHistory, typed: typed, progress: progress
+                )
+            } closing: { await manager.close($0.id) }
             newSession.onDatabaseChanged = { [weak self] in
                 Task { @MainActor in self?.refreshAfterDatabaseChange() }
             }
             opened = newSession
             session = newSession
             graphSession = newSession
-            watchTunnel(newSession.tunnel, profileID: profileID)
+            watchTunnel(of: newSession)
             if let profileID { leftGraphProfiles.remove(profileID) }
             dropTabs()
             activeProfileID = profileID
@@ -1879,7 +2090,7 @@ public final class WorkspaceViewModel {
             catalog = nil
             objects = []
             listedDatabase = nil
-            errorMessage = error.localizedDescription
+            errorMessage = connectFailure(error)
             // The session opened before the schema read failed holds a
             // driver connection and, through SSH, a tunnel; nothing else
             // closes them once `session` is nil. The watch is already
@@ -1888,33 +2099,20 @@ public final class WorkspaceViewModel {
                 stopGraphWork(sessionID: opened.id, profileID: profileID)
                 await closeConnection(of: opened.id)
             }
- // A changed SSH host key is recoverable: offer to trust the
-            // new key and reconnect. Only saved profiles use SSH, so profileID
-            // is present.
-            if case let DriverError.sshHostKeyChanged(host, port, stored, presented) = error,
-               let profileID {
-                hostKeyChange = HostKeyChange(host: host, port: port, stored: stored, presented: presented)
-                retryProfileID = profileID
-            }
-            if let request = LegacyAlgorithmRequest(error: error), let profileID {
-                legacyAlgorithmRequest = request
-                retryProfileID = profileID
-            }
+            // Only saved profiles use SSH, so profileID is present.
+            if let profileID { askAboutSSH(error, profileID: profileID) }
         }
     }
 
- // MARK: - SSH host-key change
+    // MARK: - SSH host key
 
-    public struct HostKeyChange: Equatable, Sendable {
-        public let host: String
-        public let port: Int
-        public let stored: String
-        public let presented: String
-    }
-
-    /// Non-nil after a connect refused by a changed host key — drives the alert.
-    public private(set) var hostKeyChange: HostKeyChange?
+    /// Non-nil after a connect refused because of a new or a changed host
+    /// key, which drives the question.
+    public private(set) var hostKeyQuestion: SSHHostKeyQuestion?
     private var retryProfileID: UUID?
+
+    /// The connection that the open question about an SSH server is for.
+    var askedConnectionName: String? { profiles.first { $0.id == retryProfileID }?.name }
 
     /// Non-nil after a context-menu Truncate/Drop (`runDestructiveStatements`)
     /// fails — drives a one-off alert. Separate from `errorMessage` (a whole
@@ -1939,144 +2137,98 @@ public final class WorkspaceViewModel {
     /// Non-nil when an SQL file open attempt throws an error.
     public var fileOpenError: String?
 
-    /// Synchronous prefix of `trustChangedHostKeyAndReconnect()` — trusts the
-    /// key and dismisses the alert (`hostKeyChange = nil`) directly on the
-    /// button tap's call stack, before any `Task`, so the alert closes
-    /// instantly instead of sitting there until that Task's MainActor turn.
-    /// Returns the profile to reconnect to, or nil if there's nothing
-    /// pending (defensive — the alert wouldn't be showing otherwise).
-    public func admitTrustChangedHostKey() -> ConnectionProfile? {
-        guard let change = hostKeyChange, let profileID = retryProfileID,
+    /// Trusts the key of `question`, which the person saw and agreed to, and
+    /// closes it on the button tap's call stack, before any `Task`, so that it
+    /// does not stay open until that Task's turn. Returns the profile to
+    /// connect again.
+    public func admitHostKey(_ question: SSHHostKeyQuestion) -> ConnectionProfile? {
+        guard question == hostKeyQuestion, let profileID = retryProfileID,
               let profile = profiles.first(where: { $0.id == profileID }) else { return nil }
-        SSHTrust.trustHostKey(host: change.host, port: change.port, fingerprint: change.presented)
-        hostKeyChange = nil
+        SSHTrust.trust(question, in: tunnelKnownHosts)
+        hostKeyQuestion = nil
         retryProfileID = nil
         return profile
     }
 
-    /// Trusts the newly-presented host key and reconnects (user-confirmed).
-    public func trustChangedHostKeyAndReconnect() async {
-        guard let profile = admitTrustChangedHostKey() else { return }
-        await connect(profile: profile)
-    }
-
-    public func dismissHostKeyChange() {
-        hostKeyChange = nil
+    public func dismissHostKeyQuestion() {
+        hostKeyQuestion = nil
         retryProfileID = nil
+        typedSSHSecrets = SSHTypedSecrets()
     }
 
-    // MARK: - SSH tunnel that ended
+    // MARK: - SSH password or passphrase
 
-    /// The SSH tunnel of the active connection ended on its own: the
-    /// profile to reconnect to and the tunnel's reason.
-    public struct TunnelEnd: Equatable, Sendable {
-        public let profileID: UUID
-        public let message: String
+    /// Non-nil after a connect that needs a password or passphrase nobody
+    /// saved, or another than the one it tried.
+    private(set) var sshSecretQuestion: SSHSecretNeeded?
+    /// What the person has typed for the connect in progress. It is kept
+    /// from one question to the next, and forgotten once the connect
+    /// succeeds, fails for good or is given up.
+    @ObservationIgnored private var typedSSHSecrets = SSHTypedSecrets()
 
-        /// `SSHTunnelEnd.message` in the app's language; the English keys
-        /// are that message's text.
-        static func message(for end: SSHTunnelEnd) -> String {
-            switch end {
-            case .keepAliveUnanswered:
-                L("The SSH server stopped answering keepalive messages, so the connection was closed; reconnect to continue.")
-            case .connectionClosed:
-                L("The SSH server or the network closed the connection; reconnect to continue.")
-            }
-        }
+    /// Takes the answer to `question` and closes it as `admitHostKey` does.
+    /// Returns the profile to connect again.
+    func answer(_ question: SSHSecretNeeded, with secret: String) -> ConnectionProfile? {
+        guard question == sshSecretQuestion, let profileID = retryProfileID,
+              let profile = profiles.first(where: { $0.id == profileID }) else { return nil }
+        typedSSHSecrets.set(secret, for: question)
+        sshSecretQuestion = nil
+        retryProfileID = nil
+        return profile
     }
 
-    /// Non-nil once the active connection's SSH tunnel has ended on its
-    /// own, until the session is replaced or closed: the session stays up
-    /// to then, dead, so it drives the alert and, once that is closed, the
-    /// workspace's notice with a Reconnect button. The end of the tunnel
-    /// that was active when a running connect began skips the alert, since
-    /// that connect may still replace the session; the notice shows it if
-    /// the connect returns without doing so. The end of the tunnel the
-    /// connect itself opened gets the alert once the connect is over.
-    public internal(set) var tunnelEnd: TunnelEnd?
-    /// Whether the alert about `tunnelEnd` is up. It waits while a connect
-    /// runs: the alert's Reconnect starts a connect through
-    /// `beginConnect()`, which refuses one while another runs.
-    public var isTunnelEndAlertPresented: Bool { isTunnelEndAlertDue && !isConnecting }
-    /// `tunnelEnd` is to be shown by the alert rather than by the notice.
-    private var isTunnelEndAlertDue = false
-
-    /// The notice shows the end the alert no longer shows, and steps aside
-    /// while a connect runs.
-    public var showsTunnelEndNotice: Bool {
-        tunnelEnd != nil && !isTunnelEndAlertDue && !isConnecting
+    func dismissSSHSecretQuestion() {
+        sshSecretQuestion = nil
+        retryProfileID = nil
+        typedSSHSecrets = SSHTypedSecrets()
     }
 
-    /// The number of the watch on the active connection's tunnel; nil once
-    /// a connect starts replacing the session, and while no tunnel is
-    /// active. The session a connect replaces stays referenced while its
-    /// close is awaited, and its tunnel can end then, so whether a tunnel is
-    /// still a session's says nothing; only an end reported under this
-    /// number is the active connection's. A connect clears it only where it
-    /// replaces the session (`forgetTunnel`), not when it begins: a connect
-    /// can return before that point, as when the sample database cannot be
-    /// built, and the session it kept is then still watched.
-    private(set) var tunnelWatch: Int?
-    private var tunnelWatchCount = 0
-    /// `tunnelWatch` when the running connect began: the watch whose
-    /// session that connect may still replace. A watch the connect adds is
-    /// numbered higher.
-    private var watchWhenConnectBegan: Int?
+    func forgetTypedSSHSecrets() { typedSSHSecrets = SSHTypedSecrets() }
 
-    /// Watches the SSH tunnel of a connection that has just opened. A
-    /// tunnel does not reconnect, so once it ends every statement of the
-    /// connection fails; the alert says why and offers to reconnect, which
-    /// opens a new tunnel. The session itself is left as it is until then,
-    /// so open tabs and unsaved edits stay. The tunnel reports its end on
-    /// an event loop, so the report hops to the main queue. Only the watch
-    /// number is captured: the tunnel keeps its handlers.
-    func watchTunnel(_ tunnel: SSHTunnel?, profileID: UUID?) {
-        guard let tunnel, let profileID else { return }
-        tunnelWatchCount += 1
-        let watch = tunnelWatchCount
-        tunnelWatch = watch
-        tunnel.onEnd { [weak self] end in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    self?.tunnelEnded(end, watch: watch, profileID: profileID)
-                }
-            }
-        }
-    }
+    // MARK: - SSH tunnel
 
-    private func tunnelEnded(_ end: SSHTunnelEnd, watch: Int, profileID: UUID) {
-        guard watch == tunnelWatch else { return }
-        tunnelEnd = TunnelEnd(profileID: profileID, message: TunnelEnd.message(for: end))
-        // A connect that began while this tunnel was active may still
-        // replace its session, which drops this end; the notice shows it
-        // if that connect returns without replacing it. A tunnel the
-        // running connect opened belongs to the session it leaves, so its
-        // end is due for the alert, which shows once the connect is over.
-        isTunnelEndAlertDue = !(isConnecting && watch == watchWhenConnectBegan)
-    }
+    /// Follows the active connection's SSH tunnel; nil without one.
+    var tunnelWatch: TunnelWatch?
 
     /// The active session and its tunnel are being replaced or closed.
     private func forgetTunnel() {
+        tunnelWatch?.end()
         tunnelWatch = nil
-        tunnelEnd = nil
-        isTunnelEndAlertDue = false
     }
 
-    /// Closes the alert on the button tap's call stack, as
-    /// `admitTrustChangedHostKey` does, and returns the profile to
-    /// reconnect to. The end itself goes where a connect path replaces the
-    /// dead session (`forgetTunnel`). `openSampleDatabase` can return
-    /// before that point, when the sample file cannot be built, and the
-    /// end then stays, shown by the notice.
-    public func admitReconnectAfterTunnelEnd() -> ConnectionProfile? {
-        guard let ended = tunnelEnd else { return nil }
-        isTunnelEndAlertDue = false
-        return profiles.first { $0.id == ended.profileID }
+    /// Asks the person about `error`, which stopped the tries to bring the
+    /// tunnel back. False when there is nothing to ask.
+    func askAboutSSH(_ error: any Error) -> Bool {
+        guard let activeProfileID else { return false }
+        return askAboutSSH(error, profileID: activeProfileID)
     }
 
-    /// Cancel: the alert closes and the notice takes its place.
-    public func dismissTunnelEndAlert() {
-        isTunnelEndAlertDue = false
+    /// The same questions for every kind of database.
+    @discardableResult
+    private func askAboutSSH(_ error: any Error, profileID: UUID) -> Bool {
+        if let question = SSHHostKeyQuestion(error: error) {
+            hostKeyQuestion = question
+        } else if let request = LegacyAlgorithmRequest(error: error) {
+            legacyAlgorithmRequest = request
+        } else if let needed = error as? SSHSecretNeeded {
+            sshSecretQuestion = needed
+        } else {
+            typedSSHSecrets = SSHTypedSecrets()
+            return false
+        }
+        retryProfileID = profileID
+        return true
+    }
+
+    /// Goes on after the person agreed to what stopped `profile`'s SSH
+    /// connection: the open connection signs in again and keeps its tabs, and
+    /// one that never opened is opened.
+    func continueSSH(_ profile: ConnectionProfile) {
+        if let tunnelWatch, activeProfileID == profile.id {
+            tunnelWatch.answered(with: typedSSHSecrets)
+        } else {
+            Task { await connect(profile: profile) }
+        }
     }
 
     // MARK: - Failed statements
@@ -2087,6 +2239,10 @@ public final class WorkspaceViewModel {
     @ObservationIgnored weak var assistant: AIPanelController?
     @ObservationIgnored var showAssistant: (() -> Void)?
     @ObservationIgnored var showDetachedTab: ((String) -> Void)?
+    /// The screen whose Ask button is to open, asked for by the menu.
+    var askRequest: AskScreen?
+    /// What a link of an answer leads to, until its view has selected it.
+    var screenTarget: ScreenTarget?
 
     // MARK: - Outdated SSH algorithms
 
@@ -2123,7 +2279,9 @@ public final class WorkspaceViewModel {
             let sentence = isSHA1SignIn
                 ? L("This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only.")
                 : L("This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.")
-            return sentence + "\n\n\(host):\(port)\n" + L("Algorithm:") + " " + algorithms.joined(separator: ", ")
+            let server = SSHSecretNeeded.shown("\(host):\(port)")
+            let label: String = L("Algorithm:"), names: String = algorithms.joined(separator: ", ")
+            return "\(sentence)\n\n\(server)\n\(label) \(names)"
         }
     }
 
@@ -2132,7 +2290,7 @@ public final class WorkspaceViewModel {
     public private(set) var legacyAlgorithmRequest: LegacyAlgorithmRequest?
 
     /// Allows the algorithm for that server alone and closes the question
-    /// on the button tap's call stack, as `admitTrustChangedHostKey` does.
+    /// on the button tap's call stack, as `admitHostKey` does.
     /// Returns the profile to reconnect to.
     public func admitLegacyAlgorithms() -> ConnectionProfile? {
         guard let request = legacyAlgorithmRequest, let profileID = retryProfileID,
@@ -2146,23 +2304,29 @@ public final class WorkspaceViewModel {
     public func dismissLegacyAlgorithmRequest() {
         legacyAlgorithmRequest = nil
         retryProfileID = nil
+        typedSSHSecrets = SSHTypedSecrets()
     }
 
-    public func testConnection(_ config: ConnectionConfig) async -> ConnectionTestReport {
+    /// `typed` is what the person answered to an earlier report's `sshSecret`.
+    public func testConnection(
+        _ config: ConnectionConfig, typed: SSHTypedSecrets = SSHTypedSecrets()
+    ) async -> ConnectionTestReport {
         switch config.driver {
         case .mongodb, .qdrant, .elasticsearch:
-            return await testDataSourceConnection(config)
+            return await testDataSourceConnection(config, typed: typed)
         case .redis:
-            return await testKeyValueConnection(config)
+            return await testKeyValueConnection(config, typed: typed)
         default:
-            return await connectionManager.testReport(config)
+            return await connectionManager.testReport(config, typed: typed)
         }
     }
 
  /// `DataSourceDriver` sibling of `ConnectionManager.testReport`
     /// same tunnel → connect → ping breakdown reported through the same
     /// `ConnectionTestReport` type the sheet already renders generically.
-    private func testDataSourceConnection(_ config: ConnectionConfig) async -> ConnectionTestReport {
+    private func testDataSourceConnection(
+        _ config: ConnectionConfig, typed: SSHTypedSecrets
+    ) async -> ConnectionTestReport {
         guard let driverType = DataSourceRegistry.driverType(for: config.driver) else {
             return ConnectionTestReport(
                 steps: [], errorMessage: "Driver \(config.driver.rawValue) is not registered"
@@ -2176,11 +2340,11 @@ public final class WorkspaceViewModel {
         if config.ssh != nil {
             let started = clock.now
             do {
-                (effectiveConfig, tunnel) = try await prepareDataSourceEndpoint(config)
+                (effectiveConfig, tunnel) = try await openTunnel(config, typed: typed)
                 steps.append(.init(step: .tunnel, passed: true, seconds: Self.seconds(clock.now - started)))
             } catch {
                 steps.append(.init(step: .tunnel, passed: false, seconds: Self.seconds(clock.now - started)))
-                return ConnectionTestReport(steps: steps, errorMessage: error.localizedDescription)
+                return ConnectionTestReport(steps: steps, error: error)
             }
         } else {
             (effectiveConfig, tunnel) = (config, nil)
@@ -2193,8 +2357,7 @@ public final class WorkspaceViewModel {
             steps.append(.init(step: .connect, passed: true, seconds: Self.seconds(clock.now - connectStarted)))
         } catch {
             steps.append(.init(step: .connect, passed: false, seconds: Self.seconds(clock.now - connectStarted)))
-            await tunnel?.close()
-            return ConnectionTestReport(steps: steps, errorMessage: error.localizedDescription)
+            return ConnectionTestReport(steps: steps, errorMessage: await tunnel.close(after: error).localizedDescription)
         }
 
         let pingStarted = clock.now
@@ -2213,7 +2376,9 @@ public final class WorkspaceViewModel {
         return Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 
-    private func testKeyValueConnection(_ config: ConnectionConfig) async -> ConnectionTestReport {
+    private func testKeyValueConnection(
+        _ config: ConnectionConfig, typed: SSHTypedSecrets
+    ) async -> ConnectionTestReport {
         guard let driverType = KeyValueRegistry.driverType(for: config.driver) else {
             return ConnectionTestReport(
                 steps: [], errorMessage: "Driver \(config.driver.rawValue) is not registered"
@@ -2226,11 +2391,11 @@ public final class WorkspaceViewModel {
         if config.ssh != nil {
             let started = clock.now
             do {
-                (effectiveConfig, tunnel) = try await prepareKeyValueEndpoint(config)
+                (effectiveConfig, tunnel) = try await openTunnel(config, typed: typed)
                 steps.append(.init(step: .tunnel, passed: true, seconds: Self.seconds(clock.now - started)))
             } catch {
                 steps.append(.init(step: .tunnel, passed: false, seconds: Self.seconds(clock.now - started)))
-                return ConnectionTestReport(steps: steps, errorMessage: error.localizedDescription)
+                return ConnectionTestReport(steps: steps, error: error)
             }
         } else {
             (effectiveConfig, tunnel) = (config, nil)
@@ -2243,8 +2408,7 @@ public final class WorkspaceViewModel {
             steps.append(.init(step: .connect, passed: true, seconds: Self.seconds(clock.now - connectStarted)))
         } catch {
             steps.append(.init(step: .connect, passed: false, seconds: Self.seconds(clock.now - connectStarted)))
-            await tunnel?.close()
-            return ConnectionTestReport(steps: steps, errorMessage: error.localizedDescription)
+            return ConnectionTestReport(steps: steps, errorMessage: await tunnel.close(after: error).localizedDescription)
         }
 
         let pingStarted = clock.now
@@ -2353,7 +2517,7 @@ public final class WorkspaceViewModel {
 
     /// Nothing is read on a production connection, also when the open one was
     /// marked as production just now.
-    private var isSchemaReadOff: Bool { session?.isProduction == true || isProductionSession }
+    var isSchemaReadOff: Bool { session?.isProduction == true || isProductionSession }
 
     /// What the screens that work from the stored schema say about it.
     var schemaStatus: StoredSchemaStatus {
@@ -2440,6 +2604,7 @@ public final class WorkspaceViewModel {
     private func beginSchemaCheck(for session: Session) async {
         schemaCheck = nil
         schemaBaseline = nil
+        await reloadSchemaBaseline()
         guard intelligenceEntitled, session.profileID != nil, store != nil, harvestCoordinator != nil else { return }
         await reloadSchemaStatus()
         if session.isProduction {
@@ -2652,6 +2817,7 @@ public final class WorkspaceViewModel {
         storedSchema = nil
         schemaCheck = nil
         schemaBaseline = nil
+        (pinnedSchema, isBaselineUnreadable, schemaDrifts) = (nil, false, [])
         timelineStart = nil
         timelineObject = nil
         if let profileID { embeddingDrains.cancel(profileID: profileID, ownedBy: workspaceID) }
@@ -2814,11 +2980,20 @@ public final class WorkspaceViewModel {
         )
     }
 
-    /// Reveals an object by name in the sidebar/tabs — the Insight Panel's
-    /// jump-to-node target.
-    public func revealObject(named name: String) {
-        guard let object = objects.first(where: { $0.name == name }) else { return }
-        select(object)
+    /// Opens the table or view that a finding, the graph or an answer of the
+    /// assistant names, or says why it cannot.
+    func reveal(_ key: SchemaObjectKey) {
+        let named = objects.filter { $0.name == key.name && isOfProfileDatabase($0) }
+        if let object = named.first(where: { $0.database == key.database }) {
+            select(object)
+        } else if key.database == nil, let object = named.first {
+            // A query plan names its table without the schema.
+            if named.count == 1 { select(object) } else {
+                quickActionError = L("\(named.count) schemas have a table named “\(key.name)”, and the finding does not say which one it is about. Open it in the sidebar.")
+            }
+        } else {
+            quickActionError = L("“\(key.qualifiedName)” is not in this database any more, or the sidebar lists another database now. Refresh the schema to look again.")
+        }
     }
 
     /// Reveals the one table or view Graph Explorer shows, not another of
@@ -4066,8 +4241,16 @@ public final class WorkspaceViewModel {
 
     /// Stops its readings, which are on connections of their own.
     private func closeSchemaCompare() {
-        schemaCompare?.cancel()
+        schemaCompare?.close()
         schemaCompare = nil
+    }
+
+    /// The baseline of the open connection, while its tab is open.
+    private(set) var schemaBaselineScreen: SchemaBaselineModel?
+
+    private func closeSchemaBaseline() {
+        schemaBaselineScreen?.close()
+        schemaBaselineScreen = nil
     }
 
     public var processListSupported: Bool {
@@ -4262,7 +4445,14 @@ public final class WorkspaceViewModel {
 
     public func loadDataSourceUsers() async throws -> [DataSourceUserInfo] {
         guard let dataSourceSession else { throw DataSourceError.notConnected }
-        return try await dataSourceSession.connection.listUsers()
+        do {
+            let users = try await dataSourceSession.live.sending(isWrite: false) { try await $0.listUsers() }
+            toolScreens.accounts = ToolScreens.Accounts(list: users)
+            return users
+        } catch {
+            toolScreens.accounts = ToolScreens.Accounts(failure: error.localizedDescription)
+            throw error
+        }
     }
 
     /// Creates a user, asking first on a production connection. Returns an
@@ -4301,7 +4491,7 @@ public final class WorkspaceViewModel {
     }
 
     /// A new table is made in the database that is listed.
-    private func placed(_ design: TableDesign) -> TableDesign {
+    func placed(_ design: TableDesign) -> TableDesign {
         var design = design
         design.catalog = design.catalog ?? listedDatabase
         return design
@@ -4491,6 +4681,10 @@ public final class WorkspaceViewModel {
 
     /// What the New Table tab holds, while it is open.
     private(set) var newTableDraft: TableDesignDraft?
+    /// What the Users tab lists.
+    let usersModel = DatabaseUsersModel()
+    /// What the other tools have on the screen.
+    @ObservationIgnored var toolScreens = ToolScreens()
     /// Asks before unsaved work is lost; a test answers here instead.
     @ObservationIgnored var askAboutUnsavedWork: UnsavedWork.Asker = UnsavedWorkAlert.ask
 
@@ -4568,10 +4762,12 @@ public final class WorkspaceViewModel {
             if kind == .importCSV { csvImport = makeCSVImport() }
             if kind == .processes { processes = makeProcessList() }
             if kind == .compareSchemas { schemaCompare = makeSchemaCompare() }
+            if kind == .schemaBaseline { schemaBaselineScreen = makeSchemaBaselineScreen() }
             if kind == .statements { statements = session.map(makeStatementList) }
             tabs.append(.tool(kind))
         }
-        activeTabID = tabID
+        // In a pane as well, it would be two views with a selection each.
+        if detachedTabIDs.contains(tabID) { showDetachedTab?(tabID) } else { activeTabID = tabID }
     }
 
     private func makeCSVImport() -> ImportCSVModel {
@@ -4770,6 +4966,8 @@ public final class WorkspaceViewModel {
             closeProcessList()
         case .tool(.compareSchemas):
             closeSchemaCompare()
+        case .tool(.schemaBaseline):
+            closeSchemaBaseline()
         case .tool(.statements):
             closeStatementList()
         case .diagram(let state):
@@ -4783,7 +4981,9 @@ public final class WorkspaceViewModel {
             state.close()
         case .alterTable(let draft):
             forgetUnlessHeld(draft)
-        case .tool, .mermaidDiagram:
+        case .tool(let kind):
+            toolScreens.forget(kind)
+        case .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
             state.cancel()
@@ -4820,8 +5020,13 @@ public final class WorkspaceViewModel {
         focusedGroupID = ""
         newTableDraft = nil
         csvImport = nil
+        toolScreens = ToolScreens()
+        // Until the tab loads again, it would show the accounts of the
+        // connection before.
+        usersModel.load(from: nil)
         closeProcessList()
         closeSchemaCompare()
+        closeSchemaBaseline()
         closeStatementList()
     }
 
@@ -4901,7 +5106,7 @@ public final class WorkspaceViewModel {
     /// of the store so the app relaunches at once. A text from a server stays
     /// out until it was changed.
     static func storeKeepsText(of document: EditorDocument) -> Bool {
-        if document.holdsServerText, document.text == document.initialText { return false }
+        if document.showsServerText { return false }
         return document.fileURL == nil && document.text.utf8.count <= 512 * 1024
     }
 
@@ -5141,50 +5346,9 @@ public final class WorkspaceViewModel {
         return nil
     }
 
- /// Snapshot of the active editor tab for the AI `read_current_tab` tool.
-    public func activeTabSnapshot() -> ActiveTabSnapshot? {
-        guard let tab = activeTab else { return nil }
-        switch tab {
-        case .editor(let document):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: document.title,
-                text: document.text,
-                cursorLocation: document.cursorLocation,
-                selectedRange: document.selectedRange,
-                pane: paneNumber(of: focusedGroupID)
-            )
-        case .mongoShell(let state):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: state.title,
-                text: state.text,
-                cursorLocation: state.text.count,
-                selectedRange: NSRange(location: state.text.count, length: 0),
-                pane: paneNumber(of: focusedGroupID)
-            )
-        case .qdrantQuery(let state):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: state.title,
-                text: state.rawJSON,
-                cursorLocation: state.rawJSON.count,
-                selectedRange: NSRange(location: state.rawJSON.count, length: 0),
-                pane: paneNumber(of: focusedGroupID)
-            )
-        case .elasticsearchQuery(let state):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: state.title,
-                text: state.rawJSON,
-                cursorLocation: state.rawJSON.count,
-                selectedRange: NSRange(location: state.rawJSON.count, length: 0),
-                pane: paneNumber(of: focusedGroupID)
-            )
-        default:
-            return nil
-        }
-    }
+    /// The text of the active tab when that is a query, for the tools of the
+    /// assistant that write into it.
+    public func activeTabSnapshot() -> ActiveTabSnapshot? { activeTab.flatMap { givenSnapshot(of: $0) } }
 
     /// Panes in the order the UI numbers them: rows top→bottom, groups within a
  /// row left→right, so pane 1 is the top(-left) one.
@@ -5204,30 +5368,13 @@ public final class WorkspaceViewModel {
         guard !ordered.isEmpty else { return nil }
         let panes: [OpenTabsSnapshot.Pane] = ordered.enumerated().compactMap { index, group in
             guard let tab = tab(for: group.activeTabID ?? "") else { return nil }
-            let kind: String
-            var sql: String?
-            switch tab {
-            case .editor(let document): kind = "editor"; sql = document.text
-            case .table: kind = "table"
-            case .tool: kind = "tool"
-            case .alterTable: kind = "table"
-            case .collection: kind = "collection"
-            case .mongoShell: kind = "mongoShell"
-            case .qdrantQuery(let state): kind = "qdrantQuery"; sql = state.rawJSON
-            case .elasticsearchQuery(let state): kind = "elasticsearchQuery"; sql = state.rawJSON
-            case .dynamoDBQuery: kind = "dynamoDBQuery"
-            case .mermaidDiagram: kind = "mermaidDiagram"
-            case .diagram: kind = "diagram"
-            case .object: kind = "object"
-            case .chart: kind = "chart"
-            }
             return OpenTabsSnapshot.Pane(
                 id: tab.id,
                 number: index + 1,
                 focused: group.id == focusedGroupID,
-                kind: kind,
+                kind: tab.kindName,
                 title: tab.title,
-                sql: sql
+                sql: (givenSnapshot(of: tab)?.text).map { withoutSecrets($0) }
             )
         }
         return OpenTabsSnapshot(panes: panes)
@@ -5245,34 +5392,18 @@ public final class WorkspaceViewModel {
                 tabIDs: group.tabIDs
             )
         }
-        let tabInfos = tabs.map { tab -> UIGraphSnapshot.Tab in
-            let kind: String
-            switch tab {
-            case .editor: kind = "editor"
-            case .table: kind = "table"
-            case .tool: kind = "tool"
-            case .alterTable: kind = "alterTable"
-            case .collection: kind = "collection"
-            case .mongoShell: kind = "mongoShell"
-            case .qdrantQuery: kind = "qdrantQuery"
-            case .elasticsearchQuery: kind = "elasticsearchQuery"
-            case .dynamoDBQuery: kind = "dynamoDBQuery"
-            case .mermaidDiagram: kind = "mermaidDiagram"
-            case .diagram: kind = "diagram"
-            case .object: kind = "object"
-            case .chart: kind = "chart"
-            }
-            return UIGraphSnapshot.Tab(id: tab.id, kind: kind, title: tab.title)
-        }
+        let tabInfos = tabs.map { UIGraphSnapshot.Tab(id: $0.id, kind: $0.kindName, title: $0.title) }
         return UIGraphSnapshot(panes: panes, tabs: tabInfos, activeTabID: activeTabID)
     }
 
     /// Statements for the AI `run_tab_statements`/`explain_query` tools, mapping
  /// the tool's "all"/"selection"/"cursor" onto `EditorDocument.RunMode`.
-    /// Throws when the text cannot be cut into statements.
+    /// Throws when the text cannot be cut into statements, and for those that
+    /// only the user can run.
     public func activeEditorStatements(for which: String) throws -> [String] {
         switch activeTab {
         case .editor(let document):
+            if document.showsServerText { throw ServerStatementForUser() }
             let mode: EditorDocument.RunMode
             switch which {
             case "selection": mode = .current(selection: document.selectedRange)
@@ -5884,9 +6015,10 @@ public final class WorkspaceViewModel {
         fileAccessTokens = opened.tokens
         let config = secrets.config(for: opened.profile)
         do {
-            let (effectiveConfig, tunnel) = try await prepareDataSourceEndpoint(config)
+            let (effectiveConfig, tunnel) = try await openTunnel(config, typed: typedSSHSecrets)
             do {
-                let connection = try await driverType.init().connect(effectiveConfig)
+                let openAnother: DataSourceSession.OpenAnother = { try await driverType.init().connect(effectiveConfig) }
+                let connection = try await waiting { try await openAnother() } closing: { await $0.close() }
                 let newSession = DataSourceSession(
                     profileID: profile.id,
                     protection: profile.protection,
@@ -5896,22 +6028,20 @@ public final class WorkspaceViewModel {
                     driverDisplayName: driverType.displayName,
                     displayName: profile.name,
                     tunnel: tunnel,
-                    openAnother: { try await driverType.init().connect(effectiveConfig) }
+                    openAnother: openAnother
                 )
-                if let identifying = connection as? any ServerSessionIdentifying {
-                    await OwnServerSessions.shared.register(
-                        identifying, role: .main, sessionID: newSession.id, profileID: profile.id
-                    )
-                }
+                await newSession.register(connection)
                 dataSourceSession = newSession
-                watchTunnel(tunnel, profileID: profile.id)
+                watchTunnel(tunnel, suspend: { newSession.live.suspend(); return SessionLoss() }) { [weak self] in
+                    try await newSession.reopen()
+                    await self?.operationMonitor?.abandon()
+                }
                 activeProfileID = profile.id
                 tightenOpenSession()
                 selectedCollectionID = nil
                 try await refreshCollections()
             } catch {
-                await tunnel?.close()
-                throw error
+                throw await tunnel.close(after: error)
             }
         } catch {
             forgetTunnel()
@@ -5919,30 +6049,20 @@ public final class WorkspaceViewModel {
             activeProfileID = nil
             collections = []
             fileAccessTokens = []
-            errorMessage = error.localizedDescription
-            if let request = LegacyAlgorithmRequest(error: error) {
-                legacyAlgorithmRequest = request
-                retryProfileID = profile.id
-            }
+            errorMessage = connectFailure(error)
+            askAboutSSH(error, profileID: profile.id)
         }
     }
 
-    /// SSH tunnel setup for a Mongo/Qdrant/Elasticsearch config — mirrors
-    /// `Session.prepareEndpoint` (BerryCore), duplicated here because
-    /// `DataSourceDriver` has no `ConnectionManager` equivalent to share it
- /// through.
-    private func prepareDataSourceEndpoint(
-        _ config: ConnectionConfig
+    /// Opens the SSH tunnel of a config whose driver `ConnectionManager` does
+    /// not open.
+    private func openTunnel(
+        _ config: ConnectionConfig, typed: SSHTypedSecrets
     ) async throws -> (ConnectionConfig, SSHTunnel?) {
-        guard let ssh = config.ssh else { return (config, nil) }
-        guard let targetHost = config.host else {
-            throw DataSourceError.connectionFailed("Missing host")
-        }
-        let targetPort = config.port ?? (config.driver == .qdrant ? 6333 : config.driver == .elasticsearch ? 9200 : 27017)
-        let tunnel = try await SSHTunnel.open(
-            ssh, targetHost: targetHost, targetPort: targetPort, knownHosts: tunnelKnownHosts ?? .standard(),
-            progress: sshProgressHandler())
-        return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
+        let (knownHosts, progress) = (tunnelKnownHosts, sshProgressHandler())
+        return try await waiting {
+            try await config.openingTunnel(knownHosts: knownHosts, typed: typed, progress: progress)
+        } closing: { opened in await opened.1?.close() }
     }
 
     /// Read-path failure when no key-value session is active — separate from
@@ -5983,10 +6103,11 @@ public final class WorkspaceViewModel {
         fileAccessTokens = opened.tokens
         let config = secrets.config(for: opened.profile)
         do {
-            let (effectiveConfig, tunnel) = try await prepareKeyValueEndpoint(config)
+            let (effectiveConfig, tunnel) = try await openTunnel(config, typed: typedSSHSecrets)
             do {
-                let connection = try await driverType.init().connect(effectiveConfig)
-                keyValueSession = KeyValueSession(
+                let connect: KeyValueSession.Connect = { try await driverType.init().connect(effectiveConfig) }
+                let connection = try await waiting { try await connect() } closing: { await $0.close() }
+                let opened = KeyValueSession(
                     profileID: profile.id,
                     protection: profile.protection,
                     connection: connection,
@@ -5994,41 +6115,27 @@ public final class WorkspaceViewModel {
                     driverDisplayName: driverType.displayName,
                     displayName: profile.name,
                     database: effectiveConfig.database.flatMap(Int.init) ?? 0,
-                    tunnel: tunnel
+                    tunnel: tunnel,
+                    connect: connect
                 )
-                watchTunnel(tunnel, profileID: profile.id)
+                keyValueSession = opened
+                watchTunnel(tunnel, suspend: { opened.live.suspend(); return SessionLoss() }) { [weak self] in
+                    try await opened.reopen()
+                    self?.keyWorkspace?.server.goOnAfterLoss()
+                }
                 activeProfileID = profile.id
                 tightenOpenSession()
             } catch {
-                await tunnel?.close()
-                throw error
+                throw await tunnel.close(after: error)
             }
         } catch {
             forgetTunnel()
             keyValueSession = nil
             activeProfileID = nil
             fileAccessTokens = []
-            errorMessage = error.localizedDescription
-            if let request = LegacyAlgorithmRequest(error: error) {
-                legacyAlgorithmRequest = request
-                retryProfileID = profile.id
-            }
+            errorMessage = connectFailure(error)
+            askAboutSSH(error, profileID: profile.id)
         }
-    }
-
-    /// SSH tunnel setup for a Redis config — mirrors `prepareDataSourceEndpoint`.
-    private func prepareKeyValueEndpoint(
-        _ config: ConnectionConfig
-    ) async throws -> (ConnectionConfig, SSHTunnel?) {
-        guard let ssh = config.ssh else { return (config, nil) }
-        guard let targetHost = config.host else {
-            throw DataSourceError.connectionFailed("Missing host")
-        }
-        let targetPort = config.port ?? 6379
-        let tunnel = try await SSHTunnel.open(
-            ssh, targetHost: targetHost, targetPort: targetPort, knownHosts: tunnelKnownHosts ?? .standard(),
-            progress: sshProgressHandler())
-        return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }
 
     // MARK: - Key-value: browse & write
@@ -6037,21 +6144,24 @@ public final class WorkspaceViewModel {
     /// fresh scan.
     public func scanKeys(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
         guard let keyValueSession else { throw KeyValueViewModelError.noConnection }
-        return try await keyValueSession.connection.scan(pattern: pattern, cursor: cursor)
+        return try await keyValueSession.live.sending(isWrite: false) {
+            try await $0.scan(pattern: pattern, cursor: cursor)
+        }
     }
 
     /// The part of a value that `next` of the part before asks for; nil asks
     /// for the first.
     func keyValuePage(_ key: KeyValueBytes, after next: String? = nil) async throws -> KeyValuePage {
         guard let keyValueSession else { throw KeyValueViewModelError.noConnection }
-        return try await keyValueSession.connection.page(key, after: next)
+        return try await keyValueSession.live.sending(isWrite: false) { try await $0.page(key, after: next) }
     }
 
     private func makeKeyWorkspace(for session: KeyValueSession) -> KeyValueWorkspace {
         KeyValueWorkspace(browser: makeKeyBrowser(for: session), channels: KeyChannelAccess(
             open: { try await session.connection.openChannel(database: $0, timeLimit: $1) },
             authorize: { await KeyValueWriteGate.authorize($0, on: session, presenter: QueryService.writePrompter) },
-            send: { try await KeyValueWriteGate.send($0, through: $1, of: session, authorization: $2) }
+            send: { try await KeyValueWriteGate.send($0, through: $1, of: session, authorization: $2) },
+            line: { session.live.line }
         ))
     }
 
@@ -6066,8 +6176,10 @@ public final class WorkspaceViewModel {
                 guard let self else { throw KeyValueViewModelError.noConnection }
                 return try await keyValuePage(key, after: next)
             },
-            ttl: { key in try await session.connection.ttl(key) },
-            memory: { keys in try await session.connection.memoryUsage(of: keys) },
+            ttl: { key in try await session.live.sending(isWrite: false) { try await $0.ttl(key) } },
+            memory: { keys in
+                try await session.live.sending(isWrite: false) { try await $0.memoryUsage(of: keys) }
+            },
             write: { [weak self] change in
                 guard let self else { throw KeyValueViewModelError.noConnection }
                 try await runKeyValueWrite(change, presenter: QueryService.writePrompter)
@@ -6088,7 +6200,7 @@ public final class WorkspaceViewModel {
             finishedKeyValueSwitches += 1
         }
         do {
-            try await keyValueSession.connection.selectDatabase(index)
+            try await keyValueSession.selectDatabase(index)
             keyValueDatabase = index
             return nil
         } catch {
@@ -6131,7 +6243,9 @@ public final class WorkspaceViewModel {
     /// `refreshObjects()`).
     public func refreshCollections() async throws {
         guard let dataSourceSession else { return }
-        collections = try await dataSourceSession.connection.listCollections()
+        collections = try await dataSourceSession.live.sending(isWrite: false) {
+            try await $0.listCollections()
+        }
     }
 
     // MARK: - NoSQL/vector: tabs
@@ -6147,10 +6261,7 @@ public final class WorkspaceViewModel {
             activeTabID = tabID
             return
         }
-        let state = CollectionTabState(
-            ref: ref, kind: dataSourceSession.kind, connection: dataSourceSession.connection,
-            stopRead: { await dataSourceSession.stopRead(tagged: $0) }
-        )
+        let state = CollectionTabState(ref: ref, session: dataSourceSession)
         state.run()
         tabs.append(.collection(state))
         activeTabID = tabID
@@ -6458,11 +6569,16 @@ enum DestructiveStatementRunner {
     ) async -> DataSourceWriteOutcome {
         do {
             try await TransactionScope.checkDrops(statements, on: session)
+            // A temporary table can hide the one with the same name, and is
+            // gone with its connection.
+            let connection = session.tieRun()
+            defer { connection.end() }
             // One approval for the whole batch, as `EditorDocument` asks for a run.
             guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else {
                 return .cancelled
             }
             defer { authorization.finish() }
+            try connection.requirePresent()
             try await TransactionScope.runDrops(statements, on: session, authorization: authorization)
             return .succeeded
         } catch DriverError.cancelled {
@@ -6494,6 +6610,9 @@ public struct DataSourceBatchOutcome: Sendable, Equatable {
     public let outcome: DataSourceWriteOutcome
     /// Why it failed: not because of the change.
     let isConnectionLost: Bool
+    /// The change was sent and never answered. Through an SSH tunnel the
+    /// connection comes back by itself, so `isConnectionLost` is false there.
+    var isUnanswered = false
 
     public init(succeeded: Int, affected: Int = 0, outcome: DataSourceWriteOutcome, isConnectionLost: Bool = false) {
         self.succeeded = succeeded

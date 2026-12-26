@@ -28,8 +28,16 @@ struct PostgresTableOptionsTests {
         #expect(collation("i", "C", "C", "de") == "ICU de, C" && collation("b", "C", "C", "C.UTF-8") == "builtin C.UTF-8, C")
     }
 
+    @Test func aPartitionedTableTellsItsKey() {
+        var relation = PostgresCatalog.Relation(oid: 1, schema: "s", name: "r", kind: "p")
+        relation.partitionKey = "RANGE (at)"
+        #expect(PostgresIntrospector.options(of: relation) == ["PARTITION BY RANGE (at)"])
+    }
+
     @Test func howATableIsStoredIsNoOption() {
-        #expect(options("r", ["fillfactor=70"]).isEmpty && options("m", ["fillfactor=70"]).isEmpty)
+        #expect(options("r", ["fillfactor=70"]).isEmpty)
+        // That it is a materialized view is one, since it is listed as a view.
+        #expect(options("m", ["fillfactor=70"]) == ["MATERIALIZED"])
         #expect(options("r", isUnlogged: true, isSecured: true) == ["UNLOGGED", "ROW LEVEL SECURITY"])
     }
 }
@@ -67,7 +75,7 @@ struct PostgresTableRulesTests {
                 "COMMENT ON COLUMN t.x IS 'it''s'",
                 "CREATE INDEX parts ON t (lower(x) text_pattern_ops, y DESC, z NULLS FIRST, x COLLATE \"POSIX\") INCLUDE (id) WHERE z > 1",
                 "CREATE VIEW checked WITH (security_barrier = on) AS SELECT id FROM t WHERE id > 1 WITH CASCADED CHECK OPTION",
-                "ALTER TABLE p ENABLE ROW LEVEL SECURITY",
+                "ALTER TABLE p ENABLE ROW LEVEL SECURITY", "CREATE TABLE parted (at date) PARTITION BY RANGE (at)",
                 "CREATE VIEW v AS SELECT id FROM t", "CREATE MATERIALIZED VIEW m AS SELECT id FROM t",
             ])
             let introspector = PostgresIntrospector(connection: connection)
@@ -78,6 +86,8 @@ struct PostgresTableRulesTests {
             #expect(all[ref("v")]?.options == nil && all[ref("t")]?.options == nil && all[ref("p")]?.options == ["ROW LEVEL SECURITY"])
             let checked = try await introspector.tableRules([ref("checked")])
             #expect(checked[ref("checked")]?.options == ["check_option=cascaded", "security_barrier=true"])
+            let parted = try await introspector.tableRules([ref("parted")])
+            #expect(parted[ref("parted")]?.options == ["PARTITION BY RANGE (at)"])
 
             let facts = try await introspector.catalogFacts(scope: .allUserSchemas)
             #expect(facts.database == server.database && facts.collation?.isEmpty == false && facts.seesEverything)

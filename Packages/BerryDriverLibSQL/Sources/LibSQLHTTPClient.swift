@@ -664,6 +664,10 @@ final class LibSQLHTTPClient: Sendable {
         fields.code = payload.code
         fields.place = place(in: payload.message)
         let rawCode = payload.code?.uppercased() ?? ""
+        if rawCode == "TRANSACTION_TIMEOUT" {
+            fields.isStop = true
+            return .queryFailed(message: transactionTimeLimit, code: nil, fields: fields)
+        }
         let lowerMsg = payload.message.lowercased()
         if rawCode.contains("READONLY")
             || lowerMsg.contains("readonly")
@@ -676,6 +680,14 @@ final class LibSQLHTTPClient: Sendable {
         }
         return .queryFailed(message: payload.message, code: nil, fields: fields)
     }
+
+    /// sqld lets a transaction hold the write lock for 5 seconds. It ends one
+    /// that is older once another connection waits to write, and answers its
+    /// next statement with "Transaction timed out" (`TXN_TIMEOUT` and `acquire`
+    /// in https://github.com/tursodatabase/libsql/tree/libsql-server-v0.24.33/libsql-server/src/connection).
+    /// A server can be set to another limit.
+    static let transactionTimeLimit = "The server rolled back the transaction: it was open for longer than the server allows, "
+        + "usually 5 seconds, while another connection waited to write. Do less in one transaction, or send more rows with each statement."
 
     static func isStreamError(code: String?, message: String) -> Bool {
         if isStreamExpiredError(code: code, message: message) {

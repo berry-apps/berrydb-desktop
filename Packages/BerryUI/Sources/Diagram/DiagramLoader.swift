@@ -286,7 +286,7 @@ final class DiagramLoader {
 
         func details(of tables: [TableRef]) async throws -> [TableDetail] {
             let details = try await reader.read(for: session, database: database) { try await $0.tableDetails(tables) }
-            return [.sqlite, .libsql].contains(session.config.driver) ? details.map(DiagramModelBuilder.markingRowID) : details
+            return [.sqlite, .libsql].contains(session.config.driver) ? details.map { $0.markingRowID() } : details
         }
 
         /// Why a table that a key names has no columns. MySQL and MariaDB name

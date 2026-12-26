@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import Synchronization
@@ -447,6 +448,63 @@ struct MCPProjectsSettingsModelTests {
         try store.saveMCPProject(project, sealingKey: sealingKey, previousKey: previousKey)
         box.data = sealingKey.withUnsafeBytes { Data($0) }
         return project
+    }
+
+    /// A stored project shares nothing until a person ticks it, and no longer
+    /// shares once another process edited the row.
+    @Test func theTextsOfASchemaAreSharedOnlyOnceTicked() throws {
+        let (store, orders, _) = try makeStore()
+        let box = KeyBox()
+        let seeded = try seedSealedProject(store, box, profiles: [MCPProfileAccess(profileID: orders.id)])
+        let model = makeModel(store, box)
+        var draft = try #require(model.draft(for: seeded.id))
+        #expect(draft.access[orders.id]?.sharesTexts == false)
+        draft.access[orders.id]?.sharesTexts = true
+        #expect(model.save(draft))
+        func shared() throws -> Set<UUID> {
+            try #require(try store.verifiedMCPProject(id: seeded.id, key: box.keyStore.load())).sharedTextProfileIDs
+        }
+        #expect(try shared() == [orders.id])
+        #expect(model.draft(for: seeded.id)?.access[orders.id]?.sharesTexts == true)
+
+        try store.executeForTesting(#"UPDATE mcp_project_profile SET redactedColumnsJSON = '["x"]'"#)
+        #expect(try shared().isEmpty)
+        #expect(model.draft(for: seeded.id)?.access[orders.id]?.sharesTexts == false)
+    }
+
+    /// The end of the connections, where the sharing of texts is.
+    @Test(.enabled(if: ViewSnapshot.folder != nil))
+    func picturesOfTheSharingOfTexts() async throws {
+        let (store, orders, _) = try makeStore()
+        let reporting = ConnectionProfile(driverID: "sqlserver", name: "Reporting")
+        try store.save(reporting)
+        let box = KeyBox()
+        let seeded = try seedSealedProject(store, box, profiles: [
+            MCPProfileAccess(profileID: orders.id, sharesTexts: true),
+            MCPProfileAccess(profileID: reporting.id, sharesTexts: true),
+        ])
+        // Another server than the one the settings were saved for.
+        try store.executeForTesting("UPDATE connection_profile SET host = 'other' WHERE id = ?", arguments: [reporting.id])
+        let model = makeModel(store, box)
+        let draft = try #require(model.draft(for: seeded.id))
+        func scrollView(in view: NSView) -> NSScrollView? {
+            (view as? NSScrollView) ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+        }
+        for (name, offset) in [("top", CGFloat(0)), ("middle", 260), ("low", 520)] {
+            try await ViewSnapshot.write("mcp-schema-texts-\(name)", size: CGSize(width: 540, height: 500), prepare: { root in
+                let scroll = try #require(scrollView(in: root))
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: offset))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }, MCPProjectEditorSheet(model: model, draft: draft, isNew: false))
+        }
+    }
+
+    @Test func onlyRelationalConnectionsHaveTextsToShare() {
+        func hasTexts(_ driver: String) -> Bool {
+            MCPProjectsSettingsModel.hasSchemaTexts(ConnectionProfile(driverID: driver, name: "x"))
+        }
+        #expect(["postgres", "mysql", "sqlite", "libsql", "sqlserver"].allSatisfy(hasTexts))
+        #expect(!["dynamodb", "mongodb", "redis", "unheard"].contains(where: hasTexts))
     }
 
     /// Another process removes a redacted column from one row in the store

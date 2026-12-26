@@ -1101,12 +1101,39 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
                 throw unread.reported
             }
         }
-        return try steps.run(
+        if !steps.binding.isEmpty, let plan = try noting({ try planForValues(steps, on: dbproc) }) { return plan }
+        // What the server refused there says nothing about the next request.
+        SQLServerErrorBox.shared.clearNotes(dbproc: dbproc)
+        var plan = try steps.run(
             command: { batch in try noting { try switchOption(dbproc, batch) } },
             query: { statement in
                 try noting { try readPlan(dbproc, statement, binding: steps.binding, format: steps.format) }
             }
         )
+        plan.leavesOutValues = !steps.binding.isEmpty
+        return plan
+    }
+
+    /// The plan for the values of `steps`, which a session that answers with
+    /// plans does not give (`SQLServerCall.planned`). Nil when the server
+    /// refuses it, mostly because the login lacks VIEW SERVER STATE
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-text-query-plan-transact-sql#permissions).
+    /// An error in the statement comes again with the plan for any value.
+    private static func planForValues(_ steps: PlanSteps, on dbproc: OpaquePointer) throws -> RawPlan? {
+        let mark = UUID().uuidString
+        do {
+            let (columns, rows) = try readResult(
+                dbproc, SQLServerCall.compiled(steps.plan, mark: mark), binding: steps.binding
+            )
+            guard rows.count == 1, case .text(let xml)? = rows[0].first, isWholePlan(xml),
+                  let own = SQLServerCall.ownPlan(in: xml, mark: mark)
+            else { return nil }
+            return RawPlan(format: steps.format, columns: columns, rows: [[.text(own)]])
+        } catch DriverError.queryFailed {
+            // Asking again would wait for the same lock.
+            if SQLServerErrorBox.shared.takeNote(.lockTimeout, dbproc: dbproc) { throw PlanBlockedByLock() }
+            return nil
+        }
     }
 
     /// Runs a `SET` that must not be taken for done when it was not. A
@@ -1153,11 +1180,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     /// The first result set of `sql`. The others are read past.
     private static func readResult(
-        _ dbproc: OpaquePointer, _ sql: String, textSize: SQLServerTextSize = .whole, cutsValues: Bool = false
+        _ dbproc: OpaquePointer, _ sql: String, binding: [TypedParameter] = [], textSize: SQLServerTextSize = .whole,
+        cutsValues: Bool = false
     ) throws -> (columns: [ColumnMeta], rows: [[BerryValue]]) {
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
-        dbcmd(dbproc, sql)
-        guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
+        guard SQLServerCall.send(sql, binding: binding, on: dbproc) == SUCCEED else { throw failure(dbproc) }
         switch dbresults(dbproc) {
         case SUCCEED: break
         case NO_MORE_RESULTS: throw currentError(dbproc)

@@ -297,10 +297,30 @@ public struct ImportSQLSheet: View {
             }
             if let error = report.transactionError { return writeFailureMessage(error) }
             if let error = report.readError { return scriptFailureMessage(error) }
-            if let failure = report.stoppedBy { return text(failure) }
+            if let failure = report.stoppedBy {
+                let note = ImportSQLSheet.lostConnectionNote(report)
+                return [text(failure), note].compactMap(\.self).joined(separator: "\n")
+            }
             let shown = [report.failures.first, report.refusedCommit].compactMap(\.self).map(text)
             return shown.isEmpty ? nil : shown.joined(separator: "\n")
         }
+    }
+
+    /// How far a file came whose connection was lost, nil for any other end.
+    nonisolated static func lostConnectionNote(
+        _ report: SQLScriptRunner.Report, bundle: Bundle = berryModuleBundle
+    ) -> String? {
+        guard report.lostConnection else { return nil }
+        guard let line = report.lastLine else {
+            return String(
+                localized: "The connection was lost before the server confirmed a statement, and the rest of the file was not run.",
+                bundle: bundle
+            )
+        }
+        return String(
+            localized: "The connection was lost, and the rest of the file was not run. The last statement that the server confirmed starts at line \(line).",
+            bundle: bundle
+        )
     }
 
     /// What a wrapped import that failed left in the database, added to its

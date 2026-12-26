@@ -68,6 +68,21 @@ public final class SessionStateTracker: @unchecked Sendable {
         /// and that `State` leaves out, such as `SET enable_seqscan = off`.
         /// The rows a statement reads stay the same.
         case changesSettings
+        /// The name of a setting that is no longer what a new connection
+        /// has, for telling the user what a lost connection took with it.
+        case namesSetting(String)
+        /// The setting is again what a new connection has.
+        case forgetsSetting(String)
+        /// Every setting is.
+        case forgetsSettings
+        /// A backup that BerryDB made has kept a setting in a variable, to
+        /// put it back at its end.
+        case keepsSetting(in: String)
+        /// It gives the setting the value that the variable holds.
+        case putsBackSetting(String, from: String)
+        /// Something without a name of its own ends with the connection, such
+        /// as a temporary table, a prepared statement or a lock.
+        case holdsUnnamedState
         case beginsTransaction
         case endsTransaction
         case turnsAutocommitOff
@@ -138,6 +153,12 @@ public final class SessionStateTracker: @unchecked Sendable {
     private var holdingMoreThanDatabase: Set<UUID> = []
     /// Sessions with a changed setting other than `names`.
     private var withChangedSettings: Set<UUID> = []
+    /// The names of the settings changed on each session, in order.
+    private var settingNames: [UUID: [String]] = [:]
+    /// `settingNames` as they were at `Effect.keepsSetting`, by variable.
+    private var keptNames: [UUID: [String: [String]]] = [:]
+    /// Sessions that hold something `settingNames` has no name for.
+    private var withUnnamedState: Set<UUID> = []
     /// The last `SET NAMES utf8mb4` of each session that ran one.
     private var names: [UUID: String] = [:]
     /// The savepoints of each session's open transaction, in their own case:
@@ -212,7 +233,7 @@ public final class SessionStateTracker: @unchecked Sendable {
             record(Self.effects(of: sql, driver: driver), sessionID: sessionID)
             return .whetherItChanged
         }
-        let stateOnly: [Effect] = [.sessionLocal, .changesDatabase, .changesSettings]
+        let stateOnly: [Effect] = [.sessionLocal, .changesDatabase, .changesSettings, .holdsUnnamedState]
         let transaction = readings.map { $0.filter { !stateOnly.contains($0) } }
         guard areProven, transaction.allSatisfy({ $0 == transaction[0] }) else {
             // Not proven, the server can have read any statement in it, and
@@ -258,6 +279,7 @@ public final class SessionStateTracker: @unchecked Sendable {
             }
             if state != before { states[sessionID] = state }
             if readings.contains(where: { $0.contains(.changesSettings) }) { withChangedSettings.insert(sessionID) }
+            if readings.contains(where: { $0.contains(.holdsUnnamedState) }) { withUnnamedState.insert(sessionID) }
             apply(serverState, sessionID: sessionID)
             // A transaction that is still open rules out a ROLLBACK of all of
             // it, except with autocommit off, where it can be the next one.
@@ -295,7 +317,20 @@ public final class SessionStateTracker: @unchecked Sendable {
                 holdingMoreThanDatabase.insert(sessionID)
             case .changesDatabase: state.hasSessionLocalState = true
             case .changesSettings: withChangedSettings.insert(sessionID)
-            case .setsNames(let statement): names[sessionID] = statement
+            case .namesSetting(let name):
+                if settingNames[sessionID]?.contains(name) != true { settingNames[sessionID, default: []].append(name) }
+            case .forgetsSetting(let name): settingNames[sessionID]?.removeAll { $0 == name }
+            case .forgetsSettings: settingNames[sessionID] = nil
+            case .keepsSetting(let variable):
+                keptNames[sessionID, default: [:]][variable] = settingNames[sessionID] ?? []
+            case .putsBackSetting(let name, let variable):
+                // The user had changed it before the backup did.
+                if let kept = keptNames[sessionID]?[variable], kept.contains(name) { continue }
+                settingNames[sessionID]?.removeAll { $0 == name }
+            case .holdsUnnamedState: withUnnamedState.insert(sessionID)
+            case .setsNames(let statement):
+                names[sessionID] = statement
+                settingNames[sessionID]?.removeAll { $0 == SessionSettingReader.characterSet }
             case .beginsTransaction: state.hasOpenTransaction = true
             case .endsTransaction:
                 state.hasOpenTransaction = false
@@ -384,12 +419,45 @@ public final class SessionStateTracker: @unchecked Sendable {
             holdingMoreThanDatabase.remove(sessionID)
             names[sessionID] = nil
             withChangedSettings.remove(sessionID)
+            settingNames[sessionID] = nil
+            keptNames[sessionID] = nil
+            withUnnamedState.remove(sessionID)
             savepoints[sessionID] = nil
             origins[sessionID] = nil
             joined.remove(sessionID)
             savepointCounts[sessionID] = nil
             undoneCounts[sessionID] = nil
             rollbackCounts[sessionID] = nil
+        }
+    }
+
+    /// Forgets what went with a lost connection, and returns it. The app
+    /// puts back the last `SET NAMES`, and the database that a USE chose when
+    /// `keepsDatabase`, so those stay recorded.
+    func loseConnection(sessionID: UUID, keepsDatabase: Bool) -> SessionLoss {
+        var loss = SessionLoss()
+        update(sessionID) {
+            let state = states[sessionID] ?? State()
+            loss.hadTransaction = state.isAutocommitOff || [.statement, .manual].contains(currentOrigin(sessionID))
+            loss.settings = settingNames[sessionID] ?? []
+            loss.hadOtherState = withUnnamedState.contains(sessionID)
+            states[sessionID] = State(hasSessionLocalState: keepsDatabase && state.hasSessionLocalState)
+            holdingMoreThanDatabase.remove(sessionID)
+            withChangedSettings.remove(sessionID)
+            settingNames[sessionID] = nil
+            keptNames[sessionID] = nil
+            withUnnamedState.remove(sessionID)
+            savepoints[sessionID] = nil
+        }
+        return loss
+    }
+
+    /// The settings that `sql` changes, as `SessionLoss.settings` names them.
+    static func settings(changedBy sql: String, driver: DriverID) -> [String] {
+        let all = driver == .sqlserver ? TransactSQLSessionReader(sql).effects : effects(of: sql, driver: driver)
+        return all.compactMap { effect -> String? in
+            guard case .namesSetting(let name) = effect else { return nil }
+            return name
         }
     }
 
@@ -558,7 +626,15 @@ public final class SessionStateTracker: @unchecked Sendable {
             // (https://www.postgresql.org/docs/current/sql-prepare-transaction.html).
             return [.endsTransaction, .undoesChanges]
         default:
-            return [effect(of: statement, lead: lead, driver: driver)].compactMap { $0 }
+            let main = effect(of: statement, lead: lead, driver: driver)
+            // The app puts it back itself.
+            if case .setsNames? = main { return [main].compactMap { $0 } }
+            var all = [main].compactMap { $0 }
+            all += SessionSettingReader.effects(of: statement, lead: lead, driver: driver)
+            if main == .sessionLocal || main == .changesSettings, lead.first != "SET", lead.first != "RESET" {
+                all.append(.holdsUnnamedState)
+            }
+            return all
         }
     }
 
@@ -585,8 +661,15 @@ public final class SessionStateTracker: @unchecked Sendable {
         // Not every server runs what is in the comment, so a `SET NAMES`
         // there is a changed setting of which no more is known.
         let effects = leads.map { lead in
-            Self.effects(ofStatement: lead.joined(separator: " "), driver: .mysql).map { effect -> Effect in
-                if case .setsNames = effect { .changesSettings } else { effect }
+            Self.effects(ofStatement: lead.joined(separator: " "), driver: .mysql).flatMap { effect -> [Effect] in
+                switch effect {
+                case .setsNames: [.changesSettings, .holdsUnnamedState]
+                // Only the first words are read here, so the name can be
+                // wrong.
+                case .namesSetting, .forgetsSetting, .forgetsSettings, .keepsSetting, .putsBackSetting:
+                    [.holdsUnnamedState]
+                default: [effect]
+                }
             }
         }
         return (effects, areProven && !isCompound)

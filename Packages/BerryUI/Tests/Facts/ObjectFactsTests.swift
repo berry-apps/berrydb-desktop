@@ -1,0 +1,183 @@
+import BerryAI
+import BerryDriverKit
+import BerryStore
+import Foundation
+import Testing
+
+@testable import BerryCore
+@testable import BerryGraph
+@testable import BerryUI
+
+/// What the tabs of objects, charts, users and costly statements say, and
+/// what they leave out.
+@MainActor
+@Suite("What the tab of an object says")
+struct ObjectFactsTests {
+    private let masked = TabReader(names: ["orders"], language: .sql(.postgres))
+    private let everything = TabReader(
+        names: ["orders"], language: .sql(.postgres), access: TabAccess(givesRows: true, keepsOwnText: true)
+    )
+
+    private func text(_ facts: TabFacts) -> String { facts.part(limit: 200_000).text }
+
+    private func state(
+        of object: SchemaObject, at section: ObjectTabState.Section = .definition, driver: DriverID = .postgres, definition: String,
+        stats: TableStats? = nil
+    ) async -> ObjectTabState {
+        let server = ObjectServer()
+        server.change { answers in
+            answers.definition = definition
+            if let stats { answers.stats = stats }
+        }
+        let state = ObjectTabState(object, at: section, driver: driver, database: "shop", reader: server.reader, now: { ObjectSamples.day })
+        state.show(section)
+        await state.waitUntilRead()
+        return state
+    }
+
+    // MARK: Objects
+
+    @Test func aTable() async {
+        let tab = await state(of: ObjectSamples.object(), at: .overview, definition: "")
+        let said = text(TabFacts(tab, everything))
+        #expect(said.contains("The details of the table public.orders. The overview is on the screen."), "\(said)")
+        #expect(said.contains("Rows: 1284000, an estimate of the database."))
+        #expect(said.contains("default 'open'::character varying"))
+        #expect(said.contains("Foreign key of public.orders (customer_id) to public.customers"))
+        #expect(said.contains("Comment: One row for each order of the shop."))
+        // A default and a comment can hold a value.
+        let kept = text(TabFacts(tab, masked))
+        #expect(kept.contains("Column status"))
+        #expect(!kept.contains("'open'") && !kept.contains("One row for each"), "\(kept)")
+    }
+
+    @Test(arguments: [SchemaObjectKind.function, .procedure])
+    func theSourceOfARoutineIsNotGiven(kind: SchemaObjectKind) async {
+        let tab = await state(of: ObjectSamples.object("ship", kind), definition: "CREATE \(kind.rawValue) ship() AS 'zq918273'")
+        #expect(tab.definition.value?.contains("zq918273") == true)
+        let said = text(TabFacts(tab, everything))
+        #expect(said.contains("The source of a function or procedure is not given."))
+        #expect(!said.contains("zq918273"), "\(said)")
+    }
+
+    @Test func theAccountThatMadeATriggerIsNotGiven() async {
+        let source = "CREATE DEFINER=`ann`@`10.0.0.5` TRIGGER stamp BEFORE INSERT ON orders FOR EACH ROW SET NEW.note = 'zq918273'"
+        let tab = await state(of: ObjectSamples.object("stamp", .trigger), driver: .mysql, definition: source)
+        let said = text(TabFacts(tab, everything)), kept = text(TabFacts(tab, masked))
+        #expect(said.contains("CREATE TRIGGER stamp") && said.contains("zq918273"), "\(said)")
+        #expect(!said.contains("ann") && !said.contains("10.0.0.5"), "\(said)")
+        #expect(!kept.contains("zq918273"), "\(kept)")
+    }
+
+    /// Spider keeps the host and the account in the comment of a table.
+    @Test(arguments: [("SPIDER", false), ("InnoDB", true)])
+    func theCommentOfATableOnAnotherServer(engine: String, isGiven: Bool) async {
+        let stats = TableStats(estimatedRowCount: 5, sizeBytes: nil, engine: engine, comment: "srv zqhost")
+        let tab = await state(of: ObjectSamples.object(), at: .overview, driver: .mysql, definition: "", stats: stats)
+        let said = text(TabFacts(tab, everything))
+        #expect(said.contains("Engine: \(engine)."), "\(said)")
+        #expect(said.contains("zqhost") == isGiven, "\(said)")
+    }
+
+    // MARK: Charts
+
+    @Test func aChartGivesNoValue() async throws {
+        let document = EditorDocument(title: "Sales")
+        document.loadSnapshotResults([
+            (sql: "SELECT name, total FROM orders WHERE city = 'zq-city'", columns: ["name", "total"], rows: [["zq-ann", "918273"], ["zq-bob", "5"]]),
+        ])
+        for result in document.results { await result.buffer.waitUntilFinished() }
+        let chart = ChartTabState(try #require(document.results.first), in: document, driver: .postgres, pasteboard: .withUniqueName())
+        chart.model.start()
+        await chart.model.waitUntilLoaded()
+        let said = text(TabFacts(chart, everything))
+        #expect(said.contains("Points: 2.") && said.contains("What the points show is not given."), "\(said)")
+        #expect(said.contains("X: name."))
+        #expect(!said.contains("zq-ann") && !said.contains("918273"), "\(said)")
+        #expect(!text(TabFacts(chart, masked)).contains("zq-city"))
+    }
+
+    // MARK: Users and costly statements
+
+    @Test func theUsersOfAServer() async {
+        let scope = AccessScope(reader: AccountName("root", host: "%"), product: .mysql(matchesWildcards: false))
+        let accounts = [
+            AccountInfo(AccountName("ann", host: "build01.corp.example"), isAdministrator: true),
+            AccountInfo(AccountName("mysql.sys", host: "localhost"), canSignIn: false, isSystem: true),
+        ]
+        let model = DatabaseUsersModel()
+        #expect(text(TabFacts(users: model, everything)).contains("Nothing is loaded yet."))
+        model.load(from: DatabaseUsersSource(
+            place: DatabaseUsersSource.Place(sessionID: UUID(), database: nil),
+            accounts: { AccountListing(scope: scope, accounts: accounts) },
+            access: { _, _ in throw CancellationError() }, tableAccess: { _, _ in [] }, logins: nil
+        ))
+        await model.waitForReads()
+        let said = text(TabFacts(users: model, everything))
+        #expect(said.contains("User ann, superuser: yes, can log in: yes"), "\(said)")
+        #expect(!said.contains("corp.example") && !said.contains("mysql.sys"), "\(said)")
+        #expect(said.contains("1 user the server made for itself"))
+        #expect(!text(TabFacts(users: model, masked)).contains("ann"))
+    }
+
+    @Test func theCostlyStatementsAreNotGiven() throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        let facts = vm.facts(of: .tool(.statements), everything)
+        #expect(facts.entries.isEmpty && text(facts).contains("They are not given here."))
+    }
+
+    /// One of them that was opened as a query is still somebody else's.
+    @Test func aStatementOfTheServerIsMaskedUntilItIsChanged() throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        let access = TabAccess(givesRows: true, keepsOwnText: true)
+        vm.openServerStatement("SELECT * FROM orders WHERE name = 'zq918273'")
+        guard case .editor(let document)? = vm.activeTab else {
+            Issue.record("no editor")
+            return
+        }
+        func texts() -> [String?] {
+            [vm.read(TabRequest(), access)?.query?.text, vm.activeTabSnapshot()?.text, vm.openTabsSnapshot()?.panes.first?.sql]
+        }
+        for given in texts() {
+            #expect(given?.contains("SELECT * FROM") == true && given?.contains("zq918273") == false, "\(String(describing: given))")
+        }
+        #expect(throws: ServerStatementForUser.self) { try vm.activeEditorStatements(for: "all") }
+        document.text += " LIMIT 5"
+        #expect(try vm.activeEditorStatements(for: "all").count == 1)
+        for given in texts() { #expect(given?.contains("zq918273") == true) }
+    }
+
+    // MARK: Recorded rules
+
+    private func fact(_ name: String, _ before: String?, _ after: String?, isUnreadable: Bool? = nil) -> TableRuleChange.Fact {
+        TableRuleChange.Fact(name: name, before: before, after: after, isUnreadable: isUnreadable)
+    }
+
+    /// A check without a name is called by its condition, in which a value
+    /// can stand.
+    @Test func theRulesOfTheSchemaHistory() {
+        let changes = [
+            TableRuleChange(part: .check, kind: .added, name: nil, relation: nil, facts: [fact("definition", nil, "city <> 'zq918273'")]),
+            TableRuleChange(part: .index, kind: .changed, name: "recent", relation: nil, facts: [
+                fact("columns", "city, total", "lower(city || 'zq918273')"), fact("filter", "total > 0", nil, isUnreadable: true),
+            ]),
+            TableRuleChange(part: .viewQuery, kind: .changed, name: nil, relation: nil, facts: [fact("definition", "SELECT 1", "SELECT 'zq918273'")]),
+        ]
+        let at = Date(timeIntervalSince1970: 1_766_400_000)
+        var detail = SchemaHistoryModel.Detail(markID: 1, object: nil)
+        detail.groups.append([GraphReader.ChangeEntry(
+            at: at, kind: .rulesChanged, database: "app", name: "orders", objectKind: "table", diff: nil, relation: nil, rules: changes
+        )])
+        detail.isLoading = false
+        let mark = SchemaChangeRecord(
+            id: 1, profileID: UUID(), at: at, added: 0, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0, rulesChanged: 1
+        )
+        let shown = ToolScreens.SchemaHistory(marks: .loaded([mark]), shown: [mark], detail: detail)
+        let said = text(TabFacts(shown, masked))
+        #expect(said.contains("1 with other constraints or index options"), "\(said)")
+        #expect(said.contains("added check constraint ") && said.contains("changed index recent") && said.contains("changed query of the view"))
+        #expect(said.contains("to not readable for this account"))
+        #expect(!said.contains("zq918273"), "\(said)")
+        #expect(text(TabFacts(shown, everything)).contains("zq918273"))
+    }
+}

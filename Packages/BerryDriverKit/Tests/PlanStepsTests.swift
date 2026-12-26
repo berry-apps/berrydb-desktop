@@ -65,6 +65,8 @@ struct PlanStepsTests {
             "This statement has no query plan. Explain a SELECT, INSERT, UPDATE or DELETE.",
             "Not explained. The statement calls another server, which may act on it while the plan is made.",
             "Not explained. This plan runs the statement, which is allowed only on a read-only connection.",
+            "Not explained. On a read-only connection, MySQL and MariaDB make plans only for queries, and BerryDB cannot tell which query finds the rows of this statement. An INSERT of values has none.",
+            "Not explained. This connection was opened before its read-only mode was turned on, so the server would not refuse a change. Reconnect, then explain again.",
             "Commit or roll back first, then explain.",
             "Run SET IMPLICIT_TRANSACTIONS OFF first, then explain.",
             "Not explained. This connection holds a temporary table, a cursor or a session setting that could be lost. Connect again, then explain.",
@@ -80,7 +82,8 @@ struct PlanStepsTests {
         let errors: [any Error] = [
             PlanRequestRefused.unsupported(.estimated), PlanRequestRefused.unsupported(.actual),
             PlanRequestRefused.notOneStatement, PlanRequestRefused.hasNoPlan, PlanRequestRefused.readsAnotherServer,
-            PlanRequestRefused.wouldRunTheStatement, PlanRefusedOnSessionState.openTransaction,
+            PlanRequestRefused.wouldRunTheStatement, PlanRequestRefused.onlyWrites, PlanRequestRefused.needsReconnect,
+            PlanRefusedOnSessionState.openTransaction,
             PlanRefusedOnSessionState.implicitTransactions, PlanRefusedOnSessionState.sessionLocalState,
             PlanSetupFailed(message: "%@"), PlanCleanupFailed(message: "%@"), PlanPermissionMissing(),
             PlanIncomplete(),

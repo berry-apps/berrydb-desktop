@@ -3,8 +3,14 @@ import BerryStore
 import SwiftUI
 
 extension WorkspaceViewModel {
-    /// Whether the connection is a saved one, which `reconnect` needs.
-    var canReconnect: Bool { openProfile != nil }
+    /// Whether the connection is a saved one, which `reconnect` needs. While
+    /// its SSH connection is down it comes back by itself and keeps its tabs,
+    /// which `reconnect` closes.
+    var canReconnect: Bool {
+        guard openProfile != nil else { return false }
+        guard let tunnelWatch else { return true }
+        return tunnelWatch.state == .connected
+    }
 
     /// Opens the assistant's panel, which explains itself what is missing
     /// when the assistant may not be asked: nil then.
@@ -46,8 +52,8 @@ struct ErrorActionsBar: View {
                 if workspace.canReconnect {
                     bar { Button(L("Reconnect"), systemImage: "arrow.clockwise", action: workspace.reconnect).disabled(workspace.isConnecting) }
                 }
-            } else if let assistant = workspace.assistant, !workspace.isClosed {
-                bar { actions(workspace, isReady: assistant.canAskAboutError && !isAsking) }
+            } else if !query.failure.isAboutConnection, let assistant = workspace.assistant, !workspace.isClosed {
+                bar { actions(workspace, isReady: assistant.canAskAlone && !isAsking) }
                     .task { isAboutSecrets = await ErrorQuestion.isAboutSecrets(query.statement, query.failure) }
             }
         }
@@ -185,7 +191,7 @@ struct ErrorQuestionPreview: View {
     }
 }
 
-private struct SentText: View {
+struct SentText: View {
     let text: String
 
     var body: some View {
@@ -198,7 +204,7 @@ private struct SentText: View {
 
 /// A disclosure group draws its arrow in the accent color, the one of the
 /// bubble this is in.
-private struct FoldButton: View {
+struct FoldButton: View {
     let title: String
     @Binding var isOpen: Bool
 
@@ -210,17 +216,17 @@ private struct FoldButton: View {
     }
 }
 
-/// A question about an error in the conversation: what was asked, and on
+/// A question of `AskedQuestion` in the conversation: what was asked, and on
 /// request the text the assistant got.
-struct ErrorQuestionMessage: View {
-    let kind: ErrorQuestion.Kind
+struct AskedQuestionMessage: View {
+    let title: String
     let text: String
     let onLayoutChange: () -> Void
     @State var showsText = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-            Text(kind.message)
+            Text(verbatim: title)
             if text.hasSuffix(ErrorQuestion.valuesNote) { Text(L("It was sent with its values.")).font(.caption) }
             FoldButton(title: L("Text for the assistant"), isOpen: $showsText)
             if showsText { SentText(text: text) }

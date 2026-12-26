@@ -78,7 +78,8 @@ public enum ConventionMemory {
                     title: "Index \(judged.node.name) does not follow naming convention",
                     detail: "Index \(judged.node.name) on table \(judged.table) should be named \(expected) to match the established convention.",
                     targetNode: judged.node.id,
-                    targetName: judged.table
+                    targetName: judged.table,
+                    targetSchema: judged.node.database
                 )
             }
     }

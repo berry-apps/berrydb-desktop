@@ -32,6 +32,23 @@ struct RestoreReportTests {
             == "The restore did not finish. It ran 12 statement(s). It is not known what of it was saved.")
     }
 
+    /// After a drop the person has to know from where to go on.
+    @Test(arguments: [DriverError.writeOutcomeUnknown, .notSent(.connectionDown)])
+    func aLostConnectionNamesTheLastConfirmedStatement(error: DriverError) throws {
+        let english = try ExternalToolFixture.english()
+        let lost = SQLScriptRunner.Failure(line: 40, error: error)
+        let stopped = report { $0.stoppedBy = lost; $0.failed = 1; $0.kept = 12; $0.lastLine = 37 }
+        let note = "The connection was lost, and the rest of the file was not run. "
+            + "The last statement that the server confirmed starts at line 37."
+        #expect(ImportSQLSheet.lostConnectionNote(stopped, bundle: english) == note)
+        #expect(RestoreDumpSheet.headline(of: stopped, bundle: english)
+            == "The restore stopped at line 40, after 12 statement(s). \(note) Statements that stay applied: 12.")
+        let atOnce = report { $0.stoppedBy = lost; $0.failed = 1; $0.succeeded = 0 }
+        #expect(ImportSQLSheet.lostConnectionNote(atOnce, bundle: english)
+            == "The connection was lost before the server confirmed a statement, and the rest of the file was not run.")
+        #expect(ImportSQLSheet.lostConnectionNote(report { $0.stoppedBy = failure }, bundle: english) == nil)
+    }
+
     @Test func theLogNamesTheLineOfEachFailure() throws {
         let english = try ExternalToolFixture.english()
         #expect(RestoreDumpSheet.log(of: report { _ in }, bundle: english) == nil)

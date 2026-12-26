@@ -67,6 +67,30 @@ struct LibSQLTransactionServerTests {
         }
     }
 
+    /// After 5 seconds, and only for another connection that waits to write.
+    @Test func theServerEndsATransactionThatKeepsAnotherWriterWaiting() async throws {
+        try await withTable { session, table in
+            func send(_ sql: String, on session: Session) async throws {
+                for try await _ in session.connection.execute(sql) {}
+            }
+            try await send("BEGIN", on: session)
+            try await send("INSERT INTO \(table) (id) VALUES (1)", on: session)
+            let manager = ConnectionManager()
+            let other = try await manager.open(session.config)
+            var failure: (any Error)?
+            do { try await send("INSERT INTO \(table) (id) VALUES (2)", on: other) } catch { failure = error }
+            await manager.close(other.id)
+            if let failure { throw failure }
+
+            let ended = await #expect(throws: DriverError.self) {
+                try await send("INSERT INTO \(table) (id) VALUES (3)", on: session)
+            }
+            #expect(ended?.isStopByServer == true)
+            try await send("ROLLBACK", on: session)
+            #expect(try await rows("SELECT id FROM \(table)", on: session) == [[.int(2)]])
+        }
+    }
+
     /// A refused COMMIT leaves the transaction open, so it can be mended and
     /// committed again (https://www.sqlite.org/foreignkeys.html#fk_deferred).
     @Test func aRefusedCommitKeepsTheTransaction() async throws {

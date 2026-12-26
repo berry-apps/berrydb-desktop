@@ -37,9 +37,10 @@ extension DocumentEdit {
 /// The update that turns a MongoDB document into the edited copy of it.
 enum MongoDocumentEdit {
     /// The update sets and unsets the changed paths and nothing else, so a
-    /// field changed elsewhere in the meantime is left alone. Its filter also
-    /// asks for the values the changed fields of the document had in
-    /// `opened`: it matches no document when one of them is different by now.
+    /// field changed elsewhere in the meantime is left alone, also one in the
+    /// same object. Its filter asks for the values that are replaced to be
+    /// those of `opened`: it matches no document when one of them is different
+    /// by now.
     ///
     /// Only another order of the fields or a repeated name takes a
     /// replacement of the whole document. The filter then asks for all of it
@@ -69,12 +70,15 @@ enum MongoDocumentEdit {
             )
         }
 
-        let steps = DocumentEdit.steps(difference.changes[...], in: edited)
+        let compared = DocumentEdit.replacedPaths(difference.changes, in: opened, kind: .document)
         var filter = [id]
         var expected: [BerryDocument] = []
-        for (name, _) in steps {
-            let value = opened.field(named: name)
-            if !DocumentFilter.isPathName(name) {
+        var parents: Set<DocumentComparison.Key> = []
+        for path in compared {
+            let value = opened.value(at: path), name = path.joined(separator: ".")
+            let parent = Array(path.dropLast())
+            if !parent.isEmpty, parents.insert(.field(parent)).inserted { expected.append(isObject(parent)) }
+            if path.count == 1, !DocumentFilter.isPathName(name) {
                 expected.append(DocumentFilter.comparison(ofField: name, with: value))
             } else if let value {
                 expected.append(equal("$" + name, value))
@@ -83,18 +87,35 @@ enum MongoDocumentEdit {
             }
         }
         if !expected.isEmpty { filter.append(("$expr", .object([("$and", .array(expected))]))) }
-        let hasPaths = difference.changes.allSatisfy { $0.path.allSatisfy(DocumentFilter.isPathName) }
         let update: BerryDocument
-        if hasPaths {
+        if areNamedByPaths(difference.changes) {
             update = modifiers(difference.changes)
         } else {
+            let steps = DocumentEdit.steps(difference.changes[...], in: edited)
             update = .array(steps.map { stage($0.name, edited.field(named: $0.name)) })
         }
-        let compared = steps.compactMap { opened.field(named: $0.name) }
         return .updateByFilter(
             collection: collection, filter: .object(filter), update: update, multi: false,
-            collation: collation(compared)
+            collation: collation(compared.compactMap { opened.value(at: $0) })
         )
+    }
+
+    /// Whether the update can name each changed field. With one that it cannot
+    /// name it writes whole fields of the document, see `stage`.
+    static func areNamedByPaths(_ changes: [DocumentChange]) -> Bool {
+        changes.allSatisfy { $0.path.allSatisfy(DocumentFilter.isPathName) }
+    }
+
+    /// Whether the value at `path` still is an object. Where a list took its
+    /// place, a path through it collects the values of all items
+    /// (https://www.mongodb.com/docs/manual/core/field-paths/), which can look
+    /// like the old value. Where it is gone, `$set` would make it again
+    /// (https://www.mongodb.com/docs/manual/reference/operator/update/set/).
+    /// `$type` says "array" of a list and "missing" of no field
+    /// (https://www.mongodb.com/docs/manual/reference/operator/aggregation/type/).
+    private static func isObject(_ path: [String]) -> BerryDocument {
+        let type = BerryDocument.object([("$type", .string("$" + path.joined(separator: ".")))])
+        return .object([("$eq", .array([type, .string("object")]))])
     }
 
     /// Compares texts byte by byte. A collection can have a collation of its

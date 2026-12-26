@@ -2,6 +2,8 @@ import BerryDriverDynamoDB
 import BerryDriverKit
 import BerryDriverLibSQL
 import BerryDriverMySQL
+import BerryDriverPostgres
+import BerryDriverSQLServer
 import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
@@ -43,6 +45,29 @@ private enum CSVImportCheck {
         }.value
     }
 
+    /// A statement of 1000 rows is refused for two of them, and the first is
+    /// named. `value` does not fit the column `v`; without one both rows have a
+    /// key that is there already.
+    static func findsTheRefusedRow(
+        _ config: ConnectionConfig, value: String? = nil, key: String = "PRIMARY KEY"
+    ) async throws {
+        try await GridFilterCheck.withTable(config, type: "VARCHAR(20)") { session, table in
+            try await GridFilterCheck.run("DROP TABLE \(table.name)", on: session)
+            try await GridFilterCheck.run("CREATE TABLE \(table.name) (id INT NOT NULL \(key), v INT)", on: session)
+            try await GridFilterCheck.run("INSERT INTO \(table.name) (id) VALUES (5000)", on: session)
+            for place in [1, 501, 618, 999] {
+                let lines = (1...1_000).map { row in
+                    guard row == place || row == 1_000 else { return "\(row),1" }
+                    return value.map { "\(row),\($0)" } ?? "5000,1"
+                }
+                let file = "id,v\n" + lines.joined(separator: "\n") + "\n"
+                let result = try await importing(file, batchSize: 1_000, into: table, on: session)
+                #expect(result.insertedRows == 0 && result.failure?.line == place + 1 && result.failure?.lastLine == place + 1)
+                #expect(try await rows("SELECT id FROM \(table.name)", on: session) == [[.int(5000)]])
+            }
+        }
+    }
+
     static let file = "id,v\r\nk1,\"Ấn, 👍\"\r\nk2,\r\nk3,\"\"\r\nk4,\\N\r\n"
     static let stored: [[BerryValue]] = [
         [.text("k1"), .text("Ấn, 👍")], [.text("k2"), .null], [.text("k3"), .text("")], [.text("k4"), .null],
@@ -69,6 +94,35 @@ struct SQLiteCSVImportTests {
         DriverRegistry.register(SQLiteDriver.self)
         try await CSVImportCheck.check(.sqlite(path: ":memory:"))
     }
+
+    /// FAIL keeps the rows before the refused one, and ROLLBACK ends the
+    /// transaction (https://www.sqlite.org/lang_conflict.html).
+    @Test(arguments: ["", " ON CONFLICT FAIL", " ON CONFLICT ROLLBACK"])
+    func theRefusedRowOfALargeStatementIsFound(conflict: String) async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        try await CSVImportCheck.findsTheRefusedRow(.sqlite(path: ":memory:"), key: "PRIMARY KEY\(conflict)")
+    }
+}
+
+@Suite("CSV file into PostgreSQL", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
+struct PostgresCSVImportTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func theRefusedRowOfALargeStatementIsFound(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        try await CSVImportCheck.findsTheRefusedRow(GridFilterCheck.config(.postgres, server))
+        try await CSVImportCheck.findsTheRefusedRow(GridFilterCheck.config(.postgres, server), value: "x")
+    }
+}
+
+@Suite("CSV file into SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
+struct SQLServerCSVImportTests {
+    /// A failed conversion ends the transaction, and a duplicate key does not.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func theRefusedRowOfALargeStatementIsFound(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        try await CSVImportCheck.findsTheRefusedRow(GridFilterCheck.config(.sqlserver, server))
+        try await CSVImportCheck.findsTheRefusedRow(GridFilterCheck.config(.sqlserver, server), value: "x")
+    }
 }
 
 @Suite("CSV file into libSQL", .enabled(if: LibSQLTestServer.libsql != nil))
@@ -80,11 +134,26 @@ struct LibSQLCSVImportTests {
             host: "http://\(server.host):\(server.port)", port: server.port, authToken: server.authToken, tlsMode: .disable
         ))
     }
+
+    @Test func theRefusedRowOfALargeStatementIsFound() async throws {
+        DriverRegistry.register(LibSQLDriver.self)
+        let server = try #require(LibSQLTestServer.libsql)
+        try await CSVImportCheck.findsTheRefusedRow(.libsql(
+            host: "http://\(server.host):\(server.port)", port: server.port, authToken: server.authToken, tlsMode: .disable
+        ))
+    }
 }
 
 /// What the server keeps, against what the import says.
 @Suite("CSV file into MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
 struct MySQLCSVImportTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func theRefusedRowOfALargeStatementIsFound(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        try await CSVImportCheck.findsTheRefusedRow(GridFilterCheck.config(.mysql, server))
+        try await CSVImportCheck.findsTheRefusedRow(GridFilterCheck.config(.mysql, server), value: "x")
+    }
+
     @Test(arguments: TestServer.mysqlFamily)
     func theEngineDecidesWhichRowsStay(server: TestServer) async throws {
         DriverRegistry.register(MySQLDriver.self)

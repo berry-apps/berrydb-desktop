@@ -112,6 +112,10 @@ struct DesignEditTests {
     /// of a part that it does not know is dropped without a word, so a new
     /// part has to be known there, and in `carried`, `adopt` and `SchemaRun`
     /// too, before it is added here.
+    ///
+    /// `placement`, `wording`, `attributes`, `options` and `writtenKeys` are
+    /// set only for the script between two schemas. The designer leaves them
+    /// empty, so `carried` has none of them to take over.
     @Test func everyPartOfADesignIsKnown() {
         func parts(_ design: Any) -> Set<String> {
             var names: Set<String> = []
@@ -120,10 +124,11 @@ struct DesignEditTests {
         }
         #expect(parts(TableDesign()) == [
             "id", "name", "database", "catalog", "columns", "indexes", "foreignKeys", "keys", "checks", "dependents", "rebuildSource",
+            "options", "writtenKeys",
         ])
-        #expect(parts(ColumnDesign()) == ["id", "name", "type", "isNullable", "isPrimaryKey", "defaultValue", "definition"])
-        #expect(parts(IndexDesign()) == ["id", "name", "columns", "isUnique", "extras", "constraint"])
-        #expect(parts(CheckDesign()) == ["id", "name", "condition", "ownColumn", "extras", "isRead"])
+        #expect(parts(ColumnDesign()) == ["id", "name", "type", "isNullable", "isPrimaryKey", "defaultValue", "definition", "placement"])
+        #expect(parts(IndexDesign()) == ["id", "name", "columns", "isUnique", "extras", "constraint", "wording"])
+        #expect(parts(CheckDesign()) == ["id", "name", "condition", "ownColumn", "extras", "attributes", "isRead"])
         #expect(parts(ForeignKeyDesign()) == [
             "id", "constraintName", "pairs", "referencedSchema", "referencedTable", "onDelete", "onUpdate", "match", "attributes",
             "obstacle", "isReadWhole",

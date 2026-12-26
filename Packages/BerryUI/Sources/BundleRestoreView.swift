@@ -32,7 +32,7 @@ struct BundleRestoreChoices {
 
     init(of bundle: URL, for session: DataSourceSession) async throws {
         let contents = try DataSourceBackupService.contents(of: bundle, for: session)
-        let there = try await session.connection.listCollections().map(\.name)
+        let there = try await session.live.sending(isWrite: false) { try await $0.listCollections().map(\.name) }
         self.init(
             kind: session.kind, entries: contents.entries, missing: contents.missing, existing: Set(there)
         )

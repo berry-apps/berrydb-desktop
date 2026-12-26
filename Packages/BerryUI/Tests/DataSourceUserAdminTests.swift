@@ -96,6 +96,17 @@ struct DataSourceUserAdminTests {
         #expect(await connection.newPasswords.isEmpty)
     }
 
+    /// While the connection is down nothing is sent, so the account has its
+    /// old password for certain.
+    @Test func aPasswordIsNotSentWhileThereIsNoConnection() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection)
+        session.live.suspend()
+        let outcome = await DataSourceWriteGate.applyPasswordChange(of: "ann", to: password, on: session, presenter: nil)
+        #expect(outcome == .refused(DriverError.notSent(.connectionDown).localizedDescription))
+        #expect(await connection.newPasswords.isEmpty)
+    }
+
     /// The server's words are shown without the password they may quote, and
     /// a command that got no answer is not called refused.
     @Test func aFailedPasswordChangeSaysWhetherItMayHaveHappened() async {
@@ -109,7 +120,12 @@ struct DataSourceUserAdminTests {
         }
         #expect(reason.contains("not authorized"))
         #expect(!reason.contains(password))
-        for error in [DataSourceError.connectionLost("reset"), .connectionFailed("timed out"), .cancelled] {
+        // The last one is how a write ends that was cut off with its tunnel.
+        let unanswered: [any Error] = [
+            DataSourceError.connectionLost("reset"), DataSourceError.connectionFailed("timed out"),
+            DataSourceError.cancelled, DriverError.writeOutcomeUnknown,
+        ]
+        for error in unanswered {
             guard case .unknown = await outcome(error) else {
                 Issue.record("\(error) was not reported as unknown")
                 continue

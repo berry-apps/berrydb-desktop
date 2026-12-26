@@ -20,15 +20,22 @@ public struct SchemaSnapshotReader: Sendable {
     private let engine: SchemaSnapshot.Engine
     private let version: String
     private let chunkSize: Int
+    private let readsListed: Bool
 
     /// - Parameter introspector: of a connection that nothing else uses. The
     ///   reads of one chunk share a transaction where the engine has one for
     ///   catalog reads.
-    public init(introspector: any TableRulesReading, engine: SchemaSnapshot.Engine, version: String, chunkSize: Int = 200) {
+    /// - Parameter readsListed: whether each object also gets its definition
+    ///   as the schema history writes it, to be compared with the past or kept
+    ///   in a file.
+    public init(
+        introspector: any TableRulesReading, engine: SchemaSnapshot.Engine, version: String, chunkSize: Int = 200, readsListed: Bool = false
+    ) {
         self.introspector = introspector
         self.engine = engine
         self.version = version
         self.chunkSize = chunkSize
+        self.readsListed = readsListed
     }
 
     /// The tables and views of `schemas`, or of all with nil. Throws when the
@@ -53,16 +60,35 @@ public struct SchemaSnapshotReader: Sendable {
         }
         try Task.checkCancellation()
         let found = Set(summaries.compactMap(\.ref.database))
-        return SchemaSnapshot(
+        var snapshot = SchemaSnapshot(
             engine: engine, version: version, readAt: readAt, schemas: schemas ?? found.sorted(), objects: objects, facts: facts
         )
+        // There "all" means the database of the connection when it names one.
+        snapshot.limitedTo = schemas ?? (engine.schemaIsDatabase ? facts?.database.map { [$0] } : nil)
+        return snapshot
+    }
+
+    /// The tables and views that have the names of `keys`, whichever of both
+    /// they are, or all with nil. One that is not there is not in the result.
+    public func read(named keys: Set<SchemaObjectKey>?) async throws -> [SchemaSnapshot.Object] {
+        let schemas = Set((keys ?? []).compactMap(\.database)).sorted()
+        let scope: SchemaScope = schemas.isEmpty ? .allUserSchemas : .schemas(schemas)
+        let names = keys.map { keys in Set(keys.map { [$0.database, $0.name] }) }
+        let summaries = try await scoped { try await introspector.objectSummaries(scope: scope) }
+        let listed = summaries.filter { names?.contains([$0.ref.database, $0.ref.name]) ?? true }
+        var objects: [SchemaSnapshot.Object] = []
+        for start in stride(from: 0, to: listed.count, by: chunkSize) {
+            try Task.checkCancellation()
+            objects += try await read(Array(listed[start..<min(start + chunkSize, listed.count)]))
+        }
+        return objects
     }
 
     /// The history table of a temporal table that was declared without a name
     /// for it. SQL Server puts the object id into the name, which differs in
     /// every database, and keeps its columns like those of the table
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/tables/creating-a-system-versioned-temporal-table).
-    private static func isUnnamedHistory(_ name: String) -> Bool {
+    static func isUnnamedHistory(_ name: String) -> Bool {
         name.range(of: #"^MSSQL_TemporalHistoryFor_\d+(_[0-9A-Fa-f]+)?$"#, options: .regularExpression) != nil
     }
 
@@ -104,20 +130,31 @@ public struct SchemaSnapshotReader: Sendable {
     /// of a sequence or a type whatever the path of the account is.
     private func describe(_ chunk: [SchemaObjectSummary]) async throws -> [SchemaSnapshot.Object] {
         let refs = chunk.map(\.ref)
-        let (rules, details) = try await scoped { () async throws -> ([TableRef: TableRules], [TableDetail]) in
+        // A harvest reads them under the search path of the account.
+        let readsTwice = readsListed && engine == .postgres
+        let (listed, rules, details) = try await scoped { () async throws -> ([TableDetail], [TableRef: TableRules], [TableDetail]) in
+            var listed: [TableDetail] = []
+            if readsTwice { listed = try await introspector.tableDetails(refs) }
+            try Task.checkCancellation()
             let rules = try await introspector.tableRules(refs)
             try Task.checkCancellation()
-            return (rules, try await introspector.tableDetails(refs))
+            return (listed, rules, try await introspector.tableDetails(refs))
         }
         let byRef = Dictionary(details.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
+        let listedByRef = Dictionary(listed.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
         return chunk.map { summary in
             guard let detail = byRef[summary.ref] else {
                 return SchemaSnapshot.Object(key: Self.key(summary), definition: nil, rules: nil, unread: .noAnswer)
             }
-            return SchemaSnapshot.Object(
-                key: Self.key(summary), definition: SchemaDefinition(exactly: detail),
-                rules: rules[summary.ref]?.withoutPasswords()
+            let definition = SchemaDefinition(exactly: detail)
+            var object = SchemaSnapshot.Object(
+                key: Self.key(summary), definition: definition, rules: rules[summary.ref]?.withoutPasswords()
             )
+            if readsListed {
+                let inHistory = SchemaDefinition(detail: listedByRef[summary.ref] ?? detail).withoutPasswords()
+                if inHistory != definition { object.listed = inHistory }
+            }
+            return object
         }
     }
 

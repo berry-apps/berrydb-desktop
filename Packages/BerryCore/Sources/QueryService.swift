@@ -66,6 +66,11 @@ public enum QueryService {
     /// connection that can then ends the statement on the server, if it is a
     /// single query; any other one is read to its end.
     ///
+    /// `followsTransaction` is false for a statement that nobody wrote for
+    /// the transaction or the settings of the session, such as a read the
+    /// assistant starts by itself. It is not refused for having lost them,
+    /// and leaves that refusal to the person's next statement.
+    ///
     /// `parameters` has the values of the places `StatementParameters` finds
     /// in `sql`. They go to the session's own connection apart from the text,
     /// which is what is approved and recorded, and never into the history.
@@ -80,6 +85,7 @@ public enum QueryService {
         authorization: WriteAuthorization? = nil,
         isBackground: Bool = false,
         countingRows: Bool = false,
+        followsTransaction: Bool = true,
         run: StatementRun? = nil,
         parameters: [TypedParameter] = [],
         history: (any QueryHistorySink)? = nil,
@@ -97,7 +103,8 @@ public enum QueryService {
         }
         return instrumented(
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
-            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil, run: run,
+            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil,
+            followsTransaction: followsTransaction && recordHistory && !isBackground, run: run,
             bound: bound, history: history
         ) {
             if let bound {
@@ -372,6 +379,7 @@ public enum QueryService {
         authorization: WriteAuthorization? = nil,
         isBackground: Bool = false,
         tracksSessionState: Bool = true,
+        followsTransaction: Bool = false,
         run: StatementRun? = nil,
         bound: StatementParameters.Bound? = nil,
         history: (any QueryHistorySink)? = nil,
@@ -395,7 +403,6 @@ public enum QueryService {
         // A connection that has to send statements to find out is asked only
         // when the statement can have ended the user's transaction without
         // saying so.
-        let stateReporter = tracksSessionState ? session.connection as? any TransactionStateReporting : nil
         return PacedStream.make { continuation in
             let task = Task {
                 var startedAt = Date()
@@ -446,35 +453,6 @@ public enum QueryService {
                     ))
                 }
 
-                /// What the statement left of the transaction, told to the
-                /// history for the statements that ran in it before. Also
-                /// for one that is itself not recorded, such as the COMMIT
-                /// of a script.
-                func settleTransaction(succeeded: Bool) -> ExecutedStatement.Transaction? {
-                    guard tracksSessionState, session.recordHistory, let before else { return nil }
-                    // Before the state of the connection is read, which tells
-                    // whether a transaction is open now and not how the one
-                    // before it ended.
-                    if before.isOpen, isTransactionEndUnknown {
-                        (history ?? historySink)?.transactionEndedUnknown(sessionID: sessionID)
-                        return nil
-                    }
-                    let tracker = SessionStateTracker.shared
-                    let isUndone = tracker.rollbackCount(for: sessionID) != before.rollbacks
-                    if before.isOpen, mayHaveCommitted, isUndone || canOpenNextTransaction() {
-                        (history ?? historySink)?.transactionEndedUnknown(sessionID: sessionID)
-                        return nil
-                    }
-                    let isOpen = tracker.openTransactionOrigin(for: sessionID) != nil
-                    let isSavedByServer = succeeded && !isUndone && session.dialect.transactions.savesSchemaChange(sql)
-                    if isUndone || before.isOpen && (!isOpen || isSavedByServer) {
-                        (history ?? historySink)?.transactionEnded(sessionID: sessionID, isSaved: !isUndone)
-                    }
-                    // A change behind the ROLLBACK is not undone by it.
-                    if isUndone { return SchemaStatement.changes(in: sql, driver: driver).isEmpty ? .undone : nil }
-                    return isOpen && !isSavedByServer ? .open : .saved
-                }
-
                 /// Whether the text can end a transaction itself: MySQL
                 /// commits the open one before DDL
                 /// (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html),
@@ -507,7 +485,9 @@ public enum QueryService {
                 }
 
                 func recordServerTransactionState(afterFailure: Bool) async {
-                    guard tracksSessionState else { return }
+                    // One whose connection is lost has no transaction left.
+                    guard tracksSessionState, session.tunnel?.isConnected != false else { return }
+                    let stateReporter = session.connection as? any TransactionStateReporting
                     let tracker = SessionStateTracker.shared
                     let undone = tracker.undoneCount(for: sessionID)
                     var serverState = ServerTransactionState.unknown
@@ -535,6 +515,14 @@ public enum QueryService {
                     return
                 }
 
+                if tracksSessionState, !session.canSend {
+                    let refusal = DriverError.notSent(.connectionDown)
+                    history?.transactionEndedUnknown(sessionID: sessionID)
+                    report(.failed, error: refusal.localizedDescription)
+                    continuation.finish(throwing: refusal)
+                    return
+                }
+
                 // The run can be stopped before this task starts, or while
                 // the question is open.
                 var asked = policy(for: session)
@@ -544,11 +532,22 @@ public enum QueryService {
                     return
                 }
 
+                // The settings that `sql` changes, read only when a lost one
+                // holds the user's next statement back.
+                var settingAgain: [String] = []
+                var onlySets = false
+                if followsTransaction, session.gate.holdsBackForSettings {
+                    settingAgain = SessionStateTracker.settings(changedBy: sql, driver: driver)
+                    onlySets = SessionSettingReader.onlySets(sql, driver: driver)
+                }
                 let hold: SessionGate.Hold?
                 do {
                     hold = tracksSessionState
-                        ? try await session.enter(.statement, alone: check != nil, quietly: isBackground) : nil
+                        ? try await session.enter(
+                            .statement, alone: check != nil, quietly: isBackground,
+                            followsTransaction: followsTransaction, settingAgain: settingAgain, onlySets: onlySets) : nil
                 } catch {
+                    if error.endsWithConnection { history?.transactionEndedUnknown(sessionID: sessionID) }
                     if error.isCancellation {
                         report(run.cancellation())
                     } else {
@@ -564,6 +563,43 @@ public enum QueryService {
                     hold?.leave()
                     continuation.finish(throwing: error)
                 }
+                /// Whether the connection this was sent on is gone. Inside a
+                /// scope the turn is the scope's.
+                func wasLost() -> Bool { hold?.isLost ?? SessionGate.held.contains(where: \.isLost) }
+                /// What the statement left of the transaction, told to the
+                /// history for the statements that ran in it before. Also
+                /// for one that is itself not recorded, such as the COMMIT
+                /// of a script.
+                func settleTransaction(succeeded: Bool) -> ExecutedStatement.Transaction? {
+                    guard tracksSessionState, session.recordHistory else { return nil }
+                    let tracker = SessionStateTracker.shared
+                    let rollbacks = tracker.rollbackCount(for: sessionID)
+                    let isOpen = tracker.openTransactionOrigin(for: sessionID) != nil
+                    // Looked at after the tracker: the turns are lost before
+                    // it forgets the transaction. `suspend` tells the
+                    // installed sink, which can hold statements of the next
+                    // transaction by now, so only `history` is told here.
+                    if wasLost() {
+                        history?.transactionEndedUnknown(sessionID: sessionID)
+                        return nil
+                    }
+                    guard let before else { return nil }
+                    let isUndone = rollbacks != before.rollbacks
+                    // Whether a transaction is open now does not tell how the
+                    // one before it ended.
+                    let isUnknown = isTransactionEndUnknown || mayHaveCommitted && (isUndone || canOpenNextTransaction())
+                    if before.isOpen, isUnknown {
+                        (history ?? historySink)?.transactionEndedUnknown(sessionID: sessionID)
+                        return nil
+                    }
+                    let isSavedByServer = succeeded && !isUndone && session.dialect.transactions.savesSchemaChange(sql)
+                    if isUndone || before.isOpen && (!isOpen || isSavedByServer) {
+                        (history ?? historySink)?.transactionEnded(sessionID: sessionID, isSaved: !isUndone)
+                    }
+                    // A change behind the ROLLBACK is not undone by it.
+                    if isUndone { return SchemaStatement.changes(in: sql, driver: driver).isEmpty ? .undone : nil }
+                    return isOpen && !isSavedByServer ? .open : .saved
+                }
                 do {
                     try await check?()
                     // The mode may have been turned on while this waited.
@@ -576,6 +612,9 @@ public enum QueryService {
                             throw DriverError.cancelled
                         }
                     }
+                    // The connection can have been replaced while the question
+                    // was open.
+                    if tracksSessionState, wasLost() { throw DriverError.notSent(.connectionDown) }
                     // Sent for a reader that is gone, the statement would be
                     // cancelled on the server, which on PostgreSQL aborts
                     // the user's transaction.
@@ -588,6 +627,12 @@ public enum QueryService {
                     report(run.cancellation())
                     finish(throwing: DriverError.cancelled)
                     return
+                }
+                let number = tracksSessionState ? session.noteSending(sql) : nil
+                /// What a lost connection left open is noted already, and an
+                /// answer that comes later says nothing about the new one.
+                func noteEnd(isAnswered: Bool) {
+                    if let number, !wasLost() { session.noteEnd(of: number, isAnswered: isAnswered) }
                 }
                 // The history ranks statements by how long the server took.
                 startedAt = Date()
@@ -620,7 +665,9 @@ public enum QueryService {
                     if !hasEnded, Task.isCancelled { throw DriverError.cancelled }
                     took = clock.now - began
                     let status = run.succeed()
-                    if tracksSessionState {
+                    // An answer that arrives after the connection was lost
+                    // says nothing about the new one.
+                    if tracksSessionState, !wasLost() {
                         let tracker = SessionStateTracker.shared
                         switch tracker.recordSucceeded(sql, sessionID: sessionID, driver: driver) {
                         case .nothing:
@@ -634,11 +681,17 @@ public enum QueryService {
                             let serverState = isScopes ? .unknown : await session.probedTransactionState()
                             tracker.recordAnswer(serverState, to: readings, sessionID: sessionID)
                         }
+                        noteEnd(isAnswered: true)
+                        if !settingAgain.isEmpty { session.gate.settle(settings: settingAgain) }
                     }
                     report(status, transaction: settleTransaction(succeeded: true))
                     finish()
                 } catch let sent as DriverError {
-                    let error = bound?.translated(sent) ?? sent
+                    let translated = bound?.translated(sent) ?? sent
+                    let isWrite = !SQLReadProof.isPortablyReadOnly(sql, driver: driver)
+                    let error = session.tunnel.interruption(of: translated, isWrite: isWrite, wasLost: wasLost())
+                    // A cancelled statement can have run all the same.
+                    noteEnd(isAnswered: !error.isLostConnection && !error.isCancellation)
                     if case .cancelled = error {
                         report(run.cancellation())
                         mayHaveCommitted = canEndTransaction()
@@ -650,8 +703,9 @@ public enum QueryService {
                         // with the next transaction of the session.
                         let transaction: ExecutedStatement.Transaction? = isLost && status == .failed ? .open : nil
                         report(status, error: error.localizedDescription, transaction: transaction)
-                        // A driver reports this inside a transaction only for
-                        // a text that can end it.
+                        // Inside a transaction this is said of a text that
+                        // can end it, or of a write whose connection is gone,
+                        // and the transaction with it.
                         isTransactionEndUnknown = error.isWriteOutcomeUnknown
                         mayHaveCommitted = session.dialect.transactions.mayCommitImplicitly(sql) || holdsCommitAmongOthers()
                     }
@@ -668,6 +722,7 @@ public enum QueryService {
                     }
                     finish(throwing: error)
                 } catch {
+                    noteEnd(isAnswered: false)
                     report(.failed, error: error.localizedDescription)
                     await recordServerTransactionState(afterFailure: true)
                     finish(throwing: error)

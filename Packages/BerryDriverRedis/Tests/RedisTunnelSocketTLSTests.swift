@@ -68,7 +68,14 @@ struct RedisTunnelSocketTLSTests {
         await server.stop()
     }
 
-    @Test("Through a tunnel the driver dials the tunnel's socket")
+    @Test("Through a tunnel without TLS the driver dials the tunnel's port")
+    func dialsTunnelPortWithoutTLS() {
+        let config = ConnectionConfig(driver: .redis, name: "redis", host: "cache.example.test", port: 6379, tlsMode: .disable)
+            .replacingEndpoint(host: "127.0.0.1", port: 6000, socketPath: "/tmp/bt/s")
+        #expect(RedisConnection.serverAddress(for: config) == .hostname("127.0.0.1", port: 6000))
+    }
+
+    @Test("Through a tunnel with TLS the driver dials the tunnel's socket")
     func dialsTunnelSocket() {
         let config = ConnectionConfig(driver: .redis, name: "redis", host: "cache.example.test", port: 6379, tlsMode: .verifyFull)
         #expect(RedisConnection.serverAddress(for: config) == .hostname("cache.example.test", port: 6379))

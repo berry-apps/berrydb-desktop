@@ -92,6 +92,7 @@ extension BerryStore {
                 // the listing has it. Asking the store instead, once per
                 // removal, read every current row of the profile each time.
                 try Self.deleteEmbeddings(of: removedNames.subtracting(objects.map(\.name)), profileID: profileID, db)
+                try Self.closeRulesOfRemovedObjects(profileID: profileID, at: now, db)
                 try Self.deleteOutdatedRules(profileID: profileID, db)
             }
 
@@ -160,7 +161,8 @@ extension BerryStore {
                 WHERE id = ?
                 """)
             let forgetRules = try db.cachedStatement(sql: """
-                UPDATE schema_object_rules SET isOutdated = 1 WHERE profileID = ? AND database = ? AND name = ? AND kind = ?
+                UPDATE schema_object_rules SET isOutdated = 1, recordedFrom = ?
+                WHERE profileID = ? AND database = ? AND name = ? AND kind = ?
                 """)
             var changed = 0
             var unchanged = 0
@@ -205,7 +207,9 @@ extension BerryStore {
                     )
                     try next.insert(db)
                     // They describe the version before.
-                    try forgetRules.execute(arguments: arguments)
+                    try Self.closeRules(of: arguments, at: now, db)
+                    let since: StatementArguments = [now]
+                    try forgetRules.execute(arguments: since + arguments)
                     changed += 1
                 }
             }
@@ -437,6 +441,7 @@ extension BerryStore {
     public func saveSchemaScope(profileID: UUID, selectedSchemas: [String]?, now: Date) throws {
         let json = try selectedSchemas.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
         try write { db in
+            try Self.recordScopeChange(profileID: profileID, to: json, db)
             try Self.upsertState(db, profileID: profileID) { $0.selectedSchemas = json }
             guard let keep = selectedSchemas else { return }
             let outside = SchemaObjectRecord
@@ -456,6 +461,9 @@ extension BerryStore {
             )
             try db.execute(
                 literal: "DELETE FROM schema_rules_change WHERE profileID = \(profileID) AND database NOT IN \(keep)"
+            )
+            try db.execute(
+                literal: "DELETE FROM schema_rules_version WHERE profileID = \(profileID) AND database NOT IN \(keep)"
             )
             _ = try SchemaStatsRecord
                 .filter(Column("profileID") == profileID)
@@ -1247,8 +1255,14 @@ extension BerryStore {
     /// reader that follows it must expect the link to end.
     public func pruneSchemaHistory(profileID: UUID, olderThan: Date, keepingAtMost cap: Int) throws {
         try write { db in
-            try Self.pruneClosedRows(db, table: "schema_object", profileID: profileID, olderThan: olderThan, cap: cap)
-            try Self.pruneClosedRows(db, table: "schema_relation", profileID: profileID, olderThan: olderThan, cap: cap)
+            let ends = [
+                try Self.pruneClosedRows(db, table: "schema_object", profileID: profileID, olderThan: olderThan, cap: cap),
+                try Self.pruneClosedRows(db, table: "schema_relation", profileID: profileID, olderThan: olderThan, cap: cap),
+            ]
+            if let last = ends.compactMap({ $0 }).max() { try Self.recordDeletion(profileID: profileID, upTo: last, db) }
+            // Without them the rules of that time are not known, which the
+            // reader of the past says.
+            try Self.pruneClosedRows(db, table: "schema_rules_version", profileID: profileID, olderThan: olderThan, cap: cap)
             try db.execute(sql: """
                 DELETE FROM schema_rules_change WHERE profileID = ?1 AND (
                     changeID IN (SELECT id FROM schema_change WHERE profileID = ?1 AND at < ?2)
@@ -1280,7 +1294,7 @@ extension BerryStore {
     static func deleteSchemaGraphRows(_ db: Database, profileID: UUID) throws {
         for table in [
             "schema_object", "schema_object_rules", "schema_rules_change", "schema_relation", "schema_view_sources", "schema_stats",
-            "schema_change", "schema_graph_state",
+            "schema_change", "schema_graph_state", "schema_rules_version", "schema_catalog_facts", "schema_scope_change",
         ] {
             try db.execute(sql: "DELETE FROM \(table) WHERE profileID = ?", arguments: [profileID])
         }
@@ -1292,20 +1306,31 @@ extension BerryStore {
     /// with the texts of views and checks. It does delete the state. Writes
     /// nothing when there are none.
     static func deleteOrphanedSchemaRows(_ db: Database) throws {
-        for table in ["schema_object_rules", "schema_rules_change", "schema_view_sources"] {
+        for table in [
+            "schema_object_rules", "schema_rules_change", "schema_view_sources", "schema_rules_version", "schema_catalog_facts",
+            "schema_scope_change",
+        ] {
             let orphaned = "FROM \(table) WHERE profileID NOT IN (SELECT profileID FROM schema_graph_state)"
             guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 \(orphaned))") == true else { continue }
             try db.execute(sql: "DELETE \(orphaned)")
         }
     }
 
-    /// Both history tables have an `id` and a `removedAt`, and each has an index
+    /// These history tables have an `id` and a `removedAt`, and each has an index
     /// that starts with the profile and `removedAt`, so the age step is a range
     /// scan and the cap step reads the oldest rows in index order. The cap step
     /// deletes through a bounded subquery instead of loading the rows.
+    ///
+    /// Returns the latest `removedAt` of the deleted rows: from that instant on
+    /// the table still tells what was current. Nil when none was deleted.
+    @discardableResult
     private static func pruneClosedRows(
         _ db: Database, table: String, profileID: UUID, olderThan: Date, cap: Int
-    ) throws {
+    ) throws -> Date? {
+        var last = try Date.fetchOne(
+            db, sql: "SELECT MAX(removedAt) FROM \(table) WHERE profileID = ? AND removedAt IS NOT NULL AND removedAt < ?",
+            arguments: [profileID, olderThan]
+        )
         try db.execute(
             sql: "DELETE FROM \(table) WHERE profileID = ? AND removedAt IS NOT NULL AND removedAt < ?",
             arguments: [profileID, olderThan]
@@ -1313,12 +1338,18 @@ extension BerryStore {
         let closed = try Int.fetchOne(
             db, sql: "SELECT COUNT(*) FROM \(table) WHERE profileID = ? AND removedAt IS NOT NULL", arguments: [profileID]
         ) ?? 0
-        guard closed > cap else { return }
+        guard closed > cap else { return last }
+        // The one the cap step deletes last.
+        last = try Date.fetchOne(
+            db, sql: "SELECT removedAt FROM \(table) WHERE profileID = ? AND removedAt IS NOT NULL ORDER BY removedAt ASC LIMIT 1 OFFSET ?",
+            arguments: [profileID, closed - cap - 1]
+        ) ?? last
         try db.execute(sql: """
             DELETE FROM \(table) WHERE id IN (
                 SELECT id FROM \(table) WHERE profileID = ? AND removedAt IS NOT NULL ORDER BY removedAt ASC LIMIT ?
             )
             """, arguments: [profileID, closed - cap])
+        return last
     }
 }
 
@@ -1494,12 +1525,15 @@ extension BerryStore {
         _ db: Database, profileID: UUID, _ update: (inout SchemaGraphStateRecord) -> Void
     ) throws {
         var state = try SchemaGraphStateRecord.fetchOne(db, key: profileID) ?? SchemaGraphStateRecord(profileID: profileID)
-        let selected = state.selectedSchemas
+        let (selected, checked) = (state.selectedSchemas, state.lastCheckedAt)
         update(&state)
         // A token describes the catalog of one scope. Kept across a change of
         // scope, it would stop the next pass before it lists the new one.
         if state.selectedSchemas != selected { state.versionToken = nil }
+        let isCheck = state.lastCheckedAt != checked
+        let deleted: Date? = try isCheck ? deletedByOthers(profileID: profileID, db) : nil
         try state.save(db)
+        if isCheck { try recordCheck(profileID: profileID, deleted: deleted, db) }
     }
 
     /// Whether a current row is one the upgrade from the per-node graph wrote:

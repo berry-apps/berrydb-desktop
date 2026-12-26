@@ -103,12 +103,13 @@ func columnDefinition(
 
 /// Without the primary key, which a new table states apart. `writingNull`
 /// says so when a column takes NULL, except one of the primary key, which
-/// never does.
+/// never does, and a computed one of SQL Server, whose expression decides it
+/// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-computed-column-definition-transact-sql).
 func columnDefinition(_ column: ColumnSpec, dialect: any SQLDialect, writingNull: Bool = false) -> String {
     var definition = "\(dialect.quoteIdentifier(column.name)) \(column.type)"
     if !column.isNullable {
         definition += " NOT NULL"
-    } else if writingNull, !column.isPrimaryKey {
+    } else if writingNull, !column.isPrimaryKey, !column.type.hasPrefix("AS ") {
         definition += " NULL"
     }
     if let value = column.defaultValue { definition += " DEFAULT \(value)" }
@@ -116,11 +117,16 @@ func columnDefinition(_ column: ColumnSpec, dialect: any SQLDialect, writingNull
 }
 
 func columnList(_ index: IndexSpec, dialect: any SQLDialect) -> String {
-    "(" + index.columns.map(dialect.quoteIdentifier).joined(separator: ", ") + ")"
+    index.wording?.definition ?? "(" + index.columns.map(dialect.quoteIdentifier).joined(separator: ", ") + ")"
+}
+
+/// The words between CREATE or ADD and the name of the index.
+func indexKind(_ index: IndexSpec) -> String {
+    (index.isUnique ? "UNIQUE " : "") + (index.wording?.kind.map { "\($0) " } ?? "") + "INDEX"
 }
 
 func createIndex(_ index: IndexSpec, on table: TableRef, dialect: any SQLDialect) -> String {
-    "CREATE \(index.isUnique ? "UNIQUE " : "")INDEX \(dialect.quoteIdentifier(index.name))"
+    "CREATE \(indexKind(index)) \(dialect.quoteIdentifier(index.name))"
         + " ON \(dialect.qualifiedName(of: table)) \(columnList(index, dialect: dialect))"
 }
 
@@ -130,16 +136,23 @@ func createTable(
 ) -> String {
     var lines = spec.columns.map { columnDefinition($0, dialect: dialect, writingNull: writingNull) }
     let primaryKey = spec.columns.filter(\.isPrimaryKey).map { dialect.quoteIdentifier($0.name) }
-    if !primaryKey.isEmpty { lines.append("PRIMARY KEY (\(primaryKey.joined(separator: ", ")))") }
+    if !primaryKey.isEmpty, !spec.keys.contains(where: \.isPrimary) {
+        lines.append("PRIMARY KEY (\(primaryKey.joined(separator: ", ")))")
+    }
+    lines += spec.keys.map { keyDefinition($0, dialect: dialect, clustering: true) }
+    lines += spec.checks.map { checkDefinition($0, dialect: dialect) }
     lines += spec.foreignKeys.map {
         foreignKey($0, of: table, dialect: dialect, leavingOutOwnSchema: leavingOutOwnSchema)
     }
-    return "CREATE TABLE \(dialect.qualifiedName(of: table)) (\n  " + lines.joined(separator: ",\n  ") + "\n)"
+    let kind = spec.options.kind.map { "\($0) " } ?? ""
+    let suffix = spec.options.suffix.map { " \($0)" } ?? ""
+    return "CREATE \(kind)TABLE \(dialect.qualifiedName(of: table)) (\n  " + lines.joined(separator: ",\n  ") + "\n)" + suffix
 }
 
 /// `clustering` is for SQL Server, the one engine that lets a key say it.
 func keyDefinition(_ key: KeySpec, dialect: any SQLDialect, clustering: Bool = false) -> String {
     let constraint = key.name.map { "CONSTRAINT \(dialect.quoteIdentifier($0)) " } ?? ""
+    if let wording = key.wording { return constraint + wording }
     var kind = key.isPrimary ? "PRIMARY KEY" : "UNIQUE"
     if clustering, let isClustered = key.isClustered { kind += isClustered ? " CLUSTERED" : " NONCLUSTERED" }
     return "\(constraint)\(kind) (\(key.columns.map(dialect.quoteIdentifier).joined(separator: ", ")))"
@@ -147,7 +160,7 @@ func keyDefinition(_ key: KeySpec, dialect: any SQLDialect, clustering: Bool = f
 
 func checkDefinition(_ check: CheckSpec, dialect: any SQLDialect) -> String {
     let constraint = check.name.map { "CONSTRAINT \(dialect.quoteIdentifier($0)) " } ?? ""
-    return "\(constraint)CHECK (\(check.condition))"
+    return "\(constraint)CHECK (\(check.condition))" + (check.attributes.map { " \($0)" } ?? "")
 }
 
 func dropTable(_ table: TableRef, dialect: any SQLDialect) -> String {

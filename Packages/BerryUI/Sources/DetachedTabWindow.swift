@@ -32,6 +32,7 @@ public struct DetachedTabWindow: View {
         if let viewModel = DetachedWorkspace.shared.viewModel,
            let tab = viewModel.tab(for: tabID) {
             content(tab, viewModel: viewModel)
+                .tunnelBanner(viewModel.tunnelWatch)
                 .environment(viewModel)
                 .connectionWaitBanner(viewModel.session)
                 .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }

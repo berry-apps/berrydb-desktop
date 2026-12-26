@@ -225,6 +225,8 @@ public final class EditorDocument: Identifiable {
     /// data values, so it is not stored until the user makes it their own by
     /// changing it.
     var holdsServerText = false
+    /// Whether that text is still there as the server gave it.
+    var showsServerText: Bool { holdsServerText && text == initialText }
     /// Whether closing the tab loses text. An empty text is nothing to lose,
     /// except in place of what a file holds.
     public var isDirty: Bool {
@@ -289,15 +291,20 @@ public final class EditorDocument: Identifiable {
             let script = try runnable(mode, driver: session.config.driver)
             guard !script.statements.isEmpty else { return }
             let stops = self.stops
+            // The run ends here. Looked at again later, the connection could be
+            // back, and the statements would be saved without their BEGIN.
+            guard session.canSend else { throw DriverError.notSent(.connectionDown) }
+            let connection = session.tieRun()
             // Asked here, so that a declined run has sent nothing yet.
-            guard let authorization = await script.authorize(on: session, presenter: presenter) else { return }
-            guard stops == self.stops, await transaction.beginIfNeeded(session: session),
+            guard let authorization = await script.authorize(on: session, presenter: presenter) else { return connection.end() }
+            guard stops == self.stops, await connection.run({ await transaction.beginIfNeeded(session: session) }),
                   stops == self.stops, !Task.isCancelled, !isRunning else {
+                connection.end()
                 return authorization.finish()
             }
             runStatements(
                 script, on: session, objects: objects, autoLimit: autoLimit, presenter: presenter,
-                authorization: authorization, onCompleted: onCompleted
+                authorization: authorization, tiedTo: connection, onCompleted: onCompleted
             )
         } catch {
             show(error, on: session, origin: .run)
@@ -313,16 +320,20 @@ public final class EditorDocument: Identifiable {
     /// `presenter` is asked when the text at the cursor makes the server run
     /// more than a plan, as in `run(_:on:objects:presenter:onCompleted:)`.
     /// `objects` are the tables and views of the session, by which the names
-    /// in the plan are told apart.
+    /// in the plan are told apart. Where the server plans no write, the plan
+    /// is that of `ReadOfWrite`, and says so.
     public func explain(
         on session: Session, through router: PlanRouter? = nil, objects: [SchemaObject] = [],
         presenter: (any WritePrompter)? = QueryService.writePrompter
     ) {
         guard !isRunning, session.capabilities.explain, let (script, atCaret) = statementToPlan(on: session) else { return }
-        let statement = atCaret.sql
+        let query = Result { try QueryService.readToPlan(insteadOf: atCaret.sql, on: session) }
+        let read = try? query.get()
+        let statement = read?.sql ?? atCaret.sql
         startRun()
-        let values = script.values.ofStatements.first ?? []
-        let plan = planResult(of: statement, on: session, with: values)
+        let given = script.values.ofStatements.first ?? []
+        let values = read?.binding(from: given) ?? given
+        let plan = planResult(of: statement, on: session, with: values, standsForWrite: read != nil)
 
         let stops = self.stops
         Task { [weak self] in
@@ -330,8 +341,10 @@ public final class EditorDocument: Identifiable {
             defer { self.isRunning = false }
             var steps: PlanSteps
             do {
+                _ = try query.get()
                 steps = try QueryService.planSteps(for: statement, detail: .structured, on: session)
                 steps.binding = values
+                steps.needsReadOnlyConnection = read != nil
             } catch {
                 await self.showPlan(plan, of: statement, on: session, objects: objects, from: Task { throw error })
                 return
@@ -427,8 +440,6 @@ public final class EditorDocument: Identifiable {
             let values = review.script.values.ofStatements.first ?? []
             var plan = self.planResult(of: measurement.statement, on: session, with: values)
             plan?.work = .measuring
-            // It runs with the values, so its plan is the one for them.
-            plan?.isForAnyValue = false
             let stop = MeasurementStop()
             self.measuring = stop
             defer { self.measuring = nil }
@@ -509,6 +520,7 @@ public final class EditorDocument: Identifiable {
         if buffer.state == .complete, let index = results.firstIndex(where: { $0.id == result.id }) {
             switch await capture.result {
             case .success(let measured):
+                results[index].plan?.isForAnyValue = measured.plan.leavesOutValues
                 guard let warning = measured.unconfirmed.map({ MeasurementNotice($0) }) else { break }
                 results[index].plan?.warning = warning
                 NSAccessibility.announce("\(title): \(warning.title)")
@@ -521,9 +533,10 @@ public final class EditorDocument: Identifiable {
         }
         openFailure(of: result, on: session)
         await readPlan(of: result.id, on: session, objects: objects)
-        guard let router, let statement = plan?.statement, let index = results.firstIndex(where: { $0.id == result.id }),
+        guard let router, let plan, let index = results.firstIndex(where: { $0.id == result.id }),
               results[index].plan?.kept != nil
         else { return }
+        let (statement, standsForWrite) = (plan.statement, plan.standsForWrite)
         // The plan is on screen already, and does not wait for this.
         Task { [weak self] in
             guard let version = await router.serverVersion(of: session), let self,
@@ -531,20 +544,23 @@ public final class EditorDocument: Identifiable {
             else { return }
             self.results[index].plan?.kept?.setServer(version: version)
             let mayMeasure = StatementMeasurement.mayMeasure(statement, driver: session.config.driver, version: version)
-            self.results[index].plan?.canBeMeasured = mayMeasure
+            self.results[index].plan?.canBeMeasured = !standsForWrite && mayMeasure
         }
     }
 
     /// The plan of `statement` before it has arrived; nil on an engine whose
     /// plans are shown as rows.
     private func planResult(
-        of statement: String, on session: Session, with values: [TypedParameter] = []
+        of statement: String, on session: Session, with values: [TypedParameter] = [], standsForWrite: Bool = false
     ) -> PlanResult? {
         guard PlanReader.format(of: session.config.driver) != nil else { return nil }
         let limited = QueryService.limited(
             statement, dialect: session.dialect, driver: session.config.driver, limit: autoLimit
         )
-        var plan = PlanResult(statement: statement, session: session, missingRowLimit: limited.addedLimit)
+        var plan = PlanResult(
+            statement: statement, session: session, missingRowLimit: standsForWrite ? nil : limited.addedLimit
+        )
+        plan.standsForWrite = standsForWrite
         plan.isGivenValues = !values.isEmpty
         return plan
     }
@@ -569,12 +585,13 @@ public final class EditorDocument: Identifiable {
         guard let index = results.firstIndex(where: { $0.id == id }) else { return }
         results[index].plan?.reading = reading
         guard case .plan = reading else { return }
-        results[index].plan?.canBeMeasured = StatementMeasurement.mayMeasure(
+        results[index].plan?.canBeMeasured = !plan.standsForWrite && StatementMeasurement.mayMeasure(
             plan.statement, driver: session.config.driver, version: session.serverVersion.known
         )
         results[index].plan?.kept = KeptPlan(
             raw, of: plan.statement, on: session, version: session.serverVersion.known, takenAt: plan.requestedAt
         )
+        if plan.standsForWrite { results[index].plan?.kept?.standsForWrite = true }
     }
 
     /// Shows why nothing was sent, where the result would be. The result
@@ -695,15 +712,22 @@ public final class EditorDocument: Identifiable {
         _ script: Script, on session: Session, objects: [SchemaObject],
         autoLimit: Int? = QueryService.defaultAutoLimit,
         presenter: (any WritePrompter)? = QueryService.writePrompter,
-        authorization given: WriteAuthorization? = nil, onCompleted: (() -> Void)? = nil
+        authorization given: WriteAuthorization? = nil, tiedTo tied: RunConnection? = nil, onCompleted: (() -> Void)? = nil
     ) {
-        guard !isRunning, !script.statements.isEmpty else { return }
+        guard !isRunning, !script.statements.isEmpty else {
+            tied?.end()
+            return
+        }
 
         startRun()
         running = (script.sql.uniqued(), session.config.driver)
 
         let stops = self.stops
+        // The question can stay open, and a plan can take long to read, while
+        // the connection is lost and replaced.
+        let connection = tied ?? session.tieRun()
         Task { [weak self] in
+            defer { connection.end() }
             guard let self else { return }
             defer { self.running = nil }
 
@@ -711,14 +735,18 @@ public final class EditorDocument: Identifiable {
             // DELETEs ask once, and on production a batch asks once for the
             // database name. A statement the approval did not name, such as
             // one the run never listed, still asks on its own.
-            let approved = if let given { given } else {
-                await script.authorize(on: session, presenter: presenter)
+            var approved = given
+            // Without a connection the first statement ends with that, and
+            // nothing is asked.
+            if given == nil, session.canSend, !connection.isLost {
+                approved = await script.authorize(on: session, presenter: presenter)
+                guard approved != nil else {
+                    self.isRunning = false
+                    return
+                }
             }
-            guard let authorization = approved else {
-                self.isRunning = false
-                return
-            }
-            defer { authorization.finish() }
+            let authorization = approved
+            defer { authorization?.finish() }
 
             // The result and the history of a repeated statement, by where
             // it stands.
@@ -747,11 +775,14 @@ public final class EditorDocument: Identifiable {
                 }
                 self.startedCount += 1
                 let run = StatementRun()
-                buffer.consume(QueryService.execute(
-                    statement, on: session, autoLimit: autoLimit,
-                    authorization: authorization, run: run, parameters: values,
-                    history: rounds[source.range.location]?.history
-                ), rowLimit: limited.rowsToKeep, run: run)
+                let history = rounds[source.range.location]?.history
+                let events = connection.start {
+                    QueryService.execute(
+                        statement, on: session, autoLimit: autoLimit,
+                        authorization: authorization, run: run, parameters: values, history: history
+                    )
+                }
+                buffer.consume(events, rowLimit: limited.rowsToKeep, run: run)
                 await buffer.waitUntilFinished()
                 if result.failure != nil {
                     self.findPlace(of: source, sent: limited.sql, in: script, on: session)

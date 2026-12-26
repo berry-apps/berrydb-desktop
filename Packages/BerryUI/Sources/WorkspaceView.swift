@@ -31,7 +31,6 @@ public struct WorkspaceView: View {
     @State private var schemaScope: SchemaScopeModel?
     @State private var license: LicenseManager
     @State private var aiController: AIPanelController
-    @State private var usersModel = DatabaseUsersModel()
     /// Forwarded to `AboutSheetView`'s "Check for Updates…" button — kept as
     /// a plain closure (not the app target's own `UpdaterControlling` type)
     /// so BerryUI stays decoupled from BerryApp. Defaults to `nil`, which
@@ -137,270 +136,10 @@ public struct WorkspaceView: View {
         self.crashReports = crashReports
     }
 
+    // The body is split into parts because Swift 6.2 gives up on type-checking
+    // it as one expression in a release build.
     public var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebar
-                .fitsColumnHeight()
-                .navigationSplitViewColumnWidth(min: 200, ideal: 250)
-                .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            connectionSheetTarget = .new
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .help(L("New Connection…"))
-                        .accessibilityLabel(L("New Connection…"))
-                    }
-                }
-        } detail: {
-            HStack(spacing: 0) {
-                if columnVisibility == .detailOnly {
-                    collapsedSidebarRail
-                    Divider()
-                }
-                // `HSplitView` (not a hand-rolled DragGesture, as an earlier
-                // cut of this had) so the AI panel divider is a real
-                // NSSplitView drag, same as the left sidebar's
-                // `NavigationSplitView` column — the resize happens at the
-                // AppKit/layer level, so it doesn't re-run SwiftUI's body
-                // for the chat panel on every reported drag delta the way a
-                // `@State`-driven `.frame(width:)` does, which is what made
-                // that first attempt visibly lag once the chat history had
-                // any real content.
-                if showAIPanel {
-                    HSplitView {
-                        detail
- .background(BerryTheme.canvas) // main canvas
-                            .frame(minWidth: 320)
-                            .fitsColumnHeight()
-                        AIPanelView(
-                            controller: aiController,
-                            onUpgrade: {
-                                showAIPanel = false
-                                showLicense = true
-                            },
-                            onClose: {
-                                showAIPanel = false
-                            }
-                        )
-                        .frame(minWidth: 280, idealWidth: 340, maxWidth: 720)
-                        .fitsColumnHeight()
-                    }
-                } else {
-                    detail
- .background(BerryTheme.canvas) // main canvas
-                }
-            }
-            .crashNotice(crashReports, in: { viewModel.window })
-            .fitsColumnHeight()
-            // Without it the sidebar can be dragged over the tabs. Two panes,
-            // or one and the assistant, need this much.
-            .navigationSplitViewColumnWidth(min: 640, ideal: 990)
-        }
- .tint(BerryTheme.accent) // macOS blue accent everywhere
- .focusEffectDisabled() // no focus outline on buttons
-        // Also drives AppKit's native tab-strip label (View > Show Tab Bar) —
-        // NSWindow.title is the only source that UI reads. An empty title
-        // here previously left native tabs blank.
-        .navigationTitle(viewModel.connectionTitle)
-        .environment(viewModel)
-        .navigationSubtitle(viewModel.protectionSubtitle)
-        .environment(\.connectionEnvironment, viewModel.openProtection?.label)
-        .environment(\.isReadOnlyConnection, viewModel.isReadOnlySession)
-        // Each window owns its workspace; when the window closes, its AI turn,
-        // schema passes, drains and catalog connections stop with it.
-        .background(WindowCloseObserver(
-            mayClose: { window, close in
-                viewModel.confirmingUnsavedWork(before: .closingWindow, window: window, then: close)
-            },
-            showsAssistant: { showAIPanel = true },
-            onClose: {
-                aiController.workspaceClosed()
-                viewModel.closeWorkspace()
-            },
-            onOpen: { viewModel.window = $0 }
-        ))
-        .toolbar { toolbarContent }
-        .focusedSceneValue(\.workspaceMenu, menuActions)
-        .modifier(LegacyDataImportPresenter(isPresented: $showLegacyImport, viewModel: viewModel))
-        // History / Saved Queries / New Table / Import / Processes / Insights /
- // Graph Explorer are all tabs now, not sheets — see
-        // toolTabView.
-        #if APP_STORE
-        // A separate modifier keeps the body's modifier chain short enough
-        // for the Swift 6.1 type checker, which timed out on it inline.
-        .modifier(AppStorePurchaseSync(license: license))
-        #endif
-        .sheet(isPresented: $showLicense) {
-            LicenseView(license: license, initialBalance: aiController.balance)
-        }
-        .sheet(isPresented: $showAbout) {
-            AboutSheetView(checkForUpdates: checkForUpdates)
-        }
-        .sheet(isPresented: $showQuickOpen) {
-            QuickOpenView(
-                objects: viewModel.objects,
-                collections: viewModel.collections,
-                onSelect: { item in
-                    switch item {
-                    case .object(let object): open(object)
-                    case .collection(let ref): viewModel.openCollection(ref)
-                    }
-                    showQuickOpen = false
-                },
-                onCancel: { showQuickOpen = false }
-            )
-            .frame(width: 420)
-        }
-        .sheet(isPresented: $showCommandPalette) {
-            CommandPaletteView(
-                entries: CommandPaletteEntries.build(from: menuActions),
-                onCancel: { showCommandPalette = false },
-                onAskAI: { query in await aiController.routeCommandPaletteQuery(query) },
-                onOpenAIPanel: { showAIPanel = true }
-            )
-        }
-        .sheet(isPresented: $showNewCollectionSheet) {
-            NewCollectionSheet(
-                kind: viewModel.dataSourceSession?.kind ?? .document,
-                existingNames: Set(viewModel.collections.map(\.name)),
-                onCreate: { ref, options in await viewModel.createCollection(ref, options: options) }
-            )
-        }
-        .sheet(isPresented: $showImportSQLSheet) {
-            if let session = viewModel.session {
-                ImportSQLSheet(
-                    session: session,
-                    running: viewModel.runningWork,
-                    transaction: viewModel.transaction,
-                    initialFileURL: importSQLInitialURL,
-                    onDismiss: {
-                        showImportSQLSheet = false
-                        importSQLInitialURL = nil
-                    },
-                    onSuccess: {
-                        viewModel.refreshSchema(harvestReason: .ownDDL)
-                    }
-                )
-            }
-        }
-        .sheet(isPresented: $showRestoreDumpSheet) {
-            RestoreDumpSheet(
-                session: viewModel.session,
-                dataSourceSession: viewModel.dataSourceSession,
-                running: viewModel.runningWork,
-                onDismiss: { showRestoreDumpSheet = false },
-                onSuccess: {
-                    viewModel.refreshSchema(harvestReason: .ownDDL)
-                }
-            )
-        }
-        .sheet(item: $schemaScope) { model in
-            SchemaScopeView(
-                model: model,
-                connectionName: viewModel.profiles.first { $0.id == model.id }?.name ?? "",
-                onClose: { schemaScope = nil }
-            )
-        }
-        .onChange(of: viewModel.protectionToEdit) { _, profile in
-            guard let profile else { return }
-            viewModel.protectionToEdit = nil
-            connectionSheetTarget = .protection(profile)
-        }
-        .sheet(item: $connectionSheetTarget) { target in
-            // item-based so editing a profile builds a fresh sheet with that
-            // profile's fields, instead of reusing the "new" sheet's empty state
- // (Edit was showing the New form).
-            ConnectionSheet(
-                profile: target.profile,
- // All three driver families
-                // offer connection types here — the unified `DriverID` enum
-                // is what makes this a plain concatenation instead of a
-                // union type.
-                availableDrivers: (DriverRegistry.registered + DataSourceRegistry.registered + KeyValueRegistry.registered)
-                    .sorted { $0.rawValue < $1.rawValue },
-                onTest: { config in await viewModel.testConnection(config) },
-                onSave: { profile, secrets in
-                    viewModel.save(profile: profile, secrets: secrets)
-                },
-                tab: target.tab
-            )
-        }
-        .modifier(SSHConnectionAlerts(
-            viewModel: viewModel,
-            hostKeyChangeMessage: hostKeyChangeMessage,
-            reconnectAfterTunnelEnd: reconnectAfterTunnelEnd
-        ))
-        .alert(L("Save SQL"), isPresented: $showSaveSQL) {
-            TextField(L("Name"), text: $saveSQLName)
-            Button(L("Save")) {
-                let name = saveSQLName.trimmingCharacters(in: .whitespaces)
-                guard !name.isEmpty, let sql = activeQuery?.sql else { return }
-                viewModel.saveSavedQuery(name: name, sql: sql, folder: nil, global: false)
-            }
-            Button(L("Cancel"), role: .cancel) {}
-        } message: {
-            Text(L("Name this query to save it"))
-        }
-        .alert(
-            L("Couldn't complete the action"),
-            isPresented: Binding(
-                get: { viewModel.quickActionError != nil },
-                set: { if !$0 { viewModel.quickActionError = nil } }
-            )
-        ) {
-            Button(L("OK"), role: .cancel) {}
-        } message: {
-            Text(viewModel.quickActionError ?? "")
-        }
-        .alert(
-            L("Large SQL File"),
-            isPresented: Binding(
-                get: { viewModel.pendingLargeFile != nil },
-                set: { if !$0 { viewModel.pendingLargeFile = nil } }
-            )
-        ) {
-            if let warning = viewModel.pendingLargeFile {
-                Button(L("Open in Editor")) {
-                    let url = warning.url
-                    viewModel.pendingLargeFile = nil
-                    Task {
-                        do {
-                            _ = try await viewModel.openSQLFile(at: url, bypassLargeCheck: true)
-                        } catch {
-                            viewModel.fileOpenError = error.localizedDescription
-                        }
-                    }
-                }
-                if viewModel.session != nil {
-                    Button(L("Import Directly")) {
-                        let url = warning.url
-                        viewModel.pendingLargeFile = nil
-                        importSQLInitialURL = url
-                        showImportSQLSheet = true
-                    }
-                }
-                Button(L("Cancel"), role: .cancel) {
-                    viewModel.pendingLargeFile = nil
-                }
-            }
-        } message: {
-            if let warning = viewModel.pendingLargeFile {
-                Text(String(format: L("This file is %.1f MB. Opening large SQL files in the interactive editor may cause sluggishness. Would you like to open it anyway?"), warning.sizeInMB))
-            }
-        }
-        .alert(
-            L("Unable to Open SQL File"),
-            isPresented: Binding(
-                get: { viewModel.fileOpenError != nil },
-                set: { if !$0 { viewModel.fileOpenError = nil } }
-            )
-        ) {
-            Button(L("OK"), role: .cancel) { viewModel.fileOpenError = nil }
-        } message: {
-            Text(viewModel.fileOpenError ?? "")
-        }
+        windowWithAlerts
         .task {
             // propose_sql inserts/edits the active query tab, or reuses an
  // open query tab if none is active. create_debug_tab
@@ -490,11 +229,13 @@ public struct WorkspaceView: View {
                 }
             }
             aiController.useFix = { viewModel.use($0) }
+            aiController.openScreenItem = { viewModel.go(to: $0, from: $1) }
             viewModel.assistant = aiController
             viewModel.showAssistant = { showAIPanel = true }
             viewModel.showDetachedTab = { openWindow(id: "detached-tab", value: $0) }
             aiController.onRefreshSchema = { viewModel.refreshSchema(harvestReason: .ownDDL) }
             aiController.readActiveTab = { viewModel.activeTabSnapshot() }
+            aiController.readTab = { viewModel.read($0, $1) }
             aiController.readOpenTabs = { viewModel.openTabsSnapshot() }
             aiController.activeTabStatements = { which in try viewModel.activeEditorStatements(for: which) }
             aiController.readOnlyRoute = { session in await viewModel.readOnlyRoute(for: session) }
@@ -566,13 +307,13 @@ public struct WorkspaceView: View {
             syncIntelligenceEntitlement()
             // Pull a subscription the backend already granted this device (e.g. a
             // Paddle payment whose post-checkout poll had timed out) so AI unlocks
- // on launch without reopening the license sheet.
+            // on launch without reopening the license sheet.
             await license.syncFromBackend()
             // Unconditional (not gated by refreshWindow like refreshIfNeeded):
- // renews the blob early so a lapsed network keeps AI alive,
+            // renews the blob early so a lapsed network keeps AI alive,
             // and — the reason this must not wait for near-expiry — catches a
             // revoked key/device promptly instead of only near the blob's own
- // (possibly months-away) natural expiry. A no-op
+            // (possibly months-away) natural expiry. A no-op
             // (silent, license stays as cached) for an unlicensed user (no
             // token yet) or while offline.
             await license.refreshNow()
@@ -637,6 +378,278 @@ public struct WorkspaceView: View {
         }
     }
 
+    private var columns: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            sidebar
+                .fitsColumnHeight()
+                .navigationSplitViewColumnWidth(min: 200, ideal: 250)
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            connectionSheetTarget = .new
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .help(L("New Connection…"))
+                        .accessibilityLabel(L("New Connection…"))
+                    }
+                }
+        } detail: {
+            detailWithAssistant
+        }
+    }
+
+    private var detailWithAssistant: some View {
+        HStack(spacing: 0) {
+            if columnVisibility == .detailOnly {
+                collapsedSidebarRail
+                Divider()
+            }
+            // `HSplitView` (not a hand-rolled DragGesture, as an earlier
+            // cut of this had) so the AI panel divider is a real
+            // NSSplitView drag, same as the left sidebar's
+            // `NavigationSplitView` column — the resize happens at the
+            // AppKit/layer level, so it doesn't re-run SwiftUI's body
+            // for the chat panel on every reported drag delta the way a
+            // `@State`-driven `.frame(width:)` does, which is what made
+            // that first attempt visibly lag once the chat history had
+            // any real content.
+            if showAIPanel {
+                HSplitView {
+                    detail
+                        .background(BerryTheme.canvas)
+                        .frame(minWidth: 320)
+                        .fitsColumnHeight()
+                    AIPanelView(
+                        controller: aiController,
+                        onUpgrade: {
+                            showAIPanel = false
+                            showLicense = true
+                        },
+                        onClose: {
+                            showAIPanel = false
+                        }
+                    )
+                    .frame(minWidth: AIPanelView.minimumWidth, idealWidth: 340, maxWidth: 720)
+                    .fitsColumnHeight()
+                }
+            } else {
+                detail
+                    .background(BerryTheme.canvas)
+            }
+        }
+        .crashNotice(crashReports, in: { viewModel.window })
+        .fitsColumnHeight()
+        // Without it the sidebar can be dragged over the tabs. Two panes,
+        // or one and the assistant, need this much.
+        .navigationSplitViewColumnWidth(min: 640, ideal: 990)
+    }
+
+    private var window: some View {
+        columns
+        .tint(BerryTheme.accent) // macOS blue accent everywhere
+        .focusEffectDisabled() // no focus outline on buttons
+        // Also drives AppKit's native tab-strip label (View > Show Tab Bar) —
+        // NSWindow.title is the only source that UI reads. An empty title
+        // here previously left native tabs blank.
+        .navigationTitle(viewModel.connectionTitle)
+        .environment(viewModel)
+        .navigationSubtitle(viewModel.protectionSubtitle)
+        .environment(\.connectionEnvironment, viewModel.openProtection?.label)
+        .environment(\.isReadOnlyConnection, viewModel.isReadOnlySession)
+        // Each window owns its workspace; when the window closes, its AI turn,
+        // schema passes, drains and catalog connections stop with it.
+        .background(WindowCloseObserver(
+            mayClose: { window, close in
+                viewModel.confirmingUnsavedWork(before: .closingWindow, window: window, then: close)
+            },
+            showsAssistant: { showAIPanel = true },
+            onClose: {
+                aiController.workspaceClosed()
+                viewModel.closeWorkspace()
+            },
+            onOpen: { viewModel.window = $0 }
+        ))
+        .toolbar { toolbarContent }
+        .focusedSceneValue(\.workspaceMenu, menuActions)
+        .modifier(LegacyDataImportPresenter(isPresented: $showLegacyImport, viewModel: viewModel))
+        // History, Saved Queries, New Table, Import, Processes, Insights and
+        // Graph Explorer are tabs, not sheets: see toolTabView.
+        #if APP_STORE
+        // A separate modifier keeps the body's modifier chain short enough
+        // for the Swift 6.1 type checker, which timed out on it inline.
+        .modifier(AppStorePurchaseSync(license: license))
+        #endif
+    }
+
+    private var windowWithSheets: some View {
+        window
+        .sheet(isPresented: $showLicense) {
+            LicenseView(license: license, initialBalance: aiController.balance)
+        }
+        .sheet(isPresented: $showAbout) {
+            AboutSheetView(checkForUpdates: checkForUpdates)
+        }
+        .sheet(isPresented: $showQuickOpen) {
+            QuickOpenView(
+                objects: viewModel.objects,
+                collections: viewModel.collections,
+                onSelect: { item in
+                    switch item {
+                    case .object(let object): open(object)
+                    case .collection(let ref): viewModel.openCollection(ref)
+                    }
+                    showQuickOpen = false
+                },
+                onCancel: { showQuickOpen = false }
+            )
+            .frame(width: 420)
+        }
+        .sheet(isPresented: $showCommandPalette) {
+            CommandPaletteView(
+                entries: CommandPaletteEntries.build(from: menuActions),
+                onCancel: { showCommandPalette = false },
+                onAskAI: { query in await aiController.routeCommandPaletteQuery(query) },
+                onOpenAIPanel: { showAIPanel = true }
+            )
+        }
+        .sheet(isPresented: $showNewCollectionSheet) {
+            NewCollectionSheet(
+                kind: viewModel.dataSourceSession?.kind ?? .document,
+                existingNames: Set(viewModel.collections.map(\.name)),
+                onCreate: { ref, options in await viewModel.createCollection(ref, options: options) }
+            )
+        }
+        .sheet(isPresented: $showImportSQLSheet) {
+            if let session = viewModel.session {
+                ImportSQLSheet(
+                    session: session,
+                    running: viewModel.runningWork,
+                    transaction: viewModel.transaction,
+                    initialFileURL: importSQLInitialURL,
+                    onDismiss: {
+                        showImportSQLSheet = false
+                        importSQLInitialURL = nil
+                    },
+                    onSuccess: {
+                        viewModel.refreshSchema(harvestReason: .ownDDL)
+                    }
+                )
+            }
+        }
+        .sheet(isPresented: $showRestoreDumpSheet) {
+            RestoreDumpSheet(
+                session: viewModel.session,
+                dataSourceSession: viewModel.dataSourceSession,
+                running: viewModel.runningWork,
+                onDismiss: { showRestoreDumpSheet = false },
+                onSuccess: {
+                    viewModel.refreshSchema(harvestReason: .ownDDL)
+                }
+            )
+        }
+        .sheet(item: $schemaScope) { model in
+            SchemaScopeView(
+                model: model,
+                connectionName: viewModel.profiles.first { $0.id == model.id }?.name ?? "",
+                onClose: { schemaScope = nil }
+            )
+        }
+        .onChange(of: viewModel.protectionToEdit) { _, profile in
+            guard let profile else { return }
+            viewModel.protectionToEdit = nil
+            connectionSheetTarget = .protection(profile)
+        }
+        .sheet(item: $connectionSheetTarget) { target in
+            // Bound to an item so that editing a profile builds a fresh sheet
+            // with its fields. The sheet for a new one kept its empty state.
+            ConnectionSheet(
+                profile: target.profile,
+                // One `DriverID` covers the three driver families, so their
+                // lists can be joined.
+                availableDrivers: (DriverRegistry.registered + DataSourceRegistry.registered + KeyValueRegistry.registered)
+                    .sorted { $0.rawValue < $1.rawValue },
+                onTest: { config, typed in await viewModel.testConnection(config, typed: typed) },
+                onSave: { profile, secrets in await viewModel.saveEdited(profile: profile, secrets: secrets) },
+                tab: target.tab
+            )
+        }
+        .modifier(SSHConnectionAlerts(viewModel: viewModel))
+    }
+
+    private var windowWithAlerts: some View {
+        windowWithSheets
+        .alert(L("Save SQL"), isPresented: $showSaveSQL) {
+            TextField(L("Name"), text: $saveSQLName)
+            Button(L("Save")) {
+                let name = saveSQLName.trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty, let sql = activeQuery?.sql else { return }
+                viewModel.saveSavedQuery(name: name, sql: sql, folder: nil, global: false)
+            }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("Name this query to save it"))
+        }
+        .alert(
+            L("Couldn't complete the action"),
+            isPresented: Binding(
+                get: { viewModel.quickActionError != nil },
+                set: { if !$0 { viewModel.quickActionError = nil } }
+            )
+        ) {
+            Button(L("OK"), role: .cancel) {}
+        } message: {
+            Text(viewModel.quickActionError ?? "")
+        }
+        .alert(
+            L("Large SQL File"),
+            isPresented: Binding(
+                get: { viewModel.pendingLargeFile != nil },
+                set: { if !$0 { viewModel.pendingLargeFile = nil } }
+            )
+        ) {
+            if let warning = viewModel.pendingLargeFile {
+                Button(L("Open in Editor")) {
+                    let url = warning.url
+                    viewModel.pendingLargeFile = nil
+                    Task {
+                        do {
+                            _ = try await viewModel.openSQLFile(at: url, bypassLargeCheck: true)
+                        } catch {
+                            viewModel.fileOpenError = error.localizedDescription
+                        }
+                    }
+                }
+                if viewModel.session != nil {
+                    Button(L("Import Directly")) {
+                        let url = warning.url
+                        viewModel.pendingLargeFile = nil
+                        importSQLInitialURL = url
+                        showImportSQLSheet = true
+                    }
+                }
+                Button(L("Cancel"), role: .cancel) {
+                    viewModel.pendingLargeFile = nil
+                }
+            }
+        } message: {
+            if let warning = viewModel.pendingLargeFile {
+                Text(String(format: L("This file is %.1f MB. Opening large SQL files in the interactive editor may cause sluggishness. Would you like to open it anyway?"), warning.sizeInMB))
+            }
+        }
+        .alert(
+            L("Unable to Open SQL File"),
+            isPresented: Binding(
+                get: { viewModel.fileOpenError != nil },
+                set: { if !$0 { viewModel.fileOpenError = nil } }
+            )
+        ) {
+            Button(L("OK"), role: .cancel) { viewModel.fileOpenError = nil }
+        } message: {
+            Text(viewModel.fileOpenError ?? "")
+        }
+    }
+
     /// The toolbar license badges below read raw `license.status`
     /// otherwise, which shows "Unlicensed" even when Apple Intelligence
     /// bypass access is what's actually making the AI panel usable —
@@ -689,11 +702,13 @@ public struct WorkspaceView: View {
         Task { await viewModel.applyChosenFile(url) }
     }
 
-    private func hostKeyChangeMessage(_ change: WorkspaceViewModel.HostKeyChange) -> String {
-        L("The host key for this server differs from the one you trusted before. Continue only if you expected this — for example, the server was reinstalled. Otherwise the connection may be intercepted.")
-            + "\n\n\(change.host):\(change.port)\n"
-            + L("Trusted:") + " \(change.stored)\n"
-            + L("New:") + " \(change.presented)"
+    /// The folder of the person's OpenSSH configuration, then connects again.
+    private func chooseSSHFolder() {
+        if let problem = SSHConfigAccess.choose() {
+            viewModel.fileOpenError = problem
+        } else if SSHConfigAccess.isAllowed() {
+            Task { await viewModel.applyChosenFile(SSHConfigAccess.folder) }
+        }
     }
 
     private func bindAI() {
@@ -817,6 +832,7 @@ public struct WorkspaceView: View {
                 .disabled(viewModel.session == nil)
                 .iconName(L("Time Machine"))
             }
+            baselineBadge
 
             Button {
                 viewModel.openTool(.backup)
@@ -924,6 +940,7 @@ public struct WorkspaceView: View {
             showGraphExplorer: { viewModel.openTool(.graphExplorer) },
             showTimeline: { viewModel.openTool(.timeline) },
             compareSchemas: { viewModel.openTool(.compareSchemas) },
+            schemaBaseline: { viewModel.openTool(.schemaBaseline) },
             unlockIntelligence: { showLicense = true },
             newTable: { viewModel.openTool(.newTable) },
             importCSV: { viewModel.openTool(.importCSV) },
@@ -945,6 +962,7 @@ public struct WorkspaceView: View {
             quickInfo: viewModel.quickInfo,
             visualizeResult: viewModel.visualizeResult,
             showTablesAsDiagram: viewModel.showTablesAsDiagram,
+            askAboutScreen: viewModel.hasAskableTab ? { viewModel.askAboutScreen() } : nil,
             printDiagram: viewModel.printDiagram,
             commandPalette: { showCommandPalette = true },
             importLegacyData: LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
@@ -1906,9 +1924,10 @@ public struct WorkspaceView: View {
     /// Loaded first: the first load on a connection forgets what was chosen
     /// on the one before.
     private func showAccess(to object: SchemaObject) {
-        viewModel.loadUsers(into: usersModel)
-        usersModel.show(.tables)
-        usersModel.select(object.ref)
+        let users = viewModel.usersModel
+        viewModel.loadUsers(into: users)
+        users.show(.tables)
+        users.select(object.ref)
         viewModel.openTool(.users)
     }
 
@@ -2133,49 +2152,9 @@ public struct WorkspaceView: View {
     private var detail: some View {
         detailContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaInset(edge: .top, spacing: 0) { tunnelEndNotice }
+            .tunnelBanner(viewModel.isConnecting ? nil : viewModel.tunnelWatch)
             .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
             .connectionWaitBanner(viewModel.session)
-    }
-
-    /// Keeps a connection whose SSH tunnel ended visibly dead after its
-    /// alert is closed: every statement on it fails until a reconnect.
-    @ViewBuilder
-    private var tunnelEndNotice: some View {
-        if viewModel.showsTunnelEndNotice, let ended = viewModel.tunnelEnd {
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Label(L("SSH Connection Ended"), systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    Text(ended.message)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .help(ended.message)
-                    Spacer(minLength: 8)
-                    Button(L("Reconnect")) { reconnectAfterTunnelEnd() }
-                }
-                .font(.callout)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.12))
-                Divider()
-            }
-        }
-    }
-
-    /// Reconnects the profile whose SSH tunnel ended, from the alert or
-    /// the notice. A reconnect closes every tab, so changes it would drop
-    /// are confirmed first, the way closing tabs confirms them. The
-    /// confirmation starts on the next main-queue turn, once the alert
-    /// whose button ran this has been dismissed, so the two are never up
-    /// together; Cancel there leaves the notice.
-    private func reconnectAfterTunnelEnd() {
-        guard let profile = viewModel.admitReconnectAfterTunnelEnd() else { return }
-        DispatchQueue.main.async {
-            viewModel.confirmingConnect(.reconnecting) {
-                await viewModel.connect(profile: profile, alreadyBegun: true)
-            }
-        }
     }
 
     @ViewBuilder
@@ -2187,11 +2166,20 @@ public struct WorkspaceView: View {
                 Text(error)
             } actions: {
                 if let request = viewModel.fileChoiceRequest {
-                    Button(L("Choose File…")) { chooseFileAgain(near: request.lastPath) }
+                    if request.isSSHFolder {
+                        Button(L("Choose Folder…"), action: chooseSSHFolder)
+                    } else {
+                        Button(L("Choose File…")) { chooseFileAgain(near: request.lastPath) }
+                    }
                 }
             }
         } else if viewModel.isConnecting {
-            ProgressView(viewModel.connectingStatus)
+            VStack(spacing: 12) {
+                ProgressView(viewModel.connectingStatus)
+                Button(L("Cancel"), role: .cancel) { viewModel.cancelConnecting() }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(L("Stop connecting"))
+            }
         } else if let keyWorkspace = viewModel.keyWorkspace {
             // Redis has no tabs/collections: shown directly as the main
             // content, bypassing paneContainer entirely.
@@ -2226,6 +2214,12 @@ public struct WorkspaceView: View {
  /// ever hidden behind an extra click. Icon-only with hover tooltips.
     private var actionHeaderBar: some View {
         HStack(spacing: 3) {
+            if let watch = viewModel.tunnelWatch {
+                TunnelMark(
+                    state: watch.state, servers: { watch.tunnel.algorithms }, certificates: { watch.tunnel.certificates }
+                )
+                .padding(.trailing, 4)
+            }
             WindowEnvironmentBadge(connectionName: viewModel.connectionTitle).padding(.trailing, 4)
             headerButton(L("New SQL Tab"), "plus.square.on.square",
                          // Enabled for any SQL or data-source session, mirroring
@@ -2294,6 +2288,7 @@ public struct WorkspaceView: View {
             } else {
                 headerButton(L("Unlock Intelligence…"), "lock", enabled: true) { showLicense = true }
             }
+            baselineBadge
             headerButton(L("Disconnect"), "bolt.slash",
                          enabled: viewModel.session != nil || viewModel.dataSourceSession != nil
                              || viewModel.keyValueSession != nil, action: disconnect)
@@ -2748,12 +2743,12 @@ public struct WorkspaceView: View {
             if viewModel.session != nil, viewModel.userManagementSupported {
                 UserManagementView(
                     session: viewModel.session,
-                    model: usersModel,
+                    model: viewModel.usersModel,
                     driver: viewModel.session?.config.driver ?? .sqlite,
                     grantOptions: viewModel.userGrantOptions,
                     tables: viewModel.tablesWithPrivileges,
-                    onReload: { viewModel.loadUsers(into: usersModel) },
-                    onDrop: { account in await viewModel.dropAccount(account, in: usersModel.listing) },
+                    onReload: { viewModel.loadUsers(into: viewModel.usersModel) },
+                    onDrop: { account in await viewModel.dropAccount(account, in: viewModel.usersModel.listing) },
                     passwordChange: { account, listing in viewModel.passwordChange(of: account, in: listing) },
                     accessChange: { account, listing in viewModel.accessChange(of: account, in: listing) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
@@ -2787,10 +2782,12 @@ public struct WorkspaceView: View {
                 schema: schemaPanel,
                 load: { await viewModel.analyzeInsights() },
                 dailyReview: { viewModel.latestDailyReview() },
-                onReveal: { viewModel.revealObject(named: $0) },
+                onReveal: { viewModel.reveal($0) },
+                onShow: { viewModel.toolScreens.insights = $0 },
                 onOpenSQL: { viewModel.newEditorTab(text: $0) },
                 onApply: { viewModel.recordInsightApplied($0) },
                 onDismissInsight: { viewModel.recordInsightDismissed($0) },
+                target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
                 onClose: close
             )
             .onAppear { viewModel.openGraphView() }
@@ -2806,6 +2803,8 @@ public struct WorkspaceView: View {
                 readsRules: viewModel.session?.readsTableRules == true,
                 revealable: { viewModel.listedObjects(among: $0) },
                 onReveal: { viewModel.revealObject($0) },
+                onShow: { viewModel.toolScreens.graph = $0 },
+                target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
                 onClose: close
             )
             .onAppear { viewModel.openGraphView() }
@@ -2814,6 +2813,10 @@ public struct WorkspaceView: View {
         case .compareSchemas:
             if let model = viewModel.schemaCompare {
                 SchemaCompareView(model: model, onClose: close)
+            }
+        case .schemaBaseline:
+            if let model = viewModel.schemaBaselineScreen {
+                SchemaBaselineView(model: model, onClose: close)
             }
         case .timeline:
             TimeMachineView(
@@ -2827,9 +2830,24 @@ public struct WorkspaceView: View {
                 origins: { await viewModel.schemaChangeOrigins(of: $0, after: $1) },
                 historyClears: viewModel.historyClears,
                 showStatement: { viewModel.openHistory(at: $0) },
+                onShow: { viewModel.toolScreens.history = $0 },
+                target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
+                drifts: viewModel.schemaDrifts, unchecked: viewModel.pinnedSchema?.check?.unchecked,
+                openBaseline: { viewModel.openTool(.schemaBaseline) },
                 onClose: close
             )
             .task { await viewModel.reloadSchemaStatus() }
+        }
+    }
+
+    /// Beside the button of the schema history, also without one.
+    @ViewBuilder private var baselineBadge: some View {
+        if viewModel.session != nil {
+            if viewModel.isBaselineUnreadable {
+                SchemaBaselineBadge(check: nil) { viewModel.openTool(.schemaBaseline) }
+            } else if let check = viewModel.pinnedSchema?.check, SchemaBaselineBadge.isShown(check) {
+                SchemaBaselineBadge(check: check) { viewModel.openTool(.schemaBaseline) }
+            }
         }
     }
 
@@ -2899,45 +2917,32 @@ private enum ConnectionSheetTarget: Identifiable {
     }
 }
 
-/// The questions and notices about the SSH tunnel: a changed host key, a
-/// tunnel that ended on its own, and an outdated algorithm a server needs.
+/// The questions about the SSH tunnel: a new or a changed host key, a
+/// password or passphrase, and an outdated algorithm a server needs.
 /// They are kept out of `WorkspaceView.body` so the compiler type-checks them
 /// as a separate expression.
 private struct SSHConnectionAlerts: ViewModifier {
     let viewModel: WorkspaceViewModel
-    let hostKeyChangeMessage: (WorkspaceViewModel.HostKeyChange) -> String
-    let reconnectAfterTunnelEnd: () -> Void
 
     func body(content: Content) -> some View {
         content
-            .alert(
-                L("SSH host key changed"),
-                isPresented: Binding(
-                    get: { viewModel.hostKeyChange != nil },
-                    set: { if !$0 { viewModel.dismissHostKeyChange() } }
-                )
-            ) {
-                Button(L("Cancel"), role: .cancel) { viewModel.dismissHostKeyChange() }
-                Button(L("Trust New Key & Reconnect"), role: .destructive) {
-                    guard let profile = viewModel.admitTrustChangedHostKey() else { return }
-                    Task { await viewModel.connect(profile: profile) }
-                }
-            } message: {
-                if let change = viewModel.hostKeyChange {
-                    Text(hostKeyChangeMessage(change))
+            .sheet(item: Binding(
+                get: { viewModel.hostKeyQuestion },
+                set: { if $0 == nil { viewModel.dismissHostKeyQuestion() } }
+            )) { question in
+                SSHHostKeySheet(question: question, connection: viewModel.askedConnectionName) {
+                    guard let profile = viewModel.admitHostKey(question) else { return }
+                    viewModel.continueSSH(profile)
                 }
             }
-            .alert(
-                L("SSH Connection Ended"),
-                isPresented: Binding(
-                    get: { viewModel.isTunnelEndAlertPresented },
-                    set: { if !$0 { viewModel.dismissTunnelEndAlert() } }
-                )
-            ) {
-                Button(L("Cancel"), role: .cancel) { viewModel.dismissTunnelEndAlert() }
-                Button(L("Reconnect")) { reconnectAfterTunnelEnd() }
-            } message: {
-                Text(viewModel.tunnelEnd?.message ?? "")
+            .sheet(item: Binding(
+                get: { viewModel.sshSecretQuestion },
+                set: { if $0 == nil { viewModel.dismissSSHSecretQuestion() } }
+            )) { question in
+                SSHSecretSheet(question: question) { secret in
+                    guard let profile = viewModel.answer(question, with: secret) else { return }
+                    viewModel.continueSSH(profile)
+                }
             }
             .alert(
                 viewModel.legacyAlgorithmRequest?.title ?? L("Allow an Outdated Algorithm?"),
@@ -2949,7 +2954,7 @@ private struct SSHConnectionAlerts: ViewModifier {
                 Button(L("Cancel"), role: .cancel) { viewModel.dismissLegacyAlgorithmRequest() }
                 Button(L("Allow & Reconnect")) {
                     guard let profile = viewModel.admitLegacyAlgorithms() else { return }
-                    Task { await viewModel.connect(profile: profile) }
+                    viewModel.continueSSH(profile)
                 }
             } message: {
                 if let request = viewModel.legacyAlgorithmRequest {

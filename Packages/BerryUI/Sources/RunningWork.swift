@@ -60,6 +60,11 @@ final class RunningWorkList {
         for work in works { work.stop() }
     }
 
+    /// Waits until all of it has ended, a command-line client too.
+    func waitUntilEnded() async {
+        for work in works { await work.task?.value }
+    }
+
     /// Stops the work and waits, no longer than `limit`, until it has undone
     /// or removed what it leaves half done. A command-line client is not
     /// waited for: it does not end with the app.

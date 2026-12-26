@@ -2,13 +2,13 @@ import BerryDriverKit
 
 /// What the emitters and the diff have to know about a type that is written
 /// as text.
-enum ColumnTypeRules {
+package enum ColumnTypeRules {
     /// The first word, in lower case: `varchar` for `VARCHAR(50)`.
     static func base(_ type: String) -> String {
         CatalogToken.all(in: type).first.map { $0.name.lowercased() } ?? ""
     }
 
-    static func isCharacterType(_ type: String) -> Bool {
+    package static func isCharacterType(_ type: String) -> Bool {
         [
             "char", "nchar", "varchar", "nvarchar", "character", "national", "bpchar", "text", "ntext", "tinytext", "mediumtext",
             "longtext", "enum", "set", "sysname", "name", "citext",
@@ -53,11 +53,13 @@ enum ColumnTypeRules {
 
     /// Whether the type is one of PostgreSQL's own. Another one can be a
     /// domain, which may have a check.
-    static func isBuiltIn(_ type: String) -> Bool {
+    package static func isBuiltIn(_ type: String) -> Bool {
         let others: Set<String> = [
             "smallint", "integer", "bigint", "int", "int2", "int4", "int8", "real", "double", "float", "float4", "float8", "numeric",
             "decimal", "money", "boolean", "bool", "date", "time", "timetz", "timestamp", "timestamptz", "interval", "uuid", "json",
             "jsonb", "xml", "bytea", "bit", "varbit", "inet", "cidr", "macaddr", "text", "varchar", "character", "char", "bpchar",
+            "macaddr8", "tsvector", "tsquery", "point", "line", "lseg", "box", "path", "polygon", "circle", "oid", "name", "jsonpath",
+            "int4range", "int8range", "numrange", "tsrange", "tstzrange", "daterange", "pg_lsn",
         ]
         return others.contains(base(type)) || isSerial(type)
     }

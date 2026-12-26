@@ -38,7 +38,7 @@ enum PlanPicture {
     /// Saved only on request (`ViewSnapshot`).
     static func write(
         _ name: String, _ document: String, of statement: String, format: PlanFormat, driver: DriverID, engine: String,
-        objects: [SchemaObject] = [], schema: PlanSchema = PlanSchema()
+        objects: [SchemaObject] = [], schema: PlanSchema = PlanSchema(), leavesOutValues: Bool = false
     ) async throws {
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "Shop"),
@@ -47,6 +47,8 @@ enum PlanPicture {
         )
         let raw = RawPlan(format: format, columns: [ColumnMeta(name: "EXPLAIN", declaredType: "")], rows: [[.text(document)]])
         var plan = PlanResult(statement: statement, session: session, missingRowLimit: 1_000)
+        plan.isForAnyValue = leavesOutValues
+        plan.canBeMeasured = leavesOutValues
         plan.reading = await PlanResult.read(raw, statement: statement, objects: objects, schema: schema, driver: driver)
         try await ViewSnapshot.write(
             "plan-\(name)", size: NSSize(width: 1_100, height: 360),

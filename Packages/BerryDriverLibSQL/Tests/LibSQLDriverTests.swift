@@ -479,6 +479,16 @@ struct LibSQLDriverTests {
         #expect(fields?.place == place)
     }
 
+    /// The statement that hears of it is not at fault.
+    @Test func theTimeLimitOfATransactionIsAStopByTheServer() throws {
+        let payload = try JSONDecoder().decode(
+            HranaErrorPayload.self, from: JSONEncoder().encode(["message": "Transaction timed out", "code": "TRANSACTION_TIMEOUT"])
+        )
+        let error = LibSQLHTTPClient.mapHranaError(payload)
+        #expect(error.isStopByServer)
+        #expect(error.detail == LibSQLHTTPClient.transactionTimeLimit)
+    }
+
     @Test("STREAM_EXPIRED clears dead baton and surfaces inactivity message")
     func streamExpiredRecovery() async throws {
         let host = "expired-\(UUID().uuidString).test"

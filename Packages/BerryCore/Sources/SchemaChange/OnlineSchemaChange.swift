@@ -220,11 +220,11 @@ public enum OnlineSchemaChange: Sendable, Equatable {
                 return [statement.online(.concurrentIndex(index), sql: sql)]
             }
             return [statement]
-        case .addForeignKey(_, var key):
+        case .addForeignKey(_, var key) where key.attributes?.contains("NOT ") != true:
             let name = key.constraintName ?? freeName([table.name] + key.pairs.map(\.column) + ["fkey"], taken: &taken)
             key.constraintName = name
             return inTwoSteps(name, .addForeignKey(table, key), adding: addForeignKey(key, to: table, dialect: dialect))
-        case .addCheck(_, var check):
+        case .addCheck(_, var check) where check.attributes == nil:
             let name = check.name ?? freeName([table.name, "check"], taken: &taken)
             check.name = name
             return inTwoSteps(name, .addCheck(table, check), adding: "ADD " + checkDefinition(check, dialect: dialect))
@@ -258,7 +258,9 @@ public enum OnlineSchemaChange: Sendable, Equatable {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
     private static func inSQLServer(_ statement: PlannedStatement, _ change: SchemaChange) -> PlannedStatement {
         let takesOnline = switch change {
-        case .createIndex, .addKey: true
+        // One with a WITH clause of its own takes no second one.
+        case .createIndex(_, let index): index.wording?.definition.contains(" WITH (") != true
+        case .addKey(_, let key): key.wording == nil
         case .alterColumn: statement.sql.contains(" ALTER COLUMN ")
         default: false
         }

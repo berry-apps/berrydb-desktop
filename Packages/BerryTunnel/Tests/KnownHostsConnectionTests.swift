@@ -14,7 +14,7 @@ struct KnownHostsConnectionTests {
     private var server: TestServer { TestServer.ssh! }
 
     private var config: SSHConfig {
-        SSHConfig(host: server.host, port: server.port, username: server.username, password: server.password)
+        SSHConfig(host: server.host, port: server.port, username: server.username, password: server.password, acceptsNewHostKeys: true)
     }
 
     /// Opening the tunnel runs the handshake and authentication; no forwarded
@@ -139,9 +139,8 @@ struct KnownHostsConnectionTests {
         let url = temporaryURL()
         defer { try? FileManager.default.removeItem(at: url) }
         let store = KnownHostsStore(fileURL: url)
-        #expect(store.evaluate(host: server.host, port: 22, key: key) == .recordedFirstUse)
-        #expect(store.evaluate(host: server.host, port: server.port, fingerprint: TestHostKeys.ed25519Fingerprint)
-            == .recordedFirstUse)
+        store.record(host: server.host, port: 22, key: key)
+        store.record(host: server.host, port: server.port, fingerprint: TestHostKeys.ed25519Fingerprint)
 
         let exported = store.openSSHKnownHostsLines()
         #expect(exported.isEmpty, "\(exported)")
@@ -159,8 +158,8 @@ struct KnownHostsConnectionTests {
         let url = temporaryURL()
         defer { try? FileManager.default.removeItem(at: url) }
         let store = KnownHostsStore(fileURL: url)
-        #expect(store.evaluate(host: server.host, port: 22, key: key) == .recordedFirstUse)
-        #expect(store.evaluate(host: server.host, port: server.port, fingerprint: key.fingerprint) == .recordedFirstUse)
+        store.record(host: server.host, port: 22, key: key)
+        store.record(host: server.host, port: server.port, fingerprint: key.fingerprint)
 
         let exported = store.openSSHKnownHostsLines()
         #expect(exported == ["\(server.host) \(key.openSSHString)"])
@@ -183,8 +182,8 @@ struct KnownHostsConnectionTests {
         let url = temporaryURL()
         defer { try? FileManager.default.removeItem(at: url) }
         let store = KnownHostsStore(fileURL: url)
-        #expect(store.evaluate(host: server.host, port: 22, key: key) == .recordedFirstUse)
-        #expect(store.evaluate(host: server.host, port: server.port, key: other) == .recordedFirstUse)
+        store.record(host: server.host, port: 22, key: key)
+        store.record(host: server.host, port: server.port, key: other)
 
         let exported = store.openSSHKnownHostsLines()
         #expect(exported == [
@@ -216,8 +215,8 @@ struct KnownHostsConnectionTests {
         let url = temporaryURL()
         defer { try? FileManager.default.removeItem(at: url) }
         let store = KnownHostsStore(fileURL: url)
-        #expect(store.evaluate(host: server.host, port: 22, key: key) == .recordedFirstUse)
-        #expect(store.evaluate(host: server.host, port: server.port, key: unloadable) == .recordedFirstUse)
+        store.record(host: server.host, port: 22, key: key)
+        store.record(host: server.host, port: server.port, key: unloadable)
 
         let exported = store.openSSHKnownHostsLines()
         #expect(exported.isEmpty, "\(exported)")

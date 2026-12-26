@@ -65,6 +65,12 @@ struct SQLServerTableRulesTests {
                 "CREATE INDEX parts ON t (y DESC, z) INCLUDE (x) WHERE z > 1",
                 "EXEC sp_addextendedproperty 'MS_Description', N'it''s', 'SCHEMA', 'dbo', 'TABLE', 't', 'COLUMN', 'x'",
                 "CREATE VIEW v AS SELECT id FROM t",
+                "CREATE PARTITION FUNCTION years (int) AS RANGE RIGHT FOR VALUES (2025, 2026)",
+                "CREATE PARTITION SCHEME by_year AS PARTITION years ALL TO ([PRIMARY])",
+                "CREATE TABLE heap (at int, id int) ON by_year (at)",
+                "CREATE TABLE keyed (id int, at int, PRIMARY KEY (id, at) ON by_year (at))",
+                // Only its index is divided.
+                "CREATE TABLE plain (id int, at int)", "CREATE INDEX plain_at ON plain (at) ON by_year (at)",
                 "CREATE LOGIN \(reader) WITH PASSWORD = '\(password)'", "CREATE USER \(reader) FOR LOGIN \(reader)",
                 "GRANT SELECT ON SCHEMA::dbo TO \(reader)",
             ], on: connection)
@@ -72,6 +78,10 @@ struct SQLServerTableRulesTests {
             let all = try await introspector.tableRules([ref("t"), ref("v"), ref("p"), ref("gone")])
             #expect(Set(all.keys) == Set(["t", "v", "p"].map(ref)))
             #expect(all[ref("v")]?.viewText?.contains("SELECT id FROM t") == true)
+
+            let divided = try await introspector.tableRules([ref("heap"), ref("keyed"), ref("plain")])
+            #expect(divided[ref("heap")]?.options == ["ON [by_year] ([at])"] && divided[ref("keyed")]?.options == ["ON [by_year] ([at])"])
+            #expect(divided[ref("plain")]?.options == nil && all[ref("t")]?.options == nil)
 
             let table = try #require(all[ref("t")])
             let columns = Dictionary(uniqueKeysWithValues: table.columns.map { ($0.name, $0) })
@@ -95,6 +105,12 @@ struct SQLServerTableRulesTests {
             let key = try #require(table.foreignKeys.first)
             #expect(key.name == "up" && key.columns == ["y", "z"] && key.referencedColumns == ["b", "a"])
             #expect(key.onDelete == "CASCADE" && key.onUpdate == "SET NULL")
+
+            let typed = try await #require(connection.introspector as? any ColumnTypeReading).columnTypes(of: [ref("t"), ref("v"), ref("gone")])
+            #expect(Set(typed.keys) == [ref("t"), ref("v")])
+            #expect(typed[ref("t")]?.map(\.name) == ["id", "x", "y", "z", "twice"])
+            #expect(typed[ref("t")]?.map(\.exactType) == [nil, "varchar(20)", nil, nil, nil])
+            #expect(typed[ref("v")]?.map(\.name) == ["id"])
 
             // SELECT alone shows the tables and hides the definitions.
             let limited = try await connect(server, as: reader, password: password)
@@ -130,6 +146,8 @@ struct SQLServerTableRulesTests {
             let many = try #require(try await connection.introspector.tableDetails([table]).first).columns
             #expect(one.map(\.exactType) == ["int", "vector(3)", "vector(768)"] && one == many)
             #expect(one.map(\.declaredType) == ["int", "vector", "vector"])
+            let typed = try await #require(connection.introspector as? any ColumnTypeReading).columnTypes(of: [table])
+            #expect(typed[table]?.map(\.exactType) == [nil, "vector(3)", "vector(768)"])
         } catch {
             try? await exec(drops, on: connection)
             await connection.close()

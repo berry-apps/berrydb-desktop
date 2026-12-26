@@ -287,6 +287,8 @@ struct BerryStoreTests {
         let config = profile.makeConfig(password: "bí-mật")
         #expect(config.password == "bí-mật")
         let mirror = Mirror(reflecting: profile)
-        #expect(!mirror.children.contains { "\($0.label ?? "")".lowercased().contains("password") })
+        let fields = mirror.children.compactMap(\.label).filter { $0.lowercased().contains("password") }
+        // The address of the server the SSH password was saved for.
+        #expect(fields == ["sshPasswordServer"])
     }
 }

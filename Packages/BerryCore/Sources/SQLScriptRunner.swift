@@ -9,7 +9,8 @@ import Foundation
 /// The file is read as it runs and never held whole.
 public enum SQLScriptRunner {
     public struct Options: Sendable, Equatable {
-        /// Off, a failed statement is passed over and the rest of the file runs.
+        /// Off, a failed statement is passed over and the rest of the file
+        /// runs, unless the connection was lost.
         public var stopOnError: Bool
         /// Runs the file as one transaction where the session has them, and
         /// undoes it when a statement failed.
@@ -65,6 +66,9 @@ public enum SQLScriptRunner {
         /// How many of those that succeeded are still applied; nil when that
         /// cannot be told, as after a lost connection.
         public var kept: Int? = 0
+        /// The line on which the last statement starts that the server said
+        /// it ran.
+        public var lastLine: Int?
         /// How much of the text has been run, and its length.
         public var bytesRun = 0
         public var byteCount = 0
@@ -72,6 +76,10 @@ public enum SQLScriptRunner {
         public var isComplete: Bool {
             failed == 0 && reachedEnd
         }
+
+        /// The connection was lost on the way. What the file had set up went
+        /// with it, so the rest was not run on a new one.
+        public var lostConnection: Bool { stoppedBy?.error.endsWithConnection == true }
 
         /// The run reached the end of the file, with or without failures on
         /// the way.
@@ -90,9 +98,10 @@ public enum SQLScriptRunner {
     /// `onCheck` gets how much of that is done, from 0 to 1.
     ///
     /// Throws when nothing was run: `BackupFileError` for a backup that is not
-    /// complete, damaged or not for this engine, `OpenTransactionRefusal`, and
+    /// complete, damaged or not for this engine, `OpenTransactionRefusal`,
     /// `DriverError.cancelled` when the user did not approve the run, which
-    /// they are asked once for the whole file.
+    /// they are asked once for the whole file, and `DriverError.notSent` when
+    /// the connection was lost while they were asked.
     public static func run(
         _ url: URL, on session: Session, options: Options,
         presenter: (any WritePrompter)? = QueryService.writePrompter,
@@ -103,12 +112,16 @@ public enum SQLScriptRunner {
         try BackupFileHeader.check(url, for: session.config.driver)
         if options.refusesOpenTransaction, await session.hasOpenTransaction() { throw OpenTransactionRefusal.openedElsewhere }
         let byteCount = try await BackupCheck.beforeRestore(url, progress: onCheck)
+        // The names in a file depend on the settings of the connection.
+        let connection = session.tieRun()
+        defer { connection.end() }
         guard let authorization = await QueryService.authorizeScript(
             named: url.lastPathComponent, byteCount: Int64(byteCount), file: url, on: session, presenter: presenter
         ) else { throw DriverError.cancelled }
         defer { authorization.finish() }
         // The question can have been open for long.
         if options.refusesOpenTransaction, await session.hasOpenTransaction() { throw OpenTransactionRefusal.openedElsewhere }
+        try connection.requirePresent()
 
         let isWrapped = options.wrapInTransaction && session.supportsTransactions
         let scope = TransactionScope.Options(
@@ -135,6 +148,7 @@ public enum SQLScriptRunner {
                             } else {
                                 settings.didRun(statement.sql)
                                 report.succeeded += 1
+                                report.lastLine = statement.lineNumber
                                 report.bytesRun = statement.byteOffset + statement.sql.utf8.count
                                 let isAtomic = await runner.isAtomic
                                 if report.succeeded % 50 == 0 || isAtomic != report.isAtomic {
@@ -170,7 +184,9 @@ public enum SQLScriptRunner {
             default: endedInTransaction ? 0 : report.succeeded
             }
         }
-        await settings.putBack(on: session, authorization: authorization)
+        // A new connection never had them.
+        let isLost = report.lostConnection || report.transactionError?.endsWithConnection == true
+        if !isLost { await settings.putBack(on: session, authorization: authorization) }
         return report
     }
 

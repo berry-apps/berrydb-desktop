@@ -87,7 +87,7 @@ struct WorkspaceGraphTests {
         #expect(insights.contains { $0.id == "schema.all_nullable.logs" })
 
         // Reveal selects the object in the sidebar.
-        vm.revealObject(named: "logs")
+        vm.reveal(SchemaObjectKey(database: nil, name: "logs", kind: "table"))
         #expect(vm.selectedObjectID != nil)
 
         vm.disconnect()

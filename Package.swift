@@ -498,7 +498,7 @@ let package = Package(
         .target(
             name: "BerryMCP",
             dependencies: [
-                "BerryAppGroup", "BerryCredentials", "BerryCore", "BerryDriverKit", "BerryGraph", "BerryStore",
+                "BerryAppGroup", "BerryCredentials", "BerryCore", "BerryDiagram", "BerryDriverKit", "BerryGraph", "BerryStore",
                 "BerryTunnel",
             ],
             path: "Packages/BerryMCP/Sources"
@@ -509,7 +509,7 @@ let package = Package(
         .target(
             name: "BerryMCPServer",
             dependencies: [
-                "BerryMCP", "BerryStore", "BerryGraph", "BerryDriverKit", "BerryMCPTransport",
+                "BerryMCP", "BerryStore", "BerryGraph", "BerryDiagram", "BerryDriverKit", "BerryMCPTransport",
                 .product(name: "MCP", package: "swift-sdk"),
             ],
             path: "Packages/BerryMCPServer/Sources"
@@ -793,7 +793,7 @@ let package = Package(
             // Server session.
             dependencies: [
                 "TestBrokenPipeGuard",
-                "BerryGraph", "BerryDriverKit", "BerryStore", "BerryCore",
+                "BerryGraph", "BerryDriverKit", "BerryStore", "BerryCore", "BerryDiagram",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverSQLite",
                 "BerryDriverTestKit", "BerryDriverSQLServer",
                 .product(name: "GRDB", package: "GRDB.swift"),
@@ -867,7 +867,7 @@ let package = Package(
             // BerryDriverKit: a scripted read-only connection serves live reads.
             dependencies: [
                 "TestBrokenPipeGuard",
-                "BerryMCPServer", "BerryMCP", "BerryCredentials", "BerryStore", "BerryGraph", "BerryDriverKit",
+                "BerryMCPServer", "BerryMCP", "BerryCredentials", "BerryStore", "BerryGraph", "BerryDiagram", "BerryDriverKit",
                 .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
@@ -903,9 +903,11 @@ let package = Package(
             // driver through the helper's services.
             // BerryCore: a test reads the registry of the app's own server
             // sessions, which the SQL factory writes to.
+            // BerryTunnel: a test makes the error of a missing SSH password.
             dependencies: [
                 "TestBrokenPipeGuard",
                 "BerryMCP", "BerryCore", "BerryCredentials", "BerryDriverKit", "BerryGraph", "BerryStore",
+                "BerryTunnel",
                 "BerryDriverSQLite",
                 "BerryDriverTestKit", "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverDynamoDB",
                 .product(name: "GRDB", package: "GRDB.swift"),

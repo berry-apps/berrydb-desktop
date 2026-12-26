@@ -424,7 +424,10 @@ struct FailedStatementTests {
         #expect(!answered.isConnectionLost)
         #expect(answered.message == DriverError.writeOutcomeUnknownAfterServerError.localizedDescription)
         #expect(answered.advice == nil)
-        #expect(QueryFailure(DriverError.writeOutcomeUnknown).isConnectionLost)
+        // One that got no answer is about the connection, which comes back
+        // without the person.
+        let unanswered = QueryFailure(DriverError.writeOutcomeUnknown)
+        #expect(!unanswered.isConnectionLost && unanswered.isAboutConnection)
     }
 
     @Test func aStoppedStatementHasNoErrorTab() async throws {

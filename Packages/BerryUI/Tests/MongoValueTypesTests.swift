@@ -60,14 +60,15 @@ struct MongoValueTypesTests {
 
     /// Replaces `text` in the sheet of `opened` and saves.
     private func edit(
-        _ opened: BerryDocument, _ text: String, _ new: String, in name: String, on connection: any DataSourceConnection
+        _ opened: BerryDocument, _ text: String, _ new: String, in name: String, on connection: any DataSourceConnection,
+        wasCompared: Bool = false
     ) async throws -> CollectionTabState.SaveResult? {
         let shown = DocumentCellViewerSheet.text(of: opened, kind: .document)
         #expect(shown.contains(text))
         let typed = shown.replacingOccurrences(of: text, with: new)
         let edited = try DocumentCellViewerSheet.parse(typed, kind: .document, replacing: opened)
         let state = CollectionTabState(ref: CollectionRef(name: name), kind: .document, connection: connection)
-        return try await state.save(edited, opened: opened) { changes in
+        return try await state.save(edited, opened: opened, wasCompared: wasCompared) { changes in
             do {
                 var affected = 0
                 for change in changes { affected += try await connection.write(change).affectedCount }
@@ -121,6 +122,8 @@ struct MongoValueTypesTests {
         (#"{"_id": 1, "a.b": 1, "a": {"b": 9}}"#, "\"a.b\": 1", "\"a.b\": 2"),
         (#"{"_id": 1, "$price": 1, "x": 2}"#, "\"$price\": 1", "\"$price\": 2"),
         (#"{"_id": 1, "in": {"$oid": "x", "y": 1}}"#, "\"y\": 1", "\"y\": 2"),
+        // A number is the name of a field here, and no position.
+        (#"{"_id": 1, "years": {"2024": 1, "2025": 1}}"#, "\"2024\": 1", "\"2024\": 2"),
         (#"{"_id": 1, "": 1}"#, "\"\": 1", "\"\": 2"),
         (#"{"_id": 1, "a": 1, "b": 2}"#, "\"a\": 1,\n  \"b\": 2", "\"b\": 2,\n  \"a\": 1"),
     ]
@@ -152,9 +155,14 @@ struct MongoValueTypesTests {
                 _ = try await connection.write(.update(collection: name, id: .int(1), patch: set))
             }
 
-            // An unrelated field may change; the edit goes through beside it.
+            // Another field stops the save once. The edit then goes through
+            // beside it, also when it changes again.
+            try await change(.object([("count", .int(5))]))
+            let changed = try #require(try await documents(connection, name).first)
+            #expect(try await edit(opened, "ann", "bob", in: name, on: connection) == .changedMeanwhile(changed))
+            #expect(try await documents(connection, name) == [changed])
             try await change(.object([("count", .int(2))]))
-            #expect(try await edit(opened, "ann", "bob", in: name, on: connection) == .saved)
+            #expect(try await edit(changed, "ann", "bob", in: name, on: connection, wasCompared: true) == .saved)
             let saved = try #require(try await documents(connection, name).first)
             #expect(saved["name"] == .string("bob"))
             #expect(saved["count"] == .int(2))
@@ -171,6 +179,45 @@ struct MongoValueTypesTests {
             let after = try #require(try await documents(connection, name).first)
             #expect(after["name"] == .string("bob"))
             #expect(after["tags"] == .array([.array([.string("a")]), .string("b")]))
+        }
+    }
+
+    /// The part of an object that is not edited can change until the write,
+    /// and nothing is written into what took the place of the object.
+    @Test(arguments: TestServer.mongoFamily)
+    func aFieldBesideTheEditInItsObjectCanChange(server: TestServer) async throws {
+        try await withConnection(server) { connection, name in
+            let texts = [#"{"note": "old", "views": 2}"#, #"[{"note": "old"}]"#, "{}", #"{"note": "new", "views": 1}"#, "5"]
+            for (index, text) in texts.enumerated() {
+                let id = BerryDocument.int(Int64(index))
+                let opened = try ExtendedJSON.parse(#"{"_id": \#(index), "stats": {"note": "old", "views": 1}}"#)
+                let stored = try ExtendedJSON.parse(#"{"_id": \#(index), "stats": \#(text)}"#)
+                _ = try await connection.write(.insert(collection: name, document: stored))
+                let mine = try ExtendedJSON.parse(#"{"_id": \#(index), "stats": {"note": "mine", "views": 1}}"#)
+                let edit = try #require(try DocumentEdit(of: opened, to: mine, in: name, kind: .document))
+                // The filter alone decides here: nothing is read before.
+                let affected = try await connection.write(edit.command).affectedCount
+                let after = try #require(try await documents(connection, name).first { $0["_id"] == id })
+                #expect(affected == (index == 0 ? 1 : 0), "\(text)")
+                let saved = try ExtendedJSON.parse(#"{"_id": 0, "stats": {"note": "mine", "views": 2}}"#)
+                #expect(after == (index == 0 ? saved : stored), "\(text)")
+            }
+        }
+    }
+
+    /// The path `a.b.c` finds `["x"]` in both, as the value and as the values
+    /// of all items.
+    @Test(arguments: TestServer.mongoFamily)
+    func aListInPlaceOfAnOuterObjectIsNotWrittenInto(server: TestServer) async throws {
+        try await withConnection(server) { connection, name in
+            let opened = try ExtendedJSON.parse(#"{"_id": 1, "a": {"b": {"c": ["x"]}}}"#)
+            let mine = try ExtendedJSON.parse(#"{"_id": 1, "a": {"b": {"c": ["y"]}}}"#)
+            let stored = try ExtendedJSON.parse(#"{"_id": 1, "a": [{"b": {"c": "x"}}]}"#)
+            _ = try await connection.write(.insert(collection: name, document: stored))
+            let change = try #require(try DocumentEdit(of: opened, to: mine, in: name, kind: .document))
+            let affected = try await connection.write(change.command).affectedCount
+            #expect(affected == 0)
+            #expect(try await documents(connection, name) == [stored])
         }
     }
 

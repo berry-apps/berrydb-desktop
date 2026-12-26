@@ -25,6 +25,10 @@ public struct SchemaSnapshot: Sendable, Equatable {
             }
         }
 
+        /// The engine as far as the driver of a connection tells it, before a
+        /// server is asked for its version.
+        public var family: Engine { self == .mariadb ? .mysql : self }
+
         /// A connection then has one schema when it names a database.
         var schemaIsDatabase: Bool { self == .mysql || self == .mariadb }
 
@@ -52,6 +56,11 @@ public struct SchemaSnapshot: Sendable, Equatable {
         }
     }
 
+    /// Where a snapshot comes from. What the past or a file does not hold
+    /// cannot be asked for, which is another thing than a server that refuses
+    /// to tell.
+    public enum Origin: Sendable, Equatable { case server, history, file }
+
     /// Why something was not read.
     public enum Unread: Sendable, Equatable {
         /// The account has no right to it. In the server's words.
@@ -69,6 +78,13 @@ public struct SchemaSnapshot: Sendable, Equatable {
         public let definition: SchemaDefinition?
         public let rules: TableRules?
         public let unread: Unread?
+        /// The facts of a past version that its history does not have, named
+        /// as in `Gap`.
+        public var unrecorded: Set<String> = []
+        /// The definition as the schema history writes it, where that differs:
+        /// without the length of a type, or with names relative to the search
+        /// path. Set only by a reader that was asked for it.
+        public var listed: SchemaDefinition?
 
         public init(key: SchemaObjectKey, definition: SchemaDefinition?, rules: TableRules?, unread: Unread? = nil) {
             self.key = key
@@ -87,6 +103,14 @@ public struct SchemaSnapshot: Sendable, Equatable {
     public let objects: [Object]
     /// Nil when the server did not tell, or the engine has nothing to tell.
     public let facts: CatalogFacts?
+    public var origin = Origin.server
+    /// The schemas it can tell of, or nil for all. Another schema was not
+    /// read or not recorded, which says nothing about whether it exists.
+    public var limitedTo: [String]?
+    /// Of a past version whose date is no check: from the last check before it
+    /// until the one that found the next changes. They can be older than the
+    /// date.
+    public var unchecked: RecordedSchemaSpan?
 
     /// Whether two columns, or two indexes of a table, cannot have names that
     /// differ in upper and lower case only. The comparison pairs tables by it

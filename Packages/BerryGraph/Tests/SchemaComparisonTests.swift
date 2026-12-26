@@ -732,15 +732,17 @@ struct SchemaComparisonTests {
 
     /// MySQL and MariaDB list a unique index as a constraint too.
     @Test func anIndexThatBecameUniqueIsOneDifference() throws {
-        func side(_ isUnique: Bool) -> [SchemaSnapshot.Object] {
-            let index = TableRules.Index(name: "i", method: "BTREE", isUnique: isUnique, parts: [.init("a")])
-            let constraints = isUnique ? [TableRules.Constraint(name: "i", kind: .unique, columns: ["a"])] : []
+        func side(_ isUnique: Bool, _ name: String = "i") -> [SchemaSnapshot.Object] {
+            let index = TableRules.Index(name: name, method: "BTREE", isUnique: isUnique, parts: [.init("a")])
+            let constraints = isUnique ? [TableRules.Constraint(name: name, kind: .unique, columns: ["a"])] : []
             return [Compared.table("t", [Compared.column("a")], rules: TableRules(constraints: constraints, indexes: [index]))]
         }
         for engine in [SchemaSnapshot.Engine.mysql, .mariadb] {
             for (one, other) in [(false, true), (true, false)] {
                 let rules = try compare(engine, side(one), side(other)).entries.first?.rules ?? []
                 #expect(rules.map(\.part) == [.index] && facts(rules.first) == ["unique"], "\(rules)")
+                let renamed = try compare(engine, side(one), side(other, "j")).entries.first?.rules ?? []
+                #expect(renamed.map(\.part) == [.index] && facts(renamed.first) == ["name", "unique"], "\(renamed)")
             }
         }
         // On PostgreSQL a unique index and a unique constraint are two things.
@@ -853,6 +855,7 @@ struct SchemaComparisonTests {
             (Compared.table("t", columns, unread: .refused("no")), nil, nil), (Compared.table("t", columns, unread: .noAnswer), nil, nil),
             (Compared.table("t", columns, rules: nil), nil, "rules"),
             (Compared.table("t", columns, rules: TableRules(unknown: ["constraints"])), nil, "constraints"),
+            (Compared.table("t", columns, rules: TableRules(unknown: ["checks"])), nil, "checks"),
             (Compared.table("t", columns, rules: TableRules(constraints: [check])), "c", "definition"),
             (Compared.table("t", columns, rules: TableRules(columns: [column])), "a", "expression"),
             (Compared.table("t", columns, rules: TableRules(indexes: [index])), "i", "filter"),
@@ -1108,6 +1111,29 @@ struct SchemaComparisonTests {
         let moved = Compared.table("clients", [Compared.column("id"), Compared.column("a"), Compared.column("c")])
         let last = Rename(schema: "public", table: "customers", column: "b", target: "c")
         #expect(try compare(source, [moved], .init(renames: [table, last])).differences == 0)
+    }
+
+    /// A key can be there without its parent, and SQLite then has no spelling
+    /// of the catalog and no primary key to go by.
+    @Test func aKeyWhoseParentIsMissingOnOneSideIsTheSame() throws {
+        func orders(to table: String, _ columns: [String]) -> SchemaSnapshot.Object {
+            var key = Compared.key(nil, to: table, in: nil)
+            key.referencedColumns = columns
+            return Compared.table("orders", in: nil, [Compared.column("customer_id")], rules: TableRules(foreignKeys: [key]))
+        }
+        let parent = Compared.table("legacy", in: nil, [Compared.column("id", key: true), Compared.column("code")], rules: TableRules(
+            constraints: [.init(name: nil, kind: .primaryKey, columns: ["id"])]
+        ))
+        for (table, columns, isSame) in [
+            ("Legacy", ["ID"], true), ("Legacy", [], true), ("Legacy", ["code"], false), ("other", ["id"], false),
+        ] as [(String, [String], Bool)] {
+            for isTurned in [false, true] {
+                let without = [orders(to: table, columns)], with = [orders(to: "legacy", ["id"]), parent]
+                let result = try compare(.sqlite, isTurned ? with : without, isTurned ? without : with)
+                let entry = try #require(result.entries.first { $0.id.name == "orders" })
+                #expect(entry.rules.isEmpty == isSame, "\(table) \(columns): \(entry.rules)")
+            }
+        }
     }
 
     /// What the screen shows of a definition marks nothing that was not

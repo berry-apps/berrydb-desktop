@@ -537,7 +537,8 @@ struct EditorTabView: View {
                 plan: plan, buffer: result.buffer, failurePlace: document.failurePlace, goToFailure: goToError,
                 failureNotes: document.failureNotes(driver: session?.config.driver), failedQuery: failedQuery,
                 showsOriginal: document.pane.showsPlanGrid,
-                onStop: { document.stop() }, onChangeLimit: { document.reviewMeasurementAgain() }
+                onStop: { document.stop() }, onChangeLimit: { document.reviewMeasurementAgain() },
+                onSelect: { document.pane.selectedSteps[result.id] = $0 }, asks: .init(screen: .plan(result.id), plan: result.id)
             )
         } else if document.pane.subTab == .info {
             resultInfoView(result)

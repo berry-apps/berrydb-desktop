@@ -74,6 +74,10 @@ public struct PlanRouter: Sendable {
         await readOnlyClosed
     }
 
+    /// `ReadOnlyConnections.abandon(sessionID:)`. `PlanConnections` asks a
+    /// connection whether it still answers before each lease.
+    public func abandon(sessionID: UUID) async { await readOnly.abandon(sessionID: sessionID) }
+
     /// Closes every connection, and opens none afterwards.
     public func closeAll() async {
         async let readOnlyClosed: Void = readOnly.closeAll()
@@ -440,7 +444,9 @@ public struct PlanRouter: Sendable {
         // The read-only connection refuses a text with an executable comment
         // (`ReadOnlyAllowlist`), and what is in it depends on the server.
         if ExecutableComment.mayOccur(in: steps.plan) { throw SidePlanRefused.statement }
-        return Self.plansWrite(steps.plan) ? .plain(database: nil) : .readOnly
+        // In read-only mode nothing goes to the other pool, whose connection
+        // can be older than the mode.
+        return Self.plansWrite(steps.plan) && !session.protection.isReadOnly ? .plain(database: nil) : .readOnly
     }
 
     /// For a request that makes the session answer with plans.

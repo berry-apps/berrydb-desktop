@@ -38,7 +38,7 @@ struct SSHJumpHostDockerTests {
                         SSHJumpHost(
                             host: edge.host, port: edge.port, username: edge.username,
                             privateKeyPath: SSHKeyFixtures.clientPath("OpenSSHKeys/ed25519/unencrypted")),
-                    ])
+                    ], acceptsNewHostKeys: true)
             case .rsaKeyThenKey:
                 SSHConfig(
                     host: SSHJumpHostDockerTests.inner.host, port: SSHJumpHostDockerTests.inner.port,
@@ -47,7 +47,7 @@ struct SSHJumpHostDockerTests {
                         SSHJumpHost(
                             host: edge.host, port: edge.port, username: edge.username,
                             privateKeyPath: SSHKeyFixtures.clientPath("OpenSSHKeys/rsa/unencrypted")),
-                    ])
+                    ], acceptsNewHostKeys: true)
             }
         }
     }
@@ -60,8 +60,8 @@ struct SSHJumpHostDockerTests {
         let forward = SSHForwardTarget(host: target.host, port: target.port)
         return try await SSHTunnel.open(
             jumps: jumps, hop: hop, targetHost: target.host, targetPort: target.port,
-            engine: SSHTransportPolicy.engine(
-                for: hop, jumps: jumps, target: forward, supervisor: SystemSSHEngineTests.supervisor))
+            engine: AgreeingEngine(SSHTransportPolicy.engine(
+                for: hop, jumps: jumps, target: forward, supervisor: SystemSSHEngineTests.supervisor)))
     }
 
     private func greeting(_ tunnel: SSHTunnel) async throws -> String {
@@ -108,7 +108,7 @@ struct SSHJumpHostDockerTests {
         let edge = TestServer.sshJump!
         let config = SSHConfig(
             host: edge.host, port: edge.port, username: edge.username,
-            privateKeyPath: SSHKeyFixtures.clientPath("OpenSSHKeys/ed25519/unencrypted"))
+            privateKeyPath: SSHKeyFixtures.clientPath("OpenSSHKeys/ed25519/unencrypted"), acceptsNewHostKeys: true)
         let tunnel = try await open(config, to: Self.target, knownHosts: makeIsolatedKnownHosts())
         let error = await failure { _ = try await greeting(tunnel) }
         #expect(error != nil)
@@ -121,8 +121,8 @@ struct SSHJumpHostDockerTests {
     func aChangedKeyOnTheSSHHostIsRefusedForThatHost(route: Route) async throws {
         let edge = TestServer.sshJump!
         let knownHosts = makeIsolatedKnownHosts()
-        _ = knownHosts.evaluate(host: edge.host, port: edge.port, fingerprint: SSHKeyFixtures.ecdsaHostFingerprint)
-        _ = knownHosts.evaluate(
+        knownHosts.record(host: edge.host, port: edge.port, fingerprint: SSHKeyFixtures.ecdsaHostFingerprint)
+        knownHosts.record(
             host: Self.inner.host, port: Self.inner.port, fingerprint: SSHKeyFixtures.rsaHostFingerprint)
 
         let error = await failure {
@@ -145,7 +145,7 @@ struct SSHJumpHostDockerTests {
     func aChangedKeyOnTheJumpHostIsRefusedForTheJumpHost(route: Route) async throws {
         let edge = TestServer.sshJump!
         let knownHosts = makeIsolatedKnownHosts()
-        _ = knownHosts.evaluate(host: edge.host, port: edge.port, fingerprint: SSHKeyFixtures.ed25519HostFingerprint)
+        knownHosts.record(host: edge.host, port: edge.port, fingerprint: SSHKeyFixtures.ed25519HostFingerprint)
 
         let error = await failure {
             _ = try await greeting(try await open(route.config(edge), to: Self.target, knownHosts: knownHosts))
@@ -164,14 +164,17 @@ struct SSHJumpHostDockerTests {
         var config = Route.keyThenPassword.config(edge)
         config = SSHConfig(
             host: config.host, port: config.port, username: config.username, password: "wrong",
-            jumpHosts: config.jumpHosts)
+            jumpHosts: config.jumpHosts, acceptsNewHostKeys: true)
         let error = await failure {
             _ = try await greeting(try await open(config, to: Self.target, knownHosts: makeIsolatedKnownHosts()))
         }
-        guard case DriverError.connectionFailed(let message)? = error else {
+        guard let needed = error as? SSHSecretNeeded else {
             Issue.record("got \(String(describing: error))")
             return
         }
-        #expect(message.hasPrefix("SSH, SSH host (\(Self.inner.host):\(Self.inner.port)): "), "got \(message)")
+        #expect(needed.wasWrong)
+        #expect(
+            needed.message.hasPrefix("SSH, SSH host (\(Self.inner.host):\(Self.inner.port)): "),
+            "got \(needed.message)")
     }
 }

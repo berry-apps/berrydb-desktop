@@ -390,9 +390,19 @@ actor MongoWireClient {
         await transport.close()
     }
 
+    /// `CommandNotFound` and `CommandNotSupported`
+    /// (https://github.com/mongodb/mongo/blob/v8.0/src/mongo/base/error_codes.yml).
+    private static let unknownCommandCodes: Set<Int64> = [59, 115]
+
+    /// A server that says it has no `ping` has answered too. Azure Cosmos DB
+    /// for MongoDB does not list the command among those it supports
+    /// (https://learn.microsoft.com/en-us/azure/cosmos-db/mongodb/feature-support-70).
     func ping() async -> Bool {
         guard isConnected else { return false }
-        return (try? await runCommand(.object([("ping", .int(1))]), database: "admin")) != nil
+        guard let answer = try? await reply(to: .object([("ping", .int(1))]), database: "admin") else { return false }
+        guard Self.refusal(in: answer) != nil else { return true }
+        guard let code = answer["code"]?.integer else { return false }
+        return Self.unknownCommandCodes.contains(code)
     }
 
     // MARK: - SCRAM auth

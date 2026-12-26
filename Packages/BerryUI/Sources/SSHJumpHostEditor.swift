@@ -15,7 +15,7 @@ struct SSHJumpHostDraft: Identifiable {
     var host = ""
     var port = ""
     var username = ""
-    /// Empty keeps the stored password of an edited host.
+    /// Empty keeps the stored password (`keepsStoredPassword`).
     var password = ""
     var keyPath = ""
     /// Empty keeps the stored passphrase of an edited host.
@@ -23,6 +23,13 @@ struct SSHJumpHostDraft: Identifiable {
     /// The bookmark made when the key file was picked, with the path it was
     /// made for.
     var pickedBookmark: (path: String, bookmark: Data?)?
+    var certificatePath = ""
+    var pickedCertificateBookmark: (path: String, bookmark: Data?)?
+    /// Why the chosen certificate cannot go with the key.
+    var certificateRefusal: String?
+    var usesAgent = false
+    /// The fingerprint of the key in the SSH agent.
+    var agentKey = ""
 
     init() {
         id = UUID()
@@ -38,11 +45,29 @@ struct SSHJumpHostDraft: Identifiable {
         port = String(host.port)
         username = host.username
         keyPath = host.keyPath ?? ""
+        certificatePath = host.certificatePath ?? ""
+        usesAgent = host.agentKey != nil
+        agentKey = host.agentKey ?? ""
     }
 
     private var trimmedHost: String { host.trimmingCharacters(in: .whitespaces) }
     private var trimmedUsername: String { username.trimmingCharacters(in: .whitespaces) }
     private var trimmedKeyPath: String { keyPath.trimmingCharacters(in: .whitespaces) }
+    /// A certificate signs in only with its key file.
+    private var savedCertificatePath: String? {
+        let path = certificatePath.trimmingCharacters(in: .whitespaces)
+        return usesAgent || trimmedKeyPath.isEmpty || path.isEmpty ? nil : path
+    }
+
+    /// The secrets are asked for at each connection, so none is needed here.
+    var asksForSecrets = false
+
+    /// The stored password was meant for the server and user it was saved
+    /// with, and goes to no other.
+    var keepsStoredPassword: Bool {
+        guard hasStoredPassword, let existing else { return false }
+        return jumpHost.isSameServer(as: existing)
+    }
 
     /// What keeps the draft from being saved, nil when nothing does.
     var problem: String? {
@@ -54,32 +79,59 @@ struct SSHJumpHostDraft: Identifiable {
         if !trimmedPort.isEmpty, Int(trimmedPort).map({ !(1...65535).contains($0) }) ?? true {
             return L("The port must be a number from 1 to 65535.")
         }
-        if password.isEmpty, trimmedKeyPath.isEmpty, !hasStoredPassword {
+        if usesAgent { return agentKey.isEmpty ? L("Choose a key of the SSH agent.") : nil }
+        if !asksForSecrets, password.isEmpty, trimmedKeyPath.isEmpty, !keepsStoredPassword {
             return L("Enter a password or choose a private key.")
         }
+        if savedCertificatePath != nil, certificateRefusal != nil { return L("Choose another certificate.") }
         return nil
     }
 
-    /// The jump host as the profile stores it. A bookmark survives only
-    /// while the path it was made for is unchanged.
+    /// The bookmark for `path`, which survives only while the path it was
+    /// made for is unchanged.
+    private func bookmark(
+        for path: String?, picked: (path: String, bookmark: Data?)?, savedPath: String?, saved: Data?
+    ) -> Data? {
+        guard let path else { return nil }
+        if let picked, picked.path == path { return picked.bookmark }
+        return savedPath == path ? saved : nil
+    }
+
+    /// The jump host as the profile stores it.
     var jumpHost: SSHJumpHostProfile {
-        let path = trimmedKeyPath.isEmpty ? nil : trimmedKeyPath
-        var bookmark: Data?
-        if let pickedBookmark, pickedBookmark.path == path {
-            bookmark = pickedBookmark.bookmark
-        } else if let existing, existing.keyPath == path {
-            bookmark = existing.keyBookmark
-        }
+        let path = usesAgent || trimmedKeyPath.isEmpty ? nil : trimmedKeyPath
+        let keyBookmark = bookmark(
+            for: path, picked: pickedBookmark, savedPath: existing?.keyPath, saved: existing?.keyBookmark)
+        let certificateBookmark = bookmark(
+            for: savedCertificatePath, picked: pickedCertificateBookmark, savedPath: existing?.certificatePath,
+            saved: existing?.certificateBookmark)
         return SSHJumpHostProfile(
             id: id, host: trimmedHost, port: Int(port.trimmingCharacters(in: .whitespaces)) ?? 22,
-            username: trimmedUsername, keyPath: path, keyBookmark: bookmark)
+            username: trimmedUsername, keyPath: path, keyBookmark: keyBookmark,
+            agentKey: usesAgent ? agentKey : nil, certificatePath: savedCertificatePath,
+            certificateBookmark: certificateBookmark)
+    }
+
+    var certificateFiles: SSHCertificateReview.Files {
+        let host = jumpHost
+        return SSHCertificateReview.Files(
+            path: host.certificatePath ?? "", bookmark: host.certificateBookmark, keyPath: host.keyPath ?? "",
+            keyBookmark: host.keyBookmark)
     }
 
     /// The secrets typed for the host; an empty field keeps what is stored.
     var typedSecret: SSHJumpHostSecret {
-        SSHJumpHostSecret(
+        if usesAgent || asksForSecrets { return SSHJumpHostSecret(password: nil, keyPassphrase: nil) }
+        return SSHJumpHostSecret(
             password: password.isEmpty ? nil : password,
             keyPassphrase: trimmedKeyPath.isEmpty || passphrase.isEmpty ? nil : passphrase)
+    }
+
+    /// How the jump host list says what a host is signed in to with.
+    static func signIn(of host: SSHJumpHostProfile) -> String {
+        if host.agentKey != nil { return L("SSH agent") }
+        guard host.keyPath != nil else { return L("Password") }
+        return host.certificatePath == nil ? L("Private key") : L("Certificate")
     }
 
     /// "user@host:port", how the jump host list shows a host.
@@ -92,9 +144,12 @@ struct SSHJumpHostDraft: Identifiable {
 struct SSHJumpHostEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: SSHJumpHostDraft
+    @State private var isAgentReachable = false
     private let onSave: (SSHJumpHostDraft) -> Void
 
-    init(draft: SSHJumpHostDraft, onSave: @escaping (SSHJumpHostDraft) -> Void) {
+    init(draft: SSHJumpHostDraft, asksForSecrets: Bool, onSave: @escaping (SSHJumpHostDraft) -> Void) {
+        var draft = draft
+        draft.asksForSecrets = asksForSecrets
         _draft = State(initialValue: draft)
         self.onSave = onSave
     }
@@ -106,19 +161,29 @@ struct SSHJumpHostEditor: View {
                     TextField(L("Host"), text: $draft.host)
                     TextField(L("Port"), text: $draft.port, prompt: Text(verbatim: "22"))
                     TextField(L("Username"), text: $draft.username)
-                    SecureField(
-                        L("Password"), text: $draft.password,
-                        prompt: draft.hasStoredPassword ? Text(L("(keep saved password)")) : nil)
-                    HStack {
-                        TextField(L("Private key (optional)"), text: $draft.keyPath)
-                            .truncationMode(.middle)
-                        Button(L("Choose…")) { pickKeyFile() }
-                            .accessibilityLabel(L("Choose a private key for the jump host"))
+                    if isAgentReachable || draft.usesAgent {
+                        SSHSignInPicker(usesAgent: $draft.usesAgent)
                     }
-                    if !draft.keyPath.isEmpty {
-                        SecureField(
-                            L("Key passphrase"), text: $draft.passphrase,
-                            prompt: draft.existing == nil ? nil : Text(L("(keep saved passphrase)")))
+                    if draft.usesAgent {
+                        SSHAgentKeyPicker(fingerprint: $draft.agentKey)
+                    } else {
+                        if !draft.asksForSecrets {
+                            SecureField(
+                                L("Password"), text: $draft.password,
+                                prompt: draft.keepsStoredPassword ? Text(L("(keep saved password)")) : nil)
+                        }
+                        HStack {
+                            TextField(L("Private key (optional)"), text: $draft.keyPath)
+                                .truncationMode(.middle)
+                            Button(L("Choose…")) { pickKeyFile() }
+                                .accessibilityLabel(L("Choose a private key for the jump host"))
+                        }
+                        if !draft.asksForSecrets, !draft.keyPath.isEmpty {
+                            SecureField(
+                                L("Key passphrase"), text: $draft.passphrase,
+                                prompt: draft.existing == nil ? nil : Text(L("(keep saved passphrase)")))
+                        }
+                        if !draft.keyPath.isEmpty { certificateField }
                     }
                 } header: {
                     Text(draft.existing == nil ? L("New Jump Host") : L("Edit Jump Host"))
@@ -147,7 +212,18 @@ struct SSHJumpHostEditor: View {
             }
             .padding(12)
         }
-        .frame(width: 440, height: 360)
+        .frame(width: 440, height: 420)
+        .checksSSHAgent($isAgentReachable)
+    }
+
+    private var certificateField: some View {
+        SSHCertificateField(
+            path: $draft.certificatePath, refusal: $draft.certificateRefusal, files: draft.certificateFiles,
+            username: draft.jumpHost.username, chooseLabel: L("Choose a certificate for the jump host")
+        ) { url in
+            draft.certificatePath = url.path
+            draft.pickedCertificateBookmark = (url.path, try? FileBookmark.make(for: url))
+        }
     }
 
     @MainActor

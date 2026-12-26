@@ -57,6 +57,9 @@ struct ApprovalCardKeyTests {
             license: LicenseManager(client: LicenseClient(baseURL: url)), backendURL: url, store: try BerryStore(path: ":memory:")
         )
         controller.useOfflineAccount()
+        // Otherwise the setting that another test turned on, or left on when
+        // its process was stopped, would send `/report` to that model.
+        controller.onDeviceModelAvailable = { false }
         controller.licenseStatus = { .active(plan: "pro", daysLeft: 30) }
         controller.loadSettings = { _ in nil }
         controller.saveSettings = { _, _ in }
@@ -198,9 +201,13 @@ struct ApprovalCardKeyTests {
         for responder in [try Self.editor(in: panel), nil] {
             panel.window.makeFirstResponder(responder)
             try await panel.settle()
+            let holder = panel.window.firstResponder.map { "\(type(of: $0))" } ?? "nothing"
             try WorkspacePanes.press("\r", code: 36, in: panel.window)
             try await panel.settle()
-            #expect(panel.controller.pendingReportDraft != nil)
+            // Of the two buttons, only the one that sends adds a message.
+            let isSent = !panel.controller.transcript.isEmpty
+            #expect(!isSent, "Sent by Return in \(holder)")
+            #expect(panel.controller.pendingReportDraft != nil, "Closed by Return in \(holder)")
         }
     }
 

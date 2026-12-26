@@ -81,9 +81,14 @@ public enum ImpactSimulator {
     }
 
     /// Collapse whitespace so trivially-different spellings count as one query.
+    /// A line comment ends with its line. With the lines joined it would take
+    /// the rest of the statement with it, such as its condition, so a text
+    /// that can have one keeps its lines.
     private static func normalize(_ sql: String) -> String {
-        sql.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0 == " " || $0 == "\t" || $0.isNewline })
-            .joined(separator: " ")
+        let hasLineComment = sql.contains("--") || sql.contains("#")
+        return sql.split(whereSeparator: \.isNewline)
+            .map { line in line.split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ") }
+            .filter { !$0.isEmpty }
+            .joined(separator: hasLineComment ? "\n" : " ")
     }
 }

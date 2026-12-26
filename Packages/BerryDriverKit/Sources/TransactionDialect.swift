@@ -137,6 +137,16 @@ public struct TransactionDialect: Sendable, Equatable {
             """
     }
 
+    /// Stands behind the COMMIT or ROLLBACK that ends a transaction BerryDB
+    /// opened on MySQL or MariaDB for a read of its own. It asks for what a
+    /// plain one does by default
+    /// (https://dev.mysql.com/doc/refman/8.4/en/commit.html). The Performance
+    /// Schema keeps these words and drops comments
+    /// (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-statement-digests.html),
+    /// so it counts these apart from the COMMIT of an application, whose time
+    /// includes the write of its changes.
+    package static let ownEnding = " AND NO CHAIN NO RELEASE"
+
     /// Sets the savepoint `name`, a plain identifier of at most 32
     /// characters, the limit of T-SQL.
     public func savepoint(_ name: String) -> String? {

@@ -7,6 +7,8 @@ import SwiftUI
 /// the switches, and token usage. All safety lives in
 /// the controller + BerryAI — this is presentation only.
 struct AIPanelView: View {
+    static let minimumWidth: CGFloat = 300
+
     @Bindable var controller: AIPanelController
     /// Opens the license sheet from the unlicensed / quota-exceeded state.
     var onUpgrade: () -> Void
@@ -47,7 +49,7 @@ struct AIPanelView: View {
                 }
             }
         }
-        .frame(minWidth: 300)
+        .frame(minWidth: Self.minimumWidth)
         .background(.background)
         .onDisappear { controller.panelClosed() }
     }
@@ -191,25 +193,60 @@ struct AIPanelView: View {
         .padding(24).frame(maxHeight: .infinity)
     }
 
-    /// What the consent screen says leaves the Mac. It has to match the
-    /// executor's defaults: read-only queries run without a prompt unless
-    /// "Auto-run safe SELECTs" is off, and every query the assistant runs
-    /// returns up to 100 rows to it. Three tools read SQL without a prompt:
-    /// `read_current_tab` and `get_open_tabs` return the text of the open
-    /// editor panes, `get_slow_queries` returns the SQL, duration and row
-    /// count of the slowest successful queries in the connection's recent
-    /// history, and `simulate_impact` returns history SQL with how often each
-    /// statement ran. The named providers are the ones the AI service is
-    /// configured with in production. A static so a test can hold the text to
-    /// those defaults; it is also the localization key.
-    static let consentMessage = "The assistant sends your schema (table and column names), the database type, and your questions to BerryDB's AI service, which passes each request to third-party AI model providers, such as Anthropic, DeepSeek and OpenRouter, to generate the answer. By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. It can also read the SQL in your open editor tabs, and the SQL of recent queries on this connection from query history, with details such as their duration, row count or how often they ran. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval. Sample rows are sent only if you turn them on."
+    /// What the consent screen says leaves the Mac, a paragraph each. It has
+    /// to match what the tools do, so a tool that returns something else needs
+    /// a word here and a new `AIPanelController.consentVersion`. Without a
+    /// prompt, `get_schema` returns definitions in its mode `ddl` and names in
+    /// the others, `get_stats` counts of the server, `read_current_tab` what
+    /// any open tab holds, `get_open_tabs` the text of the editors,
+    /// `get_ui_state` titles and the last actions, `get_slow_queries` the SQL,
+    /// duration and row count of the slowest successful queries in the
+    /// connection's recent history, `simulate_impact` SQL of the history with
+    /// how often each statement ran, and `get_artifact` a saved query with
+    /// the rows the assistant got for it. Read-only queries run without one
+    /// unless "Auto-run safe SELECTs" is off, and each returns up to 100 rows.
+    /// The named providers are the ones the AI service is configured with in
+    /// production. Statics so that a test can hold the text to those
+    /// defaults; each is also the key of its translation.
+    static let consentParagraphs = [
+        "The assistant sends your questions, the conversation so far, the database type and version and what it reads to BerryDB's AI service, which passes each request to third-party AI model providers, such as Anthropic, DeepSeek and OpenRouter, to generate the answer.",
+        "It reads your schema: the names of tables, views and columns, column types with the values an ENUM lists, default values, generated columns, keys, indexes, check conditions, partitions, sequences, row security policies with the roles they name, comments, the SQL of views, rules and triggers, and the server's counts for tables and indexes, such as rows and scans.",
+        "It reads what your open tabs show: the SQL in your open editor tabs and other queries, filters, errors, query plans, columns and row counts, diagrams with their titles and notes, table designs, schema history, insights, saved queries, the names of artifacts, backups and files to import, the column names in those files and the table they go to, and database users and their rights. Of the server's activity it reads each session: its number, user, database, state and progress, how long it has run, what it waits for, which sessions block it, and its statement without the values.",
+        "It also reads the titles of your tabs and what you recently did with tabs, sessions and CSV imports, with the file name, the table and the number of rows, the SQL of recent queries on this connection from query history, with details such as their duration, row count or how often they ran, saved artifacts with their results, the skills you installed, and what the MCP servers you turned on answer.",
+        "By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval.",
+        "Sample rows, and the rows that are open in a tab, are sent only if you turn on “Allow sending sample rows”.",
+    ]
+    static let consentMessage = consentParagraphs.joined(separator: "\n\n")
+
+    private var consentText: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Self.consentParagraphs, id: \.self) { paragraph in
+                Text(L(String.LocalizationValue(paragraph))).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.callout).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     private var consent: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(L("Before you start"), systemImage: "hand.raised")
                 .font(.headline)
-            Text(L(String.LocalizationValue(Self.consentMessage)))
-                .font(.callout).foregroundStyle(.secondary)
+            // In a low window the text scrolls and the button stays in reach.
+            ViewThatFits(in: .vertical) {
+                consentText
+                ScrollView { consentText }
+            }
+            .layoutPriority(1)
+            Toggle(isOn: $controller.allowSampleRows) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("Allow sending sample rows"))
+                    Text(L("The assistant then also reads rows of your tables and open tabs, up to 100 at a time. You can change this later in AI settings."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Link(L("Privacy Policy"), destination: BerryLinks.privacyPolicy)
                 .font(.caption)
             if controller.isProduction {
@@ -1481,6 +1518,8 @@ struct AIPanelView: View {
             ),
             onOpenArtifact: { artifactID in controller.openArtifact?(artifactID) },
             onOpenObject: { objectID in controller.openObject?(objectID) },
+            links: controller.links(in: turn.id),
+            onOpenLink: { link, origin in controller.openScreenItem?(link, origin) },
             onOpenTextInTab: { text in controller.openTextInTab?(text) },
             onOpenMermaidInTab: { source in controller.openMermaidInTab?(source) },
             onLayoutChange: { controller.noteWorkingBlockLayoutChange() },
@@ -1500,7 +1539,7 @@ struct AIPanelView: View {
     private func beginEditingMessage(_ messageID: UUID) {
         guard let turn = controller.aiSession?.transcript.first(where: { $0.messageID == messageID }) else { return }
         // Sent again it would be a message like any other, with tools.
-        guard ErrorQuestion.Kind(asking: turn.text) == nil else { return }
+        guard AskedQuestion(turn.text) == nil else { return }
         controller.editingMessageID = messageID
         controller.draft = turn.text
         promptFieldFocused = true
@@ -1629,6 +1668,9 @@ struct TurnView: View {
  /// opens the table/view a linkified `@{Name}` mention in the
     /// user's own bubble resolved to — `WorkspaceViewModel.selectObject(id:)`.
     var onOpenObject: (String) -> Void = { _ in }
+    /// What the answer can name on the screen its question was about.
+    var links: ScreenLinks?
+    var onOpenLink: (ScreenLinks.Link, ScreenLinks.Origin) -> Void = { _, _ in }
  /// Cmd-click on a working-block action's payload.
     var onOpenTextInTab: (String) -> Void = { _ in }
  /// opens a mermaid diagram in the answer bubble (or a step's
@@ -1680,7 +1722,7 @@ struct TurnView: View {
     var body: some View {
         switch turn.role {
         case .user:
-            let errorQuestion = ErrorQuestion.Kind(asking: turn.text)
+            let question = AskedQuestion(turn.text)
             VStack(alignment: .trailing, spacing: 4) {
                 HStack(spacing: 4) {
                     Spacer()
@@ -1688,7 +1730,7 @@ struct TurnView: View {
                        let index = siblingIDs.firstIndex(of: messageID) {
                         siblingNav(currentIndex: index, ids: siblingIDs)
                     }
-                    if canEditMessages, errorQuestion == nil, let messageID = turn.messageID {
+                    if canEditMessages, question == nil, let messageID = turn.messageID {
                         Button { onEditMessage(messageID) } label: {
                             Image(systemName: "pencil")
                         }
@@ -1712,8 +1754,8 @@ struct TurnView: View {
                 // openURL handler below is unchanged, just re-scoped to wrap
                 // this instead of a plain Text.
                 Group {
-                    if let errorQuestion {
-                        ErrorQuestionMessage(kind: errorQuestion, text: turn.text, onLayoutChange: onLayoutChange)
+                    if let question {
+                        AskedQuestionMessage(title: question.title, text: turn.text, onLayoutChange: onLayoutChange)
                     } else {
                         MarkdownMessageView(
                             text: styledMessageMarkdown(turn.text), onOpenMermaidInTab: onOpenMermaidInTab,
@@ -1829,8 +1871,14 @@ struct TurnView: View {
                     } else {
                         MarkdownMessageView(
                             text: turn.text, isStreaming: isStreaming, onOpenMermaidInTab: onOpenMermaidInTab,
-                            onLayoutChange: onLayoutChange
+                            onLayoutChange: onLayoutChange, links: links
                         )
+                            .environment(\.openURL, OpenURLAction { url in
+                                guard url.scheme == ScreenLinks.scheme else { return .systemAction }
+                                guard let links, let link = links.link(for: url) else { return .discarded }
+                                onOpenLink(link, links.origin)
+                                return .handled
+                            })
                             .padding(.horizontal, 4)
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2052,6 +2100,7 @@ extension TurnView: Equatable {
             && lhs.isStreaming == rhs.isStreaming
             && lhs.canEditMessages == rhs.canEditMessages
             && lhs.siblingIDs == rhs.siblingIDs
+            && lhs.links === rhs.links
     }
 }
 

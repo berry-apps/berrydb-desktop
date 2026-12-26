@@ -47,7 +47,7 @@ enum SystemSSHConfigFixture {
         switch index % 3 {
         case 0: .pinnedKey(pinned)
         case 1: .pinnedFingerprint("SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU")
-        default: .firstUse
+        default: .unknown
         }
     }
 

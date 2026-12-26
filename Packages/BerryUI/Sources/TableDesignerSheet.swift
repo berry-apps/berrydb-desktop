@@ -351,6 +351,12 @@ struct TableDesignerSheet: View {
                     }
                     // Beside the others it would leave the columns no room.
                     if !isFormWide { constraintControl(of: $index) }
+                    // The one that is still to be made can have its name.
+                    if index.isIncomplete {
+                        Label(L("Incomplete, not used by any query"), systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .disabled(isFixed(index))
             }

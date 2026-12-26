@@ -11,6 +11,9 @@ public struct ColumnSpec: Sendable, Hashable {
     /// What the server said about the column when it was read; nil for a new
     /// one.
     public var definition: ColumnDefinition?
+    /// Where MySQL and MariaDB put a new column: `FIRST` or ``AFTER `id` ``.
+    /// Nil for the end of the table, the one place the other engines have.
+    public var placement: String?
 
     public init(
         name: String, type: String, isNullable: Bool = true, defaultValue: String? = nil, isPrimaryKey: Bool = false,
@@ -30,11 +33,26 @@ public struct IndexSpec: Sendable, Hashable {
     public var name: String
     public var columns: [String]
     public var isUnique: Bool
+    /// The whole definition, for an index that is more than plain columns.
+    public var wording: IndexWording?
 
     public init(name: String, columns: [String], isUnique: Bool = false) {
         self.name = name
         self.columns = columns
         self.isUnique = isUnique
+    }
+}
+
+/// What CREATE INDEX says beyond the name, the table and UNIQUE.
+public struct IndexWording: Sendable, Hashable {
+    /// The words in front of INDEX, such as `CLUSTERED` or `FULLTEXT`.
+    public var kind: String?
+    /// Everything behind the name of the table: `USING gin ("tags") WHERE …`.
+    public var definition: String
+
+    public init(kind: String? = nil, definition: String) {
+        self.kind = kind
+        self.definition = definition
     }
 }
 
@@ -83,10 +101,29 @@ public struct ForeignKeySpec: Sendable, Hashable {
 public struct TableSpec: Sendable, Hashable {
     public var columns: [ColumnSpec]
     public var foreignKeys: [ForeignKeySpec]
+    /// Unique constraints, and a primary key that has a name. Without one in
+    /// here the flags of the columns say what the primary key is.
+    public var keys: [KeySpec] = []
+    public var checks: [CheckSpec] = []
+    public var options = TableOptions()
 
     public init(columns: [ColumnSpec], foreignKeys: [ForeignKeySpec] = []) {
         self.columns = columns
         self.foreignKeys = foreignKeys
+    }
+}
+
+/// What CREATE TABLE says of a new table as a whole, in the words of the
+/// engine.
+public struct TableOptions: Sendable, Hashable {
+    /// In front of TABLE, such as `UNLOGGED`.
+    public var kind: String?
+    /// Behind the list of columns, such as `STRICT`.
+    public var suffix: String?
+
+    public init(kind: String? = nil, suffix: String? = nil) {
+        self.kind = kind
+        self.suffix = suffix
     }
 }
 

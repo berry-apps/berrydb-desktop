@@ -101,7 +101,7 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
             // Without a database the server takes the current one.
             return "RENAME TO \(dialect.qualifiedName(of: TableRef(database: table.database, name: name)))"
         case .addColumn(_, let column):
-            return "ADD COLUMN \(try columnDefinition(column, of: change, dialect: dialect))"
+            return "ADD COLUMN \(try columnDefinition(column, of: change, dialect: dialect))" + (column.placement.map { " \($0)" } ?? "")
         case .dropColumn(_, let column):
             return "DROP COLUMN \(dialect.quoteIdentifier(column.name))"
         case .renameColumn(_, let from, let to):
@@ -112,8 +112,7 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
             guard old.name != new.name else { return "MODIFY COLUMN \(name) \(definition)" }
             return "CHANGE COLUMN \(dialect.quoteIdentifier(old.name)) \(name) \(definition)"
         case .createIndex(_, let spec):
-            let unique = spec.isUnique ? "UNIQUE " : ""
-            return "ADD \(unique)INDEX \(dialect.quoteIdentifier(spec.name)) \(columnList(spec, dialect: dialect))"
+            return "ADD \(indexKind(spec)) \(dialect.quoteIdentifier(spec.name)) \(columnList(spec, dialect: dialect))"
         case .dropIndex(_, let spec):
             return "DROP INDEX \(dialect.quoteIdentifier(spec.name))"
         case .renameIndex(_, let from, let to):
@@ -147,7 +146,9 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
     /// carried forward" (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html).
     /// So the server's own text goes back with only the changed parts in it.
     private static func definition(from old: ColumnSpec, to new: ColumnSpec) -> String? {
-        guard let read = old.definition, var text = read.text else { return nil }
+        // Both are of the same column unless its collation, its comment or the
+        // like is to change.
+        guard let read = old.definition, var text = new.definition?.text ?? read.text else { return nil }
         if text.type != new.type {
             text.type = new.type
             // `int CHARACTER SET latin1` is a syntax error.

@@ -425,7 +425,7 @@ struct SupervisorLifecycleTests {
         let result = try askpass(Self.question, pin: AskpassTests.pinned, report: sandbox.reportDirectory)
         #expect(result.status == 0)
         #expect(result.output == AskpassTests.pinned + "\n")
-        #expect(try String(contentsOfFile: sandbox.report, encoding: .utf8) == Self.presented + "\n")
+        #expect(try String(contentsOfFile: sandbox.report, encoding: .utf8) == Self.presented + " RSA\n")
     }
 
     @Test func asAskpassItRefusesASecretPrompt() throws {

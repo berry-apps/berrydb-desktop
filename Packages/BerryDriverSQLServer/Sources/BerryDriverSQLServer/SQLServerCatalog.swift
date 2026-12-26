@@ -21,6 +21,9 @@ struct SQLServerCatalog: Sendable {
         var dataCompression: String?
         /// The server keeps the earlier versions of its rows.
         var isVersioned = false
+        /// The partition scheme that holds the rows and the column it goes by,
+        /// as CREATE TABLE names them: `ON [by_year] ([at])`.
+        var partitioning: String?
 
         var isTable: Bool { type == "U" }
         var isView: Bool { type == "V" }
@@ -326,12 +329,20 @@ struct SQLServerCatalogReader: Sendable {
         // (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-tables-transact-sql).
         let isVersioned = version >= 13
             ? "CASE WHEN EXISTS (SELECT 1 FROM sys.tables h WHERE h.object_id = o.object_id AND h.temporal_type = 2) THEN 1 ELSE 0 END" : "0"
+        // The rows are in index 0 or 1, and its partitioning column has the
+        // ordinal 1 there
+        // (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-index-columns-transact-sql).
+        // It is read with the table, while the scheme needs a right of its own.
         return try await queryAll(
             """
             SELECT o.object_id, SCHEMA_NAME(o.schema_id), o.name, RTRIM(o.type), CONVERT(int, o.parent_object_id),
                    m.uses_quoted_identifier, m.uses_ansi_nulls, t.is_disabled,
                    (SELECT TOP (1) p.data_compression_desc FROM sys.partitions p
-                    WHERE p.object_id = o.object_id AND p.index_id = 0 AND p.data_compression > 0), \(isVersioned)
+                    WHERE p.object_id = o.object_id AND p.index_id = 0 AND p.data_compression > 0), \(isVersioned),
+                   (SELECT TOP (1) 'ON ' + ISNULL(QUOTENAME(s.name), '[?]') + ' (' + QUOTENAME(COL_NAME(c.object_id, c.column_id)) + ')'
+                    FROM sys.index_columns c JOIN sys.indexes i ON i.object_id = c.object_id AND i.index_id = c.index_id
+                    LEFT JOIN sys.partition_schemes s ON s.data_space_id = i.data_space_id
+                    WHERE c.object_id = o.object_id AND c.index_id IN (0, 1) AND c.partition_ordinal = 1)
             FROM sys.objects o
             LEFT JOIN sys.sql_modules m ON m.object_id = o.object_id
             LEFT JOIN sys.triggers t ON t.object_id = o.object_id
@@ -344,7 +355,7 @@ struct SQLServerCatalogReader: Sendable {
             return SQLServerCatalog.Object(
                 id: id, schema: schema, name: name, type: type, parent: row.integer(4) ?? 0, definition: texts["m\(id)"],
                 usesQuotedIdentifier: row[5] != .bool(false), usesANSINulls: row[6] != .bool(false), isDisabled: row.flag(7),
-                dataCompression: row.text(8), isVersioned: row.integer(9) == 1
+                dataCompression: row.text(8), isVersioned: row.integer(9) == 1, partitioning: row.text(10)
             )
         }
     }

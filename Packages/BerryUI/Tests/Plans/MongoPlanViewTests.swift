@@ -1,3 +1,4 @@
+import BerryAI
 import BerryDataSourceKit
 import BerryDriverKit
 import Foundation
@@ -150,6 +151,18 @@ struct MongoPlanViewTests {
         state.explain(on: makeSession(ExplainingConnection { throw DataSourceError.queryFailed(refusal) }))
         await state.waitUntilFinished()
         #expect(failureMessage(of: state)?.contains(refusal) == true)
+    }
+
+    /// The plan can repeat a value of the statement, so the assistant is told
+    /// only that it was asked for.
+    @Test func theAssistantIsNotGivenThePlan() async throws {
+        let state = makeState("db.a.find({})")
+        let answer = try document("index estimated")
+        state.explain(on: makeSession(ExplainingConnection { answer }))
+        await state.waitUntilFinished()
+        let reader = TabReader(names: ["a"], language: .script, access: TabAccess(givesRows: true, keepsOwnText: true))
+        let said = TabFacts(state, reader).part(limit: 200_000).text
+        #expect(said.contains("The plan is not given.") && !said.contains("IXSCAN"), "\(said)")
     }
 
     @Test func theTimeLimitIsNamed() async {

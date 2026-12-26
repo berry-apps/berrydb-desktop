@@ -34,9 +34,13 @@ public enum DynamoDBItemGate {
         _ request: DynamoDBItemRequest, on session: Session, authorization: WriteAuthorization? = nil,
         recordHistory: Bool = true
     ) async throws -> DynamoDBItemResponse {
+        // The tunnel can be back up by the time an error arrives.
+        let tied = session.tieRun()
+        defer { tied.end() }
         guard let connection = session.connection as? any DynamoDBItemRequesting else {
             throw DriverError.unsupported("This connection has no item API")
         }
+        guard session.canSend else { throw DriverError.notSent(.connectionDown) }
         if request.operation.writes { try spend(authorization, on: request, session: session) }
         try Task.checkCancellation()
 
@@ -59,7 +63,11 @@ public enum DynamoDBItemGate {
             }
             record(.success, rowCount: request.operation.writes ? nil : response.count ?? response.items.count)
             return response
-        } catch let ended {
+        } catch let caught {
+            var ended: any Error = caught
+            if let failure = caught as? DriverError {
+                ended = session.tunnel.interruption(of: failure, isWrite: request.operation.writes, wasLost: tied.isLost)
+            }
             // The task of a write is never cancelled, so a request that was
             // ended all the same can have arrived.
             let isOpenWrite = request.operation.writes && ended.isCancellation

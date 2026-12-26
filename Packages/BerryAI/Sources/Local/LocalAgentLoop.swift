@@ -202,8 +202,8 @@ public final class LocalAgentLoop {
         write a normal reply — do NOT output JSON. Follow the language of the current \
         user turn; never force a fixed output language.
 
-        ONLY when the request genuinely needs a database tool, reply with a SINGLE JSON \
-        object and nothing else: {"tool":"<name>","args":{...}}. Never wrap a normal \
+        ONLY when the request genuinely needs a tool, for the database or for what is open \
+        on the screen, reply with a SINGLE JSON object and nothing else: {"tool":"<name>","args":{...}}. Never wrap a normal \
         answer in JSON.
 
         Tools:
@@ -261,7 +261,7 @@ public final class LocalAgentLoop {
     /// on-device model didn't return an answer" (`AISession.sendLocal`), so
     /// this caps what a single tool result contributes rather than trusting
     /// every tool's output to already be on-device-sized.
-    nonisolated private static let maxToolResultChars = 2000
+    nonisolated package static let maxToolResultChars = 2000
 
     nonisolated static func truncatedForLocalContext(_ text: String) -> String {
         guard text.count > maxToolResultChars else { return text }

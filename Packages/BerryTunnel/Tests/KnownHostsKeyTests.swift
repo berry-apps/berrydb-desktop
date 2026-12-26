@@ -98,7 +98,7 @@ struct KnownHostsKeyTests {
 
     @Test func firstUseRecordsTheFullKey() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        #expect(store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key) == .recordedFirstUse)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
         #expect(store.storedFingerprint(host: "bastion", port: 22) == TestHostKeys.ed25519Fingerprint)
         #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ed25519)"])
         #expect(store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key) == .trusted)
@@ -133,7 +133,7 @@ struct KnownHostsKeyTests {
 
     @Test func upgradedEntryRejectsADifferentKeyAndKeepsTheStoredOne() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "bastion", port: 2222, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 2222, key: TestHostKeys.ed25519Key)
 
         #expect(store.evaluate(host: "bastion", port: 2222, key: TestHostKeys.ecdsaKey)
             == .mismatch(stored: TestHostKeys.ed25519Fingerprint))
@@ -143,9 +143,9 @@ struct KnownHostsKeyTests {
 
     @Test func trustingANewFingerprintDropsTheOldKey() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
 
-        store.trust(host: "bastion", port: 22, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+        store.repin(host: "bastion", port: 22, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
 
         #expect(store.storedFingerprint(host: "bastion", port: 22) == TestHostKeys.ecdsaP256Fingerprint)
         #expect(store.openSSHKnownHostsLines().isEmpty)
@@ -156,7 +156,7 @@ struct KnownHostsKeyTests {
 
     @Test func trustingTheStoredFingerprintKeepsTheKey() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
         store.trust(host: "bastion", port: 22, fingerprint: TestHostKeys.ed25519Fingerprint)
         #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ed25519)"])
     }
@@ -164,7 +164,7 @@ struct KnownHostsKeyTests {
     @Test func trustedConnectWithAStoredKeyDoesNotRewriteTheFile() throws {
         let url = temporaryStoreURL()
         let store = KnownHostsStore(fileURL: url)
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
         // A line the store does not write survives only if the file is left alone.
         let marked = try contents(url) + "unrelated line\n"
         try marked.write(to: url, atomically: true, encoding: .utf8)
@@ -178,11 +178,11 @@ struct KnownHostsKeyTests {
     @Test func earlierBuildsReadTheSameFingerprints() throws {
         let url = temporaryStoreURL()
         let store = KnownHostsStore(fileURL: url)
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "::1", port: 2222, key: TestHostKeys.ecdsaKey)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "::1", port: 2222, key: TestHostKeys.ecdsaKey)
         // Numeric host names are the case an older parser could mistake for a port.
-        _ = store.evaluate(host: "2130706433", port: 22, key: TestHostKeys.ecdsaKey)
-        _ = store.evaluate(host: "legacy", port: 22, fingerprint: "SHA256:fingerprint-only")
+        store.record(host: "2130706433", port: 22, key: TestHostKeys.ecdsaKey)
+        store.record(host: "legacy", port: 22, fingerprint: "SHA256:fingerprint-only")
 
         #expect(legacyParse(try contents(url)) == [
             "bastion:22": TestHostKeys.ed25519Fingerprint,
@@ -195,7 +195,7 @@ struct KnownHostsKeyTests {
     @Test func fileRewrittenByAnEarlierBuildIsUpgradedAgain() throws {
         let url = temporaryStoreURL()
         let store = KnownHostsStore(fileURL: url)
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
         // An earlier build writes back only the lines it parsed.
         let rewritten = legacyParse(try contents(url))
             .map { key, fingerprint in
@@ -248,7 +248,7 @@ struct KnownHostsKeyTests {
 
         #expect(store.storedFingerprint(host: "bastion", port: 22) == nil)
         #expect(store.openSSHKnownHostsLines().isEmpty)
-        #expect(store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ecdsaKey) == .recordedFirstUse)
+        #expect(store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key) == .unknown)
     }
 
     @Test func garbageLinesAreSkipped() throws {
@@ -269,8 +269,8 @@ struct KnownHostsKeyTests {
     @Test func truncatedFileKeepsEveryCompletePin() throws {
         let url = temporaryStoreURL()
         let store = KnownHostsStore(fileURL: url)
-        _ = store.evaluate(host: "alpha", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "beta", port: 22, key: TestHostKeys.ecdsaKey)
+        store.record(host: "alpha", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "beta", port: 22, key: TestHostKeys.ecdsaKey)
         let full = try contents(url)
         // Cut inside the last line, the key line of "beta".
         try String(full.dropLast(20)).write(to: url, atomically: true, encoding: .utf8)
@@ -288,14 +288,14 @@ struct KnownHostsKeyTests {
         try Data([0xFF, 0xFE, 0x00, 0x80]).write(to: url)
         let store = KnownHostsStore(fileURL: url)
         #expect(store.storedFingerprint(host: "bastion", port: 22) == nil)
-        #expect(store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key) == .recordedFirstUse)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
         #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ed25519)"])
     }
 
     @Test func hostThatCannotBeWrittenKeepsOnlyItsFingerprint() throws {
         let url = temporaryStoreURL()
         let store = KnownHostsStore(fileURL: url)
-        #expect(store.evaluate(host: "tab\there", port: 22, key: TestHostKeys.ed25519Key) == .recordedFirstUse)
+        store.record(host: "tab\there", port: 22, key: TestHostKeys.ed25519Key)
         #expect(!(try contents(url)).contains("\tkey\t"))
     }
 
@@ -307,7 +307,7 @@ struct KnownHostsKeyTests {
         let store = KnownHostsStore(fileURL: url)
         let loop = MultiThreadedEventLoopGroup.singleton.next()
 
-        let accepting = TOFUHostKeyValidator(store: store, host: "bastion", port: 22)
+        let accepting = PinnedHostKeyValidator(store: store, host: "bastion", port: 22)
         let accepted = loop.makePromise(of: Void.self)
         accepting.validateHostKey(
             hostKey: try NIOSSHPublicKey(openSSHPublicKey: TestHostKeys.ed25519), validationCompletePromise: accepted
@@ -316,7 +316,7 @@ struct KnownHostsKeyTests {
         #expect(accepting.mismatch == nil)
         #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ed25519)"])
 
-        let rejecting = TOFUHostKeyValidator(store: store, host: "bastion", port: 22)
+        let rejecting = PinnedHostKeyValidator(store: store, host: "bastion", port: 22)
         let rejected = loop.makePromise(of: Void.self)
         rejecting.validateHostKey(
             hostKey: try NIOSSHPublicKey(openSSHPublicKey: TestHostKeys.ecdsaP256), validationCompletePromise: rejected
@@ -335,12 +335,12 @@ struct KnownHostsKeyTests {
         let url = temporaryStoreURL()
         let store = KnownHostsStore(fileURL: url)
         if pinned {
-            #expect(store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key) == .recordedFirstUse)
+            store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
         }
         let before = (try? contents(url)) ?? ""
         let loop = MultiThreadedEventLoopGroup.singleton.next()
 
-        let validator = TOFUHostKeyValidator(store: store, host: "bastion", port: 22)
+        let validator = PinnedHostKeyValidator(store: store, host: "bastion", port: 22)
         let result = loop.makePromise(of: Void.self)
         validator.validate(SSHHostPublicKey(wireBlob: Data()), promise: result)
         await #expect(throws: (any Error).self) { try await result.futureResult.get() }
@@ -363,12 +363,12 @@ struct KnownHostsKeyTests {
 struct KnownHostsExportTests {
     @Test func hostPatternFollowsOpenSSHPortRules() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "bastion.example.test", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "bastion.example.test", port: 2222, key: TestHostKeys.ecdsaKey)
-        _ = store.evaluate(host: "::1", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "::1", port: 2222, key: TestHostKeys.ecdsaKey)
-        _ = store.evaluate(host: "fe80::1%en0", port: 2200, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "192.0.2.10", port: 22, key: TestHostKeys.ecdsaKey)
+        store.record(host: "bastion.example.test", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion.example.test", port: 2222, key: TestHostKeys.ecdsaKey)
+        store.record(host: "::1", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "::1", port: 2222, key: TestHostKeys.ecdsaKey)
+        store.record(host: "fe80::1%en0", port: 2200, key: TestHostKeys.ed25519Key)
+        store.record(host: "192.0.2.10", port: 22, key: TestHostKeys.ecdsaKey)
 
         // Sorted by host, then port, so the same store always exports the same file.
         #expect(store.openSSHKnownHostsLines() == [
@@ -383,21 +383,21 @@ struct KnownHostsExportTests {
 
     @Test func entriesWithoutAFullKeyAreLeftOut() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "legacy", port: 22, fingerprint: TestHostKeys.ed25519Fingerprint)
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ecdsaKey)
+        store.record(host: "legacy", port: 22, fingerprint: TestHostKeys.ed25519Fingerprint)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ecdsaKey)
         #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ecdsaP256)"])
     }
 
     @Test func namesThatDifferOnlyInCaseArePinnedToOneKeyOrLeftOut() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "Bastion", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ecdsaKey)
-        _ = store.evaluate(host: "Legacy", port: 22, fingerprint: TestHostKeys.ed25519Fingerprint)
-        _ = store.evaluate(host: "legacy", port: 22, key: TestHostKeys.ecdsaKey)
-        _ = store.evaluate(host: "Same", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "same", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "Other", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "other", port: 2222, key: TestHostKeys.ecdsaKey)
+        store.record(host: "Bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ecdsaKey)
+        store.record(host: "Legacy", port: 22, fingerprint: TestHostKeys.ed25519Fingerprint)
+        store.record(host: "legacy", port: 22, key: TestHostKeys.ecdsaKey)
+        store.record(host: "Same", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "same", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "Other", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "other", port: 2222, key: TestHostKeys.ecdsaKey)
 
         #expect(store.openSSHKnownHostsLines() == [
             "Other \(TestHostKeys.ed25519)",
@@ -416,26 +416,25 @@ struct KnownHostsExportTests {
 
     @Test func portTwentyTwoKeyIsLeftOutWhenAnotherPortHasOnlyADifferentFingerprint() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        #expect(store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key) == .recordedFirstUse)
-        #expect(store.evaluate(host: "bastion", port: 2222, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
-            == .recordedFirstUse)
-        _ = store.evaluate(host: "other", port: 22, key: TestHostKeys.ecdsaKey)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 2222, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+        store.record(host: "other", port: 22, key: TestHostKeys.ecdsaKey)
         #expect(store.openSSHKnownHostsLines() == ["other \(TestHostKeys.ecdsaP256)"])
     }
 
     @Test func portTwentyTwoKeyIsKeptWhenAnotherPortHasOnlyTheSameFingerprint() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "bastion", port: 2222, fingerprint: TestHostKeys.ed25519Fingerprint)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 2222, fingerprint: TestHostKeys.ed25519Fingerprint)
         #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ed25519)"])
     }
 
     /// Names are compared without regard to case, as `ssh` compares them.
     @Test func portTwentyTwoKeyIsLeftOutForAnyCaseOfTheName() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "BASTION", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "Bastion", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "bastion", port: 2222, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+        store.record(host: "BASTION", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "Bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 2222, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
         #expect(store.openSSHKnownHostsLines().isEmpty)
     }
 
@@ -444,9 +443,9 @@ struct KnownHostsExportTests {
     /// least one of the two pins always differs from the port-22 key.
     @Test func portTwentyTwoKeyIsLeftOutWhenAnotherPortHasCaseCollidingPins() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "Bastion", port: 2222, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "bastion", port: 2222, key: TestHostKeys.ecdsaKey)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "Bastion", port: 2222, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 2222, key: TestHostKeys.ecdsaKey)
         #expect(store.openSSHKnownHostsLines().isEmpty)
     }
 
@@ -455,9 +454,9 @@ struct KnownHostsExportTests {
     /// that line and never reaches the bare host line.
     @Test func portTwentyTwoKeyIsKeptWhenTheOtherPortIsCoveredByAnotherCaseOfTheName() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "Bastion", port: 2222, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
-        _ = store.evaluate(host: "bastion", port: 2222, key: TestHostKeys.ecdsaKey)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "Bastion", port: 2222, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+        store.record(host: "bastion", port: 2222, key: TestHostKeys.ecdsaKey)
         #expect(store.openSSHKnownHostsLines() == [
             "bastion \(TestHostKeys.ed25519)",
             "[bastion]:2222 \(TestHostKeys.ecdsaP256)",
@@ -469,8 +468,8 @@ struct KnownHostsExportTests {
     /// than checking the bare line (see `KnownHostsConnectionTests`).
     @Test func portTwentyTwoKeyIsKeptWhenAnotherPortExportsItsOwnKey() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "bastion", port: 2222, key: TestHostKeys.ecdsaKey)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 2222, key: TestHostKeys.ecdsaKey)
         #expect(store.openSSHKnownHostsLines() == [
             "bastion \(TestHostKeys.ed25519)",
             "[bastion]:2222 \(TestHostKeys.ecdsaP256)",
@@ -484,17 +483,17 @@ struct KnownHostsExportTests {
     func portTwentyTwoKeyIsLeftOutWhenAnotherPortHoldsAKeySSHCannotLoad(blob: Data) throws {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
         let unloadable = try #require(SSHHostPublicKey(wireBlob: blob))
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
-        #expect(store.evaluate(host: "bastion", port: 2222, key: unloadable) == .recordedFirstUse)
-        _ = store.evaluate(host: "other", port: 22, key: TestHostKeys.ecdsaKey)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 2222, key: unloadable)
+        store.record(host: "other", port: 22, key: TestHostKeys.ecdsaKey)
         #expect(store.openSSHKnownHostsLines() == ["other \(TestHostKeys.ecdsaP256)"])
     }
 
     @Test func portTwentyTwoKeyIsKeptWhenAnotherPortHoldsAnRSAKeySSHCanLoad() throws {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
         let rsa = try #require(SSHHostPublicKey(wireBlob: OpenSSHKeyBlobs.rsa(bits: 2048)))
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "bastion", port: 2222, key: rsa)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 2222, key: rsa)
         #expect(store.openSSHKnownHostsLines() == [
             "bastion \(TestHostKeys.ed25519)",
             "[bastion]:2222 \(rsa.openSSHString)",
@@ -520,16 +519,16 @@ struct KnownHostsExportTests {
     /// there needs no fallback protection.
     @Test func pinOnAPortOutsideTheTCPRangeKeepsThePortTwentyTwoKey() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "bastion", port: 0, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
-        _ = store.evaluate(host: "bastion", port: 65536, key: TestHostKeys.ecdsaKey)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 0, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+        store.record(host: "bastion", port: 65536, key: TestHostKeys.ecdsaKey)
         #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ed25519)"])
     }
 
     @Test(arguments: [0, -1, 65536])
     func portOutsideTheTCPRangeIsLeftOut(port: Int) {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: "bastion", port: port, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: port, key: TestHostKeys.ed25519Key)
         #expect(store.openSSHKnownHostsLines().isEmpty)
     }
 
@@ -541,8 +540,8 @@ struct KnownHostsExportTests {
     ])
     func hostThatOpenSSHWouldReadDifferentlyIsLeftOut(host: String) {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
-        _ = store.evaluate(host: host, port: 22, key: TestHostKeys.ed25519Key)
-        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ecdsaKey)
+        store.record(host: host, port: 22, key: TestHostKeys.ed25519Key)
+        store.record(host: "bastion", port: 22, key: TestHostKeys.ecdsaKey)
         #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ecdsaP256)"])
     }
 
@@ -561,7 +560,7 @@ struct KnownHostsExportTests {
             ("192.0.2.10", 2200, TestHostKeys.ed25519Key, "[192.0.2.10]:2200"),
         ]
         for entry in hosts {
-            _ = store.evaluate(host: entry.host, port: entry.port, key: entry.key)
+            store.record(host: entry.host, port: entry.port, key: entry.key)
         }
         let file = temporaryStoreURL()
         defer { try? FileManager.default.removeItem(at: file) }

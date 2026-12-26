@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import BerryKeyValueKit
 import Foundation
 import Observation
@@ -57,6 +58,8 @@ final class KeyServerModel {
     }
 
     @ObservationIgnored private var channel: (any KeyValueChannel)?
+    /// `KeyChannelAccess.line` when `channel` was opened.
+    @ObservationIgnored private var line: Int?
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     /// The refresh that goes on. An older one ends after what it reads now:
     /// cancelling it would close the connection.
@@ -123,6 +126,11 @@ final class KeyServerModel {
         goOn()
     }
 
+    /// The SSH connection is back. What stopped with it goes on by itself.
+    func goOnAfterLoss() {
+        if problem != nil { reload() }
+    }
+
     /// For a caller that needs the end of a refresh that does not repeat.
     func waitUntilRead() async { await refreshing?.value }
 
@@ -182,11 +190,15 @@ final class KeyServerModel {
     }
 
     private func send(_ step: KeyCommandStep, _ authorization: WriteAuthorization) async throws -> KeyValueReply {
+        guard let current = access.line() else { throw DriverError.notSent(.connectionDown) }
         let open: any KeyValueChannel
-        if let channel {
+        if let channel, line == current {
             open = channel
         } else {
+            channel?.close()
+            channel = nil
             open = try await access.open(database, Self.timeLimit)
+            line = current
             channel = open
         }
         return try await access.send(step, open, authorization)

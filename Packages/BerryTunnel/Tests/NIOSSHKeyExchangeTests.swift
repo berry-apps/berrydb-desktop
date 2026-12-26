@@ -38,7 +38,7 @@ struct NIOSSHKeyExchangeTests {
         defer { Task { await server.close(); await echo.close() } }
         let tunnel = try await SSHTunnel.open(
             hop: hop(port: server.port), targetHost: Self.echoTarget.host, targetPort: Self.echoTarget.port,
-            engine: NIOSSHEngine())
+            engine: AgreeingEngine(NIOSSHEngine()))
         let port = tunnel.localPort
         let bytes = 24 << 20
         let total = 2 * bytes
@@ -71,7 +71,7 @@ struct NIOSSHKeyExchangeTests {
         }
         let results = await transfers.value
         let stillConnected = tunnel.transport.isConnected
-        let end = tunnel.end
+        let status = tunnel.status
         await tunnel.close()
 
         print("NIOSSHKeyExchangeTests: \(duringTransfer) of \(keyExchanges) key exchanges ran while 2 x \(bytes) bytes moved each way")
@@ -81,7 +81,7 @@ struct NIOSSHKeyExchangeTests {
             #expect(result.isWholeEcho(of: bytes), "\(result) across \(keyExchanges) key exchanges")
         }
         #expect(stillConnected)
-        #expect(end == nil)
+        #expect(status.isConnected)
     }
 
     /// A key exchange that fails after the sign-in, here at a host key check
@@ -95,17 +95,17 @@ struct NIOSSHKeyExchangeTests {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let transport = try await NIOSSHEngine().connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
             to: hop(port: server.port, knownHosts: knownHosts), forwardingTo: Self.echoTarget)
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
         let child = NIOLockedValueBox<Channel?>(nil)
-        try await transport.openChannel { channel in
+        try await transport.openChannel(to: Self.echoTarget) { channel in
             child.withLockedValue { $0 = channel }
             return channel.eventLoop.makeSucceededVoidFuture()
         }
         let channel = try #require(child.withLockedValue { $0 })
-        knownHosts.trust(host: "127.0.0.1", port: server.port, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+        knownHosts.repin(host: "127.0.0.1", port: server.port, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
 
         // The server's reply to the client's KEXINIT is held, so the client
         // stays between its KEXINIT and its NEWKEYS until it is released.
@@ -141,19 +141,19 @@ struct NIOSSHKeyExchangeTests {
         let edge = try await LoopbackSSHServer.start(routes: ["inner.internal:22": inner.port])
         defer { Task { await edge.close(); await inner.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let transport = try await NIOSSHEngine().connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
             through: [hop(port: edge.port, knownHosts: knownHosts)],
             to: hop(host: "inner.internal", port: 22, knownHosts: knownHosts), forwardingTo: Self.echoTarget)
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
         let child = NIOLockedValueBox<Channel?>(nil)
-        try await transport.openChannel { channel in
+        try await transport.openChannel(to: Self.echoTarget) { channel in
             child.withLockedValue { $0 = channel }
             return channel.eventLoop.makeSucceededVoidFuture()
         }
         let channel = try #require(child.withLockedValue { $0 })
         #expect(inner.requestedTargets == ["\(Self.echoTarget.host):\(Self.echoTarget.port)"])
-        knownHosts.trust(host: "inner.internal", port: 22, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+        knownHosts.repin(host: "inner.internal", port: 22, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
 
         let gate = try await inner.startKeyExchangeHoldingTheReply()
         try await gate.clientAnswered.get()
@@ -178,7 +178,7 @@ struct NIOSSHKeyExchangeTests {
 }
 
 extension LoopbackSSHServer {
-    /// Starts a key exchange from the server on its first connection and
+    /// Starts a key exchange from the server on its newest connection and
     /// returns once it is over. A global request asked for after
     /// `_rekey()` waits in SwiftNIO SSH until the connection is active
     /// again (`NIOSSHHandler.sendGlobalRequestsIfPossible`), so the client's
@@ -198,7 +198,7 @@ extension LoopbackSSHServer {
         }
     }
 
-    /// Starts a key exchange from the server on its first connection and
+    /// Starts a key exchange from the server on its newest connection and
     /// holds back everything the server sends after its KEXINIT, the reply
     /// to the client's KEXINIT included, until `release()`.
     func startKeyExchangeHoldingTheReply() async throws -> KeyExchangeGate {

@@ -9,9 +9,22 @@ import Foundation
 @MainActor
 public final class GetSlowQueriesToolExecutor: AIToolExecutor {
     private let slowestQueries: (Int) -> [QueryHistoryEntry]
+    /// Whether an entry is a request to a store without SQL.
+    private let isRequest: (String) -> Bool
+    /// A statement without its values, nil when the model may read it as it is.
+    private let withoutValues: (String) -> String?
 
-    public init(slowestQueries: @escaping (Int) -> [QueryHistoryEntry]) {
+    /// How many are read, so that enough are there once the requests are
+    /// left out.
+    static let readLimit = 500
+
+    public init(
+        slowestQueries: @escaping (Int) -> [QueryHistoryEntry], isRequest: @escaping (String) -> Bool = StoredRequest.isOne,
+        withoutValues: @escaping (String) -> String? = { _ in nil }
+    ) {
         self.slowestQueries = slowestQueries
+        self.isRequest = isRequest
+        self.withoutValues = withoutValues
     }
 
     public var toolSpecs: [AIToolSpec] {
@@ -34,9 +47,18 @@ public final class GetSlowQueriesToolExecutor: AIToolExecutor {
     private func executeGet(_ call: AIToolCall) -> ToolOutcome {
         guard call.name == "get_slow_queries" else { return .failed("Unknown tool '\(call.name)'") }
         let limit = call.args["limit"].flatMap(Int.init).map { max(1, min($0, 50)) } ?? 10
-        let entries = slowestQueries(limit)
-        let payload = entries.map { ["sql": $0.sql, "duration_ms": $0.durationMS, "row_count": $0.rowCount ?? 0] as [String: Any] }
-        let json = (try? JSONSerialization.data(withJSONObject: ["queries": payload]))
+        let ranked = slowestQueries(Self.readLimit)
+        let statements = ranked.filter { !isRequest($0.sql) }
+        let entries = statements.prefix(limit)
+        let masked = entries.map { withoutValues($0.sql) }
+        let queries = zip(entries, masked).map { entry, masked -> [String: Any] in
+            ["sql": masked ?? entry.sql, "duration_ms": entry.durationMS, "row_count": entry.rowCount ?? 0]
+        }
+        var payload: [String: Any] = ["queries": queries]
+        if masked.contains(where: { $0 != nil }) { payload["note"] = MaskedStatements.note }
+        let leftOut = ranked.count - statements.count
+        if leftOut > 0 { payload["left_out"] = StoredRequest.note(leftOut) }
+        let json = (try? JSONSerialization.data(withJSONObject: payload))
             .flatMap { String(data: $0, encoding: .utf8) } ?? #"{"queries":[]}"#
         return .ok(json)
     }

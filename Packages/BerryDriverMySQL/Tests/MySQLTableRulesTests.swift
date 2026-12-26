@@ -43,6 +43,19 @@ struct MySQLColumnRulesTests {
         #expect(MySQLIntrospector.exactDefault(nil, type: type, extra: extra, version: "8.4.11") == nil)
     }
 
+    /// The first text is what `information_schema` of MySQL 8 has, the second
+    /// what SHOW CREATE TABLE writes and the server reads back.
+    @Test(arguments: [
+        (#"regexp_like(`code`,_utf8mb4\'^\\\\d+$\')"#, #"regexp_like(`code`,_utf8mb4'^\\d+$')"#),
+        (#"(`name` <> _utf8mb4\'it\\\'s\')"#, #"(`name` <> _utf8mb4'it\'s')"#),
+        (#"concat(`a`,_utf8mb4\'\\\\\\n\')"#, #"concat(`a`,_utf8mb4'\\\n')"#),
+        (#"(`a` + 1)"#, "(`a` + 1)"), (#"\n\r\0\Z"#, "\n\r\0\u{1A}"), (#"\x\"#, #"\x\"#),
+    ])
+    func anExpressionIsReadWithoutTheEscapesOfTheCatalog(catalog: String, written: String) {
+        #expect(MySQLIntrospector.unescapedExpression(catalog) == written)
+        #expect(MySQLIntrospector.exactDefault(catalog, type: "varchar(9)", extra: "DEFAULT_GENERATED", version: "8.4.11") == "(\(written))")
+    }
+
     @Test func aGeneratedColumnWithoutItsExpressionSaysSo() {
         let known = MySQLIntrospector.column("a", collation: nil, comment: "c", extra: "STORED GENERATED", expression: "`b` + 1")
         #expect(known.generation == .stored)
@@ -163,6 +176,10 @@ struct MySQLTableRulesTests {
                     CONSTRAINT up FOREIGN KEY (y, z) REFERENCES p (b, a) ON DELETE CASCADE ON UPDATE SET NULL)
                 """,
                 "CREATE TABLE plain (id int) ENGINE = MyISAM",
+                """
+                CREATE TABLE parted (id int, at int) PARTITION BY RANGE (at) SUBPARTITION BY HASH (id) SUBPARTITIONS 2
+                    (PARTITION early VALUES LESS THAN (10), PARTITION late VALUES LESS THAN MAXVALUE)
+                """,
                 "CREATE VIEW v AS SELECT id FROM t",
                 "CREATE SQL SECURITY INVOKER VIEW checked AS SELECT id FROM t WHERE id > 1 WITH LOCAL CHECK OPTION",
             ])
@@ -175,6 +192,9 @@ struct MySQLTableRulesTests {
 
             let plain = try await introspector.tableRules([ref("plain")])
             #expect(plain[ref("plain")]?.options == ["ENGINE = MyISAM"] && all[ref("t")]?.options == nil)
+            // One option, however many partitions there are.
+            let parted = try await introspector.tableRules([ref("parted"), ref("t")])
+            #expect(parted[ref("parted")]?.options == ["PARTITION BY RANGE (`at`) SUBPARTITION BY HASH (`id`)"])
 
             let facts = try await #require(introspector as? any CatalogFactsReading).catalogFacts(scope: .schemas([Self.database]))
             #expect(facts.seesEverything && facts.collation == nil)
@@ -210,6 +230,72 @@ struct MySQLTableRulesTests {
         }
         try await exec([drop])
         await connection.close()
+    }
+
+    /// MariaDB leaves checks out for an account that may not read the whole
+    /// database, and says nothing. Then they are not known, which is another
+    /// answer than that there is none.
+    @Test(arguments: TestServer.mysqlFamily)
+    func anAccountThatMayOnlyReadGetsTheChecksOrHearsThatTheyAreNotKnown(server: TestServer) async throws {
+        func connect(as user: String?, _ password: String?, to database: String?) async throws -> MySQLDriverConnection {
+            try await MySQLDriverConnection(config: ConnectionConfig(
+                driver: .mysql, name: "rules", host: server.host, port: server.port,
+                username: user ?? server.username, password: password ?? server.password, database: database
+            ))
+        }
+        func rules(for account: String) async throws -> [TableRef: TableRules] {
+            let reader = try await connect(as: account, "berrypass", to: Self.database)
+            do {
+                let introspector = try #require(reader.introspector as? any TableRulesReading)
+                let read = try await introspector.tableRules([ref("t"), ref("u"), ref("plain")])
+                await reader.close()
+                return read
+            } catch {
+                await reader.close()
+                throw error
+            }
+        }
+        let account = "bd_rules_reader", ofOneTable = "bd_rules_one"
+        let owner = try await connect(as: nil, nil, to: server.database)
+        func exec(_ statements: [String]) async throws {
+            for sql in statements { for try await _ in owner.execute(sql) {} }
+        }
+        let drops = [
+            "DROP DATABASE IF EXISTS \(Self.database)", "DROP USER IF EXISTS \(account)", "DROP USER IF EXISTS \(ofOneTable)",
+        ]
+        do {
+            try await exec(drops + [
+                "CREATE DATABASE \(Self.database)",
+                "CREATE TABLE \(Self.database).t (a int PRIMARY KEY CHECK (a > 0), b int UNIQUE, CONSTRAINT pair CHECK (a < b))",
+                "CREATE TABLE \(Self.database).u (a int, b int, CONSTRAINT pair_u CHECK (a <> b))",
+                "CREATE TABLE \(Self.database).plain (a int)",
+                "CREATE USER \(account) IDENTIFIED BY 'berrypass'",
+                "GRANT SELECT ON \(Self.database).* TO \(account)",
+                "CREATE USER \(ofOneTable) IDENTIFIED BY 'berrypass'",
+                "GRANT SELECT ON \(Self.database).t TO \(ofOneTable)",
+            ])
+            let all = try await rules(for: account)
+            let checks = try #require(all[ref("t")]).constraints.filter { $0.kind == .check }
+            #expect(checks.count == 2 && checks.allSatisfy { $0.definition != nil && $0.unknown == nil })
+            #expect(checks.first { $0.name == "pair" }?.definition?.contains("`a` < `b`") == true)
+            #expect(all[ref("u")]?.constraints.map(\.name) == ["pair_u"])
+            #expect(all.count == 3 && all.values.allSatisfy { $0.unknown == nil })
+
+            let isMariaDB = server.label.contains("MARIADB")
+            let one = try await rules(for: ofOneTable)
+            #expect(Set(one.keys) == [ref("t")])
+            let kinds = try #require(one[ref("t")]).constraints.map(\.kind)
+            #expect(kinds.filter { $0 == .check }.count == (isMariaDB ? 0 : 2))
+            // From the indexes, which every reader of the table is told.
+            #expect(kinds.contains(.primaryKey) && kinds.contains(.unique))
+            #expect(one[ref("t")]?.unknown == (isMariaDB ? ["checks"] : nil))
+        } catch {
+            try? await exec(drops)
+            await owner.close()
+            throw error
+        }
+        try await exec(drops)
+        await owner.close()
     }
 
     @Test(arguments: TestServer.mysqlFamily)

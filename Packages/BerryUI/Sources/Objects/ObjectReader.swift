@@ -163,6 +163,15 @@ actor ObjectConnections {
         }
     }
 
+    /// The connections of a session were lost, and others can be opened now.
+    /// The next read opens one, also while an earlier one still waits, and a
+    /// server that could not be reached before is asked again.
+    func abandon(sessionID: UUID) async {
+        refused[sessionID] = nil
+        await reads.abandon(sessionID: sessionID)
+        await counts.abandon(sessionID: sessionID)
+    }
+
     private func begin() async {
         await waitForRelease()
         unneeded = nil

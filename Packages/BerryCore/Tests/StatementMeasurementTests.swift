@@ -154,6 +154,7 @@ struct StatementMeasurementTests {
         ("SELECT * FROM generate_series(1, 2) AS \"g\"(n)", .postgres), ("SELECT [exec] FROM t", .sqlserver),
         ("SELECT 'EXEC p' AS text /* EXEC */ FROM t", .sqlserver),
         ("SELECT * FROM shop.dbo.t WHERE a = 1.5", .sqlserver),
+        ("SELECT * FROM t WHERE a = :a AND b > :b", .sqlserver), ("DELETE FROM t WHERE a = :a", .sqlserver),
         ("UPDATE t SET a = b.a FROM shop.dbo.t b", .sqlserver),
         ("INSERT INTO app.http (a) VALUES (1)", .postgres),
     ])

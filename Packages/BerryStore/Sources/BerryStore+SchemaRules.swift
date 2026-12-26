@@ -80,7 +80,8 @@ extension BerryStore {
                 WHERE profileID = ? AND database = ? AND name = ? AND kind = ? AND removedAt IS NULL
                 """)
             let stored = try db.cachedStatement(sql: """
-                SELECT rules, isOutdated FROM schema_object_rules WHERE profileID = ? AND database = ? AND name = ? AND kind = ?
+                SELECT rules, isOutdated, recordedFrom, recordedFrom >= ? AS isRecent FROM schema_object_rules
+                WHERE profileID = ? AND database = ? AND name = ? AND kind = ?
                 """)
             let record = try db.cachedStatement(sql: """
                 INSERT INTO schema_rules_change (profileID, database, name, kind, changeID, before, after, isCounted)
@@ -97,7 +98,7 @@ extension BerryStore {
                         WHERE profileID = ?1 AND srcDatabase = ?2 AND srcName = ?3 AND ?4 = 'table' AND removedByChangeID = ?5)
                 """)
             let save = try db.cachedStatement(sql: """
-                INSERT OR REPLACE INTO schema_object_rules (profileID, database, name, kind, rules) VALUES (?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO schema_object_rules (profileID, database, name, kind, rules, recordedFrom) VALUES (?, ?, ?, ?, ?, ?)
                 """)
             var isChanged = false
             // Newest first.
@@ -108,15 +109,23 @@ extension BerryStore {
                     arguments: [profileID, since]
                 ).map { RecordedChange(id: $0["id"], at: $0["at"]) }
             }
+            let now = history?.now ?? Date()
+            // Compared in the store, which keeps milliseconds.
+            let openFrom: StatementArguments = [history?.openSince ?? now]
             var latest: Date?
             var recorded: [Int64: Int] = [:]
             for object in rules {
                 let key: StatementArguments = [profileID, SchemaNamespace.stored(object.database), object.name, object.kind]
                 guard try Bool.fetchOne(isCurrent, arguments: key) == true else { continue }
                 let after = StoredDefinition(text: object.rules)
-                if let row = try Row.fetchOne(stored, arguments: key) {
+                // When these rules began, as far as the history can tell.
+                var since = now
+                if let row = try Row.fetchOne(stored, arguments: openFrom + key) {
                     let before: StoredDefinition = row["rules"]
-                    if before.text == object.rules, row["isOutdated"] == false { continue }
+                    let began: Date? = row["recordedFrom"]
+                    // Without a time they were written by a version of the app
+                    // that keeps none, and are known from now on.
+                    if before.text == object.rules, row["isOutdated"] == false, began != nil { continue }
                     let difference = before.text == object.rules ? nil : history?.difference(before.text, object.rules)
                     if let history, let difference, difference != .none {
                         if open.isEmpty { open = [try Self.change(at: history.now, profileID: profileID, db)] }
@@ -138,9 +147,22 @@ extension BerryStore {
                         try record.execute(arguments: key + [change.id, before, after, isCounted])
                         recorded[change.id, default: 0] += isCounted ? 1 : 0
                         latest = max(latest ?? change.at, change.at)
+                        since = min(since, change.at)
+                    }
+                    if row["isOutdated"] {
+                        // They belong to the version that outdated the others,
+                        // which were closed when it was written, if this pass
+                        // follows it at once. Read later, they can have changed
+                        // in between, and that time stays without rules.
+                        let isRecent: Bool? = row["isRecent"]
+                        since = isRecent == true ? began ?? now : now
+                    } else {
+                        // One instant has one text of rules.
+                        since = max(since, began ?? since)
+                        try Self.closeRules(of: key, at: since, db)
                     }
                 }
-                try save.execute(arguments: key + [after])
+                try save.execute(arguments: key + [after, since])
                 isChanged = true
             }
             if let history, isChanged {
@@ -244,13 +266,15 @@ extension BerryStore {
         }
     }
 
-    /// The current objects, those without rules first.
+    /// The current objects, those without rules first. Rules without the time
+    /// since when they are known have to be read again.
     public func schemaObjectsByRules(profileID: UUID) throws -> [(object: SchemaListedObject, hasRules: Bool)] {
         try read { db in
             try Row.fetchAll(db, sql: """
                 SELECT o.database, o.name, o.kind, r.name IS NOT NULL AS hasRules FROM schema_object o
                 LEFT JOIN schema_object_rules r
                   ON r.profileID = o.profileID AND r.database = o.database AND r.name = o.name AND r.kind = o.kind AND NOT r.isOutdated
+                 AND r.recordedFrom IS NOT NULL
                 WHERE o.profileID = ? AND o.removedAt IS NULL ORDER BY hasRules, o.database, o.name
                 """, arguments: [profileID]
             ).map { row in

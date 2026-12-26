@@ -117,7 +117,7 @@ struct SQLiteForeignKeyConstraintTests {
         }
     }
 
-    @Test func aParentThatIsMissingHasNoColumnToName() async throws {
+    @Test func ofAParentThatIsMissingOnlyTheNamedColumnIsKnown() async throws {
         try await withDatabase([
             "CREATE TABLE bare (x)",
             "CREATE TABLE child (a REFERENCES gone, b REFERENCES gone (id), c REFERENCES bare, d REFERENCES bare (nope))",
@@ -126,7 +126,7 @@ struct SQLiteForeignKeyConstraintTests {
             let byColumn = Dictionary(uniqueKeysWithValues: keys.map { ($0.pairs[0].column, $0) })
             #expect(byColumn["a"]?.target == table("gone"))
             #expect(byColumn["a"]?.pairs[0].referencedColumn == nil)
-            #expect(byColumn["b"]?.pairs[0].referencedColumn == nil)
+            #expect(byColumn["b"]?.pairs[0].referencedColumn == "id")
             // Without a primary key there is nothing the key could mean.
             #expect(byColumn["c"]?.pairs[0].referencedColumn == nil)
             #expect(byColumn["d"]?.pairs[0].referencedColumn == "nope")

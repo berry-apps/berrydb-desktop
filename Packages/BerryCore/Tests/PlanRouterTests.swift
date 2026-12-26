@@ -644,6 +644,35 @@ struct PlanRouterTests {
         await router.closeAll()
     }
 
+    /// A connection of the other pool can have been opened before the mode was
+    /// turned on.
+    @Test func inReadOnlyModeNoPlanGoesToTheConnectionThatCanWrite() async throws {
+        let session = await PlanScript(connections: []).session(.mysql, on: recorded(.mysql))
+        let locking = "SELECT * FROM t FOR UPDATE"
+        #expect(try place(locking, on: session) == .side(.plain(database: nil)))
+        session.tightenProtection(by: ConnectionProtection(isReadOnly: true))
+        #expect(try place(locking, on: session) == .side(.readOnly))
+    }
+
+    /// The session connected before its mode was turned on, and no other
+    /// connection can be opened.
+    @Test func aQueryInPlaceOfAWriteIsNotSentWhereTheServerWouldWrite() async throws {
+        let main = recorded(.mysql)
+        let session = await PlanScript(connections: []).session(.mysql, on: main)
+        session.tightenProtection(by: ConnectionProtection(isReadOnly: true))
+        let plans = router()
+        var asked = try QueryService.planSteps(for: "SELECT * FROM t", on: session)
+        asked.needsReadOnlyConnection = true
+        let steps = asked
+
+        await #expect(throws: PlanRequestRefused.needsReconnect) {
+            _ = try await plans.capture(steps, on: session)
+        }
+
+        #expect(!main.statements.contains { $0.hasPrefix("EXPLAIN") })
+        await plans.closeAll()
+    }
+
     /// On both pools: MySQL plans a locking read on the one that can write.
     @Test(arguments: [
         (DriverID.postgres, "SELECT 1"), (.mysql, "SELECT 1"), (.mysql, "SELECT * FROM t FOR UPDATE"),

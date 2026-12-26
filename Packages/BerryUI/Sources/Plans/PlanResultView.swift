@@ -17,15 +17,28 @@ struct PlanResultView: View {
     /// Asks for the time limit and measures again; nil where there is nothing
     /// to measure again.
     let onChangeLimit: (() -> Void)?
+    /// Called with the place of the selected step in the plan.
+    let onSelect: (Int?) -> Void
+    /// Where the assistant can be asked about it; nil for a plan that is not
+    /// open in a tab.
+    let asks: Asks?
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     /// What the user chose; nil leaves it to the width.
     @State private var showsDetails: Bool?
     @State private var selected: PlanOutline.Item?
     @State private var target: PlanOutlineView.Target?
 
+    struct Asks: Equatable {
+        let screen: AskScreen
+        /// What a link to a step of it holds.
+        let plan: UUID
+    }
+
     init(
         plan: PlanResult, buffer: ResultBuffer, failurePlace: ErrorExcerpt? = nil, goToFailure: (() -> Void)? = nil,
         failureNotes: [String] = [], failedQuery: FailedQuery? = nil, showsOriginal: Bool, showsDetails: Bool? = nil,
-        onStop: @escaping () -> Void = {}, onChangeLimit: (() -> Void)? = nil
+        onStop: @escaping () -> Void = {}, onChangeLimit: (() -> Void)? = nil, onSelect: @escaping (Int?) -> Void = { _ in },
+        asks: Asks? = nil
     ) {
         self.plan = plan
         self.buffer = buffer
@@ -36,6 +49,8 @@ struct PlanResultView: View {
         self.showsOriginal = showsOriginal
         self.onStop = onStop
         self.onChangeLimit = onChangeLimit
+        self.onSelect = onSelect
+        self.asks = asks
         _showsDetails = State(initialValue: showsDetails)
     }
 
@@ -46,8 +61,28 @@ struct PlanResultView: View {
                 MeasurementWarning(notice: warning)
                 Divider()
             }
+            if let notice = plan.substituteNotice {
+                MeasurementWarning(notice: notice, symbol: "info.circle", color: .secondary)
+                Divider()
+            }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onChange(of: workspace?.screenTarget, initial: true) { goToTarget() }
+    }
+
+    /// Goes to the step a link of an answer names. Every step of a plan that
+    /// is on the screen is still there.
+    private func goToTarget() {
+        guard let asks, case .step(let plan, let step)? = workspace?.screenTarget?.item, plan == asks.plan else { return }
+        target = .init(step: step, request: (target?.request ?? 0) + 1)
+        workspace?.arrive(isThere: true)
+    }
+
+    private var notesOnFailure: [String] {
+        var notes = failureNotes
+        if plan.isRolledBack { notes.append(L("Its changes to rows were rolled back.")) }
+        if plan.standsForWrite { notes.append(L("This is about the SELECT that finds the rows, not about the statement itself.")) }
+        return notes
     }
 
     @ViewBuilder
@@ -59,7 +94,7 @@ struct PlanResultView: View {
             QueryErrorView(
                 failure: buffer.failure ?? QueryFailure(message: message), place: failurePlace, goToPlace: goToFailure,
                 title: plan.failureTitle(for: message),
-                notes: failureNotes + (plan.isRolledBack ? [L("Its changes to rows were rolled back.")] : []),
+                notes: notesOnFailure,
                 query: failedQuery
             )
         case .complete:
@@ -105,6 +140,11 @@ struct PlanResultView: View {
         }
     }
 
+    private func select(_ item: PlanOutline.Item?) {
+        selected = item
+        onSelect(item?.step.id)
+    }
+
     @ViewBuilder
     private func steps(_ outline: PlanOutline, showsDetails: Bool, width: CGFloat) -> some View {
         if outline.hasDetails {
@@ -112,7 +152,7 @@ struct PlanResultView: View {
             let isNarrow = RowInspectorState.usesOverlay(width: width)
             let details = PlanStepDetails(item: selected, basis: basis, planAttributes: outline.attributes) { self.showsDetails = false }
             HSplitView {
-                PlanOutlineView(outline: outline, engineName: plan.engineName, onSelect: { selected = $0 }, target: target)
+                PlanOutlineView(outline: outline, engineName: plan.engineName, onSelect: { select($0) }, target: target)
                     .frame(minWidth: 160, maxWidth: .infinity, maxHeight: .infinity)
                 if showsDetails && !isNarrow {
                     // A split view gives a new pane as much as it takes, so
@@ -129,7 +169,7 @@ struct PlanResultView: View {
                 }
             }
         } else {
-            PlanOutlineView(outline: outline, engineName: plan.engineName)
+            PlanOutlineView(outline: outline, engineName: plan.engineName, onSelect: { select($0) }, target: target)
         }
     }
 
@@ -140,6 +180,7 @@ struct PlanResultView: View {
                     .font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: BerryTheme.Space.sm)
+                if let asks { AskButton(screen: asks.screen).controlSize(.small) }
                 if outline.hasDetails, !showsOriginal, !showsDetails {
                     Button(L("Show Details"), systemImage: "sidebar.trailing") { self.showsDetails = true }
                         .controlSize(.small)
@@ -153,6 +194,10 @@ struct PlanResultView: View {
                 Text(verbatim: advice)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+            if let note = plan.valuesNote {
+                Text(verbatim: note)
+                    .font(.callout)
             }
             source(mark: outline.isMeasured ? .measured : .estimated, plan.kind ?? outline.kind, cost: outline.costText)
         }

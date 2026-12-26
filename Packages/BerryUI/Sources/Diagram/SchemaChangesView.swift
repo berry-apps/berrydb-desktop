@@ -88,8 +88,15 @@ struct SchemaChangesList: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                ForEach(edits.conflicts) { conflict in
-                    SchemaConflictRow(conflict: conflict) { changes.onSettle(conflict, $0) }
+                // In a stack of their own: a conflict has the id of its table,
+                // and a lazy stack that holds one id twice leaves the second
+                // row blank, here the changes that the choice is about.
+                if !edits.conflicts.isEmpty {
+                    VStack(spacing: 12) {
+                        ForEach(edits.conflicts) { conflict in
+                            SchemaConflictRow(conflict: conflict) { changes.onSettle(conflict, $0) }
+                        }
+                    }
                 }
                 ForEach(tables) { table in
                     PlannedTableRow(table: table, edits: edits, onShow: { onShow(table) }, onTakeBack: { changes.onTakeBack(table) })

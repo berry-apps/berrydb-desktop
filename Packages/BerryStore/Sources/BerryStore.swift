@@ -1341,7 +1341,62 @@ public final class BerryStore: Sendable {
                 t.add(column: "rowLimit", .integer)
             }
         }
+        migrator.registerMigration("v90-ssh-accepts-new-host-keys") { db in
+            // Off for existing rows: their servers are trusted already, and
+            // a new one is asked about.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshAcceptsNewHostKeys", .boolean).notNull().defaults(to: false)
+            }
+        }
         migrator.registerMigration("v100-reference-columns", migrate: createReferenceColumns)
+        migrator.registerMigration("v130-connection-asks-for-owner") { db in
+            // Off, so no connection asks more than before.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "asksForOwner", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v140-ssh-config-host") { db in
+            // NULL for existing rows: their SSH values are typed by hand. The
+            // seal of a profile leaves it out while it is NULL, so rows sealed
+            // before still verify.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshConfigHost", .text)
+            }
+        }
+        migrator.registerMigration("v141-ssh-agent-key") { db in
+            // NULL for existing rows, and left out of the seal while NULL.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshAgentKey", .text)
+            }
+        }
+        migrator.registerMigration("v142-ssh-ask-for-secrets") { db in
+            // Off for existing rows: what was saved stays in use.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshAsksForSecrets", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v143-ssh-certificate") { db in
+            // NULL for existing rows, and left out of the seal while NULL.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshCertificatePath", .text)
+                t.add(column: "sshCertificateBookmark", .blob)
+            }
+        }
+        migrator.registerMigration("v144-ssh-password-server") { db in
+            // NULL for existing rows, and left out of the seal while NULL. A
+            // linked row then does not say which server its password is for,
+            // and BerryDB asks for it.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshPasswordServer", .text)
+            }
+        }
+        migrator.registerMigration("v150-mcp-shared-texts") { db in
+            // Off for existing rows: agents get no more than before until a
+            // person allows it.
+            try db.alter(table: "mcp_project_profile") { t in
+                t.add(column: "sharesTexts", .boolean).notNull().defaults(to: false)
+            }
+        }
         migrator.registerMigration("v230-schema-comparison") { db in
             try db.create(table: "schema_comparison") { t in
                 t.primaryKey("id", .blob)
@@ -1352,6 +1407,18 @@ public final class BerryStore: Sendable {
                 t.column("updatedAt", .datetime).notNull()
             }
         }
+        migrator.registerMigration("v240-recorded-schema", migrate: createRecordedSchema)
+        migrator.registerMigration("v241-sqlserver-column-types") { db in
+            // The rules of SQL Server now hold the lengths of types. The next
+            // pass reads those of every table, which it would else do only
+            // once the catalog changed: a type that is widened before that
+            // would have no earlier length to be compared with.
+            try db.execute(sql: """
+                UPDATE schema_graph_state SET versionToken = NULL
+                WHERE profileID IN (SELECT id FROM connection_profile WHERE driverID = 'sqlserver')
+                """)
+        }
+        migrator.registerMigration("v242-schema-baseline", migrate: createSchemaBaseline)
         return migrator
     }
 
@@ -1717,7 +1784,8 @@ public final class BerryStore: Sendable {
                     profileID: access.profileID,
                     liveRead: access.liveRead,
                     redactedColumns: access.redactedColumns,
-                    liveReadUntil: access.liveReadUntil
+                    liveReadUntil: access.liveReadUntil,
+                    sharesTexts: access.sharesTexts
                 )
                 // The tag binds the row to the profile's endpoint and
                 // production label as stored right now; a missing profile
@@ -1740,7 +1808,8 @@ public final class BerryStore: Sendable {
                         as: UTF8.self
                     ),
                     integrityTag: integrityTag,
-                    liveReadUntil: normalizedAccess.liveReadUntil
+                    liveReadUntil: normalizedAccess.liveReadUntil,
+                    sharesTexts: access.sharesTexts
                 ).insert(db)
             }
             try Self.reseal(
@@ -1833,7 +1902,7 @@ public final class BerryStore: Sendable {
         guard let profile = try? ConnectionProfile.fetchOne(db, key: row.profileID) else { return nil }
         let access = MCPProfileAccess(
             profileID: row.profileID, liveRead: row.liveRead, redactedColumns: redactedColumns,
-            liveReadUntil: row.liveReadUntil
+            liveReadUntil: row.liveReadUntil, sharesTexts: row.sharesTexts
         )
         guard let verified = try? MCPAccessIntegrity.verifiedProfilePayload(
             tag: row.integrityTag, projectID: projectID, access: access, profile: profile, key: previousKey
@@ -1866,17 +1935,18 @@ public final class BerryStore: Sendable {
     }
 
     /// Loads a project and verifies its integrity tags. A missing key, a bad
-    /// project tag, or a bad row tag never throws; it removes live reads,
-    /// while schema/graph metadata (already readable from this file) stays
-    /// available. Each profile row is verified from its own decoded fields,
+    /// project tag, or a bad row tag never throws; it removes live reads and
+    /// the texts of the schema, while other schema/graph metadata (already
+    /// readable from this file) stays available. Each profile row is
+    /// verified from its own decoded fields,
     /// never from a same-profile-ID lookup elsewhere, so a duplicated or
     /// cross-wired row cannot borrow another row's payload: any profile ID
     /// that appears on more than one row is treated as tampered and rejected
     /// outright. A verified but disabled project always yields an empty
-    /// `liveReadProfileIDs`, and empty `productionSealedProfileIDs` and
-    /// `expiredLiveReadProfileIDs` with it. A verified row whose live-read
-    /// expiry is before `now` is reported in `expiredLiveReadProfileIDs`
-    /// instead of `liveReadProfileIDs`.
+    /// `liveReadProfileIDs`, and empty `productionSealedProfileIDs`,
+    /// `expiredLiveReadProfileIDs` and `sharedTextProfileIDs` with it. A
+    /// verified row whose live-read expiry is before `now` is reported in
+    /// `expiredLiveReadProfileIDs` instead of `liveReadProfileIDs`.
     public func verifiedMCPProject(id: UUID, key: SymmetricKey?, now: Date = Date()) throws -> MCPVerifiedProject? {
         try read { db in
             guard let record = try MCPProjectRecord.fetchOne(db, key: id) else { return nil }
@@ -1899,7 +1969,8 @@ public final class BerryStore: Sendable {
                 liveReadProfileIDs: project.isEnabled ? verified.live : [],
                 rejectedLiveReadProfileIDs: verified.rejected,
                 productionSealedProfileIDs: project.isEnabled ? verified.production : [],
-                expiredLiveReadProfileIDs: project.isEnabled ? verified.expired : []
+                expiredLiveReadProfileIDs: project.isEnabled ? verified.expired : [],
+                sharedTextProfileIDs: project.isEnabled ? verified.sharingTexts : []
             )
         }
     }
@@ -1909,7 +1980,8 @@ public final class BerryStore: Sendable {
     /// on every profile that is not in
     /// `verifiedMCPProject(id:key:).liveReadProfileIDs`, and
     /// `isEnabled` is forced false when the project's own tag does not
-    /// verify. One case is handled independently of `liveReadProfileIDs`:
+    /// verify. `sharesTexts` is forced false unless the row verifies, with
+    /// live reads on or off. One case is handled independently of `liveReadProfileIDs`:
     /// when the project tag verifies but the project is disabled,
     /// `verifiedMCPProject` reports an empty `liveReadProfileIDs` purely
     /// because it gates on `isEnabled` — using that set here would strip
@@ -1945,6 +2017,7 @@ public final class BerryStore: Sendable {
                 for index in project.profiles.indices {
                     project.profiles[index].liveRead = false
                     project.profiles[index].liveReadUntil = nil
+                    project.profiles[index].sharesTexts = false
                 }
                 return project
             }
@@ -1959,6 +2032,9 @@ public final class BerryStore: Sendable {
                 project.profiles[index].liveRead = false
                 project.profiles[index].liveReadUntil = nil
             }
+            for index in project.profiles.indices {
+                project.profiles[index].sharesTexts = verified.sharingTexts.contains(project.profiles[index].profileID)
+            }
             return project
         }
     }
@@ -1970,8 +2046,10 @@ public final class BerryStore: Sendable {
     /// production label, or before the label was covered (see
     /// `MCPAccessIntegrity.verifiedProfilePayload`). A verified row whose
     /// live-read expiry is before `now` goes to `expired` instead of `live`,
-    /// and so never into `production`. Deliberately does not
-    /// apply the project's own `isEnabled` gate — `verifiedMCPProject`
+    /// and so never into `production`. `sharingTexts` holds the verified rows
+    /// that share the texts of the schema, with live reads on, expired or
+    /// off. Deliberately does not apply the project's own `isEnabled` gate —
+    /// `verifiedMCPProject`
     /// applies it afterward for its public `liveReadProfileIDs`, while
     /// `mcpProjectForEditing` needs the ungated result so editing a
     /// currently-disabled project does not discard a row's tag-verified
@@ -1981,7 +2059,7 @@ public final class BerryStore: Sendable {
     /// rejected.
     private static func verifiedProfileRows(
         projectID: UUID, rows: [MCPProjectProfileRecord], key: SymmetricKey, now: Date, db: Database
-    ) throws -> (live: Set<UUID>, rejected: Set<UUID>, production: Set<UUID>, expired: Set<UUID>) {
+    ) throws -> (live: Set<UUID>, rejected: Set<UUID>, production: Set<UUID>, expired: Set<UUID>, sharingTexts: Set<UUID>) {
         var occurrences: [UUID: Int] = [:]
         for row in rows { occurrences[row.profileID, default: 0] += 1 }
 
@@ -1990,15 +2068,18 @@ public final class BerryStore: Sendable {
         var rejected = Set<UUID>()
         var production = Set<UUID>()
         var expired = Set<UUID>()
-        for row in rows where row.liveRead {
+        var sharingTexts = Set<UUID>()
+        for row in rows where row.liveRead || row.sharesTexts {
             let verified = try profileRowVerification(
                 row, isDuplicated: occurrences[row.profileID] != 1, projectID: projectID,
                 key: key, decoder: decoder, db: db
             )
             guard let verified else {
-                rejected.insert(row.profileID)
+                if row.liveRead { rejected.insert(row.profileID) }
                 continue
             }
+            if row.sharesTexts { sharingTexts.insert(row.profileID) }
+            guard row.liveRead else { continue }
             if let until = verified.liveReadUntil, until < now {
                 expired.insert(row.profileID)
                 continue
@@ -2006,7 +2087,7 @@ public final class BerryStore: Sendable {
             live.insert(row.profileID)
             if verified.production { production.insert(row.profileID) }
         }
-        return (live, rejected, production, expired)
+        return (live, rejected, production, expired, sharingTexts)
     }
 
     /// Profiles of project `projectID` whose access row does not verify
@@ -2053,7 +2134,7 @@ public final class BerryStore: Sendable {
         guard let profile = try? ConnectionProfile.fetchOne(db, key: row.profileID) else { return nil }
         let access = MCPProfileAccess(
             profileID: row.profileID, liveRead: row.liveRead, redactedColumns: redactedColumns,
-            liveReadUntil: row.liveReadUntil
+            liveReadUntil: row.liveReadUntil, sharesTexts: row.sharesTexts
         )
         guard let verified = try MCPAccessIntegrity.verifiedProfilePayload(
             tag: row.integrityTag, projectID: projectID, access: access, profile: profile, key: key
@@ -2075,7 +2156,8 @@ public final class BerryStore: Sendable {
                 profileID: row.profileID,
                 liveRead: row.liveRead,
                 redactedColumns: try decoder.decode([String].self, from: Data(row.redactedColumnsJSON.utf8)),
-                liveReadUntil: row.liveReadUntil
+                liveReadUntil: row.liveReadUntil,
+                sharesTexts: row.sharesTexts
             )
         }
         return MCPProject(

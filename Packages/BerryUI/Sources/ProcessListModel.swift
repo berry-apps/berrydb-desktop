@@ -183,6 +183,13 @@ final class ProcessListModel {
         return false
     }
 
+    /// Selects a session for a link to it. The list keeps the selected one,
+    /// whatever else it hides.
+    func select(_ key: ServerSessionKey) {
+        selection = key
+        arrange()
+    }
+
     func showAll() {
         var all = options
         all.scope = .all

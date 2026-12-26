@@ -219,6 +219,55 @@ struct MCPProjectTests {
         #expect(isNull == true)
     }
 
+    /// A row of an earlier build shares no texts, and a tag it carries verifies
+    /// as before: `thePayloadWithAnExpiryKeepsItsBytes` pins those bytes.
+    @Test func v150LeavesTheTextsOfTheSchemaOff() throws {
+        var configuration = Configuration()
+        configuration.prepareDatabase { db in try SQLiteVecExtension.install(into: db) }
+        let queue = try DatabaseQueue(path: ":memory:", configuration: configuration)
+        try BerryStore.migrator.migrate(queue, upTo: "v144-ssh-password-server")
+        let profile = ConnectionProfile(driverID: "sqlite", name: "Fixture")
+        let projectID = UUID()
+        try queue.write { db in
+            try profile.insert(db)
+            try db.execute(
+                sql: "INSERT INTO mcp_project (id, name, isEnabled, workspaceRootsJSON, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)",
+                arguments: [projectID, "Old", true, "[]", Date(), Date()]
+            )
+            try db.execute(
+                sql: "INSERT INTO mcp_project_profile (projectID, profileID, liveRead, redactedColumnsJSON) VALUES (?, ?, ?, ?)",
+                arguments: [projectID, profile.id, true, "[]"]
+            )
+        }
+        try BerryStore.migrator.migrate(queue)
+        let rows = try queue.read { try MCPProjectProfileRecord.fetchAll($0) }
+        #expect(rows.map(\.sharesTexts) == [false] && rows.map(\.liveRead) == [true])
+    }
+
+    /// A store can have run `v230-schema-comparison` before this build adds
+    /// the column. GRDB runs what is missing in the order of registration.
+    @Test func v150RunsOnAStoreThatHasALaterMigration() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("shared-texts-\(UUID().uuidString).sqlite").path
+        defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
+        let profile = ConnectionProfile(driverID: "sqlite", name: "Fixture")
+        let project = MCPProject(name: "Old", profiles: [MCPProfileAccess(profileID: profile.id, liveRead: true)])
+        do {
+            let store = try BerryStore(path: path)
+            try store.save(profile)
+            try store.saveMCPProject(project, sealingKey: SymmetricKey(size: .bits256), previousKey: nil)
+            try store.executeForTesting("ALTER TABLE mcp_project_profile DROP COLUMN sharesTexts")
+            try store.executeForTesting("DELETE FROM grdb_migrations WHERE identifier = 'v150-mcp-shared-texts'")
+        }
+
+        _ = try BerryStore(path: path)
+
+        let queue = try DatabaseQueue(path: path)
+        let applied = try queue.read { try String.fetchSet($0, sql: "SELECT identifier FROM grdb_migrations") }
+        #expect(applied.isSuperset(of: ["v150-mcp-shared-texts", "v230-schema-comparison"]))
+        let rows = try queue.read { try MCPProjectProfileRecord.fetchAll($0) }
+        #expect(rows.map(\.sharesTexts) == [false] && rows.map(\.liveRead) == [true])
+    }
+
     @Test func v38AddsBookmarkColumnsAndKeepsRows() throws {
         var configuration = Configuration()
         configuration.prepareDatabase { db in try SQLiteVecExtension.install(into: db) }

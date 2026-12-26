@@ -10,7 +10,11 @@ public struct QueryFailure: Sendable, Equatable {
     /// Nil when the server did not answer, or its driver keeps only the
     /// message.
     public private(set) var fields: ServerErrorFields?
+    /// The person has to connect again.
     public private(set) var isConnectionLost = false
+    /// What failed is the connection, also where that comes back by itself.
+    /// Nothing about the statement could be explained or fixed.
+    public private(set) var isAboutConnection = false
     /// Whether the server found the statement itself wrong. It did not when
     /// it stopped it or other work was in the way, and only its own errors
     /// have fields: a lost connection and what the app or a library refuses
@@ -27,9 +31,15 @@ public struct QueryFailure: Sendable, Equatable {
     /// that ran out; no other engine has a code 1205.
     private static let conflicts: Set = ["25P02", "40P01", "40001", "1205"]
 
+    private static let interrupted: String? = {
+        if case .connectionLost(let detail) = DriverError.interrupted { return detail }
+        return nil
+    }()
+
     public init(message: String, isConnectionLost: Bool = false) {
         self.message = message
         self.isConnectionLost = isConnectionLost
+        isAboutConnection = isConnectionLost
     }
 
     /// Without the passwords of `statement`, and without those in statements
@@ -77,10 +87,20 @@ public struct QueryFailure: Sendable, Equatable {
             self.fields = fields
         case .connectionLost(let detail)?, .connectionFailed(let detail)?:
             message = detail
-            isConnectionLost = true
+            // These two say what became of the statement, and nobody has to
+            // connect again: they went through an SSH connection, which comes
+            // back without the person, or to an engine that is asked over
+            // HTTP.
+            let isUnknown = (error as? DriverError)?.isWriteOutcomeUnknown == true
+            isConnectionLost = detail != Self.interrupted && !isUnknown
+            isAboutConnection = true
         case .notConnected?:
             message = error.localizedDescription
             isConnectionLost = true
+            isAboutConnection = true
+        case .notSent?:
+            message = error.localizedDescription
+            isAboutConnection = true
         default:
             message = error.localizedDescription
         }

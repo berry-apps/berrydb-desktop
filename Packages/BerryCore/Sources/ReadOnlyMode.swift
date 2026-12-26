@@ -28,8 +28,9 @@ package enum ReadOnlyMode {
     }
 
     /// MySQL 8.4.13 and MariaDB 11.8.10 answer it with error 1792 in a
-    /// read-only transaction, which does not say what to do about it.
-    private static func asksForPlanOfWrite(_ sql: String) -> Bool {
+    /// read-only transaction, which does not say what to do about it. Explain
+    /// asks for the plan of a query instead (`ReadOfWrite`).
+    static func asksForPlanOfWrite(_ sql: String) -> Bool {
         SQLLexer.lex(sql, driver: .mysql).statements.contains { statement in
             let tokens = statement.tokens
             func word(_ index: Int) -> String? {

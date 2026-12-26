@@ -16,14 +16,17 @@ struct PlanResult {
     let missingRowLimit: Int?
     /// A `$1` in the statement, for which PostgreSQL needs a value to plan it.
     let parameter: String?
-    /// The statement has parameters, and the plan is not the one for their
-    /// values: SQL Server plans no statement with values apart from it.
+    /// The statement was sent with values and the server planned it without
+    /// them (`RawPlan.leavesOutValues`).
     var isForAnyValue = false
     /// Whether the statement was sent with values for its parameters.
     var isGivenValues = false
     /// Whether the server wrote such values into the plan, which is not
     /// stored then.
     var holdsParameterValues: Bool { isGivenValues && !isForAnyValue }
+    /// Whether `statement` is the query of a write that has no plan of its own
+    /// on this connection (`ReadOfWrite`).
+    var standsForWrite = false
     /// Whether the statement asks for a plan by itself, which cannot be
     /// planned again.
     let isExplain: Bool
@@ -66,6 +69,18 @@ struct PlanResult {
         case notMeasured(MeasurementNotice)
     }
 
+    /// Above a plan that is there, as steps or as the server sent it.
+    var substituteNotice: MeasurementNotice? {
+        guard standsForWrite else { return nil }
+        switch reading {
+        case .plan?, .unreadable?: return MeasurementNotice(plannedByQuery: engineName)
+        default: return nil
+        }
+    }
+
+    /// The steps, once they were read.
+    var outline: PlanOutline? { if case .plan(_, let outline)? = reading { outline } else { nil } }
+
     init(statement: String, session: Session, missingRowLimit: Int? = nil, requestedAt: Date = Date()) {
         self.statement = statement
         engineName = session.driverDisplayName
@@ -75,8 +90,6 @@ struct PlanResult {
         isExplain = PlanReader.isExplain(statement, driver: session.config.driver)
         canHavePlan = SQLExplain.opensPlannedStatement(statement, driver: session.config.driver)
         parameter = session.config.driver == .postgres ? PlanReader.parameter(in: statement) : nil
-        isForAnyValue = session.config.driver == .sqlserver
-            && !StatementParameters.uses(in: statement, driver: .sqlserver).isEmpty
     }
 
     /// Of a query to a document store.
@@ -101,6 +114,7 @@ struct PlanResult {
         parameter = nil
         isExplain = false
         canHavePlan = true
+        standsForWrite = kept.standsForWrite == true
         self.kept = kept
     }
 

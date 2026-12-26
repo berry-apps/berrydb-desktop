@@ -173,7 +173,7 @@ enum DataSourceWriteGate {
         _ change: DataSourceChangeSet, on session: DataSourceSession, authorization: WriteAuthorization
     ) async throws -> DataSourceWriteResult {
         try spend(authorization, on: operations(for: change, kind: session.kind), session: session)
-        return try await session.connection.write(change)
+        return try await session.live.sending(isWrite: true) { try await $0.write(change) }
     }
 
     /// Inserts one document of a bundle that `authorizeBundle` approved as a
@@ -186,7 +186,7 @@ enum DataSourceWriteGate {
     ) async throws {
         let change = DataSourceChangeSet.insert(collection: collection, document: document)
         try spend(authorization.bundle, on: DataSourceDangerGuard.classify(change, display: ""), session: session)
-        _ = try await session.connection.write(change)
+        _ = try await session.live.sending(isWrite: true) { try await $0.write(change) }
     }
 
     /// Drops a collection that the bundle replaces, or an unfinished one that
@@ -205,7 +205,7 @@ enum DataSourceWriteGate {
     ) async throws {
         let drop = operations(for: .dropCollection(collection: collection), kind: session.kind)
         try spend(authorization.drops ?? authorization.bundle, on: drop, session: session)
-        try await session.connection.replace(collection, with: other)
+        try await session.live.sending(isWrite: true) { try await $0.replace(collection, with: other) }
     }
 
     /// Creates a collection of a bundle, or adds to it what waits for the
@@ -215,7 +215,7 @@ enum DataSourceWriteGate {
         _ change: (any DataSourceConnection) async throws -> [RefusedSetting]
     ) async throws -> [RefusedSetting] {
         try spend(authorization.bundle, on: DataSourceDangerGuard.classifyCreateCollection(display: ""), session: session)
-        return try await change(session.connection)
+        return try await session.live.sending(isWrite: true) { try await change($0) }
     }
 
     /// The result stream of `query`. A read is returned as it is. A query
@@ -226,11 +226,11 @@ enum DataSourceWriteGate {
         _ query: DataSourceQuery, on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> AsyncThrowingStream<DataSourceEvent, Error>? {
         let operations = operations(for: query, on: session)
-        guard !operations.isEmpty else { return session.connection.query(query) }
+        guard !operations.isEmpty else { return session.query(query) }
         guard let authorization = await authorize(operations, on: session, presenter: presenter) else { return nil }
         defer { authorization.finish() }
         guard !Task.isCancelled, (try? spend(authorization, on: operations, session: session)) != nil else { return nil }
-        return session.connection.query(query)
+        return session.query(query, isWrite: true)
     }
 
     /// The same for a query whose answer has columns, ES|QL. What is not known
@@ -238,14 +238,20 @@ enum DataSourceWriteGate {
     static func rows(
         of query: String, on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> AsyncThrowingStream<ResultEvent, Error>? {
-        guard let connection = session.connection as? any RowQueryConnection else { return nil }
+        guard session.connection is any RowQueryConnection else { return nil }
         let operation = ESQL.classify(query)
         if operation.effect != .read {
             guard let authorization = await authorize([operation], on: session, presenter: presenter) else { return nil }
             defer { authorization.finish() }
             guard (try? spend(authorization, on: [operation], session: session)) != nil else { return nil }
         }
-        return Task.isCancelled ? nil : connection.rows(of: query)
+        guard !Task.isCancelled else { return nil }
+        return session.live.events(isWrite: operation.effect != .read) { connection -> AsyncThrowingStream<ResultEvent, Error> in
+            guard let connection = connection as? any RowQueryConnection else {
+                return AsyncThrowingStream { $0.finish(throwing: DriverError.notConnected) }
+            }
+            return connection.rows(of: query)
+        }
     }
 
     static func createCollection(
@@ -254,7 +260,9 @@ enum DataSourceWriteGate {
         try spend(
             authorization, on: createCollectionOperations(ref, options: options, kind: session.kind), session: session
         )
-        try await session.connection.createCollection(ref, options: options)
+        try await session.live.sending(isWrite: true) {
+            try await $0.createCollection(ref, options: options)
+        }
     }
 
     static func createUser(
@@ -262,21 +270,25 @@ enum DataSourceWriteGate {
         on session: DataSourceSession, authorization: WriteAuthorization
     ) async throws {
         try spend(authorization, on: createUserOperations(username: username, roles: roles, on: session), session: session)
-        try await session.connection.createUser(username: username, password: password, roles: roles)
+        try await session.live.sending(isWrite: true) {
+            try await $0.createUser(username: username, password: password, roles: roles)
+        }
     }
 
     static func dropUser(
         username: String, on session: DataSourceSession, authorization: WriteAuthorization
     ) async throws {
         try spend(authorization, on: dropUserOperations(username: username, on: session), session: session)
-        try await session.connection.dropUser(username: username)
+        try await session.live.sending(isWrite: true) { try await $0.dropUser(username: username) }
     }
 
     static func changePassword(
         of username: String, to password: String, on session: DataSourceSession, authorization: WriteAuthorization
     ) async throws {
         try spend(authorization, on: passwordChangeOperations(username: username, on: session), session: session)
-        try await session.connection.changePassword(of: username, to: password)
+        try await session.live.sending(isWrite: true) {
+            try await $0.changePassword(of: username, to: password)
+        }
     }
 
     // MARK: Approve, then write
@@ -310,10 +322,12 @@ enum DataSourceWriteGate {
                 }.value
                 succeeded += 1
             } catch {
-                return DataSourceBatchOutcome(
+                var batch = DataSourceBatchOutcome(
                     succeeded: succeeded, affected: affected, outcome: .failed(error.localizedDescription),
                     isConnectionLost: DataSourceError.isConnectionLost(error)
                 )
+                batch.isUnanswered = (error as? DriverError)?.isWriteOutcomeUnknown == true
+                return batch
             }
         }
         return DataSourceBatchOutcome(succeeded: succeeded, affected: affected, outcome: .succeeded)
@@ -388,7 +402,8 @@ enum DataSourceWriteGate {
             )
             // A command that was cancelled had been sent.
             let isStopped = if case DataSourceError.cancelled = error { true } else { error is CancellationError }
-            return isStopped || DataSourceError.isConnectionLost(error) ? .unknown(text) : .refused(text)
+            let isUnanswered = isStopped || error.isLostConnection || DataSourceError.isConnectionLost(error)
+            return isUnanswered ? .unknown(text) : .refused(text)
         }
     }
 
@@ -443,7 +458,7 @@ enum KeyValueWriteGate {
     ) async throws {
         try spend(authorization, on: operations(for: change, in: database), session: session, under: policy(for: session))
         do {
-            try await session.connection.write(change)
+            try await session.live.sending(isWrite: true) { try await $0.write(change) }
         } catch let reason as KeyValueConnectionError {
             throw OutcomeUnknownError(reason: reason)
         }

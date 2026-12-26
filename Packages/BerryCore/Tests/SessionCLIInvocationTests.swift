@@ -80,7 +80,8 @@ struct SessionCLIInvocationTests {
         }
         let sshConfig = SSHConfig(
             host: "127.0.0.1", port: ssh.port,
-            username: LoopbackSSHServer.username, password: LoopbackSSHServer.password
+            username: LoopbackSSHServer.username, password: LoopbackSSHServer.password,
+            acceptsNewHostKeys: true
         )
         let tunnel: SSHTunnel
         do {
@@ -145,7 +146,7 @@ struct SessionCLIInvocationTests {
         let knownHosts = KnownHostsStore(fileURL: knownHostsFile)
         defer { try? FileManager.default.removeItem(at: knownHostsFile) }
         let tunnel = try await SSHTunnel.open(
-            SSHConfig(host: ssh.host, port: ssh.port, username: ssh.username, password: ssh.password),
+            SSHConfig(host: ssh.host, port: ssh.port, username: ssh.username, password: ssh.password, acceptsNewHostKeys: true),
             targetHost: "postgres16", targetPort: 5432, knownHosts: knownHosts
         )
         defer { Task { await tunnel.close() } }
@@ -153,7 +154,7 @@ struct SessionCLIInvocationTests {
             driver: .postgres, name: "pg", host: "postgres16", port: 5432,
             username: pg.username, password: pg.password, database: pg.database,
             tlsMode: .disable,
-            ssh: SSHConfig(host: ssh.host, port: ssh.port, username: ssh.username, password: ssh.password)
+            ssh: SSHConfig(host: ssh.host, port: ssh.port, username: ssh.username, password: ssh.password, acceptsNewHostKeys: true)
         )
         let connection = try await PostgresDriverConnection(config: config.throughTunnel(localPort: tunnel.localPort))
         defer { Task { await connection.close() } }

@@ -1,6 +1,6 @@
 /// What has to be known of a database and of the account to read its catalog
 /// beside that of another one.
-public struct CatalogFacts: Sendable, Equatable {
+public struct CatalogFacts: Sendable, Equatable, Codable {
     /// The database a name without one belongs to.
     public var database: String?
     /// The collation of columns that name none, in the words of the engine.
@@ -9,11 +9,15 @@ public struct CatalogFacts: Sendable, Equatable {
     /// Whether it is certain that the account sees every table and view and
     /// all of their rules. False where that cannot be told.
     public var seesEverything: Bool
+    /// The version of the server in its own words, where it came with the
+    /// others.
+    public var version: String?
 
-    public init(database: String?, collation: String?, seesEverything: Bool) {
+    public init(database: String?, collation: String?, seesEverything: Bool, version: String? = nil) {
         self.database = database
         self.collation = collation
         self.seesEverything = seesEverything
+        self.version = version
     }
 }
 

@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryGraph
 import BerryStore
 import Foundation
@@ -241,9 +242,9 @@ public struct MCPMetadataService: Sendable {
     static let partitionQueryDriver = "dynamodb"
 
     private let profiles: @Sendable () throws -> [ConnectionProfile]
-    private let reader: GraphReader
+    let reader: GraphReader
     private let graph: BerryGraphQueryService
-    private let cache: TableGraphCache?
+    let cache: TableGraphCache?
 
     /// - Parameters:
     ///   - profiles: Reads the saved connection profiles; called once per
@@ -397,6 +398,10 @@ public struct MCPMetadataService: Sendable {
     /// 200, and for full detail as many as fit an estimated 512 KB, though
     /// never fewer than one. The listing reports how many matched in all and
     /// the offset of the next page. `objectNames` takes at most 50 names.
+    ///
+    /// Full detail has the rules of each table and view. Their texts and the
+    /// defaults of columns can hold values, so `TableRules.keptBack` stands
+    /// for them unless the project shares the texts of the connection.
     public func schema(
         in project: MCPVerifiedProject, connectionID: UUID, objectNames: [String]?,
         detail: BerryGraphQueryService.SchemaDetail, offset: Int = 0
@@ -405,12 +410,22 @@ public struct MCPMetadataService: Sendable {
         if let objectNames, objectNames.count > Self.maximumObjectNames {
             throw MCPMetadataError.invalidArgument("At most \(Self.maximumObjectNames) object names")
         }
-        return try mappingErrors(connectionID) {
+        var listing = try mappingErrors(connectionID) {
             try graph.schema(
                 profileID: connectionID, objectNames: objectNames, detail: detail,
-                offset: offset, limit: Self.schemaObjectLimit, maxBytes: Self.schemaPageBytes
+                offset: offset, limit: Self.schemaObjectLimit, maxBytes: Self.schemaPageBytes, includesRules: true
             )
         }
+        let sharesTexts = project.sharedTextProfileIDs.contains(connectionID)
+        for place in listing.objects.indices {
+            let rules = listing.objects[place].rules?.namingWhatKeysLack
+            listing.objects[place].rules = sharesTexts ? rules?.withoutSecretComments : rules?.withoutTexts
+            guard !sharesTexts else { continue }
+            for column in listing.objects[place].columns.indices where listing.objects[place].columns[column].defaultValue != nil {
+                listing.objects[place].columns[column].defaultValue = TableRules.keptBack
+            }
+        }
+        return listing
     }
 
     /// Case-insensitive substring search over table, view, column and index
@@ -497,8 +512,9 @@ public struct MCPMetadataService: Sendable {
     /// `limit` entries, clamped to 1...200. `since` is nil for every change,
     /// an ISO 8601 time, or the `nextSince` of an earlier page. A connection
     /// whose schema was never checked has no changes yet, which is an empty
-    /// page rather than an error. Leave to read the metadata was given for
-    /// names and types, so the texts of changed rules are left out.
+    /// page rather than an error. Unless the project shares the texts of the
+    /// connection, those of changed rules are left out and
+    /// `TableRules.keptBack` stands for the defaults of changed columns.
     ///
     /// A `since` that is neither is an argument error whose text does not
     /// repeat it.
@@ -512,8 +528,10 @@ public struct MCPMetadataService: Sendable {
         } catch is GraphReader.InvalidChangeCursor {
             throw MCPMetadataError.invalidArgument("Invalid since cursor")
         }
+        let sharesTexts = project.sharedTextProfileIDs.contains(connectionID)
         let changes = page.entries.map { entry in
-            var named = entry.withoutPasswords()
+            guard !sharesTexts else { return entry.withoutSecrets() }
+            var named = entry.withoutDefaults()
             named.rules = entry.rules?.map(\.withoutTexts)
             return named
         }
@@ -523,7 +541,7 @@ public struct MCPMetadataService: Sendable {
         )
     }
 
-    private func requireAssigned(_ connectionID: UUID, in project: MCPVerifiedProject) throws {
+    func requireAssigned(_ connectionID: UUID, in project: MCPVerifiedProject) throws {
         guard project.project.profiles.contains(where: { $0.profileID == connectionID }) else {
             throw MCPMetadataError.unknownConnection
         }
@@ -601,7 +619,7 @@ public struct MCPMetadataService: Sendable {
 /// letter case. The first step with a match decides, and more than one match
 /// there is ambiguous. The tests check every suggestion against the service
 /// itself, so a change to that order shows up there.
-private struct StrictLookup {
+struct StrictLookup {
     private let graph: SchemaGraph
     private let byQualifiedName: [String: [GraphNode]]
     private let tablesAndViewsByName: [String: [GraphNode]]

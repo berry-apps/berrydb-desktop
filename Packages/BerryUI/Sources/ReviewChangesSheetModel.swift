@@ -251,6 +251,7 @@ final class ReviewChangesSheetModel: Identifiable {
         isCommitting = true
         error = nil
         let task = Task {
+            let shown = level
             // It reads the tables that the statements are about to lock.
             let wasCut = await details?.endReading() == true
             if let authorization = await authorize() {
@@ -259,7 +260,9 @@ final class ReviewChangesSheetModel: Identifiable {
                 isPartlyApplied = keepsPart()
                 authorization.finish()
             } else {
-                error = L("Not approved. Check what is asked and commit again.")
+                // With the same question, macOS did not confirm the owner.
+                error = level == shown
+                    ? L("Not confirmed. Nothing was changed.") : L("Not approved. Check what is asked and commit again.")
             }
             isCommitting = false
             isStopping = false

@@ -171,6 +171,46 @@ struct StatementParameterServerTests {
         }
     }
 
+    /// Each value has a plan of its own, and none of them runs the statement.
+    @Test(.enabled(if: TestServer.sqlServer != nil))
+    func sqlServerEstimatesForTheValues() async throws {
+        try await withSession(.sqlserver) { session in
+            let table = "berry_v_\(UUID().uuidString.prefix(8).lowercased())"
+            try await rows("CREATE TABLE \(table) (id INT IDENTITY PRIMARY KEY, city NVARCHAR(40) NOT NULL)", on: session)
+            var failure: (any Error)?
+            do {
+                try await rows(
+                    "INSERT INTO \(table) (city) SELECT CASE WHEN n = 1 THEN N'Rarely' ELSE N'Mostly' END"
+                        + " FROM (SELECT TOP 2000 ROW_NUMBER() OVER (ORDER BY a.object_id) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b) v",
+                    on: session
+                )
+                var estimates: [Double] = []
+                for city in ["Mostly", "Rarely", "Mostly"] {
+                    for statement in ["SELECT * FROM \(table) WHERE city = :city", "DELETE FROM \(table) WHERE city = :city"] {
+                        var steps = try QueryService.planSteps(for: statement, detail: .structured, on: session)
+                        steps.binding = try [value(":city", .text, city)]
+                        let plan = try await QueryService.capturePlan(steps, on: session)
+                        #expect(!plan.leavesOutValues, "\(statement)")
+                        let text = plan.rows.first?.first?.displayString ?? ""
+                        #expect(text.contains("ParameterCompiledValue") && text.contains(city), "\(text.prefix(2000))")
+                        #expect(!text.contains("dm_exec_requests"))
+                        guard statement.hasPrefix("SELECT"),
+                              case .plan(let graph, _)? = PlanReader.read(plan, statement: statement, objects: [], driver: .sqlserver)
+                        else { continue }
+                        estimates.append(graph.steps.first?.estimate?.rows ?? -1)
+                    }
+                }
+                #expect(estimates.count == 3)
+                if estimates.count == 3 { #expect(estimates[0] > 1000 && estimates[1] < 100 && estimates[2] > 1000, "\(estimates)") }
+                #expect(try await answer("SELECT COUNT(*) FROM \(table)", [], on: session) == "2000")
+            } catch {
+                failure = error
+            }
+            try await rows("DROP TABLE \(table)", on: session)
+            if let failure { throw failure }
+        }
+    }
+
     /// A filter that a NULL turns off.
     @Test(arguments: Engine.available)
     func aFilterCanBeLeftOut(engine: Engine) async throws {

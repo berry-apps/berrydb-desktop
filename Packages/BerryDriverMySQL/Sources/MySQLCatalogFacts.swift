@@ -9,7 +9,19 @@ extension MySQLIntrospector: CatalogFactsReading {
         case .allUserSchemas: current.map { [$0] }
         case .schemas(let names): names
         }
-        var rights = MySQLAccountRights(version: first?.text(0) ?? "")
+        var rights = try await ownRights(version: first?.text(0) ?? "")
+        // No row where the server has no such setting.
+        let revokes = try await connection.queryAll("SHOW GLOBAL VARIABLES LIKE 'partial_revokes'").first?.text(1)
+        rights.hasPartialRevokes = revokes?.uppercased() == "ON"
+        if rights.canBeDenied { rights.isFreeOfDenies = try await isFreeOfDenies(rights) }
+        return CatalogFacts(
+            database: current, collation: nil, seesEverything: rights.seeEverything(in: schemas), version: first?.text(0)
+        )
+    }
+
+    /// What was granted to the account itself, on the server and on databases.
+    func ownRights(version: String) async throws -> MySQLAccountRights {
+        var rights = MySQLAccountRights(version: version)
         let own = "WHERE GRANTEE = \(MySQLDialect.currentGrantee)"
         for row in try await connection.queryAll("SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES \(own)") {
             if let privilege = row.text(0) { rights.global.insert(privilege.uppercased()) }
@@ -20,11 +32,7 @@ extension MySQLIntrospector: CatalogFactsReading {
             guard let schema = row.text(0), let privilege = row.text(1) else { continue }
             rights.schemas[schema, default: []].insert(privilege.uppercased())
         }
-        // No row where the server has no such setting.
-        let revokes = try await connection.queryAll("SHOW GLOBAL VARIABLES LIKE 'partial_revokes'").first?.text(1)
-        rights.hasPartialRevokes = revokes?.uppercased() == "ON"
-        if rights.canBeDenied { rights.isFreeOfDenies = try await isFreeOfDenies(rights) }
-        return CatalogFacts(database: current, collation: nil, seesEverything: rights.seeEverything(in: schemas))
+        return rights
     }
 
     /// SHOW GRANTS names the denies of the account, its role and PUBLIC, but
@@ -79,18 +87,32 @@ struct MySQLAccountRights {
         guard !isOther, isFreeOfDenies else { return false }
         if !hasPartialRevokes, areEnough(global) { return true }
         guard let names, !names.isEmpty else { return false }
-        return names.allSatisfy { isCovered($0) }
+        return names.allSatisfy { isCovered($0, by: areEnough) }
+    }
+
+    /// Whether MariaDB lists the checks of every table of the database `name`
+    /// in CHECK_CONSTRAINTS. Any one right to tables does it, SELECT among
+    /// them, when it is on the server or the database. An account that has
+    /// rights on the table alone needs every one there is, and nothing says
+    /// that checks were left out (`get_check_constraints_record` in
+    /// https://github.com/MariaDB/server/blob/11.8/sql/sql_show.cc and
+    /// `check_grant` in `sql/sql_acl.cc` there).
+    func listsChecks(in name: String) -> Bool {
+        func isEnough(_ privileges: Set<String>) -> Bool {
+            privileges.contains("SELECT") || !privileges.isDisjoint(with: Self.others)
+        }
+        return isEnough(global) || isCovered(name, by: isEnough)
     }
 
     /// Of several patterns that fit, the server takes one. Which one is not
     /// worked out here: each that can fit has to be enough.
-    private func isCovered(_ name: String) -> Bool {
+    private func isCovered(_ name: String, by isEnough: (Set<String>) -> Bool) -> Bool {
         // The characters of a pattern stand for themselves with partial
         // revokes.
-        if hasPartialRevokes { return schemas[name].map { areEnough($0) } ?? false }
+        if hasPartialRevokes { return schemas[name].map(isEnough) ?? false }
         let fitting = schemas.filter { Self.unescaped($0.key) == name || Self.isPattern($0.key) }
         guard fitting.keys.contains(where: { Self.unescaped($0) == name }) else { return false }
-        return fitting.values.allSatisfy { areEnough($0.union(global)) }
+        return fitting.values.allSatisfy { isEnough($0.union(global)) }
     }
 
     private static let others: Set<String> = [

@@ -39,8 +39,12 @@ public struct KeptPlan: Codable, Sendable, Equatable {
     }
 
     public var engine: Engine
-    /// As the user wrote it. Nil for a file, which does not name it.
+    /// As the user wrote it, or the query that was planned in its place. Nil
+    /// for a file, which does not name it.
     public var statement: String?
+    /// True when `statement` is the query of a write (`ReadOfWrite`). Nil for
+    /// any other plan, and for one that was saved without this mark.
+    public var standsForWrite: Bool?
     /// The row limit that running the statement added, and that the plan has.
     public var addedRowLimit: Int?
     public var serverVersion: String?

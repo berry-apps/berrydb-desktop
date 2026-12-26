@@ -83,7 +83,12 @@ extension SchemaServer {
                 table: ref, tableNow: table, rule: .noNull(column: new.name), queries: writer.nulls(in: name, of: table)
             )
         case .createIndex(let ref, let index):
-            return index.isUnique ? uniqueness(of: index.columns, in: ref, now: table, writer: writer) : nil
+            guard index.isUnique else { return nil }
+            guard index.wording == nil else {
+                // Which rows and values count is in the text of the index.
+                return RowRequirement(table: ref, tableNow: table, rule: .unique(columns: index.columns), queries: nil)
+            }
+            return uniqueness(of: index.columns, in: ref, now: table, writer: writer)
         case .addKey(let ref, let key):
             return uniqueness(of: key.columns, in: ref, now: table, writer: writer)
         case .addCheck(let ref, let check):

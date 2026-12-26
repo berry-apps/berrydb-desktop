@@ -37,6 +37,19 @@ struct SQLSecretRedactorTests {
         #expect(redact(block, .postgres) == block.replacingOccurrences(of: "hunter2", with: mask))
     }
 
+    @Test func redactsConnectionStringsInProse() {
+        for (text, expected) in [
+            ("postgres://app:hunter2@db1/shop", "postgres://app:\(mask)@db1/shop"),
+            ("The queue, see amqp://app:hunter2@mq1 for more", "The queue, see amqp://app:\(mask)@mq1 for more"),
+            ("host=db1 password=hunter2", "host=db1 password=\(mask)"),
+            ("The customer's password is never stored", "The customer's password is never stored"),
+            ("Total in cents", "Total in cents"),
+        ] {
+            #expect(SQLSecretRedactor.redact(prose: text) == expected)
+            #expect(SQLSecretRedactor.redact(prose: expected) == expected)
+        }
+    }
+
     @Test func redactsMySQLIdentifiedBy() {
         #expect(redact("CREATE USER `app`@`%` IDENTIFIED BY 'hunter2'", .mysql)
             == "CREATE USER `app`@`%` IDENTIFIED BY '\(mask)'")
@@ -126,6 +139,9 @@ struct SQLSecretRedactorTests {
             "CREATE LOGIN a WITH PASSWORD = 0x02AB HASHED; UPDATE t SET password = f(g('x'))",
             "SELECT dblink('host=db password=''x'''), 'a://b:x@c' /* PASSWORD 'x' */ -- ;pwd = x",
             "SELECT 'a' PASSWORD 'x';pwd=y, $$password=z$$, $p$ Pwd=q",
+            "SELECT * FROM OPENROWSET(N'p', 'Server=db;Pwd=x';'';N'y', 'SELECT 1'), OPENROWSET('p', \"d\";'u';'z'",
+            "EXEC('SELECT * FROM OPENROWSET(''p'', ''d'';''u'';''x'', t)')",
+            #"CREATE TABLE t (a int) `REMOTE_PASSWORD`='x' COMMENT='user "a", password "b\\"c"' CONNECTION='mysql://a:b?c d@e/f'"#,
         ]
         for statement in statements {
             for length in 0...statement.count {
@@ -189,6 +205,24 @@ struct SQLSecretRedactorTests {
             ("ALTER ROLE a PASSWORD NULL VALID UNTIL '2030-01-01'", .postgres),
             ("CREATE USER a IDENTIFIED BY ''", .mysql),
             ("SELECT * FROM orders WHERE city = 'Hà Nội'", .sqlserver),
+            ("CREATE TABLE t (a int) ENGINE=FEDERATED CONNECTION='backend/t'", .mysql),
+            ("CREATE TABLE t (a int) ENGINE=FEDERATED CONNECTION='mysql://ann@db:3306/shop/t'", .mysql),
+            ("CREATE TABLE t (a int) ENGINE=FEDERATED CONNECTION='mysql://ann:@db:3306/shop/t'", .mysql),
+            (#"CREATE TABLE t (a int) ENGINE=SPIDER COMMENT='srv "backend", table "t"'"#, .mysql),
+            (#"CREATE TABLE t (a int) COMMENT='user "ann", password ""'"#, .mysql),
+            (#"CREATE TABLE t (a int COMMENT 'the "password" of ann', b int COMMENT 'old password "x"')"#, .mysql),
+            ("CREATE TABLE t (a int) ENGINE=SPIDER `REMOTE_USER`='ann' `REMOTE_TABLE`='t'", .mysql),
+            ("SELECT 'https://db.example:443/a?b=c@d', 'https://db.example/a?user=b&next=c'", .postgres),
+            ("SELECT * FROM OPENROWSET(BULK 'C:\\a.csv', FORMATFILE = 'C:\\a.fmt', SINGLE_CLOB) AS r", .sqlserver),
+            ("SELECT * FROM OPENROWSET('p', 'Server=db;Trusted_Connection=yes', 'SELECT 1') AS r", .sqlserver),
+            ("SELECT * FROM OPENROWSET('p', 'db';'sa';'', 'SELECT 1') AS r", .sqlserver),
+            ("SELECT * FROM users WHERE password_hint = 'my ' || 'cat'", .postgres),
+            ("SELECT 'password_hint=' || 'my cat', 'password' || 'x', 'password'", .postgres),
+            ("SELECT 'the password = ' + 'none', N'pwd' + 'x'", .sqlserver),
+            ("SELECT 'password=' || name || 'x', 'password=', 'x' FROM users", .postgres),
+            ("SELECT 'password='::text AS a, 'x' AS b", .postgres),
+            ("SELECT (('password='::text || name) || 'x'::text), f('password='::text), 'x'::text", .postgres),
+            ("SELECT CONCAT('password', 'x'), LOCATE('password=', 'x'), CONCAT(REPLACE('password=', 'a', 'b'), 'x')", .mysql),
         ]
         for (sql, driver) in statements { #expect(redact(sql, driver) == sql) }
         // Only the literal after the word is a password.
@@ -216,6 +250,38 @@ struct SQLSecretRedactorTests {
         ("EXEC sp_addlinkedsrvlogin @rmtsrvname = 'db', @rmtuser = 'sa', @rmtpassword = N'‹hunter2›'", .sqlserver),
         ("EXEC sp_addlinkedserver @server = 'db', @provstr = 'Server=db;Pwd=‹hunter2›'", .sqlserver),
         ("EXEC ('EXEC sp_addlogin @loginame = ''ann'', @passwd = ''‹hunter2›''')", .sqlserver),
+        ("CREATE TABLE t (a int) ENGINE=FEDERATED CONNECTION='mysql://ann:‹hunter2›@db:3306/shop/t'", .mysql),
+        ("CREATE TABLE t (a int) ENGINE=FEDERATED CONNECTION='mysql://ann:‹hun?ter 2#hunter›@db/shop/t'", .mysql),
+        ("CREATE TABLE t (a int) ENGINE=CONNECT CONNECTION='jdbc:mysql://db/shop?user=ann&password=‹hunter2›'", .mysql),
+        ("CREATE TABLE t (a int) ENGINE=CONNECT `OPTION_LIST`='user=ann,password=‹hunter2,host=db›'", .mysql),
+        ("CREATE TABLE t (a int) ENGINE=SPIDER `REMOTE_PASSWORD`='‹hunter2›' `REMOTE_USER`='ann'", .mysql),
+        (#"CREATE TABLE t (a int) ENGINE=SPIDER COMMENT='user "ann", password "‹hunter2", table "t"›'"#, .mysql),
+        ("CREATE TABLE t (a int) ENGINE=SPIDER CONNECTION='user ''ann'', password ''‹hunter2''›'", .mysql),
+        ("CREATE SUBSCRIPTION s CONNECTION 'postgresql://db/x?password=‹hunter2›' PUBLICATION p", .postgres),
+        ("CREATE USER MAPPING FOR ann SERVER s OPTIONS (user 'ann', password '‹hunter2›')", .postgres),
+        ("ALTER USER MAPPING FOR ann SERVER s OPTIONS (SET sslpassword '‹hunter2›')", .postgres),
+        ("SELECT * FROM OPENROWSET('MSOLEDBSQL', 'db';'sa';'‹hunter2›', 'SELECT 1') AS r", .sqlserver),
+        ("EXEC ('SELECT * FROM OPENROWSET(''p'', ''db'';''sa'';''‹hunter2›'', ''SELECT 1'') AS r')", .sqlserver),
+        ("SELECT 'password=' || '‹hunter2›'", .postgres),
+        ("SELECT dblink_connect('host=db password=' || E'‹hunter2›')", .postgres),
+        ("SELECT 'host=' || h || ' password=' /* a */ || -- b\n '‹hunter2›' FROM t", .postgres),
+        ("CREATE VIEW v AS SELECT ('password='::text || '‹hunter2›'::text) AS c", .postgres),
+        ("SELECT 'password='::character varying || '‹hunter2›' AS c", .postgres),
+        ("SELECT 'password='\n'‹hunter2›'", .postgres),
+        ("DO $$ BEGIN PERFORM dblink_connect('host=db password=' -- a\n || '‹hunter2›'); END $$", .postgres),
+        ("DO $$ BEGIN PERFORM dblink_connect(concat('host=db password=', '‹hunter2›')); END $$", .postgres),
+        ("SELECT 'Server=db;Pwd=' + N'‹hunter2›'", .sqlserver),
+        ("EXEC sp_addlinkedserver @server = 'db', @provstr = 'Server=db;Pwd=' + '‹hunter2›'", .sqlserver),
+        ("SELECT CONCAT('host=', upper(h), ' password=', '‹hunter2›') FROM t", .mysql),
+        ("SELECT concat_ws('', 'password=', /* a */ '‹hunter2›')", .mysql),
+        ("UPDATE users SET password = '' || '‹hunter2›' WHERE id = 1", .postgres),
+        // The way PostgreSQL shows an expression.
+        ("SELECT dblink((('host=db'::text || ' password='::text) || '‹hunter2›'::text), 'SELECT 1'::text)", .postgres),
+        ("ALTER TABLE t ADD CHECK ((dsn <> (('password='::text) || ('‹hunter2›'::text))))", .postgres),
+        ("ALTER TABLE t ADD CHECK (((dsn)::text <> (('password='::character varying)::text || '‹hunter2›'::text)))", .postgres),
+        ("SELECT concat(('host=db'::text || ' password='::text), '‹hunter2›'::text)", .postgres),
+        ("DO $$ BEGIN PERFORM f((('a=1'::text || ' password='::text) /* b */ ) || ( '‹hunter2›'::text)); END $$", .postgres),
+        (#"SELECT CONCAT(a, 'x\'', 'password=', '‹hunter2›')"#, .mysql),
     ] as [(String, DriverID?)])
     func masksEveryFormOfASecret(marked: String, driver: DriverID?) throws {
         let sql = marked.filter { !"‹›".contains($0) }
@@ -227,6 +293,63 @@ struct SQLSecretRedactorTests {
         // The write prompt shows the text from the first token to the last.
         #expect(DangerGuard.classify(sql, driver: driver).allSatisfy { !$0.display.contains("hunter") })
         #expect(SQLSecretRedactor.showsPassword(in: NSRange(sql.startIndex..., in: sql), of: sql, driver: driver))
+    }
+
+    /// Every part of a password in several literals.
+    @Test func masksEachOfTheLiteralsThatAreJoined() {
+        #expect(redact("SELECT 'password=hun' || 'ter' || '2', 'x' || 'y'", .postgres)
+            == "SELECT 'password=\(mask)' || '\(mask)' || '\(mask)', 'x' || 'y'")
+        #expect(redact("UPDATE users SET password = 'hun' + 'ter2', note = 'a' + 'b'", .sqlserver)
+            == "UPDATE users SET password = '\(mask)' + '\(mask)', note = 'a' + 'b'")
+    }
+
+    @Test func masksEveryPieceInTheParenthesesOfPostgreSQL() {
+        let view = "SELECT (((('host=db'::text || ' password='::text) || 'hun'::text) || 'ter'::text) || '2'::text) AS dsn, 'x'::text AS y"
+        let shown = "SELECT (((('host=db'::text || ' password='::text) || '\(mask)'::text) || '\(mask)'::text) || '\(mask)'::text) AS dsn, 'x'::text AS y"
+        #expect(redact(view, .postgres) == shown)
+        #expect(redact(view, nil) == shown)
+    }
+
+    /// The literal that ends in `\'` can be read in two ways, so the lexer
+    /// does not read these.
+    @Test func aCommaBehindAConcatJoinsNothing() {
+        #expect(redact(#"UPDATE users SET name = CONCAT(a, 'x\''), password = 'pw', role = 'admin' WHERE id = 1"#, .mysql)
+            == #"UPDATE users SET name = CONCAT(a, 'x\''), password = '\#(mask)', role = 'admin' WHERE id = 1"#)
+        #expect(redact(#"INSERT INTO t VALUES (CONCAT(a, 'x\''), 'host=db password=pw', 'admin')"#, .mysql)
+            == #"INSERT INTO t VALUES (CONCAT(a, 'x\''), 'host=db password=\#(mask)', 'admin')"#)
+    }
+
+    @Test func leavesALongViewAlone() {
+        let columns = (0..<2000).map { "'c\($0)=' || t.c\($0) || ', ' AS label_\($0), t.password_hint = 'hint \($0)' AS is_\($0)" }
+        let view = "CREATE VIEW v AS SELECT " + columns.joined(separator: ",\n") + " FROM t"
+        #expect(redact(view, .postgres) == view)
+    }
+
+    /// A text that grows eightfold may not take sixty-four times as long.
+    /// Each piece makes the scan look for what follows it.
+    @Test(arguments: [
+        "'password=' /* ", "'password=' -- ", "'password=' -- a\n", "PASSWORD /* ", "-- PASSWORD\n", "pwd= ", "'password=' || ",
+        "CONCAT('password=', ", "-- 'password=' )\n) ",
+    ])
+    func readsALongTextInLinearTime(piece: String) {
+        // The quote that never closes keeps the lexer from reading it.
+        expectLinearTime { "x " + String(repeating: piece, count: $0) + "\n'" }
+    }
+
+    /// One string of many pieces, beside one that can be read in two ways.
+    @Test(arguments: ["a://b ", "a://b '' ", #"a://b \' "#])
+    func readsALongLiteralInLinearTime(piece: String) {
+        expectLinearTime { "SELECT '" + String(repeating: piece, count: $0) + #"', 'y\''"# }
+    }
+
+    private func expectLinearTime(_ text: (Int) -> String) {
+        let clock = ContinuousClock()
+        func time(_ count: Int) -> Duration {
+            let sql = text(count)
+            return (0..<3).map { _ in clock.measure { _ = redact(sql, .mysql) } }.min() ?? .zero
+        }
+        let short = time(2_000), long = time(16_000)
+        #expect(long < short * 32, "\(short), then \(long)")
     }
 
     @Test func redactingTwiceChangesNothingMore() {
@@ -288,6 +411,17 @@ struct SQLSecretRedactorTests {
         // The password has no known end, so any excerpt can hold a part.
         #expect(message("use near 's hunter2'' at line 1", "CREATE USER a IDENTIFIED BY 'it's hunter2'", .mysql)
             == "use near '\(mask)'")
+    }
+
+    /// MySQL quotes the connection string of a FEDERATED table it refuses, cut
+    /// after 64 characters.
+    @Test func masksThePasswordInAnAddressAnErrorQuotes() {
+        let sql = "CREATE TABLE t (a int) ENGINE=FEDERATED CONNECTION='mysql://ann:hunter2@db'"
+        #expect(message("The data source connection string 'mysql://ann:hunter2@db' is not in the correct format", sql, .mysql)
+            == "The data source connection string 'mysql://ann:\(mask)@db' is not in the correct format")
+        #expect(message("The data source connection string 'mysql://ann:hunt' is not in the correct format", sql, .mysql)
+            == "The data source connection string 'mysql://ann:\(mask)' is not in the correct format")
+        #expect(message("Table 'hunter2x' exists: ann, hunter2", sql, .mysql) == "Table 'hunter2x' exists: ann, hunter2")
     }
 
     /// The server ended the literal at the quote after the backslash, so it

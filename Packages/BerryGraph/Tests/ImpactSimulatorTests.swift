@@ -44,6 +44,20 @@ struct ImpactSimulatorTests {
         #expect(report.totalCallCount == 4)
     }
 
+    @Test func spellingsThatDifferInBlanksCountAsOneQuery() {
+        let workload = ["SELECT *\n  FROM orders\n\n\tWHERE id = 1\n", "SELECT * FROM orders WHERE id = 1"]
+        let report = ImpactSimulator.simulate(changing: "table:orders", in: sampleGraph(), workload: workload)
+        #expect(report.affectedQueries == [.init(sql: "SELECT * FROM orders WHERE id = 1", frequency: 2)])
+    }
+
+    /// On one line the comment would take the condition with it.
+    @Test(arguments: ["-- all", "# all"])
+    func aLineCommentEndsWithItsLine(comment: String) {
+        let workload = ["SELECT *  FROM orders \(comment)\n\n  WHERE id = 1", "SELECT * FROM orders \(comment)\nWHERE id = 1"]
+        let report = ImpactSimulator.simulate(changing: "table:orders", in: sampleGraph(), workload: workload)
+        #expect(report.affectedQueries == [.init(sql: "SELECT * FROM orders \(comment)\nWHERE id = 1", frequency: 2)])
+    }
+
     @Test func matchingIsWholeWordNotSubstring() {
         // "order" must not match a query that only mentions "orders".
         var g = SchemaGraph()

@@ -72,10 +72,10 @@ struct StatementMeasurementServerTests {
     }
 
     private func measure(
-        _ statement: String, on session: Session, limit: Duration = StatementMeasurement.defaultLimit,
-        stop: MeasurementStop = MeasurementStop()
+        _ statement: String, binding: [TypedParameter] = [], on session: Session,
+        limit: Duration = StatementMeasurement.defaultLimit, stop: MeasurementStop = MeasurementStop()
     ) async throws -> PlanGraph {
-        let measurement = try await StatementMeasurement.prepare(statement, on: session)
+        let measurement = try await StatementMeasurement.prepare(statement, binding: binding, on: session)
         let authorization = try #require(await measurement.authorize(on: session, presenter: Approves()))
         let measured = try await measurement.run(on: session, limit: limit, authorization: authorization, stop: stop)
         #expect(measured.unconfirmed == nil)
@@ -103,6 +103,17 @@ struct StatementMeasurementServerTests {
                     #expect(try await measure(write, on: place.session).kind == .actual, "\(write)")
                 }
                 #expect(try await sum(place) == "50")
+            }
+        }
+    }
+
+    @Test(.enabled(if: !TestServer.sqlServerFamily.isEmpty), arguments: TestServer.sqlServerFamily)
+    func sqlServerMeasuresWithTheValues(server: TestServer) async throws {
+        try await withPlace(on: server) { place in
+            for (id, count) in [(3, 3.0), (7, 7.0)] {
+                let values = [TypedParameter(name: ":id", type: .integer, value: .int(Int64(id)))]
+                let read = try await measure("SELECT * FROM \(place.table) WHERE id <= :id", binding: values, on: place.session)
+                #expect(read.kind == .actual && read.steps.contains { $0.measured?.rows == count }, "\(id)")
             }
         }
     }

@@ -79,8 +79,9 @@
 #
 # With the 180 s of silence and one poll of 20 s before them, a hung run ends
 # within 11 minutes of its last output, plus the time to read the crash
-# reports. The CI job, the shortest of the jobs that run this script, is
-# cancelled after 60 minutes, and its test step ends about 15 minutes in.
+# reports, and a hung call of WindowFitTests within 20. The CI job, the
+# shortest of the jobs that run this script, is cancelled after 60 minutes,
+# and its test step ends about 30 minutes in.
 #
 # Usage: scripts/run-test-suite.sh [log file [swift test options...]]
 #   The log file defaults to test-output.log. The options go to every

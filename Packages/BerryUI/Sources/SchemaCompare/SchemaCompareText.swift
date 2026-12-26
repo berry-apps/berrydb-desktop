@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryGraph
 import BerryStore
+import BerryTunnel
 import Foundation
 
 /// The words of a schema comparison. What only one side has is said with the
@@ -85,7 +86,11 @@ enum SchemaCompareText {
         if case .connectionLost? = failure.error as? DriverError {
             return L("The connection to “\(name)” was lost, so the comparison was stopped. \(reason)")
         }
-        return L("The schema of “\(name)” could not be read. \(reason)")
+        let text = L("The schema of “\(name)” could not be read. \(reason)")
+        // A comparison asks for no password, and uses the SSH connection that
+        // a window has open.
+        guard failure.error is SSHSecretNeeded else { return text }
+        return text + "\n" + L("Open this connection in a window and keep it open, then compare again.")
     }
 
     static func title(_ outcome: Outcome, _ source: String, _ target: String) -> String {
@@ -148,6 +153,7 @@ enum SchemaCompareText {
         if count == 0 { return L("Neither side has a table or view that its account can see.") }
         if comparison.isClean { return L("No differences. Tables and views compared: \(count).") }
         guard differences == 0 else { return L("Tables and views that differ: \(differences) of \(count).") }
+        guard comparison.isWholeRecord else { return L("No differences in what could be compared.") }
         // Everything that was listed is the same, and more can be there.
         if comparison.doubts.allSatisfy({ if case .rights = $0 { true } else { false } }) {
             return L("No differences in what these accounts can see. Tables and views compared: \(count).")
@@ -173,13 +179,18 @@ enum SchemaCompareText {
             case let .rights(sides):
                 return sides.map { side in
                     let name = side == .source ? source : target
+                    if comparison.origin(side) != .server { return unknownRights(name) }
                     return L("It cannot be told whether the account of “\(name)” sees everything. The server leaves out what an account has no rights to, so there can be more differences.")
                 }
             case let .collations(one, other):
                 guard let one, let other else {
+                    let isUnrecorded = (one == nil && comparison.sourceOrigin != .server) || (other == nil && comparison.targetOrigin != .server)
+                    if isUnrecorded { return [unknownCollation] }
                     return [L("The default collation of a database could not be read. Columns without a collation of their own follow it, so they can sort and compare text differently.")]
                 }
                 return [L("The databases have different default collations: \(one) (\(source)) and \(other) (\(target)). Columns without a collation of their own sort and compare text differently.")]
+            case let .unchecked(side, span):
+                return [unchecked(side == .source ? source : target, span)]
             }
         }
     }
@@ -188,7 +199,7 @@ enum SchemaCompareText {
     /// more than it is.
     static func limits(of engine: SchemaSnapshot.Engine) -> [String] {
         var limits = [
-            L("Not compared: functions, procedures, triggers, permissions, sequences, custom types, partitions, foreign tables, storage options, comments of tables and views, whether a view is materialized, and whether a foreign key can be deferred."),
+            L("Not compared: functions, procedures, triggers, permissions, sequences, custom types, partitions, foreign tables, storage options other than the engine of a MySQL or MariaDB table, comments of tables and views, whether a view is materialized, and whether a foreign key can be deferred."),
             L("Passwords in definitions are hidden before the comparison, so two different passwords look the same."),
         ]
         switch engine {
@@ -217,7 +228,7 @@ enum SchemaCompareText {
     }
 
     static func versions(_ source: SchemaSnapshot, _ target: SchemaSnapshot) -> String? {
-        guard source.version != target.version else { return nil }
+        guard source.version != target.version, !source.version.isEmpty, !target.version.isEmpty else { return nil }
         return L("The servers have different versions (\(source.version) and \(target.version)). A definition that each writes in its own way is listed as different.")
     }
 
@@ -279,8 +290,8 @@ enum SchemaCompareText {
         guard row.subject != .viewQuery else { return parts[0] }
         parts += row.attributes.map { attribute in
             let name = SchemaChangeText.name(of: attribute.name)
-            let one = SchemaChangeText.value(attribute.before)
-            let other = SchemaChangeText.value(attribute.after)
+            let one = SchemaChangeText.before(attribute)
+            let other = SchemaChangeText.after(attribute)
             switch row.kind {
             case .removed: return "\(name): \(one)"
             case .added: return "\(name): \(other)"

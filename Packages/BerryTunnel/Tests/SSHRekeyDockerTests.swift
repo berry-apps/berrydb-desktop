@@ -40,11 +40,11 @@ struct SSHRekeyDockerTests {
         func make(log: URL) -> any SSHTransportEngine {
             switch self {
             case .inProcess:
-                NIOSSHEngine()
+                AgreeingEngine(NIOSSHEngine())
             case .systemSSH:
-                SystemSSHEngine(
+                AgreeingEngine(SystemSSHEngine(
                     supervisor: SystemSSHEngineTests.supervisor, processLog: SystemSSHProcessLog(fileURL: log),
-                    readinessTimeout: .seconds(30))
+                    readinessTimeout: .seconds(30)))
             }
         }
     }
@@ -71,7 +71,7 @@ struct SSHRekeyDockerTests {
         }
         let elapsed = ContinuousClock.now - started
         let stillConnected = tunnel.transport.isConnected
-        let end = tunnel.end
+        let status = tunnel.status
         await tunnel.close()
 
         print("SSHRekeyDockerTests \(engine): \(results.count) x \(Self.bytesPerConnection) bytes each way in \(elapsed)")
@@ -81,7 +81,7 @@ struct SSHRekeyDockerTests {
             #expect(result.isWholeEcho(of: Self.bytesPerConnection), "\(engine): \(result)")
         }
         #expect(stillConnected)
-        #expect(end == nil)
+        #expect(status.isConnected)
     }
 
     /// Connections opened one after another while another one moves its
@@ -151,24 +151,24 @@ struct SSHJumpRekeyDockerTests {
         let key = SSHKeyFixtures.clientPath("OpenSSHKeys/ed25519/unencrypted")
         let config = SSHConfig(
             host: Self.rekey.host, port: Self.rekey.port, username: "berry", privateKeyPath: key,
-            jumpHosts: [SSHJumpHost(host: edge.host, port: edge.port, username: edge.username, privateKeyPath: key)])
+            jumpHosts: [SSHJumpHost(host: edge.host, port: edge.port, username: edge.username, privateKeyPath: key)], acceptsNewHostKeys: true)
         let knownHosts = makeIsolatedKnownHosts()
         let jumps = try await SSHTunnel.jumps(for: config, knownHosts: knownHosts, progress: nil)
         let hop = try await SSHTunnel.hop(for: config, knownHosts: knownHosts)
         let echo = SSHRekeyDockerTests.echo
 
         let tunnel = try await SSHTunnel.open(
-            jumps: jumps, hop: hop, targetHost: echo.host, targetPort: echo.port, engine: NIOSSHEngine())
+            jumps: jumps, hop: hop, targetHost: echo.host, targetPort: echo.port, engine: AgreeingEngine(NIOSSHEngine()))
         let started = ContinuousClock.now
         let result = await EchoTransfer.run(to: .port(tunnel.localPort), bytes: Self.bytes)
         let elapsed = ContinuousClock.now - started
         let stillConnected = tunnel.transport.isConnected
-        let end = tunnel.end
+        let status = tunnel.status
         await tunnel.close()
         print("SSHJumpRekeyDockerTests: \(result) in \(elapsed)")
         #expect(result.isWholeEcho(of: Self.bytes), "\(result)")
         #expect(stillConnected)
-        #expect(end == nil)
+        #expect(status.isConnected)
     }
 }
 

@@ -35,18 +35,23 @@ public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting, C
     private nonisolated let state = State()
     private let plan: String
     private let failing: [String]
+    private let leavesOutValues: Bool
     private let hold: (@Sendable (String) async -> Void)?
     private var isBroken = false
 
     /// `hold` is awaited before the first batch of a plan and before each
     /// statement. `database` is the current database until `setDatabase`
     /// succeeds; with nil the connection does not say which one it is.
+    /// `leavesOutValues` is what it says of a plan that was asked for with
+    /// values.
     public init(
         plan: String = SwitchedPlanConnection.planXML, failing: [String] = [], database: String? = nil,
+        leavesOutValues: Bool = false,
         hold: (@Sendable (String) async -> Void)? = nil
     ) {
         self.plan = plan
         self.failing = failing
+        self.leavesOutValues = leavesOutValues
         self.hold = hold
         state.database = database
     }
@@ -69,10 +74,12 @@ public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting, C
         do {
             return try steps.run(command: { try send($0) }) { statement in
                 try send(statement)
-                return RawPlan(
+                var answer = RawPlan(
                     format: steps.format, columns: [ColumnMeta(name: "plan", declaredType: "text")],
                     rows: [[.text(plan)]]
                 )
+                answer.leavesOutValues = leavesOutValues && !steps.binding.isEmpty
+                return answer
             }
         } catch let error as PlanCleanupFailed {
             isBroken = true

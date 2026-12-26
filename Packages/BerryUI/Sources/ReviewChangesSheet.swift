@@ -257,7 +257,7 @@ struct WriteQuestionView: View {
 }
 
 /// One statement, numbered unless it is a setting for the ones after it.
-private struct ReviewedStatementRow: View {
+struct ReviewedStatementRow: View {
     let number: Int?
     let total: Int
     let sql: String

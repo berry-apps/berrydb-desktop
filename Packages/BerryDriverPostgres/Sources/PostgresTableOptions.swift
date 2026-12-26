@@ -8,10 +8,11 @@ extension PostgresIntrospector {
     /// (https://www.postgresql.org/docs/current/datatype-boolean.html).
     static func options(of relation: PostgresCatalog.Relation) -> [String] {
         guard relation.kind == "v" else {
-            guard relation.isTable else { return [] }
+            // It is listed as a view and is made by another statement.
+            guard relation.isTable else { return relation.kind == "m" ? ["MATERIALIZED"] : [] }
             return [
                 relation.isUnlogged ? "UNLOGGED" : nil, relation.hasRowSecurity ? "ROW LEVEL SECURITY" : nil,
-                relation.forcesRowSecurity ? "FORCE ROW LEVEL SECURITY" : nil,
+                relation.forcesRowSecurity ? "FORCE ROW LEVEL SECURITY" : nil, relation.partitionKey.map { "PARTITION BY \($0)" },
             ].compactMap { $0 }
         }
         let off: Set<String> = ["0", "f", "fa", "fal", "fals", "false", "n", "no", "of", "off"]

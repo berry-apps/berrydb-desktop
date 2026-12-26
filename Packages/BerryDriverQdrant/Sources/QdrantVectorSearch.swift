@@ -7,9 +7,9 @@ extension QdrantConnection: VectorSearching {
         return try await client.vectorFields(of: collection)
     }
 
-    public func point(_ id: PointID, in collection: String) async throws -> BerryDocument? {
+    public func points(_ ids: [PointID], withVectors: Bool, in collection: String) async throws -> [BerryDocument] {
         guard !isClosed else { throw DataSourceError.notConnected }
-        return try await client.point(id, in: collection)
+        return try await client.points(ids, withVectors: withVectors, in: collection)
     }
 
     /// The version that brought the Query API
@@ -67,15 +67,16 @@ extension QdrantHTTPClient {
     }
 
     /// https://api.qdrant.tech/api-reference/points/get-points
-    func point(_ id: PointID, in collection: String) async throws -> BerryDocument? {
-        let body: [String: Any] = ["ids": [id.jsonObject], "with_payload": true, "with_vector": true]
+    func points(_ ids: [PointID], withVectors: Bool, in collection: String) async throws -> [BerryDocument] {
+        let body: [String: Any] = ["ids": ids.map(\.jsonObject), "with_payload": true, "with_vector": withVectors]
         let req = try request(method: "POST", path: "collections/\(collection)/points", jsonBody: body)
         let points = try await send(req, .reads)["result"] as? [[String: Any]]
-        guard let point = points?.first else { return nil }
-        let document = QdrantWire.document(fromPointJSON: point)
-        // One without vectors is whole as well, and is saved with none.
-        guard document["vector"] == nil, case .object(let fields) = document else { return document }
-        return .object(fields + [("vector", .object([]))])
+        return (points ?? []).map { point in
+            let document = QdrantWire.document(fromPointJSON: point)
+            // One without vectors is whole as well, and is saved with none.
+            guard withVectors, document["vector"] == nil, case .object(let fields) = document else { return document }
+            return .object(fields + [("vector", .object([]))])
+        }
     }
 
     /// https://api.qdrant.tech/api-reference/search/query-points

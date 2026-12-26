@@ -256,6 +256,9 @@ public struct TableAlteration: Sendable {
         }
         switch step.online {
         case .concurrentIndex(let index):
+            // One that never left the app made nothing, so an index of that
+            // name is not from this run.
+            if case .notSent? = failure as? DriverError { return cause }
             // Another session has made or is making one of that name
             // (duplicate_table, https://www.postgresql.org/docs/current/errcodes-appendix.html).
             if case DriverError.queryFailed(_, _, let fields?) = failure, fields.code == "42P07" { return cause }
@@ -370,7 +373,7 @@ public struct TableAlteration: Sendable {
 
     private func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
         var rows: [[BerryValue]] = []
-        for try await event in session.connection.execute(sql) {
+        for try await event in try session.connectionOfTurn().execute(sql) {
             if case .rows(let batch) = event { rows += batch }
         }
         return rows

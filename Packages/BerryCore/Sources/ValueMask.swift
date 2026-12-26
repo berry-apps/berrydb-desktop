@@ -52,6 +52,10 @@ package struct ValueMask: Sendable {
     /// Whether the statement had comments, which its sent form has not.
     package private(set) var droppedComments = false
 
+    /// Whether an unknown word is compared with every name, for
+    /// `resemblances`. A text that nobody wants corrected goes without.
+    package var looksForMisspellings = true
+
     package init(names: [String], language: Language, keepsValues: Bool = false) {
         self.language = language
         self.keepsValues = keepsValues
@@ -88,6 +92,11 @@ package struct ValueMask: Sendable {
     }
 
     // MARK: Statement
+
+    /// Whether `mask(statement:)` can tell the values in `text` apart.
+    package static func canRead(_ text: String, in language: Language) -> Bool {
+        pieces(of: text, in: language).map { !hasTornQuote($0, text.unicodeScalars) } ?? false
+    }
 
     /// Nil when a quote or a comment never closes or a quote closes too early,
     /// or the server decides by its version what is a comment: nothing then
@@ -687,7 +696,7 @@ package struct ValueMask: Sendable {
         bare[Self.key(word, language), default: []].insert(new)
         if isValue {
             valueNames.insert(new)
-        } else if nameCount > count, nameCount <= 200 {
+        } else if looksForMisspellings, nameCount > count, nameCount <= 200 {
             // Each look goes through every name of the schema.
             let near = spellings.near(word)
             if !near.isEmpty { candidates.append((new, near)) }

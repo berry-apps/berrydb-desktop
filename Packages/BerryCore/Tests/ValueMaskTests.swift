@@ -138,6 +138,10 @@ struct ValueMaskTests {
         var mask = makeMask(.sql(.postgres))
         #expect(mask.mask(statement: statement) == expected)
         #expect(mask.resemblances == resemblances)
+        var plain = makeMask(.sql(.postgres))
+        plain.looksForMisspellings = false
+        #expect(plain.mask(statement: statement) == expected)
+        #expect(plain.resemblances.isEmpty)
     }
 
     /// `Price` differs from the name of the schema only in its case.
@@ -163,6 +167,7 @@ struct ValueMaskTests {
     func aTextThatCannotBeReadIsNotSent(statement: String, driver: DriverID?) {
         var mask = makeMask(driver.map { .sql($0) } ?? .script)
         #expect(mask.mask(statement: statement) == nil)
+        #expect(!ValueMask.canRead(statement, in: driver.map { .sql($0) } ?? .script))
         #expect(mask.restore(statement) == nil)
     }
 
@@ -177,6 +182,7 @@ struct ValueMaskTests {
     func aQuoteThatClosesTooEarlyIsNotSent(statement: String, driver: DriverID?) {
         var mask = makeMask(driver.map { .sql($0) } ?? .script)
         #expect(mask.mask(statement: statement) == nil)
+        #expect(!ValueMask.canRead(statement, in: driver.map { .sql($0) } ?? .script))
     }
 
     /// The sign itself is a word of no language, so it is replaced as well.
