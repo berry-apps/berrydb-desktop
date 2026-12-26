@@ -18,10 +18,11 @@ public enum PartialFile {
 
     /// `body` creates the item at the URL it is given. That name starts with a
     /// dot and has an extension of its own, so no list of backups shows it.
-    /// `makingRoom` gets what is at `url` in the end, to move it away or to
-    /// throw when it may not go. What it leaves there is replaced.
+    /// `makingRoom` is asked when something is at `url` in the end. It returns
+    /// where the new item goes: to `url`, or beside it when what is there may
+    /// not go. What is at the place it returns is replaced.
     public static func write<Output: Sendable>(
-        to url: URL, makingRoom: (@Sendable (URL) throws -> Void)? = nil, _ body: (URL) async throws -> Output
+        to url: URL, makingRoom: (@Sendable (URL) throws -> URL)? = nil, _ body: (URL) async throws -> Output
     ) async throws -> Output {
         let place = url.path.lowercased()
         guard places.withLock({ $0.insert(place).inserted }) else { throw AlreadyBeingWritten() }
@@ -35,11 +36,12 @@ public enum PartialFile {
         // A stream that is read in a cancelled task ends early without an
         // error, so the part can look complete.
         try Task.checkCancellation()
-        if files.fileExists(atPath: url.path) { try makingRoom?(url) }
-        if files.fileExists(atPath: url.path) {
-            _ = try files.replaceItemAt(url, withItemAt: partial)
+        var target = url
+        if let makingRoom, files.fileExists(atPath: url.path) { target = try makingRoom(url) }
+        if files.fileExists(atPath: target.path) {
+            _ = try files.replaceItemAt(target, withItemAt: partial)
         } else {
-            try files.moveItem(at: partial, to: url)
+            try files.moveItem(at: partial, to: target)
         }
         return result
     }
@@ -50,7 +52,10 @@ public enum PartialFile {
     private static func removePartsOfDeadRuns(in folder: URL) {
         let files = FileManager.default
         let items = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for item in items where item.pathExtension == "partial" && item.lastPathComponent.hasPrefix(".") {
+        for item in items where item.pathExtension == "partial" {
+            // Other programs have hidden parts of their own.
+            let name = item.deletingPathExtension().lastPathComponent
+            guard name.hasPrefix("."), UUID(uuidString: String(name.dropFirst())) != nil else { continue }
             let modified = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let modified, modified < Date(timeIntervalSinceNow: -86400) { try? files.removeItem(at: item) }
         }

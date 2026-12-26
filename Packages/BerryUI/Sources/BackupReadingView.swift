@@ -93,7 +93,15 @@ enum BackupReadingText {
         var notes: [String] = []
         if !reading.withoutTransactions.isEmpty { notes.append(exceptions(reading.withoutTransactions)) }
         if reading.blocksWriters { notes.append(L("Nothing can write to this file until the backup is done, neither other programs nor the editor.")) }
-        if reading.holdsTables { notes.append(L("Others can read and write meanwhile, but emptying, changing or dropping a table waits until the backup is done.")) }
+        if reading.holdsTables {
+            notes.append(
+                L("Others can read and write meanwhile, but emptying, changing or dropping a table waits until the backup is done.")
+                    + " " + L("While such a command waits, everyone who comes to that table after it waits too.")
+            )
+        }
+        if reading.oneByOne == nil, !reading.blocksWriters {
+            notes.append(L("Until a long backup is done, the database keeps the old versions of rows that change, which takes room on its disk."))
+        }
         return notes
     }
 

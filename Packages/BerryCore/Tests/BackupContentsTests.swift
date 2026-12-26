@@ -72,6 +72,8 @@ struct BackupContentsTests {
             for (index, damage) in damages.enumerated() {
                 try damage.write(to: broken)
                 #expect(try await BackupCheck.run(broken).finding == .damaged, "\(index)")
+                // The first one has lost no more than its last byte.
+                if index == 2 { #expect(BackupFileInfo(of: broken)?.isComplete == false) }
                 await #expect(throws: BackupFileError.self, "\(index)") {
                     try await SQLScriptRunner.run(broken, on: target, options: .restore(on: target))
                 }
@@ -107,6 +109,7 @@ struct BackupContentsTests {
             let file = folder.appendingPathComponent("shop.sql")
             try await BackupService.backUp(source, to: file)
             let packed = try gzip(file)
+            #expect(try !ScriptFile(packed).isPackedByApp)
             #expect(try await BackupCheck.run(packed).finding == .whole)
             // Its end cannot be read without the rest.
             #expect(BackupFileInfo(of: packed)?.isComplete == nil)

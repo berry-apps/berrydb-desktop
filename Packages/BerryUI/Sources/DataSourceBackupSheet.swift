@@ -20,8 +20,8 @@ struct DataSourceBackupSheet: View {
     @State private var work: RunningWorkList.Work?
     @State private var status: String?
     @State private var progress = BackupProgress()
-    /// What the finished backup lacks; empty until there is one.
-    @State private var missing: [BackupDetails.Missing] = []
+    /// Nil until there is one that something has to be said about.
+    @State private var finished: FinishedBackup?
 
     @State private var isCompressed = false
     @State private var location: BackupLocation
@@ -45,7 +45,11 @@ struct DataSourceBackupSheet: View {
     }
 
     var body: some View {
-        if missing.isEmpty { form } else { IncompleteBackupView(missing: missing, onDone: onCreated) }
+        if let finished {
+            IncompleteBackupView(missing: finished.missing, otherName: finished.otherName, onDone: onCreated)
+        } else {
+            form
+        }
     }
 
     private var form: some View {
@@ -57,9 +61,14 @@ struct DataSourceBackupSheet: View {
             .padding(12)
             Divider()
 
-            Form { BackupDestinationFields(name: $name, isCompressed: $isCompressed, location: $location, locations: locations) }
-                .disabled(isRunning)
-                .padding(.horizontal, 12).padding(.top, 8)
+            Form {
+                BackupDestinationFields(name: $name, isCompressed: $isCompressed, location: $location, locations: locations)
+                if session.kind != .document {
+                    Text(roundingText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .disabled(isRunning)
+            .padding(.horizontal, 12).padding(.top, 8)
 
             HStack {
                 Text(L("Collections")).font(.caption).foregroundStyle(.secondary)
@@ -132,16 +141,20 @@ struct DataSourceBackupSheet: View {
             // Keeps the folder open for the app.
             defer { withExtendedLifetime(location) {} }
             do {
+                let place = BackupPlace(url)
                 guard try await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
                 try await DataSourceBackupService.backup(
                     session: session, collections: chosen, to: url, createdAt: stamp, isCompressed: isCompressed,
-                    makingRoom: BackupsFolder.makeRoom(at:),
+                    makingRoom: { place.makeRoom(at: $0) },
                     progress: { done, total, label in
                         Task { @MainActor in progress.update(done: done, total: total, label: label) }
                     }
                 )
-                missing = DataSourceBackupService.details(of: url)?.missing ?? []
-                if missing.isEmpty { onCreated() }
+                let written = place.savedInstead ?? url
+                finished = FinishedBackup(
+                    missing: DataSourceBackupService.details(of: written)?.missing ?? [], otherName: place.savedInstead?.lastPathComponent
+                )
+                if finished == nil { onCreated() }
             } catch is PartialFile.AlreadyBeingWritten {
                 status = L("Another backup is being written under this name. Choose another name.")
             } catch {

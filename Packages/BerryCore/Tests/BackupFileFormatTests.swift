@@ -67,6 +67,27 @@ struct BackupHeaderTests {
         }
     }
 
+    /// The versions up to 1.3.0 wrote the values of TIMESTAMP columns in the
+    /// time zone of the server and did not name it.
+    @Test(arguments: [
+        ("-- BerryDB backup; format=2; engine=mysql; server=8.4.13; consistency=none", "`at` timestamp(3) NULL", true),
+        ("-- BerryDB backup — shop", "`a``b` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP", true),
+        ("-- BerryDB backup — shop", "`at` datetime NULL", false), ("-- BerryDB backup — shop", "`timestamp` int NULL", false),
+        ("-- BerryDB backup; format=2; engine=mysql; server=9; consistency=none\nSET SESSION time_zone = '+00:00';", "`at` timestamp NULL", false),
+        ("-- MySQL dump 10.13", "`at` timestamp NULL", false),
+    ])
+    func timesOfAnUnnamedZoneAreFound(header: String, column: String, expected: Bool) async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-zone-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let table = header + "\n\n-- TABLE: t\nCREATE TABLE `t` (\n  `id` int NOT NULL,\n  \(column)\n) ENGINE=InnoDB;\n"
+        try Data((table + "\n-- Data: t\nINSERT INTO `t` VALUES\n  (1, NULL);\n").utf8).write(to: file)
+        #expect(try await BackupFileHeader.lacksTimeZone(file, for: .mysql) == expected)
+        #expect(try await !BackupFileHeader.lacksTimeZone(file, for: .postgres))
+        // Without rows there is nothing to shift.
+        try Data(table.utf8).write(to: file)
+        #expect(try await !BackupFileHeader.lacksTimeZone(file, for: .mysql))
+    }
+
     @Test func aFileThatCannotBeRestoredIsRefused() throws {
         let head = "-- BerryDB backup; format=2; engine=sqlite; server=3; consistency=none\n"
         let end = "SELECT 1;\n-- BerryDB backup complete\n"

@@ -84,6 +84,21 @@ struct QdrantWireTests {
         #expect(aliases.count == 1 && String(decoding: aliases[0].body, as: UTF8.self).contains(#""alias_name":"old""#))
     }
 
+    /// The collection is there by then, so its points can still come.
+    @Test func aliasesThatCannotBeLookedUpAreOnlyNamed() async throws {
+        let server = try LoopbackHTTPStub { request in
+            request.line.hasPrefix("GET /aliases") ? .answer(#"{"status":{"error":"busy"}}"#, status: 500) : .answer(#"{"result":true}"#)
+        }
+        defer { server.stop() }
+        let connection = try QdrantConnection(config: ConnectionConfig(
+            driver: .qdrant, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
+        ))
+        let definition = BerryDocument(jsonObject: ["vectors": ["size": 2, "distance": "Dot"], "aliases": ["live"]])
+        let refused = try await within { try await connection.create("docs", from: definition) }
+        #expect(refused.map(\.name) == ["aliases"])
+        #expect(!server.requests.contains { $0.line.hasPrefix("POST /collections/aliases") })
+    }
+
     @Test func berryDocumentFromPointIDRoundTrips() {
         #expect(QdrantWire.berryDocument(fromPointID: "abc") == .string("abc"))
         #expect(QdrantWire.berryDocument(fromPointID: Int64(7)) == .int(7))

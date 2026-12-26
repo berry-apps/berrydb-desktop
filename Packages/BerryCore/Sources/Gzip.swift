@@ -9,6 +9,8 @@ import zlib
 /// checksum and its length, which zlib compares.
 public final class ScriptFile {
     public let isCompressed: Bool
+    /// Whether this app compressed it.
+    let isPackedByApp: Bool
     private let file: FileHandle
     private let size: UInt64
     private var inflater: Inflater?
@@ -18,7 +20,10 @@ public final class ScriptFile {
 
     public init(_ url: URL) throws {
         file = try FileHandle(forReadingFrom: url)
-        isCompressed = try file.read(upToCount: 2) == Data([0x1F, 0x8B])
+        let start = try file.read(upToCount: 10 + CheckedFileWriter.comment.count) ?? Data()
+        isCompressed = start.starts(with: [0x1F, 0x8B])
+        let hasComment = start.dropFirst(3).first == 0x10
+        isPackedByApp = isCompressed && hasComment && Data(start.dropFirst(10)) == CheckedFileWriter.comment
         size = try file.seekToEnd()
         try file.seek(toOffset: 0)
         if isCompressed { inflater = try Inflater() }
@@ -144,6 +149,13 @@ public final class CheckedFileWriter {
     private let deflater: Deflater?
     private var hash = SHA256()
     private var waiting = Data()
+    private var hasHeader = false
+
+    /// The comment in the header of a gzip member
+    /// (https://www.rfc-editor.org/rfc/rfc1952#section-2.3). It tells a backup
+    /// that was cut off from one that another program compressed, of which
+    /// the end cannot be read either.
+    static let comment = Data("BerryDB\0".utf8)
 
     /// Replaces a file that is there.
     public init(_ url: URL, isCompressed: Bool) throws {
@@ -173,6 +185,13 @@ public final class CheckedFileWriter {
             let text = [UInt8](stored)
             stored = Data()
             try deflater.deflate(text, finish: isLast, into: &stored)
+            // zlib starts with a header of ten bytes. The fourth says what
+            // follows it.
+            if !hasHeader, stored.count >= 10 {
+                stored[3] |= 0x10
+                stored.insert(contentsOf: Self.comment, at: 10)
+                hasHeader = true
+            }
         }
         hash.update(data: stored)
         if !stored.isEmpty { try file.write(contentsOf: stored) }

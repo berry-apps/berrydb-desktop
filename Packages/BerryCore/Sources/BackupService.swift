@@ -55,7 +55,7 @@ public enum BackupService {
         options: SQLBackupOptions = .init(),
         way: Way = .ownConnection(promised: nil),
         to url: URL,
-        makingRoom: (@Sendable (URL) throws -> Void)? = nil,
+        makingRoom: (@Sendable (URL) throws -> URL)? = nil,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> BackupResult {
         guard case .ownConnection(let promised) = way else {
@@ -94,7 +94,7 @@ public enum BackupService {
         objects: [SchemaObject]? = nil,
         options: SQLBackupOptions = .init(),
         to url: URL,
-        makingRoom: (@Sendable (URL) throws -> Void)? = nil,
+        makingRoom: (@Sendable (URL) throws -> URL)? = nil,
         reading: BackupReading = BackupReading(oneByOne: .openConnection),
         refusesOpenTransaction: Bool = false,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil

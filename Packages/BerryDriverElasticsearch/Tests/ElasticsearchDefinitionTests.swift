@@ -136,6 +136,21 @@ struct ElasticsearchDefinitionTests {
         #expect(!String(decoding: creation.body, as: UTF8.self).contains("shop"))
     }
 
+    @Test func anAliasThatCannotBeLookedUpIsOnlyNamed() async throws {
+        let server = try LoopbackHTTPStub { request in
+            request.line.hasPrefix("GET /_alias/shop")
+                ? .answer(#"{"error":{"reason":"busy"},"status":500}"#, status: 500) : .answer(#"{"acknowledged":true}"#)
+        }
+        defer { server.stop() }
+        let connection = try ElasticsearchConnection(config: ConnectionConfig(
+            driver: .elasticsearch, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
+        ))
+        let old = try definition()
+        let refused = try await within { try await connection.create("things-1", from: old) }
+        #expect(refused.map(\.name) == ["aliases.shop"])
+        #expect(server.requests.last?.line.hasPrefix("PUT /things-1") == true)
+    }
+
     @Test func aForbiddenReadIsToldFromAFailedOne() async throws {
         let server = try LoopbackHTTPStub { _ in .answer(#"{"error":{"reason":"action is unauthorized"},"status":403}"#, status: 403) }
         defer { server.stop() }

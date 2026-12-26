@@ -74,26 +74,39 @@ public actor QdrantConnection: DataSourceConnection {
             let body = BerryDocument.object(required + settings.map { ($0.name, $0.value) })
             try await client.createCollection(name: collection, body: body.jsonObject as? [String: Any] ?? [:])
         }
+        // From here on the collection is there, and an error would say that
+        // it is not.
         if hasShardKeys { refused.append(.shardKeysOfPoints) }
         for (field, schema) in (definition["payload_schema"] ?? .null).fields {
             do {
                 try await client.createPayloadIndex(collection: collection, field: field, schema: schema)
-            } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
-                refused.append(RefusedSetting(name: "payload_schema.\(field)", reason: reason))
+            } catch {
+                refused.append(RefusedSetting(name: "payload_schema.\(field)", reason: Self.reason(error)))
             }
         }
         guard case .array(let aliases)? = definition["aliases"] else { return refused }
-        let taken = try await client.aliases()
+        let taken: [(alias: String, collection: String)]
+        do { taken = try await client.aliases() } catch {
+            return refused + [RefusedSetting(name: "aliases", reason: Self.reason(error))]
+        }
         for case .string(let alias) in aliases {
             if let owner = taken.first(where: { $0.alias == alias })?.collection {
                 refused.append(.aliasInUse(alias, by: owner))
                 continue
             }
-            do { try await client.createAlias(alias, of: collection) } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
-                refused.append(RefusedSetting(name: "aliases." + alias, reason: reason))
+            do { try await client.createAlias(alias, of: collection) } catch {
+                refused.append(RefusedSetting(name: "aliases." + alias, reason: Self.reason(error)))
             }
         }
         return refused
+    }
+
+    /// The words of the server alone, where there are any.
+    private static func reason(_ error: any Error) -> String {
+        switch error as? DataSourceError {
+        case .queryFailed(let reason)?, .notAllowed(let reason)?: reason
+        default: error.localizedDescription
+        }
     }
 
     public func gaps(of collection: String, definition: BerryDocument) async throws -> [RefusedSetting] {
