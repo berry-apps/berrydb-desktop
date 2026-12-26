@@ -57,12 +57,15 @@ extension BerryStore {
 
     /// Changes nothing else, and brings no diagram back: a tab can write after
     /// its diagram was renamed or deleted in another window.
-    public func updateDiagram(id: UUID, database: String, content: Data) throws {
+    /// - Returns: false when it was deleted.
+    @discardableResult
+    public func updateDiagram(id: UUID, database: String, content: Data) throws -> Bool {
         try write { db in
             try db.execute(
                 sql: "UPDATE saved_diagram SET database = ?, content = ?, updatedAt = ? WHERE id = ?",
                 arguments: [database, content, Date(), id]
             )
+            return db.changesCount > 0
         }
     }
 
