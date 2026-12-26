@@ -623,9 +623,11 @@ struct HarvestPass: Sendable {
         if let token, token == state?.versionToken, state?.lastCheckedAt != nil, hasKeys {
             // The token does not move with a right that is granted, so a
             // refresh by hand reads the sources of the views again.
-            var viewsChanged = false
+            let viewsChanged: Bool
             if reason == .userAction {
                 viewsChanged = try await readViewSources(introspector, scope: scope, passScope: passScope, changeID: nil).isChanged
+            } else {
+                viewsChanged = false
             }
             try stored {
                 try store.updateSchemaGraphState(profileID: profileID, scope: passScope) { state in
