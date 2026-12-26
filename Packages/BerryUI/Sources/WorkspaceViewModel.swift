@@ -126,14 +126,15 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .table(let state): Self.tableID(of: state.object)
         case .editor(let document): "editor:\(document.id.uuidString)"
         case .tool(let kind): "tool:\(kind.rawValue)"
-        case .alterTable(let draft): draft.createsTable ? "newTable:\(draft.original.id)" : Self.alterID(of: draft.original)
+        case .alterTable(let draft):
+            draft.windowID ?? (draft.createsTable ? "newTable:\(draft.original.id)" : Self.alterID(of: draft.original))
         case .collection(let state): "collection:\(state.ref.id)"
         case .mongoShell(let state): "mongoShell:\(state.id.uuidString)"
         case .qdrantQuery(let state): "qdrantQuery:\(state.id.uuidString)"
         case .elasticsearchQuery(let state): "elasticsearchQuery:\(state.id.uuidString)"
         case .dynamoDBQuery(let state): "dynamoDBQuery:\(state.id.uuidString)"
         case .mermaidDiagram(let state): "mermaidDiagram:\(state.id.uuidString)"
-        case .diagram(let state): Self.diagramID(of: state.subject)
+        case .diagram(let state): state.windowID ?? Self.diagramID(of: state.subject)
         case .object(let state): Self.objectID(of: state.object)
         case .chart(let state): "chart:\(state.id.uuidString)"
         }
@@ -1262,6 +1263,7 @@ public final class WorkspaceViewModel {
             if activeProfileID == profile.id {
                 disconnect()
             }
+            forgetPlannedSchemas(of: profile.id)
             reloadProfiles()
         } catch {
             storeError = error.localizedDescription
@@ -1863,6 +1865,7 @@ public final class WorkspaceViewModel {
             await beforeReadingNewSchema()
             await beginSchemaCheck(for: newSession)
             try await refreshObjects()
+            reopenPlannedDiagrams()
         } catch {
             // A session that failed after its tunnel was watched is gone.
             forgetTunnel()
@@ -3194,16 +3197,22 @@ public final class WorkspaceViewModel {
         return review(TableAlteration(original: original, edited: edited, driver: session.config.driver), onApplied: onApplied)
     }
 
-    func review(_ alteration: TableAlteration, onApplied: @escaping @MainActor () -> Void) -> ReviewChangesSheetModel? {
+    /// - Parameter isPlanned: for the changes that the diagrams of a database
+    ///   hold. The review can be saved as a file then, and a failure names the
+    ///   statement also when everything was undone.
+    func review(
+        _ alteration: TableAlteration, isPlanned: Bool = false, onApplied: @escaping @MainActor () -> Void
+    ) -> ReviewChangesSheetModel? {
         guard let session else { return nil }
         let statements = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
         var notes: [Int: String] = [:]
-        if alteration.edited.tables.count > 1 {
+        if alteration.edited.tables.count + alteration.edited.dropped.count > 1 {
             for (index, statement) in statements.enumerated() { notes[index] = statement.changes.first?.table.name }
         }
         let outcome = SchemaRunOutcome()
+        outcome.isPlanned = isPlanned
         return schemaReview(
-            of: statements, notes: notes, in: alteration.edited.tables.first?.catalog, outcome: outcome, onApplied: onApplied
+            of: statements, notes: notes, in: alteration.database, outcome: outcome, onApplied: onApplied
         ) { [weak self] in
             await self?.apply(alteration, authorization: $0, outcome: outcome)
         }
@@ -3219,6 +3228,7 @@ public final class WorkspaceViewModel {
         guard let session, !statements.isEmpty else { return nil }
         return ReviewChangesSheetModel(
             statements: statements, notes: notes, changesSchema: true, session: session.requiring(database: database),
+            fileName: outcome.isPlanned ? L("schema changes") : nil, partialNote: { outcome.note },
             keepsPart: { outcome.isPartial }
         ) { [weak self] authorization in
             guard self?.session?.id == session.id else { return L("No connection") }
@@ -3295,10 +3305,24 @@ public final class WorkspaceViewModel {
         _ alteration: TableAlteration, authorization: WriteAuthorization?, outcome: SchemaRunOutcome? = nil
     ) async -> String? {
         guard let session else { return L("No connection") }
-        let catalog = alteration.edited.tables.first?.catalog
+        let catalog = databaseKey(alteration.database)
+        let isPlanned = outcome?.isPlanned == true
+        // Looked up before the run: the connection can be closed until it
+        // ends, and nothing would lead to the plan then.
+        let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: catalog)]
+        let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
         do {
-            try await alteration.apply(on: session, authorization: authorization)
-            followRenames(among: alteration.plan.changes, in: catalog)
+            try await alteration.apply(on: session, authorization: authorization, namesFailure: true)
+            let changes = alteration.plan.changes
+            let isOpen = self.session?.id == session.id
+            if isOpen {
+                followOnDiagrams(changes, of: alteration)
+                followRenames(among: changes, in: catalog)
+            }
+            let run = alteration.run(of: planned, endedBy: nil)
+            if let edits {
+                await followInPlans(edits, run, changes, of: alteration, isOpen: isOpen, isComplete: true, isPlanned: isPlanned)
+            }
             if alteration.original.tables.isEmpty {
                 try await refreshObjects(harvestReason: .ownDDL)
             } else {
@@ -3308,20 +3332,44 @@ public final class WorkspaceViewModel {
         } catch {
             // Some statements stay applied on an engine that commits each
             // schema change, so the sidebar is out of date here too.
-            if let partial = error as? PartialApplyError {
-                outcome?.isPartial = true
-                let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
-                followRenames(among: planned.prefix(partial.applied.count).flatMap(\.changes), in: catalog)
-                if !partial.restoring.isEmpty {
-                    openBehind(partial.restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle())
+            let run = alteration.run(of: planned, endedBy: error)
+            let partial = error as? PartialApplyError
+            if !run.isNothing {
+                let changes = run.changes
+                let isOpen = self.session?.id == session.id
+                if isOpen {
+                    followOnDiagrams(changes, of: alteration)
+                    followRenames(among: changes, in: catalog)
                 }
+                var after: PlanAfterRun?
+                if let edits {
+                    after = await followInPlans(
+                        edits, run, changes, of: alteration, isOpen: isOpen, isComplete: false, isPlanned: isPlanned
+                    )
+                }
+                outcome?.isPartial = true
+                if let after, isPlanned || after.isInDesigner { outcome?.note = after.note(isPartial: partial != nil) }
                 refreshSchema(harvestReason: .ownDDL)
+            } else if isPlanned {
+                // The run left nothing behind, and is confirmed as a whole.
+                edits?.clearTicks()
+            }
+            if let restoring = partial?.restoring, !restoring.isEmpty {
+                openBehind(restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle())
+            }
+            if isPlanned, let changed = error as? TableChangedError {
+                return L("The table “\(changed.table.name)” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different.")
+            }
+            // A designer shows the statements it ran and needs no more than
+            // the server's words, unless the outcome is not known.
+            if !isPlanned, let undone = error as? UndoneApplyError, !undone.failedMayBeApplied {
+                return writeFailureMessage(undone.failedAt.error, namingTheRest: true)
             }
             return writeFailureMessage(error, namingTheRest: true)
         }
     }
 
-    private func openGrid(of table: TableDesign) -> TableTabState? {
+    func openGrid(of table: TableDesign) -> TableTabState? {
         for case .table(let state) in tabs where state.object.ref == TableRef(
             database: table.database, name: table.name, catalog: table.catalog
         ) { return state }
@@ -3329,11 +3377,20 @@ public final class WorkspaceViewModel {
     }
 
     /// The grids, diagrams and details of a renamed table go on under its new
-    /// name. A window of its own finds its tab by the old one, so that one
-    /// closes.
+    /// name. A window of its own finds a grid or details by the old one, so
+    /// that one closes. A diagram keeps its window, with the review that is
+    /// open in it: when it is the last one of its database, the changes that
+    /// are still planned would go with it.
+    ///
+    /// The changes are followed in their order, in which each new name was
+    /// free on the server. A tab that still has such a name shows a table
+    /// that is gone, and closes first: two tabs with one id would stand for
+    /// each other.
     private func followRenames(among changes: [SchemaChange], in database: String?) {
         guard let session else { return }
-        for case .renameTable(let table, let name) in changes {
+        for (step, change) in changes.enumerated() {
+            closeTabs(endedBy: change, in: database)
+            guard case .renameTable(let table, let name) = change else { continue }
             let old = TableRef(database: table.database, name: table.name, catalog: database)
             let object = SchemaObject(kind: .table, name: name, database: table.database, catalog: database)
             for tab in tabs {
@@ -3344,45 +3401,72 @@ public final class WorkspaceViewModel {
                     // table, and stay to be read or discarded.
                     guard state.pendingCount == 0, !state.isApplying else { continue }
                     state.buffer.cancel()
-                    let names = [table, TableRef(database: table.database, name: name)]
                     renamed = .table(TableTabState(
                         following: state, as: object,
-                        sortColumn: state.sortColumn.flatMap { Self.name(of: $0, in: names, after: changes) }
+                        sortColumn: state.sortColumn.flatMap { Self.name(of: $0, renamingTableAt: step, in: changes) }
                     ))
                 case .diagram(let state):
                     guard case .table(let subject) = state.subject, subject.ref == old else { continue }
                     renamed = tab
-                case .object(let state) where state.object.ref == old:
-                    // The tab of an earlier table with the new name stays.
-                    guard self.tab(for: WorkspaceTab.objectID(of: object)) == nil,
-                          let next = newObjectState(of: object, at: state.section) else { continue }
+                case .object(let state) where state.object.kind == .table && state.object.ref == old:
+                    guard let next = newObjectState(of: object, at: state.section) else { continue }
                     state.close()
                     renamed = .object(next)
                 default: continue
                 }
-                if detachedTabIDs.contains(tab.id) {
+                let isDiagram = if case .diagram = renamed { true } else { false }
+                let hasOwnWindow = detachedTabIDs.contains(tab.id)
+                if hasOwnWindow, !isDiagram {
                     closeDetachedTab(tab.id)
                     continue
+                }
+                // The ID of a window stays, so there no other has to go.
+                if !hasOwnWindow {
+                    let taken = isDiagram ? WorkspaceTab.diagramID(of: .table(object)) : renamed.id
+                    // Either diagram is read again by the name. The one with
+                    // the review stays, which has the error of the run.
+                    if case .diagram(let other)? = self.tab(for: taken), other.schemaReview != nil {
+                        closeTab(id: tab.id)
+                        continue
+                    }
+                    closeWherever(taken)
                 }
                 guard let place = tabs.firstIndex(where: { $0.id == tab.id }) else { continue }
                 let oldID = tab.id
                 if case .diagram(let state) = renamed { state.load(.table(object)) }
                 if case .table(let grid) = renamed { grid.load(session: session, catalog: catalog) }
                 tabs[place] = renamed
-                for group in groups.indices {
-                    groups[group].tabIDs = groups[group].tabIDs.map { $0 == oldID ? renamed.id : $0 }
-                    if groups[group].activeTabID == oldID { groups[group].activeTabID = renamed.id }
-                }
+                renameTab(oldID, to: renamed.id)
             }
         }
     }
 
-    /// What `column` of the table with one of `names` is called after
-    /// `changes`, nil once it is gone. A table changes its columns only once
-    /// in a run, so the first change that names it decides, also when two
-    /// columns swap their names.
-    private static func name(of column: String, in names: [TableRef], after changes: [SchemaChange]) -> String? {
-        for change in changes where names.contains(change.table) {
+    /// The designer of a new table goes on with the table that is there now.
+    func moveDesigner(of draft: TableDesignDraft, to next: TableDesignDraft) {
+        let (former, tab) = (WorkspaceTab.alterTable(draft).id, WorkspaceTab.alterTable(next))
+        guard hasDesigner(of: draft), let place = tabs.firstIndex(where: { $0.id == former }) else { return }
+        next.windowID = draft.windowID
+        tabs[place] = tab
+        renameTab(former, to: tab.id)
+    }
+
+    /// The panes find a tab by its id, which has the name of its table.
+    func renameTab(_ id: String, to next: String) {
+        for group in groups.indices {
+            groups[group].tabIDs = groups[group].tabIDs.map { $0 == id ? next : $0 }
+            if groups[group].activeTabID == id { groups[group].activeTabID = next }
+        }
+    }
+
+    /// What `column` is called after `changes`, nil once it is gone. Its
+    /// table is the one that change number `step` renames. Before that step
+    /// another table can have had the new name, and after it the old one. A
+    /// table changes its columns only once in a run, so the first change that
+    /// names one decides, also when two columns swap their names.
+    private static func name(of column: String, renamingTableAt step: Int, in changes: [SchemaChange]) -> String? {
+        guard case .renameTable(let former, let name) = changes[step] else { return column }
+        let now = TableRef(database: former.database, name: name)
+        for (place, change) in changes.enumerated() where change.table == (place < step ? former : now) {
             switch change {
             case .renameColumn(_, let from, let to) where from == column: return to
             case .alterColumn(_, let from, let to) where from.name == column: return to.name
@@ -4214,7 +4298,7 @@ public final class WorkspaceViewModel {
 
     /// The tables that open designers are about to create.
     var plannedTables: [TableRef] {
-        tabs.compactMap { tab in
+        tabs.compactMap { tab -> TableRef? in
             let draft: TableDesignDraft? = switch tab {
             case .alterTable(let draft): draft.createsTable ? draft : nil
             case .tool(.newTable): newTableDraft
@@ -4222,7 +4306,7 @@ public final class WorkspaceViewModel {
             }
             guard let design = draft?.design, !design.name.isEmpty else { return nil }
             return TableRef(database: design.database, name: design.name, catalog: design.catalog)
-        }
+        } + tablesPlannedOnDiagrams
     }
 
     /// What keeps the statements of a new table from being reviewed.
@@ -4275,6 +4359,11 @@ public final class WorkspaceViewModel {
     /// documents stay alive) but in no pane.
     public private(set) var detachedTabIDs: Set<String> = []
 
+    /// What the diagrams and the designers of a connection plan for the tables
+    /// of each of its databases. It outlives the tabs when the connection is
+    /// opened again after it was lost.
+    @ObservationIgnored var plannedSchemas: [PlannedSchemaKey: SchemaEdits] = [:]
+
     /// The tab in a window of its own that something is opened from now.
     @ObservationIgnored private var openingTabID: String?
     /// The windows of those tabs.
@@ -4312,9 +4401,9 @@ public final class WorkspaceViewModel {
             window?.makeKeyAndOrderFront(nil)
             return false
         }
-        detachTab(id)
-        detachedWindows.open(id, beside: openingTabID)
-        showDetachedTab?(id)
+        let detached = detachTab(id)
+        detachedWindows.open(detached, beside: openingTabID)
+        showDetachedTab?(detached)
         return true
     }
 
@@ -4336,12 +4425,27 @@ public final class WorkspaceViewModel {
 
     /// Move a tab out of its pane into an independent window. The caller opens
     /// the window; the document keeps running against the shared session.
-    public func detachTab(_ tabID: String) {
+    ///
+    /// - Returns: the ID that the tab has from now on, for the window. That of
+    ///   a diagram or a designer no longer has the name of the table in it: a
+    ///   rename would otherwise take the window away, with the review that is
+    ///   open in it and the changes that are still planned.
+    @discardableResult
+    public func detachTab(_ tabID: String) -> String {
         for gi in groups.indices {
             removeTab(tabID, fromGroupAt: gi)
         }
         pruneEmptyGroups()
-        detachedTabIDs.insert(tabID)
+        let window = "window:\(UUID().uuidString)"
+        switch tab(for: tabID) {
+        case .diagram(let state)?: state.windowID = window
+        case .alterTable(let draft)?: draft.windowID = window
+        default:
+            detachedTabIDs.insert(tabID)
+            return tabID
+        }
+        detachedTabIDs.insert(window)
+        return window
     }
 
     /// The detached window closed → the tab is gone for real (same as closing
@@ -4362,13 +4466,22 @@ public final class WorkspaceViewModel {
     /// one. `design` has just been read from the server, so a designer
     /// without edits takes it: the table can have changed since.
     public func openAlterTable(_ design: TableDesign) {
-        let tabID = WorkspaceTab.alterID(of: design)
-        if case .alterTable(let draft) = tabs.first(where: { $0.id == tabID }) {
-            if !draft.hasEdits { draft.restart(from: design) }
+        showDesigner(plannedSchema(in: design.catalog).take(design))
+    }
+
+    /// The designer of a draft, which a diagram can have changed too.
+    func showDesigner(_ draft: TableDesignDraft) {
+        // It can have had a window that is closed by now.
+        if !hasDesigner(of: draft) { draft.windowID = nil }
+        let tab = WorkspaceTab.alterTable(draft)
+        if let place = tabs.firstIndex(where: { $0.id == tab.id }) {
+            // Without a connection no plan keeps the drafts, so the designer
+            // that is open can have another one of the same table.
+            if case .alterTable(let open) = tabs[place], !open.hasEdits { tabs[place] = tab }
         } else {
-            tabs.append(.alterTable(TableDesignDraft(design)))
+            tabs.append(tab)
         }
-        activeTabID = tabID
+        activeTabID = tab.id
     }
 
  /// Open (or focus) a tool as a tab instead of a modal.
@@ -4555,7 +4668,8 @@ public final class WorkspaceViewModel {
 
     private func disposeTab(_ id: String) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        switch tabs[index] {
+        let closed = tabs[index]
+        switch closed {
         case .table(let state):
             state.buffer.cancel()
         case .editor(let document):
@@ -4582,7 +4696,9 @@ public final class WorkspaceViewModel {
         case .chart(let state):
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(tabs[index].title)\"")
             state.close()
-        case .tool, .alterTable, .mermaidDiagram:
+        case .alterTable(let draft):
+            forgetUnlessHeld(draft)
+        case .tool, .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
             state.cancel()
@@ -4600,6 +4716,7 @@ public final class WorkspaceViewModel {
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(state.title)\"")
         }
         tabs.remove(at: index)
+        if case .diagram(let state) = closed { releasePlannedSchema(in: state.subject.catalog) }
     }
 
     /// Closes every tab for a change of connection. The editors' texts are
@@ -4607,6 +4724,7 @@ public final class WorkspaceViewModel {
     /// connection they belong to.
     private func dropTabs() {
         saveEditorTexts()
+        keepPlannedSchemas()
         // Not left to the last reference: a view can hold one for a while.
         for case .chart(let state) in tabs { state.close() }
         for case .object(let state) in tabs { state.close() }
@@ -6306,6 +6424,10 @@ extension Notification.Name {
 /// What a run of schema statements left behind, for the sheet that shows them.
 @MainActor
 private final class SchemaRunOutcome {
-    /// A statement failed and those before it stay applied.
+    /// Statements are applied although the run failed, or may be.
     var isPartial = false
+    /// What became of the rest. Nil for a designer whose table no plan has.
+    var note: String?
+    /// The statements carry out what the diagrams hold.
+    var isPlanned = false
 }

@@ -96,8 +96,7 @@ public struct TableSpec: Sendable, Hashable {
 /// name, so that every change has an `inverse`.
 public enum SchemaChange: Sendable, Hashable {
     case createTable(TableRef, TableSpec)
-    /// The inverse of `createTable`, for undoing it in a design that has not
-    /// been applied. The table designers never plan it.
+    /// Planned only for a table that `SchemaDesign.dropped` names.
     case dropTable(TableRef, TableSpec)
     case renameTable(TableRef, to: String)
     case addColumn(TableRef, ColumnSpec)
@@ -172,6 +171,19 @@ extension SchemaChange {
             }
         }
         return .addForeignKey(table, key)
+    }
+}
+
+extension ForeignKeyDesign {
+    /// This key of `table` by the names that the table it refers to and its
+    /// columns have after `changes`. Its own columns stay as they are.
+    public func following(_ changes: [SchemaChange], in table: TableDesign) -> ForeignKeyDesign {
+        let change = SchemaChange.addForeignKey(table.plainRef, ForeignKeySpec(self)).renamed(by: changes)
+        guard case .addForeignKey(_, let spec) = change else { return self }
+        var key = self
+        key.referencedTable = spec.referencedTable
+        for (place, pair) in spec.pairs.enumerated() { key.pairs[place].referencedColumn = pair.referencedColumn }
+        return key
     }
 }
 

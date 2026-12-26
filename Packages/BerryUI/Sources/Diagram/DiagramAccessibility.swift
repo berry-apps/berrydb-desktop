@@ -142,6 +142,7 @@ extension DiagramText {
             table.state != .loaded ? nil : columns == 1 ? localized("1 column", bundle) : localized("\(columns) columns", bundle),
             keys == 1 ? localized("1 relationship", bundle) : localized("\(keys) relationships", bundle),
             likely == 0 ? nil : likelyRelationships(likely, bundle),
+            planned(table.mark, bundle),
         ].compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -162,6 +163,7 @@ extension DiagramText {
             column.isPrimaryKey ? localized("Primary key", bundle) : nil,
             column.isForeignKey ? localized("Foreign key", bundle) : nil,
             column.isNullable ? localized("may be NULL", bundle) : nil,
+            planned(column.mark, bundle),
         ].compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -177,6 +179,17 @@ extension DiagramText {
             key.keyCount.flatMap { $0.back == 0 ? nil : localized("\(parent) references \(child)", bundle) + ", " + foreignKeys($0.back, bundle) },
             !isKnown.parent ? nil : key.cardinality.parent == .exactlyOne ? localized("required", bundle) : localized("optional", bundle),
             !isKnown.child ? nil : key.cardinality.child == .zeroOrMany ? localized("many to one", bundle) : localized("one to one", bundle),
+            planned(key.mark, bundle),
         ].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// What the sign beside a part means.
+    static func planned(_ mark: DiagramMark?, _ bundle: Bundle) -> String? {
+        switch mark {
+        case .added?: localized("New, not applied yet", bundle)
+        case .changed?: localized("Changed, not applied yet", bundle)
+        case .removed?: localized("To be removed, not applied yet", bundle)
+        case nil: nil
+        }
     }
 }

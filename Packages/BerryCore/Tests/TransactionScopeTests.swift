@@ -237,6 +237,97 @@ struct TransactionScopeTests {
         #expect(connection.statementsWithoutProbe == ["ALTER TABLE t ADD a INT"])
     }
 
+    /// The whole run was undone, and the caller wants to know by what.
+    @Test func aFailureThatUndidEverythingNamesItsStatementWhereAsked() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(.transactSQL), .fails("ADD b", with: Self.refused),
+        ])
+        let session = session(.sqlserver, SQLServerDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let error = try await #require(throws: UndoneApplyError.self) {
+            try await TransactionScope.run(
+                ["ALTER TABLE t ADD a INT", "ALTER TABLE t ADD b INT"], on: session, changesSchema: true, namesFailure: true
+            )
+        }
+
+        #expect(error.failedAt.index == 1)
+        #expect(error.failedStatement == "ALTER TABLE t ADD b INT")
+        #expect(error.total == 2)
+        #expect(!error.failedMayBeApplied)
+        #expect(error.localizedDescription.contains("refused"))
+    }
+
+    /// The connection went while the server was to save them.
+    @Test func aCommitWithoutAnAnswerIsUnconfirmed() async throws {
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres), .fails("COMMIT", with: DriverError.connectionLost("reset"))]
+        )
+        let session = session(.postgres, PostgresDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let error = try await #require(throws: UnconfirmedApplyError.self) {
+            try await TransactionScope.run(["ALTER TABLE t ADD a INT"], on: session, changesSchema: true, namesFailure: true)
+        }
+        #expect(error.total == 1)
+
+        // Before the last statement ran, the connection takes them with it.
+        await #expect(throws: DriverError.self) {
+            try await TransactionScope.run(
+                ["ALTER TABLE t ADD a INT"], on: session, changesSchema: true, namesFailure: true,
+                check: { throw DriverError.connectionLost("reset") }
+            )
+        }
+    }
+
+    /// A stop after the last statement comes before the COMMIT, so nothing is
+    /// applied, and that is certain. Where each statement stands alone it
+    /// comes too late to undo any.
+    @Test func aStopBeforeTheCommitIsNoDoubt() async throws {
+        let stop: @Sendable () async throws -> Void = { withUnsafeCurrentTask { $0?.cancel() } }
+        let atomic = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
+        let session = session(.postgres, PostgresDialect(), on: atomic)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        // No statement, since one that is running would end by the stop.
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                try await TransactionScope.run([], on: session, changesSchema: true, namesFailure: true, check: stop)
+            }.value
+        }
+        #expect(atomic.statementsWithoutProbe.contains("ROLLBACK"))
+        #expect(!atomic.statementsWithoutProbe.contains("COMMIT"))
+
+        let alone = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql)])
+        let other = self.session(.mysql, MySQLDialect(), on: alone)
+        await #expect(throws: UnconfirmedApplyError.self) {
+            try await Task {
+                try await TransactionScope.run([], on: other, changesSchema: true, namesFailure: true, check: stop)
+            }.value
+        }
+    }
+
+    /// The stop came in time, but the server refused the ROLLBACK, so the
+    /// statements can still be in an open transaction. One that was lost
+    /// with its connection is undone.
+    @Test(arguments: [false, true])
+    func aRefusedRollbackIsNoProofOfAnUndo(isLost: Bool) async throws {
+        let failure: any Error = isLost ? DriverError.connectionLost("reset") : Self.refused
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres), .fails("ROLLBACK", with: failure)]
+        )
+        let session = session(.postgres, PostgresDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let stop: @Sendable () async throws -> Void = { withUnsafeCurrentTask { $0?.cancel() } }
+        let run = Task {
+            try await TransactionScope.run([], on: session, changesSchema: true, namesFailure: true, check: stop)
+        }
+        let result = await run.result
+        #expect(connection.statementsWithoutProbe.contains("ROLLBACK"))
+        guard case .failure(let error) = result else { Issue.record("no error"); return }
+        #expect((error is UnconfirmedApplyError) == !isLost)
+        #expect((error is CancellationError) == isLost)
+    }
+
     /// Either half missing leaves the statements on their own: a driver that
     /// reports no transactions, or a dialect that spells none.
     @Test(arguments: [false, true])

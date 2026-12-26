@@ -21,6 +21,10 @@ public struct TableAlteration: Sendable {
         self.driver = driver
     }
 
+    /// The database that all tables are in. A design that only removes tables
+    /// has none but the original ones to say it.
+    public var database: String? { (edited.tables.first ?? original.tables.first)?.catalog }
+
     public var plan: SchemaChangePlan {
         DesignEditDiff.plan(original: original, edited: edited, driver: driver)
     }
@@ -67,11 +71,13 @@ public struct TableAlteration: Sendable {
     /// from `original`, and a column added or renamed since could be the one
     /// they drop. The tables are read after the approval, which can stay on
     /// screen for minutes.
+    ///
+    /// `namesFailure` as in `TransactionScope.run`.
     @discardableResult
-    public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
+    public func apply(on session: Session, authorization: WriteAuthorization? = nil, namesFailure: Bool = false) async throws -> Int {
         let blocked = plan.blocked
         guard blocked.isEmpty else { throw BlockedEditsError(edits: blocked) }
-        let session = session.requiring(database: edited.tables.first?.catalog)
+        let session = session.requiring(database: database)
         let planned = try plannedStatements(dialect: session.dialect)
         let sqls = planned.map(\.sql)
         guard !sqls.isEmpty else { return 0 }
@@ -79,7 +85,7 @@ public struct TableAlteration: Sendable {
         let turnsOffLegacyAlter = planned.contains { $0.sql == SQLiteSchemaChangeEmitter.checksOthers }
         let canBreakOthers = driver == .libsql && planned.flatMap(\.changes).contains(where: SQLiteSchemaChangeEmitter.canBreakOthers)
         let runAll: @Sendable () async throws -> Int = { [original] in
-            try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: {
+            try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, namesFailure: namesFailure, check: {
                 for table in original.tables {
                     let current = try await TableDesign.load(table.ref, from: session.introspector)
                     guard current.hasSameDefinition(as: table) else { throw TableChangedError(table: table.ref) }

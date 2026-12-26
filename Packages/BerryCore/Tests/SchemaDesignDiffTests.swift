@@ -423,6 +423,51 @@ struct SchemaDesignSQLiteTests {
     }
 }
 
+/// Rows never lose the row they refer to, whether the removal is planned
+/// together with a change of their table or of another one. What cannot be
+/// done has to be blocked in the plan, before anybody can press Commit.
+@Suite("Removed tables on SQLite")
+struct SchemaDesignSQLiteRemovalTests {
+    private static let contents = ["SELECT * FROM parents", "SELECT * FROM children", "SELECT * FROM others", "SELECT sql FROM sqlite_schema"]
+
+    @Test(arguments: ["children", "others"], [true, false])
+    func noRowIsLeftWithoutItsParent(changed: String, isEnforced: Bool) async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("berry-removal-\(UUID().uuidString).sqlite")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await AlterationFixture.run(.sqlite(path: url.path), setup: [
+            "CREATE TABLE parents (id INTEGER PRIMARY KEY)", "INSERT INTO parents VALUES (1)",
+            "CREATE TABLE children (id INTEGER PRIMARY KEY, amount TEXT, parent INTEGER REFERENCES parents (id))",
+            "INSERT INTO children VALUES (1, '5', 1)",
+            "CREATE TABLE others (id INTEGER PRIMARY KEY, amount TEXT)", "INSERT INTO others VALUES (1, '5')",
+            "PRAGMA foreign_keys = \(isEnforced ? "ON" : "OFF")",
+        ], cleanup: []) { fixture in
+            let introspector = fixture.session.connection.introspector
+            let parent = try await TableDesign.load(TableRef(name: "parents"), from: introspector)
+            let table = try await TableDesign.load(TableRef(name: changed), from: introspector)
+            let original = SchemaDesign(tables: [parent, table])
+            var edited = original
+            edited.tables[1].columns[1].type = "INTEGER"
+            // Without the keys to it, where their table is at hand.
+            edited = edited.removing(table: parent.id, of: original)
+            var before: [[BerryValue]] = []
+            for sql in Self.contents { before += try await fixture.rows(sql) }
+
+            let alteration = TableAlteration(original: original, edited: edited, driver: .sqlite)
+            if alteration.plan.blocked.isEmpty {
+                try await alteration.apply(on: fixture.session)
+            } else {
+                await #expect(throws: BlockedEditsError.self) { try await alteration.apply(on: fixture.session) }
+                var after: [[BerryValue]] = []
+                for sql in Self.contents { after += try await fixture.rows(sql) }
+                #expect(after == before)
+            }
+            #expect(try await fixture.rows("PRAGMA foreign_key_check").isEmpty)
+        }
+    }
+}
+
 /// The gate asks for every statement a designer can plan.
 @Suite("Schema design and the write gate")
 struct SchemaDesignGateTests {

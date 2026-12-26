@@ -53,6 +53,30 @@ public struct PartialApplyError: LocalizedError, Sendable {
     }
 }
 
+/// A statement failed and nothing of the run stays applied. Thrown only where
+/// the caller asked for it with `namesFailure`.
+public struct UndoneApplyError: LocalizedError, Sendable {
+    /// With secrets masked, as in `PartialApplyError`.
+    public let failedStatement: String
+    public let failedAt: StatementFailure
+    public let total: Int
+    /// Whether the failed statement can be applied all the same, see
+    /// `Session.mayHaveApplied`.
+    public let failedMayBeApplied: Bool
+
+    public var errorDescription: String? { failedAt.message }
+}
+
+/// Every statement ran, and the answer to what makes them permanent did not
+/// come, so nobody knows whether they are applied. Thrown only where the
+/// caller asked for it with `namesFailure`.
+public struct UnconfirmedApplyError: LocalizedError, Sendable {
+    public let cause: any Error
+    public let total: Int
+
+    public var errorDescription: String? { cause.localizedDescription }
+}
+
 /// A statement that opens or ends a transaction was given to a scope that
 /// holds one. It was not sent: a COMMIT would have saved half of the run,
 /// and a ROLLBACK would have undone statements already reported as run.

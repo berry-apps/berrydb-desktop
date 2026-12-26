@@ -62,6 +62,86 @@ struct DiagramPictures {
         return state
     }
 
+    /// What is planned on the diagram and in its list, what holds it back,
+    /// the three forms, the review, and a connection that is read-only.
+    @Test func planned() async throws {
+        try await withSample { vm in
+            let state = try await diagram(of: "orders", in: vm)
+            let edits = vm.plannedSchema(in: state.subject.catalog)
+            func id(_ name: String) -> DiagramNodeID { DiagramNodeID(TableRef(name: name)) }
+            @MainActor func write(_ name: String, size: CGSize = CGSize(width: 1100, height: 620)) async throws {
+                state.show(vm.plan(for: state))
+                try await ViewSnapshot.write(name, size: size, settle: .milliseconds(700), WorkspaceDiagramTab(viewModel: vm, state: state))
+            }
+            await vm.plan(.newTable, on: state)?.value
+            guard case .table(let table)? = state.schemaForm else { Issue.record("no form"); return }
+            table.design.name = "invoices"
+            try await ViewSnapshot.write("diagram-form-table", size: CGSize(width: 460, height: 260), SchemaFormSheet(form: .table(table)))
+            state.schemaForm = nil
+            await vm.plan(.addColumn(id("orders")), on: state)?.value
+            guard case .column(let column)? = state.schemaForm else { Issue.record("no form"); return }
+            column.column.name = "note"
+            try await ViewSnapshot.write("diagram-form-column", size: CGSize(width: 460, height: 360), SchemaFormSheet(form: .column(column)))
+            column.save()
+            state.schemaForm = nil
+            await vm.plan(.addKey(from: id("orders"), column: "note", to: id("customers"), referencedColumn: "id"), on: state)?.value
+            guard case .key(let key)? = state.schemaForm else { Issue.record("no form"); return }
+            await key.loadParent()
+            try await ViewSnapshot.write("diagram-form-key", size: CGSize(width: 460, height: 380), SchemaFormSheet(form: .key(key)))
+            state.schemaForm = nil
+            try await write("diagram-planned")
+            try await write("diagram-planned-narrow", size: CGSize(width: 700, height: 520))
+            await vm.reviewPlannedSchema(on: state)
+            let review = try #require(state.schemaReview, "\(edits.failure ?? "no review")")
+            try await ViewSnapshot.write("diagram-planned-review", size: CGSize(width: 720, height: 520), ReviewChangesSheet(model: review))
+            state.schemaReview = nil
+            try await partialFailure(of: edits, in: vm)
+            let refused = DiagramSchemaEditing(perform: { _ in }, refusal: ReadOnlyText.reason, steps: DiagramUndo(state: state, edits: nil))
+            try await ViewSnapshot.write(
+                "diagram-read-only", size: CGSize(width: 1100, height: 620), settle: .milliseconds(400),
+                DiagramTabView(state: state, objects: vm.objects, isConnectionLost: false, schema: refused, onTable: { _, _ in })
+            )
+
+            await vm.plan(.removeTable(id("customers")), on: state)?.value
+            try await write("diagram-planned-removal")
+            if let draft = edits.drafts.first(where: { edits.dropped.contains($0.id) }) {
+                try await ViewSnapshot.write("designer-planned-removal", size: CGSize(width: 900, height: 620), AlterTableTabView(viewModel: vm, draft: draft, onClose: {}))
+            }
+            if let draft = edits.drafts.first(where: { $0.design.name == "orders" }) {
+                edits.conflicts = [SchemaConflict(
+                    id: draft.id, name: "orders",
+                    kind: .changed([DesignEdit(subject: .column(UUID()), kind: .added, name: "theirs")]), current: draft.original
+                )]
+            }
+            try await write("diagram-planned-conflict")
+        }
+    }
+
+    /// The review after its first statement stayed applied and the second was
+    /// refused, with the tables read again and without. The run is a closure:
+    /// SQLite, which the sample is, undoes everything.
+    private func partialFailure(of edits: SchemaEdits, in vm: WorkspaceViewModel) async throws {
+        let session = try #require(vm.session)
+        let statements = try edits.alteration.plannedStatements(dialect: session.dialect)
+        let failure = PartialApplyError(
+            applied: [statements[0].sql], failedStatement: statements[1].sql, notRun: [], total: 2,
+            failedAt: StatementFailure(index: 1, line: nil, error: DriverError.queryFailed(message: "Duplicate column name 'note'", code: 1060)),
+            failedMayBeApplied: false
+        )
+        let outcomes = [
+            ("diagram-planned-partial", PlanAfterRun()),
+            ("diagram-planned-partial-unread", PlanAfterRun(givenUp: ["orders"], isUnread: true)),
+        ]
+        for (name, after) in outcomes {
+            let review = ReviewChangesSheetModel(
+                statements: statements, changesSchema: true, session: session, fileName: "schema changes",
+                partialNote: { after.note(isPartial: true) }, keepsPart: { true }
+            ) { _ in writeFailureMessage(failure, namingTheRest: true) }
+            await review.commit()?.value
+            try await ViewSnapshot.write(name, size: CGSize(width: 720, height: 560), ReviewChangesSheet(model: review))
+        }
+    }
+
     /// The list beside the diagram, what a search marks, a path and the map.
     @Test func finding() async throws {
         try await withSample { vm in
@@ -125,7 +205,7 @@ struct DiagramPictures {
             try await Server.wait { state.showsLikely && state.canChange }
             return state
         }
-        try await ViewSnapshot.write("legend", size: CGSize(width: 340, height: 330), DiagramLegend())
+        try await ViewSnapshot.write("legend", size: CGSize(width: 340, height: 420), DiagramLegend())
         let state = try await tab(Server.shopTables, Array(Server.shopKeys.prefix(2)))
         try await write(state, "likely", size: CGSize(width: 1000, height: 460))
         try await write(state, "likely-narrow", size: CGSize(width: 480, height: 420))

@@ -60,6 +60,18 @@ public struct DiagramBoard: Sendable, Equatable, Codable {
         areas.removeAll(where: \.tables.isEmpty)
         notes.removeAll { $0.table == table }
     }
+
+    /// Goes on with tables that have another name, or were drawn before they
+    /// were made. The id of a line can hold the names of its tables, so the
+    /// lines are drawn anew.
+    public mutating func follow(_ tables: [DiagramNodeID: DiagramNodeID]) {
+        func id(_ table: DiagramNodeID) -> DiagramNodeID { tables[table] ?? table }
+        places = Dictionary(places.map { (id($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
+        columns = Dictionary(columns.map { (id($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
+        for index in areas.indices { areas[index].tables = Set(areas[index].tables.map(id)) }
+        for index in notes.indices { notes[index].table = notes[index].table.map(id) }
+        routes = []
+    }
 }
 
 extension DiagramNodeID: CodingKeyRepresentable {}

@@ -217,6 +217,11 @@ enum DiagramText {
             ? localized("Copied 1 table as \(format.rawValue).", bundle) : localized("Copied \(count) tables as \(format.rawValue).", bundle)
     }
 
+    /// The text formats have what the server has.
+    static func planLeftOut(bundle: Bundle = berryModuleBundle) -> String {
+        localized("Planned changes are not included.", bundle)
+    }
+
     static func all(tableCount count: Int, areGroups: Bool, bundle: Bundle = berryModuleBundle) -> String {
         if areGroups { return localized("All \(count) groups", bundle) }
         return count == 1 ? localized("1 table", bundle) : localized("All \(count) tables", bundle)

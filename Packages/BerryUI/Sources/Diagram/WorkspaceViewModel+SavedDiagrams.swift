@@ -28,7 +28,7 @@ extension WorkspaceViewModel {
         openSavedDiagram(id)
         // A window of its own would stay without its tab.
         let earlier = WorkspaceTab.diagram(state).id
-        if tab(for: WorkspaceTab.diagramID(ofSaved: id)) != nil, !detachedTabIDs.contains(earlier) { closeTab(id: earlier) }
+        if shownDiagram(WorkspaceTab.diagramID(ofSaved: id)) != nil, !detachedTabIDs.contains(earlier) { closeTab(id: earlier) }
     }
 
     private func add(_ kept: KeptDiagram, as id: UUID = UUID(), named name: String) -> UUID? {
@@ -64,10 +64,9 @@ extension WorkspaceViewModel {
 
     func openSavedDiagram(_ id: UUID) {
         guard let session, let store else { return }
-        let tabID = WorkspaceTab.diagramID(ofSaved: id)
-        if case .diagram(let state)? = tab(for: tabID) {
+        if let state = shownDiagram(WorkspaceTab.diagramID(ofSaved: id)) {
             state.wantsFocus = true
-            activeTabID = tabID
+            activeTabID = WorkspaceTab.diagram(state).id
             return
         }
         DiagramDocument.open(id)?.write()
@@ -128,8 +127,7 @@ extension WorkspaceViewModel {
         guard let store, changing({ try store.deleteDiagram(id: id) }) != nil else { return }
         // The tab of another window stays and offers to save it again.
         DiagramDocument.open(id)?.isDeleted = true
-        let tabID = WorkspaceTab.diagramID(ofSaved: id)
-        if tab(for: tabID) != nil { closeTab(id: tabID) }
+        if let state = shownDiagram(WorkspaceTab.diagramID(ofSaved: id)) { closeWherever(WorkspaceTab.diagram(state).id) }
     }
 
     /// Before the tabs are dropped: a diagram is written a moment after its

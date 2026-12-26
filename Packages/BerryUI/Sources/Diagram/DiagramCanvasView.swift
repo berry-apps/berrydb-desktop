@@ -15,6 +15,8 @@ struct DiagramCanvas: NSViewRepresentable {
     /// Whether the diagram could be kept, which it has to be to be changed.
     let canKeep: Bool
     let onTable: (DiagramTableAction, DiagramNodeID) -> Void
+    /// Nil where the app has no way to change a table.
+    var schema: DiagramSchemaEditing?
 
     func makeNSView(context: Context) -> DiagramScrollView {
         let view = DiagramScrollView()
@@ -40,6 +42,7 @@ struct DiagramCanvas: NSViewRepresentable {
         }
         view.canvas.onShowPath = state.canChange ? { state.finder.choosePathEnd(from: $0) } : nil
         view.canvas.editor = state.canEdit ? state : nil
+        view.canvas.schema = schema
         view.canvas.onDragWithoutEditor = canKeep ? { if state.keepingHint == nil { state.keepingHint = true } } : {}
         view.canvas.onDraft = { [controls] in controls.draft = $0 }
         view.canvas.showsLikely = state.showsLikely
@@ -462,6 +465,10 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     var onNote: (PlacedDiagramNote?) -> Void = { _ in }
     /// Set while the tables can be moved.
     var editor: DiagramTabState?
+    /// What can be planned for the tables. Nil where nothing can.
+    var schema: DiagramSchemaEditing?
+    /// The foreign key that is being drawn from a column to another.
+    var keyDrag: DiagramKeyDrag?
     /// A person tried to move a table where none can be moved.
     var onDragWithoutEditor: () -> Void = {}
     var onDraft: (DiagramDraft) -> Void = { _ in }
@@ -529,6 +536,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         guard let drawing, let context = NSGraphicsContext.current?.cgContext else { return }
         DiagramDrawing.painter.draw(drawing.scene, in: context, palette: palette, zoom: zoom, aids: aids)
         drawMoved(in: context)
+        drawKeyDrag(in: context)
     }
 
     var zoom: CGFloat { scrollView?.magnification ?? 1 }
@@ -569,8 +577,8 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        if window?.firstResponder === self, let editor, event.charactersIgnoringModifiers?.lowercased() == "z", modifiers.subtracting(.shift) == .command {
-            if modifiers.contains(.shift) { editor.redo() } else { editor.undo() }
+        if window?.firstResponder === self, let steps, event.charactersIgnoringModifiers?.lowercased() == "z", modifiers.subtracting(.shift) == .command {
+            if modifiers.contains(.shift) { steps.redo() } else { steps.undo() }
             return true
         }
         guard window?.firstResponder === self, let scrollView, let command = Self.zoomCommand(of: event) else {
@@ -657,14 +665,19 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     func addParents(of keys: [String]) { missingParents(of: keys).map { onAdd?($0.addition) } }
 
     @objc func copy(_ sender: Any?) { onCopy?(.picture) }
-    @objc func undo(_ sender: Any?) { editor?.undo() }
-    @objc func redo(_ sender: Any?) { editor?.redo() }
+    @objc func undo(_ sender: Any?) { steps?.undo() }
+    @objc func redo(_ sender: Any?) { steps?.redo() }
+
+    /// Nil where nothing can be undone at any time.
+    private var steps: DiagramUndo? {
+        schema?.steps ?? editor.map { DiagramUndo(state: $0, edits: nil) }
+    }
 
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
         case #selector(copy(_:)): onCopy != nil
-        case #selector(undo(_:)): editor?.done.isEmpty == false
-        case #selector(redo(_:)): editor?.undone.isEmpty == false
+        case #selector(undo(_:)): steps?.canUndo == true
+        case #selector(redo(_:)): steps?.canRedo == true
         default: false
         }
     }
@@ -730,7 +743,9 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             add(L("Open Group")) { [onTable] in onTable(.openDiagram, id) }
         case .table(let id):
             let table = drawing?.model.tables.first { $0.id == id }
-            let isRead = isRead(id)
+            // A table that is only planned has no rows and no definition.
+            let isPlanned = DiagramPlan.isNew(id)
+            let isRead = !isPlanned && self.isRead(id)
             add(L("Open Data"), isEnabled: isRead) { [onTable] in onTable(.openData, id) }
             if id != drawing?.root { add(L("Open Diagram"), isEnabled: isRead) { [onTable] in onTable(.openDiagram, id) } }
             if let isExpanded = drawing?.scene.isExpanded(id) {
@@ -741,7 +756,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             add(L("Add Tables It Refers To"), isEnabled: onAdd != nil && parents != nil) { [onAdd] in parents.map { onAdd?($0.addition) } }
             add(L("Add Tables That Refer to It"), isEnabled: onAdd != nil && isRead) { [onAdd] in onAdd?(.children(of: id)) }
             if id != drawing?.root {
-                add(L("Remove from Diagram"), key: "\u{8}", isEnabled: onRemove != nil) { [onRemove] in onRemove?(id) }
+                add(L("Remove from Diagram"), key: "\u{8}", isEnabled: onRemove != nil && !isPlanned) { [onRemove] in onRemove?(id) }
                 menu.items.last?.keyEquivalentModifierMask = []
             } else if let count = drawing?.omittedTables.count, count > 0 {
                 add(DiagramText.moreTables(count)) {}
@@ -750,6 +765,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             addPutBack()
             add(L("Show Path To…"), isEnabled: onShowPath != nil) { [onShowPath] in onShowPath?(id) }
             menu.addItem(.separator())
+            addSchemaItems(to: menu, for: target)
             addKeptItems(to: menu, for: target)
             add(L("Copy Name")) { GridCopy.write(table?.ref.name ?? "", formulaProtected: false) }
             add(L("Show DDL"), isEnabled: isRead) { [onTable] in onTable(.showDDL, id) }
@@ -769,8 +785,10 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
                     [onHideLikely] in onHideLikely?(keys.map(\.id))
                 }
             }
+            addSchemaItems(to: menu, for: target)
         case .note, .area: addKeptItems(to: menu, for: target)
         case nil:
+            addSchemaItems(to: menu, for: nil)
             addKeptItems(to: menu, for: nil)
             for format in copyFormats {
                 add(format.title, key: format == .picture ? "c" : "", isEnabled: onCopy != nil) { [onCopy] in onCopy?(format) }
@@ -807,7 +825,8 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
                 drawing.scene.columnsToggle(at: place, zoom: zoom) != nil || drawing.scene.link(at: place, zoom: zoom) != nil
                     || onAdd != nil && (drawing.scene.openEnd(at: place, zoom: zoom) != nil || isOmittedCard(at: place))
             } ?? false
-            (isButton ? NSCursor.pointingHand : .arrow).set()
+            let startsKey = !isButton && (place.map { keyStart(at: $0) != nil } ?? false)
+            (startsKey ? NSCursor.crosshair : isButton ? .pointingHand : .arrow).set()
         }
         if target != aids.pointed || place == nil { say(nil) }
         guard target != aids.pointed else { return }
@@ -941,9 +960,11 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         dragged = event.locationInWindow
         if event.clickCount == 1 { hasToggled = false }
         let place = convert(event.locationInWindow, from: nil)
-        (grabbed, grabPlace, moved) = (isChoosing(event) ? [] : grab(at: place), place, .zero)
+        keyDrag = isChoosing(event) ? nil : keyStart(at: place)
+        (grabbed, grabPlace, moved) = (isChoosing(event) || keyDrag != nil ? [] : grab(at: place), place, .zero)
         guard event.clickCount == 2, !hasToggled, let target = drawing?.target(at: place, zoom: zoom) else { return }
-        if case .table(let table) = target { onTable(firstAction(for: table), table) } else { write(target) }
+        guard case .table(let table) = target else { return write(target) }
+        if DiagramPlan.isNew(table) { schema?.perform(.editTable(table)) } else { onTable(firstAction(for: table), table) }
     }
 
     /// Whether a click takes a table to those that are chosen.
@@ -957,10 +978,15 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             guard hypot(place.x - last.x, place.y - last.y) >= 4 else { return }
             isDragging = true
             point(at: nil)
-            NSCursor.closedHand.push()
-            if editor == nil, case .table? = drawing?.target(at: grabPlace, zoom: zoom) { onDragWithoutEditor() }
+            (keyDrag == nil ? NSCursor.closedHand : .crosshair).push()
+            if editor == nil, keyDrag == nil, case .table? = drawing?.target(at: grabPlace, zoom: zoom) { onDragWithoutEditor() }
         }
         dragged = place
+        if keyDrag != nil {
+            autoscroll(with: event)
+            drawKey(to: convert(place, from: nil))
+            return
+        }
         if !grabbed.isEmpty {
             autoscroll(with: event)
             let here = convert(place, from: nil)
@@ -973,7 +999,9 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     }
 
     override func mouseUp(with event: NSEvent) {
-        if isDragging, !grabbed.isEmpty {
+        if isDragging, keyDrag != nil {
+            endKeyDrag()
+        } else if isDragging, !grabbed.isEmpty {
             editor?.move(grabbed, by: moved)
         } else if !isDragging, event.clickCount == 1 {
             let place = convert(event.locationInWindow, from: nil)
@@ -1019,6 +1047,10 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         dragged = nil
         if moved != .zero { needsDisplay = true }
         (grabbed, moved) = ([], .zero)
+        if keyDrag != nil {
+            keyDrag = nil
+            needsDisplay = true
+        }
         if isDragging { NSCursor.pop() }
         isDragging = false
     }

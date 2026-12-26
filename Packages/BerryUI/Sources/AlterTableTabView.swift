@@ -15,6 +15,30 @@ struct AlterTableTabView: View {
     private var tab: WorkspaceTab { tool ?? .alterTable(draft) }
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let edits = viewModel.removal(of: draft) {
+                HStack(spacing: 8) {
+                    Label(
+                        L("This table is planned for removal on the diagram. Changes that are applied here leave that as it is."),
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(L("Keep the Table")) { viewModel.keepTable(of: draft, in: edits) }
+                }
+                .font(.caption)
+                .controlSize(.small)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                Divider()
+            }
+            designer
+        }
+    }
+
+    @ViewBuilder
+    private var designer: some View {
         let others = viewModel.designs(beside: draft)
         TableDesignerSheet(
             draft: draft,
@@ -51,8 +75,9 @@ struct AlterTableTabView: View {
         )
         // A pane shows every tab in the same place, so without an identity of
         // its own the designer of the next tab would keep the open review and
-        // the findings of the tab before.
-        .id(tab.id)
+        // the findings of the tab before. Not that of the tab, which changes
+        // with the name of the table while the review shows what ran.
+        .id(draft.id)
         .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
     }
 }

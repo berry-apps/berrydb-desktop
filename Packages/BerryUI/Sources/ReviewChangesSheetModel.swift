@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import Foundation
@@ -33,6 +34,12 @@ final class ReviewChangesSheetModel: Identifiable {
     let leftOut: [RowLeftOut]
     let session: Session
     let target: WriteTarget
+    /// What a file with the statements is called at first. Nil where they
+    /// make no sense outside the app.
+    let fileName: String?
+    /// What to do after a part was applied, once that is so. Nil for the words
+    /// of a designer.
+    private(set) var partialNote: String?
 
     /// What the gate asks for these statements.
     private(set) var level: DangerLevel
@@ -47,13 +54,15 @@ final class ReviewChangesSheetModel: Identifiable {
 
     @ObservationIgnored private let savedSoFar: @MainActor () -> ApplyProgress?
     @ObservationIgnored private let keepsPart: @MainActor () -> Bool
+    @ObservationIgnored private let noteOnPart: @MainActor () -> String?
     @ObservationIgnored private let run: Run
 
     init(
         title: String = L("Review Changes"), statements: [PlannedStatement], notes: [Int: String] = [:],
         summary: String? = nil, explanation: String? = nil, cancelHint: String = L("Runs nothing and keeps the changes."),
         notices: [String] = [], leftOut: [RowLeftOut] = [],
-        changesSchema: Bool = false, session: Session,
+        changesSchema: Bool = false, session: Session, fileName: String? = nil,
+        partialNote: @escaping @MainActor () -> String? = { nil },
         progress: @escaping @MainActor () -> ApplyProgress? = { nil },
         keepsPart: @escaping @MainActor () -> Bool = { false }, run: @escaping Run
     ) {
@@ -65,10 +74,12 @@ final class ReviewChangesSheetModel: Identifiable {
         self.explanation = explanation
         self.cancelHint = cancelHint
         self.session = session
+        self.fileName = fileName
         target = WriteTarget(session: session)
         level = QueryService.level(of: statements.map(\.sql), on: session)
         savedSoFar = progress
         self.keepsPart = keepsPart
+        noteOnPart = partialNote
         self.run = run
 
         var warnings = notices + alterationWarnings(for: statements, driver: session.config.driver)
@@ -108,6 +119,21 @@ final class ReviewChangesSheetModel: Identifiable {
         statements.map { $0.sql.hasSuffix(";") ? $0.sql : $0.sql + ";" }.joined(separator: "\n")
     }
 
+    /// Why the last attempt to write a file failed.
+    private(set) var fileError: String?
+
+    /// Writes the statements to a file, and runs nothing.
+    func save(chooseFile: @MainActor (String) -> URL? = { ExportPanel.chooseFile(named: $0, fileExtension: "sql") }) {
+        guard let fileName, let url = chooseFile(fileName) else { return }
+        do {
+            try Data((script + "\n").utf8).write(to: url, options: .atomic)
+            fileError = nil
+            NSAccessibility.announce(L("SQL file saved."))
+        } catch {
+            fileError = error.localizedDescription
+        }
+    }
+
     /// Asks the gate and runs the statements it approved. `isCommitting` is
     /// set before this returns, so that a second press does nothing.
     @discardableResult
@@ -118,6 +144,7 @@ final class ReviewChangesSheetModel: Identifiable {
         return Task {
             if let authorization = await authorize() {
                 error = await run(authorization)
+                partialNote = noteOnPart()
                 isPartlyApplied = keepsPart()
                 authorization.finish()
             } else {

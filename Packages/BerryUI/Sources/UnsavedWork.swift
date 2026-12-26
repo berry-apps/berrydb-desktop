@@ -67,6 +67,8 @@ struct UnsavedWork {
         case text(of: String)
         case tableDesign(of: String)
         case newTable
+        /// What the diagrams plan for the tables of a database.
+        case plannedChanges(count: Int, in: String)
         case document(in: String)
         /// Typed in a cell that has not been left yet.
         case cellText
@@ -90,7 +92,7 @@ struct UnsavedWork {
         /// Work that the step stops, not something typed that it loses.
         var isRunning: Bool {
             switch self {
-            case .rowChanges, .text, .tableDesign, .newTable, .document, .cellText, .openTransaction: false
+            case .rowChanges, .text, .tableDesign, .newTable, .plannedChanges, .document, .cellText, .openTransaction: false
             case .runningBackup, .runningRestore, .runningReplace, .runningImport, .runningClient, .runningScript: true
             }
         }
@@ -132,6 +134,7 @@ extension WorkspaceViewModel {
     func unsavedWork(in tabs: [WorkspaceTab]? = nil, before step: UnsavedWork.Step) -> UnsavedWork {
         let affected = (tabs ?? tabsEnding(with: step)).map { (tab: $0, items: unsavedItems(of: $0, before: step)) }
         var work = UnsavedWork(step: step, items: affected.flatMap(\.items))
+        work.items += plannedChanges(before: step, closing: tabs ?? tabsEnding(with: step))
         // The key browser stands in place of the tabs.
         if tabs == nil, let keyBrowser = keyWorkspace?.browser { work.items += keyBrowser.unsavedKeys.map(UnsavedWork.Item.text(of:)) }
         if endsTransaction(step) {
@@ -181,6 +184,8 @@ extension WorkspaceViewModel {
             let losesText = document.isDirty && !(step.keepsStoredText && comesBack(document))
             return changes + (losesText ? [.text(of: tab.title)] : []) + runningScript(document, before: step)
         case .alterTable(let draft):
+            // The diagrams list its edits, and lose them with the last one.
+            guard !draft.isHeldByDiagram else { return [] }
             return draft.hasEdits ? [draft.createsTable ? .newTable : .tableDesign(of: draft.original.name)] : []
         case .tool(.newTable):
             return newTableDraft?.hasEdits == true ? [.newTable] : []
@@ -269,7 +274,7 @@ extension WorkspaceViewModel {
                     // only here.
                     guard unsavedWork(in: tabs, before: step).items.isEmpty else { return }
                 case .discard:
-                    break
+                    discardPlannedChanges(before: step)
                 }
                 action()
             }
@@ -551,6 +556,8 @@ enum UnsavedWorkAlert {
             String(localized: "Edited structure of “\(table)”", bundle: bundle)
         case .newTable:
             String(localized: "New table, not created yet", bundle: bundle)
+        case .plannedChanges(let count, let database):
+            String(localized: "Changes planned on the diagrams of “\(database)”: \(count)", bundle: bundle)
         case .document(let title):
             String(localized: "Edited document in “\(title)”", bundle: bundle)
         case .cellText:

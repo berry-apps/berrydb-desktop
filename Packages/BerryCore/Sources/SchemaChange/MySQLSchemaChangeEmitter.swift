@@ -67,7 +67,7 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
                 ))
             case .dropTable(let table, _):
                 finishAlterations()
-                statements.append(PlannedStatement(sql: dropTable(table, dialect: dialect), risks: plan.risks(of: change)))
+                statements.append(PlannedStatement(sql: dropTable(table, dialect: dialect), risks: plan.risks(of: change), changes: [change]))
             case .createIndex(let table, let spec) where created.contains(table) && clauses[table] == nil:
                 statements.append(PlannedStatement(sql: createIndex(spec, on: table, dialect: dialect), changes: [change]))
             default:

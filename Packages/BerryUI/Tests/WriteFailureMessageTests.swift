@@ -26,6 +26,13 @@ struct WriteFailureMessageTests {
         )
     }
 
+    @Test func saysThatTheServerDidNotConfirm() throws {
+        let error = UnconfirmedApplyError(cause: refused, total: 2)
+        let lines = writeFailureMessage(error, bundle: try vietnamese()).components(separatedBy: "\n")
+        #expect(lines.count == 2 && lines[0].contains("Duplicate column") && lines[0].contains("không xác nhận"))
+        #expect(lines[1].contains("Không rõ"))
+    }
+
     @Test func namesTheStatementsThatStayApplied() throws {
         let error = partial(applied: ["ALTER TABLE t\n  ADD a INT"], total: 3)
 
@@ -55,6 +62,30 @@ struct WriteFailureMessageTests {
         #expect(lines.first?.contains(restoringTabTitle(bundle: try vietnamese())) == true)
         #expect(lines.dropFirst().first?.contains("Duplicate column") == true)
         #expect(lines.contains("ALTER TABLE t DROP FOREIGN KEY k") && lines.last == "FAILED STATEMENT")
+    }
+
+    /// Which statement it was, the server's words, and what became of those
+    /// before it.
+    @Test(arguments: ["en", "vi"])
+    func saysThatNothingOfAPlanStaysApplied(language: String) throws {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        func text(_ index: Int, mayBeApplied: Bool = false) -> [String] {
+            let error = UndoneApplyError(
+                failedStatement: "FAILED STATEMENT", failedAt: StatementFailure(index: index, line: nil, error: refused), total: 3,
+                failedMayBeApplied: mayBeApplied
+            )
+            return writeFailureMessage(error, bundle: bundle).components(separatedBy: "\n")
+        }
+        let (first, second, unknown) = (text(0), text(1), text(0, mayBeApplied: true))
+        #expect(first.first?.contains(language == "vi" ? "1 trên 3" : "1 of 3") == true)
+        #expect(second.first?.contains(language == "vi" ? "2 trên 3" : "2 of 3") == true)
+        for lines in [first, second, unknown] {
+            #expect(lines.count == 3 && lines[1] == "FAILED STATEMENT")
+            #expect(lines.first?.contains("Duplicate column") == true)
+        }
+        #expect(Set([first, second, unknown].compactMap(\.last)).count == 3)
+        #expect(second.last?.contains(language == "vi" ? "đã được hoàn lại" : "were rolled back") == true)
     }
 
     /// An alert or a line below a form shows the message whole.

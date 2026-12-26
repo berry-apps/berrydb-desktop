@@ -187,10 +187,15 @@ public enum TransactionScope {
     ///
     /// Without an `authorization` they are asked about as one request, before
     /// the run waits for its turn.
+    ///
+    /// With `namesFailure` a failure after which nothing stays applied is an
+    /// `UndoneApplyError`, which says which statement it was, and one after
+    /// the last statement whose outcome is not known an
+    /// `UnconfirmedApplyError`.
     @discardableResult
     public static func run(
         _ statements: [String], on session: Session, changesSchema: Bool = false, joinsOnly: Bool = false,
-        authorization: WriteAuthorization? = nil, check: (@Sendable () async throws -> Void)? = nil,
+        authorization: WriteAuthorization? = nil, namesFailure: Bool = false, check: (@Sendable () async throws -> Void)? = nil,
         onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> Int {
         let approval = try await QueryService.authorization(for: statements, on: session, given: authorization)
@@ -199,27 +204,48 @@ public enum TransactionScope {
             changesSchema: changesSchema, authorization: approval, work: changesSchema ? .schemaChange : .edits
         )
         options.joinsOnly = joinsOnly
-        let outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
-            try await check?()
-            for (index, sql) in statements.enumerated() {
-                do {
-                    try await runner.run(sql)
-                } catch {
-                    return (error, .rollback)
+        /// Set once every statement ran.
+        let finished = OSAllocatedUnfairLock<TransactionScopeRunner?>(initialState: nil)
+        let outcome: Outcome<StatementFailure?>
+        do {
+            outcome = try await run(on: session, options: options) { runner -> (StatementFailure?, End) in
+                try await check?()
+                for (index, sql) in statements.enumerated() {
+                    do {
+                        try await runner.run(sql)
+                    } catch {
+                        return (StatementFailure(index: index, line: nil, error: error), .rollback)
+                    }
+                    if let onSaved, await !runner.isAtomic { await onSaved(index + 1) }
                 }
-                if let onSaved, await !runner.isAtomic { await onSaved(index + 1) }
+                finished.withLock { $0 = runner }
+                return (nil, .commit)
             }
-            return (nil, .commit)
+        } catch {
+            guard namesFailure, let runner = finished.withLock({ $0 }), session.mayHaveApplied(error) else { throw error }
+            // Stopped between the last statement and the COMMIT, which was
+            // not sent then.
+            if await runner.wasUndone { throw error }
+            throw UnconfirmedApplyError(cause: error, total: statements.count)
         }
-        guard let error = outcome.value else { return statements.count }
-        guard outcome.kept > 0, let failure = outcome.failures.first else { throw error }
+        guard let stopped = outcome.value else { return statements.count }
+        guard outcome.kept > 0 || namesFailure else { throw stopped.error }
+        // One that failed before it was sent is not among the failures.
+        let failure = outcome.failures.first ?? stopped
+        let mayHaveRun = !outcome.failures.isEmpty && session.mayHaveApplied(failure.error)
         func masked(_ sql: String) -> String {
             DangerGuard.classify(sql, driver: session.config.driver).first?.display ?? sql
+        }
+        if outcome.kept == 0 {
+            throw UndoneApplyError(
+                failedStatement: masked(statements[failure.index]), failedAt: failure, total: statements.count,
+                failedMayBeApplied: !outcome.isAtomic && mayHaveRun
+            )
         }
         throw PartialApplyError(
             applied: statements.prefix(outcome.kept).map(masked), failedStatement: masked(statements[failure.index]),
             notRun: statements.dropFirst(failure.index + 1).map(masked), total: statements.count, failedAt: failure,
-            failedMayBeApplied: session.mayHaveApplied(failure.error)
+            failedMayBeApplied: mayHaveRun
         )
     }
 
@@ -284,6 +310,9 @@ public actor TransactionScopeRunner {
     /// statements must not wait for the turn it has.
     private let held: [SessionGate.Hold]
     private var phase = Phase.alone
+    /// Whether an error ended the scope before it was to save its statements,
+    /// and all of them were undone. Never true where they stand alone.
+    private(set) var wasUndone = false
     /// The savepoint the scope runs behind when a transaction was already
     /// open. That transaction is not the scope's to end.
     private var joinedAt: String?
@@ -528,6 +557,7 @@ public actor TransactionScopeRunner {
             defer { tracker.setTransactionJoined(wasJoined, sessionID: session.id) }
             do {
                 try await undoInOpenTransaction(savepoint: joinedAt, after: error)
+                wasUndone = true
                 return error
             } catch {
                 return error
@@ -537,7 +567,12 @@ public actor TransactionScopeRunner {
         defer { tracker.endScopeOrigin(sessionID: session.id) }
         switch phase {
         case .alone, .committedByServer, .ended: break
-        case .open, .rollbackOnly: await rollBack()
+        case .open, .rollbackOnly:
+            // Without a COMMIT the server undoes them when the connection
+            // ends. One that lives and refused the ROLLBACK can still have
+            // the transaction.
+            let failed = await rollBack()
+            wasUndone = failed?.isLostConnection != false
         }
         return error
     }

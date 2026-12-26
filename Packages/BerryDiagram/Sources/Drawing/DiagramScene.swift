@@ -160,6 +160,7 @@ public struct DiagramScene: Sendable, Equatable {
     /// Behind the tables, and what a person wrote on top of them.
     var areas: [Area] = []
     var notes: [Note] = []
+    var badges: [Badge] = []
 }
 
 extension DiagramScene {

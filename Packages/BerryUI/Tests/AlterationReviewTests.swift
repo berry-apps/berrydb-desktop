@@ -11,7 +11,7 @@ struct AlterationReviewTests {
     private static let reasons: [BlockedEdit.Reason] = [
         .unsupportedEngine, .tableMoved, .tableRenamed, .incomplete, .typeChanged, .nullabilityChanged, .defaultChanged,
         .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas("SPARSE"), .checkNamesColumn, .columnKept(by: "sp_bindrule"),
-        .primaryKeyChanged, .renameCycle(["a", "b"]), .indexRenamed, .indexHas([]), .indexHas(["NULLS NOT DISTINCT"]), .usesRemovedColumn("gone"), .foreignKeyAdded,
+        .primaryKeyChanged, .renameCycle(["a", "b"]), .indexRenamed, .indexHas([]), .indexHas(["NULLS NOT DISTINCT"]), .usesRemovedColumn("gone"), .referencesDroppedTable("gone"), .foreignKeyAdded,
         .foreignKeyChanged, .foreignKeyRemoved, .foreignKeyUnread, .foreignKeyHas("PERIOD"),
     ]
 
@@ -50,6 +50,16 @@ struct AlterationReviewTests {
         #expect(review.convertedColumns == ["b"])
         #expect(!review.allowsApply(acknowledging: ["b"]))
         #expect(review.allowsApply(acknowledging: [], conversions: ["b"]))
+    }
+
+    @Test func aRemovedTableHasToBeTickedByName() {
+        let table = TableDesign(name: "t", columns: [ColumnDesign(name: "a", type: "int")])
+        let original = SchemaDesign(tables: [table])
+        let edited = SchemaDesign(tables: [table], dropped: [table.id])
+        let review = AlterationReview(plan: TableAlteration(original: original, edited: edited, driver: .postgres).plan)
+        #expect(review.droppedTables == ["t"])
+        #expect(!review.allowsApply(acknowledging: []))
+        #expect(review.allowsApply(acknowledging: [], tables: ["t"]))
     }
 
     /// In English a missing entry reads the same as a present one, so the
