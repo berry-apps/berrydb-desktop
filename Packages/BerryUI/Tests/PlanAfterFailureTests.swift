@@ -206,6 +206,133 @@ struct PlanAfterFailureTests {
         vm.disconnect()
     }
 
+    // MARK: Open tabs
+
+    private func object(_ name: String) -> SchemaObject { SchemaObject(kind: .table, name: name, database: "shop") }
+
+    /// The grid of a table, with the deletion of one row staged where asked.
+    private func openGrid(_ name: String, isStaged: Bool = false, in vm: WorkspaceViewModel) async throws -> TableTabState {
+        vm.select(try #require(vm.objects.first { $0.name == name }))
+        guard case .table(let grid)? = vm.activeTab else { throw DriverError.notConnected }
+        try await DiagramServer.wait { grid.detailLoaded }
+        if isStaged {
+            var changes = ChangeSet(table: grid.object.ref, pkColumns: ["id"])
+            changes.stageDelete(pk: ["id": .int(1)])
+            grid.staging.open(changes, pkColumns: ["id"], buffer: grid.buffer)
+            #expect(grid.pendingCount == 1)
+        }
+        return grid
+    }
+
+    /// Every tab once, and the same in the panes.
+    private func expectTabs(_ ids: [String], in vm: WorkspaceViewModel, _ location: SourceLocation = #_sourceLocation) {
+        #expect(vm.tabs.map(\.id) == ids, sourceLocation: location)
+        #expect(vm.groups.flatMap(\.tabIDs) == ids, sourceLocation: location)
+    }
+
+    /// The rows of the removed table do not stand under the name that another
+    /// one has now, and nothing staged on them reaches its rows.
+    @Test(arguments: [false, true])
+    func theGridOfARemovedTableDoesNotStandForAnother(isStaged: Bool) async throws {
+        let (gone, other) = (Server.table("a", ["x"]), Server.table("b", ["y"]))
+        let vm = try await Server([[gone, other], [other], [Server.table("a", ["y"])]]).workspace()
+        let stale = try await openGrid("a", isStaged: isStaged, in: vm)
+        _ = try await openGrid("b", in: vm)
+        let edits = try await plan(for: ["a", "b"], in: vm)
+        edits.change { edited, original in
+            edited = edited.removing(table: edited.tables[0].id, of: original)
+            edited.tables[1].name = "a"
+        }
+        let review = try await run(edits, in: vm)
+        #expect(review.error == nil)
+        expectTabs([WorkspaceTab.tableID(of: object("a"))], in: vm)
+        guard case .table(let left)? = vm.tabs.first else { Issue.record("no grid"); return }
+        #expect(left !== stale && left.pendingCount == 0)
+        vm.disconnect()
+    }
+
+    /// Its grid goes on under the new name, unless edits were staged for the
+    /// old one, which another table has now.
+    @Test(arguments: [false, true])
+    func theGridOfARenamedTableDoesNotStandForAnother(isStaged: Bool) async throws {
+        let server = Server([
+            [Server.table("a", ["x"]), Server.table("b", ["y"])], [Server.table("b", ["y"]), Server.table("c", ["x"])],
+            [Server.table("a", ["y"]), Server.table("c", ["x"])],
+        ])
+        let vm = try await server.workspace()
+        let first = try await openGrid("a", isStaged: isStaged, in: vm)
+        _ = try await openGrid("b", in: vm)
+        let edits = try await plan(for: ["a", "b"], in: vm)
+        edits.change { edited, _ in
+            edited.tables[0].name = "c"
+            edited.tables[1].name = "a"
+        }
+        let review = try await run(edits, in: vm)
+        #expect(review.error == nil)
+        let left = (isStaged ? ["a"] : ["c", "a"]).map { WorkspaceTab.tableID(of: object($0)) }
+        expectTabs(left, in: vm)
+        for case .table(let grid) in vm.tabs { #expect(grid !== first && grid.pendingCount == 0) }
+        vm.disconnect()
+    }
+
+    /// Nobody else has the name, so the edits stay to be read.
+    @Test func theGridOfARemovedTableKeepsItsEdits() async throws {
+        let vm = try await Server([[Server.table("a", ["x"]), Server.table("b")], [Server.table("b")]]).workspace()
+        let grid = try await openGrid("a", isStaged: true, in: vm)
+        let edits = try await plan(for: ["a"], in: vm)
+        edits.change { $0 = $0.removing(table: $0.tables[0].id, of: $1) }
+        let review = try await run(edits, in: vm)
+        #expect(review.error == nil)
+        expectTabs([WorkspaceTab.tableID(of: object("a"))], in: vm)
+        #expect(grid.pendingCount == 1)
+        vm.disconnect()
+    }
+
+    /// The same for the diagrams around one table each.
+    @Test func theDiagramOfARemovedTableDoesNotStandForAnother() async throws {
+        let (gone, other) = (Server.table("a", ["x"]), Server.table("b", ["y"]))
+        let vm = try await Server([[gone, other], [other], [Server.table("a", ["y"])]]).workspace()
+        for name in ["a", "b"] { vm.openDiagram(.table(object(name))) }
+        guard case .diagram(let shown)? = vm.activeTab else { Issue.record("no diagram"); return }
+        #expect(vm.tabs.count == 2)
+        let edits = try await plan(for: ["a", "b"], in: vm)
+        edits.change { edited, original in
+            edited = edited.removing(table: edited.tables[0].id, of: original)
+            edited.tables[1].name = "a"
+        }
+        let review = try await run(edits, in: vm)
+        #expect(review.error == nil)
+        expectTabs([WorkspaceTab.diagramID(of: .table(object("a")))], in: vm)
+        guard case .diagram(let left)? = vm.tabs.first else { Issue.record("no diagram is left"); return }
+        #expect(left === shown)
+        vm.disconnect()
+    }
+
+    /// And for the designers, where a part of the plan is left.
+    @Test func theDesignerOfARemovedTableDoesNotStandForAnother() async throws {
+        let (gone, other, third) = (Server.table("a", ["x"]), Server.table("b", ["y"]), Server.table("c", ["a_id"]))
+        let server = Server(
+            [[gone, other, third], [other, third], [Server.table("a", ["y"]), third]], failure: .init(statement: 3)
+        )
+        let vm = try await server.workspace()
+        let edits = try await plan(for: ["a", "b", "c"], in: vm)
+        edits.change { edited, original in
+            edited = edited.removing(table: edited.tables[0].id, of: original)
+            edited.tables[1].name = "a"
+            edited.tables[2].foreignKeys = [ForeignKeyDesign(column: "a_id", referencedTable: "a", referencedColumn: "id")]
+        }
+        let renamed = edits.drafts[1]
+        vm.showDesigner(edits.drafts[0])
+        vm.showDesigner(renamed)
+        #expect(vm.tabs.count == 2)
+        let review = try await run(edits, in: vm)
+        #expect(review.isPartlyApplied)
+        expectTabs([WorkspaceTab.alterTable(renamed).id], in: vm)
+        guard case .alterTable(let left)? = vm.tabs.first else { Issue.record("no designer is left"); return }
+        #expect(left === renamed && left.original.name == "a")
+        vm.disconnect()
+    }
+
     // MARK: Nobody knows
 
     /// The connection went before the answer. Whether the column is gone or

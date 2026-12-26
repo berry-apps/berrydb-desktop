@@ -3113,9 +3113,16 @@ public final class WorkspaceViewModel {
 
     /// The grids and diagrams of a renamed table go on under its new name. A
     /// window of its own finds its tab by the old one, so that one closes.
+    ///
+    /// The changes are followed in their order, in which each new name was
+    /// free on the server. A tab that still has such a name shows a table
+    /// that is gone, and closes first: two tabs with one id would stand for
+    /// each other.
     private func followRenames(among changes: [SchemaChange], in database: String?) {
         guard let session else { return }
-        for case .renameTable(let table, let name) in changes {
+        for change in changes {
+            closeGrid(endedBy: change, in: database)
+            guard case .renameTable(let table, let name) = change else { continue }
             let old = TableRef(database: table.database, name: table.name, catalog: database)
             let object = SchemaObject(kind: .table, name: name, database: table.database, catalog: database)
             for tab in tabs {
@@ -3140,6 +3147,8 @@ public final class WorkspaceViewModel {
                     closeDetachedTab(tab.id)
                     continue
                 }
+                let isDiagram = if case .diagram = renamed { true } else { false }
+                closeWherever(isDiagram ? WorkspaceTab.diagramID(of: .table(object)) : renamed.id)
                 guard let place = tabs.firstIndex(where: { $0.id == tab.id }) else { continue }
                 let oldID = tab.id
                 if case .diagram(let state) = renamed { state.load(.table(object)) }

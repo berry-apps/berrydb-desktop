@@ -285,7 +285,9 @@ extension WorkspaceViewModel {
             edits.clearTicks()
         }
         // All of this before the first wait: a review that is opened in
-        // between must not find anything that ran.
+        // between must not find anything that ran. The designer of a removed
+        // table closes: that of the table with its name now has the same id.
+        for draft in edits.drafts where run.removed.contains(draft.id) { closeDesigner(of: draft) }
         edits.forget(run.removed)
         edits.follow(changes)
         var after = PlanAfterRun()
@@ -303,7 +305,6 @@ extension WorkspaceViewModel {
             after.givenUp.append(known.original.name)
             edits.giveUp(known)
         }
-        for case .dropTable(let table, _) in changes { closeGrid(of: table, in: database) }
         edits.conflicts = []
         let shown = diagrams(of: database)
         if isPlanned || hadPlan { for state in shown { state.load() } }
@@ -433,15 +434,28 @@ extension WorkspaceViewModel {
         if id != former { renameTab(former, to: id) }
     }
 
-    func closeDesigner(of draft: TableDesignDraft) {
-        let id = WorkspaceTab.alterTable(draft).id
-        guard tabs.contains(where: { $0.id == id }) else { return }
-        if detachedTabIDs.contains(id) { closeDetachedTab(id) } else { closeTab(id: id) }
+    func closeDesigner(of draft: TableDesignDraft) { closeWherever(WorkspaceTab.alterTable(draft).id) }
+
+    /// Closes the grid of a table that `change` removes, unless edits are
+    /// staged in it, and the grid that still has the name which another table
+    /// gets. That one goes with its edits: they name rows by their keys, and
+    /// would be applied to the rows of the other table.
+    func closeGrid(endedBy change: SchemaChange, in database: String?) {
+        let table: TableRef
+        switch change {
+        case .dropTable(let ref, _), .createTable(let ref, _): table = ref
+        case .renameTable(let ref, let name): table = TableRef(database: ref.database, name: name)
+        default: return
+        }
+        let id = WorkspaceTab.tableID(of: SchemaObject(kind: .table, name: table.name, database: table.database, catalog: database))
+        guard case .table(let state)? = tab(for: id) else { return }
+        if case .dropTable = change, state.pendingCount > 0 { return }
+        closeWherever(id)
     }
 
-    private func closeGrid(of table: TableRef, in database: String?) {
-        let id = WorkspaceTab.tableID(of: SchemaObject(kind: .table, name: table.name, database: table.database, catalog: database))
-        guard case .table(let state)? = tab(for: id), state.pendingCount == 0 else { return }
+    /// Closes a tab in the panes or in a window of its own.
+    func closeWherever(_ id: String) {
+        guard tab(for: id) != nil else { return }
         if detachedTabIDs.contains(id) { closeDetachedTab(id) } else { closeTab(id: id) }
     }
 }
