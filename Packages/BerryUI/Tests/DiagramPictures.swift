@@ -75,7 +75,7 @@ struct DiagramPictures {
             }
             await vm.plan(.newTable, on: state)?.value
             guard case .table(let table)? = state.schemaForm else { Issue.record("no form"); return }
-            table.design.name = "orders"
+            table.design.name = "invoices"
             try await ViewSnapshot.write("diagram-form-table", size: CGSize(width: 460, height: 260), SchemaFormSheet(form: .table(table)))
             state.schemaForm = nil
             await vm.plan(.addColumn(id("orders")), on: state)?.value
