@@ -219,6 +219,70 @@ struct ObjectTabStateTests {
         #expect(server.askedInTransaction.count == 3)
     }
 
+    /// The transaction changed the table before the tab was opened, so the
+    /// tab shows what was there before. A commit does not list the schema
+    /// again.
+    @Test(arguments: ObjectTabState.Section.allCases)
+    func whatWasReadBesideATransactionIsReadAgainAfterIt(_ section: ObjectTabState.Section) async {
+        let server = ObjectServer(), state = makeState(at: section, server)
+        server.change { $0.isTransactionOpen = true }
+        state.show(section)
+        await state.waitUntilRead()
+        #expect(state.hasContent)
+        #expect(state.includesOpenChanges == false)
+        let asked = server.asked
+        state.readIfNeeded()
+        #expect(!state.isReading)
+
+        server.change { $0.isTransactionOpen = false }
+        state.readIfNeeded()
+        #expect(state.isReading)
+        await state.waitUntilRead()
+        #expect(server.asked == asked + asked)
+        state.readIfNeeded()
+        #expect(!state.isReading)
+    }
+
+    /// The answer to a question from before the commit is not shown as what
+    /// is there after it.
+    @Test func aTransactionThatEndsDuringTheReadingStartsItAgain() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.change { $0.isTransactionOpen = true }
+        server.ignore([.detail])
+        state.show(.overview)
+        try await wait { server.isHolding }
+
+        server.change { $0.isTransactionOpen = false }
+        state.readIfNeeded()
+        server.answer()
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .detail, .keys, .stats])
+        #expect(state.hasContent)
+    }
+
+    /// Asked for again, the dropped table is still there for the other
+    /// connection. After the commit it is gone.
+    @Test func aDropIsSeenAfterTheCommit() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        server.change { $0.isTransactionOpen = true }
+        state.schemaWasListed(.gone)
+        state.read()
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+        #expect(state.includesOpenChanges == false)
+
+        server.change {
+            $0.isTransactionOpen = false
+            $0.isListed = false
+        }
+        server.fail(.detail, with: DriverError.queryFailed(message: "does not exist", code: nil))
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(state.isGone)
+    }
+
     @Test(arguments: ObjectTabState.Section.allCases)
     func withOneConnectionNothingIsReadByItself(_ section: ObjectTabState.Section) async {
         let server = ObjectServer(), state = makeState(at: section, server)

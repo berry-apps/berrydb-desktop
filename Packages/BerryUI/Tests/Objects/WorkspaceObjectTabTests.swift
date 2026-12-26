@@ -401,6 +401,26 @@ struct WorkspaceObjectTabTests {
         }
     }
 
+    /// The tab is opened after the change, so no new list of the schema tells
+    /// it about that.
+    @Test func aCommittedChangeFromBeforeTheTabIsRead() async throws {
+        try await withSideConnections { vm, fixture in
+            vm.transaction.autoCommit = false
+            #expect(await vm.transaction.beginIfNeeded(session: fixture.session))
+            try await run("ALTER TABLE customers ADD COLUMN email TEXT", in: fixture)
+            vm.showObject(try listed("customers", in: vm), at: .overview)
+            let state = try shown(vm)
+            await state.waitUntilRead()
+            #expect(state.detail.value?.columns.count == 2)
+            #expect(state.includesOpenChanges == false)
+
+            #expect(await vm.transaction.commit(session: fixture.session))
+            state.readIfNeeded()
+            await state.waitUntilRead()
+            #expect(state.detail.value?.columns.map(\.name) == ["id", "name", "email"])
+        }
+    }
+
     /// The list of another database, or one that never had the object, does
     /// not say that it is gone.
     @Test func onlyAnObjectThatWasListedCanBeGone() async throws {

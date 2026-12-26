@@ -111,6 +111,10 @@ public final class ObjectTabState {
     private var waits: [Section: Waiting] = [:]
     /// What was read on the connection of the open transaction.
     private var includingOpenChanges: Set<Section> = []
+    /// What was asked for on the other connection while a transaction was
+    /// open. It is from before the transaction, and a commit makes it out of
+    /// date without another list of the schema.
+    @ObservationIgnored private var readBesideTransaction: Set<Section> = []
     /// Why the rows were not counted the last time.
     private(set) var uncounted: Uncounted?
     /// What was just done, or why it could not be.
@@ -242,8 +246,10 @@ public final class ObjectTabState {
         if !isTransactionOpen() {
             outdated.formUnion(waits.keys)
             outdated.formUnion(includingOpenChanges)
+            outdated.formUnion(readBesideTransaction)
             waits = [:]
             includingOpenChanges = []
+            readBesideTransaction = []
         }
         guard waiting == nil, !isGone else { return }
         let isOutdated = outdated.remove(section) != nil
@@ -264,6 +270,13 @@ public final class ObjectTabState {
     private func start(_ access: ObjectReader.Access, withStats: Bool) {
         let section = section, withStats = withStats && readsStats
         outdated.remove(section)
+        // Noted before the answer: the transaction can end while the server
+        // still reads what was there before.
+        if access == .apart, isTransactionOpen() {
+            readBesideTransaction.insert(section)
+        } else {
+            readBesideTransaction.remove(section)
+        }
         stopReading(section, withStats: withStats)
         said.clear()
         switch section {
