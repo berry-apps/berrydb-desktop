@@ -1,6 +1,7 @@
 import BerryCore
 import BerryDiagram
 import BerryDriverKit
+import Foundation
 
 extension WorkspaceViewModel {
     /// Whether the engine has foreign keys that the app can read as a whole.

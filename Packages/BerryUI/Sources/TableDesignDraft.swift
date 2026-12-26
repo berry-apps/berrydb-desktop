@@ -1,4 +1,5 @@
 import BerryCore
+import Foundation
 import Observation
 
 /// What a table designer holds that has not been applied. It is kept with the

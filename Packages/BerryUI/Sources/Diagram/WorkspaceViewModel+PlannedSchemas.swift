@@ -1,6 +1,7 @@
 import BerryCore
 import BerryDiagram
 import BerryDriverKit
+import Foundation
 
 /// Where a connection goes, for telling that its settings were changed.
 struct PlannedServer: Equatable {
