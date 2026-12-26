@@ -21,6 +21,10 @@ public struct TableAlteration: Sendable {
         self.driver = driver
     }
 
+    /// The database that all tables are in. A design that only removes tables
+    /// has none but the original ones to say it.
+    public var database: String? { (edited.tables.first ?? original.tables.first)?.catalog }
+
     public var plan: SchemaChangePlan {
         DesignEditDiff.plan(original: original, edited: edited, driver: driver)
     }
@@ -71,7 +75,7 @@ public struct TableAlteration: Sendable {
     public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
         let blocked = plan.blocked
         guard blocked.isEmpty else { throw BlockedEditsError(edits: blocked) }
-        let session = session.requiring(database: edited.tables.first?.catalog)
+        let session = session.requiring(database: database)
         let planned = try plannedStatements(dialect: session.dialect)
         let sqls = planned.map(\.sql)
         guard !sqls.isEmpty else { return 0 }

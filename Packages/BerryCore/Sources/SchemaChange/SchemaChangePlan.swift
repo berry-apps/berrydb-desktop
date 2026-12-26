@@ -85,6 +85,8 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
         case indexRenamed
         /// The index or foreign key uses a column that the edit removes.
         case usesRemovedColumn(String)
+        /// The key refers to a table that the same edit removes.
+        case referencesDroppedTable(String)
         /// The engine cannot add a foreign key to an existing table.
         case foreignKeyAdded
         /// The engine changes a key only by building its table again.
@@ -133,6 +135,9 @@ extension BlockedEdit {
             for index in original.indexes where names.contains(index.name) {
                 Self.update(index.id, in: &design.indexes) { $0.name = index.name }
             }
+        case (.foreignKey(let id), .referencesDroppedTable):
+            // The removed table is not part of this design, so the key goes.
+            design.foreignKeys.removeAll { $0.id == id }
         case (_, .usesRemovedColumn(let name)):
             if let column = original.columns.first(where: { $0.name == name }) {
                 Self.restore(column.id, in: &design.columns, from: original.columns)
@@ -171,7 +176,7 @@ extension BlockedEdit {
         }
     }
 
-    private static func update<Element: Identifiable>(
+    static func update<Element: Identifiable>(
         _ id: Element.ID, in elements: inout [Element], _ change: (inout Element) -> Void
     ) {
         guard let index = elements.firstIndex(where: { $0.id == id }) else { return }
@@ -180,7 +185,7 @@ extension BlockedEdit {
 
     /// Puts the original element back, or removes the element when the
     /// original has none with this id.
-    private static func restore<Element: Identifiable>(
+    static func restore<Element: Identifiable>(
         _ id: Element.ID, in elements: inout [Element], from original: [Element]
     ) {
         guard let position = original.firstIndex(where: { $0.id == id }) else {

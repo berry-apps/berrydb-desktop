@@ -6,6 +6,8 @@ struct AlterationReview: Equatable {
     /// Edits that cannot be applied. Applying the rest would leave a table
     /// that differs from the one on screen.
     var blocked: [BlockedEdit] = []
+    /// Tables that are deleted with their rows.
+    var droppedTables: [String] = []
     /// Columns whose values are deleted, by the name they have in the table.
     var droppedColumns: [String] = []
     /// Columns whose values are converted, by the name they get.
@@ -15,9 +17,10 @@ struct AlterationReview: Equatable {
     var unsavedGrid: String?
 
     /// Whether Apply may run once the columns in `acknowledged` and in
-    /// `conversions` are ticked.
-    func allowsApply(acknowledging acknowledged: Set<String>, conversions: Set<String> = []) -> Bool {
-        blocked.isEmpty && unsavedGrid == nil && acknowledged.isSuperset(of: droppedColumns) && conversions.isSuperset(of: convertedColumns)
+    /// `conversions` and the tables in `tables` are ticked.
+    func allowsApply(acknowledging acknowledged: Set<String>, conversions: Set<String> = [], tables: Set<String> = []) -> Bool {
+        guard blocked.isEmpty, unsavedGrid == nil, tables.isSuperset(of: droppedTables) else { return false }
+        return acknowledged.isSuperset(of: droppedColumns) && conversions.isSuperset(of: convertedColumns)
     }
 }
 
@@ -25,6 +28,9 @@ extension AlterationReview {
     init(plan: SchemaChangePlan) {
         self.init(
             blocked: plan.blocked,
+            droppedTables: plan.changes.compactMap { change in
+                if case .dropTable(let table, _) = change { table.name } else { nil }
+            },
             droppedColumns: plan.changes.compactMap { change in
                 if case .dropColumn(_, let column) = change { column.name } else { nil }
             },
@@ -95,6 +101,8 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         case .foreignKey: text("The foreign key on \"\(name)\" uses column \"\(column)\", which is being removed. Remove the whole key too, or change its columns.")
         case .table, .column, .index: text("Index \"\(name)\" uses column \"\(column)\", which is being removed. Remove or change the index too.")
         }
+    case .referencesDroppedTable(let table):
+        return text("The foreign key on \"\(name)\" refers to table \"\(table)\", which is being removed. Remove the key too, or keep the table.")
     case .foreignKeyAdded:
         return text("This database can't add a foreign key to an existing table.")
     case .foreignKeyChanged:

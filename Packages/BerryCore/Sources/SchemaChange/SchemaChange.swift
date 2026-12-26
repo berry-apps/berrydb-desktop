@@ -96,8 +96,7 @@ public struct TableSpec: Sendable, Hashable {
 /// name, so that every change has an `inverse`.
 public enum SchemaChange: Sendable, Hashable {
     case createTable(TableRef, TableSpec)
-    /// The inverse of `createTable`, for undoing it in a design that has not
-    /// been applied. The table designers never plan it.
+    /// Planned only for a table that `SchemaDesign.dropped` names.
     case dropTable(TableRef, TableSpec)
     case renameTable(TableRef, to: String)
     case addColumn(TableRef, ColumnSpec)

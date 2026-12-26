@@ -25,48 +25,108 @@ public enum DesignEditDiff {
     /// and are renamed after them, because on PostgreSQL an index removed
     /// with its column keeps its name until the column is gone. Everything
     /// after the renames uses the final names.
+    ///
+    /// Tables are removed once no key refers to them, and before the indexes
+    /// and columns that their own keys may need.
     public static func plan(original: SchemaDesign, edited: SchemaDesign, driver: DriverID) -> SchemaChangePlan {
-        let originals = Dictionary(original.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        guard driver.schemaChangeEmitter != nil else {
-            return SchemaChangePlan(blocked: edited.tables.filter { $0 != originals[$0.id] }.map {
-                BlockedEdit(subject: .table, name: (originals[$0.id] ?? $0).name, reason: .unsupportedEngine)
-            })
-        }
-        let names = DesignNames(original: original, edited: edited)
-        let existing = edited.tables.compactMap { table in originals[table.id].map { ($0, table) } }
-        var parts = existing.map { before, table in
-            var comparison = Comparison(original: before, edited: table, driver: driver, names: names)
-            return comparison.changes()
-        }
-        let new = edited.tables.filter { originals[$0.id] == nil }
-        parts += creations(of: new, beside: Set(existing.map { $1.plainRef }), driver: driver, names: names)
-        let renames = tableRenames(existing.filter { !$1.name.isBlank && $0.name != $1.name })
+        let (parts, renames) = compare(original, with: edited, driver: driver)
         func all(_ step: KeyPath<TableChanges, [SchemaChange]>) -> [SchemaChange] { parts.flatMap { $0[keyPath: step] } }
-        var changes = all(\.droppedKeys) + all(\.droppedIndexes) + all(\.droppedColumns)
-        changes += renames.changes + all(\.renamedParts) + all(\.alteredColumns)
+        var changes = all(\.droppedKeys) + all(\.droppedTables) + all(\.droppedIndexes) + all(\.droppedColumns)
+        changes += renames + all(\.renamedParts) + all(\.alteredColumns)
         changes += all(\.created) + all(\.addedColumns) + all(\.createdIndexes) + all(\.addedKeys)
         return SchemaChangePlan(
-            changes: changes, blocked: parts.flatMap(\.blocked) + renames.blocked,
+            changes: changes, blocked: parts.flatMap(\.blocked),
             rebuiltIndexes: parts.reduce(into: Set<String>()) { $0.formUnion($1.rebuiltIndexes) },
             convertedColumns: parts.reduce(into: Set<String>()) { $0.formUnion($1.convertedColumns) }
         )
     }
 
+    /// The blocked edits of `plan`, by the id of the table each belongs to.
+    public static func blocked(original: SchemaDesign, edited: SchemaDesign, driver: DriverID) -> [UUID: [BlockedEdit]] {
+        var blocked: [UUID: [BlockedEdit]] = [:]
+        for part in compare(original, with: edited, driver: driver).parts where !part.blocked.isEmpty {
+            blocked[part.table, default: []] += part.blocked
+        }
+        return blocked
+    }
+
+    /// The changes of each table, and the new names of tables, which depend on
+    /// each other.
+    private static func compare(
+        _ original: SchemaDesign, with edited: SchemaDesign, driver: DriverID
+    ) -> (parts: [TableChanges], renames: [SchemaChange]) {
+        let originals = Dictionary(original.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let dropped = original.tables.filter { edited.dropped.contains($0.id) }
+        let tables = edited.tables.filter { !edited.dropped.contains($0.id) }
+        guard driver.schemaChangeEmitter != nil else {
+            let changed: [TableDesign] = tables.filter { $0 != originals[$0.id] } + dropped
+            let parts: [TableChanges] = changed.map { table in
+                let name = (originals[table.id] ?? table).name
+                return TableChanges(table: table.id, blocked: [BlockedEdit(subject: .table, name: name, reason: .unsupportedEngine)])
+            }
+            return (parts, [])
+        }
+        let names = DesignNames(original: original, edited: edited)
+        let existing = tables.compactMap { table in originals[table.id].map { ($0, table) } }
+        var parts = existing.map { before, table in
+            var comparison = Comparison(original: before, edited: table, driver: driver, names: names)
+            return comparison.changes()
+        }
+        parts += removals(of: dropped, driver: driver)
+        let new = tables.filter { originals[$0.id] == nil }
+        parts += creations(of: new, beside: Set(existing.map { $1.plainRef }), driver: driver, names: names)
+        let renames = tableRenames(existing.filter { !$1.name.isBlank && $0.name != $1.name })
+        return (parts + renames.blocked, renames.changes)
+    }
+
+    /// The referring table goes before the one it refers to, and a key that
+    /// closes a circle before both: a server refuses to drop a table that a key
+    /// of another one refers to
+    /// (https://www.postgresql.org/docs/current/sql-droptable.html,
+    /// https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-table-transact-sql,
+    /// https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html).
+    /// SQLite has no statement that drops a key.
+    private static func removals(of tables: [TableDesign], driver: DriverID) -> [TableChanges] {
+        func parent(of key: ForeignKeyDesign, in table: TableDesign) -> TableRef {
+            TableRef(database: key.referencedSchema ?? table.database, name: key.referencedTable)
+        }
+        var needs: [TableRef: Set<TableRef>] = [:]
+        for table in tables {
+            needs[table.plainRef] = Set(table.foreignKeys.map { parent(of: $0, in: table) }).subtracting([table.plainRef])
+        }
+        var gone: Set<TableRef> = []
+        return DependencyOrder.sorted(tables, by: \.plainRef, needs: needs).reversed().map { table in
+            var part = TableChanges(table: table.id)
+            for key in table.foreignKeys where driver.changesForeignKeys && gone.contains(parent(of: key, in: table)) {
+                if key.isUnread {
+                    part.blocked.append(BlockedEdit(subject: .foreignKey(key.id), name: key.title, reason: .foreignKeyUnread))
+                } else {
+                    part.droppedKeys.append(.dropForeignKey(table.plainRef, ForeignKeySpec(key)))
+                }
+            }
+            gone.insert(table.plainRef)
+            let spec = TableSpec(columns: table.columns.map { ColumnSpec($0) }, foreignKeys: table.foreignKeys.map { ForeignKeySpec($0) })
+            part.droppedTables = [.dropTable(table.plainRef, spec)]
+            return part
+        }
+    }
+
     private static func tableRenames(
         _ tables: [(before: TableDesign, after: TableDesign)]
-    ) -> (changes: [SchemaChange], blocked: [BlockedEdit]) {
+    ) -> (changes: [SchemaChange], blocked: [TableChanges]) {
         // Two schemas can hold tables of one name, and a move between them
         // is blocked.
         let byDatabase = Dictionary(grouping: tables, by: { $0.before.database ?? "" })
         var changes: [SchemaChange] = []
-        var blocked: [BlockedEdit] = []
+        var blocked: [TableChanges] = []
         for database in byDatabase.keys.sorted() {
             let renames = (byDatabase[database] ?? []).map { Rename(id: $0.before.id, from: $0.before.name, to: $0.after.name) }
             let (ordered, cyclic) = Rename.runnable(renames)
             let schema = byDatabase[database]?.first?.before.database
             changes += ordered.map { .renameTable(TableRef(database: schema, name: $0.from), to: $0.to) }
             if let first = cyclic.first {
-                blocked.append(BlockedEdit(subject: .table, name: first.from, reason: .renameCycle(cyclic.map(\.from))))
+                let edit = BlockedEdit(subject: .table, name: first.from, reason: .renameCycle(cyclic.map(\.from)))
+                blocked.append(TableChanges(table: first.id, blocked: [edit]))
             }
         }
         return (changes, blocked)
@@ -84,7 +144,7 @@ public enum DesignEditDiff {
     private static func creations(
         of tables: [TableDesign], beside existing: Set<TableRef>, driver: DriverID, names: DesignNames
     ) -> [TableChanges] {
-        let keepsKeys = driver == .sqlite || driver == .libsql
+        let keepsKeys = !driver.changesForeignKeys
         let byRef = Dictionary(tables.map { ($0.plainRef, $0) }, uniquingKeysWith: { first, _ in first })
         func parent(of key: ForeignKeyDesign, in table: TableDesign) -> TableRef {
             let schema = key.referencedSchema ?? table.database
@@ -96,16 +156,33 @@ public enum DesignEditDiff {
         }
         var done: Set<TableRef> = []
         return DependencyOrder.sorted(tables, by: \.plainRef, needs: needs).compactMap { table in
-            var part = TableChanges()
+            var part = TableChanges(table: table.id)
             part.blocked = table.unfinishedRows
             let columns = table.columns.filter { !$0.name.isBlank }
             guard !columns.isEmpty else { return nil }
             done.insert(table.plainRef)
             var spec = TableSpec(columns: columns.map { ColumnSpec($0) })
             for key in table.foreignKeys where key.isComplete {
+                if names.isDropped(key.referencedTable, in: key.referencedSchema ?? table.database, isKept: false) {
+                    let reason = BlockedEdit.Reason.referencesDroppedTable(key.referencedTable)
+                    part.blocked.append(BlockedEdit(subject: .foreignKey(key.id), name: key.title, reason: reason))
+                    continue
+                }
                 let target = parent(of: key, in: table)
                 var keySpec = ForeignKeySpec(key)
                 keySpec.referencedTable = target.name
+                if target != table.plainRef {
+                    let schema = key.referencedSchema ?? table.database
+                    let referenced = key.pairs.map { names.column($0.referencedColumn, of: key.referencedTable, in: schema) }
+                    if let removed = referenced.firstIndex(of: nil) {
+                        let reason = BlockedEdit.Reason.usesRemovedColumn(key.pairs[removed].referencedColumn)
+                        part.blocked.append(BlockedEdit(subject: .foreignKey(key.id), name: key.title, reason: reason))
+                        continue
+                    }
+                    keySpec.pairs = zip(key.pairs, referenced).map { pair, now in
+                        ForeignKeyDesign.Pair(column: pair.column, referencedColumn: now ?? pair.referencedColumn)
+                    }
+                }
                 let primaryKey = byRef[target].map { Set($0.columns.filter(\.isPrimaryKey).map(\.name)) }
                 let isReady: Bool
                 if let primaryKey {
@@ -198,7 +275,7 @@ private struct Comparison {
         let indexes = compareIndexes()
         let keys = compareForeignKeys()
         return TableChanges(
-            droppedKeys: keys.dropped, droppedIndexes: indexes.dropped, droppedColumns: columns.dropped,
+            table: original.id, droppedKeys: keys.dropped, droppedIndexes: indexes.dropped, droppedColumns: columns.dropped,
             renamedParts: indexes.renamed + columns.renamed, alteredColumns: columns.altered, addedColumns: columns.added,
             createdIndexes: indexes.created, addedKeys: keys.added, blocked: blocked, rebuiltIndexes: indexes.rebuilt,
             convertedColumns: converted
@@ -357,10 +434,8 @@ private struct Comparison {
             let before = originals[index.id]
             let spec = IndexSpec(index)
             let beforeSpec = before.map(IndexSpec.init)
-            let references = spec.columns.map { reference($0, unchanged: spec.columns == beforeSpec?.columns) }
-            let isRedefined = beforeSpec.map {
-                references != $0.columns.map(originalReference) || spec.isUnique != $0.isUnique
-            } ?? true
+            let references = resolve(spec.columns, before: beforeSpec?.columns)
+            let isRedefined = differs(spec, from: beforeSpec)
             if let removed = removedColumn(in: references) {
                 block(subject, before?.name ?? index.name, .usesRemovedColumn(removed))
                 continue
@@ -416,6 +491,13 @@ private struct Comparison {
         return (dropped, ordered.map { .renameIndex(renamedTable, from: $0.from, to: $0.to) }, created, rebuilt)
     }
 
+    /// In more than its name.
+    private func differs(_ index: IndexSpec, from before: IndexSpec?) -> Bool {
+        guard let before else { return true }
+        let references = resolve(index.columns, before: before.columns)
+        return references != before.columns.map(originalReference) || index.isUnique != before.isUnique
+    }
+
     /// MySQL lists the primary key as an index of this name, which no other
     /// index can have (https://dev.mysql.com/doc/refman/8.4/en/create-table.html).
     private func isPrimaryKey(_ index: IndexSpec) -> Bool {
@@ -428,29 +510,23 @@ private struct Comparison {
     /// is dropped and added again under its name.
     private mutating func compareForeignKeys() -> (dropped: [SchemaChange], added: [SchemaChange]) {
         let originals = Dictionary(original.foreignKeys.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let isFixed = driver == .sqlite || driver == .libsql
+        let isFixed = !driver.changesForeignKeys
         var replaced: [SchemaChange] = []
         var added: [SchemaChange] = []
         for key in edited.foreignKeys {
             let subject = BlockedEdit.Subject.foreignKey(key.id)
             let before = originals[key.id]
-            let columns = references(key.pairs.map(\.column), before: before?.pairs.map(\.column))
-            let referenced = referencesItself(key)
-                ? references(key.pairs.map(\.referencedColumn), before: before?.pairs.map(\.referencedColumn))
-                : key.pairs.map { .unknown($0.referencedColumn) }
+            let (columns, referenced) = resolveColumns(of: key, before: before)
             if let removed = removedColumn(in: columns + referenced) {
                 block(subject, before?.title ?? key.title, .usesRemovedColumn(removed))
                 continue
             }
-            if let before {
-                let referencedBefore = before.pairs.map {
-                    referencesItself(before) ? originalReference($0.referencedColumn) : .unknown($0.referencedColumn)
-                }
-                let leadsToTheSame = referencedTable(key, before: before) == referencedTable(before, before: before)
-                    && referencedSchema(key) == referencedSchema(before) && referenced == referencedBefore
-                let hasSameRules = key.onDelete == before.onDelete && key.onUpdate == before.onUpdate
-                if leadsToTheSame, hasSameRules, columns == before.pairs.map({ originalReference($0.column) }) { continue }
+            let isKept = isTargetKept(key, before: before)
+            if names.isDropped(key.referencedTable, in: referencedSchema(key), isKept: isKept) {
+                block(subject, before?.title ?? key.title, .referencesDroppedTable(key.referencedTable))
+                continue
             }
+            if let before, isSame(key, as: before) { continue }
             if let before, let reason = isFixed ? .foreignKeyChanged : Self.obstacle(toReplacing: before) {
                 block(subject, before.title, reason)
             } else if !key.isComplete {
@@ -479,7 +555,32 @@ private struct Comparison {
         return (replaced + removed, added)
     }
 
-    private func references(_ names: [String], before: [String]?) -> [ColumnReference] {
+    /// The columns of a key, and those it refers to.
+    private func resolveColumns(
+        of key: ForeignKeyDesign, before: ForeignKeyDesign?
+    ) -> (columns: [ColumnReference], referenced: [ColumnReference]) {
+        let columns = resolve(key.pairs.map(\.column), before: before?.pairs.map(\.column))
+        guard referencesItself(key) else { return (columns, key.pairs.map { parentReference($0.referencedColumn, in: key) }) }
+        return (columns, resolve(key.pairs.map(\.referencedColumn), before: before?.pairs.map(\.referencedColumn)))
+    }
+
+    private func isSame(_ key: ForeignKeyDesign, as before: ForeignKeyDesign) -> Bool {
+        guard key.onDelete == before.onDelete, key.onUpdate == before.onUpdate, referencedSchema(key) == referencedSchema(before),
+              referencedTable(key, before: before) == referencedTable(before, before: before) else { return false }
+        let (columns, referenced) = resolveColumns(of: key, before: before)
+        let referencedBefore: [ColumnReference] = before.pairs.map {
+            referencesItself(before) ? originalReference($0.referencedColumn) : parentReference($0.referencedColumn, in: before)
+        }
+        return referenced == referencedBefore && columns == before.pairs.map { originalReference($0.column) }
+    }
+
+    /// A column of another table, which the same design can rename or remove.
+    private func parentReference(_ name: String, in key: ForeignKeyDesign) -> ColumnReference {
+        guard let now = names.column(name, of: key.referencedTable, in: referencedSchema(key)) else { return .removed(name) }
+        return .unknown(now)
+    }
+
+    private func resolve(_ names: [String], before: [String]?) -> [ColumnReference] {
         names.map { reference($0, unchanged: names == before) }
     }
 
@@ -494,11 +595,104 @@ private struct Comparison {
 
     /// The name the parent has once every change has run.
     private func referencedTable(_ key: ForeignKeyDesign, before: ForeignKeyDesign?) -> String {
-        let isKept = key.referencedTable == before?.referencedTable && key.referencedSchema == before?.referencedSchema
-        return names.after(key.referencedTable, in: referencedSchema(key), isKept: isKept)
+        names.after(key.referencedTable, in: referencedSchema(key), isKept: isTargetKept(key, before: before))
+    }
+
+    private func isTargetKept(_ key: ForeignKeyDesign, before: ForeignKeyDesign?) -> Bool {
+        key.referencedTable == before?.referencedTable && key.referencedSchema == before?.referencedSchema
     }
 
     private func referencedSchema(_ key: ForeignKeyDesign) -> String? { key.referencedSchema ?? original.database }
+
+    // MARK: What differs
+
+    /// The parts that somebody edited. An index that only loses a column with
+    /// the column itself is not one of them; the plan has it as blocked.
+    func edits() -> [DesignEdit] {
+        var edits: [DesignEdit] = []
+        if edited.name != original.name || edited.database != original.database {
+            edits.append(DesignEdit(subject: .table, kind: .changed, name: edited.name, formerName: original.name))
+        }
+        edits += differences(original.columns, edited.columns, { .column($0) }, name: \.name) { ColumnSpec($0) != ColumnSpec($1) }
+        edits += differences(original.indexes, edited.indexes, { .index($0) }, name: \.name) { before, after in
+            let (old, new) = (IndexSpec(before), IndexSpec(after))
+            return old != new && (old.name != new.name || differs(new, from: old))
+        }
+        edits += differences(original.foreignKeys, edited.foreignKeys, { .foreignKey($0) }, name: \.title) { before, after in
+            ForeignKeySpec(before) != ForeignKeySpec(after) && !isSame(after, as: before)
+        }
+        return edits
+    }
+
+    private func differences<Element: Identifiable>(
+        _ old: [Element], _ new: [Element], _ subject: (UUID) -> BlockedEdit.Subject, name: (Element) -> String,
+        isChanged: (_ before: Element, _ after: Element) -> Bool
+    ) -> [DesignEdit] where Element.ID == UUID {
+        let originals = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let kept = Set(new.map(\.id))
+        let present: [DesignEdit] = new.compactMap { element in
+            guard let before = originals[element.id] else {
+                return DesignEdit(subject: subject(element.id), kind: .added, name: name(element))
+            }
+            guard isChanged(before, element) else { return nil }
+            return DesignEdit(subject: subject(element.id), kind: .changed, name: name(element), formerName: name(before))
+        }
+        return present + old.filter { !kept.contains($0.id) }.map {
+            DesignEdit(subject: subject($0.id), kind: .removed, name: name($0))
+        }
+    }
+
+    /// The edited copy with the final names of its columns in its indexes and
+    /// keys, which keep the old ones while a column is renamed.
+    func settled() -> TableDesign {
+        var table = edited
+        let indexes = Dictionary(original.indexes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for place in table.indexes.indices {
+            let index = table.indexes[place]
+            table.indexes[place].columns = resolve(index.columns, before: indexes[index.id]?.columns).map(finalName)
+        }
+        let keys = Dictionary(original.foreignKeys.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for place in table.foreignKeys.indices {
+            let key = table.foreignKeys[place]
+            let (columns, referenced) = resolveColumns(of: key, before: keys[key.id])
+            table.foreignKeys[place].pairs = zip(columns, referenced).map {
+                ForeignKeyDesign.Pair(column: finalName($0), referencedColumn: finalName($1))
+            }
+        }
+        return table
+    }
+}
+
+extension DesignEditDiff {
+    /// What somebody edited, by the id of each table. A new table is one edit,
+    /// whatever it has, and so is one that is removed. It says the same as
+    /// `plan`: a design without edits has neither changes nor blocked edits.
+    public static func edits(original: SchemaDesign, edited: SchemaDesign, driver: DriverID) -> [UUID: [DesignEdit]] {
+        let originals = Dictionary(original.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let names = DesignNames(original: original, edited: edited)
+        var edits: [UUID: [DesignEdit]] = [:]
+        for table in edited.tables where !edited.dropped.contains(table.id) {
+            let found = originals[table.id].map { Comparison(original: $0, edited: table, driver: driver, names: names).edits() }
+            let all = found ?? [DesignEdit(subject: .table, kind: .added, name: table.name)]
+            if !all.isEmpty { edits[table.id] = all }
+        }
+        for table in original.tables where edited.dropped.contains(table.id) {
+            edits[table.id] = [DesignEdit(subject: .table, kind: .removed, name: table.name)]
+        }
+        return edits
+    }
+
+    /// `edited` with the final names of its columns wherever one is named.
+    static func settled(_ edited: TableDesign, from original: TableDesign, driver: DriverID) -> TableDesign {
+        let names = DesignNames(original: SchemaDesign(tables: [original]), edited: SchemaDesign(tables: [edited]))
+        return Comparison(original: original, edited: edited, driver: driver, names: names).settled()
+    }
+}
+
+extension DriverID {
+    /// Whether the engine adds and drops keys of a table that exists. SQLite
+    /// does not (https://www.sqlite.org/foreignkeys.html#fk_schemacommands).
+    public var changesForeignKeys: Bool { self != .sqlite && self != .libsql }
 }
 
 extension ForeignKeyDesign {
