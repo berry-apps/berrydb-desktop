@@ -323,6 +323,13 @@ extension TableDesign {
         from original: TableDesign, onto current: TableDesign, driver: DriverID
     ) -> (original: TableDesign, design: TableDesign) {
         let now = Self.adopt(current, original: original, edited: self)
+        return (now, carried(from: original, onto: now, driver: driver))
+    }
+
+    /// The edits between `original` and this copy of it, made on `now`, whose
+    /// elements have the ids of this design where they are the same ones.
+    /// Nothing is matched by name.
+    public func carried(from original: TableDesign, onto now: TableDesign, driver: DriverID) -> TableDesign {
         let mine = DesignEditDiff.settled(self, from: original, driver: driver)
         var design = now
         if name != original.name { design.name = name }
@@ -366,7 +373,7 @@ extension TableDesign {
         }
         let settledKeys = Set(now.foreignKeys.map(\.id))
         design.foreignKeys.removeAll { !settledKeys.contains($0.id) && !gone.isDisjoint(with: $0.pairs.map(\.column)) }
-        return (now, design)
+        return design
     }
 
     /// `current` with the ids that its elements have in `original` or, for one

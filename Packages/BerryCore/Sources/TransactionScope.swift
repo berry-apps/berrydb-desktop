@@ -189,7 +189,9 @@ public enum TransactionScope {
     /// the run waits for its turn.
     ///
     /// With `namesFailure` a failure after which nothing stays applied is an
-    /// `UndoneApplyError`, which says which statement it was.
+    /// `UndoneApplyError`, which says which statement it was, and one after
+    /// the last statement whose outcome is not known an
+    /// `UnconfirmedApplyError`.
     @discardableResult
     public static func run(
         _ statements: [String], on session: Session, changesSchema: Bool = false, joinsOnly: Bool = false,
@@ -202,17 +204,26 @@ public enum TransactionScope {
             changesSchema: changesSchema, authorization: approval, work: changesSchema ? .schemaChange : .edits
         )
         options.joinsOnly = joinsOnly
-        let outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
-            try await check?()
-            for (index, sql) in statements.enumerated() {
-                do {
-                    try await runner.run(sql)
-                } catch {
-                    return (error, .rollback)
+        let ranAll = OSAllocatedUnfairLock(initialState: false)
+        let outcome: Outcome<(any Error)?>
+        do {
+            outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
+                try await check?()
+                for (index, sql) in statements.enumerated() {
+                    do {
+                        try await runner.run(sql)
+                    } catch {
+                        return (error, .rollback)
+                    }
+                    if let onSaved, await !runner.isAtomic { await onSaved(index + 1) }
                 }
-                if let onSaved, await !runner.isAtomic { await onSaved(index + 1) }
+                ranAll.withLock { $0 = true }
+                return (nil, .commit)
             }
-            return (nil, .commit)
+        } catch {
+            let isUnconfirmed = ranAll.withLock { $0 } && session.mayHaveApplied(error)
+            if namesFailure, isUnconfirmed { throw UnconfirmedApplyError(cause: error, total: statements.count) }
+            throw error
         }
         guard let error = outcome.value else { return statements.count }
         guard let failure = outcome.failures.first, outcome.kept > 0 || namesFailure else { throw error }

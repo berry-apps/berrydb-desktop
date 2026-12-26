@@ -258,6 +258,28 @@ struct TransactionScopeTests {
         #expect(error.localizedDescription.contains("refused"))
     }
 
+    /// The connection went while the server was to save them.
+    @Test func aCommitWithoutAnAnswerIsUnconfirmed() async throws {
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres), .fails("COMMIT", with: DriverError.connectionLost("reset"))]
+        )
+        let session = session(.postgres, PostgresDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let error = try await #require(throws: UnconfirmedApplyError.self) {
+            try await TransactionScope.run(["ALTER TABLE t ADD a INT"], on: session, changesSchema: true, namesFailure: true)
+        }
+        #expect(error.total == 1)
+
+        // Before the last statement ran, the connection takes them with it.
+        await #expect(throws: DriverError.self) {
+            try await TransactionScope.run(
+                ["ALTER TABLE t ADD a INT"], on: session, changesSchema: true, namesFailure: true,
+                check: { throw DriverError.connectionLost("reset") }
+            )
+        }
+    }
+
     /// Either half missing leaves the statements on their own: a driver that
     /// reports no transactions, or a dialect that spells none.
     @Test(arguments: [false, true])

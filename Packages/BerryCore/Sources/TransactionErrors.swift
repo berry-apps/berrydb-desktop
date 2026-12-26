@@ -71,6 +71,16 @@ public struct UndoneApplyError: LocalizedError, Sendable {
     public var errorDescription: String? { failedAt.message }
 }
 
+/// Every statement ran, and the answer to what makes them permanent did not
+/// come, so nobody knows whether they are applied. Thrown only where the
+/// caller asked for it with `namesFailure`.
+public struct UnconfirmedApplyError: LocalizedError, Sendable {
+    public let cause: any Error
+    public let total: Int
+
+    public var errorDescription: String? { cause.localizedDescription }
+}
+
 /// A statement that opens or ends a transaction was given to a scope that
 /// holds one. It was not sent: a COMMIT would have saved half of the run,
 /// and a ROLLBACK would have undone statements already reported as run.
