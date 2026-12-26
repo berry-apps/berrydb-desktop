@@ -533,8 +533,7 @@ struct UnsavedWorkQuestionTests {
             _ = try await makeUnsavedWork(in: fixture)
             let session = try #require(workspace.session)
             #expect(await workspace.transaction.begin(session: session))
-            let designer = try #require(workspace.activeTabID)
-            workspace.detachTab(designer)
+            let designer = workspace.detachTab(try #require(workspace.activeTabID))
             #expect(workspace.unsavedWork(before: .closingWindow).items == Array(Self.expected.dropLast()))
 
             workspace.closeWorkspace()

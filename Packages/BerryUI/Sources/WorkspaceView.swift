@@ -2535,8 +2535,8 @@ public struct WorkspaceView: View {
             // window (singleton chrome).
             if case .tool = tab {} else {
                 Button(L("Move to New Window")) {
-                    viewModel.detachTab(tab.id)
-                    openWindow(id: "detached-tab", value: viewModel.windowID(of: tab.id))
+                    let window = viewModel.detachTab(tab.id)
+                    openWindow(id: "detached-tab", value: window)
                 }
                 Divider()
             }

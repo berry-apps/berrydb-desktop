@@ -124,13 +124,14 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .table(let state): Self.tableID(of: state.object)
         case .editor(let document): "editor:\(document.id.uuidString)"
         case .tool(let kind): "tool:\(kind.rawValue)"
-        case .alterTable(let draft): draft.createsTable ? "newTable:\(draft.original.id)" : Self.alterID(of: draft.original)
+        case .alterTable(let draft):
+            draft.windowID ?? (draft.createsTable ? "newTable:\(draft.original.id)" : Self.alterID(of: draft.original))
         case .collection(let state): "collection:\(state.ref.id)"
         case .mongoShell(let state): "mongoShell:\(state.id.uuidString)"
         case .qdrantQuery(let state): "qdrantQuery:\(state.id.uuidString)"
         case .elasticsearchQuery(let state): "elasticsearchQuery:\(state.id.uuidString)"
         case .mermaidDiagram(let state): "mermaidDiagram:\(state.id.uuidString)"
-        case .diagram(let state): Self.diagramID(of: state.subject)
+        case .diagram(let state): state.windowID ?? Self.diagramID(of: state.subject)
         case .object(let state): Self.objectID(of: state.object)
         case .chart(let state): "chart:\(state.id.uuidString)"
         }
@@ -3368,9 +3369,10 @@ public final class WorkspaceViewModel {
     }
 
     /// The grids, diagrams and details of a renamed table go on under its new
-    /// name. A grid or details in a window of its own close. A diagram keeps
-    /// its window, with the review that is open in it: when it is the last one
-    /// of its database, the changes that are still planned would go with it.
+    /// name. A window of its own finds a grid or details by the old one, so
+    /// that one closes. A diagram keeps its window, with the review that is
+    /// open in it: when it is the last one of its database, the changes that
+    /// are still planned would go with it.
     ///
     /// The changes are followed in their order, in which each new name was
     /// free on the server. A tab that still has such a name shows a table
@@ -3411,13 +3413,14 @@ public final class WorkspaceViewModel {
                     closeDetachedTab(tab.id)
                     continue
                 }
-                closeWherever(isDiagram ? WorkspaceTab.diagramID(of: .table(object)) : renamed.id)
+                // The ID of a window stays, so there no other has to go.
+                if !hasOwnWindow { closeWherever(isDiagram ? WorkspaceTab.diagramID(of: .table(object)) : renamed.id) }
                 guard let place = tabs.firstIndex(where: { $0.id == tab.id }) else { continue }
                 let oldID = tab.id
                 if case .diagram(let state) = renamed { state.load(.table(object)) }
                 if case .table(let grid) = renamed { grid.load(session: session, catalog: catalog) }
                 tabs[place] = renamed
-                if hasOwnWindow { keepWindow(of: oldID, for: renamed.id) } else { renameTab(oldID, to: renamed.id) }
+                renameTab(oldID, to: renamed.id)
             }
         }
     }
@@ -3426,7 +3429,7 @@ public final class WorkspaceViewModel {
     func moveDesigner(of draft: TableDesignDraft, to next: TableDesignDraft) {
         let (former, tab) = (WorkspaceTab.alterTable(draft).id, WorkspaceTab.alterTable(next))
         guard hasDesigner(of: draft), let place = tabs.firstIndex(where: { $0.id == former }) else { return }
-        if detachedTabIDs.contains(former) { return closeDetachedTab(former) }
+        next.windowID = draft.windowID
         tabs[place] = tab
         renameTab(former, to: tab.id)
     }
@@ -4336,30 +4339,6 @@ public final class WorkspaceViewModel {
     /// Tabs currently living in their own window — still in `tabs` (their
     /// documents stay alive) but in no pane.
     public private(set) var detachedTabIDs: Set<String> = []
-    /// The tabs of the windows that were opened under another ID than their
-    /// tab has now, by the ID of the window.
-    private var tabsOfWindows: [String: String] = [:]
-
-    /// The tab that a window of its own shows.
-    func tabID(ofWindow id: String) -> String { tabsOfWindows[id] ?? id }
-
-    /// The ID of the window for a tab that is in none of the panes.
-    func windowID(of tabID: String) -> String {
-        if let window = tabsOfWindows.first(where: { $0.value == tabID })?.key { return window }
-        guard tabsOfWindows[tabID] != nil else { return tabID }
-        // The window with this ID goes on with another tab.
-        let window = "\(tabID)#\(UUID().uuidString)"
-        tabsOfWindows[window] = tabID
-        return window
-    }
-
-    /// The tab in a window of its own is found by `next` from now on.
-    private func keepWindow(of tabID: String, for next: String) {
-        let window = windowID(of: tabID)
-        detachedTabIDs.remove(tabID)
-        detachedTabIDs.insert(next)
-        tabsOfWindows[window] = window == next ? nil : next
-    }
 
     /// What the diagrams and the designers of a connection plan for the tables
     /// of each of its databases. It outlives the tabs when the connection is
@@ -4389,7 +4368,7 @@ public final class WorkspaceViewModel {
     /// its own.
     private func showsInWindowOfItsOwn(_ id: String) -> Bool {
         if detachedTabIDs.contains(id) {
-            showDetachedTab?(windowID(of: id))
+            showDetachedTab?(id)
             return true
         }
         guard let openingTabID else { return false }
@@ -4403,9 +4382,8 @@ public final class WorkspaceViewModel {
             window?.makeKeyAndOrderFront(nil)
             return false
         }
-        detachTab(id)
-        let window = windowID(of: id)
-        detachedWindows.open(window, beside: windowID(of: openingTabID))
+        let window = detachTab(id)
+        detachedWindows.open(window, beside: openingTabID)
         showDetachedTab?(window)
         return true
     }
@@ -4428,19 +4406,33 @@ public final class WorkspaceViewModel {
 
     /// Move a tab out of its pane into an independent window. The caller opens
     /// the window; the document keeps running against the shared session.
-    public func detachTab(_ tabID: String) {
+    ///
+    /// - Returns: the ID that the tab has from now on, for the window. That of
+    ///   a diagram or a designer no longer has the name of the table in it: a
+    ///   rename would otherwise take the window away, with the review that is
+    ///   open in it and the changes that are still planned.
+    @discardableResult
+    public func detachTab(_ tabID: String) -> String {
         for gi in groups.indices {
             removeTab(tabID, fromGroupAt: gi)
         }
         pruneEmptyGroups()
-        detachedTabIDs.insert(tabID)
+        let window = "window:\(UUID().uuidString)"
+        switch tab(for: tabID) {
+        case .diagram(let state)?: state.windowID = window
+        case .alterTable(let draft)?: draft.windowID = window
+        default:
+            detachedTabIDs.insert(tabID)
+            return tabID
+        }
+        detachedTabIDs.insert(window)
+        return window
     }
 
     /// The detached window closed → the tab is gone for real (same as closing
     /// it in a pane).
     public func closeDetachedTab(_ tabID: String) {
         guard detachedTabIDs.remove(tabID) != nil else { return }
-        tabsOfWindows = tabsOfWindows.filter { $0.value != tabID }
         if !groups.contains(where: { $0.tabIDs.contains(tabID) }) {
             disposeTab(tabID)
         }
@@ -4460,6 +4452,8 @@ public final class WorkspaceViewModel {
 
     /// The designer of a draft, which a diagram can have changed too.
     func showDesigner(_ draft: TableDesignDraft) {
+        // It can have had a window that is closed by now.
+        if !hasDesigner(of: draft) { draft.windowID = nil }
         let tab = WorkspaceTab.alterTable(draft)
         if !tabs.contains(where: { $0.id == tab.id }) { tabs.append(tab) }
         activeTabID = tab.id

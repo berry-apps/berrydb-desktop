@@ -382,9 +382,15 @@ struct PlanAfterFailureTests {
         vm.disconnect()
     }
 
-    /// The last diagram lists what is still planned, so it keeps its window
-    /// under the new name of its table, also beside a table that takes the
-    /// old one.
+    // MARK: Windows of their own
+
+    private func diagram(_ tab: WorkspaceTab?) throws -> DiagramTabState {
+        guard case .diagram(let state)? = tab else { throw DriverError.notConnected }
+        return state
+    }
+
+    /// The last diagram lists what is still planned and shows the review, so
+    /// it keeps its window, also beside a table that takes the old name.
     @Test(arguments: [false, true])
     func theWindowOfADiagramKeepsTheRestOfThePlan(takesName: Bool) async throws {
         let (first, second, third) = (Server.table("a", ["x"]), Server.table("b", ["y"]), Server.table("d"))
@@ -394,10 +400,9 @@ struct PlanAfterFailureTests {
         var windows: [String] = []
         for name in takesName ? ["a", "b"] : ["a"] {
             vm.openDiagram(.table(object(name)))
-            windows.append(try #require(vm.activeTabID))
+            windows.append(vm.detachTab(try #require(vm.activeTabID)))
         }
-        let shown = vm.tabs
-        for window in windows { vm.detachTab(window) }
+        let shown = try vm.tabs.map { try diagram($0) }
         let edits = try await plan(for: takesName ? ["a", "b", "d"] : ["a", "d"], in: vm)
         edits.change { edited, _ in
             edited.tables[0].name = "c"
@@ -406,30 +411,73 @@ struct PlanAfterFailureTests {
         }
         let review = try await run(edits, in: vm)
 
-        #expect(review.isPartlyApplied)
+        #expect(review.isPartlyApplied && review.partialNote != nil)
         #expect(edits.tables.map(\.name) == ["d"])
         #expect(vm.plannedSchema(in: nil) === edits)
-        let now = (takesName ? ["c", "a"] : ["c"]).map { WorkspaceTab.diagramID(of: .table(object($0))) }
-        #expect(vm.tabs.map(\.id) == now)
-        #expect(vm.detachedTabIDs == Set(now) && vm.groups.isEmpty)
-        #expect(windows.map { vm.tabID(ofWindow: $0) } == now)
-        #expect(now.map { vm.windowID(of: $0) } == windows)
-        for (tab, earlier) in zip(vm.tabs, shown) {
-            guard case .diagram(let state) = tab, case .diagram(let known) = earlier else { Issue.record("no diagram"); return }
-            #expect(state === known)
-        }
+        #expect(vm.tabs.map(\.id) == windows)
+        #expect(vm.detachedTabIDs == Set(windows) && vm.groups.isEmpty)
+        let left = try vm.tabs.map { try diagram($0) }
+        #expect(left.map { ObjectIdentifier($0) } == shown.map { ObjectIdentifier($0) })
+        let names = (takesName ? ["c", "a"] : ["c"]).map { WorkspaceTab.diagramID(of: .table(object($0))) }
+        #expect(left.map { WorkspaceTab.diagramID(of: $0.subject) } == names)
 
-        // The window of the first diagram has the ID that a new one of `a`
-        // would get.
-        if !takesName {
-            vm.openDiagram(.table(object("a")))
-            let window = vm.windowID(of: windows[0])
-            #expect(window != windows[0] && vm.tabID(ofWindow: window) == windows[0])
+        // The sidebar still finds it, by the new name.
+        var opened: [String] = []
+        vm.showDetachedTab = { opened.append($0) }
+        vm.openDiagram(.table(object("c")))
+        #expect(opened == [windows[0]] && vm.tabs.count == windows.count)
+
+        for window in windows {
+            #expect(edits.hasEdits)
+            vm.closeDetachedTab(window)
         }
-        for tab in now { vm.closeDetachedTab(tab) }
-        // The plan goes with the last diagram, and not before.
-        #expect(edits.hasEdits == !takesName)
-        #expect(windows.map { vm.tabID(ofWindow: $0) } == windows)
+        #expect(!edits.hasEdits && vm.tabs.isEmpty)
+        vm.disconnect()
+    }
+
+    /// Another designer renames the table, and that succeeds.
+    @Test func theWindowOfADiagramKeepsThePlanOfAnotherTable() async throws {
+        let (table, other) = (Server.table("a", ["x"]), Server.table("d"))
+        let vm = try await Server([[table, other], [Server.table("c", ["x"]), other]]).workspace()
+        vm.openDiagram(.table(object("a")))
+        let window = vm.detachTab(try #require(vm.activeTabID))
+        let edits = try await plan(for: ["d"], in: vm)
+        edits.change { edited, _ in edited.tables[0].columns.append(ColumnDesign(name: "z", type: "integer")) }
+
+        let original = try #require(await vm.tableDesign(of: object("a")))
+        var renamed = original
+        renamed.name = "c"
+        let review = try #require(vm.reviewAlteration(original: original, edited: renamed) {})
+        await review.commit()?.value
+        #expect(review.error == nil)
+        #expect(edits.tables.map(\.name) == ["d"])
+        #expect(vm.tabs.map(\.id) == [window])
+        #expect(try diagram(vm.tabs.first).subject == .table(object("c")))
+        vm.disconnect()
+    }
+
+    /// The designer of a renamed table shows the review and its error too.
+    @Test func theWindowOfADesignerStaysAfterARename() async throws {
+        let (table, other) = (Server.table("a", ["x"]), Server.table("d"))
+        let server = Server([[table, other], [Server.table("c", ["x"]), other]], failure: .init(statement: 2))
+        let vm = try await server.workspace()
+        let edits = try await plan(for: ["a", "d"], in: vm)
+        let draft = edits.drafts[0]
+        vm.showDesigner(draft)
+        let window = vm.detachTab(try #require(vm.activeTabID))
+        edits.change { edited, _ in
+            edited.tables[0].name = "c"
+            edited.tables[1].columns.append(ColumnDesign(name: "z", type: "integer"))
+        }
+        let review = try await run(edits, in: vm)
+        #expect(review.isPartlyApplied)
+        #expect(vm.tabs.map(\.id) == [window] && vm.detachedTabIDs == [window])
+        #expect(vm.hasDesigner(of: draft) && draft.original.name == "c")
+
+        // Opened again it is an ordinary tab, whose ID has the name.
+        vm.closeDetachedTab(window)
+        vm.showDesigner(draft)
+        #expect(vm.tabs.map(\.id) == [WorkspaceTab.alterID(of: draft.original)])
         vm.disconnect()
     }
 

@@ -51,6 +51,9 @@ public final class DiagramTabState {
     /// The new tables that were planned on this diagram. No key need join
     /// them to its other tables.
     @ObservationIgnored var madeTables: Set<UUID> = []
+    /// The ID of the tab in a window of its own, which finds it by that
+    /// whatever its table is called later.
+    @ObservationIgnored var windowID: String?
     private(set) var showsProgress = false
     /// Says why the diagram could not be read again, or no tables added. The
     /// one from before stays.

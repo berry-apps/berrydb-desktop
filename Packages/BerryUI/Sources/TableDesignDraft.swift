@@ -20,6 +20,9 @@ public final class TableDesignDraft {
     /// Whether a diagram changed the design. Its edits are not lost with the
     /// designer then.
     var isHeldByDiagram = false
+    /// The ID of the designer's tab in a window of its own, which finds it by
+    /// that whatever the table is called later.
+    @ObservationIgnored var windowID: String?
 
     /// Whether `original` is what the statements of the app made of the table,
     /// and not yet a reading of it.

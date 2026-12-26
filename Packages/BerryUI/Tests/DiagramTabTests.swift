@@ -137,14 +137,14 @@ struct DiagramTabTests {
         let tab = try #require(vm.activeTabID)
         try await within { await server.waitUntilIgnoring() }
 
-        vm.detachTab(tab)
+        let window = vm.detachTab(tab)
         vm.closeWorkspace()
         server.answer()
         try await wait { state.reading != nil }
         #expect(state.reading?.interruption == nil)
         #expect(!server.reads.contains(.close))
 
-        vm.closeDetachedTab(tab)
+        vm.closeDetachedTab(window)
         try await within { await server.waitUntil { $0.contains { $0.connection == 1 && $0.call == .close } } }
     }
 

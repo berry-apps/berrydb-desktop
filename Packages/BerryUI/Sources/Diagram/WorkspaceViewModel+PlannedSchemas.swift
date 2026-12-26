@@ -153,7 +153,7 @@ extension WorkspaceViewModel {
             followServer(known, for: key)
             for diagram in known.diagrams {
                 if case .saved(let id, _, _, _) = diagram.subject { openSavedDiagram(id) } else { openDiagram(diagram.subject) }
-                if case .diagram(let state)? = tab(for: WorkspaceTab.diagramID(of: diagram.subject)) { state.madeTables = diagram.made }
+                shownDiagram(WorkspaceTab.diagramID(of: diagram.subject))?.madeTables = diagram.made
             }
             known.diagrams = []
         }
@@ -424,7 +424,10 @@ extension WorkspaceViewModel {
         // (https://www.postgresql.org/docs/current/tutorial-transactions.html).
         if !isListed, edits.driver == .postgres, transaction.isActive { return nil }
         do {
-            var design = try await catalog.tableDesign(TableRef(database: table.database, name: table.name, catalog: edits.database))
+            let ref = TableRef(database: table.database, name: table.name, catalog: edits.database)
+            // As for the designer: what the server refuses to tell must not
+            // cost the open transaction.
+            var design = try await catalog.keepingTransaction { try await catalog.tableDesign(ref) }
             design.catalog = edits.database
             // The other engines answer with no column.
             return design.columns.isEmpty ? nil : design
@@ -437,25 +440,22 @@ extension WorkspaceViewModel {
     }
 
     func rebase(_ draft: TableDesignDraft, onto current: TableDesign, in edits: SchemaEdits) {
-        keepingDesigner(of: draft, for: current) { edits.rebase(draft, onto: current) }
+        keepingDesigner(of: draft) { edits.rebase(draft, onto: current) }
     }
 
     private func advance(_ draft: TableDesignDraft, to now: TableDesign, in edits: SchemaEdits) {
         var now = now
         now.catalog = draft.original.catalog
-        keepingDesigner(of: draft, for: now) { edits.advance(draft, to: now) }
+        keepingDesigner(of: draft) { edits.advance(draft, to: now) }
     }
 
-    /// The id of a designer's tab has the name of its table, which `body`
-    /// changes to that of `next`.
-    private func keepingDesigner(of draft: TableDesignDraft, for next: TableDesign, _ body: () -> Void) {
+    /// The id of a designer's tab in a pane has the name of its table, which
+    /// `body` can change.
+    private func keepingDesigner(of draft: TableDesignDraft, _ body: () -> Void) {
         guard hasDesigner(of: draft) else { return body() }
-        let (former, id) = (WorkspaceTab.alterTable(draft).id, WorkspaceTab.alterID(of: next))
-        if id != former, detachedTabIDs.contains(former) {
-            draft.isHeldByDiagram = true
-            closeDetachedTab(former)
-        }
+        let former = WorkspaceTab.alterTable(draft).id
         body()
+        let id = WorkspaceTab.alterTable(draft).id
         if id != former { renameTab(former, to: id) }
     }
 

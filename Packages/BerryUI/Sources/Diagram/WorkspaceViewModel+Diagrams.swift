@@ -76,8 +76,7 @@ extension WorkspaceViewModel {
     ///   a diagram that is not of a statement.
     func openDiagram(_ subject: DiagramSubject, withoutNames names: [String]? = nil) {
         guard let session else { return }
-        let id = WorkspaceTab.diagramID(of: subject)
-        if case .diagram(let state)? = tab(for: id) {
+        if let state = shownDiagram(WorkspaceTab.diagramID(of: subject)) {
             // The overview was read again, and the group has other tables.
             if let names {
                 state.load(subject, without: names)
@@ -85,7 +84,7 @@ extension WorkspaceViewModel {
                 state.load(subject)
             }
             state.wantsFocus = true
-            activeTabID = id
+            activeTabID = WorkspaceTab.diagram(state).id
             return
         }
         guard let loader = makeDiagramLoader(for: subject) else { return }
@@ -178,6 +177,13 @@ extension WorkspaceViewModel {
         objects.first {
             $0.kind.isRelational && $0.catalog == root.catalog && DiagramNodeID(DiagramModelBuilder.ref(of: $0)) == id
         }
+    }
+
+    /// The open diagram that `WorkspaceTab.diagramID` names, also one in a
+    /// window of its own, whose tab has another ID.
+    func shownDiagram(_ id: String) -> DiagramTabState? {
+        for case .diagram(let state) in tabs where WorkspaceTab.diagramID(of: state.subject) == id { return state }
+        return nil
     }
 
     func closeDiagram(_ state: DiagramTabState) {
