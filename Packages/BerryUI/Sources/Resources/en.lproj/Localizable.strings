@@ -42,6 +42,7 @@
 "Unlocking the SSH key…" = "Unlocking the SSH key…";
 "Loading…" = "Loading…";
 "%lld rows" = "%lld rows";
+"1 row" = "1 row";
 "Stopped." = "Stopped.";
 "Stopped. The statement was not carried out." = "Stopped. The statement was not carried out.";
 "Stopped. Check the data before running it again: the statement may have been carried out." = "Stopped. Check the data before running it again: the statement may have been carried out.";
@@ -660,6 +661,7 @@
 "Depended on by" = "Depended on by";
 "Blast radius" = "Blast radius";
 "References no other tables." = "References no other tables.";
+"The server does not say which table a foreign key refers to. It may be missing here." = "The server does not say which table a foreign key refers to. It may be missing here.";
 "No table or view refers to this one." = "No table or view refers to this one.";
 "Reads none of the listed tables and views." = "Reads none of the listed tables and views.";
 "Dependencies not known" = "Dependencies not known";
@@ -684,7 +686,10 @@
 /* Time Machine Timeline */
 "Time Machine" = "Time Machine";
 "Schema change history" = "Schema change history";
-"%lld added · %lld changed · %lld removed" = "%lld added · %lld changed · %lld removed";
+"%lld added" = "%lld added";
+"%lld changed" = "%lld changed";
+"%lld removed" = "%lld removed";
+"Changes not counted" = "Changes not counted";
 "Pick a date to see what changed." = "Pick a date to see what changed.";
 "Table added" = "Table added";
 "Table changed" = "Table changed";

@@ -278,13 +278,19 @@ extension SchemaChangeRecord {
 /// was added, changed or removed, so the difference never rests on a colour,
 /// and `spoken` gives VoiceOver the old and the new value in one sentence.
 enum SchemaChangeText {
-    static func symbol(_ kind: SchemaChangeKind?) -> String {
+    static func symbol(_ kind: SchemaChangeKind) -> String {
         switch kind {
         case .added: "plus.circle"
         case .removed: "minus.circle"
         case .changed: "pencil.circle"
-        case nil: "circle"
         }
+    }
+
+    /// What happened to the object, or its kind when only its foreign keys or
+    /// rules changed.
+    static func icon(of group: SchemaChangeGroup) -> String {
+        if let change = group.change { return symbol(change) }
+        return group.id.kind == "view" ? "rectangle.on.rectangle" : "tablecells"
     }
 
     /// The object's kind with what happened to it: a view is called a view.
@@ -408,12 +414,18 @@ enum SchemaChangeText {
         return parts.joined(separator: ". ")
     }
 
-    /// What a recorded change counted. A change of foreign keys alone would
-    /// read as nothing without the last two parts. The first record of a
+    /// What a recorded change counted, without what it has none of. The first record of a
     /// connection counts what was there, since nothing of it was added then.
     static func summary(of mark: SchemaChangeRecord, isFirstRecord: Bool = false) -> String {
         if isFirstRecord { return L("First recorded check: \(mark.added) objects") }
-        return joined([L("\(mark.added) added · \(mark.changed) changed · \(mark.removed) removed")], keysOf: mark)
+        var changes: [String] = []
+        if mark.added > 0 { changes.append(L("\(mark.added) added")) }
+        if mark.changed > 0 { changes.append(L("\(mark.changed) changed")) }
+        if mark.removed > 0 { changes.append(L("\(mark.removed) removed")) }
+        let text = joined(changes, keysOf: mark)
+        // The counts are written at the end of a check. One that the app did
+        // not live to finish has none.
+        return text.isEmpty ? L("Changes not counted") : text
     }
 
     /// What a recorded change did to one table or view: `mark` counts it alone.

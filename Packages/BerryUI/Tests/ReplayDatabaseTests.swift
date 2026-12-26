@@ -97,6 +97,11 @@ struct ReplayDatabaseTests {
         #expect(entries.map(\.sql) == ["SELECT 1"] && entries.map(\.databaseName) == [nil])
         #expect(runs.count == 1 && runs[0].databaseName == nil && runs[0].isDatabaseKnown == nil)
     }
+
+    @Test func oneRowIsNotSeveral() {
+        #expect(HistoryView.rows(1) == "1 row")
+        #expect(HistoryView.rows(0) == "0 rows" && HistoryView.rows(12) == "12 rows")
+    }
 }
 
 @MainActor

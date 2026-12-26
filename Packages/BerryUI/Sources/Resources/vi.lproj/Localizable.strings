@@ -42,6 +42,7 @@
 "Unlocking the SSH key…" = "Đang mở khóa SSH…";
 "Loading…" = "Đang tải…";
 "%lld rows" = "%lld dòng";
+"1 row" = "1 dòng";
 "Stopped." = "Đã dừng.";
 "Stopped. The statement was not carried out." = "Đã dừng. Câu lệnh chưa được thực hiện.";
 "Stopped. Check the data before running it again: the statement may have been carried out." = "Đã dừng. Hãy kiểm tra dữ liệu trước khi chạy lại: câu lệnh có thể đã được thực hiện.";
@@ -660,6 +661,7 @@
 "Depended on by" = "Được phụ thuộc bởi";
 "Blast radius" = "Phạm vi ảnh hưởng";
 "References no other tables." = "Không tham chiếu bảng nào khác.";
+"The server does not say which table a foreign key refers to. It may be missing here." = "Máy chủ không cho biết một khoá ngoại tham chiếu đến bảng nào. Bảng đó có thể thiếu ở đây.";
 "No table or view refers to this one." = "Không bảng hay view nào dùng đến mục này.";
 "Reads none of the listed tables and views." = "Không đọc bảng hay view nào trong danh sách.";
 "Dependencies not known" = "Chưa biết quan hệ phụ thuộc";
@@ -684,7 +686,10 @@
 /* Time Machine Timeline */
 "Time Machine" = "Time Machine";
 "Schema change history" = "Lịch sử thay đổi schema";
-"%lld added · %lld changed · %lld removed" = "%lld thêm · %lld thay đổi · %lld xóa";
+"%lld added" = "%lld thêm";
+"%lld changed" = "%lld thay đổi";
+"%lld removed" = "%lld xóa";
+"Changes not counted" = "Chưa đếm các thay đổi";
 "Pick a date to see what changed." = "Chọn một ngày để xem điều gì đã thay đổi.";
 "Table added" = "Bảng được thêm";
 "Table changed" = "Bảng thay đổi";

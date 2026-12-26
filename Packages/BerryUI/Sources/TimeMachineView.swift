@@ -276,7 +276,7 @@ struct TimeMachineView: View {
                     Text(group.id.qualifiedName).font(.subheadline.weight(.semibold)).textSelection(.enabled)
                     Text(SchemaChangeText.caption(of: group)).font(.caption).foregroundStyle(.secondary)
                 } icon: {
-                    Image(systemName: SchemaChangeText.symbol(group.change)).foregroundStyle(tint(group.change))
+                    Image(systemName: SchemaChangeText.icon(of: group)).foregroundStyle(tint(group.change))
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)

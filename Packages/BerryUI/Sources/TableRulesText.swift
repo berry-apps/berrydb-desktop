@@ -21,8 +21,11 @@ struct TableRulesText: Equatable {
 
     let sections: [Section]
     let notes: [String]
+    /// Whether the server did not give the table of a foreign key.
+    let hidesTarget: Bool
 
     init(_ rules: TableRules) {
+        hidesTarget = rules.foreignKeys.contains { $0.referencedTable == nil }
         typealias Entry = (title: String, text: String, notes: [String])
         func section(_ title: String, _ symbol: String, _ entries: [Entry]) -> Section? {
             guard !entries.isEmpty else { return nil }

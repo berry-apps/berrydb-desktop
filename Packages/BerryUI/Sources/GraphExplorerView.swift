@@ -131,7 +131,7 @@ struct GraphExplorerView: View {
                     label(overview.object).font(.title3.weight(.semibold))
                     group(L("Depends on"), systemImage: "arrow.up.right", overview.dependsOn,
                           empty: overview.object.isView ? L("Reads none of the listed tables and views.") : L("References no other tables."),
-                          notKnown: overview.sourcesKnown ? nil : L("It could not be read which tables this view uses."))
+                          notKnown: targetsNotKnown(overview, shown.rules))
                     group(L("Depended on by"), systemImage: "arrow.down.left", overview.dependents,
                           empty: L("No table or view refers to this one."), notKnown: viewsNotKnown(overview))
                     group(L("Blast radius"), systemImage: "burst",
@@ -154,6 +154,14 @@ struct GraphExplorerView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    /// SQL Server lists a foreign key also for an account that may not see the
+    /// table it refers to, which then is not among the dependencies.
+    private func targetsNotKnown(_ overview: TableGraphOverview, _ rules: TableRulesText?) -> String? {
+        if !overview.sourcesKnown { return L("It could not be read which tables this view uses.") }
+        guard rules?.hidesTarget == true else { return nil }
+        return L("The server does not say which table a foreign key refers to. It may be missing here.")
     }
 
     private func viewsNotKnown(_ overview: TableGraphOverview) -> String? {
@@ -203,8 +211,8 @@ struct GraphExplorerView: View {
                 Text(notKnown).font(.caption).foregroundStyle(.secondary)
             }
         }
-        .bentoCard()
         .frame(maxWidth: .infinity, alignment: .leading)
+        .bentoCard()
     }
 
     /// A key's columns and the ones they refer to, in key order.
@@ -239,8 +247,8 @@ struct GraphExplorerView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
-        .bentoCard()
         .frame(maxWidth: .infinity, alignment: .leading)
+        .bentoCard()
     }
 
     private func ruleLine(_ line: TableRulesText.Line) -> some View {
@@ -284,7 +292,7 @@ struct GraphExplorerView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
-        .bentoCard()
         .frame(maxWidth: .infinity, alignment: .leading)
+        .bentoCard()
     }
 }
