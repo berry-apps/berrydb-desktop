@@ -234,7 +234,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private var current: CurrentDatabase { didSet { announce() } }
     /// The user has a transaction open. Kept only for read-only mode.
     private var holdsTransaction = false
-    private nonisolated let announced = OSAllocatedUnfairLock<String?>(initialState: nil)
+    private nonisolated let announced = OSAllocatedUnfairLock(initialState: CurrentDatabase.unknown)
     /// Whether names that differ in case are one database, once read.
     private var ignoresDatabaseCase: Bool?
 
@@ -1197,9 +1197,15 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         fields.sqlState = state
         // 1205 is a wait for a lock past `innodb_lock_wait_timeout`.
         fields.isStop = cancelErrorCodes.contains { $0.rawValue == number } || number == 1205
+        fields.isRefusal = refusals.contains(number)
         fields.place = place(of: number, in: message)
         return .queryFailed(message: message, code: Int32(number), fields: fields)
     }
+
+    /// Access denied to a database (1044), a table (1142), a column (1143),
+    /// for want of a global privilege (1227) and to a routine (1370)
+    /// (https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html).
+    private static let refusals: Set<UInt16> = [1044, 1142, 1143, 1227, 1370]
 
     /// Both servers name the rest of the text and its line for a syntax error
     /// (1064), and the column (1054) or the table (1146) that does not exist,
@@ -1456,11 +1462,19 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 
     // MARK: - CurrentDatabaseAnnouncing
 
-    public nonisolated var announcedDatabase: String? { announced.withLock { $0 } }
+    public nonisolated var announcedDatabase: String? {
+        guard case .known(let name) = announced.withLock({ $0 }) else { return nil }
+        return name
+    }
+
+    public nonisolated var hasNoDatabase: Bool {
+        guard case .known(nil) = announced.withLock({ $0 }) else { return false }
+        return true
+    }
 
     private func announce() {
-        let name: String? = if case .known(let name) = current, !isClosed { name } else { nil }
-        announced.withLock { $0 = name }
+        let now: CurrentDatabase = isClosed ? .unknown : current
+        announced.withLock { $0 = now }
     }
 
     /// Every read names its database, so none depends on the current one.

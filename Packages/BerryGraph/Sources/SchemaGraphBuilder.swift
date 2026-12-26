@@ -61,7 +61,7 @@ public enum SchemaGraphBuilder {
                 }
                 graph.addEdge(GraphEdge(
                     src: tableID, dst: parentID, kind: .references,
-                    attrs: ["column": fk.column, "referencedColumn": fk.referencedColumn]
+                    pairs: [ColumnPair(column: fk.column, referencedColumn: fk.referencedColumn)]
                 ))
             }
         }

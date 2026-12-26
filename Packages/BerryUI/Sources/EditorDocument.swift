@@ -449,10 +449,11 @@ public final class EditorDocument: Identifiable {
     }
 
     /// Stores a run for replay, given its statement, the time it took in
-    /// milliseconds, where its rows came from, its automatic row limit and
-    /// the user's note.
+    /// milliseconds, where its rows came from, its automatic row limit, the
+    /// database it ran in and the user's note.
     typealias ReplaySave = @MainActor (
-        _ sql: String, _ durationMS: Double, _ origin: EditorResult.Origin, _ rowLimit: Int?, _ note: String?
+        _ sql: String, _ durationMS: Double, _ origin: EditorResult.Origin, _ rowLimit: Int?,
+        _ database: StatementDatabase, _ note: String?
     ) async -> ReplaySaveOutcome
 
     /// Saves the finished run of `result` through `save`. Nil, and nothing is
@@ -464,7 +465,7 @@ public final class EditorDocument: Identifiable {
         else { return nil }
         defer { savingForReplay.remove(result.id) }
         let milliseconds = Double(duration.seconds) * 1000 + Double(duration.attoseconds) / 1e15
-        return await save(result.sql, milliseconds, result.origin, result.rowLimit, note)
+        return await save(result.sql, milliseconds, result.origin, result.rowLimit, result.buffer.database, note)
     }
 
     private func showPlan(
@@ -711,6 +712,7 @@ public final class EditorDocument: Identifiable {
             // The result and the history of a repeated statement, by where
             // it stands.
             var rounds: [Int: (index: Int, history: RepeatedRounds?)] = [:]
+            let repeated = QueryService.historySink.map { RepeatedRun(into: $0) }
             for (source, values) in zip(script.statements, script.values.ofStatements) {
                 let statement = source.sql
                 guard stops == self.stops else { break }
@@ -727,8 +729,7 @@ public final class EditorDocument: Identifiable {
                     self.results[round.index] = result
                 } else {
                     if source.repeats > 1 {
-                        let history = QueryService.historySink.map { RepeatedRounds(source.repeats, into: $0) }
-                        rounds[source.range.location] = (index: self.results.count, history: history)
+                        rounds[source.range.location] = (index: self.results.count, history: repeated?.rounds(source.repeats))
                     }
                     self.results.append(result)
                     if Self.changesSchema(statement) { self.mayHaveChangedSchema = true }
@@ -754,7 +755,7 @@ public final class EditorDocument: Identifiable {
                 }
                 if buffer.state == .cancelled { break }
             }
-            for round in rounds.values.sorted(by: { $0.index < $1.index }) { round.history?.finish() }
+            repeated?.finish()
             self.notRunCount = script.statements.count - self.startedCount
             if let failed = self.failedResult { self.openFailure(of: failed, on: session) }
             self.isRunning = false

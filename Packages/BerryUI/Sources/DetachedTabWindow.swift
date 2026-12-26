@@ -73,9 +73,9 @@ public struct DetachedTabWindow: View {
                 onAttachProfile: { profile in
                     viewModel.confirmingConnect { await viewModel.connect(profile: profile, alreadyBegun: true) }
                 },
-                onSaveQueryReplay: { sql, durationMS, origin, rowLimit, note in
+                onSaveQueryReplay: { sql, durationMS, origin, rowLimit, database, note in
                     await viewModel.saveQueryReplay(
-                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, note: note
+                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note
                     )
                 },
                 planLibrary: viewModel.planLibrary

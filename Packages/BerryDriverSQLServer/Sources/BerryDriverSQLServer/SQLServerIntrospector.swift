@@ -289,11 +289,25 @@ public struct SQLServerIntrospector: ValueTypeReading {
     /// maximum alone would report an unchanged catalog; the checksum moves
     /// with any single object's date, up to a hash collision, and the count
     /// covers drops.
+    ///
+    /// Checks and foreign keys are counted and summed up on their own, with
+    /// whether they are disabled or not trusted, so that dropping one or
+    /// switching it off moves the token whatever that does to the table's
+    /// date.
     public func schemaVersionToken(scope: SchemaScope) async throws -> String? {
         let rows = try await queryAll(
             """
             SELECT ISNULL(CONVERT(varchar(30), MAX(o.modify_date), 126), ''), COUNT(*),
-                   ISNULL(CHECKSUM_AGG(CHECKSUM(o.object_id, o.modify_date)), 0)
+                   ISNULL(CHECKSUM_AGG(CHECKSUM(o.object_id, o.modify_date)), 0),
+                   (
+                       SELECT CONCAT(COUNT(*), ':', CHECKSUM_AGG(CHECKSUM(k.object_id, k.modify_date, k.is_disabled, k.is_not_trusted)))
+                       FROM (
+                           SELECT schema_id, object_id, modify_date, is_disabled, is_not_trusted FROM sys.check_constraints
+                           UNION ALL SELECT schema_id, object_id, modify_date, is_disabled, is_not_trusted FROM sys.foreign_keys
+                       ) k
+                       JOIN sys.schemas ks ON ks.schema_id = k.schema_id
+                       WHERE \(Self.scopeFilter(scope, schemaColumn: "ks.name"))
+                   )
             FROM sys.objects o
             JOIN sys.schemas s ON s.schema_id = o.schema_id
             WHERE o.type IN ('U', 'V') AND \(Self.scopeFilter(scope, schemaColumn: "s.name"))
@@ -302,8 +316,9 @@ public struct SQLServerIntrospector: ValueTypeReading {
         guard let row = rows.first,
               case .text(let latest) = row[0],
               case .int(let count) = row[1],
-              case .int(let checksum) = row[2] else { return nil }
-        return "\(latest):\(count):\(checksum)"
+              case .int(let checksum) = row[2],
+              case .text(let constraints) = row[3] else { return nil }
+        return "\(latest):\(count):\(checksum):\(constraints)"
     }
 
     /// The fingerprint is the object's `modify_date` to the millisecond, so it
@@ -370,6 +385,51 @@ public struct SQLServerIntrospector: ValueTypeReading {
                 constraintName: constraintName
             )
         }
+    }
+
+    /// SQL Server records the names a view uses. Only an account with
+    /// `VIEW DEFINITION` on the database sees them all, so any other gets no
+    /// view at all
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-sql-expression-dependencies-transact-sql).
+    /// A synonym stands for the object it names. An object of another
+    /// database has no id here, and its schema is given as
+    /// `database.schema`, which no schema of this database is called.
+    /// Functions are left out.
+    public func viewSources(scope: SchemaScope) async throws -> [ViewSources] {
+        let rows = try await queryAll(
+            """
+            SELECT DISTINCT vs.name, v.name, s.source_schema, s.source_name
+            FROM sys.views v
+            JOIN sys.schemas vs ON vs.schema_id = v.schema_id
+            LEFT JOIN (
+                SELECT d.referencing_id,
+                       CASE WHEN o.object_id IS NOT NULL THEN SCHEMA_NAME(o.schema_id)
+                            ELSE ISNULL(n.database_name + '.', '') + ISNULL(n.schema_name, 'dbo') END AS source_schema,
+                       ISNULL(o.name, n.entity_name) AS source_name, o.type
+                FROM sys.sql_expression_dependencies d
+                LEFT JOIN sys.synonyms y ON y.object_id = d.referenced_id
+                CROSS APPLY (
+                    SELECT NULLIF(CASE WHEN y.object_id IS NULL THEN d.referenced_database_name
+                                       ELSE PARSENAME(y.base_object_name, 3) END, DB_NAME()) AS database_name,
+                           CASE WHEN y.object_id IS NULL THEN d.referenced_schema_name
+                                ELSE PARSENAME(y.base_object_name, 2) END AS schema_name,
+                           CASE WHEN y.object_id IS NULL THEN d.referenced_entity_name
+                                ELSE PARSENAME(y.base_object_name, 1) END AS entity_name
+                ) n
+                LEFT JOIN sys.objects o ON n.database_name IS NULL AND o.object_id = ISNULL(
+                    CASE WHEN y.object_id IS NULL THEN d.referenced_id END,
+                    OBJECT_ID(ISNULL(QUOTENAME(n.schema_name) + '.', '') + QUOTENAME(n.entity_name))
+                )
+                WHERE d.referencing_class = 1 AND d.referenced_class = 1
+            ) s ON s.referencing_id = v.object_id AND (s.type IS NULL OR s.type IN ('U', 'V'))
+            WHERE HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 1
+                AND \(Self.scopeFilter(scope, schemaColumn: "vs.name"))
+            """
+        )
+        return ViewSources.grouped(rows.compactMap { row in
+            guard let schema = row.text(0), let name = row.text(1) else { return nil }
+            return (TableRef(database: schema, name: name), row.text(3).map { TableRef(database: row.text(2), name: $0) })
+        })
     }
 
     /// The keys that a table has and those that point at it are looked up one

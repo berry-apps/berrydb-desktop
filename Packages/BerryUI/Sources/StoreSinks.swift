@@ -19,11 +19,18 @@ struct StoreHistorySink: QueryHistorySink {
                 + Int(statement.duration.components.attoseconds / 1_000_000_000_000_000),
             status: statement.status.rawValue,
             rowCount: statement.rowCount,
-            errorMessage: statement.errorMessage
+            errorMessage: statement.errorMessage,
+            databaseName: statement.database,
+            sessionID: statement.sessionID,
+            transactionState: statement.transaction.flatMap { .init(rawValue: $0.rawValue) }
         )
         // History must never break the query path — persist failures are
         // logged by GRDB and dropped.
         try? store.record(entry)
+    }
+
+    func transactionEnded(sessionID: UUID, isSaved: Bool) {
+        try? store.endTransaction(sessionID: sessionID, isSaved: isSaved)
     }
 }
 

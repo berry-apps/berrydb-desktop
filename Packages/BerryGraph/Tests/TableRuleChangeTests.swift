@@ -1,0 +1,110 @@
+import BerryDriverKit
+import Foundation
+import Testing
+
+@testable import BerryGraph
+
+@Suite("Changes between two readings of the rules")
+struct TableRuleChangeTests {
+    private typealias Fact = TableRuleChange.Fact
+
+    private func key(
+        _ name: String? = "k", columns: [String] = ["tenant_id", "order_id"], table: String? = "orders", onDelete: String? = "NO ACTION"
+    ) -> TableRules.ForeignKey {
+        // Decoded, as the store does: the initialiser takes the driver's type.
+        var json: [String: Any] = ["columns": columns, "referenced_columns": table == nil ? [] : ["tenant_id", "id"]]
+        json["name"] = name
+        json["referenced_database"] = "sales"
+        json["referenced_table"] = table
+        json["on_delete"] = onDelete
+        json["on_update"] = onDelete == nil ? nil : "NO ACTION"
+        guard let data = try? JSONSerialization.data(withJSONObject: json),
+              let key = try? JSONDecoder().decode(TableRules.ForeignKey.self, from: data) else { fatalError("\(json)") }
+        return key
+    }
+
+    private func changes(_ old: TableRules, _ new: TableRules) -> [TableRuleChange] { TableRuleChange.all(from: old, to: new) }
+
+    @Test func aDeleteRuleIsShownBeforeAndAfter() throws {
+        let relation = "(tenant_id, order_id) -> sales.orders (tenant_id, id)"
+        for name in ["k", "another_name"] {
+            let found = changes(TableRules(foreignKeys: [key()]), TableRules(foreignKeys: [key(name, onDelete: "CASCADE")]))
+            #expect(found == [TableRuleChange(
+                part: .foreignKey, kind: .changed, name: name, relation: relation,
+                facts: [Fact(name: "on_delete", before: "NO ACTION", after: "CASCADE", isUnreadable: nil)]
+            )])
+        }
+        let added = changes(TableRules(), TableRules(foreignKeys: [key()]))
+        #expect(added.map(\.kind) == [.added] && added.first?.relation == relation)
+        // The same key under a name the server chose anew.
+        #expect(changes(TableRules(foreignKeys: [key("fk_1")]), TableRules(foreignKeys: [key("fk_2")])).isEmpty)
+    }
+
+    @Test func aCheckIsAddedRedefinedAndRemoved() {
+        func check(_ text: String?, name: String? = "positive") -> TableRules {
+            TableRules(constraints: [.init(name: name, kind: .check, definition: text)])
+        }
+        #expect(changes(TableRules(), check("total > 0")).map(\.kind) == [.added])
+        #expect(changes(check("total > 0"), TableRules()).map(\.kind) == [.removed])
+        let redefined = changes(check("total > 0"), check("total >= 0"))
+        #expect(redefined.map(\.kind) == [.changed])
+        #expect(redefined.first?.facts == [Fact(name: "definition", before: "total > 0", after: "total >= 0", isUnreadable: nil)])
+        // Without a name there is nothing that says it is the same check.
+        #expect(Set(changes(check("total > 0", name: nil), check("total >= 0", name: nil)).map(\.kind)) == [.added, .removed])
+    }
+
+    @Test func theQueryOfAViewIsComparedWithoutItsSpacing() {
+        func view(_ text: String?) -> TableRules { TableRules(viewText: text, unknown: text == nil ? ["view_text"] : nil) }
+        let old = view("SELECT id, 'a  b' AS t FROM orders")
+        #expect(changes(old, view("select id, 'a  b' AS t FROM orders")).count == 1)
+        #expect(changes(old, view("SELECT  id,\n  'a  b' AS t\nFROM orders ")).isEmpty)
+        #expect(changes(old, view("SELECT id, 'a b' AS t FROM orders")).count == 1)
+        let filtered = "SELECT id, 'a  b' AS t FROM orders WHERE NOT cancelled"
+        let found = changes(old, view(filtered))
+        #expect(found.first?.part == .viewQuery && found.first?.facts.first?.after == filtered)
+        // Losing or getting the right to read it is no change of the view.
+        #expect(changes(old, view(nil)).isEmpty && changes(view(nil), old).isEmpty)
+    }
+
+    @Test func whatIsNotReadableIsNamedBesideARealChangeAndNeverRemoved() {
+        var hidden = TableRules.Constraint(name: "positive", kind: .check)
+        hidden.unknown = ["definition"]
+        let known = TableRules.Constraint(name: "positive", kind: .check, definition: "total > 0")
+        #expect(changes(TableRules(constraints: [known]), TableRules(constraints: [hidden])).isEmpty)
+        #expect(changes(TableRules(constraints: [hidden]), TableRules(constraints: [known])).isEmpty)
+        let found = changes(
+            TableRules(constraints: [known]), TableRules(constraints: [hidden, .init(name: "u", kind: .unique, columns: ["a"])])
+        )
+        #expect(found.map(\.kind) == [.changed, .added])
+        #expect(found.first?.facts == [Fact(name: "definition", before: "total > 0", after: nil, isUnreadable: true)])
+        #expect(changes(TableRules(foreignKeys: [key()]), TableRules(foreignKeys: [key(table: nil, onDelete: nil)])).isEmpty)
+        // The text of a SQLite table that is not understood.
+        let unread = TableRules(unknown: ["columns", "constraints"])
+        #expect(changes(TableRules(constraints: [known]), unread).isEmpty && changes(unread, TableRules(constraints: [known])).isEmpty)
+    }
+
+    @Test func partsOfIndexesAndColumnsThatChangeTheirMeaning() {
+        func index(_ change: (inout TableRules.Index) -> Void) -> TableRules {
+            var index = TableRules.Index(name: "i", method: "btree", isUnique: true, parts: [.init("email")])
+            change(&index)
+            return TableRules(indexes: [index])
+        }
+        func column(_ change: (inout TableRules.Column) -> Void) -> TableRules {
+            var column = TableRules.Column(name: "total")
+            change(&column)
+            return TableRules(columns: column.isPlain ? [] : [column])
+        }
+        func names(_ old: TableRules, _ new: TableRules) -> [String] { changes(old, new).flatMap(\.facts).map(\.name) }
+        #expect(names(index { _ in }, index { $0.filter = "deleted_at IS NULL" }) == ["filter"])
+        #expect(names(index { _ in }, index { $0.parts = [.init("lower(email)", isExpression: true)] }) == ["columns"])
+        #expect(names(index { _ in }, index { $0.properties = ["NULLS NOT DISTINCT"] }) == ["properties"])
+        // An index that is being built, or a comment.
+        #expect(names(index { _ in }, index { $0.isValid = false }).isEmpty)
+        #expect(names(column { _ in }, column { $0.comment = "gross" }).isEmpty)
+        #expect(names(column { _ in }, column { $0.collation = "nocase" }) == ["collation"])
+        #expect(names(column { $0.identity = "IDENTITY(1,1)" }, column { _ in }) == ["identity"])
+        let generated = column { $0.generation = .stored; $0.expression = "price * count" }
+        #expect(names(column { _ in }, generated) == ["generation", "expression"])
+        #expect(names(generated, generated).isEmpty)
+    }
+}

@@ -8,17 +8,23 @@ struct RepeatedRoundsTests {
     private final class Sink: QueryHistorySink, @unchecked Sendable {
         private let lock = NSLock()
         private var kept: [ExecutedStatement] = []
+        private var ends: [Bool] = []
         var statements: [ExecutedStatement] { lock.withLock { kept } }
+        var ended: [Bool] { lock.withLock { ends } }
 
         func record(_ statement: ExecutedStatement) { lock.withLock { kept.append(statement) } }
+        func transactionEnded(sessionID _: UUID, isSaved: Bool) { lock.withLock { ends.append(isSaved) } }
     }
 
+    private let session = UUID()
+
     private func round(
-        _ status: ExecutedStatement.Status, at second: Double = 0, rows: Int? = nil, error: String? = nil
+        _ status: ExecutedStatement.Status, at second: Double = 0, rows: Int? = nil, error: String? = nil,
+        in database: String? = nil, transaction: ExecutedStatement.Transaction? = nil
     ) -> ExecutedStatement {
         ExecutedStatement(
             profileID: nil, sql: "EXEC p", startedAt: Date(timeIntervalSince1970: second), duration: .milliseconds(20),
-            status: status, rowCount: rows, errorMessage: error
+            status: status, rowCount: rows, errorMessage: error, database: database, sessionID: session, transaction: transaction
         )
     }
 
@@ -62,5 +68,45 @@ struct RepeatedRoundsTests {
         #expect(sink.statements.map(\.sql) == ["EXEC p"])
         rounds.record(round(.success))
         #expect(sink.statements.count == 2)
+    }
+
+    @Test func theEntryHasTheSessionAndTheDatabaseOfAllRounds() throws {
+        for (last, expected) in [("shop", "shop"), ("other", nil)] as [(String, String?)] {
+            let sink = Sink()
+            let rounds = RepeatedRounds(2, into: sink)
+            rounds.record(round(.success, in: "shop"))
+            rounds.record(round(.success, in: last))
+            let entry = try #require(sink.statements.first)
+            #expect(entry.database == expected)
+            #expect(entry.sessionID == session)
+        }
+    }
+
+    /// The history hears of the end of a transaction before it has the entry
+    /// of a statement in it.
+    @Test(arguments: [
+        ([true, true, true], ExecutedStatement.Transaction.saved), ([false, false, false], .undone),
+        ([true, false, false], .saved), ([false, false, true], .saved),
+    ])
+    func aCommitInTheBatchReachesTheOtherStatements(isSaved: [Bool], expected: ExecutedStatement.Transaction) {
+        let sink = Sink()
+        let run = RepeatedRun(into: sink)
+        // One round more is expected than runs, so that all of them are held.
+        let change = run.rounds(4), end = run.rounds(4)
+        for isRoundSaved in isSaved {
+            change.record(round(.success, transaction: .open))
+            end.transactionEnded(sessionID: session, isSaved: isRoundSaved)
+            end.record(round(.success, transaction: isRoundSaved ? .saved : .undone))
+        }
+        #expect(sink.statements.isEmpty)
+        run.finish()
+        #expect(sink.statements.map(\.sql) == ["EXEC p\nGO 3", "EXEC p\nGO 3"])
+        #expect(sink.statements.first?.transaction == expected)
+        #expect(sink.ended == isSaved)
+    }
+
+    @Test func theCountIsNoPartOfTheStatement() {
+        #expect(RepeatedRounds.statement(of: "EXEC p\nGO 3") == "EXEC p")
+        #expect(RepeatedRounds.statement(of: "SELECT 1 AS\nGO") == "SELECT 1 AS\nGO")
     }
 }

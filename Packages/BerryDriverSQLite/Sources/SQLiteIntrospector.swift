@@ -255,7 +255,7 @@ public struct SQLiteIntrospector: Introspector {
                 let target = listedNames[Self.asciiFolded(pair.table)] ?? pair.table
                 relations.append(ForeignKeyRelation(
                     source: TableRef(name: object.name), column: pair.from,
-                    target: TableRef(name: target), referencedColumn: referenced
+                    target: TableRef(name: target), referencedColumn: referenced, position: Int(pair.seq)
                 ))
             }
         }

@@ -155,6 +155,36 @@ struct SQLServerBulkIntrospectionTests {
         #expect(try fingerprint(of: b, in: after) == fingerprintB)
     }
 
+    /// Rules are read again only when the token moved, unless somebody asks
+    /// for it by hand, so whatever changes one has to move it.
+    @Test func aChangedConstraintMovesTheTokenAndAGrantDoesNot() async throws {
+        let schema = "bd_token_rules", scope = SchemaScope.schemas([schema])
+        let drops = [
+            "DROP TABLE IF EXISTS bd_token_rules.b", "DROP TABLE IF EXISTS bd_token_rules.a", "DROP SCHEMA IF EXISTS bd_token_rules",
+        ]
+        let connection = try await openConnection(dropping: drops)
+        defer { closeAfterDropping(drops, on: connection) }
+        try await exec("CREATE SCHEMA bd_token_rules", on: connection)
+        try await exec("CREATE TABLE bd_token_rules.a (id int PRIMARY KEY)", on: connection)
+        try await exec("""
+            CREATE TABLE bd_token_rules.b (id int PRIMARY KEY, a_id int, x int,
+                CONSTRAINT bd_token_key FOREIGN KEY (a_id) REFERENCES bd_token_rules.a (id),
+                CONSTRAINT bd_token_check CHECK (x > 0))
+            """, on: connection)
+        var known = try await token(connection, scope: scope)
+        try await change("GRANT SELECT, VIEW DEFINITION ON SCHEMA::bd_token_rules TO public", on: connection)
+        #expect(try await token(connection, scope: scope) == known)
+        for clause in [
+            "NOCHECK CONSTRAINT bd_token_check", "CHECK CONSTRAINT bd_token_check", "WITH CHECK CHECK CONSTRAINT bd_token_check",
+            "NOCHECK CONSTRAINT bd_token_key", "DROP CONSTRAINT bd_token_check",
+        ] {
+            try await change("ALTER TABLE bd_token_rules.b \(clause)", on: connection)
+            let moved = try await token(connection, scope: scope)
+            #expect(moved != known, "\(clause)")
+            known = moved
+        }
+    }
+
     @Test func addedIndexChangesOnlyThatTablesFingerprint() async throws {
         let drops = ["DROP TABLE IF EXISTS bd_bulk_a", "DROP TABLE IF EXISTS bd_bulk_b"]
         let connection = try await openConnection(dropping: drops)

@@ -210,16 +210,44 @@ public struct ForeignKeyRelation: Sendable, Hashable {
     public let target: TableRef
     public let referencedColumn: String
     public let constraintName: String?
+    /// The pair's place in its key, from an engine that lists keys without a
+    /// name. A pair that does not come after the one listed before it starts
+    /// another key.
+    public let position: Int?
 
     public init(
         source: TableRef, column: String, target: TableRef, referencedColumn: String,
-        constraintName: String? = nil
+        constraintName: String? = nil, position: Int? = nil
     ) {
         self.source = source
         self.column = column
         self.target = target
         self.referencedColumn = referencedColumn
         self.constraintName = constraintName
+        self.position = position
+    }
+}
+
+/// The tables and views that one view reads, as the catalog records them.
+public struct ViewSources: Sendable, Hashable {
+    public let view: TableRef
+    public let sources: [TableRef]
+
+    public init(view: TableRef, sources: [TableRef]) {
+        self.view = view
+        self.sources = sources
+    }
+
+    /// Puts the rows of a query together that lists one source per row, and
+    /// a view that reads no table, such as `SELECT 1`, in a row without one.
+    package static func grouped(_ rows: [(view: TableRef, source: TableRef?)]) -> [ViewSources] {
+        var order: [TableRef] = []
+        var sources: [TableRef: [TableRef]] = [:]
+        for row in rows {
+            if sources[row.view] == nil { order.append(row.view) }
+            sources[row.view, default: []] += row.source.map { [$0] } ?? []
+        }
+        return order.map { ViewSources(view: $0, sources: sources[$0] ?? []) }
     }
 }
 

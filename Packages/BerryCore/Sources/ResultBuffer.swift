@@ -27,6 +27,8 @@ public final class ResultBuffer {
     /// What is known of the stopped statement while `state` is `.cancelled`.
     public private(set) var cancellation = ExecutedStatement.Status.cancelled
     @ObservationIgnored private var run: StatementRun?
+    /// Where the statement ran.
+    public var database: StatementDatabase { run?.database.withLock { $0 } ?? .unknown }
     public var hasUndoneTransaction: Bool { run?.hasUndoneTransaction.load(ordering: .relaxed) == true }
     /// True once `stop` waits for the server. A statement that is `.complete`
     /// all the same had ended before the stop reached it.

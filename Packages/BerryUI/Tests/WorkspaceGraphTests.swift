@@ -178,11 +178,11 @@ struct WorkspaceGraphTests {
         try await vm.refreshObjects()
         await vm.harvestGraphNow()
 
-        #expect(Set(await vm.harvestedTableNames()) == ["customers", "orders"])
+        #expect(Set(await vm.graphObjects().map(\.name)) == ["customers", "orders"])
         // orders → customers (FK out); customers ← orders (blast radius).
-        #expect(await vm.graphOverview("orders").dependsOn.contains("customers"))
-        #expect(await vm.graphOverview("customers").blastRadius.contains("orders"))
-        #expect(await vm.graphOverview("customers").dependents.contains("orders"))
+        #expect(await vm.graphOverview(of: "table:.orders")?.dependsOn.map(\.object.name) == ["customers"])
+        #expect(await vm.graphOverview(of: "table:.customers")?.blastRadius.map(\.name) == ["orders"])
+        #expect(await vm.graphOverview(of: "table:.customers")?.dependents.map(\.object.name) == ["orders"])
 
         vm.disconnect()
     }
@@ -286,7 +286,7 @@ struct WorkspaceGraphTests {
         #expect(try await balance(on: session) == .int(110))
         let historyBefore = try store.history(for: .profile(profileID)).count
 
-        let outcome = await vm.saveQueryReplay(sql: result.sql, durationMS: 37, origin: result.origin)
+        let outcome = await vm.saveQueryReplay(sql: result.sql, durationMS: 37, origin: result.origin, database: .none)
 
         #expect(outcome == .saved(comparison: nil, plan: .estimated))
         // Statements carrying the saved statement's own expression, so a
@@ -305,7 +305,7 @@ struct WorkspaceGraphTests {
         try await exec("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: session)
         let sql = "SELECT * FROM orders"
 
-        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 420.5, origin: .run)
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 420.5, origin: .run, database: .none)
 
         #expect(outcome == .saved(comparison: nil, plan: .estimated))
         let stored = try replaySnapshots(of: sql, in: vm)
@@ -325,13 +325,13 @@ struct WorkspaceGraphTests {
         let (vm, _) = try await connectedWorkspace(profile)
         let sql = "SELECT * FROM orders"
 
-        let firstSave = await vm.saveQueryReplay(sql: sql, durationMS: 420, origin: .run)
+        let firstSave = await vm.saveQueryReplay(sql: sql, durationMS: 420, origin: .run, database: .none)
         guard case .saved(nil, .unavailable) = firstSave else {
             Issue.record("the first save reported \(firstSave)")
             return
         }
 
-        let secondSave = await vm.saveQueryReplay(sql: sql, durationMS: 63, origin: .run)
+        let secondSave = await vm.saveQueryReplay(sql: sql, durationMS: 63, origin: .run, database: .none)
         guard case .saved(let saved?, .unavailable) = secondSave else {
             Issue.record("the second save reported \(secondSave)")
             return
@@ -357,7 +357,7 @@ struct WorkspaceGraphTests {
         try refuseReplayInserts(inStoreAt: storePath)
         let sql = "SELECT 1"
 
-        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run)
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run, database: .none)
 
         guard case .failed(let message) = outcome else {
             Issue.record("the refused save reported \(outcome)")
@@ -385,7 +385,7 @@ struct WorkspaceGraphTests {
     @Test func saveForReplayReportsNotSavedWithoutProfile() async throws {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
 
-        let outcome = await vm.saveQueryReplay(sql: "SELECT 1", durationMS: 10, origin: .run)
+        let outcome = await vm.saveQueryReplay(sql: "SELECT 1", durationMS: 10, origin: .run, database: .none)
 
         #expect(outcome == .notSaved(.noProfile))
         #expect(!ReplaySaveFeedback(outcome).showsCheckmark)
@@ -397,7 +397,7 @@ struct WorkspaceGraphTests {
         vm.intelligenceEntitled = false
         let sql = "SELECT 1"
 
-        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run)
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run, database: .none)
 
         #expect(outcome == .notSaved(.featureUnavailable))
         #expect(try replaySnapshots(of: sql, in: vm).isEmpty)
@@ -412,7 +412,7 @@ struct WorkspaceGraphTests {
         let (vm, _) = try await connectedWorkspace(profile)
         let sql = "SELECT 1"
 
-        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 0, origin: .snapshot)
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 0, origin: .snapshot, database: .none)
 
         #expect(outcome == .notSaved(.snapshotResult))
         #expect(try replaySnapshots(of: sql, in: vm).isEmpty)
@@ -428,7 +428,7 @@ struct WorkspaceGraphTests {
         let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side)
 
         let outcome = await WorkspaceViewModel.saveQueryReplay(
-            sql: "SELECT 1", durationMS: 10, origin: .run, rowLimit: nil, entitled: true,
+            sql: "SELECT 1", durationMS: 10, origin: .run, rowLimit: nil, database: .none, entitled: true,
             session: plans.session, router: plans.router, profileID: UUID(), store: nil
         )
 
@@ -460,7 +460,7 @@ struct WorkspaceGraphTests {
         let profileID = UUID()
 
         let outcome = await WorkspaceViewModel.saveQueryReplay(
-            sql: sql, durationMS: durationMS, origin: .run, rowLimit: rowLimit, entitled: true,
+            sql: sql, durationMS: durationMS, origin: .run, rowLimit: rowLimit, database: .none, entitled: true,
             session: plans.session, router: plans.router, profileID: profileID, store: store, planBound: planBound
         )
 
@@ -805,8 +805,8 @@ struct WorkspaceGraphTests {
 
         await vm.harvestGraphNow()
 
-        #expect(await vm.harvestedTableNames() == ["customers", "orders"])
-        #expect(await vm.graphOverview("orders").dependsOn == ["customers"])
+        #expect(await vm.graphObjects().map(\.name) == ["customers", "orders"])
+        #expect(await vm.graphOverview(of: "table:.orders")?.dependsOn.map(\.object.name) == ["customers"])
         #expect(try await vm.timelineSnapshots().count == 1)
         #expect(vm.graphChangedAt != nil)
         let executor = try #require(vm.graphExecutor(profileID: profile.id))
@@ -854,7 +854,7 @@ struct WorkspaceGraphTests {
         try await createCustomersAndOrders(on: session)
         await vm.harvestGraphNow()
         vm.openGraphView()
-        _ = await vm.harvestedTableNames()
+        _ = await vm.graphObjects()
         #expect(await vm.metadataConnections.cachedSessionCount == 1)
 
         vm.closeWorkspace()
@@ -865,8 +865,8 @@ struct WorkspaceGraphTests {
         await vm.harvestGraphNow()
         #expect(await vm.metadataConnections.cachedSessionCount == 0)
         let before = vm.graphLoads
-        _ = await vm.harvestedTableNames()
-        _ = await vm.harvestedTableNames()
+        _ = await vm.graphObjects()
+        _ = await vm.graphObjects()
         #expect(vm.graphLoads - before == 2)
         vm.disconnect()
     }
@@ -906,7 +906,7 @@ struct WorkspaceGraphTests {
         try await createCustomersAndOrders(on: session)
         await vm.harvestGraphNow()
         vm.openGraphView()
-        #expect(Set(await vm.harvestedTableNames()) == ["customers", "orders"])
+        #expect(Set(await vm.graphObjects().map(\.name)) == ["customers", "orders"])
         let changedAt = vm.graphChangedAt
         let store = try #require(vm.store)
 
@@ -919,7 +919,7 @@ struct WorkspaceGraphTests {
         )
 
         #expect(vm.graphChangedAt == changedAt)
-        #expect(Set(await vm.harvestedTableNames()) == ["customers", "invoices", "orders"])
+        #expect(Set(await vm.graphObjects().map(\.name)) == ["customers", "invoices", "orders"])
         vm.closeGraphView()
         vm.disconnect()
     }
@@ -934,9 +934,9 @@ struct WorkspaceGraphTests {
         try await createCustomersAndOrders(on: session)
         await vm.harvestGraphNow()
         vm.openGraphView()
-        _ = await vm.harvestedTableNames()
+        _ = await vm.graphObjects()
         let loaded = vm.graphLoads
-        _ = await vm.harvestedTableNames()
+        _ = await vm.graphObjects()
         #expect(vm.graphLoads == loaded)
         let store = try #require(vm.store)
         let releases = store.releaseCount
@@ -948,7 +948,7 @@ struct WorkspaceGraphTests {
         // awaiting tests unscheduled for over a minute.
         let deadline = ContinuousClock.now + .seconds(150)
         while vm.graphLoads == loaded, ContinuousClock.now < deadline {
-            _ = await vm.harvestedTableNames()
+            _ = await vm.graphObjects()
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(vm.graphLoads == loaded + 1)
@@ -979,22 +979,26 @@ struct WorkspaceGraphTests {
 
         vm.openGraphView()
         var before = vm.graphLoads
-        _ = await vm.harvestedTableNames()
-        _ = await vm.graphOverview("orders")
-        _ = await vm.analyzeInsights()
+        _ = await vm.graphObjects()
+        _ = await vm.graphOverview(of: "table:.orders")
         #expect(vm.graphLoads - before == 1)
+        // The insights need the columns too, which the list above does not
+        // wait for.
+        _ = await vm.analyzeInsights()
+        _ = await vm.analyzeInsights()
+        #expect(vm.graphLoads - before == 2)
 
         try await exec("ALTER TABLE customers ADD COLUMN email TEXT", on: session)
         await vm.harvestGraphNow()
         before = vm.graphLoads
-        _ = await vm.harvestedTableNames()
-        _ = await vm.graphOverview("orders")
+        _ = await vm.graphObjects()
+        _ = await vm.graphOverview(of: "table:.orders")
         #expect(vm.graphLoads - before == 1)
 
         vm.closeGraphView()
         before = vm.graphLoads
-        _ = await vm.harvestedTableNames()
-        _ = await vm.harvestedTableNames()
+        _ = await vm.graphObjects()
+        _ = await vm.graphObjects()
         #expect(vm.graphLoads - before == 2)
 
         vm.disconnect()

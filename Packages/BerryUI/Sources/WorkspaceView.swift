@@ -2593,9 +2593,9 @@ public struct WorkspaceView: View {
                 onAttachProfile: { profile in
                     viewModel.confirmingConnect { await viewModel.connect(profile: profile, alreadyBegun: true) }
                 },
-                onSaveQueryReplay: { sql, durationMS, origin, rowLimit, note in
+                onSaveQueryReplay: { sql, durationMS, origin, rowLimit, database, note in
                     await viewModel.saveQueryReplay(
-                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, note: note
+                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note
                     )
                 },
                 planLibrary: viewModel.planLibrary
@@ -2662,6 +2662,9 @@ public struct WorkspaceView: View {
                 onLoadMore: { viewModel.loadMoreHistory() },
                 onInsert: { sql in viewModel.openQueryFromHistory(sql) },
                 onClear: { viewModel.clearHistory() },
+                focus: viewModel.historyFocus,
+                onShowNewest: { viewModel.showNewestHistory() },
+                onShowChange: viewModel.linksSchemaChanges ? { await viewModel.openSchemaChange(madeBy: $0) } : nil,
                 onClose: close
             )
         case .savedQueries:
@@ -2747,6 +2750,7 @@ public struct WorkspaceView: View {
             BackupManagerView(viewModel: viewModel, onClose: close)
         case .insights:
             InsightPanelView(
+                schema: schemaPanel,
                 load: { await viewModel.analyzeInsights() },
                 dailyReview: { viewModel.latestDailyReview() },
                 onReveal: { viewModel.revealObject(named: $0) },
@@ -2757,30 +2761,48 @@ public struct WorkspaceView: View {
             )
             .onAppear { viewModel.openGraphView() }
             .onDisappear { viewModel.closeGraphView() }
+            .task { await viewModel.reloadSchemaStatus() }
         case .graphExplorer:
             GraphExplorerView(
-                graphChangedAt: viewModel.graphChangedAt, rulesRevision: viewModel.rulesRevision,
-                tables: { await viewModel.harvestedTableNames() },
-                overview: { await viewModel.graphOverview($0) },
-                simulateImpact: { await viewModel.simulateImpact($0) },
-                rules: { await viewModel.storedRules(of: $0) },
-                onReveal: { viewModel.revealObject(named: $0) },
+                schema: schemaPanel, rulesRevision: viewModel.rulesRevision,
+                objects: { await viewModel.graphObjects() },
+                overview: { await viewModel.graphOverview(of: $0) },
+                simulateImpact: { await viewModel.simulateImpact(ofNode: $0) },
+                rules: { await viewModel.storedRules(ofNode: $0) },
+                revealable: { viewModel.listedObjects(among: $0) },
+                onReveal: { viewModel.revealObject($0) },
                 onClose: close
             )
             .onAppear { viewModel.openGraphView() }
             .onDisappear { viewModel.closeGraphView() }
+            .task { await viewModel.reloadSchemaStatus() }
         case .timeline:
             TimeMachineView(
-                graphChangedAt: viewModel.graphChangedAt,
+                schema: schemaPanel,
                 start: viewModel.timelineStart,
                 object: Binding(get: { viewModel.timelineObject }, set: { viewModel.timelineObject = $0 }),
-                emptyText: viewModel.timelineEmptyText,
                 marks: { try await viewModel.timelineSnapshots(of: $0) },
                 entries: { try await viewModel.timelineEntries(of: $0, only: $1, from: $2) },
                 reveal: { changed in viewModel.listedObject(changed).map { object in { viewModel.select(object) } } },
                 recorded: { try await viewModel.recordedObjects() },
+                origins: { await viewModel.schemaChangeOrigins(of: $0, after: $1) },
+                historyClears: viewModel.historyClears,
+                showStatement: { viewModel.openHistory(at: $0) },
                 onClose: close
             )
+            .task { await viewModel.reloadSchemaStatus() }
+        }
+    }
+
+    /// What Graph Explorer, Time Machine and Insights say about the stored
+    /// schema they work from.
+    private var schemaPanel: StoredSchemaPanel {
+        StoredSchemaPanel(status: viewModel.schemaStatus) { action in
+            switch action {
+            case .read: Task { await viewModel.harvestGraphNow() }
+            case .chooseSchemas: schemaScope = viewModel.activeProfileID.flatMap(viewModel.schemaScopeModel)
+            case .deleteCopy: Task { await viewModel.deleteStoredSchema() }
+            }
         }
     }
 

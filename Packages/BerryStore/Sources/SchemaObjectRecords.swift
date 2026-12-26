@@ -324,6 +324,15 @@ public struct SchemaRelationRecord: Codable, FetchableRecord, MutablePersistable
     public var dstName: String
     public var dstColumn: String
     public var constraintName: String?
+    /// The foreign key this column pair belongs to: rows of one source table
+    /// with the same value form one key. Written by the harvest as a hash of
+    /// the key's target and pairs, so renaming a constraint does not make
+    /// another key of it. A row of an earlier version holds `name:` and the
+    /// constraint name, or nothing for an unnamed key, which then counts as
+    /// a key of its own, until a pass has read the key again.
+    public var keyID: String
+    /// The pair's place in its key, from 0.
+    public var position: Int
     public var firstSeen: Date
     public var removedAt: Date?
     public var changeID: Int64?
@@ -333,7 +342,7 @@ public struct SchemaRelationRecord: Codable, FetchableRecord, MutablePersistable
         id: Int64? = nil, profileID: UUID,
         srcDatabase: String?, srcName: String, srcColumn: String,
         dstDatabase: String?, dstName: String, dstColumn: String,
-        constraintName: String? = nil, firstSeen: Date, removedAt: Date? = nil,
+        constraintName: String? = nil, keyID: String = "", position: Int = 0, firstSeen: Date, removedAt: Date? = nil,
         changeID: Int64? = nil, removedByChangeID: Int64? = nil
     ) {
         self.id = id
@@ -345,6 +354,8 @@ public struct SchemaRelationRecord: Codable, FetchableRecord, MutablePersistable
         self.dstName = dstName
         self.dstColumn = dstColumn
         self.constraintName = constraintName
+        self.keyID = keyID
+        self.position = position
         self.firstSeen = firstSeen
         self.removedAt = removedAt
         self.changeID = changeID
@@ -354,7 +365,7 @@ public struct SchemaRelationRecord: Codable, FetchableRecord, MutablePersistable
     private enum CodingKeys: String, CodingKey {
         case id, profileID, storedSrcDatabase = "srcDatabase", srcName, srcColumn
         case storedDstDatabase = "dstDatabase", dstName, dstColumn
-        case constraintName, firstSeen, removedAt, changeID, removedByChangeID
+        case constraintName, keyID, position, firstSeen, removedAt, changeID, removedByChangeID
     }
 
     public mutating func didInsert(_ inserted: InsertionSuccess) {
@@ -362,8 +373,7 @@ public struct SchemaRelationRecord: Codable, FetchableRecord, MutablePersistable
     }
 }
 
-/// The two column ends of a foreign key, without its dates or ids: what a
-/// graph of the tables needs from each relation.
+/// The two column ends of a foreign key, without its dates or ids.
 public struct SchemaRelationEnds: Sendable, Hashable {
     public let srcDatabase: String?
     public let srcName: String
@@ -384,12 +394,52 @@ public struct SchemaRelationEnds: Sendable, Hashable {
     }
 }
 
+/// One column pair of a foreign key and its place in it: what a graph of
+/// the tables needs from each relation.
+public struct SchemaKeyPair: Sendable, Hashable {
+    public let ends: SchemaRelationEnds
+    /// See `SchemaRelationRecord.keyID`.
+    public let keyID: String
+    public let position: Int
+
+    public init(ends: SchemaRelationEnds, keyID: String, position: Int) {
+        self.ends = ends
+        self.keyID = keyID
+        self.position = position
+    }
+}
+
 extension SchemaRelationRecord {
-    public var ends: SchemaRelationEnds {
-        SchemaRelationEnds(
-            srcDatabase: srcDatabase, srcName: srcName, srcColumn: srcColumn,
-            dstDatabase: dstDatabase, dstName: dstName, dstColumn: dstColumn
+    public var keyPair: SchemaKeyPair {
+        SchemaKeyPair(
+            ends: SchemaRelationEnds(
+                srcDatabase: srcDatabase, srcName: srcName, srcColumn: srcColumn,
+                dstDatabase: dstDatabase, dstName: dstName, dstColumn: dstColumn
+            ),
+            keyID: keyID, position: position
         )
+    }
+}
+
+/// The tables and views one view reads. The namespace of each is nil where
+/// the engine has none.
+public struct SchemaViewSources: Sendable, Hashable {
+    public struct Name: Sendable, Hashable {
+        public let database: String?
+        public let name: String
+
+        public init(database: String?, name: String) {
+            self.database = database
+            self.name = name
+        }
+    }
+
+    public let view: Name
+    public let sources: [Name]
+
+    public init(view: Name, sources: [Name]) {
+        self.view = view
+        self.sources = sources
     }
 }
 
@@ -479,10 +529,21 @@ public struct SchemaChangeRecord: Codable, FetchableRecord, MutablePersistableRe
     public var removed: Int
     public var relationsAdded: Int
     public var relationsRemoved: Int
+    /// Tables and views of which nothing else is counted here and whose rules
+    /// changed. A new version of a table counts as `changed`, and a foreign
+    /// key that is only added or removed as a relation.
+    public var rulesChanged: Int
+    /// How many things changed: objects and foreign keys, each once.
+    public var itemCount: Int { added + changed + removed + relationsAdded + relationsRemoved + rulesChanged }
+    /// The start of the last whole reading before the one at `at`, and the
+    /// end of that one. Nil in a change that an earlier version recorded.
+    public var previousCheckAt: Date?
+    public var finishedAt: Date?
 
     public init(
         id: Int64? = nil, profileID: UUID, at: Date,
-        added: Int, changed: Int, removed: Int, relationsAdded: Int, relationsRemoved: Int
+        added: Int, changed: Int, removed: Int, relationsAdded: Int, relationsRemoved: Int, rulesChanged: Int = 0,
+        previousCheckAt: Date? = nil, finishedAt: Date? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -492,6 +553,9 @@ public struct SchemaChangeRecord: Codable, FetchableRecord, MutablePersistableRe
         self.removed = removed
         self.relationsAdded = relationsAdded
         self.relationsRemoved = relationsRemoved
+        self.rulesChanged = rulesChanged
+        self.previousCheckAt = previousCheckAt
+        self.finishedAt = finishedAt
     }
 
     public mutating func didInsert(_ inserted: InsertionSuccess) {
@@ -521,6 +585,14 @@ public struct SchemaGraphStateRecord: Codable, FetchableRecord, PersistableRecor
     /// definitions or relations, whether or not the pass that wrote it
     /// completed, so a cache of the stored graph can key on it.
     public var revision: Int
+    /// When rules were read for the first time: no change of them before it
+    /// is recorded.
+    public var rulesFrom: Date?
+    /// The start of the last reading of rules that came to its end.
+    public var rulesCheckedAt: Date?
+    /// Since when the query history of the profile lacks nothing that was
+    /// logged; nil when nothing was ever missing.
+    public var historyFrom: Date?
 
     public init(profileID: UUID) {
         self.profileID = profileID
@@ -550,7 +622,7 @@ public struct SchemaListedObject: Sendable, Hashable {
 
 /// One foreign-key column pair as a catalog listing reports it. The
 /// constraint name is not part of the relation's identity: the store keeps at
-/// most one current relation per source and destination column pair.
+/// most one current relation per key, source and destination column.
 public struct SchemaListedRelation: Sendable, Hashable {
     public let srcDatabase: String?
     public let srcName: String
@@ -559,10 +631,14 @@ public struct SchemaListedRelation: Sendable, Hashable {
     public let dstName: String
     public let dstColumn: String
     public let constraintName: String?
+    /// See `SchemaRelationRecord.keyID`.
+    public let keyID: String
+    public let position: Int
 
     public init(
         srcDatabase: String?, srcName: String, srcColumn: String,
-        dstDatabase: String?, dstName: String, dstColumn: String, constraintName: String?
+        dstDatabase: String?, dstName: String, dstColumn: String, constraintName: String?,
+        keyID: String = "", position: Int = 0
     ) {
         self.srcDatabase = srcDatabase
         self.srcName = srcName
@@ -571,6 +647,8 @@ public struct SchemaListedRelation: Sendable, Hashable {
         self.dstName = dstName
         self.dstColumn = dstColumn
         self.constraintName = constraintName
+        self.keyID = keyID
+        self.position = position
     }
 }
 
@@ -579,6 +657,9 @@ public struct SchemaListingOutcome: Sendable, Equatable {
     public let removed: Int
     public let relationsAdded: Int
     public let relationsRemoved: Int
+    /// Whether relations of an earlier version learned which key they
+    /// belong to, which changes what a reader sees and is no schema change.
+    public let keysRecorded: Bool
     /// The change row the listing wrote, or nil when nothing changed.
     public let changeID: Int64?
     /// The listed objects whose columns must be read: new ones, ones still

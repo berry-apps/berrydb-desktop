@@ -158,6 +158,7 @@
 
 /* History viewer */
 "History" = "Lịch sử";
+"Ran in the database %@" = "Chạy trong cơ sở dữ liệu %@";
 "Search history" = "Tìm trong lịch sử";
 "Search saved queries" = "Tìm truy vấn đã lưu";
 "Copy error" = "Sao chép lỗi";
@@ -883,7 +884,6 @@
 "Database Insights" = "Phân tích cơ sở dữ liệu";
 "Refresh" = "Làm mới";
 "No insights" = "Chưa có phân tích";
-"Connect and refresh the schema to analyze it." = "Kết nối và làm mới schema để phân tích.";
 "Reveal" = "Hiện trong danh sách";
 "Open Fix in Editor" = "Mở cách sửa trong trình soạn";
 "Critical" = "Nghiêm trọng";
@@ -900,17 +900,51 @@
 "plans of this database are not analyzed yet" = "chưa phân tích được kế hoạch truy vấn của database này";
 "a transaction or session setting is open on the connection" = "kết nối đang có transaction hoặc thiết lập phiên chưa đóng";
 "no separate connection is available for query plans" = "không có kết nối riêng để lấy kế hoạch truy vấn";
+/* The stored schema */
+"Last read on %@." = "Đọc lần cuối lúc %@.";
+"Last checked on %@" = "Kiểm tra lần cuối lúc %@";
+"Reading the schema…" = "Đang đọc schema…";
+"The last attempt failed: %@." = "Lần đọc sau đó không thành công: %@.";
+"The schema was read only in part: %@." = "Schema mới đọc được một phần: %@.";
+"The schema has not been read yet" = "Schema chưa được đọc";
+"No tables" = "Không có bảng";
+"The schema could not be read" = "Không đọc được schema";
+"Too many tables" = "Quá nhiều bảng";
+"Production connection" = "Kết nối production";
+"This connection is not saved" = "Kết nối này chưa được lưu";
+"Not available for this database" = "Không dùng được với cơ sở dữ liệu này";
+"This screen works from a copy of the schema that BerryDB keeps on this Mac." = "Màn hình này dùng bản sao schema mà BerryDB lưu trên máy Mac này.";
+"A large database can take a while." = "Cơ sở dữ liệu lớn có thể mất một lúc.";
+"The last check found no table or view that this account can see." = "Lần kiểm tra cuối không thấy bảng hay view nào mà tài khoản này xem được.";
+"The reason: %@." = "Lý do: %@.";
+"This database has more than 20,000 tables. Choose which schemas to read." = "Cơ sở dữ liệu này có hơn 20.000 bảng. Hãy chọn schema cần đọc.";
+"BerryDB does not read or update the stored schema of a production connection." = "BerryDB không đọc hay cập nhật schema đã lưu của kết nối production.";
+"Save the connection to use this screen." = "Lưu kết nối để dùng màn hình này.";
+"Open a connection to use this screen." = "Mở một kết nối để dùng màn hình này.";
+"This screen does not support this kind of database." = "Màn hình này không hỗ trợ loại cơ sở dữ liệu này.";
+"Delete the stored schema of this connection?" = "Xoá schema đã lưu của kết nối này?";
+"The recorded schema changes are deleted with it. Nothing changes in the database." = "Các thay đổi schema đã ghi cũng bị xoá theo. Cơ sở dữ liệu không thay đổi.";
+"Read the Schema" = "Đọc schema";
+"Delete the Copy…" = "Xoá bản sao…";
+"Nothing in the schema or in recent queries needs attention." = "Không có gì cần chú ý trong schema hay các truy vấn gần đây.";
+"the connection to the database was lost or could not be opened" = "kết nối tới cơ sở dữ liệu bị mất hoặc không mở được";
+"this account may not read the schema of the database" = "tài khoản này không có quyền đọc schema của cơ sở dữ liệu";
+
 
 /* Graph Explorer */
 "Graph Explorer" = "Bản đồ quan hệ";
-"No graph yet" = "Chưa có đồ thị";
-"Connect and refresh the schema to build the dependency graph." = "Kết nối và làm mới schema để dựng đồ thị phụ thuộc.";
 "Pick a table to see its dependencies." = "Chọn một bảng để xem quan hệ phụ thuộc.";
 "Depends on" = "Phụ thuộc vào";
 "Depended on by" = "Được phụ thuộc bởi";
 "Blast radius" = "Phạm vi ảnh hưởng";
 "References no other tables." = "Không tham chiếu bảng nào khác.";
-"No table references this one." = "Không bảng nào tham chiếu bảng này.";
+"No table or view refers to this one." = "Không bảng hay view nào dùng đến mục này.";
+"Reads none of the listed tables and views." = "Không đọc bảng hay view nào trong danh sách.";
+"Dependencies not known" = "Chưa biết quan hệ phụ thuộc";
+"It could not be read which tables this view uses." = "Không đọc được view này dùng những bảng nào.";
+"It could not be read which tables 1 view uses. It may be missing here." = "Không đọc được 1 view dùng những bảng nào. View đó có thể còn thiếu ở đây.";
+"It could not be read which tables %lld views use. Some may be missing here." = "Không đọc được %lld view dùng những bảng nào. Một số có thể còn thiếu ở đây.";
+"View %@" = "View %@";
 "Changing it affects nothing downstream." = "Thay đổi không ảnh hưởng bảng nào phía sau.";
 "Quantified impact (recent workload)" = "Tác động định lượng (workload gần đây)";
 "affected queries" = "query bị ảnh hưởng";
@@ -974,7 +1008,6 @@
 "Schema recorded for the first time" = "Schema được ghi lại lần đầu";
 "Schema changes not checked: %@" = "Chưa kiểm tra thay đổi schema: %@";
 "a production connection is not read in the background" = "kết nối production không được đọc ngầm";
-"the connection for reading the schema could not be opened" = "không mở được kết nối để đọc schema";
 "reading the schema took too long" = "đọc schema mất quá nhiều thời gian";
 "the check was stopped" = "lần kiểm tra đã bị dừng";
 "the result could not be saved" = "không lưu được kết quả";
@@ -995,8 +1028,6 @@
 "1 schema change since %@" = "1 thay đổi schema kể từ %@";
 "First recorded check: %lld objects" = "Lần kiểm tra đầu tiên được ghi: %lld đối tượng";
 "Nothing earlier to compare against." = "Không có gì trước đó để so sánh.";
-"A production connection is not read in the background, so no schema changes are recorded for it." = "Kết nối production không được đọc ngầm, nên không có thay đổi schema nào được ghi cho nó.";
-"Schema changes are recorded for saved connections only." = "Thay đổi schema chỉ được ghi cho các kết nối đã lưu.";
 "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample." = "Một cửa sổ khác đang kết nối tới cơ sở dữ liệu mẫu này với tên “%@”. Hãy ngắt kết nối ở đó rồi đặt lại mẫu.";
 
 /* Visualize Result (AI SQL Copilot) */
@@ -2657,7 +2688,56 @@
 "Not used by the server" = "Máy chủ không dùng index này";
 "Rules" = "Quy tắc";
 "No constraints, indexes or column details." = "Không có ràng buộc, index hay chi tiết cột.";
-"Not read yet. Refresh the schema to read constraints, indexes and column details." = "Chưa đọc. Làm mới schema để đọc ràng buộc, index và chi tiết cột.";
+"Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing." = "Chưa đọc. Ràng buộc, index và chi tiết cột được đọc sau các bảng. Làm mới schema nếu vẫn còn thiếu.";
+"Foreign key changed" = "Khóa ngoại thay đổi";
+"Query of the view changed" = "Truy vấn của view thay đổi";
+"Primary key added" = "Khóa chính được thêm";
+"Primary key changed" = "Khóa chính thay đổi";
+"Primary key removed" = "Khóa chính bị xóa";
+"Unique constraint added" = "Ràng buộc duy nhất được thêm";
+"Unique constraint changed" = "Ràng buộc duy nhất thay đổi";
+"Unique constraint removed" = "Ràng buộc duy nhất bị xóa";
+"Check added" = "Ràng buộc kiểm tra được thêm";
+"Check changed" = "Ràng buộc kiểm tra thay đổi";
+"Check removed" = "Ràng buộc kiểm tra bị xóa";
+"Constraint added" = "Ràng buộc được thêm";
+"Constraint changed" = "Ràng buộc thay đổi";
+"Constraint removed" = "Ràng buộc bị xóa";
+"Definition" = "Định nghĩa";
+"Refers to" = "Tham chiếu đến";
+"Enforced" = "Được áp dụng";
+"Existing rows checked" = "Đã kiểm tra các dòng có sẵn";
+"Index type" = "Loại index";
+"Included columns" = "Cột kèm theo";
+"Condition" = "Điều kiện";
+"Options" = "Tùy chọn";
+"Collation" = "Collation";
+"Generated" = "Cột tính toán";
+"Expression" = "Biểu thức";
+"Identity" = "Tự tăng";
+"Invisible" = "Ẩn";
+"not readable" = "không đọc được";
+"Tables and views with changed rules: %lld" = "Số bảng, view đổi quy tắc: %lld";
+"View" = "View";
+"Changes of constraints, foreign key rules, index conditions and view queries are recorded from %@." = "Thay đổi của ràng buộc, quy tắc khóa ngoại, điều kiện của index và truy vấn của view được ghi lại từ %@.";
+"Query logging is off for this connection, so it cannot be said which statement made a change." = "Kết nối này đang tắt ghi nhật ký truy vấn, nên không thể biết câu lệnh nào đã tạo ra thay đổi.";
+"Made here" = "Thực hiện tại đây";
+"Possibly made here" = "Có thể thực hiện tại đây";
+"Not found in this connection’s history" = "Không tìm thấy trong lịch sử của kết nối này";
+"Origin not known" = "Không rõ nguồn gốc";
+"These statements fit the change, but it is not certain that they made it." = "Các câu lệnh này khớp với thay đổi, nhưng không chắc chắn chúng đã tạo ra nó.";
+"No statement that fits is known to have been saved." = "Không có câu lệnh phù hợp nào được biết là đã lưu.";
+"A statement that fits ran here, but it is not known whether its transaction was saved." = "Một câu lệnh phù hợp đã chạy tại đây, nhưng không rõ giao dịch của nó có được lưu hay không.";
+"What a function or a procedure did is not read from its call. Scripts run from a file, other connections and other apps are not in this history." = "Lời gọi hàm hay thủ tục không cho biết hàm hay thủ tục đó đã làm gì. Tập lệnh chạy từ tệp, các kết nối khác và ứng dụng khác không có trong lịch sử này.";
+"What a statement did in this period cannot be read from its text, such as a call of a procedure or a block of code." = "Trong khoảng thời gian này có câu lệnh mà nội dung không cho biết nó đã làm gì, chẳng hạn lời gọi thủ tục hoặc một khối mã.";
+"The query history does not hold everything that ran in this period." = "Lịch sử truy vấn không có đủ mọi câu lệnh đã chạy trong khoảng thời gian này.";
+"The change happened between the readings of %@ and %@." = "Thay đổi xảy ra giữa hai lần đọc lúc %@ và %@.";
+"The change happened before the reading of %@." = "Thay đổi xảy ra trước lần đọc lúc %@.";
+"Show in History" = "Xem trong lịch sử";
+"Show Newest" = "Xem mới nhất";
+"The marked statement is shown with those that ran before and after it." = "Câu lệnh được đánh dấu hiển thị cùng các câu lệnh chạy trước và sau nó.";
+"Show the schema change this statement made" = "Xem thay đổi schema do câu lệnh này tạo ra";
+"No recorded change is linked to this statement. The schema may not have been read since it ran, or it changed nothing that is recorded." = "Không có thay đổi nào được ghi lại gắn với câu lệnh này. Có thể schema chưa được đọc lại từ khi nó chạy, hoặc nó không thay đổi điều gì được ghi lại.";
 "A changed index is dropped and built again from the columns and uniqueness shown here." = "Index đã đổi sẽ bị xoá rồi tạo lại từ các cột và thuộc tính duy nhất hiện ở đây.";
 "The server did not give the whole definition of index \"%@\", so building it again here could lose a part of it." = "Máy chủ không cho đọc đủ định nghĩa của index \"%@\", nên tạo lại tại đây có thể làm mất một phần định nghĩa.";
 "Index \"%@\" can't be built again here as it is: %@. To go on without that, remove it and add a new one." = "Không tạo lại được index \"%1$@\" tại đây đúng như hiện tại: %2$@. Nếu chấp nhận bỏ phần đó, hãy xoá index này rồi thêm index mới.";

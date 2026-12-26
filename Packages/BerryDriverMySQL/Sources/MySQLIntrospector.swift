@@ -240,6 +240,10 @@ public struct MySQLIntrospector: Introspector {
     /// to another client carries nothing; an older server raises it for the
     /// session.
     ///
+    /// `SHA2` and not `MD5`, which MySQL 9.7.4 answers as a function that does
+    /// not exist. A fingerprint only has to tell two definitions apart, so its
+    /// first half is enough.
+    ///
     /// MariaDB reports a system-versioned table as `SYSTEM VERSIONED`
     /// (https://mariadb.com/kb/en/information-schema-tables-table/); it has
     /// columns, indexes and keys like any table and is listed as one, verified
@@ -249,7 +253,7 @@ public struct MySQLIntrospector: Introspector {
         let rows = try await connection.queryAll(
             """
             SELECT t.TABLE_SCHEMA, t.TABLE_NAME, t.TABLE_TYPE,
-                   MD5(CONCAT(
+                   LEFT(SHA2(CONCAT(
                      COALESCE((SELECT GROUP_CONCAT(CONCAT(c.ORDINAL_POSITION, ':', c.COLUMN_NAME, ':', c.COLUMN_TYPE, ':',
                                                           c.IS_NULLABLE, ':', COALESCE(CONCAT('=', c.COLUMN_DEFAULT), ''), ':', c.COLUMN_KEY)
                                                    ORDER BY c.ORDINAL_POSITION SEPARATOR ',')
@@ -260,7 +264,7 @@ public struct MySQLIntrospector: Introspector {
                                                    ORDER BY s.INDEX_NAME, s.SEQ_IN_INDEX SEPARATOR ',')
                                  FROM information_schema.STATISTICS s
                                 WHERE s.TABLE_SCHEMA = t.TABLE_SCHEMA AND s.TABLE_NAME = t.TABLE_NAME), '')
-                   )) AS fingerprint
+                   ), 256), 32) AS fingerprint
             FROM information_schema.TABLES t
             WHERE \(try await scopeFilter(scope, schemaColumn: "t.TABLE_SCHEMA")) AND t.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')
             ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME
@@ -307,6 +311,23 @@ public struct MySQLIntrospector: Introspector {
                 referencedColumn: referencedColumn,
                 constraintName: constraintName
             )
+        }
+    }
+
+    /// Read from the text of each view, which both servers have. It is empty
+    /// for an account without the `SHOW VIEW` privilege on the view, whose
+    /// sources are then not known.
+    public func viewSources(scope: SchemaScope) async throws -> [ViewSources] {
+        let rows = try await connection.queryAll(
+            """
+            SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS
+            WHERE \(try await scopeFilter(scope, schemaColumn: "TABLE_SCHEMA"))
+            """
+        )
+        return rows.compactMap { row in
+            guard case .text(let schema) = row[0], case .text(let name) = row[1], case .text(let text) = row[2],
+                  let sources = MySQLViewText.sources(of: text) else { return nil }
+            return ViewSources(view: TableRef(database: schema, name: name), sources: sources)
         }
     }
 

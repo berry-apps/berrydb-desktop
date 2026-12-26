@@ -372,4 +372,59 @@ struct MySQLForeignKeyConstraintTests {
             await reader.close()
         }
     }
+
+    // MARK: - Views
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func everyTableAndViewAViewReadsIsListed(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE orders (id INT PRIMARY KEY, total INT, placed DATE, doc TEXT)",
+            "CREATE TABLE \(Self.sales).orders (id INT PRIMARY KEY)",
+            "CREATE TABLE `odd``na.me` (id INT PRIMARY KEY)",
+            """
+            CREATE VIEW recent AS SELECT o.id, EXTRACT(YEAR FROM o.placed) AS y, 'from `x`.`y`' AS q
+            FROM orders o, \(Self.sales).orders s WHERE s.id = o.id
+            """,
+            """
+            CREATE VIEW top AS WITH t AS (SELECT * FROM recent), u (n) AS (SELECT COUNT(*) FROM `odd``na.me`)
+            SELECT t.id FROM t JOIN u LEFT JOIN (SELECT id FROM orders UNION SELECT id FROM recent) d ON d.id = t.id
+            WHERE EXISTS (SELECT 1 FROM \(Self.sales).orders x WHERE x.id = t.id) ORDER BY t.id, u.n LIMIT 3
+            """,
+            "CREATE VIEW nothing AS SELECT 1 AS one",
+            "CREATE USER \(Self.account) IDENTIFIED BY 'berrypass'",
+            "GRANT SELECT ON \(Self.shop).* TO \(Self.account)",
+        ]) { connection in
+            let introspector = connection.introspector
+            let views = try await introspector.viewSources(scope: .schemas([Self.shop])).map { ($0.view, Set($0.sources)) }
+            let found = Dictionary(uniqueKeysWithValues: views)
+            let both: Set<TableRef> = [table("orders"), table("orders", in: Self.sales)]
+            #expect(found == [
+                table("recent"): both,
+                table("top"): both.union([table("recent"), table("odd`na.me")]),
+                table("nothing"): [],
+            ])
+            if !isMariaDB(server) {
+                let usage = try await connection.queryAll("""
+                    SELECT VIEW_NAME, TABLE_SCHEMA, TABLE_NAME FROM information_schema.VIEW_TABLE_USAGE
+                    WHERE VIEW_SCHEMA = '\(Self.shop)'
+                    """)
+                #expect(Set(usage.map { $0.map(\.displayString) })
+                    == Set(found.flatMap { view, sources in sources.map { [view.name, $0.database, $0.name] } }))
+            }
+
+            // `SELECT` alone does not show the text of a view.
+            let reader = try await connect(server, as: Self.account, password: "berrypass")
+            let hidden: Result<[ViewSources], any Error>
+            do {
+                hidden = .success(try await reader.introspector.viewSources(scope: .schemas([Self.shop])))
+            } catch {
+                hidden = .failure(error)
+            }
+            await #expect { _ = try await reader.queryAll("SELECT * FROM \(Self.sales).orders") } throws: {
+                ($0 as? DriverError)?.isRefusal == true
+            }
+            await reader.close()
+            #expect(try hidden.get().isEmpty)
+        }
+    }
 }

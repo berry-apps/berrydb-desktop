@@ -954,6 +954,37 @@ struct MCPToolCatalogTests {
         #expect(violation(structured, against: schema) == nil, "\(violation(structured, against: schema) ?? "")")
     }
 
+    /// The same leave as for `getSchemaLeavesTheRulesOut`.
+    @Test func changedRulesAreNamedWithoutTheirTexts() throws {
+        let store = try BerryStore(path: ":memory:")
+        try store.save(shop)
+        try shopSchema().write(to: store, profileID: shop.id, at: Self.harvestTime, checkedAt: Self.harvestTime)
+        let later = Self.harvestTime.addingTimeInterval(120)
+        let index = TableRules.Index(name: "i", method: nil, isUnique: true, parts: [.init("id")])
+        let rules = TableRules(
+            constraints: [.init(name: "c", kind: .check, definition: "secret second check")], indexes: [index], viewText: "secret second query"
+        )
+        try store.applySchemaRules(
+            profileID: shop.id, rules: [SchemaRulesRecord(database: nil, name: "orders", kind: "table", rules: try rules.json())],
+            scope: nil, history: .init(now: later, readAt: later) { _, _ in .rules }
+        )
+        try store.updateSchemaGraphState(profileID: shop.id) { $0.lastCheckedAt = later }
+
+        let result = try call(
+            .getSchemaChanges, ["connection_id": connectionID], router: MCPToolRouter(metadata: MCPMetadataService(store: store))
+        )
+        #expect(!text(result).contains("secret"))
+        let entry = try #require(object(result)["changes"]?.arrayValue?.last?.objectValue)
+        #expect(entry["kind"]?.stringValue == "rules_changed")
+        let changes = try #require(entry["rules"]?.arrayValue).compactMap(\.objectValue)
+        #expect(Set(changes.compactMap { $0["part"]?.stringValue }) == ["check", "index", "view_query"])
+        let unique = try #require(changes.first { $0["part"]?.stringValue == "index" }?["facts"]?.arrayValue).compactMap(\.objectValue)
+        #expect(unique.contains { $0["name"]?.stringValue == "unique" && $0["after"]?.stringValue == "true" })
+        let tool = try #require(MCPToolCatalog.tools(for: selected()).first { $0.name == "berrydb_get_schema_changes" })
+        let problem = violation(try #require(result.structuredContent), against: try #require(tool.outputSchema))
+        #expect(problem == nil, "\(problem ?? "")")
+    }
+
     @Test func aSinceCursorThatDoesNotParseIsAToolErrorNotEchoed() throws {
         let result = try call(.getSchemaChanges, ["connection_id": connectionID, "since": "last tuesday"])
         #expect(result.isError == true)
@@ -1426,8 +1457,12 @@ struct MCPToolCatalogTests {
         #expect(Set(listingValue.objectValue?.keys.map { $0 } ?? []) == [
             "objects", "omitted_count", "harvested_at", "total", "next_offset", "checked_at", "stale",
         ])
-        let neighbors = BerryGraphQueryService.Neighbors(node: "n", dependsOn: [], dependedOnBy: [])
-        #expect(Set(try #require(MCPStructuredEncoding.value(neighbors).objectValue).keys) == ["node", "depends_on", "depended_on_by"])
+        var graph = SchemaGraph()
+        graph.addNode(GraphNode(id: "table:.n", kind: .table, name: "n"))
+        let neighbors = try BerryGraphQueryService(loadGraph: { [graph] _ in graph }).neighbors(profileID: UUID(), node: "n")
+        #expect(Set(try #require(MCPStructuredEncoding.value(neighbors).objectValue).keys) == [
+            "node", "depends_on", "depended_on_by", "depends_on_objects", "depended_on_by_objects", "depends_on_known", "views_not_known",
+        ])
     }
 
     // MARK: Resources

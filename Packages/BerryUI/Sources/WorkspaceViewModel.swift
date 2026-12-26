@@ -210,17 +210,6 @@ public struct EditorLayoutRow: Identifiable, Sendable {
     public var groupIDs: [String]
 }
 
-/// Dependency overview for one table over the DSG (Graph Explorer).
-public struct TableGraphOverview: Sendable, Equatable {
-    public let table: String
-    /// Tables this one references (FK/derive out).
-    public let dependsOn: [String]
-    /// Tables that directly reference this one.
-    public let dependents: [String]
-    /// Everything that would be affected if this table changed (transitive).
-    public let blastRadius: [String]
-}
-
 /// The Insight Panel's findings, and why the recent workload was not planned
 /// when it was not, so the panel can say its list is incomplete.
 public struct InsightsReport: Sendable {
@@ -490,6 +479,10 @@ public final class WorkspaceViewModel {
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
     public internal(set) var schemaCheck: SchemaCheckNote?
+    /// The stored schema of the active profile, as of the last pass.
+    private var storedSchema: GraphReader.State?
+    /// Passes this workspace waits for, by session.
+    private var schemaReads: [UUID: Int] = [:]
     /// The session the line is about and the last check before it began,
     /// which is nil on a connection never checked before.
     @ObservationIgnored private var schemaBaseline: (sessionID: UUID, checkedAt: Date?)?
@@ -505,11 +498,11 @@ public final class WorkspaceViewModel {
         public let changeID: Int64
         let serial: Int
     }
-    @ObservationIgnored private var graphLoad: GraphLoad?
-    /// Open views that show the full graph. The graph is cached only while
+    @ObservationIgnored private var loadedGraphs: [GraphDepth: GraphLoad] = [:]
+    /// Open views that show the graph. The graph is cached only while
     /// one is open, so a large schema's graph is not held for the session.
     @ObservationIgnored private var graphViewers = 0
-    /// Full-graph loads started, so a test can tell a cached graph from a
+    /// Graph loads started, so a test can tell a cached graph from a
     /// reloaded one.
     @ObservationIgnored private(set) var graphLoads = 0
     @ObservationIgnored private(set) var statisticsRefresh: Task<Void, Never>?
@@ -530,6 +523,15 @@ public final class WorkspaceViewModel {
     /// Runs in `closeWorkspace()`'s teardown before the catalog connections
     /// close, so a test can hold the teardown open.
     @ObservationIgnored var beforeClosingConnections: (@Sendable () async -> Void)?
+
+    /// What a reader of the graph needs from it.
+    private enum GraphDepth {
+        /// Names and what joins them. Read from indexes alone, so a list of
+        /// thousands of tables does not wait for their definitions.
+        case tables
+        /// The columns, indexes and statistics too.
+        case full
+    }
 
     private struct GraphLoad {
         let profileID: UUID
@@ -596,7 +598,7 @@ public final class WorkspaceViewModel {
         guard let store else { return }
         // The pressure source calls back on a utility queue.
         storeMemory = StoreMemoryManager(store: store, onPressure: { [weak self] in
-            Task { @MainActor in self?.graphLoad = nil }
+            Task { @MainActor in self?.loadedGraphs = [:] }
         })
         let connections = metadataConnections
         let introspector: HarvestCoordinator.IntrospectorProvider = { [weak self] profileID in
@@ -629,8 +631,15 @@ public final class WorkspaceViewModel {
     /// coordinator records it as a connection failure.
     struct NoOpenSession: Error {}
 
-    private func noteRulesRead(_ profileID: UUID) {
-        if activeProfileID == profileID { rulesRevision += 1 }
+    private func noteRulesRead(_ profileID: UUID) async {
+        guard activeProfileID == profileID, let session else { return }
+        rulesRevision += 1
+        await reloadSchemaStatus()
+        // The line about the check was written before the rules were read.
+        switch schemaCheck {
+        case .unchanged, .changed: await noteSchemaCheck(.unchanged(checkedAt: Date()), session: session, profileID: profileID)
+        case .recorded, .notChecked, nil: break
+        }
     }
 
     /// The session a pass for `profileID` reads the catalog through. A pass
@@ -670,7 +679,7 @@ public final class WorkspaceViewModel {
         graphSession = nil
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
-        graphLoad = nil
+        loadedGraphs = [:]
         graphViewers = 0
         embeddingDrains.cancelAll(ownedBy: workspaceID)
         storeMemory?.stop()
@@ -1717,16 +1726,6 @@ public final class WorkspaceViewModel {
     /// session or has failed.
     @ObservationIgnored private var connectingProfile: ConnectionProfile?
 
-    /// What Time Machine says while it holds no change: why, for a
-    /// connection whose schema is never recorded.
-    public var timelineEmptyText: String {
-        guard let session else { return SchemaChangeText.emptyHistory }
-        if session.isProduction {
-            return L("A production connection is not read in the background, so no schema changes are recorded for it.")
-        }
-        return session.profileID == nil ? L("Schema changes are recorded for saved connections only.") : SchemaChangeText.emptyHistory
-    }
-
     private func open(
         config: ConnectionConfig,
         profileID: UUID?,
@@ -2260,6 +2259,44 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// Nothing is read on a production connection, also when the open one was
+    /// marked as production just now.
+    private var isSchemaReadOff: Bool { session?.isProduction == true || isProductionSession }
+
+    /// What the screens that work from the stored schema say about it.
+    var schemaStatus: StoredSchemaStatus {
+        guard let session else {
+            let isOther = dataSourceSession != nil || keyValueSession != nil
+            return StoredSchemaStatus(connection: isOther ? .notCovered : .notOpen, state: nil)
+        }
+        guard session.profileID != nil else { return StoredSchemaStatus(connection: .unsaved, state: nil) }
+        return StoredSchemaStatus(
+            connection: isSchemaReadOff ? .production : .saved(hasSchemas: !availableSchemas.isEmpty),
+            state: storedSchema, isReading: schemaReads[session.id, default: 0] > 0
+        )
+    }
+
+    /// Reads what is stored again, for a screen that opens: another window
+    /// can have read the schema since.
+    func reloadSchemaStatus() async {
+        guard let profileID = activeProfileID else { return }
+        let state = await storedGraphState(profileID: profileID)
+        if activeProfileID == profileID { storedSchema = state }
+    }
+
+    /// Deletes the stored schema of a connection that is no longer read, with
+    /// its history.
+    func deleteStoredSchema() async {
+        guard isSchemaReadOff, let profileID = activeProfileID, let store else { return }
+        await harvestCoordinator?.cancel(profileID: profileID)
+        do {
+            try await Task.detached(priority: .userInitiated) { try store.deleteSchemaGraph(profileID: profileID) }.value
+        } catch {
+            quickActionError = error.localizedDescription
+        }
+        await publishGraphChange(profileID: profileID)
+    }
+
     /// Brings the active saved profile's stored schema up to date through the
     /// harvest coordinator, which reads the catalog off the main actor on the
     /// session's metadata connection. Metadata only. A no-op without the
@@ -2271,9 +2308,15 @@ public final class WorkspaceViewModel {
     /// cut short by a closed connection or by quitting resumes only here, and,
     /// after a user action, a statistics refresh.
     public func harvestGraphNow(reason: HarvestReason = .userAction) async {
-        guard intelligenceEntitled, !isClosed, let session, !session.isProduction, let profileID = activeProfileID,
+        guard intelligenceEntitled, !isClosed, let session, !isSchemaReadOff, let profileID = activeProfileID,
               let harvestCoordinator else { return }
+        schemaReads[session.id, default: 0] += 1
         let outcome = await harvestCoordinator.request(reason, for: profileID)
+        // What this reading found can have been done by statements that were
+        // not logged.
+        if !session.recordHistory { try? store?.noteHistoryGap(profileID: profileID) }
+        await reloadSchemaStatus()
+        schemaReads[session.id] = schemaReads[session.id].flatMap { $0 > 1 ? $0 - 1 : nil }
         // The session or the window may have closed while the pass ran; its
         // work stopped then.
         guard !isClosed, self.session?.id == session.id else { return }
@@ -2306,11 +2349,12 @@ public final class WorkspaceViewModel {
         schemaCheck = nil
         schemaBaseline = nil
         guard intelligenceEntitled, let profileID = session.profileID, store != nil, harvestCoordinator != nil else { return }
+        await reloadSchemaStatus()
         if session.isProduction {
             schemaCheck = .notChecked(.production)
             return
         }
-        schemaBaseline = (session.id, await storedGraphState(profileID: profileID)?.checkedAt)
+        schemaBaseline = (session.id, storedSchema?.checkedAt)
     }
 
     /// Says what a pass of this session found. A pass that did not complete
@@ -2338,7 +2382,7 @@ public final class WorkspaceViewModel {
                     if let written = SampleDatabase.seededHistoryEnd(of: recorded), since < written { return .recorded }
                     let marks = recorded.filter { $0.at > since }
                     guard let firstChangeID = marks.last?.id else { return .unchanged(since: since) }
-                    let count = marks.reduce(0) { $0 + $1.added + $1.changed + $1.removed + $1.relationsAdded + $1.relationsRemoved }
+                    let count = marks.reduce(0) { $0 + $1.itemCount }
                     return .changed(count: count, since: since, firstChangeID: firstChangeID)
                 }
             } catch {
@@ -2377,7 +2421,8 @@ public final class WorkspaceViewModel {
     private func publishGraphChange(profileID: UUID) async {
         let state = await storedGraphState(profileID: profileID)
         guard activeProfileID == profileID else { return }
-        graphLoad = nil
+        loadedGraphs = [:]
+        storedSchema = state
         graphChangedAt = state?.changedAt
         if let state { noteSchemaScopeHint(state, profileID: profileID) }
     }
@@ -2446,7 +2491,7 @@ public final class WorkspaceViewModel {
             self?.statisticsRefresh = nil
             // The full graph carries the statistics, so one cached before new
             // numbers were written is stale.
-            if replaced { self?.graphLoad = nil }
+            if replaced { self?.loadedGraphs = [:] }
         }
     }
 
@@ -2510,8 +2555,9 @@ public final class WorkspaceViewModel {
         if let profileID { leftGraphProfiles.insert(profileID) }
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
-        graphLoad = nil
+        loadedGraphs = [:]
         graphChangedAt = nil
+        storedSchema = nil
         schemaCheck = nil
         schemaBaseline = nil
         timelineStart = nil
@@ -2679,50 +2725,40 @@ public final class WorkspaceViewModel {
         select(object)
     }
 
-    /// Harvested table names for the active profile, for the Graph Explorer
-    /// picker, collected off the main actor.
-    public func harvestedTableNames() async -> [String] {
-        guard let graph = await latestGraph() else { return [] }
-        return await Task.detached(priority: .userInitiated) {
-            graph.nodes.values.filter(Self.isRelation).map(\.name).sorted()
-        }.value
+    /// Reveals the one table or view Graph Explorer shows, not another of
+    /// the same name.
+    func revealObject(_ object: GraphObject) {
+        if let listed = listedObject(object.key) { select(listed) }
     }
 
-    nonisolated private static func isRelation(_ node: GraphNode) -> Bool { node.kind == .table || node.kind == .view }
-
-    /// The stored rules of the table or view the Graph Explorer shows under
-    /// `name`; nil when they have not been read.
-    func storedRules(of name: String) async -> TableRules? {
-        guard let profileID = activeProfileID, let store, let graph = await latestGraph() else { return nil }
-        return await Task.detached(priority: .userInitiated) {
-            guard let node = graph.nodes.values.first(where: { Self.isRelation($0) && $0.name == name }) else { return nil }
-            return try? GraphReader(store: store).rules(profileID: profileID, of: TableRef(database: node.database, name: name))
-        }.value
+    /// The ids of those of `shown` that `revealObject` finds.
+    func listedObjects(among shown: [GraphObject]) -> Set<String> {
+        let listed = Set(objects.filter(isOfProfileDatabase).map(SchemaObjectKey.init))
+        return Set(shown.filter { listed.contains($0.key) }.map(\.id))
     }
 
- /// Dependency overview for one table over the DSG
- /// what it depends on (FK/derive out), what depends on it
-    /// directly, and its full blast radius (transitive reverse reachability).
-    /// Names, not node ids. Empty when nothing is harvested / table unknown.
-    /// Computed off the main actor.
-    public func graphOverview(_ table: String) async -> TableGraphOverview {
-        let empty = TableGraphOverview(table: table, dependsOn: [], dependents: [], blastRadius: [])
-        guard let graph = await latestGraph() else { return empty }
-        return await Task.detached(priority: .userInitiated) {
-            Self.overview(of: table, in: graph) ?? empty
-        }.value
+    /// The tables and views of the active profile's stored schema, for the
+    /// Graph Explorer picker, collected off the main actor.
+    public func graphObjects() async -> [GraphObject] {
+        guard let graph = await latestGraph(.tables) else { return [] }
+        return await Task.detached(priority: .userInitiated) { GraphObject.all(in: graph) }.value
     }
 
-    nonisolated private static func overview(of table: String, in graph: SchemaGraph) -> TableGraphOverview? {
-        guard let node = graph.nodes.values.first(where: { isRelation($0) && $0.name == table }) else { return nil }
-        let kinds: Set<EdgeKind> = [.references, .derivesFrom]
-        func names(_ ids: [String]) -> [String] { ids.compactMap { graph.nodes[$0]?.name }.sorted() }
-        return TableGraphOverview(
-            table: table,
-            dependsOn: names(graph.neighbors(of: node.id, direction: .outgoing, kinds: kinds)),
-            dependents: names(graph.neighbors(of: node.id, direction: .incoming, kinds: kinds)),
-            blastRadius: names(Array(graph.blastRadius(of: node.id)))
-        )
+    /// What one table or view depends on, what depends on it directly, and
+    /// its full blast radius (transitive reverse reachability). Nil when the
+    /// stored schema no longer has it. Computed off the main actor.
+    public func graphOverview(of id: String) async -> TableGraphOverview? {
+        guard let graph = await latestGraph(.tables) else { return nil }
+        return await Task.detached(priority: .userInitiated) { TableGraphOverview(of: id, in: graph) }.value
+    }
+
+    /// The stored rules of a table or view of the graph; nil when they have
+    /// not been read.
+    func storedRules(ofNode id: String) async -> TableRules? {
+        guard let profileID = activeProfileID, let store, let node = await latestGraph(.tables)?.nodes[id] else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            try? GraphReader(store: store).rules(profileID: profileID, of: TableRef(database: node.database, name: node.name))
+        }.value
     }
 
  /// Quantified impact of a hypothetical change to `table`
@@ -2735,14 +2771,24 @@ public final class WorkspaceViewModel {
     /// (`ImpactSimulator.simulate`'s own fallback). Without the Intelligence
     /// entitlement it is nil. The simulation runs off the main actor.
     public func simulateImpact(_ table: String) async -> ImpactSimulator.Report? {
+        await simulateImpact { graph in
+            graph.nodes.values.first { $0.kind == .table && $0.name == table }?.id ?? ""
+        }
+    }
+
+    /// As `simulateImpact(_:)` for the table or view with one node id.
+    func simulateImpact(ofNode id: String) async -> ImpactSimulator.Report? { await simulateImpact { _ in id } }
+
+    private func simulateImpact(
+        of nodeID: @escaping @Sendable (SchemaGraph) -> String
+    ) async -> ImpactSimulator.Report? {
         // Read before the graph loads: the workspace can disconnect or change
         // its connection meanwhile.
-        guard intelligenceEntitled, let profileID = activeProfileID, let graph = await latestGraph() else { return nil }
+        guard intelligenceEntitled, let profileID = activeProfileID, let graph = await latestGraph(.tables) else { return nil }
         let workload = (try? store?.history(for: .profile(profileID)))?
             .filter { $0.status == "success" }.map(\.sql) ?? []
         return await Task.detached(priority: .userInitiated) {
-            let nodeID = graph.nodes.values.first { Self.isRelation($0) && $0.name == table }?.id ?? ""
-            return ImpactSimulator.simulate(changing: nodeID, in: graph, workload: workload)
+            ImpactSimulator.simulate(changing: nodeID(graph), in: graph, workload: workload)
         }.value
     }
 
@@ -2759,12 +2805,22 @@ public final class WorkspaceViewModel {
     /// `PlanRouter.captureAside` states which connection makes the plan and
     /// when it is measured.
     public func saveQueryReplay(
-        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int? = nil, note: String? = nil
+        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int? = nil,
+        database: StatementDatabase, note: String? = nil
     ) async -> ReplaySaveOutcome {
-        await Self.saveQueryReplay(
-            sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, note: note,
+        let (session, connections) = (session, metadataConnections)
+        return await Self.saveQueryReplay(
+            sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note,
             entitled: intelligenceEntitled, session: session, router: planRouter, profileID: activeProfileID,
-            store: store
+            store: store,
+            isSameDatabase: { name, other in
+                // Asked on another connection, so that the user's session is
+                // sent nothing.
+                guard let session, let side = (try? await connections.connection(for: session)) as? any DatabaseSwitching else {
+                    return false
+                }
+                return await side.isSameDatabase(name, other)
+            }
         )
     }
 
@@ -2773,9 +2829,11 @@ public final class WorkspaceViewModel {
     /// the plan is made. The plan may take `planBound`; the run is stored
     /// without one after that, as after any other failure to get it.
     static func saveQueryReplay(
-        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int?, note: String? = nil,
+        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int?, database: StatementDatabase,
+        note: String? = nil,
         entitled: Bool, session: Session?, router: PlanRouter, profileID: UUID?, store: BerryStore?,
-        planBound: Duration = ReplayPlanCapture.bound
+        planBound: Duration = ReplayPlanCapture.bound,
+        isSameDatabase: (String, String) async -> Bool = { $0 == $1 }
     ) async -> ReplaySaveOutcome {
         guard origin == .run else { return .notSaved(.snapshotResult) }
         guard entitled else { return .notSaved(.featureUnavailable) }
@@ -2791,13 +2849,17 @@ public final class WorkspaceViewModel {
         let hash = QueryReplayRecord.hash(of: stored)
         let snapshot = QueryReplaySnapshotRecord(
             profileID: profileID, queryHash: hash, sql: stored, ts: Date(), durationMS: durationMS,
-            planKind: plan.kind, keptPlan: plan.text, note: note
+            planKind: plan.kind, databaseName: database.name, isDatabaseKnown: database != .unknown,
+            keptPlan: plan.text, note: note
         )
         do {
             // Read before the insert, so the newest stored snapshot is the
             // previous one. A failed read stops the save: reporting a save
             // with nothing to compare would claim a first save.
-            let previous = try store.queryReplaySnapshots(profileID: profileID, queryHash: hash).first { !$0.isPlanOnly }
+            let runs = try store.queryReplaySnapshots(profileID: profileID, queryHash: hash).filter { !$0.isPlanOnly }
+            let previous = await Self.previousRun(
+                in: database, among: runs, ownDatabase: session?.openedIn ?? .unknown, isSameDatabase: isSameDatabase
+            )
             try store.saveQueryReplaySnapshot(snapshot)
             return .saved(
                 comparison: previous.map { QueryReplayComparator.compare(earlier: $0, later: snapshot) },
@@ -2808,6 +2870,34 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// The newest of `snapshots`, which are newest first, that ran in
+    /// `database`. One of an earlier version does not say where it ran, and
+    /// counts as one of `ownDatabase`, the one the connection opens in.
+    static func previousRun(
+        in database: StatementDatabase, among snapshots: [QueryReplaySnapshotRecord], ownDatabase: StatementDatabase,
+        isSameDatabase: (String, String) async -> Bool
+    ) async -> QueryReplaySnapshotRecord? {
+        // One answer for each other spelling of the name.
+        var answers: [String: Bool] = [:]
+        for snapshot in snapshots {
+            let other: StatementDatabase = switch snapshot.isDatabaseKnown {
+            case nil: ownDatabase
+            case false?: .unknown
+            case true?: snapshot.databaseName.map(StatementDatabase.named) ?? .none
+            }
+            switch (database, other) {
+            case (.none, .none): return snapshot
+            case let (.named(name), .named(otherName)):
+                if name == otherName { return snapshot }
+                guard name.caseInsensitiveCompare(otherName) == .orderedSame else { continue }
+                if answers[otherName] == nil { answers[otherName] = await isSameDatabase(name, otherName) }
+                if answers[otherName] == true { return snapshot }
+            default: continue
+            }
+        }
+        return nil
+    }
+
     /// The active profile's current graph, or nil when nothing is harvested.
     /// It is read off the main actor, and while a graph view is open it is
     /// kept while the stored schema's revision stays where it was read, so
@@ -2815,38 +2905,42 @@ public final class WorkspaceViewModel {
     /// committed write to the stored schema, including one from a pass that
     /// failed afterwards or from another window, which leave the change time
     /// as it was. A load already running at the same revision is joined.
-    private func latestGraph() async -> SchemaGraph? {
+    private func latestGraph(_ depth: GraphDepth = .full) async -> SchemaGraph? {
         guard let profileID = activeProfileID, let store else { return nil }
         let revision = await storedGraphState(profileID: profileID)?.revision ?? 0
         guard activeProfileID == profileID else { return nil }
         let load: Task<SchemaGraph?, Never>
-        if let graphLoad, graphLoad.profileID == profileID, graphLoad.revision == revision {
-            load = graphLoad.task
+        if let kept = loadedGraphs[depth], kept.profileID == profileID, kept.revision == revision {
+            load = kept.task
         } else {
             graphLoads += 1
             load = Task.detached(priority: .userInitiated) {
-                try? GraphReader(store: store).fullGraph(profileID: profileID, asOf: nil)
+                let reader = GraphReader(store: store)
+                return switch depth {
+                case .tables: try? reader.tableGraph(profileID: profileID)
+                case .full: try? reader.fullGraph(profileID: profileID, asOf: nil)
+                }
             }
-            if graphViewers > 0 { graphLoad = GraphLoad(profileID: profileID, revision: revision, task: load) }
+            if graphViewers > 0 { loadedGraphs[depth] = GraphLoad(profileID: profileID, revision: revision, task: load) }
         }
         guard let graph = await load.value else {
             // A failed read is not kept, so the next call tries again.
-            if graphLoad?.task == load { graphLoad = nil }
+            if loadedGraphs[depth]?.task == load { loadedGraphs[depth] = nil }
             return nil
         }
         return graph.nodeCount > 0 ? graph : nil
     }
 
-    /// Called by a view that shows the full graph when it appears.
+    /// Called by a view that shows the graph when it appears.
     public func openGraphView() {
         graphViewers += 1
     }
 
-    /// Called by a view that shows the full graph when it disappears; the
+    /// Called by a view that shows the graph when it disappears; the
     /// cached graph is dropped once no such view is open.
     public func closeGraphView() {
         graphViewers = max(0, graphViewers - 1)
-        if graphViewers == 0 { graphLoad = nil }
+        if graphViewers == 0 { loadedGraphs = [:] }
     }
 
     /// How many earlier graphs the convention-consistency check ("Database
@@ -2901,6 +2995,60 @@ public final class WorkspaceViewModel {
             )
             return (page.entries, page.nextSince)
         }.value
+    }
+
+    /// Whether statements of the open connection can be linked to changes of
+    /// its schema: both have to be recorded.
+    var linksSchemaChanges: Bool { intelligenceEntitled && session?.profileID != nil && session?.recordHistory == true }
+
+    /// The statements that can have made the change `mark`, of which
+    /// `earlier` is the one recorded before.
+    func schemaChangeOrigins(
+        of mark: SchemaChangeRecord, after earlier: SchemaChangeRecord?
+    ) async -> SchemaChangeOrigins.Reading? {
+        guard let session, let profileID = activeProfileID, let store else { return nil }
+        guard session.recordHistory else { return .notLogged }
+        let driver = session.config.driver
+        let database = [.postgres, .sqlserver].contains(driver) ? session.openedIn.name : nil
+        let after = mark.previousCheckAt ?? earlier?.at
+        return try? await Task.detached(priority: .userInitiated) { () -> SchemaChangeOrigins.Reading in
+            let found = try store.statements(profileID: profileID, from: after, through: mark.finishedAt ?? mark.at)
+            var namesakes: [String: Int]?
+            if try store.schemaGraphState(profileID: profileID)?.selectedSchemas == nil {
+                let names = try store.recordedSchemaObjects(profileID: profileID).map { $0.name.lowercased() }
+                namesakes = Dictionary(names.map { ($0, 1) }, uniquingKeysWith: +)
+            }
+            return .known(SchemaChangeOrigins(
+                after: after, until: mark.at, isComplete: found.isComplete,
+                statements: found.entries.map { SchemaChangeOrigins.Statement($0, driver: driver) }.filter { !$0.changes.isEmpty },
+                place: SchemaChangeOrigins.Place(driver: driver, database: database, namesakes: namesakes)
+            ))
+        }.value
+    }
+
+    /// Opens the schema history at the change that names `entry` as its
+    /// origin, or as a possible one. False when there is none.
+    func openSchemaChange(madeBy entry: QueryHistoryEntry) async -> Bool {
+        guard let marks = try? await timelineSnapshots() else { return false }
+        let end = entry.startedAt.addingTimeInterval(Double(entry.durationMS) / 1000)
+        for (place, mark) in marks.enumerated().reversed() where (mark.finishedAt ?? mark.at) >= entry.startedAt {
+            let earlier = marks.dropFirst(place + 1).first
+            if let after = mark.previousCheckAt ?? earlier?.at, after > end { continue }
+            guard let id = mark.id, id != SchemaHistoryModel.firstRecord(in: marks),
+                  case let .known(origins)? = await schemaChangeOrigins(of: mark, after: earlier) else { continue }
+            var groups = SchemaChangeGroups()
+            var cursor: String?
+            repeat {
+                guard let page = try? await timelineEntries(of: id, from: cursor) else { return false }
+                groups.append(page.entries)
+                cursor = page.next
+            } while cursor != nil
+            if groups.groups.contains(where: { origins.names(entry.id, in: $0) }) {
+                openSchemaHistory(at: id)
+                return true
+            }
+        }
+        return false
     }
 
     /// The object of the sidebar that a schema change is about, or nil when
@@ -5151,10 +5299,33 @@ public final class WorkspaceViewModel {
     public private(set) var isLoadingHistory = false
     public private(set) var historySearch = ""
     private let historyPageSize = 100
+    /// The entry the history was opened at.
+    private(set) var historyFocus: UUID?
+    /// How often the history was cleared, for what is worked out from it.
+    private(set) var historyClears = 0
+
+    /// Opens the history at one entry, with those that ran around it.
+    func openHistory(at id: UUID) {
+        historyFocus = id
+        refreshHistory(search: "")
+        openTool(.history)
+    }
+
+    func showNewestHistory() {
+        historyFocus = nil
+        refreshHistory(search: "")
+    }
 
     /// (Re)load the first page for the current/updated search term.
     public func refreshHistory(search: String) {
         historySearch = search
+        if let historyFocus, search.isEmpty,
+           let page = try? store?.history(around: historyFocus, limit: historyPageSize) {
+            historyEntries = page
+            hasMoreHistory = page.count >= historyPageSize
+            return
+        }
+        historyFocus = nil
         let page = fetchHistoryPage(before: nil)
         historyEntries = page
         hasMoreHistory = page.count >= historyPageSize
@@ -5184,6 +5355,8 @@ public final class WorkspaceViewModel {
         try? store?.clearHistory()
         historyEntries = []
         hasMoreHistory = false
+        historyFocus = nil
+        historyClears += 1
     }
 
     /// The slowest recent successful queries (`get_slow_queries` tool

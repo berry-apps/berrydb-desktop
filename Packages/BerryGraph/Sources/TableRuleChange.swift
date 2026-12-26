@@ -1,0 +1,238 @@
+import BerryDriverKit
+import Foundation
+
+/// One constraint, foreign key, index, column or view query that differs
+/// between two readings of the rules of a table or view.
+public struct TableRuleChange: Codable, Equatable, Sendable {
+    public enum Part: String, Codable, Sendable, CaseIterable {
+        case primaryKey = "primary_key", unique, check, exclusion
+        case foreignKey = "foreign_key", index, column
+        case viewQuery = "view_query"
+    }
+
+    /// Raw values are snake_case, as every enumerated value the MCP tools
+    /// return is.
+    public enum Kind: String, Codable, Sendable {
+        case added, changed, removed
+    }
+
+    /// One property, named as in `TableRules`. A side without a value has
+    /// none.
+    public struct Fact: Codable, Equatable, Sendable {
+        public let name: String
+        public let before: String?
+        public let after: String?
+        /// True when the server did not give the later value, which can then
+        /// be the one before or another.
+        public let isUnreadable: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case name, before, after
+            case isUnreadable = "unreadable"
+        }
+    }
+
+    public let part: Part
+    public let kind: Kind
+    public let name: String?
+    /// The columns of a foreign key and what they refer to, in key order.
+    public let relation: String?
+    /// Those that differ, or all of a part that was added or removed.
+    public let facts: [Fact]
+
+    /// What changed from `old` to `new`. A value that was not given in one of
+    /// them is not compared: the account lost or got the right to see it,
+    /// which is no change of the schema. It is listed as unreadable beside
+    /// something that did change.
+    static func all(from old: TableRules, to new: TableRules) -> [TableRuleChange] {
+        let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
+        var changes: [TableRuleChange] = []
+        if !hidden.contains("constraints") {
+            changes += compare(old.constraints.map(Item.init), new.constraints.map(Item.init))
+        }
+        changes += compare(old.foreignKeys.map(Item.init), new.foreignKeys.map(Item.init))
+        changes += compare(old.indexes.map(Item.init), new.indexes.map(Item.init))
+        if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns) }
+        changes += compareQueries(old, new)
+        return changes.contains(where: \.isChange) ? changes : []
+    }
+
+    /// The facts whose values are texts of the schema's author.
+    private static let texts: Set<String> = ["definition", "expression", "filter"]
+
+    /// The same change without the text of checks, view queries, expressions
+    /// and index conditions, which can say more of a business than names and
+    /// types. That they differ is still told.
+    public var withoutTexts: TableRuleChange {
+        let facts = facts.map { fact in
+            Self.texts.contains(fact.name) ? Fact(name: fact.name, before: nil, after: nil, isUnreadable: fact.isUnreadable) : fact
+        }
+        return TableRuleChange(part: part, kind: kind, name: name, relation: relation, facts: facts)
+    }
+
+    private var isChange: Bool { kind != .changed || facts.contains { $0.isUnreadable != true } }
+
+    /// Whether it is a foreign key that joins other columns than before.
+    var isAnotherKey: Bool {
+        part == .foreignKey && (kind != .changed || facts.contains { $0.name == "columns" || $0.name == "references" })
+    }
+
+    // MARK: - Pairs
+
+    /// Two items are the same one when they have the same name and shape, else
+    /// the same shape, else the same name: a constraint is often changed by
+    /// dropping it and adding another, under a name the server may choose.
+    private static func compare(_ old: [Item], _ new: [Item]) -> [TableRuleChange] {
+        var before = old
+        var pairs: [(old: Item, new: Item)] = []
+        var after = new
+        let keys: [(Item) -> String?] = [
+            { item in item.name.map { "\(item.part) \($0) \(item.shape)" } },
+            { $0.shape.isEmpty ? nil : "\($0.part) \($0.shape)" },
+            { item in item.name.map { "\(item.part) \($0)" } },
+        ]
+        for key in keys {
+            after = after.filter { item in
+                guard let text = key(item), let place = before.firstIndex(where: { key($0) == text }) else { return true }
+                pairs.append((before.remove(at: place), item))
+                return false
+            }
+        }
+        return pairs.compactMap { $0.new.change(from: $0.old) } + after.map { $0.whole(.added) } + before.map { $0.whole(.removed) }
+    }
+
+    /// Only columns with something to tell are listed, so one that is missing
+    /// on a side has none of the facts there.
+    private static func compareColumns(_ old: [TableRules.Column], _ new: [TableRules.Column]) -> [TableRuleChange] {
+        let before = Dictionary(old.map { ($0.name, Item($0)) }, uniquingKeysWith: { first, _ in first })
+        let after = Dictionary(new.map { ($0.name, Item($0)) }, uniquingKeysWith: { first, _ in first })
+        let names = new.map(\.name) + old.map(\.name).filter { after[$0] == nil }
+        return names.compactMap { name in
+            let plain = Item(TableRules.Column(name: name))
+            return (after[name] ?? plain).change(from: before[name] ?? plain)
+        }
+    }
+
+    /// A query that is written with other spaces or line breaks is the same.
+    private static func compareQueries(_ old: TableRules, _ new: TableRules) -> [TableRuleChange] {
+        guard let before = old.viewText else { return [] }
+        if let after = new.viewText {
+            guard CatalogToken.all(in: before).map(\.text) != CatalogToken.all(in: after).map(\.text) else { return [] }
+        } else if new.unknown?.contains("view_text") != true {
+            return []
+        }
+        let fact = Fact(
+            name: "definition", before: before, after: new.viewText, isUnreadable: new.viewText == nil ? true : nil
+        )
+        return [TableRuleChange(part: .viewQuery, kind: .changed, name: nil, relation: nil, facts: [fact])]
+    }
+}
+
+/// A part of the rules as text, so that parts of every sort are compared in
+/// one way.
+private struct Item {
+    typealias Fact = TableRuleChange.Fact
+
+    let part: TableRuleChange.Part
+    let name: String?
+    var relation: String?
+    /// What makes it another item than its neighbours, apart from its name.
+    let shape: String
+    private var facts: [(name: String, value: String?)]
+    /// The names of facts without a value because the server did not give it.
+    private var unknown: Set<String>
+
+    /// Nil in these also means that the engine has nothing of the kind, which
+    /// is not worth a word.
+    private static let quiet: Set<String> = ["enforced", "validated", "method"]
+
+    init(_ constraint: TableRules.Constraint) {
+        part = switch constraint.kind {
+        case .primaryKey: .primaryKey
+        case .unique: .unique
+        case .check: .check
+        case .exclusion: .exclusion
+        }
+        name = constraint.name
+        shape = [constraint.columns.map(Self.list), constraint.definition].compactMap { $0 }.joined(separator: " ")
+        facts = [("columns", constraint.columns.map(Self.list)), ("definition", constraint.definition)]
+        facts += Self.state(isEnforced: constraint.isEnforced, isValidated: constraint.isValidated)
+        unknown = Self.unknown(constraint.unknown, in: facts)
+    }
+
+    init(_ key: TableRules.ForeignKey) {
+        part = .foreignKey
+        name = key.name
+        let target = key.referencedTable.map { table in
+            "\(key.referencedSchema.map { "\($0)." } ?? "")\(table) (\(Self.list(key.referencedColumns)))"
+        }
+        shape = "(\(Self.list(key.columns))) -> \(target ?? "?")"
+        relation = shape
+        facts = [("columns", Self.list(key.columns)), ("references", target), ("on_delete", key.onDelete), ("on_update", key.onUpdate)]
+        facts += Self.state(isEnforced: key.isEnforced, isValidated: key.isValidated)
+        unknown = Self.unknown(["references", "on_delete", "on_update"], in: facts)
+    }
+
+    init(_ index: TableRules.Index) {
+        part = .index
+        name = index.name
+        shape = Self.list(index.parts.map { [$0.text, $0.options].compactMap { $0 }.joined(separator: " ") })
+        facts = [
+            ("columns", shape),
+            ("unique", index.isUnique ? "true" : nil), ("method", index.method),
+            ("included", index.included.map(Self.list)), ("filter", index.filter),
+            ("properties", index.properties.map(Self.list)),
+        ]
+        unknown = Self.unknown(index.unknown, in: facts)
+    }
+
+    /// Without the comment, which does not change what the column means.
+    init(_ column: TableRules.Column) {
+        part = .column
+        name = column.name
+        shape = ""
+        facts = [
+            ("collation", column.collation), ("generation", column.generation?.rawValue), ("expression", column.expression),
+            ("identity", column.identity), ("on_update", column.onUpdate), ("invisible", column.isInvisible == true ? "true" : nil),
+        ]
+        unknown = Self.unknown(column.unknown, in: facts)
+    }
+
+    private static func list(_ names: [String]) -> String { names.joined(separator: ", ") }
+
+    private static func state(isEnforced: Bool?, isValidated: Bool?) -> [(name: String, value: String?)] {
+        [("enforced", isEnforced.map(String.init)), ("validated", isValidated.map(String.init))]
+    }
+
+    private static func unknown(_ names: [String]?, in facts: [(name: String, value: String?)]) -> Set<String> {
+        let missing = facts.filter { $0.value == nil }.map(\.name)
+        return quiet.union(names ?? []).intersection(missing)
+    }
+
+    func change(from old: Item) -> TableRuleChange? {
+        let differing: [Fact] = zip(old.facts, facts).compactMap { before, after in
+            guard before.value != after.value, !old.unknown.contains(before.name) else { return nil }
+            let isUnreadable = unknown.contains(after.name)
+            if isUnreadable, Self.quiet.contains(after.name) { return nil }
+            return Fact(name: after.name, before: before.value, after: after.value, isUnreadable: isUnreadable ? true : nil)
+        }
+        return differing.isEmpty ? nil : make(.changed, differing)
+    }
+
+    func whole(_ kind: TableRuleChange.Kind) -> TableRuleChange {
+        make(kind, facts.compactMap { fact in
+            // Enforced and validated is what everybody expects.
+            if Self.quiet.contains(fact.name), fact.value == nil || fact.value == "true" { return nil }
+            let isUnreadable = unknown.contains(fact.name)
+            guard fact.value != nil || isUnreadable && kind == .added else { return nil }
+            return Fact(
+                name: fact.name, before: kind == .removed ? fact.value : nil, after: kind == .added ? fact.value : nil,
+                isUnreadable: isUnreadable ? true : nil
+            )
+        })
+    }
+
+    private func make(_ kind: TableRuleChange.Kind, _ facts: [Fact]) -> TableRuleChange {
+        TableRuleChange(part: part, kind: kind, name: name, relation: relation, facts: facts)
+    }
+}

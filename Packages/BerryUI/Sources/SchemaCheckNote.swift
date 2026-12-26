@@ -52,10 +52,11 @@ public enum SchemaCheckNote: Equatable, Sendable {
         date.formatted(date: .abbreviated, time: .shortened)
     }
 
-    private static func reason(_ cause: Cause) -> String {
+    static func reason(_ cause: Cause) -> String {
         switch cause {
         case .production: L("a production connection is not read in the background")
-        case .failed(.connectionFailed): L("the connection for reading the schema could not be opened")
+        case .failed(.connectionFailed): L("the connection to the database was lost or could not be opened")
+        case .failed(.permissionDenied): L("this account may not read the schema of the database")
         case .failed(.timeout): L("reading the schema took too long")
         case .failed(.cancelled): L("the check was stopped")
         case .failed(.storeWriteFailed): L("the result could not be saved")

@@ -6,7 +6,7 @@ import Testing
 @testable import BerryGraph
 
 /// The scripted catalog of the harvest tests with rules beside it.
-private final class RulesIntrospector: TableRulesReading, @unchecked Sendable {
+final class RulesIntrospector: TableRulesReading, @unchecked Sendable {
     let catalog = ScriptedIntrospector()
     private let lock = NSLock()
     private var stored: [TableRef: TableRules] = [:]
@@ -46,7 +46,7 @@ private final class RulesIntrospector: TableRulesReading, @unchecked Sendable {
 }
 
 /// Counts the calls of `onRulesRead`.
-private actor Landings {
+actor Landings {
     private(set) var count = 0
     func add() { count += 1 }
 }

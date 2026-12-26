@@ -127,6 +127,7 @@ CSV import over existing rows, libSQL
 Change of a column on MySQL
 Change of a column on Postgres
 Change of a column on SQL Server
+Database of a statement on servers
 Designer review on MySQL
 Diagram loading on libSQL
 Diagram loading on MySQL and MariaDB
@@ -148,6 +149,7 @@ Errors of SQL Server in an editor tab
 Explain side effects on MySQL
 Explain side effects on Postgres
 Harvest on Postgres
+Harvest of changed rules on servers
 Grid after a rollback on Postgres
 Grid filter on DynamoDB
 Grid filter on libSQL
@@ -282,6 +284,7 @@ Table alteration on MySQL
 Table alteration on Postgres
 Table alteration on SQL Server
 TLS through an SSH tunnel
+Transaction of a schema change on servers
 User grants on real servers
 User passwords in history on real servers
 Whole foreign keys on libSQL

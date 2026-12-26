@@ -403,24 +403,57 @@ public enum QueryService {
                 var began = clock.now
                 var rowCount = 0
                 var sawRows = false
+                // Set once the statement is about to be sent.
+                var startedIn: StatementDatabase?
+                var reported: String?
+                // Set once it has ended, before the server is asked what it
+                // left.
+                var took: Duration?
+                var before: (rollbacks: Int, isOpen: Bool)?
 
-                func report(_ status: ExecutedStatement.Status, error: String? = nil) {
+                func report(
+                    _ status: ExecutedStatement.Status, error: String? = nil, transaction: ExecutedStatement.Transaction? = nil
+                ) {
  // Background metadata harvesters (stats, EXPLAIN plans)
  // opt out so they don't masquerade as user history;
  // lets a connection disable history entirely.
+                    let database = startedIn.map {
+                        StatementDatabase.ofStatement(before: $0, after: .current(of: session), reported: reported)
+                    } ?? .unknown
+                    run.database.withLock { $0 = database }
                     guard shouldRecord else { return }
                     (history ?? historySink)?.record(ExecutedStatement(
                         profileID: profileID,
                         sql: SQLSecretRedactor.redact(sql, driver: driver),
                         startedAt: startedAt,
-                        duration: clock.now - began,
+                        duration: took ?? clock.now - began,
                         status: status,
                         rowCount: sawRows ? rowCount : nil,
                         errorMessage: error.map {
                             let message = SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver)
                             return bound?.masked(message) ?? message
-                        }
+                        },
+                        database: database.name,
+                        sessionID: sessionID,
+                        transaction: transaction
                     ))
+                }
+
+                /// What the statement left of the transaction, told to the
+                /// history for the statements that ran in it before. Also
+                /// for one that is itself not recorded, such as the COMMIT
+                /// of a script.
+                func settleTransaction(succeeded: Bool) -> ExecutedStatement.Transaction? {
+                    guard tracksSessionState, session.recordHistory, let before else { return nil }
+                    let tracker = SessionStateTracker.shared
+                    let isUndone = tracker.rollbackCount(for: sessionID) != before.rollbacks
+                    let isOpen = tracker.openTransactionOrigin(for: sessionID) != nil
+                    let isSavedByServer = succeeded && !isUndone && session.dialect.transactions.savesSchemaChange(sql)
+                    if isUndone || before.isOpen && (!isOpen || isSavedByServer) {
+                        (history ?? historySink)?.transactionEnded(sessionID: sessionID, isSaved: !isUndone)
+                    }
+                    if isUndone { return .undone }
+                    return isOpen && !isSavedByServer ? .open : .saved
                 }
 
                 func recordServerTransactionState(afterFailure: Bool) async {
@@ -481,6 +514,7 @@ public enum QueryService {
                 // The next in line must find what this statement recorded,
                 // and whoever reads the end of the stream that it has left.
                 func finish(throwing error: (any Error)? = nil) {
+                    if error != nil { _ = settleTransaction(succeeded: false) }
                     hold?.leave()
                     continuation.finish(throwing: error)
                 }
@@ -512,6 +546,11 @@ public enum QueryService {
                 // The history ranks statements by how long the server took.
                 startedAt = Date()
                 began = clock.now
+                startedIn = .current(of: session)
+                if tracksSessionState {
+                    let tracker = SessionStateTracker.shared
+                    before = (tracker.rollbackCount(for: sessionID), tracker.openTransactionOrigin(for: sessionID) != nil)
+                }
 
                 do {
                     var hasEnded = false
@@ -521,7 +560,9 @@ public enum QueryService {
                         case .rows(let batch):
                             sawRows = true
                             rowCount += batch.count
-                        case .complete: hasEnded = true
+                        case .complete(let stats):
+                            hasEnded = true
+                            reported = stats.database
                         }
                         continuation.yield(event)
                         // A result read as fast as the driver delivers it
@@ -531,7 +572,8 @@ public enum QueryService {
                     // The stream of a cancelled task ends without an error, as
                     // a finished one does.
                     if !hasEnded, Task.isCancelled { throw DriverError.cancelled }
-                    report(run.succeed())
+                    took = clock.now - began
+                    let status = run.succeed()
                     if tracksSessionState {
                         let tracker = SessionStateTracker.shared
                         switch tracker.recordSucceeded(sql, sessionID: sessionID, driver: driver) {
@@ -547,6 +589,7 @@ public enum QueryService {
                             tracker.recordAnswer(serverState, to: readings, sessionID: sessionID)
                         }
                     }
+                    report(status, transaction: settleTransaction(succeeded: true))
                     finish()
                 } catch let sent as DriverError {
                     let error = bound?.translated(sent) ?? sent
