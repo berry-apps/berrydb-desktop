@@ -621,6 +621,14 @@ private extension BerryValue {
 
 extension LibSQLIntrospector: TableRulesReading {
     func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
-        try await SQLiteRules(dialect: dialect) { [connection] in try await connection.queryAll($0) }.rules(of: refs)
+        try await sqliteRules.rules(of: refs)
+    }
+
+    func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
+        try await sqliteRules.dependents(on: table, columns: columns, rules: rules)
+    }
+
+    private var sqliteRules: SQLiteRules {
+        SQLiteRules(dialect: dialect) { [connection] in try await connection.queryAll($0) }
     }
 }

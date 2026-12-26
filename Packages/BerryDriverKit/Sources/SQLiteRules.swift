@@ -64,6 +64,72 @@ package struct SQLiteRules: Sendable {
         return result
     }
 
+    /// What uses `columns` of `table`, by the names in the statements of the
+    /// catalog. A view or a trigger can only be found that way. SQLite checks
+    /// each of them itself and refuses a column that one uses, but for a name
+    /// in double quotes: without the column that is a text
+    /// (https://www.sqlite.org/quirks.html#double_quoted_string_literals_are_accepted),
+    /// and the view goes on with that (observed with SQLite 3.54.0).
+    package func dependents(on table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
+        guard let rules, rules.unknown?.contains("constraints") != true else { return nil }
+        let rows = try await query("SELECT type, name, sql FROM sqlite_schema WHERE type IN ('view', 'trigger') ORDER BY type DESC, name")
+        let objects = rows.compactMap { row -> StoredObject? in
+            guard let kind = row.text(0), let name = row.text(1) else { return nil }
+            return StoredObject(kind: kind, name: name, sql: row.text(2) ?? "")
+        }
+        return rules.dependents(of: columns) + Self.readers(of: table.name, columns: columns, among: objects)
+    }
+
+    /// A view or a trigger.
+    struct StoredObject {
+        let kind: String
+        let name: String
+        let tokens: [CatalogToken]
+        let names: Set<String>
+
+        init(kind: String, name: String, sql: String) {
+            self.kind = kind
+            self.name = name
+            tokens = CatalogToken.all(in: sql).filter { $0.kind != .comment }
+            names = Set(tokens.filter { $0.kind != .symbol }.map { $0.name.lowercased() })
+        }
+    }
+
+    static func readers(of table: String, columns: [String], among objects: [StoredObject]) -> [ColumnDependent] {
+        // A view can read the table through another view.
+        var sources: Set<String> = [table.lowercased()]
+        var isGrowing = true
+        while isGrowing {
+            let views = objects.filter { $0.kind == "view" && !$0.names.isDisjoint(with: sources) }.map { $0.name.lowercased() }
+            let known = sources.count
+            sources.formUnion(views)
+            isGrowing = sources.count > known
+        }
+        var found: [ColumnDependent] = []
+        for object in objects where !object.names.isDisjoint(with: sources) {
+            for column in columns {
+                guard let outcome = outcome(of: column, in: object.tokens) else { continue }
+                found.append(ColumnDependent(
+                    column: column, kind: .other, name: "\(object.kind) \(object.name)", outcome: outcome, isCertain: false
+                ))
+            }
+        }
+        return found
+    }
+
+    /// Nil when no token is the name of the column.
+    private static func outcome(of column: String, in tokens: [CatalogToken]) -> ColumnDependent.Outcome? {
+        var outcome: ColumnDependent.Outcome?
+        for (place, token) in tokens.enumerated() {
+            guard token.kind == .word || token.kind == .quotedName else { continue }
+            guard token.name.lowercased() == column.lowercased() else { continue }
+            let isQualified = place > 0 && tokens[place - 1].source == "."
+            if token.source.first == "\"", !isQualified { return .broken }
+            outcome = .refused
+        }
+        return outcome
+    }
+
     /// The collation of a column, BINARY when it names none
     /// (https://www.sqlite.org/datatype3.html#collation). Nil when the
     /// statement of the table was not understood.

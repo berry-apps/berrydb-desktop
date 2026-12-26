@@ -316,6 +316,96 @@ struct SchemaDesignSQLiteTests {
         }
     }
 
+    /// Applies `edit`, which SQLite refuses because of `object`, and expects
+    /// the table, the setting and what `object` reads to be as before.
+    private func expectRefusal(because object: String, others: [String], _ edit: @escaping (inout TableDesign) -> Void) async throws {
+        for isLegacy in [true, false] {
+            try await withTables { fixture, _ in
+                for sql in others { try await fixture.rows(sql) }
+                try await fixture.rows("PRAGMA legacy_alter_table = \(isLegacy ? "ON" : "OFF")")
+                let original = try await TableDesign.load(TableRef(name: "usr"), from: fixture.session.connection.introspector)
+                var edited = original
+                edit(&edited)
+                let alteration = TableAlteration(original: original, edited: edited, driver: .sqlite)
+                let error = await #expect(throws: DriverError.self) { try await alteration.apply(on: fixture.session) }
+                #expect(error?.localizedDescription.contains(object) == true)
+                #expect(try await fixture.detail(TableRef(name: "usr")).columns.map(\.name) == ["id", "name", "note"])
+                #expect(try await fixture.rows("PRAGMA legacy_alter_table") == [[.int(isLegacy ? 1 : 0)]])
+            }
+        }
+    }
+
+    /// With the setting that macOS starts with, SQLite removes the column and
+    /// the next read of the view fails.
+    @Test(arguments: [
+        ("w", "CREATE VIEW w AS SELECT note FROM usr"),
+        ("tr", "CREATE TRIGGER tr AFTER UPDATE ON usr BEGIN UPDATE c SET usr_id = 1 WHERE NEW.note = 'x'; END"),
+    ])
+    func aColumnThatAViewOrATriggerUsesStays(name: String, sql: String) async throws {
+        try await expectRefusal(because: name, others: ["ALTER TABLE usr ADD COLUMN note TEXT", sql]) { design in
+            design.columns.removeAll { $0.name == "note" }
+        }
+    }
+
+    /// `outer` names the column of `inner`, which would be called `memo`.
+    @Test func aRenamedColumnDoesNotBreakAViewOfAView() async throws {
+        let views = ["CREATE VIEW inner_view AS SELECT * FROM usr", "CREATE VIEW outer_view AS SELECT note FROM inner_view"]
+        try await expectRefusal(because: "outer_view", others: ["ALTER TABLE usr ADD COLUMN note TEXT"] + views) { design in
+            for place in design.columns.indices where design.columns[place].name == "note" { design.columns[place].name = "memo" }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func aColumnThatNothingUsesGoes(isLegacy: Bool) async throws {
+        try await withTables { fixture, _ in
+            for sql in ["ALTER TABLE usr ADD COLUMN note TEXT", "PRAGMA legacy_alter_table = \(isLegacy ? "ON" : "OFF")"] {
+                try await fixture.rows(sql)
+            }
+            let original = try await TableDesign.load(TableRef(name: "usr"), from: fixture.session.connection.introspector)
+            #expect(original.dependents?.filter { $0.column == "note" } == [])
+            #expect(original.dependents?.filter { $0.column == "name" }.map(\.name) == ["view v"])
+            var edited = original
+            edited.columns.removeAll { $0.name == "note" }
+            edited.columns[1].name = "label"
+            try await TableAlteration(original: original, edited: edited, driver: .sqlite).apply(on: fixture.session)
+            #expect(try await fixture.detail(TableRef(name: "usr")).columns.map(\.name) == ["id", "label"])
+            #expect(try await fixture.rows("SELECT * FROM v") == [[.text("a")]])
+            #expect(try await fixture.rows("PRAGMA legacy_alter_table") == [[.int(isLegacy ? 1 : 0)]])
+        }
+    }
+
+    /// Two alterations that wait while another one has turned the setting off
+    /// must not take that for what they have to leave behind.
+    @Test func alterationsThatWaitLeaveTheSettingAsItWas() async throws {
+        try await withTables { fixture, users in
+            let session = fixture.session
+            try await fixture.rows("CREATE TABLE other (id INTEGER, note TEXT)")
+            let other = try await TableDesign.load(TableRef(name: "other"), from: session.connection.introspector)
+            var renamed = users
+            var renamedOther = other
+            renamed.columns[1].name = "label"
+            renamedOther.columns[1].name = "memo"
+            let alterations = [
+                TableAlteration(original: users, edited: renamed, driver: .sqlite),
+                TableAlteration(original: other, edited: renamedOther, driver: .sqlite),
+            ]
+            let waiting = try await session.alone(for: .schemaChange) { () async throws -> [Task<Int, any Error>] in
+                try await fixture.rows("PRAGMA legacy_alter_table = OFF")
+                // Detached, since a plain task would belong to this turn.
+                let tasks = alterations.map { alteration in
+                    Task.detached { try await alteration.apply(on: session) }
+                }
+                try await session.gate.untilQueued(2)
+                try await fixture.rows("PRAGMA legacy_alter_table = ON")
+                return tasks
+            }
+            for task in waiting { _ = try await task.value }
+            #expect(try await fixture.detail(TableRef(name: "usr")).columns.map(\.name) == ["id", "label"])
+            #expect(try await fixture.detail(TableRef(name: "other")).columns.map(\.name) == ["id", "memo"])
+            #expect(try await fixture.rows("PRAGMA legacy_alter_table") == [[.int(1)]])
+        }
+    }
+
     @Test func aFailureLeavesAllTablesAndTheSettingAsTheyWere() async throws {
         try await withTables { fixture, original in
             try await fixture.rows("PRAGMA legacy_alter_table = ON")

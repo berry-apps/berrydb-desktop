@@ -40,15 +40,29 @@ struct ReviewChangesSheet: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(model.warnings, id: \.self) { warning in
-                Label(warning, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            if !model.warnings.isEmpty { warnings }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
+    }
+
+    /// Removed columns can bring a dozen of them, which would leave the
+    /// statements no room, so they scroll from a few on, and earlier beside an
+    /// error. Half a line at the end shows that there are more.
+    private var warnings: some View {
+        CappedScrollView(limit: model.error == nil ? 120 : 52) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(model.warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L("Warnings"))
     }
 
     private var statementList: some View {
@@ -99,9 +113,12 @@ struct ReviewChangesSheet: View {
             }
             if let error = model.error {
                 // The end of a long message names what was not applied.
-                ViewThatFits(in: .vertical) {
-                    errorText(error)
-                    ScrollView { errorText(error) }.frame(height: 150)
+                CappedScrollView(limit: 100) {
+                    Label(error, systemImage: "xmark.octagon.fill")
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             if model.isPartlyApplied {
@@ -122,7 +139,7 @@ struct ReviewChangesSheet: View {
                 Button(model.isPartlyApplied ? L("Close") : L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(model.isCommitting)
-                    .accessibilityHint(L("Runs nothing and keeps the changes."))
+                    .accessibilityHint(model.isPartlyApplied ? L("Runs nothing more.") : L("Runs nothing and keeps the changes."))
                 Button { model.commit() } label: {
                     if model.isCommitting {
                         ProgressView().controlSize(.small)
@@ -140,13 +157,27 @@ struct ReviewChangesSheet: View {
         }
         .padding(12)
     }
+}
 
-    private func errorText(_ error: String) -> some View {
-        Label(error, systemImage: "xmark.octagon.fill")
-            .foregroundStyle(.red)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+/// As tall as its content up to `limit`, where it starts to scroll, so that
+/// long texts leave the rest of a window its room.
+struct CappedScrollView<Content: View>: View {
+    private let limit: CGFloat
+    private let content: Content
+    @State private var contentHeight: CGFloat = 20
+
+    init(limit: CGFloat, @ViewBuilder content: () -> Content) {
+        self.limit = limit
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            content
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .frame(height: min(contentHeight, limit))
+        .scrollIndicatorsFlash(onAppear: true)
     }
 }
 

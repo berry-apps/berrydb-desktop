@@ -1970,6 +1970,7 @@
 "Copy SQL" = "Copy SQL";
 "Copies every statement shown here." = "Copies every statement shown here.";
 "Runs nothing and keeps the changes." = "Runs nothing and keeps the changes.";
+"Runs nothing more." = "Runs nothing more.";
 "Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes." = "Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes.";
 "Runs the statements shown here." = "Runs the statements shown here.";
 "Statement %lld of %lld" = "Statement %1$lld of %2$lld";
@@ -2824,6 +2825,7 @@
 "The server did not give the whole definition of column \"%@\", so a change could lose a part of it." = "The server did not give the whole definition of column \"%@\", so a change could lose a part of it.";
 "Column \"%@\" can't be changed here without changing more than its definition: %@." = "Column \"%@\" can't be changed here without changing more than its definition: %@.";
 "A check of column \"%@\" uses its name. Apply the new name first, then the other changes." = "A check of column \"%@\" uses its name. Apply the new name first, then the other changes.";
+"The server does not remove column \"%@\" while it has this, which can't be taken off here: %@." = "The server does not remove column \"%@\" while it has this, which can't be taken off here: %@.";
 "The server converts the values of a changed column and may lock the table while it does. Digits, times or text that the new type can't hold may be rounded or cut without an error." = "The server converts the values of a changed column and may lock the table while it does. Digits, times or text that the new type can't hold may be rounded or cut without an error.";
 "Strict mode is off for this connection (sql_mode), so the server doesn't refuse a value that the changed column can't hold. It stores another one, such as 0, an empty text or the beginning of the text." = "Strict mode is off for this connection (sql_mode), so the server doesn't refuse a value that the changed column can't hold. It stores another one, such as 0, an empty text or the beginning of the text.";
 "Convert the values of column \"%@\"" = "Convert the values of column \"%@\"";
@@ -2832,6 +2834,10 @@
 "These may use column \"%@\" and are then removed with it: %@." = "These may use column \"%@\" and are then removed with it: %@.";
 "Without its unique index the table accepts duplicate values that it refuses now." = "Without its unique index the table accepts duplicate values that it refuses now.";
 "Without its constraint the table accepts rows that it refuses now." = "Without its constraint the table accepts rows that it refuses now.";
+"The server may remove these with column \"%@\", or keep the column because of them: %@." = "The server may remove these with column \"%@\", or keep the column because of them: %@.";
+"These may use column \"%@\", and then stop working or give another result once it is removed: %@." = "These may use column \"%@\", and then stop working or give another result once it is removed: %@.";
+"This server doesn't check whether views and triggers still work after a column is removed or renamed, so nothing was applied. Remove them first and create them again afterwards: %@" = "This server doesn't check whether views and triggers still work after a column is removed or renamed, so nothing was applied. Remove them first and create them again afterwards: %@";
+"This view or trigger was already broken: repair or remove it, then try again." = "This view or trigger was already broken: repair or remove it, then try again.";
 "The values of a removed generated column are deleted too." = "The values of a removed generated column are deleted too.";
 "The server does not remove column \"%@\" as long as these use it: %@." = "The server does not remove column \"%@\" as long as these use it: %@.";
 "These may use column \"%@\", and the server then refuses to remove it: %@." = "These may use column \"%@\", and the server then refuses to remove it: %@.";
@@ -2839,6 +2845,7 @@
 "unique index \"%@\"" = "unique index \"%@\"";
 "constraint \"%@\"" = "constraint \"%@\"";
 "statistics \"%@\"" = "statistics \"%@\"";
+"%lld more in partitions and child tables" = "%lld more in partitions and child tables";
 "generated column \"%@\"" = "generated column \"%@\"";
 "The foreign key on \"%@\" uses column \"%@\", which is being removed. Remove the whole key too, or change its columns." = "The foreign key on \"%@\" uses column \"%@\", which is being removed. Remove the whole key too, or change its columns.";
 "This database can't change the foreign key on \"%@\" of an existing table." = "This database can't change the foreign key on \"%@\" of an existing table.";
@@ -2850,6 +2857,7 @@
 "Moving a table to another schema isn't supported here." = "Moving a table to another schema isn't supported here.";
 "Renaming a table isn't offered on libSQL: it isn't certain that the foreign keys and views of other tables would follow." = "Renaming a table isn't offered on libSQL: it isn't certain that the foreign keys and views of other tables would follow.";
 "Views, routines and applications may still use the old name of the table. They are not changed here." = "Views, routines and applications may still use the old name of the table. They are not changed here.";
+"Views, triggers and routines may use a column that is removed or gets another name. This server doesn't check them, so they fail the next time they run." = "Views, triggers and routines may use a column that is removed or gets another name. This server doesn't check them, so they fail the next time they run.";
 "Rights that were granted on the table itself stay with its old name. Grant them again under the new name, or users lose access that they have now." = "Rights that were granted on the table itself stay with its old name. Grant them again under the new name, or users lose access that they have now.";
 "The open tab of table \"%@\" has unsaved changes. Save or discard them before the table gets another name." = "The open tab of table \"%@\" has unsaved changes. Save or discard them before the table gets another name.";
 "Design another new table, to create both together" = "Design another new table, to create both together";
