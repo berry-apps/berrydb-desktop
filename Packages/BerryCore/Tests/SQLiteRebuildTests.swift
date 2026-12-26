@@ -291,7 +291,7 @@ struct SQLiteRebuildTests {
     @Test func aNumberedTableIsNotAskedAgain() async throws {
         try await onFile { fixture, _ in
             let planned = try await retypeCode(fixture).plannedStatements(dialect: SQLiteDialect())
-            #expect(SchemaServer(driver: .sqlite, version: nil).requirements(of: planned, dialect: SQLiteDialect()).allSatisfy(\.isEmpty))
+            #expect(SchemaServer(driver: .sqlite, version: nil).requirements(of: planned, dialect: SQLiteDialect()).allSatisfy { $0.isEmpty })
         }
     }
 

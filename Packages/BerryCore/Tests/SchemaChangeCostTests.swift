@@ -64,7 +64,7 @@ struct SchemaChangeCostTests {
         let statements = [statement(.createTable(Self.orders, spec)), statement(Self.index)]
         let server = SchemaServer(driver: .postgres, version: "16.4")
         #expect(server.costs(of: statements) == [nil, nil])
-        #expect(server.requirements(of: statements, dialect: PostgresDialect()).allSatisfy(\.isEmpty))
+        #expect(server.requirements(of: statements, dialect: PostgresDialect()).allSatisfy { $0.isEmpty })
         #expect(SchemaServer.tables(before: statements).isEmpty)
     }
 
