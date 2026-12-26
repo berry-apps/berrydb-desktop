@@ -205,7 +205,7 @@ public struct RestoreDumpSheet: View {
             guard !Task.isCancelled else { return }
             momentText = header.map { Self.moment(of: $0) }
             guard let driver = session?.config.driver else { return }
-            let isUnnamed = (try? await BackupFileHeader.lacksTimeZone(fileURL, for: driver)) ?? false
+            let isUnnamed = await Task.detached { (try? BackupFileHeader.lacksTimeZone(fileURL, for: driver)) ?? false }.value
             if !Task.isCancelled { lacksTimeZone = isUnnamed }
         }
     }
