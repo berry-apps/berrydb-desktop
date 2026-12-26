@@ -49,6 +49,10 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     /// How many documents the whole collection has, as the server believes.
     private var estimate: Int64?
     var estimatedCount: Int64? { shown.filter == nil ? estimate : nil }
+    /// Whether the collection compares texts in a way of its own; nil until
+    /// the server has told.
+    private(set) var hasOwnCollation: Bool?
+    @ObservationIgnored private var asksForCollation = false
     /// The fields of the documents on screen, as a filter names them.
     private(set) var fieldNames: [String] = []
 
@@ -167,11 +171,23 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     private func readFinished() {
         fieldNames = DocumentFieldNames.names(in: buffer.items, kind: kind)
         estimate = nil
+        readCollation()
         guard shown.filter == nil, hasMore, let paging = connection as? any DocumentPaging else { return }
         let name = ref.name
         Task { [weak self] in
             let count = await paging.estimatedCount(of: name)
             self?.estimate = count
+        }
+    }
+
+    /// Once for the tab: the collation of a collection cannot be changed.
+    private func readCollation() {
+        guard !asksForCollation, let paging = connection as? any DocumentPaging else { return }
+        asksForCollation = true
+        let name = ref.name
+        Task { [weak self] in
+            let answer = await paging.hasOwnCollation(name)
+            self?.hasOwnCollation = answer
         }
     }
 
@@ -404,7 +420,11 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     /// The write that makes a new document of `edited`, or `edited` of
     /// `opened`. Nil when nothing changed.
     func edit(_ edited: BerryDocument, of opened: BerryDocument?) throws -> DocumentEdit? {
-        if let opened { return try DocumentEdit(of: opened, to: edited, in: ref.name, kind: kind) }
+        if let opened {
+            return try DocumentEdit(
+                of: opened, to: edited, in: ref.name, kind: kind, hasOwnCollation: hasOwnCollation ?? true
+            )
+        }
         guard kind == .document, case .object(let fields) = edited, edited["_id"] == nil else {
             return try DocumentEdit(inserting: edited, into: ref.name, kind: kind)
         }

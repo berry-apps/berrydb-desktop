@@ -271,6 +271,19 @@ struct MongoConformanceTests {
             #expect(try await connection.write(edit.command).affectedCount == count, "\(opened)")
         }
         #expect(try await findAll(connection, collection: name) == [person("Bob")])
+        #expect(await connection.hasOwnCollation(name))
+
+        // A collection without one needs no option for that.
+        let plain = "berry_conf_\(UUID().uuidString.prefix(8))"
+        defer { Task { await dropCollection(plain) } }
+        _ = try await connection.write(.insert(collection: plain, document: person("ANN")))
+        #expect(await connection.hasOwnCollation(plain) == false)
+        for (opened, count) in [("Ann", 0), ("ANN", 1)] {
+            let edit = try #require(try DocumentEdit(
+                of: person(opened), to: person("Bob"), in: plain, kind: .document, hasOwnCollation: false
+            ))
+            #expect(try await connection.write(edit.command).affectedCount == count, "\(opened)")
+        }
     }
 
     @Test func deleteByFilterRemovesOnlyMatchingDocuments() async throws {

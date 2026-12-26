@@ -60,8 +60,13 @@ public struct DocumentEdit: Sendable {
         command = .insert(collection: collection, document: .object(written))
     }
 
-    /// Nil when nothing changed.
-    public init?(of opened: BerryDocument, to edited: BerryDocument, in collection: String, kind: DataSourceKind) throws {
+    /// Nil when nothing changed. `hasOwnCollation` is what
+    /// `DocumentPaging` tells of a collection of MongoDB, and true when it is
+    /// not known.
+    public init?(
+        of opened: BerryDocument, to edited: BerryDocument, in collection: String, kind: DataSourceKind,
+        hasOwnCollation: Bool = true
+    ) throws {
         let idName = kind == .vector ? "id" : "_id"
         let id = opened[idName] ?? .null
         guard id.isStored(like: edited[idName] ?? .null) else {
@@ -80,7 +85,9 @@ public struct DocumentEdit: Sendable {
         whole = difference.isReordered ? edited : nil
         switch kind {
         case .document:
-            command = MongoDocumentEdit.command(for: difference, from: opened, to: edited, in: collection)
+            command = MongoDocumentEdit.command(
+                for: difference, from: opened, to: edited, in: collection, hasOwnCollation: hasOwnCollation
+            )
         case .search:
             var target = ElasticsearchDocumentID(opened)
             target?.condition = .version(nil)

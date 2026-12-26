@@ -48,6 +48,10 @@ public protocol DocumentPaging: Actor {
     /// How many documents the server believes the collection has. It does not
     /// count them, so the number can be off. Nil when it takes long to tell.
     func estimatedCount(of collection: String) async -> Int64?
+    /// Whether the collection compares texts in another way than byte by byte
+    /// unless a request asks for that. False only when the server says that
+    /// it does not.
+    func hasOwnCollation(_ collection: String) async -> Bool
 }
 
 /// A store whose searches do not see the latest writes and can leave out

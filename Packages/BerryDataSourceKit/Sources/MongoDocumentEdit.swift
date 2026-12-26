@@ -10,18 +10,28 @@ enum MongoDocumentEdit {
     /// Only another order of the fields or a repeated name takes a
     /// replacement of the whole document. The filter then asks for all of it
     /// as it was opened.
+    ///
+    /// A collection without a collation of its own compares texts byte by
+    /// byte already. It is not asked to, since a server that speaks the
+    /// protocol but knows no collations refuses the update for it.
     static func command(
-        for difference: DocumentDifference, from opened: BerryDocument, to edited: BerryDocument, in collection: String
+        for difference: DocumentDifference, from opened: BerryDocument, to edited: BerryDocument, in collection: String,
+        hasOwnCollation: Bool
     ) -> DataSourceChangeSet {
+        func collation(_ compared: [BerryDocument]) -> BerryDocument? {
+            hasOwnCollation ? exact(for: .array(compared)) : nil
+        }
         let id = ("_id", opened["_id"] ?? .null)
         guard !difference.isReordered else {
             // The stage form, with `$literal`, takes any field name; a plain
             // replacement document is refused when a name starts with `$`.
+            var values: [BerryDocument] = []
+            if case .object(let fields) = opened { values = fields.filter { $0.0 != "_id" }.map(\.1) }
             return .updateByFilter(
                 collection: collection,
                 filter: .object([id, ("$expr", equal("$$ROOT", opened))]),
                 update: .array([.object([("$replaceWith", literal(edited))])]),
-                multi: false, collation: exact(for: opened)
+                multi: false, collation: collation(values)
             )
         }
 
@@ -49,7 +59,7 @@ enum MongoDocumentEdit {
         let compared = steps.compactMap { opened.field(named: $0.name) }
         return .updateByFilter(
             collection: collection, filter: .object(filter), update: update, multi: false,
-            collation: exact(for: .array([id.1] + compared))
+            collation: collation(compared)
         )
     }
 
@@ -58,6 +68,9 @@ enum MongoDocumentEdit {
     /// somebody has made it "ANN"
     /// (https://www.mongodb.com/docs/manual/reference/collation/). Nil when
     /// `values` hold no text, since a collation is about nothing else.
+    ///
+    /// The `_id` is not one of them. It is unique under the collation of the
+    /// collection, and its index is of no use to a filter with another one.
     private static func exact(for values: BerryDocument) -> BerryDocument? {
         func holdsText(_ value: BerryDocument) -> Bool {
             switch value {

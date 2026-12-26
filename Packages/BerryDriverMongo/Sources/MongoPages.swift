@@ -76,6 +76,20 @@ extension MongoConnection: DocumentPaging {
         _ = try? await client.runCommand(command, database: database)
     }
 
+    /// An entry without the option is of a collection that compares byte by
+    /// byte (https://www.mongodb.com/docs/manual/reference/command/listCollections/).
+    public func hasOwnCollation(_ collection: String) async -> Bool {
+        guard !isClosed else { return true }
+        let command = BerryDocument.object([
+            ("listCollections", .int(1)), ("filter", .object([("name", .string(collection))])),
+        ])
+        let reply = try? await client.runCommand(command, database: database)
+        guard case .array(let entries)? = reply?["cursor"]?["firstBatch"],
+              let entry = entries.first(where: { $0["name"] == .string(collection) })
+        else { return true }
+        return (entry["options"]?["collation"] ?? .null) != .null
+    }
+
     /// Without a query the server answers from what it knows about the
     /// collection and reads no documents
     /// (https://www.mongodb.com/docs/manual/reference/command/count/). It has

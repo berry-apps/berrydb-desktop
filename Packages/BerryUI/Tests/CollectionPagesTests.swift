@@ -46,9 +46,11 @@ actor PagedConnection: DataSourceConnection, DocumentPaging {
     nonisolated let id = UUID()
     private nonisolated let log: Log
     private let count: Int64?
+    private let collates: Bool
 
-    init(count: Int64? = nil, _ answer: @escaping Answer) {
+    init(count: Int64? = nil, collates: Bool = true, _ answer: @escaping Answer) {
         self.count = count
+        self.collates = collates
         log = Log(answer)
     }
 
@@ -78,6 +80,7 @@ actor PagedConnection: DataSourceConnection, DocumentPaging {
     }
 
     func estimatedCount(of collection: String) async -> Int64? { count }
+    func hasOwnCollation(_ collection: String) async -> Bool { collates }
 
     /// Two pages of one document, for the stores that hand out a token.
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
@@ -309,6 +312,28 @@ struct CollectionPagesTests {
         state.run()
         await state.buffer.waitUntilFinished()
         #expect(state.estimatedCount == nil)
+    }
+
+    /// Also with a filter and without a next page, unlike the estimate.
+    @Test(arguments: [true, false])
+    func aTextIsComparedExactlyWhereTheCollectionWouldNot(collates: Bool) async throws {
+        let connection = PagedConnection(collates: collates) { _ in Self.documents(1) }
+        let state = tab(connection)
+        let opened = Self.documents(1)[0]
+        let edited = BerryDocument.object([("_id", .int(0)), ("name", .string("An")), ("address", opened["address"] ?? .null)])
+        func asksForCollation() throws -> Bool {
+            guard case .updateByFilter(_, _, _, _, let collation)? = try state.edit(edited, of: opened)?.command else { return false }
+            return collation != nil
+        }
+        // Not known yet, so the update asks for it.
+        #expect(try asksForCollation())
+        state.filterText = "{ a: 1 }"
+        state.run()
+        await state.buffer.waitUntilFinished()
+        let deadline = ContinuousClock.now + .seconds(60)
+        while state.hasOwnCollation == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(state.hasOwnCollation == collates)
+        #expect(try asksForCollation() == collates)
     }
 
     @Test func theOtherStoresGoOnWithTheirToken() async {

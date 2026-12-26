@@ -253,8 +253,6 @@ public actor MongoConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: count)
     }
 
-    /// Unlike `update(collection:id:patch:)`, this update document already carries its own operators (e.g. `$set`/`$push`) — do not wrap it in `$set` again.
-
     /// Filter-based delete operation — only specified documents matching the filter are removed.
     private func deleteByFilter(
         collection: String, filter: BerryDocument, multi: Bool

@@ -315,7 +315,7 @@ struct DocumentEditTests {
             try self.edit(document(opened), document(edited), kind)
         }
         let large = "12345678901234567890", line = #"{"id":\#(large),"n":1}"#
-        let refused = [
+        let refused: [(String, String, String)] = [
             // Another field of the same item, another item, one that goes.
             (#"{"lines":[\#(line)]}"#, #"{"lines":[{"id":\#(large),"n":2}]}"#, "lines.0.id"),
             (#"{"lines":[1,\#(line)]}"#, #"{"lines":[2,\#(line)]}"#, "lines.1.id"),
@@ -326,7 +326,7 @@ struct DocumentEditTests {
         for (opened, edited, name) in refused {
             #expect(throws: DocumentEdit.Problem.inexactNumber(name)) { try edit(opened, edited) }
         }
-        let allowed = [
+        let allowed: [(String, String)] = [
             // The number itself, one that is not sent, and the largest that
             // is read exactly.
             (#"{"lines":[\#(line)]}"#, #"{"lines":[{"id":5,"n":1}]}"#), (#"{"id":\#(large),"n":1}"#, #"{"id":\#(large),"n":2}"#),

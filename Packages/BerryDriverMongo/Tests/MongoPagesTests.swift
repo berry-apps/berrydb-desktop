@@ -96,6 +96,31 @@ struct MongoPagesTests {
     }
 }
 
+extension MongoPagesTests {
+    private static func collections(_ entries: [BerryDocument]) -> MongoStubTransport.Handler {
+        { _ in okReply([("cursor", .object([("firstBatch", .array(entries)), ("id", .int64(0))]))]) }
+    }
+
+    /// Only an entry of the collection without the option says that texts are
+    /// compared byte by byte.
+    @Test func aCollationIsRuledOutOnlyByTheServer() async throws {
+        func entry(_ name: String, _ options: [(String, BerryDocument)]) -> BerryDocument {
+            .object([("name", .string(name)), ("type", .string("collection")), ("options", .object(options))])
+        }
+        let german = ("collation", BerryDocument.object([("locale", .string("de"))]))
+        let (connection, transport) = try await connect([
+            Self.collections([entry("users", [])]), Self.collections([entry("users", [german])]),
+            Self.collections([]), Self.collections([entry("other", [])]),
+            { _ in .object([("ok", .double(0)), ("errmsg", .string("not authorized")), ("code", .int(13))]) },
+        ])
+        var answers: [Bool] = []
+        for _ in 0..<5 { answers.append(await connection.hasOwnCollation("users")) }
+        #expect(answers == [false, true, true, true, true])
+        let command = try #require(transport.sentCommands.last)
+        #expect(command["listCollections"] == .int(1) && command["filter"] == .object([("name", .string("users"))]))
+    }
+}
+
 /// Reads whole collections page by page on every server of
 /// `TestServer.mongoFamily`: only a real one puts values of many types in
 /// order.

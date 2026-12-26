@@ -48,14 +48,22 @@ struct MongoDocumentEditTests {
     /// A collection that ignores case would still find "ann" where there is
     /// "ANN" by now.
     @Test func textsAreComparedExactly() throws {
-        func collation(_ opened: String, _ edited: String) throws -> BerryDocument? {
-            let edit = try DocumentEdit(of: ExtendedJSON.parse(opened), to: ExtendedJSON.parse(edited), in: "c", kind: .document)
+        func collation(_ opened: String, _ edited: String, hasOwn: Bool = true) throws -> BerryDocument? {
+            let edit = try DocumentEdit(
+                of: ExtendedJSON.parse(opened), to: ExtendedJSON.parse(edited), in: "c", kind: .document, hasOwnCollation: hasOwn
+            )
             guard case .updateByFilter(_, _, _, _, let collation)? = edit?.command else { return nil }
             return collation
         }
         let simple = BerryDocument.object([("locale", .string("simple"))])
         #expect(try collation(#"{"_id":1,"a":"x"}"#, #"{"_id":1,"a":"y"}"#) == simple)
-        #expect(try collation(#"{"_id":"1","a":1}"#, #"{"_id":"1","a":2}"#) == simple)
+        // The _id finds its document, and its index, without that.
+        #expect(try collation(#"{"_id":"1","a":1}"#, #"{"_id":"1","a":2}"#) == nil)
+        #expect(try collation(#"{"_id":"1","a":1,"b":1}"#, #"{"_id":"1","b":1,"a":1}"#) == nil)
+        #expect(try collation(#"{"_id":"1","a":"x"}"#, #"{"_id":"1","a":"y"}"#) == simple)
+        // A collection without a collation compares like that by itself.
+        #expect(try collation(#"{"_id":1,"a":"x"}"#, #"{"_id":1,"a":"y"}"#, hasOwn: false) == nil)
+        #expect(try collation(#"{"_id":1,"a":"x","b":1}"#, #"{"_id":1,"b":1,"a":"x"}"#, hasOwn: false) == nil)
         #expect(try collation(#"{"_id":1,"a":[{"b":"x"}]}"#, #"{"_id":1,"a":[]}"#) == simple)
         #expect(try collation(#"{"_id":1,"a":"x","b":1}"#, #"{"_id":1,"b":1,"a":"x"}"#) == simple)
         #expect(try collation(#"{"_id":1,"a":1,"b":"x"}"#, #"{"_id":1,"a":2,"b":"x"}"#) == nil)
