@@ -115,11 +115,21 @@ struct QdrantConnectionTests {
 
     // MARK: qdrantSearch
 
+    /// A search reads the collection and the version of the server first.
+    private func answer(_ request: URLRequest, points: [[String: Any]], size: Int) -> (HTTPURLResponse, Data) {
+        let url = request.url!
+        let result: [String: Any] = switch url.path {
+        case "/collections/docs": ["config": ["params": ["vectors": ["size": size, "distance": "Cosine"]]]]
+        case "/collections/docs/points/query": ["points": points]
+        default: [:]
+        }
+        return (stubResponse(url, status: 200), stubJSONData(["result": result, "version": "1.20.0"]))
+    }
+
     @Test func searchYieldsItemsThenComplete() async throws {
         let host = "qdrant-\(UUID().uuidString)".lowercased()
         let connection = try makeConnection(host: host) { request in
-            let body: [String: Any] = ["result": [["id": "a", "score": 0.5], ["id": "b", "score": 0.4]]]
-            return (stubResponse(request.url!, status: 200), stubJSONData(body))
+            answer(request, points: [["id": "a", "score": 0.5], ["id": "b", "score": 0.4]], size: 2)
         }
         let (items, stats) = try await drain(connection.query(
             .qdrantSearch(collection: "docs", vector: [0.1, 0.2], filter: nil, topK: 2, scoreThreshold: nil)
@@ -133,8 +143,7 @@ struct QdrantConnectionTests {
         let host = "qdrant-\(UUID().uuidString)".lowercased()
         let total = 2500
         let connection = try makeConnection(host: host) { request in
-            let points = (0..<total).map { ["id": $0] }
-            return (stubResponse(request.url!, status: 200), stubJSONData(["result": points]))
+            answer(request, points: (0..<total).map { ["id": $0] }, size: 1)
         }
         var batchSizes: [Int] = []
         var totalItems = 0

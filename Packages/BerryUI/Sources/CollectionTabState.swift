@@ -28,6 +28,9 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     /// Qdrant: optional JSON payload filter, applies to both `.qdrantSearch`
     /// and `.qdrantScroll` — blank text means "no filter" (`nil`).
     public var payloadFilterText: String = ""
+    /// Qdrant: whether the points come with their vectors, which can be most
+    /// of what a point weighs.
+    var loadsVectors = false
 
     /// Whether the document sheet holds text that was not saved.
     var isEditingDocument = false
@@ -76,11 +79,11 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         case .vector:
             if let vector = Self.parseVector(vectorText), !vector.isEmpty {
                 return .qdrantSearch(
-                    collection: ref.name, vector: vector, filter: filter,
+                    collection: ref.name, vector: VectorQuery(.dense(vector), loadsVectors: loadsVectors), filter: filter,
                     topK: topK, scoreThreshold: Self.parseScoreThreshold(scoreThresholdText)
                 )
             }
-            return .qdrantScroll(collection: ref.name, filter: filter, pageToken: nil)
+            return .qdrantScroll(collection: ref.name, filter: filter, pageToken: nil, withVectors: loadsVectors)
         case .search:
             // `payloadFilterText` doubles as the ES Query DSL filter — no
             // vector concept for Elasticsearch in v1, so vectorText/topK/
@@ -115,8 +118,8 @@ public final class CollectionTabState: @preconcurrency Identifiable {
             return QdrantQueryScript.json(for: .search(
                 collection: collection, vector: vector, filter: filter, topK: topK, scoreThreshold: threshold
             ))
-        case let .qdrantScroll(collection, filter, _):
-            return QdrantQueryScript.json(for: .scroll(collection: collection, filter: filter))
+        case let .qdrantScroll(collection, filter, _, withVectors):
+            return QdrantQueryScript.json(for: .scroll(collection: collection, filter: filter, withVectors: withVectors))
         case let .esScroll(index, query, _):
             return ElasticsearchQueryScript.json(for: .scroll(index: index, query: query))
         default:

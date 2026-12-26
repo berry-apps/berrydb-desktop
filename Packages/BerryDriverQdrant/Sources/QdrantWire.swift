@@ -64,11 +64,46 @@ enum QdrantWire {
         if let payload = json["payload"] as? [String: Any] {
             fields.append(("payload", BerryDocument(jsonObject: payload)))
         }
-        if let vector = json["vector"] as? [Any] {
-            let floats = vector.compactMap { ($0 as? NSNumber)?.floatValue }
-            fields.append(("vector", .vector(floats)))
+        if let vector = json["vector"], !(vector is NSNull) {
+            fields.append(("vector", vectors(fromJSON: vector)))
         }
         return .object(fields)
+    }
+
+    /// A vector, a list of vectors, or an object with the named vectors of a
+    /// point, of which a sparse one is an object with `indices` and `values`
+    /// (https://qdrant.tech/documentation/manage-data/vectors/). The indices
+    /// stay integers, which a `Float` does not hold exactly.
+    private static func vectors(fromJSON json: Any) -> BerryDocument {
+        if let named = json as? [String: Any] {
+            return .object(named.sorted { $0.key < $1.key }.map { name, value in
+                (name, name == "indices" ? BerryDocument(jsonObject: value) : vectors(fromJSON: value))
+            })
+        }
+        guard let items = json as? [Any] else { return BerryDocument(jsonObject: json) }
+        let numbers = items.compactMap { ($0 as? NSNumber)?.floatValue }
+        return numbers.count == items.count ? .vector(numbers) : .array(items.map(vectors(fromJSON:)))
+    }
+
+    /// Any form of vector for a request; nil for what is none.
+    static func vectorValue(from doc: BerryDocument) -> Any? {
+        if let numbers = vectorArray(from: doc) { return numbers }
+        switch doc {
+        case .array(let rows): return rows.map { vectorArray(from: $0).map(neverSparse) ?? $0.jsonObject }
+        case .object(let named): return Dictionary(named.map { ($0, vectorValue(from: $1) ?? $1.jsonObject) }) { $1 }
+        default: return nil
+        }
+    }
+
+    /// Qdrant reads two rows of a named vector as the indices and the values
+    /// of a sparse one when the first has only whole numbers, and refuses
+    /// `[[1,0],[0,1]]` (seen on 1.10 and 1.20). `JSONSerialization` writes 1.0
+    /// as `1`, so such a row starts with the next `Double`, which is the same
+    /// number as a `Float`. Needed for as long as a supported version of
+    /// Qdrant refuses that request.
+    private static func neverSparse(_ row: [Double]) -> [Double] {
+        guard let first = row.first, row.allSatisfy({ $0 == $0.rounded() }) else { return row }
+        return [first.nextUp] + row.dropFirst()
     }
 
  /// Short label for the union-of-payload-fields schema inference

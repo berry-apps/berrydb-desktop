@@ -239,7 +239,7 @@ struct CollectionTabStateTests {
             return
         }
         #expect(collection == "coll")
-        #expect(vector == [0.1, 0.2])
+        #expect(vector == VectorQuery(.dense([0.1, 0.2])))
         #expect(filter == .object([("category", .string("docs"))]))
         #expect(topK == 5)
         #expect(scoreThreshold == 0.8)
@@ -252,12 +252,13 @@ struct CollectionTabStateTests {
         state.run()
         await state.buffer.waitUntilFinished()
 
-        guard case .qdrantScroll(let collection, let filter, let pageToken) = await connection.lastQuery else {
+        guard case .qdrantScroll(let collection, let filter, let pageToken, let withVectors) = await connection.lastQuery else {
             Issue.record("expected .qdrantScroll")
             return
         }
         #expect(collection == "coll")
         #expect(filter == .object([("category", .string("docs"))]))
         #expect(pageToken == nil)
+        #expect(!withVectors)
     }
 }

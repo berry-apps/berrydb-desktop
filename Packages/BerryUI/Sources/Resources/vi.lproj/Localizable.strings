@@ -1840,6 +1840,11 @@
 "BerryDB does not support this part of a search: %@. Remove it to run the search. Nothing was sent." = "BerryDB không hỗ trợ phần này của lệnh tìm kiếm: %@. Xoá phần này để chạy tìm kiếm. Chưa gửi gì đi.";
 "Write \"sort\" as a list, such as [{\"a\": \"asc\"}, {\"b\": \"desc\"}], so that the order of its fields is kept. Nothing was sent." = "Viết \"sort\" dưới dạng danh sách, ví dụ [{\"a\": \"asc\"}, {\"b\": \"desc\"}], để giữ thứ tự các trường. Chưa gửi gì đi.";
 "\"%@\" has to be a whole number. Nothing was sent." = "\"%@\" phải là một số nguyên. Chưa gửi gì đi.";
+"The vector is not readable. Write it as [0.1, 0.2], as [[0.1, 0.2], [0.3, 0.4]], or as {\"indices\": [1, 5], \"values\": [0.3, 0.8]}. Nothing was sent." = "Không đọc được vector. Hãy viết dạng [0.1, 0.2], dạng [[0.1, 0.2], [0.3, 0.4]] hoặc dạng {\"indices\": [1, 5], \"values\": [0.3, 0.8]}. Chưa gửi gì đi.";
+"The id of a point is a whole number from 0 or a UUID. Nothing was sent." = "ID của point là số nguyên từ 0 trở lên hoặc UUID. Chưa gửi gì đi.";
+"A search takes either \"vector\" or \"similar_to\". Nothing was sent." = "Mỗi lần tìm chỉ nhận \"vector\" hoặc \"similar_to\". Chưa gửi gì đi.";
+"The filter has to be a JSON object. Nothing was sent." = "Bộ lọc phải là một đối tượng JSON. Chưa gửi gì đi.";
+"\"%@\" has to be a number. Nothing was sent." = "\"%@\" phải là một số. Chưa gửi gì đi.";
 "Documents" = "Tài liệu";
 "Aggregations" = "Kết quả tổng hợp";
 "Copy Aggregations" = "Sao chép kết quả tổng hợp";

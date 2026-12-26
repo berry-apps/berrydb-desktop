@@ -1840,6 +1840,11 @@
 "BerryDB does not support this part of a search: %@. Remove it to run the search. Nothing was sent." = "BerryDB does not support this part of a search: %@. Remove it to run the search. Nothing was sent.";
 "Write \"sort\" as a list, such as [{\"a\": \"asc\"}, {\"b\": \"desc\"}], so that the order of its fields is kept. Nothing was sent." = "Write \"sort\" as a list, such as [{\"a\": \"asc\"}, {\"b\": \"desc\"}], so that the order of its fields is kept. Nothing was sent.";
 "\"%@\" has to be a whole number. Nothing was sent." = "\"%@\" has to be a whole number. Nothing was sent.";
+"The vector is not readable. Write it as [0.1, 0.2], as [[0.1, 0.2], [0.3, 0.4]], or as {\"indices\": [1, 5], \"values\": [0.3, 0.8]}. Nothing was sent." = "The vector is not readable. Write it as [0.1, 0.2], as [[0.1, 0.2], [0.3, 0.4]], or as {\"indices\": [1, 5], \"values\": [0.3, 0.8]}. Nothing was sent.";
+"The id of a point is a whole number from 0 or a UUID. Nothing was sent." = "The id of a point is a whole number from 0 or a UUID. Nothing was sent.";
+"A search takes either \"vector\" or \"similar_to\". Nothing was sent." = "A search takes either \"vector\" or \"similar_to\". Nothing was sent.";
+"The filter has to be a JSON object. Nothing was sent." = "The filter has to be a JSON object. Nothing was sent.";
+"\"%@\" has to be a number. Nothing was sent." = "\"%@\" has to be a number. Nothing was sent.";
 "Documents" = "Documents";
 "Aggregations" = "Aggregations";
 "Copy Aggregations" = "Copy Aggregations";

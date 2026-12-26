@@ -90,7 +90,7 @@ struct QdrantConformanceTests {
         // Search for the vector matching point 2's axis exactly.
         var searched: [BerryDocument] = []
         for try await event in connection.query(
-            .qdrantSearch(collection: name, vector: axisVectors[2], filter: nil, topK: 1, scoreThreshold: nil)
+            .qdrantSearch(collection: name, vector: VectorQuery(.dense(axisVectors[2])), filter: nil, topK: 1, scoreThreshold: nil)
         ) {
             if case .items(let batch) = event { searched += batch }
         }

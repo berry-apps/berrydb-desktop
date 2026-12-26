@@ -26,3 +26,15 @@
 "ES|QL needs Elasticsearch 8.11 or later, and this server has %@. Write the search as JSON instead." = "ES|QL needs Elasticsearch 8.11 or later, and this server has %@. Write the search as JSON instead.";
 "This server does not offer ES|QL. An administrator can have switched it off (xpack.esql.enabled). Write the search as JSON instead." = "This server does not offer ES|QL. An administrator can have switched it off (xpack.esql.enabled). Write the search as JSON instead.";
 "The name of an index cannot have a slash: %@. Nothing was sent." = "The name of an index cannot have a slash: %@. Nothing was sent.";
+"The points of this collection have no vectors, so there is nothing to compare. Nothing was sent." = "The points of this collection have no vectors, so there is nothing to compare. Nothing was sent.";
+"The vectors of this collection have names. Choose the one to search by, in JSON with \"using\": %@. Nothing was sent." = "The vectors of this collection have names. Choose the one to search by, in JSON with \"using\": %@. Nothing was sent.";
+"This collection has no vector named %@: its only vector has no name. Leave out \"using\". Nothing was sent." = "This collection has no vector named %@: its only vector has no name. Leave out \"using\". Nothing was sent.";
+"This collection has no vector named %@. It has: %@. Nothing was sent." = "This collection has no vector named %@. It has: %@. Nothing was sent.";
+"This vector is a list of numbers. Write the query like [0.1, 0.2]. Nothing was sent." = "This vector is a list of numbers. Write the query like [0.1, 0.2]. Nothing was sent.";
+"This vector is sparse. Write the query like {\"indices\": [1, 5], \"values\": [0.3, 0.8]}. Nothing was sent." = "This vector is sparse. Write the query like {\"indices\": [1, 5], \"values\": [0.3, 0.8]}. Nothing was sent.";
+"This vector is made of several lists. Write the query like [[0.1, 0.2], [0.3, 0.4]]. Nothing was sent." = "This vector is made of several lists. Write the query like [[0.1, 0.2], [0.3, 0.4]]. Nothing was sent.";
+"The collection takes %lld numbers for this vector, and the query has %lld. Nothing was sent." = "The collection takes %lld numbers for this vector, and the query has %lld. Nothing was sent.";
+"A sparse vector needs one value for each index, and each index only once. Nothing was sent." = "A sparse vector needs one value for each index, and each index only once. Nothing was sent.";
+"The collection stores this vector as uint8, which takes whole numbers from 0 to 255. Nothing was sent." = "The collection stores this vector as uint8, which takes whole numbers from 0 to 255. Nothing was sent.";
+"A number of the vector is too large for %@. Nothing was sent." = "A number of the vector is too large for %@. Nothing was sent.";
+"A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server has %@. Nothing was sent." = "A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server has %@. Nothing was sent.";

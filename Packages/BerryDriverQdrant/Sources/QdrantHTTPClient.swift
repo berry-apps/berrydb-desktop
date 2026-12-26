@@ -44,7 +44,7 @@ struct QdrantHTTPClient: Sendable {
 
     // MARK: Request plumbing
 
-    private func request(
+    func request(
         method: String, path: String, query: [URLQueryItem] = [], jsonBody: [String: Any]? = nil
     ) throws -> URLRequest {
         guard var components = URLComponents(
@@ -72,7 +72,7 @@ struct QdrantHTTPClient: Sendable {
         return req
     }
 
-    private func send(_ request: URLRequest, _ effect: HTTPRequestEffect) async throws -> [String: Any] {
+    func send(_ request: URLRequest, _ effect: HTTPRequestEffect) async throws -> [String: Any] {
         let data: Data
         let response: URLResponse
         do {
@@ -176,13 +176,14 @@ struct QdrantHTTPClient: Sendable {
     }
 
     func search(
-        collection: String, vector: [Float], filter: BerryDocument?, topK: Int, scoreThreshold: Double?
+        collection: String, vector: [Float], filter: BerryDocument?, topK: Int, scoreThreshold: Double?,
+        loadsVectors: Bool = false
     ) async throws -> QdrantSearchResults {
         var body: [String: Any] = [
             "vector": vector.map(Double.init),
             "limit": topK,
             "with_payload": true,
-            "with_vector": false,
+            "with_vector": loadsVectors,
         ]
         if let filter { body["filter"] = filter.jsonObject }
         if let scoreThreshold { body["score_threshold"] = scoreThreshold }
@@ -240,7 +241,9 @@ struct QdrantHTTPClient: Sendable {
     /// (https://qdrant.tech/documentation/manage-data/points/#idempotence).
     private static let waitForResult = [URLQueryItem(name: "wait", value: "true")]
 
-    func upsertPoint(collection: String, id: Any, vector: [Double], payload: [String: Any]?) async throws {
+    /// `vector` is a list of numbers, or for a collection of named, sparse or
+    /// multiple vectors what `QdrantWire.vectorValue(from:)` makes of them.
+    func upsertPoint(collection: String, id: Any, vector: Any, payload: [String: Any]?) async throws {
         var point: [String: Any] = ["id": id, "vector": vector]
         if let payload { point["payload"] = payload }
         let req = try request(

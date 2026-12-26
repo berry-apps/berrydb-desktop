@@ -23,8 +23,10 @@ public enum DataSourceQuery: Sendable {
     /// `getIndexes()` — lists every index on the collection (always includes
     /// at least the default `_id_` index).
     case mongoListIndexes(collection: String)
-    case qdrantSearch(collection: String, vector: [Float], filter: BerryDocument?, topK: Int, scoreThreshold: Double?)
-    case qdrantScroll(collection: String, filter: BerryDocument?, pageToken: String?)
+    case qdrantSearch(collection: String, vector: VectorQuery, filter: BerryDocument?, topK: Int, scoreThreshold: Double?)
+    /// With the vectors unless told otherwise, so that a copy of a collection
+    /// never lacks them.
+    case qdrantScroll(collection: String, filter: BerryDocument?, pageToken: String?, withVectors: Bool = true)
     /// Query DSL search, bounded by `from`/`size` — the ES analogue of
  /// `.qdrantSearch`'s bounded top-K. `query`
     /// `.null` (or an empty object) means "match everything", same
