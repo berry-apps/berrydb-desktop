@@ -1003,6 +1003,24 @@ struct SchemaComparisonTests {
         #expect(try compare(.sqlite, side("Active", "\"x\""), side("active", "\"x\""), .init(ignored: [.nameCase])).isClean)
     }
 
+    /// `state <> "Active"` compares with a text where the table has no such
+    /// column.
+    @Test func aTextInACheckOfSQLiteIsNoTable() throws {
+        func side(_ name: String, _ column: String) -> [SchemaSnapshot.Object] {
+            let check = TableRules.Constraint(name: "c", kind: .check, definition: "CHECK (state <> \"\(name)\")")
+            let columns = [Compared.column(column, "int"), Compared.column("state", "text")]
+            return [
+                Compared.table(name, in: "main", [Compared.column("id", "int")]),
+                Compared.table("t", in: "main", columns, rules: TableRules(constraints: [check])),
+            ]
+        }
+        let settings = SchemaComparison.Settings(ignored: [.nameCase])
+        let result = try compare(.sqlite, side("Active", "id"), side("active", "id"), settings)
+        #expect(result.entries.first { $0.id.name == "t" }?.rules.map(\.part) == [.check])
+        // Its own column is one.
+        #expect(try compare(.sqlite, side("Active", "Active"), side("active", "active"), settings).isClean)
+    }
+
     /// Beside renames that were confirmed.
     @Test func aConfirmedRenameGoesBeforeTheCase() throws {
         let one = [Compared.table("Orders", [Compared.column("Id"), Compared.column("total")])]

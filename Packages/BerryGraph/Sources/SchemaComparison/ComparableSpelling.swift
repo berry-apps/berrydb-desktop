@@ -262,7 +262,7 @@ struct ComparableSpelling: Sendable, Equatable {
             let token = words[place]
             let own = reference(at: place, in: words, isAlsoATable: isAlsoATable)
             var text = token.text
-            if hasNames, own == nil, token.isName, let name = renamed(token.name, columns: columns) { text = Self.quoted(name, like: token) }
+            if hasNames, own == nil, token.isName, let name = renamed(token.name, columns: columns, isQuery: isQuery) { text = Self.quoted(name, like: token) }
             return SpelledText.Piece(kind: token.kind, text: text, space: token.space, reference: own)
         }
         return SpelledText(pieces: pieces, isQuery: isQuery)
@@ -389,8 +389,12 @@ struct ComparableSpelling: Sendable, Equatable {
         return name.compare(ownSchema, options: .caseInsensitive) == .orderedSame
     }
 
-    private func renamed(_ name: String, columns: [String: String]) -> String? {
-        columns[name] ?? tableNames[name]
+    /// On SQLite a check, an expression or the condition of an index has only
+    /// the columns of its table. Any other word in double quotes is a text
+    /// there (https://www.sqlite.org/quirks.html).
+    private func renamed(_ name: String, columns: [String: String], isQuery: Bool) -> String? {
+        if let column = columns[name] { return column }
+        return engine == .sqlite && !isQuery ? nil : tableNames[name]
     }
 
     private static func quoted(_ name: String, like token: Token) -> String {
