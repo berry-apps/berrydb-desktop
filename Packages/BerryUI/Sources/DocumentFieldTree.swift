@@ -3,8 +3,8 @@ import BerryDataSourceKit
 import SwiftUI
 
 /// The fields of a document as a tree. Return or a double-click edits a value
-/// or opens an object, Delete removes a field, and the left and right arrows
-/// close and open.
+/// or opens an object, Delete removes a field, Command-C copies its value, and
+/// the left and right arrows close and open.
 struct DocumentFieldTree: View {
     @Bindable var editor: DocumentEditor
     @FocusState private var isListFocused: Bool
@@ -39,18 +39,19 @@ struct DocumentFieldTree: View {
                 Label(L("Add Field"), systemImage: "plus")
             }
             .help(L("Adds a field to the chosen object, or beside the chosen value."))
-            Menu {
-                if let path = editor.selection { typeChoices(path) }
-            } label: {
-                Label(L("Change Type"), systemImage: "textformat.123")
-            }
-            .disabled(!canChange)
             Button {
                 if let path = editor.selection { editor.remove(path) }
             } label: {
                 Label(L("Remove Field"), systemImage: "minus")
             }
             .disabled(!canChange)
+            // The menu of the row, for those who do not use a second button.
+            Menu {
+                if let path = editor.selection { menu(path) }
+            } label: {
+                Label(L("More"), systemImage: "ellipsis.circle")
+            }
+            .disabled(editor.selection == nil)
             Spacer()
             Button { editor.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .keyboardShortcut("z", modifiers: .command)
@@ -125,6 +126,10 @@ struct DocumentFieldTree: View {
                 if let path = chosen.first { activate(path) }
             }
             .onDeleteCommand { if let path = editor.selection { editor.remove(path) } }
+            .onCopyCommand {
+                guard let path = editor.selection, let value = editor.document.value(at: path) else { return [] }
+                return [NSItemProvider(object: text(of: value) as NSString)]
+            }
             .onKeyPress(.return) {
                 guard let path = editor.selection else { return .ignored }
                 activate(path)
@@ -161,17 +166,19 @@ struct DocumentFieldTree: View {
                 Button(L("Remove Field")) { editor.remove(path) }.disabled(!isWritable)
             }
             Divider()
-            Button(L("Copy Value")) { copy(value) }
-            Button(L("Copy Name")) { copy(.string(editor.name(at: path))) }
+            Button(L("Copy Value")) { copy(text(of: value)) }
+            Button(L("Copy Name")) { copy(editor.name(at: path)) }
         }
     }
 
-    private func copy(_ value: BerryDocument) {
-        let text: String
+    private func text(of value: BerryDocument) -> String {
         switch value {
-        case .object, .array: text = DocumentCellViewerSheet.text(of: value, kind: editor.kind)
-        default: text = DocumentValueType.text(of: value)
+        case .object, .array: DocumentCellViewerSheet.text(of: value, kind: editor.kind)
+        default: DocumentValueType.text(of: value)
         }
+    }
+
+    private func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }

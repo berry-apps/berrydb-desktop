@@ -164,11 +164,16 @@ struct DocumentConflictView: View {
 
     private func columns(_ first: String, _ second: String, _ third: String, _ fourth: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {
-            ForEach(Array([first, second, third, fourth].enumerated()), id: \.offset) { _, text in
-                Text(verbatim: text).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
-            }
+            column(first)
+            column(second)
+            column(third)
+            column(fourth)
         }
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.vertical, 6)
+    }
+
+    private func column(_ text: String) -> some View {
+        Text(verbatim: text).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
