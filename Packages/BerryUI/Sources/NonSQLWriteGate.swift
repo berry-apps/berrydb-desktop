@@ -16,7 +16,7 @@ struct WriteNotApprovedError: LocalizedError, Equatable {
 /// write is classified, approved by `ProtectionGate` under the policy SQL
 /// statements use, and runs only against a `WriteAuthorization` that covers
 /// it, so no caller reaches `DataSourceConnection.write`, `createCollection`,
-/// `createUser` or `dropUser` on its own.
+/// `createUser`, `dropUser` or `changePassword` on its own.
 enum DataSourceWriteGate {
     static func policy(for session: DataSourceSession) -> ProtectionPolicy {
         ProtectionPolicy(session.protection, softDeletionConfirms: QueryService.confirmsDataDeletion)
@@ -78,6 +78,15 @@ enum DataSourceWriteGate {
         )
     }
 
+    /// The password is left out, as in `createUserOperations`.
+    static func passwordChangeOperations(username: String, on session: DataSourceSession) -> [ClassifiedOperation] {
+        DataSourceDangerGuard.classifyPasswordChange(
+            display: DataSourceUserCommandPreview.renderPasswordChange(
+                username: username, scope: session.connection.accountScope
+            )
+        )
+    }
+
     /// What one request for `changes` asks for, for a surface that shows
     /// the request before the gate is asked, such as the assistant's
     /// approval card. Neither the soft deletion switch nor a connection that
@@ -93,6 +102,14 @@ enum DataSourceWriteGate {
             for: operations.map { [$0] },
             policy: .namingRisks(of: session.protection),
             target: target(for: session)
+        )
+    }
+
+    /// What `authorize` asks before `change`, for a sheet that puts the
+    /// question itself and answers with `ReviewAnswer`.
+    static func question(for change: DataSourceChangeSet, on session: DataSourceSession) -> DangerLevel {
+        ProtectionGate.level(
+            for: operations(for: change, kind: session.kind).map { [$0] }, policy: policy(for: session), target: target(for: session)
         )
     }
 
@@ -113,16 +130,40 @@ enum DataSourceWriteGate {
         await authorize(changes.flatMap { operations(for: $0, kind: session.kind) }, on: session, presenter: presenter)
     }
 
+    /// The approvals of one restore. `drops` is there when what the bundle
+    /// replaces was asked about by itself.
+    struct BundleAuthorization {
+        fileprivate let bundle: WriteAuthorization
+        fileprivate let drops: WriteAuthorization?
+
+        func finish() {
+            bundle.finish()
+            drops?.finish()
+        }
+    }
+
     /// One approval for a backup bundle restored document by document,
-    /// whose writes are not known when it is approved. The caller calls
-    /// `finish()` on it once the restore ends.
+    /// whose writes are not known when it is approved, and which drops the
+    /// collections `replaced`. The caller calls `finish()` on it once
+    /// the restore ends.
     static func authorizeBundle(
-        named name: String, on session: DataSourceSession, presenter: (any WritePrompter)?
-    ) async -> WriteAuthorization? {
-        await ProtectionGate.authorize(
-            .sqlStream(name: name, byteCount: nil, target: target(for: session)),
-            policy: policy(for: session), presenter: presenter
-        )
+        named name: String, documents: Int?, replacing replaced: [String], dropsFirst: Bool = false,
+        on session: DataSourceSession, presenter: (any WritePrompter)?
+    ) async -> BundleAuthorization? {
+        let estimate = WriteEstimate.bundle(documents: documents, replacing: replaced, dropsFirst: dropsFirst)
+        let request = WriteRequest.sqlStream(name: name, byteCount: nil, estimate: estimate, target: target(for: session))
+        let policy = Self.policy(for: session)
+        guard let bundle = await ProtectionGate.authorize(request, policy: policy, presenter: presenter) else { return nil }
+        // Where nothing is asked before a script, nothing was asked for the
+        // bundle, though its approval covers a drop, so the drops are asked
+        // about by themselves.
+        if policy.asksBeforeScripts || replaced.isEmpty { return BundleAuthorization(bundle: bundle, drops: nil) }
+        let changes = replaced.map { DataSourceChangeSet.dropCollection(collection: $0) }
+        guard let drops = await authorize(changes, on: session, presenter: presenter) else {
+            bundle.finish()
+            return nil
+        }
+        return BundleAuthorization(bundle: bundle, drops: drops)
     }
 
     // MARK: Writes
@@ -141,11 +182,40 @@ enum DataSourceWriteGate {
     /// restore; an approval of any other kind does not cover the insert.
     static func insertBundleDocument(
         _ document: BerryDocument, into collection: String,
-        on session: DataSourceSession, authorization: WriteAuthorization
+        on session: DataSourceSession, authorization: BundleAuthorization
     ) async throws {
         let change = DataSourceChangeSet.insert(collection: collection, document: document)
-        try spend(authorization, on: DataSourceDangerGuard.classify(change, display: ""), session: session)
+        try spend(authorization.bundle, on: DataSourceDangerGuard.classify(change, display: ""), session: session)
         _ = try await session.connection.write(change)
+    }
+
+    /// Drops a collection that the bundle replaces, or an unfinished one that
+    /// the restore made.
+    static func dropForBundle(
+        _ collection: String, isReplaced: Bool, on session: DataSourceSession, authorization: BundleAuthorization
+    ) async throws {
+        let approval = isReplaced ? authorization.drops ?? authorization.bundle : authorization.bundle
+        try await write(.dropCollection(collection: collection), on: session, authorization: approval)
+    }
+
+    /// Drops a collection that the bundle replaces and gives its name to
+    /// `other`.
+    static func replaceForBundle(
+        _ collection: String, with other: String, on session: DataSourceSession, authorization: BundleAuthorization
+    ) async throws {
+        let drop = operations(for: .dropCollection(collection: collection), kind: session.kind)
+        try spend(authorization.drops ?? authorization.bundle, on: drop, session: session)
+        try await session.connection.replace(collection, with: other)
+    }
+
+    /// Creates a collection of a bundle, or adds to it what waits for the
+    /// documents. Matched like `insertBundleDocument`.
+    static func changeForBundle(
+        on session: DataSourceSession, authorization: BundleAuthorization,
+        _ change: (any DataSourceConnection) async throws -> [RefusedSetting]
+    ) async throws -> [RefusedSetting] {
+        try spend(authorization.bundle, on: DataSourceDangerGuard.classifyCreateCollection(display: ""), session: session)
+        return try await change(session.connection)
     }
 
     /// The result stream of `query`. A read is returned as it is. A query
@@ -161,6 +231,21 @@ enum DataSourceWriteGate {
         defer { authorization.finish() }
         guard !Task.isCancelled, (try? spend(authorization, on: operations, session: session)) != nil else { return nil }
         return session.connection.query(query)
+    }
+
+    /// The same for a query whose answer has columns, ES|QL. What is not known
+    /// to only read is approved first.
+    static func rows(
+        of query: String, on session: DataSourceSession, presenter: (any WritePrompter)?
+    ) async -> AsyncThrowingStream<ResultEvent, Error>? {
+        guard let connection = session.connection as? any RowQueryConnection else { return nil }
+        let operation = ESQL.classify(query)
+        if operation.effect != .read {
+            guard let authorization = await authorize([operation], on: session, presenter: presenter) else { return nil }
+            defer { authorization.finish() }
+            guard (try? spend(authorization, on: [operation], session: session)) != nil else { return nil }
+        }
+        return Task.isCancelled ? nil : connection.rows(of: query)
     }
 
     static func createCollection(
@@ -185,6 +270,13 @@ enum DataSourceWriteGate {
     ) async throws {
         try spend(authorization, on: dropUserOperations(username: username, on: session), session: session)
         try await session.connection.dropUser(username: username)
+    }
+
+    static func changePassword(
+        of username: String, to password: String, on session: DataSourceSession, authorization: WriteAuthorization
+    ) async throws {
+        try spend(authorization, on: passwordChangeOperations(username: username, on: session), session: session)
+        try await session.connection.changePassword(of: username, to: password)
     }
 
     // MARK: Approve, then write
@@ -281,6 +373,25 @@ enum DataSourceWriteGate {
         }
     }
 
+    static func applyPasswordChange(
+        of username: String, to password: String, on session: DataSourceSession, presenter: (any WritePrompter)?
+    ) async -> PasswordChangeOutcome {
+        let operations = passwordChangeOperations(username: username, on: session)
+        guard let authorization = await authorize(operations, on: session, presenter: presenter) else { return .declined }
+        defer { authorization.finish() }
+        do {
+            try await changePassword(of: username, to: password, on: session, authorization: authorization)
+            return .changed
+        } catch {
+            let text = error.localizedDescription.replacingOccurrences(
+                of: password, with: DataSourceUserCommandPreview.maskedPassword
+            )
+            // A command that was cancelled had been sent.
+            let isStopped = if case DataSourceError.cancelled = error { true } else { error is CancellationError }
+            return isStopped || DataSourceError.isConnectionLost(error) ? .unknown(text) : .refused(text)
+        }
+    }
+
     private static func spend(
         _ authorization: WriteAuthorization, on operations: [ClassifiedOperation], session: DataSourceSession
     ) throws {
@@ -307,58 +418,138 @@ enum KeyValueWriteGate {
         WriteTarget(sessionID: session.id, connectionName: session.displayName, databaseName: nil, driver: nil)
     }
 
-    static func operations(for change: KeyValueChangeSet) -> [ClassifiedOperation] {
-        KeyValueDangerGuard.classify(change, display: KeyValueCommandPreview.render(change))
+    /// The question names the database as the one of the console does, and an
+    /// approval holds only there: the same key can be another one elsewhere.
+    ///
+    /// - Parameter database: nil for a store without numbered databases.
+    static func operations(for change: KeyValueChangeSet, in database: Int?) -> [ClassifiedOperation] {
+        let command = KeyValueCommandPreview.render(change)
+        let place = database.map { KeyConsoleState(database: $0).prompt + " " } ?? ""
+        return KeyValueDangerGuard.classify(change, display: place + command)
     }
 
     /// One approval for `changes` as a whole. Nil when refused.
     static func authorize(
-        _ changes: [KeyValueChangeSet], on session: KeyValueSession, presenter: (any WritePrompter)?
+        _ changes: [KeyValueChangeSet], in database: Int? = nil, on session: KeyValueSession, presenter: (any WritePrompter)?
     ) async -> WriteAuthorization? {
         await ProtectionGate.authorize(
-            .classified(changes.flatMap(operations(for:)), target: target(for: session)),
+            .classified(changes.flatMap { operations(for: $0, in: database) }, target: target(for: session)),
             policy: policy(for: session), presenter: presenter
         )
     }
 
     static func write(
-        _ change: KeyValueChangeSet, on session: KeyValueSession, authorization: WriteAuthorization
+        _ change: KeyValueChangeSet, in database: Int? = nil, on session: KeyValueSession, authorization: WriteAuthorization
     ) async throws {
-        let policy = policy(for: session)
-        for operation in operations(for: change) {
+        try spend(authorization, on: operations(for: change, in: database), session: session, under: policy(for: session))
+        do {
+            try await session.connection.write(change)
+        } catch let reason as KeyValueConnectionError {
+            throw OutcomeUnknownError(reason: reason)
+        }
+    }
+
+    /// One approval for commands that somebody typed, as a whole. Each is
+    /// classified as a read, a write or more; an unknown one is no read. The
+    /// question names the database of each.
+    static func authorize(
+        _ steps: [KeyCommandStep], on session: KeyValueSession, presenter: (any WritePrompter)?
+    ) async -> WriteAuthorization? {
+        let current = policy(for: session)
+        let operations = steps.map { $0.classified(isReadOnly: current.protection.isReadOnly) }
+        return await ProtectionGate.authorize(
+            .classified(operations, target: target(for: session)), policy: current, presenter: presenter
+        )
+    }
+
+    /// The only way a typed command reaches the server.
+    static func send(
+        _ step: KeyCommandStep, through channel: any KeyValueChannel, of session: KeyValueSession,
+        authorization: WriteAuthorization
+    ) async throws -> KeyValueReply {
+        let current = policy(for: session)
+        let operation = step.classified(isReadOnly: current.protection.isReadOnly)
+        try spend(authorization, on: [operation], session: session, under: current)
+        return try await channel.send(step.command.arguments, waits: step.command.info?.waits ?? false)
+    }
+
+    private static func spend(
+        _ authorization: WriteAuthorization, on operations: [ClassifiedOperation], session: KeyValueSession,
+        under policy: ProtectionPolicy
+    ) throws {
+        for operation in operations {
             guard authorization.covers(operation, sessionID: session.id, policy: policy) else {
                 throw WriteNotApprovedError()
             }
         }
-        try await session.connection.write(change)
     }
 
-    /// Approves `change`, then writes it. Nil on success; otherwise the
-    /// error, which for a declined confirmation is `WriteNotApprovedError`'s
-    /// description.
+    /// Approves `change`, then writes it.
     ///
     /// `isStillShown` says whether the database that `change` was made for is
     /// still the chosen one once the approval is there.
-    static func apply(
-        _ change: KeyValueChangeSet, on session: KeyValueSession, presenter: (any WritePrompter)?,
+    static func run(
+        _ change: KeyValueChangeSet, in database: Int?, on session: KeyValueSession, presenter: (any WritePrompter)?,
         isStillShown: @MainActor () -> Bool = { true }
-    ) async -> String? {
-        guard let authorization = await authorize([change], on: session, presenter: presenter) else {
-            return WriteNotApprovedError().localizedDescription
+    ) async throws {
+        guard let authorization = await authorize([change], in: database, on: session, presenter: presenter) else {
+            throw WriteNotApprovedError()
         }
         defer { authorization.finish() }
-        guard await isStillShown() else {
-            return L("Another database was chosen meanwhile, so nothing was changed.")
-        }
+        guard await isStillShown() else { throw DatabaseChangedError() }
+        try await write(change, in: database, on: session, authorization: authorization)
+    }
+
+    /// `run` with nil on success; otherwise the error, which for a declined
+    /// confirmation is `WriteNotApprovedError`'s description.
+    static func apply(
+        _ change: KeyValueChangeSet, in database: Int? = nil, on session: KeyValueSession, presenter: (any WritePrompter)?,
+        isStillShown: @MainActor () -> Bool = { true }
+    ) async -> String? {
         do {
-            try await write(change, on: session, authorization: authorization)
+            try await run(change, in: database, on: session, presenter: presenter, isStillShown: isStillShown)
             return nil
-        } catch KeyValueWriteError.keyExists(let key) {
-            return L("A key named “\(key)” already exists. Choose another name.")
-        } catch KeyValueWriteError.listChanged {
-            return L("The list had changed, so nothing was removed. This is how it is now.")
         } catch {
-            return error.localizedDescription
+            return message(for: error)
         }
+    }
+
+    static func message(for error: any Error) -> String {
+        switch error {
+        case KeyValueWriteError.keyExists(let key):
+            L("A key named “\(key.display)” already exists. Choose another name.")
+        case KeyValueWriteError.memberExists(let name):
+            L("“\(name.display)” is already there, so nothing was changed. Edit it in the list, or load more to find it.")
+        case KeyValueWriteError.keyMissing:
+            L("The key is gone: it expired or was deleted. Nothing was changed.")
+        case KeyValueWriteError.listChanged:
+            L("The list had changed, so nothing was removed. This is how it is now.")
+        case KeyValueWriteError.valueChanged(now: nil):
+            L("The value was removed on the server after it was read, so nothing was written.")
+        case KeyValueWriteError.valueChanged:
+            L("The value was changed on the server after it was read, so nothing was written.")
+        case KeyValueConnectionError.lost:
+            L("Connection lost")
+        case KeyValueConnectionError.noAnswer:
+            L("The server did not answer in time.")
+        default:
+            error.localizedDescription
+        }
+    }
+
+    /// The connection ended before the answer to a write came, and the server
+    /// can have carried it out.
+    struct OutcomeUnknownError: LocalizedError {
+        let reason: KeyValueConnectionError
+        var errorDescription: String? {
+            KeyValueWriteGate.sentence(KeyValueWriteGate.message(for: reason)) + " " + L("Whether the change was made is not known.")
+        }
+    }
+
+    /// `text` as one of several sentences.
+    static func sentence(_ text: String) -> String { text.hasSuffix(".") ? text : text + "." }
+
+    struct DatabaseChangedError: LocalizedError {
+        var errorDescription: String? { L("Another database was chosen meanwhile, so nothing was changed.") }
     }
 }

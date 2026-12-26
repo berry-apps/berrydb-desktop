@@ -6,24 +6,48 @@ import SwiftUI
 struct WorkspaceDiagramTab: View {
     let viewModel: WorkspaceViewModel
     let state: DiagramTabState
-    @State private var ddlObject: SchemaObject?
 
     var body: some View {
+        let edits = viewModel.plannedSchema(in: state.subject.catalog)
+        let shown = ShownPlan(tab: ObjectIdentifier(state), plan: viewModel.plan(for: state))
         DiagramTabView(
             state: state, objects: viewModel.objects, isConnectionLost: viewModel.isConnectionLost,
-            onKeep: viewModel.canKeepDiagrams ? { viewModel.keepDiagram(state, named: $0) } : nil
+            onKeep: viewModel.canKeepDiagrams ? { viewModel.keepDiagram(state, named: $0) } : nil,
+            schema: DiagramSchemaEditing(
+                perform: { viewModel.plan($0, on: state) }, refusal: viewModel.schemaRefusal(on: state),
+                steps: DiagramUndo(state: state, edits: edits)
+            ),
+            changes: SchemaChanges(
+                edits: edits, onReview: { Task { await viewModel.reviewPlannedSchema(on: state) } },
+                onTakeBack: { viewModel.takeBack($0, in: edits) },
+                onSettle: { conflict, keepsPlan in Task { await viewModel.settle(conflict, keepingPlan: keepsPlan, in: edits) } }
+            )
         ) { action, id in
-            if let group = state.group(id) { return viewModel.openDiagram(group) }
-            guard let table = viewModel.table(id, on: state) else { return }
-            switch action {
-            case .openData: viewModel.select(table)
-            case .openDiagram: viewModel.openDiagram(of: table)
-            case .showDDL: ddlObject = table
-            }
+            viewModel.open(from: WorkspaceTab.diagram(state).id) { perform(action, on: id) }
         }
-        .sheet(item: $ddlObject) { table in
-            DDLSheet(session: viewModel.session, object: table, load: { await viewModel.ddl(of: table) })
+        .sheet(item: Binding { state.schemaForm } set: { state.schemaForm = $0 }) { SchemaFormSheet(form: $0) }
+        .sheet(item: Binding { state.schemaReview } set: { state.schemaReview = $0 }) { ReviewChangesSheet(model: $0) }
+        .task(id: shown) {
+            // A designer changes it with every letter.
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if !Task.isCancelled { state.show(shown.plan) }
         }
+    }
+
+    private func perform(_ action: DiagramTableAction, on id: DiagramNodeID) {
+        if let group = state.group(id) { return viewModel.openDiagram(group) }
+        guard let table = viewModel.table(id, on: state) else { return }
+        switch action {
+        case .openData: viewModel.select(table)
+        case .openDiagram: viewModel.openDiagram(of: table)
+        case .showDDL: viewModel.showObject(table, at: .definition)
+        }
+    }
+
+    /// Two diagrams of one pane are shown by the same view.
+    private struct ShownPlan: Equatable {
+        let tab: ObjectIdentifier
+        let plan: DiagramPlan?
     }
 }
 
@@ -37,6 +61,10 @@ struct DiagramTabView: View {
     let isConnectionLost: Bool
     /// Nil where a diagram cannot be kept.
     var onKeep: ((String) -> Void)?
+    /// Nil where the app has no way to change a table.
+    var schema: DiagramSchemaEditing?
+    /// What is planned for the tables of the database.
+    var changes: SchemaChanges?
     let onTable: (DiagramTableAction, DiagramNodeID) -> Void
 
     @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = true
@@ -45,16 +73,29 @@ struct DiagramTabView: View {
     @State private var isNaming = false
     @State private var newName = ""
     @AppStorage("diagram.showsOverview") private var showsOverview = true
+    @AppStorage("diagram.showsChanges") private var showsChanges = true
+    /// Whether the list of changes has room beside the canvas.
+    @State private var isWide = true
 
     var body: some View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            if let other = state.keeper?.otherDatabase {
-                noticeRow(DiagramText.otherDatabase(state.database, now: other), isWarning: true) {
-                    Button(L("Read from “\(other)”")) { state.readFromOtherDatabase() }
+            if state.document.isDeleted {
+                noticeRow(DiagramText.deleted, isWarning: true) {
+                    if onKeep != nil { Button(L("Save Diagram…")) { startNaming() } }
                 }
                 Divider()
+            }
+            if let other = state.otherDatabase {
+                noticeRow(DiagramText.otherDatabase(state.database, now: other), isWarning: true) {
+                    Button(L("Read from “\(other)”")) { state.readFromOtherDatabase() }.disabled(state.isReading)
+                }
+                Divider()
+                if let failure = state.reloadFailure {
+                    noticeRow(failure, isWarning: true) {}
+                    Divider()
+                }
             } else if let notice = state.reloadFailure {
                 noticeRow(notice, interruption: .failed(notice))
                 Divider()
@@ -67,9 +108,9 @@ struct DiagramTabView: View {
                 noticeRow(DiagramText.unknownNames(state.unknownNames), interruption: nil)
                 Divider()
             }
-            if let tables = state.keeper?.newTables, !tables.isEmpty {
-                noticeRow(DiagramText.newTables(tables), isWarning: false) {
-                    Button(tables.count == 1 ? L("Add Table") : L("Add Tables")) { state.addNewTables() }.disabled(!state.canChange || !canReload)
+            if !state.newTables.isEmpty {
+                noticeRow(DiagramText.newTables(state.newTables), isWarning: false) {
+                    Button(state.newTables.count == 1 ? L("Add Table") : L("Add Tables")) { state.addNewTables() }.disabled(!state.canChange || !canReload)
                     Button(L("Not Now")) { state.dismissNewTables() }
                 }
                 Divider()
@@ -88,6 +129,11 @@ struct DiagramTabView: View {
                 }
                 Divider()
             }
+            let planned = changes?.edits.tables ?? []
+            if let changes, !planned.isEmpty || changes.edits.failure != nil || changes.edits.isReadingSlow {
+                SchemaChangesBar(changes: changes, tables: planned, isListShown: $showsChanges)
+                Divider()
+            }
             let tables = state.reading?.tablesToChoose ?? []
             if tables.isEmpty || state.hasGroups {
                 HStack(spacing: 0) {
@@ -98,9 +144,21 @@ struct DiagramTabView: View {
                         Divider()
                     }
                     canvas
+                    if isWide, showsChanges, let changes, !planned.isEmpty {
+                        Divider()
+                        SchemaChangesList(changes: changes, tables: planned, onShow: show)
+                            .frame(width: 300)
+                    }
                 }
                     .padding(.top, tables.isEmpty ? 0 : 37)
                     .overlay(alignment: .top) { if !tables.isEmpty { search(tables) } }
+                if !isWide, showsChanges, let changes, !planned.isEmpty {
+                    Divider()
+                    // In a low pane both give way, or the canvas is left
+                    // without a height and is drawn over the bars.
+                    SchemaChangesList(changes: changes, tables: planned, onShow: show)
+                        .frame(minHeight: 60, maxHeight: 180)
+                }
             } else {
                 search(tables)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -109,6 +167,7 @@ struct DiagramTabView: View {
             statusBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 760 } action: { isWide = $0 }
         .exportNotice(of: state.exporter)
         .onChange(of: state.drawing?.id, initial: true) {
             updateOutline()
@@ -127,6 +186,13 @@ struct DiagramTabView: View {
             Text(L("It is listed with the connection. Tables can be moved, grouped and given notes there, and every change is kept."))
         }
         .onChange(of: state.finder.isShown) { updateOutline() }
+    }
+
+    /// Selects the card of a planned table. Not every one is on this diagram.
+    private func show(_ table: PlannedTable) {
+        guard let node = changes?.edits.plan?.node(of: table.id), state.drawing?.frame(of: node) != nil else { return }
+        state.wanted = .table(node)
+        state.wantsFocus = true
     }
 
     /// The cards of groups have a search of their own, over all tables.
@@ -151,7 +217,8 @@ struct DiagramTabView: View {
     private var canvas: some View {
         DiagramCanvas(
             state: state, controls: controls, onReload: canReload ? { state.load() } : nil,
-            onAdd: canReload && state.canChange ? { state.add($0) } : nil, canKeep: onKeep != nil && state.canKeep, onTable: onTable
+            onAdd: canReload && state.canChange ? { state.add($0) } : nil, canKeep: onKeep != nil && state.canKeep, onTable: onTable,
+            schema: schema
         )
         // Two diagrams of one pane are shown in the same place, and the
         // second would get the canvas of the first with its picture and
@@ -159,7 +226,7 @@ struct DiagramTabView: View {
         .id(ObjectIdentifier(state))
         .overlay { DiagramNoteView(controls: controls) }
         .overlay(alignment: .bottomTrailing) {
-            if showsOverview, !controls.isNarrow, let drawing = state.drawing { DiagramOverview(drawing: drawing, controls: controls) }
+            if showsOverview, !controls.isSmall, let drawing = state.drawing { DiagramOverview(drawing: drawing, controls: controls) }
         }
     }
 
@@ -208,10 +275,17 @@ struct DiagramTabView: View {
                 .help(L("Show Likely Relationships"))
                 .accessibilityLabel(L("Show Likely Relationships"))
                 .accessibilityAddTraits(state.showsLikely ? .isSelected : [])
-            if state.isKept {
-                headerButton(L("Undo"), "arrow.uturn.backward", "⌘Z", showsLabels: showsLabels) { state.undo() }.disabled(!state.canEdit || state.done.isEmpty)
-                headerButton(L("Redo"), "arrow.uturn.forward", "⇧⌘Z", showsLabels: showsLabels) { state.redo() }.disabled(!state.canEdit || state.undone.isEmpty)
-            } else if onKeep != nil {
+            if let schema {
+                headerButton(L("New Table…"), "plus.rectangle", nil, showsLabels: showsLabels) { schema.perform(.newTable) }
+                    .disabled(schema.refusal != nil)
+                    .help(schema.refusal ?? L("New Table…"))
+            }
+            if state.isKept || schema != nil {
+                let steps = schema?.steps ?? DiagramUndo(state: state, edits: nil)
+                headerButton(L("Undo"), "arrow.uturn.backward", "⌘Z", showsLabels: showsLabels) { steps.undo() }.disabled(!steps.canUndo)
+                headerButton(L("Redo"), "arrow.uturn.forward", "⇧⌘Z", showsLabels: showsLabels) { steps.redo() }.disabled(!steps.canRedo)
+            }
+            if !state.isKept, onKeep != nil {
                 headerButton(L("Save Diagram…"), "square.and.arrow.down.on.square", nil, showsLabels: showsLabels) { startNaming() }
                     .disabled(!state.canKeep)
             }
@@ -276,13 +350,14 @@ struct DiagramTabView: View {
             } else {
                 facts
             }
+            if schema?.refusal == ReadOnlyText.reason { ReadOnlyBadge().accessibilityHint(ReadOnlyText.reason) }
             Spacer(minLength: 0)
             legendButton
             Button { showsOverview.toggle() } label: { Image(systemName: showsOverview ? "map.fill" : "map") }
                 .buttonStyle(.plain)
                 .help(showsOverview ? L("Hide Overview") : L("Show Overview"))
                 .accessibilityHidden(true)
-                .disabled(controls.isNarrow)
+                .disabled(controls.isSmall)
                 .layoutPriority(2)
             zoomButtons
         }

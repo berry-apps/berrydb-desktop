@@ -84,6 +84,11 @@ struct ResultChart: Equatable, Sendable {
     let rowsLeftOut: Int
     /// The groups drawn together as the last one of `series`.
     let foldedSeriesCount: Int
+    /// The one of `series` whose points no line may join: the groups drawn
+    /// together, when each row is a point. Their points take turns there, and
+    /// a line through them would rise and fall between groups, which is not
+    /// in the data. Combined, they have one value for each X value.
+    let unjoinedSeries: Int?
 
     /// Nil when the task that asked was cancelled.
     static func make(_ request: Request, rows: [[BerryValue]]) -> ResultChart? {
@@ -359,6 +364,8 @@ private struct Builder {
         if drawn.contains(where: { $0.position.truncatingRemainder(dividingBy: 86_400) != 0 }) {
             time = time.dateTimeSeparator(.space).time(includingFractionalSeconds: false)
         }
+        var unjoinedSeries: Int?
+        if foldedSeriesCount > 0, request.kind == .line, request.combine == .none { unjoinedSeries = seriesNames.count - 1 }
         let points = drawn.map { sample in
             var label = rows[sample.row][request.x].displayString ?? ""
             if scale == .date, request.kind == .bar, label.count > 10 {
@@ -372,7 +379,7 @@ private struct Builder {
             scale: scale, series: request.split == nil ? [] : seriesNames, points: points,
             categories: points.map(\.label).filter { seen.insert($0).inserted }, pointCount: samples.count,
             valueRange: values.min().flatMap { lowest in values.max().map { lowest ... $0 } }, rowCount: rows.count,
-            rowsLeftOut: leftOut, foldedSeriesCount: foldedSeriesCount
+            rowsLeftOut: leftOut, foldedSeriesCount: foldedSeriesCount, unjoinedSeries: unjoinedSeries
         )
     }
 
@@ -420,7 +427,7 @@ private struct Builder {
         guard let lowest = samples.map(\.y).min(), let highest = samples.map(\.y).max() else {
             return ResultChart(
                 scale: .category, series: [], points: [], categories: [], pointCount: 0, valueRange: nil, rowCount: rows.count,
-                rowsLeftOut: leftOut, foldedSeriesCount: 0
+                rowsLeftOut: leftOut, foldedSeriesCount: 0, unjoinedSeries: nil
             )
         }
         let classCount = lowest == highest ? 1 : min(50, Int(log2(Double(samples.count)).rounded(.up)) + 1)
@@ -460,7 +467,7 @@ private struct Builder {
         return ResultChart(
             scale: .category, series: request.split == nil ? [] : seriesNames, points: points, categories: categories,
             pointCount: points.count, valueRange: heights.min().flatMap { lowest in heights.max().map { lowest ... $0 } },
-            rowCount: rows.count, rowsLeftOut: leftOut, foldedSeriesCount: foldedSeriesCount
+            rowCount: rows.count, rowsLeftOut: leftOut, foldedSeriesCount: foldedSeriesCount, unjoinedSeries: nil
         )
     }
 }

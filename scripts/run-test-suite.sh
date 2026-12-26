@@ -20,6 +20,9 @@
 # run, with nothing wrong in what they test. The first process has every test
 # that the filters below leave out, so a new test target needs no change here.
 #
+# BerryUITests has several processes of its own, which
+# scripts/ui-test-parts.sh divides and explains.
+#
 # BerryMCPStdioTests has a process to itself. Its relay answers the helper
 # subprocess from a task on the test process's cooperative pool, and the
 # helper gives up after its shipped 30 s reply timeout.
@@ -69,16 +72,24 @@
 # - TEST_WATCHDOG_LOG_SECONDS (default 120) for log show, which can take
 #   minutes on a busy runner.
 #
+# The call of WindowFitTests may be silent four times as long. swift test
+# holds what the tests print until it has several kilobytes of it, and these
+# few tests print less: on the macos-15 runner the log had not one line of
+# the call after 197 s, when a sample showed it at its last test but one.
+#
 # With the 180 s of silence and one poll of 20 s before them, a hung run ends
 # within 11 minutes of its last output, plus the time to read the crash
 # reports. The CI job, the shortest of the jobs that run this script, is
-# cancelled after 40 minutes, and its test step ends about 15 minutes in.
+# cancelled after 60 minutes, and its test step ends about 15 minutes in.
 #
 # Usage: scripts/run-test-suite.sh [log file [swift test options...]]
 #   The log file defaults to test-output.log. The options go to every
 #   swift test call, so a run with `-c release -Xswiftc -enable-testing`
 #   tests the one configuration that the first call builds.
 set -u
+
+# shellcheck source=scripts/ui-test-parts.sh
+. "$(dirname "$0")/ui-test-parts.sh" || exit 1
 
 log="${1:-test-output.log}"
 [ "$#" -gt 0 ] && shift
@@ -212,13 +223,16 @@ set -m
         print_crash_reports "$(report_wait "$from")"
         [ "$failed" -ne 0 ] || failed=$status
     }
-    stdio='BerryMCPStdioTests' ui='BerryUITests\.' core='BerryCoreTests\.' ai='Berry(AI|DBMCP|MCP[A-Za-z]*)Tests\.'
-    # It lays out whole windows for minutes on the main actor, for which the
-    # time limits of the other tests of BerryUI leave no room.
-    windows='BerryUITests\.WindowFitTests'
-    part --skip "$stdio" --skip "$ui" --skip "$core" --skip "$ai" "$@"
-    part --skip-build --filter "$ui" --skip "$windows" "$@"
-    part --skip-build --filter "$windows" "$@"
+    # The tests of BerryUI, with the options for every call.
+    options=("$@")
+    ui_part() {
+        [ "$2" = "$window_tests" ] && touch "$work/windows"
+        part --skip-build "$@" ${options[@]+"${options[@]}"}
+        rm -f "$work/windows"
+    }
+    stdio='BerryMCPStdioTests' core='BerryCoreTests\.' ai='Berry(AI|DBMCP|MCP[A-Za-z]*)Tests\.'
+    part --skip "$stdio" --skip "$ui_tests" --skip "$core" --skip "$ai" "$@"
+    each_ui_part ui_part
     part --skip-build --filter "$core" "$@"
     part --skip-build --filter "$ai" --skip "$stdio" "$@"
     part --skip-build --filter "$stdio" "$@"
@@ -379,8 +393,10 @@ while [ ! -f "$status_file" ]; do
     lines=$(wc -l < "$log")
     if [ "$lines" = "$last" ] && [ ! -f "$work/collecting" ]; then quiet=$((quiet + poll)); else quiet=0; fi
     last=$lines
-    if [ "$quiet" -ge "$quiet_limit" ]; then
-        echo "::error::No test output for $quiet_limit seconds; sampling every test process."
+    limit=$quiet_limit
+    [ -f "$work/windows" ] && limit=$((quiet_limit * 4))
+    if [ "$quiet" -ge "$limit" ]; then
+        echo "::error::No test output for $limit seconds; sampling every test process."
         probes_end=$(($(date +%s) + probes_limit))
         below="" candidates="" outside=""
         pids=$(descendants "$runner") || below="(incomplete: pgrep did not answer)"

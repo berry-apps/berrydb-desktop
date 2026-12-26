@@ -61,7 +61,7 @@ struct QueryServicePagedReadTests {
         let result = try await drain(QueryService.selectAll(table: TableRef(name: "T"), on: session(on: connection)))
         #expect(result.rows == Array(Self.rows.prefix(1000)))
         #expect(result.stats?.resume != nil)
-        // The text `PartiQLNativeTranslation.scanTable` recognizes.
+        // The text `PartiQLNativeTranslation.select` recognizes.
         #expect(connection.calls == [.page(#"SELECT * FROM "T" "#, rowBudget: 1000, offset: 0)])
     }
 

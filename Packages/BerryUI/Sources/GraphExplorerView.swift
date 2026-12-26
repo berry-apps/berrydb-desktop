@@ -1,38 +1,73 @@
+import BerryDriverKit
 import BerryGraph
 import SwiftUI
 
-/// Graph Explorer: pick a harvested table
+/// Graph Explorer: pick a table or view of the stored schema
 /// and see what it depends on, what depends on it, and its full blast radius.
-/// Reads the DSG through the viewModel — presentation only. What it shows is
+/// Reads the graph through the viewModel — presentation only. What it shows is
 /// loaded in tasks into state, never computed in `body`: every read walks the
 /// whole graph, and `body` runs on the main actor on every redraw.
 struct GraphExplorerView: View {
-    /// When the stored schema last changed; a new value reloads the view.
-    let graphChangedAt: Date?
-    let tables: () async -> [String]
-    let overview: (String) async -> TableGraphOverview
+    /// The stored schema; the view loads again when its revision moves.
+    let schema: StoredSchemaPanel
+    /// Moves when a pass stored rules, which is after the schema itself.
+    let rulesRevision: Int
+    let objects: () async -> [GraphObject]
+    /// By node id; nil when the stored schema no longer has the object.
+    let overview: (String) async -> TableGraphOverview?
  /// Quantified impact against real recent workload
  /// — nil only when the feature itself is unavailable, not for "no
     /// matches" (see `WorkspaceViewModel.simulateImpact`).
     let simulateImpact: (String) async -> ImpactSimulator.Report?
-    let onReveal: (String) -> Void
+    /// By node id; nil while the rules of the object have not been read.
+    let rules: (String) async -> TableRules?
+    /// The ids of those that the object list of the connection has.
+    let revealable: ([GraphObject]) -> Set<String>
+    let onReveal: (GraphObject) -> Void
     let onClose: () -> Void
 
     private struct Detail {
-        let table: String
-        let overview: TableGraphOverview
+        let id: String
+        let overview: TableGraphOverview?
         let impact: ImpactSimulator.Report?
+        let rules: TableRulesText?
+        let revealable: Set<String>
     }
 
     private struct DetailKey: Equatable {
-        let table: String?
-        let changedAt: Date?
+        let id: String?
+        let revision: Int?
+        let rulesRevision: Int
     }
 
-    @State private var allTables: [String] = []
-    @State private var tablesLoaded = false
+    /// Whether the driver of the connection reads rules at all.
+    private let readsRules: Bool
+
+    @State private var listed: [GraphObject] = []
+    @State private var isLoaded = false
     @State private var selected: String?
     @State private var detailShown: Detail?
+
+    init(
+        schema: StoredSchemaPanel, rulesRevision: Int = 0, selected: String? = nil, objects: @escaping () async -> [GraphObject],
+        overview: @escaping (String) async -> TableGraphOverview?,
+        simulateImpact: @escaping (String) async -> ImpactSimulator.Report?,
+        rules: @escaping (String) async -> TableRules? = { _ in nil }, readsRules: Bool = true,
+        revealable: @escaping ([GraphObject]) -> Set<String> = { Set($0.map(\.id)) },
+        onReveal: @escaping (GraphObject) -> Void, onClose: @escaping () -> Void
+    ) {
+        self.schema = schema
+        self.rulesRevision = rulesRevision
+        self.objects = objects
+        self.overview = overview
+        self.simulateImpact = simulateImpact
+        self.rules = rules
+        self.readsRules = readsRules
+        self.revealable = revealable
+        self.onReveal = onReveal
+        self.onClose = onClose
+        _selected = State(initialValue: selected)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -43,67 +78,76 @@ struct GraphExplorerView: View {
             }
             .padding()
             Divider()
-            if !tablesLoaded {
+            if !isLoaded {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if allTables.isEmpty {
-                ContentUnavailableView(
-                    L("No graph yet"),
-                    systemImage: "point.3.connected.trianglepath.dotted",
-                    description: Text(L("Connect and refresh the schema to build the dependency graph."))
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                HStack(spacing: 0) {
-                    tablePicker
-                    Divider()
-                    detail
+                StoredSchemaFrame(panel: schema, isEmpty: listed.isEmpty) {
+                    HStack(spacing: 0) {
+                        picker
+                        Divider()
+                        detail
+                    }
                 }
             }
         }
-        .task(id: graphChangedAt) {
-            let loaded = await tables()
+        .task(id: schema.status.revision) {
+            let loaded = await objects()
             guard !Task.isCancelled else { return }
-            allTables = loaded
-            tablesLoaded = true
+            listed = loaded
+            isLoaded = true
         }
-        .task(id: DetailKey(table: selected, changedAt: graphChangedAt)) {
+        .task(id: DetailKey(id: selected, revision: schema.status.revision, rulesRevision: rulesRevision)) {
             guard let selected else {
                 detailShown = nil
                 return
             }
             let dependencies = await overview(selected)
             let impact = await simulateImpact(selected)
+            let text = await rules(selected).map(TableRulesText.init)
             guard !Task.isCancelled else { return }
-            detailShown = Detail(table: selected, overview: dependencies, impact: impact)
+            var shown = dependencies?.blastRadius ?? []
+            shown += (dependencies?.dependsOn ?? []).map(\.object)
+            shown += (dependencies?.dependents ?? []).map(\.object)
+            detailShown = Detail(
+                id: selected, overview: dependencies, impact: impact, rules: text, revealable: revealable(shown)
+            )
         }
     }
 
-    private var tablePicker: some View {
-        List(allTables, id: \.self, selection: $selected) { name in
-            Label(name, systemImage: "tablecells").tag(name)
-        }
-        .frame(width: 220)
+    private func isListed(_ object: GraphObject) -> Bool { detailShown?.revealable.contains(object.id) ?? false }
+
+    private var picker: some View {
+        List(listed, selection: $selected) { label($0) }
+            .frame(width: 220)
+    }
+
+    private func label(_ object: GraphObject) -> some View {
+        Label(object.title, systemImage: object.isView ? "rectangle.on.rectangle" : "tablecells")
+            .help(object.title)
+            .accessibilityLabel(object.isView ? L("View \(object.title)") : object.title)
     }
 
     @ViewBuilder private var detail: some View {
-        if let selected, let shown = detailShown, shown.table == selected {
-            let o = shown.overview
+        if let shown = detailShown, shown.id == selected, let overview = shown.overview {
             ScrollView {
                 VStack(alignment: .leading, spacing: BerryTheme.Space.lg) {
-                    Text(selected).font(.title3.weight(.semibold))
-                    group(L("Depends on"), systemImage: "arrow.up.right", o.dependsOn,
-                          empty: L("References no other tables."))
-                    group(L("Depended on by"), systemImage: "arrow.down.left", o.dependents,
-                          empty: L("No table references this one."))
-                    group(L("Blast radius"), systemImage: "burst", o.blastRadius,
-                          empty: L("Changing it affects nothing downstream."))
+                    label(overview.object).font(.title3.weight(.semibold))
+                    group(L("Depends on"), systemImage: "arrow.up.right", overview.dependsOn,
+                          empty: overview.object.isView ? L("Reads none of the listed tables and views.") : L("References no other tables."),
+                          notKnown: targetsNotKnown(overview, shown.rules))
+                    group(L("Depended on by"), systemImage: "arrow.down.left", overview.dependents,
+                          empty: L("No table or view refers to this one."), notKnown: viewsNotKnown(overview))
+                    group(L("Blast radius"), systemImage: "burst",
+                          overview.blastRadius.map { .init(object: $0, keys: []) },
+                          empty: L("Changing it affects nothing downstream."), notKnown: viewsNotKnown(overview))
+                    rulesGroup(shown.rules)
                     impactGroup(shown.impact)
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-        } else if selected != nil {
+        } else if let selected, detailShown?.id != selected {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -112,34 +156,119 @@ struct GraphExplorerView: View {
                 systemImage: "sidebar.left",
                 description: Text(L("Pick a table to see its dependencies."))
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsWhereLow()
         }
     }
 
-    private func group(_ title: String, systemImage: String, _ names: [String], empty: String) -> some View {
+    /// SQL Server lists a foreign key also for an account that may not see the
+    /// table it refers to, which then is not among the dependencies.
+    private func targetsNotKnown(_ overview: TableGraphOverview, _ rules: TableRulesText?) -> String? {
+        if !overview.sourcesKnown { return L("It could not be read which tables this view uses.") }
+        guard rules?.hidesTarget == true else { return nil }
+        return L("The server does not say which table a foreign key refers to. It may be missing here.")
+    }
+
+    private func viewsNotKnown(_ overview: TableGraphOverview) -> String? {
+        switch overview.viewsNotKnown {
+        case 0: nil
+        case 1: L("It could not be read which tables 1 view uses. It may be missing here.")
+        default: L("It could not be read which tables \(overview.viewsNotKnown) views use. Some may be missing here.")
+        }
+    }
+
+    /// `notKnown` says why the list may lack entries. An empty list then
+    /// reads as not known, and never as none.
+    private func group(
+        _ title: String, systemImage: String, _ entries: [TableGraphOverview.Dependency], empty: String, notKnown: String?
+    ) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-            Label("\(title) (\(names.count))", systemImage: systemImage)
+            Label(entries.isEmpty && notKnown != nil ? title : "\(title) (\(entries.count))", systemImage: systemImage)
                 .font(.subheadline.weight(.semibold))
-            if names.isEmpty {
-                Text(empty).font(.callout).foregroundStyle(.secondary)
+            if entries.isEmpty {
+                Text(notKnown == nil ? empty : L("Dependencies not known")).font(.callout).foregroundStyle(.secondary)
             } else {
-                ForEach(names, id: \.self) { name in
-                    HStack {
-                        Text(name)
+                ForEach(entries) { entry in
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            label(entry.object)
+                            ForEach(Array(entry.keys.enumerated()), id: \.offset) { _, key in
+                                Text(Self.columns(of: key))
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                        }
                         Spacer()
                         Button {
-                            onReveal(name)
+                            onReveal(entry.object)
                         } label: {
                             Label(L("Reveal"), systemImage: "arrow.right.circle")
                         }
                         .buttonStyle(.borderless)
                         .font(.callout)
+                        .disabled(!isListed(entry.object))
+                        .help(isListed(entry.object) ? L("Show in the sidebar") : L("Not in the object list of this connection."))
                     }
                 }
             }
+            if let notKnown {
+                Text(notKnown).font(.caption).foregroundStyle(.secondary)
+            }
         }
-        .bentoCard()
         .frame(maxWidth: .infinity, alignment: .leading)
+        .bentoCard()
+    }
+
+    /// A key's columns and the ones they refer to, in key order.
+    private static func columns(of key: [ColumnPair]) -> String {
+        func side(_ names: [String]) -> String { names.count == 1 ? names[0] : "(\(names.joined(separator: ", ")))" }
+        return side(key.map(\.column)) + " → " + side(key.map(\.referencedColumn))
+    }
+
+    /// Nothing is read for a connection that is marked as production, so there
+    /// a refresh is no advice.
+    private var rulesNotRead: String {
+        if schema.status.situation == .production { return schema.status.explanation }
+        if !readsRules { return L("Constraints, indexes and column details are not read for this kind of database.") }
+        return L("Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing.")
+    }
+
+    @ViewBuilder private func rulesGroup(_ rules: TableRulesText?) -> some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
+            Label(L("Rules"), systemImage: "checkmark.shield").font(.subheadline.weight(.semibold))
+            if let rules {
+                ForEach(rules.notes, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
+                if rules.sections.isEmpty, rules.notes.isEmpty {
+                    Text(L("No constraints, indexes or column details.")).font(.callout).foregroundStyle(.secondary)
+                }
+                ForEach(rules.sections) { section in
+                    VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
+                        Text(section.title).font(.callout.weight(.medium))
+                        ForEach(section.lines) { ruleLine($0) }
+                    }
+                }
+            } else {
+                Text(rulesNotRead)
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .bentoCard()
+    }
+
+    private func ruleLine(_ line: TableRulesText.Line) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if !line.title.isEmpty { Text(line.title).font(.callout) }
+            if !line.text.isEmpty {
+                Text(line.text).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+            }
+            ForEach(line.notes, id: \.self) { note in
+                Label(note, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
 
  /// Quantified impact against real recent workload
@@ -168,7 +297,7 @@ struct GraphExplorerView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
-        .bentoCard()
         .frame(maxWidth: .infinity, alignment: .leading)
+        .bentoCard()
     }
 }

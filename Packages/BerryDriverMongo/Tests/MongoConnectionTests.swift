@@ -175,6 +175,29 @@ struct MongoConnectionTests {
         try await connection.dropUser(username: "ann")
     }
 
+    /// The mechanisms the user has are named, and the roles are not, so both
+    /// stay as they are.
+    @Test func aNewPasswordKeepsTheMechanismsAndTheRoles() async throws {
+        let mechanisms = BerryDocument.array([.string("SCRAM-SHA-256")])
+        let connection = try await makeConnection(authDatabase: "admin", handlers: [
+            { request in
+                #expect(request["usersInfo"]?["user"] == .string("ann"))
+                #expect(request["$db"] == .string("admin"))
+                return okReply([("users", .array([.object([("user", .string("ann")), ("mechanisms", mechanisms)])]))])
+            },
+            { request in
+                #expect(request["updateUser"] == .string("ann"))
+                #expect(request["pwd"] == .string("new"))
+                #expect(request["mechanisms"] == mechanisms)
+                #expect(request["roles"] == nil)
+                #expect(request["$db"] == .string("admin"))
+                return okReply()
+            },
+        ])
+        try await connection.changePassword(of: "ann", to: "new")
+        #expect(!connection.signsIn(as: "ann"))
+    }
+
     // MARK: write — insert
 
     @Test func insertReturnsAffectedCountAndInsertedID() async throws {
@@ -205,6 +228,29 @@ struct MongoConnectionTests {
             collection: "users", id: .string("p1"), patch: .object([("city", .string("Saigon"))])
         ))
         #expect(result.affectedCount == 1)
+    }
+
+    /// The collation belongs to the statement and not to the command
+    /// (https://www.mongodb.com/docs/manual/reference/command/update/).
+    @Test func theCollationOfAnUpdateIsSentWithItsStatement() async throws {
+        let simple = BerryDocument.object([("locale", .string("simple"))])
+        func answer(_ expected: BerryDocument?) -> @Sendable (BerryDocument) -> BerryDocument {
+            { request in
+                guard case .array(let updates)? = request["updates"], updates.count == 1 else {
+                    Issue.record("expected one update spec")
+                    return okReply([("n", .int(0))])
+                }
+                #expect(updates[0]["collation"] == expected)
+                return okReply([("n", .int(1))])
+            }
+        }
+        let connection = try await makeConnection(handlers: [answer(simple), answer(nil)])
+        for collation in [simple, nil] {
+            _ = try await connection.write(.updateByFilter(
+                collection: "users", filter: .object([("a", .string("x"))]), update: .object([("$set", .object([("a", .int(1))]))]),
+                multi: false, collation: collation
+            ))
+        }
     }
 
  // MARK: write — delete (routing)

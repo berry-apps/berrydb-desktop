@@ -247,6 +247,15 @@ public struct TransactionDialect: Sendable, Equatable {
         return inAnyReading(of: { leadingTokens(of: statement, limit: 4, skipping: $0) }, mayCommitImplicitly)
     }
 
+    /// Whether `statement` changes the schema and has saved that when it
+    /// succeeds, with all that was open before it. The server counts a
+    /// transaction as open all the same while autocommit is off.
+    public func savesSchemaChange(_ statement: String) -> Bool {
+        mayCommitImplicitly(statement) && inAnyReading(of: { leadingTokens(of: statement, limit: 1, skipping: $0) }) { words in
+            words.first.map { ["CREATE", "ALTER", "DROP", "RENAME"].contains($0) } ?? false
+        }
+    }
+
     private func mayCommitImplicitly(_ words: [String]) -> Bool {
         guard let first = words.first(where: { $0 != "(" }) else { return false }
         switch first {
@@ -339,6 +348,14 @@ public struct TransactionDialect: Sendable, Equatable {
             guard index > 0, tokens[index - 1] == "@" else { return true }
             return index > 1 && tokens[index - 2] == "@"
         }
+    }
+
+    /// The first word of `statement` behind comments and opening brackets.
+    /// Nil when there is none, and when a comment near it holds code that only
+    /// some servers run.
+    public func firstWord(of statement: String) -> String? {
+        let start = leadingTokens(of: statement, limit: 16, skipping: { _ in false })
+        return start.comments.isEmpty ? start.tokens.first { $0 != "(" } : nil
     }
 
     private func leadingTokens(of statement: String, limit: Int) -> [String] {

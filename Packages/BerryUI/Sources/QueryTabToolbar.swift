@@ -73,6 +73,8 @@ struct QueryTabToolbar<Leading: View, Trailing: View>: View {
 /// break the words of the buttons instead.
 struct WrappingBar: Layout {
     var spacing: CGFloat = 3
+    /// Puts all but the last view at the left, one after another.
+    var startsAtLeading = false
 
     private struct Line {
         var items: [(index: Int, size: CGSize)] = []
@@ -104,6 +106,17 @@ struct WrappingBar: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var top = bounds.minY
         for line in lines(of: subviews, in: bounds.width) {
+            if startsAtLeading {
+                var left = bounds.minX
+                for (index, size) in line.items {
+                    let isLast = index == subviews.endIndex - 1
+                    let point = CGPoint(x: isLast ? bounds.maxX - size.width : left, y: top + line.height / 2)
+                    subviews[index].place(at: point, anchor: .leading, proposal: ProposedViewSize(size))
+                    left += size.width + spacing
+                }
+                top += line.height + spacing
+                continue
+            }
             var right = bounds.maxX
             for (index, size) in line.items.reversed() {
                 let x = index == subviews.startIndex ? bounds.minX : right - size.width

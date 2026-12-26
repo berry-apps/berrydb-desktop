@@ -47,44 +47,6 @@ extension DiagramViewport {
     }
 }
 
-/// How the tab of a kept diagram writes it.
-struct DiagramKeeper {
-    let id: UUID
-    var name: String
-    let save: @MainActor (KeptDiagram) throws -> Void
-    /// The database that the connection is in, when the diagram is of another
-    /// one. Nothing is read then: tables of the same names are others there.
-    var otherDatabase: String?
-    /// The tables that came to the schemas of the diagram since a person last
-    /// looked.
-    var newTables: [TableRef] = []
-}
-
-/// What undo goes back to.
-struct DiagramStepBack {
-    let reading: DiagramReading
-    let board: DiagramBoard
-    let expanded: Set<DiagramNodeID>
-    /// What was still being laid out then.
-    let arrangement: DiagramArrangement?
-}
-
-/// What the tabs of one kept diagram have in common. Each window has one of
-/// its own, with its own connection and the part that it looks at.
-struct DiagramShared {
-    let step: DiagramStepBack
-    var database: String
-    let known: [String: Set<String>]
-    let done: [DiagramStepBack]
-    let undone: [DiagramStepBack]
-}
-
-/// Which tables are laid out again.
-enum DiagramArrangement: Equatable {
-    case all
-    case some(Set<DiagramNodeID>)
-}
-
 extension DiagramReading {
     /// These tables and choices, with what is known of the tables now. What
     /// is on this one alone comes as it was read then.
@@ -101,131 +63,77 @@ extension DiagramReading {
 }
 
 extension DiagramTabState {
-    static let undoLimit = 100
-
-    var isKept: Bool { keeper != nil }
-    var name: String { keeper?.name ?? subject.name }
+    var isKept: Bool { document.id != nil }
+    var name: String { isKept ? document.name : subject.name }
+    var database: String { document.database }
+    var board: DiagramBoard? { document.board }
+    var expanded: Set<DiagramNodeID> { document.expanded }
+    var done: [DiagramStepBack] { document.done }
+    var undone: [DiagramStepBack] { document.undone }
+    /// The database that the connection is in, when the diagram is of another
+    /// one. Nothing is read then: tables of the same names are others there.
+    var otherDatabase: String? { connected == document.database ? nil : connected }
     /// Also before the last change is on the screen: a person moves one table
     /// after the other.
     var canEdit: Bool { board != nil && isComplete && !isReading }
+    /// Whether this window knows the tables, also when they are not on the
+    /// screen yet. One that is reading lays out what is there when that ends.
+    var canLayOut: Bool {
+        guard !isReading, otherDatabase == nil, let own = unshown?.reading ?? reading else { return false }
+        return own.interruption == nil
+    }
     /// Whether the diagram can be given a name.
-    var canKeep: Bool { !isKept && canChange && drawing?.cards.isEmpty == false }
+    var canKeep: Bool { document.isDeleted || !isKept && canChange && drawing?.cards.isEmpty == false }
 
-    private var newest: DiagramReading? { unshown?.reading ?? reading }
+    /// The tables with the last change of any window, and what this one knows
+    /// of them.
+    var newest: DiagramReading? {
+        guard let own = unshown?.reading ?? reading else { return nil }
+        return document.reading?.updated(from: own) ?? own
+    }
 
-    /// All that the store keeps. Nil for a diagram that is not complete.
+    /// All that the store keeps. Nil for a diagram that is not complete. One
+    /// that no window has read is as it was.
     func kept() -> KeptDiagram? {
-        guard isComplete, let newest, let drawing else { return nil }
-        let board = board ?? drawing.madeBoard
+        guard let reading = document.reading ?? (isComplete ? newest : nil), var board = board ?? drawing?.madeBoard else { return document.written }
+        // What is planned is not kept, and neither is where it stands.
+        for table in board.places.keys where DiagramPlan.isNew(table) { board.remove(table) }
+        board.routes.removeAll { DiagramPlan.isNew(DiagramNodeID(rawValue: $0.id)) }
+        let expanded = expanded.filter { !DiagramPlan.isNew($0) }
+        let place = drawing.flatMap { drawing in viewport?.moved(by: CGVector(dx: -drawing.offset.dx, dy: -drawing.offset.dy)) }
         return KeptDiagram(
-            database: database, catalog: subject.catalog, tables: newest.model.tables.map { .init(schema: $0.ref.database, name: $0.ref.name) },
-            known: known, board: board, expanded: expanded, showsLikely: newest.choice.likely.isShown,
-            hiddenLikely: newest.choice.likely.hidden, viewport: viewport?.moved(by: CGVector(dx: -drawing.offset.dx, dy: -drawing.offset.dy))
+            database: database, catalog: subject.catalog, tables: reading.model.tables.map { .init(schema: $0.ref.database, name: $0.ref.name) },
+            known: document.known, board: board, expanded: expanded, showsLikely: reading.choice.likely.isShown,
+            hiddenLikely: reading.choice.likely.hidden, viewport: place ?? document.written?.viewport
         )
     }
 
-    /// What was chosen on a kept diagram that has not been read yet. Nothing
-    /// can be chosen before that.
-    var choiceLeft: DiagramChoice? {
-        guard let written, !isComplete else { return nil }
-        var choice = DiagramChoice()
-        choice.likely = DiagramLikelyChoice(isShown: written.showsLikely, hidden: written.hiddenLikely)
-        return choice
-    }
-
-    // MARK: Writing
-
-    static func tabs(of id: UUID) -> [DiagramTabState] { openTabs.allObjects.filter { $0.keeper?.id == id } }
-
-    private var twins: [DiagramTabState] { keeper.map { Self.tabs(of: $0.id).filter { $0 !== self } } ?? [] }
-
-    private var hasChange: Bool { kept().map { !$0.isArranged(like: written) } ?? false }
-
-    /// Soon, and not with every step of a change. Not for a scroll.
-    func writeSoon() {
-        guard isKept, isComplete else { return }
-        writing?.cancel()
-        writing = Task {
-            try? await Task.sleep(nanoseconds: Duration.milliseconds(500).nanoseconds)
-            if !Task.isCancelled, hasChange { save() }
-        }
-    }
-
-    /// Now, for a tab or a window that closes.
-    func write() {
-        writing?.cancel()
-        // The part that this window looks at goes with what another one
-        // changed a moment ago.
-        if !hasChange { for twin in twins where twin.hasChange { twin.save() } }
-        save()
-    }
-
-    private func save() {
-        guard let keeper, missed == nil, let kept = self.kept(), kept != written, let step = stepBack else { return }
-        do {
-            try keeper.save(kept)
-            let hadChange = !kept.isArranged(like: written)
-            written = kept
-            guard hadChange else { return }
-            let shared = DiagramShared(step: step, database: database, known: known, done: done, undone: undone)
-            for twin in twins { twin.adopt(shared) }
-        } catch {
-            announce(DiagramText.notWritten(error.localizedDescription), for: Self.errorDuration)
-        }
-    }
-
-    /// Shows what another window changed.
-    private func adopt(_ other: DiagramShared) {
-        guard isComplete, !isReading, drawing != nil, let newest else { return missed = other }
-        guard other.database == database else {
-            keeper?.otherDatabase = database
-            database = other.database
-            return
-        }
-        (board, expanded, known, done, undone) = (other.step.board, other.step.expanded, other.known, other.done, other.undone)
-        showChange(other.step.reading.updated(from: newest), arranging: other.step.arrangement, keepsPending: false)
-        isAdopting = true
-    }
-
-    /// Once it is on the screen, nothing is left to write but where this
-    /// window looks.
-    func adopted() {
-        let viewport = written?.viewport
-        (isAdopting, written) = (false, kept())
-        written?.viewport = viewport
-    }
-
-    func adoptMissed() {
-        guard let other = missed, isComplete, !isReading else { return }
-        missed = nil
-        adopt(other)
-    }
+    /// For a tab or a window that closes.
+    func write() { document.write(from: self) }
 
     // MARK: Undo
 
     /// Has to come before each change that can be undone.
     func remember() {
-        guard let step = stepBack else { return }
-        isAdopting = false
-        undone = []
-        done = (done + [step]).suffix(Self.undoLimit)
+        if let stepBack { document.remember(stepBack) }
     }
 
     private var stepBack: DiagramStepBack? {
         guard let board, let newest else { return nil }
-        return DiagramStepBack(reading: newest, board: board, expanded: expanded, arrangement: unshown?.arrangement)
+        return DiagramStepBack(reading: newest, board: board, expanded: expanded, arrangement: document.arrangement, stamp: DiagramSteps.next())
     }
 
     func undo() { go(back: \.done, keeping: \.undone) }
     func redo() { go(back: \.undone, keeping: \.done) }
 
     private func go(
-        back steps: ReferenceWritableKeyPath<DiagramTabState, [DiagramStepBack]>, keeping others: ReferenceWritableKeyPath<DiagramTabState, [DiagramStepBack]>
+        back steps: ReferenceWritableKeyPath<DiagramDocument, [DiagramStepBack]>, keeping others: ReferenceWritableKeyPath<DiagramDocument, [DiagramStepBack]>
     ) {
-        guard canEdit, let now = stepBack, let step = self[keyPath: steps].popLast() else { return }
-        self[keyPath: others].append(now)
-        (board, expanded, isAdopting) = (step.board, step.expanded, false)
-        showChange(step.reading.updated(from: now.reading), arranging: step.arrangement, keepsPending: false)
+        guard canEdit, var now = stepBack, let step = document[keyPath: steps].popLast() else { return }
+        now.stamp = step.stamp
+        document[keyPath: others].append(now)
+        (document.board, document.expanded, document.arrangement) = (step.board, step.expanded, step.arrangement)
+        showChange(step.reading.updated(from: now.reading))
     }
 
     // MARK: Changing
@@ -236,20 +144,29 @@ extension DiagramTabState {
         change(&changed)
         guard changed != board || arrangement != nil else { return }
         remember()
-        board = changed
-        showChange(newest, arranging: arrangement, focus: focus)
+        document.board = changed
+        if let arrangement { document.arrangement = arrangement }
+        showChange(newest, focus: focus)
     }
 
-    /// - Parameter keepsPending: whether an arrangement that is not on the
-    ///   screen yet still has to be laid out.
-    private func showChange(
-        _ reading: DiagramReading, arranging arrangement: DiagramArrangement? = nil, focus: DiagramTarget? = nil, keepsPending: Bool = true
-    ) {
-        guard let earlier = drawing else { return }
-        let (pending, finish) = (keepsPending ? unshown?.arrangement : nil, unshown?.finish)
-        show(reading, after: earlier, focus: focus, arranging: arrangement ?? pending) { [self] drawing in
-            if let finish { finish(drawing) } else { viewport = viewport.map { drawing.viewport($0, after: earlier) } }
+    private func showChange(_ reading: DiagramReading, focus: DiagramTarget? = nil, isOwn: Bool = true) {
+        // Nil in a window that is still opening.
+        let (earlier, finish) = (drawing, unshown?.finish)
+        show(reading, after: earlier, focus: focus, isOwn: isOwn) { [self] drawing in
+            if let finish { return finish(drawing) }
+            if let earlier { viewport = viewport.map { drawing.viewport($0, after: earlier) } }
         }
+    }
+
+    /// Shows what another window changed. One that is reading does it when
+    /// that ends.
+    func follow() {
+        if canLayOut, let newest { showChange(newest, isOwn: false) }
+    }
+
+    /// As a change of this window.
+    func layOutAgain() {
+        if let newest { showChange(newest) }
     }
 
     /// Moves tables, areas with their tables, and notes. A note goes with its
@@ -329,8 +246,8 @@ extension DiagramTabState {
         guard canEdit, let drawing, let newest else { return }
         let shown = Set(drawing.scene.lines(of: table).columns.map(\.name))
         remember()
-        expanded.remove(table)
-        board?.columns[table] = shown.symmetricDifference([column])
+        document.expanded.remove(table)
+        document.board?.columns[table] = shown.symmetricDifference([column])
         showChange(newest)
     }
 
@@ -344,7 +261,7 @@ extension DiagramTabState {
         for table in objects where table.kind == .table && table.catalog == subject.catalog {
             listed[table.database ?? "", default: []].insert(table.name)
         }
-        var new: [TableRef] = []
+        var (new, known): ([TableRef], [String: Set<String>]) = ([], document.known)
         for (schema, tables) in Dictionary(grouping: newest.model.tables.map(\.ref), by: { $0.database ?? "" }) {
             guard let names = listed[schema] else { continue }
             let seen = known[schema]?.union(tables.map(\.name))
@@ -352,21 +269,23 @@ extension DiagramTabState {
             new += names.subtracting(seen ?? names).map { TableRef(database: schema.isEmpty ? nil : schema, name: $0) }
         }
         let sorted = DiagramModelBuilder.tables(new, besides: [])
-        if keeper?.newTables != sorted { keeper?.newTables = sorted }
-        writeSoon()
+        if unseen != sorted { unseen = sorted }
+        if document.known != known { document.known = known }
+        document.writeSoon(from: self)
     }
 
+    /// The tables that came to the schemas of the diagram since a person last
+    /// looked, in any window.
+    var newTables: [TableRef] { unseen.filter { document.known[$0.database ?? ""]?.contains($0.name) != true } }
+
     func addNewTables() {
-        guard let tables = keeper?.newTables, !tables.isEmpty else { return }
-        add(.tables(tables, nextTo: nil))
+        if !newTables.isEmpty { add(.tables(newTables, nextTo: nil)) }
     }
 
     /// Does not offer them again.
     func dismissNewTables() {
-        for table in keeper?.newTables ?? [] { known[table.database ?? "", default: []].insert(table.name) }
-        keeper?.newTables = []
-        isAdopting = false
-        writeSoon()
+        for table in newTables { document.known[table.database ?? "", default: []].insert(table.name) }
+        document.writeSoon(from: self)
     }
 }
 
@@ -405,6 +324,14 @@ extension DiagramDrawing {
 
 extension DiagramText {
     static func notWritten(_ reason: String) -> String { localized("The last change to the diagram was not saved. \(reason)", berryModuleBundle) }
+
+    static var deleted: String {
+        localized("This diagram was deleted. Changes to it are not kept until it is saved again.", berryModuleBundle)
+    }
+
+    static var connectionDeleted: String {
+        localized("The connection of this diagram was deleted, so the diagram cannot be saved. It can still be copied and exported.", berryModuleBundle)
+    }
 
     static func otherDatabase(_ database: String, now other: String, bundle: Bundle = berryModuleBundle) -> String {
         localized("This diagram is of the database “\(database)”, and the connection is in “\(other)”. Nothing was read, because tables of the same names are others there.", bundle)

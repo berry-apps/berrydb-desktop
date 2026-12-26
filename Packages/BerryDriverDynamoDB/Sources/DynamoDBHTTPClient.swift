@@ -107,9 +107,14 @@ struct DynamoDBHTTPClient: Sendable {
         if HTTPDriverSession.isRedirect(http) {
             throw DriverError.connectionFailed("Refused HTTP \(http.statusCode) redirect from DynamoDB")
         }
+        // After status 500 a write "may have succeeded or failed"
+        // (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html#Programming.Errors.MessagesAndCodes.http5xx).
+        // Of 503 the page only says that the service is unavailable, which
+        // does not rule out that the write was carried out.
+        if http.statusCode >= 500, effect == .writes { throw DriverError.writeOutcomeUnknownAfterServerError }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard (200..<300).contains(http.statusCode) else {
-            throw Self.mapError(status: http.statusCode, json: json)
+            throw mapError(status: http.statusCode, json: json)
         }
         return json ?? [:]
     }
@@ -118,9 +123,16 @@ struct DynamoDBHTTPClient: Sendable {
     /// `{"__type": "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException", "Message": "..."}`
     /// — `Message` is capitalized (unlike Qdrant's lowercase `status.error`).
     /// From 500 on the service failed, not the request, so there are no fields.
-    private static func mapError(status: Int, json: [String: Any]?) -> DriverError {
+    ///
+    /// The answer to a signature that does not match can quote the headers that
+    /// were signed, and the session token is one of them. A message is shown,
+    /// copied and kept in the history, so the token is taken out of it.
+    private func mapError(status: Int, json: [String: Any]?) -> DriverError {
         let exceptionType = (json?["__type"] as? String)?.split(separator: "#").last.map(String.init)
-        let message = (json?["Message"] as? String) ?? (json?["message"] as? String) ?? "HTTP \(status)"
+        var message = (json?["Message"] as? String) ?? (json?["message"] as? String) ?? "HTTP \(status)"
+        if let token = credentials.sessionToken, !token.isEmpty {
+            message = message.replacingOccurrences(of: token, with: "…")
+        }
         let label = exceptionType ?? "HTTP \(status)"
         var fields = ServerErrorFields()
         fields.code = exceptionType
@@ -175,21 +187,27 @@ struct DynamoDBHTTPClient: Sendable {
 
     // Fallback for when IAM denies `dynamodb:PartiQL*` — see `DynamoDBConnection.runSelect`/`runWrite`.
 
-    /// One Scan page. `@unchecked Sendable` for the same reason as `DynamoDBPage`.
+    /// One Scan or Query page. `@unchecked Sendable` for the same reason as `DynamoDBPage`.
     struct ScanPage: @unchecked Sendable {
         let items: [[String: Any]]
         let lastEvaluatedKey: [String: Any]?
         let consumedCapacity: Double?
     }
 
+    /// One page of a whole table; see `page`.
+    func scan(table: String, limit: Int?, after previous: ScanPage?) async throws -> ScanPage {
+        try await page(of: DynamoDBRead(table: table), limit: limit, after: previous)
+    }
+
     /// One page. `limit` caps the items evaluated per request, like
     /// `executeStatement`'s; `after` continues from the previous page's
     /// `LastEvaluatedKey`.
-    func scan(table: String, limit: Int?, after previous: ScanPage?) async throws -> ScanPage {
-        var body: [String: Any] = ["TableName": table, "ReturnConsumedCapacity": "TOTAL"]
+    func page(of read: DynamoDBRead, limit: Int?, after previous: ScanPage?) async throws -> ScanPage {
+        let request = try read.request()
+        var body = request.body
         if let limit { body["Limit"] = limit }
         if let key = previous?.lastEvaluatedKey { body["ExclusiveStartKey"] = key }
-        let json = try await send(target: "DynamoDB_20120810.Scan", body: body, effect: .reads)
+        let json = try await send(target: "DynamoDB_20120810.\(request.operation.rawValue)", body: body, effect: .reads)
         return ScanPage(
             items: (json["Items"] as? [[String: Any]]) ?? [],
             lastEvaluatedKey: json["LastEvaluatedKey"] as? [String: Any],
@@ -244,6 +262,23 @@ struct DynamoDBHTTPClient: Sendable {
     func query(_ request: DynamoDBQueryRequestBody) async throws -> DynamoDBQueryPage {
         let json = try await send(target: "DynamoDB_20120810.Query", body: request.body, effect: .reads)
         return try DynamoDBPartitionQueryRequest.page(json: json)
+    }
+
+    // MARK: - Item API as asked for
+
+    /// One request with its body as it is. A write is never sent again: an
+    /// UpdateItem can add to a number, and a condition that held the first
+    /// time fails the second.
+    func send(_ request: DynamoDBItemRequest) async throws -> DynamoDBItemResponse {
+        let json = try await send(
+            target: "DynamoDB_20120810.\(request.operation.rawValue)", body: request.body,
+            effect: request.operation.writes ? .writes : .reads
+        )
+        return try DynamoDBItemResponse(request.operation, json: json)
+    }
+
+    func tableDetails(of table: String) async throws -> DynamoDBTableDetails {
+        try DynamoDBPartitionQueryRequest.tableDetails(describedTable: try await describeTable(name: table), name: table)
     }
 
  /// Fail-fast check for `connect()` ("Test connection" expectation,

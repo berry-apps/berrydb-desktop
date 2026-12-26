@@ -174,6 +174,13 @@ public actor MetadataConnections {
         }
     }
 
+    /// Bounds the catalog reads of a connection that is not kept here as
+    /// those of a session's metadata connection are bounded.
+    package static func boundReads(on connection: any DriverConnection, driver: DriverID) async {
+        _ = await applyTimeout(on: connection, driver: driver, purpose: .metadata)
+        await boundLockWait(on: connection, driver: driver)
+    }
+
     /// Bounds the statements of a connection that can do so on its own,
     /// which leaves nothing on the server session: on MySQL and MariaDB each
     /// statement, on PostgreSQL the statements of each pass or statistics

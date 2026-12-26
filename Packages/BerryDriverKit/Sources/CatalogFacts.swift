@@ -1,0 +1,25 @@
+/// What has to be known of a database and of the account to read its catalog
+/// beside that of another one.
+public struct CatalogFacts: Sendable, Equatable {
+    /// The database a name without one belongs to.
+    public var database: String?
+    /// The collation of columns that name none, in the words of the engine.
+    /// Nil where each table has its own.
+    public var collation: String?
+    /// Whether it is certain that the account sees every table and view and
+    /// all of their rules. False where that cannot be told.
+    public var seesEverything: Bool
+
+    public init(database: String?, collation: String?, seesEverything: Bool) {
+        self.database = database
+        self.collation = collation
+        self.seesEverything = seesEverything
+    }
+}
+
+/// An introspector that tells more about what it reads.
+public protocol CatalogFactsReading: Sendable {
+    /// - Parameter scope: what is read of the catalog, for which the rights of
+    ///   the account count.
+    func catalogFacts(scope: SchemaScope) async throws -> CatalogFacts
+}

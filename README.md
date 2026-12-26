@@ -59,13 +59,13 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
   - **libSQL**: libSQL servers (`sqld`) over the Hrana 3 HTTP protocol, from a `libsql://`, `https://` or `http://` URL. TLS follows the URL scheme, and an auth token is sent over plain `http://` only to a loopback host. No SSH tunnel.
   - **Microsoft SQL Server**: TDS protocol via dynamically linked FreeTDS (`libsybdb`). Requires SQL Server 2012 or later; BerryDB refuses to connect to SQL Server 2008 R2 and older.
 - **In-Memory & Key-Value**:
-  - **Redis & Valkey**: Valkey-Swift driver, key browser, TTL inspection, and viewers for Strings, Hashes, Lists, Sets, Sorted Sets, and Streams.
+  - **Redis & Valkey**: Valkey-Swift driver, key browser with a tree of prefixes, values and expiry edited in place, viewers for Strings, Hashes, Lists, Sets, Sorted Sets, and Streams, a command console, and a view of the server with its clients and slow commands.
 - **Document & Cloud NoSQL**:
   - **MongoDB**: Collection browser, JSON document editor, custom filter syntax, and Replica Set support.
-  - **AWS DynamoDB**: Query via PartiQL syntax, item inspection, and AWS SigV4 authentication.
+  - **AWS DynamoDB**: PartiQL in the SQL editor, a form or JSON to query, scan and write items without it, item inspection, and AWS SigV4 authentication.
 - **Vector & Full-Text Search**:
-  - **Elasticsearch**: Index browser, search query execution, and JSON document insert/edit/delete.
-  - **Qdrant**: Vector collections browser and distance metric inspector.
+  - **Elasticsearch**: Index browser, searches with their aggregations, ES|QL (Elasticsearch 8.11 or later) in a result grid, and JSON document insert/edit/delete.
+  - **Qdrant**: Collection browser with a column for each vector, and searches by a named, sparse or multiple vector or by a similar point (Qdrant 1.10 or later).
 
 ### 🔒 Keychain & Connection Security
 - **Keychain secrets**: Passwords, API keys, SSH passwords, and SSH key passphrases are stored in the macOS Keychain. SSH private keys stay in their own files; BerryDB stores only the path and a bookmark that lets it open the file.
@@ -192,8 +192,8 @@ make run
 4. Click **Test Connection** to verify connectivity, then click **Save**. Passwords are encrypted securely in your macOS Keychain.
 
 ### 2. Navigating the Schema
-- Use the sidebar schema tree to browse tables, views, functions, procedures, and triggers; **Edit Table…** and **Show DDL** show columns, keys, and indexes.
-- Right-click a table for **Open Data**, **Edit Table…**, **Show DDL**, or **Quick Info…**.
+- Use the sidebar schema tree to browse tables, views, functions, procedures, and triggers; **Quick Info** shows columns, keys, and indexes.
+- Right-click a table for **Open Data**, **Edit Table…**, **Show DDL**, or **Quick Info**. The last two open one tab with the table's structure, size, and definition; its foreign keys lead to the other tables.
 
 ### 3. Writing Queries & Using the AI Copilot
 - Press **⌘T** to open a new query editor tab.

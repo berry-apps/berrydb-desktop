@@ -29,8 +29,18 @@ public enum DangerReason: Equatable, Sendable {
     case dropColumn
     /// Ends or cancels another session on the server.
     case terminateSession
+    /// Stops the server, or lets another one take over from it.
+    case stopServer
     /// Drops a user, role or login.
     case dropAccount
+    /// Removes every key of a key-value database.
+    case emptyDatabase
+    /// Removes or replaces every key of all databases of a server.
+    case emptyServer
+    /// Puts two databases in each other's place for every client.
+    case swapDatabases
+    /// Clears what the server recorded, such as its slow commands.
+    case clearRecords
     /// A statement on production that could not be proven to be a read.
     case unrecognizedOnProduction
     /// A file run on production by a client tool such as psql or
@@ -55,6 +65,9 @@ public enum DangerReason: Equatable, Sendable {
     /// The rows of a data file inserted into one table on production,
     /// approved as a whole.
     case importOnProduction(table: String)
+    /// Every row of a table deleted and those of a data file put in their
+    /// place.
+    case replaceRows(table: String)
 }
 
 extension DangerReason {

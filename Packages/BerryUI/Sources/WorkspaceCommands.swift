@@ -9,6 +9,10 @@ public enum SaveCommand: Equatable {
     case saveSQL(isEnabled: Bool)
     /// Shows the SQL of the edits staged in a table tab.
     case reviewChanges(isEnabled: Bool)
+    /// Saves the definition that is shown in the tab of an object.
+    case saveDefinition(isEnabled: Bool)
+    /// Saves the picture of a chart.
+    case saveChart(isEnabled: Bool)
 
     @MainActor
     init(activeTab: WorkspaceTab?, hasSession: Bool) {
@@ -18,6 +22,8 @@ public enum SaveCommand: Equatable {
         // does not take it, for example while a name still has to be typed.
         case .editor(let document): .saveSQL(isEnabled: !document.results.contains { $0.editing.staging.review != nil })
         case .mongoShell: .saveSQL(isEnabled: true)
+        case .object(let state): .saveDefinition(isEnabled: state.section == .definition && state.canCopy)
+        case .chart(let state): .saveChart(isEnabled: state.model.canCopy)
         default: .saveSQL(isEnabled: false)
         }
     }
@@ -26,12 +32,15 @@ public enum SaveCommand: Equatable {
         switch self {
         case .saveSQL: L("Save SQL")
         case .reviewChanges: L("Review Changes…")
+        case .saveDefinition: L("Save as .sql…")
+        case .saveChart: L("Save as PNG…")
         }
     }
 
     var isEnabled: Bool {
         switch self {
-        case .saveSQL(let isEnabled), .reviewChanges(let isEnabled): isEnabled
+        case .saveSQL(let isEnabled), .reviewChanges(let isEnabled), .saveDefinition(let isEnabled),
+             .saveChart(let isEnabled): isEnabled
         }
     }
 }
@@ -72,6 +81,8 @@ public struct WorkspaceMenuActions {
     public var openSampleDatabase: () -> Void
     public var openFile: () -> Void
     public var newSQLTab: () -> Void
+    /// Nil on a connection without the item API of DynamoDB.
+    public var newItemQuery: (() -> Void)?
     public var runCurrent: () -> Void
     public var runAll: () -> Void
     public var format: () -> Void
@@ -86,11 +97,14 @@ public struct WorkspaceMenuActions {
     public var showGraphExplorer: () -> Void
  /// Time Machine Timeline.
     public var showTimeline: () -> Void
+    public var compareSchemas: () -> Void
     public var unlockIntelligence: () -> Void
     public var newTable: () -> Void
     public var importCSV: () -> Void
     public var importSQL: () -> Void
     public var showProcesses: () -> Void
+    /// Nil for a server that keeps no record of its statements.
+    public var showStatements: (() -> Void)?
     public var showUsers: () -> Void
     public var refreshSchema: () -> Void
     public var showAbout: () -> Void
@@ -107,6 +121,12 @@ public struct WorkspaceMenuActions {
     /// Opens the diagram of the table at hand, or of the only schema. Nil
     /// when there is neither.
     public var openDiagram: (() -> Void)?
+    /// Opens the tab of the object at hand at its definition. Nil without one.
+    public var showDDL: (() -> Void)?
+    /// Opens that tab at its overview, which only tables and views have.
+    public var quickInfo: (() -> Void)?
+    /// Draws the result that is in front. Nil when it has no rows to draw.
+    public var visualizeResult: (() -> Void)?
     /// Opens a diagram of the tables in the statement at the caret. Nil when
     /// no editor with a connection that has diagrams is in front.
     public var showTablesAsDiagram: (() -> Void)?
@@ -135,6 +155,7 @@ public struct WorkspaceMenuActions {
         openSampleDatabase: @escaping () -> Void,
         openFile: @escaping () -> Void,
         newSQLTab: @escaping () -> Void,
+        newItemQuery: (() -> Void)? = nil,
         runCurrent: @escaping () -> Void,
         runAll: @escaping () -> Void,
         format: @escaping () -> Void,
@@ -147,11 +168,13 @@ public struct WorkspaceMenuActions {
         showInsights: @escaping () -> Void,
         showGraphExplorer: @escaping () -> Void,
         showTimeline: @escaping () -> Void,
+        compareSchemas: @escaping () -> Void = {},
         unlockIntelligence: @escaping () -> Void,
         newTable: @escaping () -> Void,
         importCSV: @escaping () -> Void,
         importSQL: @escaping () -> Void = {},
         showProcesses: @escaping () -> Void,
+        showStatements: (() -> Void)? = nil,
         showUsers: @escaping () -> Void,
         refreshSchema: @escaping () -> Void,
         showAbout: @escaping () -> Void,
@@ -161,6 +184,9 @@ public struct WorkspaceMenuActions {
         restoreDump: @escaping () -> Void = {},
         goToTable: @escaping () -> Void,
         openDiagram: (() -> Void)? = nil,
+        showDDL: (() -> Void)? = nil,
+        quickInfo: (() -> Void)? = nil,
+        visualizeResult: (() -> Void)? = nil,
         showTablesAsDiagram: (() -> Void)? = nil,
         printDiagram: (() -> Void)? = nil,
         commandPalette: @escaping () -> Void,
@@ -181,6 +207,7 @@ public struct WorkspaceMenuActions {
         self.openSampleDatabase = openSampleDatabase
         self.openFile = openFile
         self.newSQLTab = newSQLTab
+        self.newItemQuery = newItemQuery
         self.runCurrent = runCurrent
         self.runAll = runAll
         self.format = format
@@ -193,11 +220,13 @@ public struct WorkspaceMenuActions {
         self.showInsights = showInsights
         self.showGraphExplorer = showGraphExplorer
         self.showTimeline = showTimeline
+        self.compareSchemas = compareSchemas
         self.unlockIntelligence = unlockIntelligence
         self.newTable = newTable
         self.importCSV = importCSV
         self.importSQL = importSQL
         self.showProcesses = showProcesses
+        self.showStatements = showStatements
         self.showUsers = showUsers
         self.refreshSchema = refreshSchema
         self.showAbout = showAbout
@@ -207,6 +236,9 @@ public struct WorkspaceMenuActions {
         self.restoreDump = restoreDump
         self.goToTable = goToTable
         self.openDiagram = openDiagram
+        self.showDDL = showDDL
+        self.quickInfo = quickInfo
+        self.visualizeResult = visualizeResult
         self.showTablesAsDiagram = showTablesAsDiagram
         self.printDiagram = printDiagram
         self.commandPalette = commandPalette
@@ -290,6 +322,9 @@ public struct WorkspaceCommands: Commands {
             Button(L("New SQL Tab")) { actions?.newSQLTab() }
                 .keyboardShortcut(combo(.newSQLTab))
                 .disabled(actions?.canOpenQueryTab != true)
+            if let newItemQuery = actions?.newItemQuery {
+                Button(L("New DynamoDB Query")) { newItemQuery() }
+            }
             Button(L("Open Database or SQL File…")) { actions?.openFile() }
                 .keyboardShortcut("o", modifiers: .command)
             // In the File menu rather than Settings: it acts on the app's
@@ -324,6 +359,8 @@ public struct WorkspaceCommands: Commands {
                 .disabled(actions?.focusedTabIsEditor != true)
             Button(L("Show Tables as Diagram")) { actions?.showTablesAsDiagram?() }
                 .disabled(actions?.showTablesAsDiagram == nil)
+            Button(L("Visualize Result")) { actions?.visualizeResult?() }
+                .disabled(actions?.visualizeResult == nil)
             Button(L("Go to Line…")) { actions?.goToLine() }
                 .keyboardShortcut(combo(.goToLine))
                 .disabled(actions?.focusedTabIsEditor != true)
@@ -354,6 +391,10 @@ public struct WorkspaceCommands: Commands {
             Button(L("Open Diagram")) { actions?.openDiagram?() }
                 .keyboardShortcut(combo(.openDiagram))
                 .disabled(actions?.openDiagram == nil)
+            Button(L("Quick Info")) { actions?.quickInfo?() }
+                .disabled(actions?.quickInfo == nil)
+            Button(L("Show DDL")) { actions?.showDDL?() }
+                .disabled(actions?.showDDL == nil)
             Divider()
             Button(L("New Table…")) { actions?.newTable() }
                 .disabled(actions?.hasSession != true || actions?.canWrite != true)
@@ -365,6 +406,9 @@ public struct WorkspaceCommands: Commands {
             if actions?.processListSupported == true {
                 Button(L("Processes")) { actions?.showProcesses() }
             }
+            if let showStatements = actions?.showStatements {
+                Button(L("Costly Statements"), action: showStatements)
+            }
             if actions?.userManagementSupported == true {
                 Button(L("Users")) { actions?.showUsers() }
             }
@@ -374,6 +418,8 @@ public struct WorkspaceCommands: Commands {
             Button(L("Restore Database from File…")) { actions?.restoreDump() }
                 .disabled(actions?.hasAnySession != true || actions?.canWrite != true)
             Divider()
+            Button(L("Compare Schemas…")) { actions?.compareSchemas() }
+                .disabled(actions?.hasSession != true)
             Button(L("Refresh Schema")) { actions?.refreshSchema() }
                 .keyboardShortcut(combo(.refreshSchema))
                 .disabled(actions?.hasSession != true)
@@ -393,7 +439,8 @@ public struct WorkspaceCommands: Commands {
             }
         }
 
-        // AI panel + label mode + tab bar toggle live under the standard View menu.
+        // The standard View menu. macOS adds Show Tab Bar, Show All Tabs and
+        // Enter Full Screen to it by itself.
         CommandGroup(after: .sidebar) {
             ButtonLabelsPicker()
             editorCommands([.larger, .smaller, .actualSize])
@@ -403,10 +450,6 @@ public struct WorkspaceCommands: Commands {
             Button(L("AI Assistant")) { actions?.toggleAI() }
                 .keyboardShortcut(combo(.aiAssistant))
                 .disabled(actions?.hasSession != true)
-            Divider()
-            Button(L("Show Tab Bar")) {
-                NSApp.sendAction(#selector(NSWindow.toggleTabBar(_:)), to: nil, from: nil)
-            }
         }
     }
 }

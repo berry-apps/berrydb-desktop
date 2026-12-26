@@ -195,6 +195,23 @@ struct DiagramBoardTests {
         #expect(board.notes.map(\.text) == ["free"])
     }
 
+    /// A table got another name, or a planned one was made.
+    @Test func whatAPersonMadeFollowsANewName() throws {
+        let model = DiagramSample.chain.model
+        var board = DiagramBoard(try layout(model))
+        let (old, new) = (model.tables[0].id, Self.id("renamed"))
+        let place = try #require(board.places[old])
+        board.areas = [.init(title: "One", color: 0, tables: [old])]
+        board.notes = [.init(text: "about it", table: old, place: .zero), .init(text: "free", table: nil, place: .zero)]
+        board.columns = [old: ["id"]]
+        board.follow([old: new])
+        #expect(board.places[new] == place && board.places[old] == nil)
+        #expect(board.places.count == model.tables.count)
+        #expect(board.areas.map(\.tables) == [[new]])
+        #expect(board.notes.map(\.table) == [new, nil])
+        #expect(board.columns == [new: ["id"]])
+    }
+
     @Test func aNoteIsWrittenInShortMarkdown() throws {
         let text = NoteText("**Paid** orders only, see [docs](https://example.com/a) and `status`\n- one\n- *two*", measuring: FixedWidthText())
         #expect(text.pieces.first?.text.role == .noteStrong && text.pieces.first?.text.string == "Paid")

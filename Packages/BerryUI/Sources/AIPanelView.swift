@@ -1600,7 +1600,12 @@ struct AIPanelView: View {
         case .deleteBatch(let count): L("Contains \(count) data-deleting statements")
         case .dropColumn: L("Drops a column or constraint")
         case .terminateSession: L("Ends another session")
+        case .stopServer: L("Stops the server, or lets another one take over")
         case .dropAccount: L("Drops a database account")
+        case .emptyDatabase: L("Removes every key of a database")
+        case .emptyServer: L("Removes every key of all databases")
+        case .swapDatabases: L("Swaps two whole databases")
+        case .clearRecords: L("Clears a record of the server")
         case .unrecognizedOnProduction: L("Not recognized as a read on a production database")
         case .externalToolOnProduction(let tool, _): L("Runs \(tool) on a production database")
         case .highPrivilegeGrant(let names): L("Grants \(names.joined(separator: ", ")) on a production server")
@@ -1608,6 +1613,7 @@ struct AIPanelView: View {
         case .batchOnProduction(let count): L("Contains \(count) statements for a production database")
         case .scriptOnProduction(let name): L("Runs \(name) on a production database")
         case .importOnProduction(let table): L("Imports rows into \(table) on a production database")
+        case .replaceRows(let table): L("Replaces every row of \(table)")
         }
     }
 }

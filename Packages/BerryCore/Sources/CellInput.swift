@@ -58,8 +58,9 @@ public enum CellInput: Equatable, Sendable {
     /// `text` in the form in which it is sent, which the server reads in one
     /// way whatever its language, date order, time zone or SQL mode is. What
     /// has no such form is refused, and so is a value the server would store
-    /// as another one.
-    func sent(_ text: String) throws(Refusal) -> String {
+    /// as another one. `forComparison` is for a text that is compared with
+    /// the column and not stored in it.
+    func sent(_ text: String, forComparison: Bool = false) throws(Refusal) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         switch self {
         case .text: return text
@@ -72,7 +73,7 @@ public enum CellInput: Equatable, Sendable {
         case .number(let limit):
             if let refusal = limit.refusal(of: trimmed) { throw refusal }
             return trimmed
-        case .temporal(let column): return try column.sent(trimmed)
+        case .temporal(let column): return try column.sent(trimmed, forComparison: forComparison)
         // MySQL takes digits that are no label for a position in the list,
         // and stores an empty text for the rest without strict mode
         // (https://dev.mysql.com/doc/refman/8.4/en/enum.html).
@@ -80,6 +81,11 @@ public enum CellInput: Equatable, Sendable {
             guard values.contains(text) else { throw .notListed }
             return text
         }
+    }
+
+    /// The input of a column whose values are shown as moments in UTC.
+    fileprivate var shownInUTC: CellInput {
+        if case .temporal(let column) = self { .temporal(column.shownInUTC) } else { self }
     }
 
     /// `text` as it is edited.
@@ -320,7 +326,7 @@ public struct NumberLimit: Equatable, Sendable {
 public struct ColumnInput: Equatable, Sendable {
     /// The type whose values the column holds (`ColumnValueType`).
     public let type: String
-    public let input: CellInput
+    public private(set) var input: CellInput
     public let isNullable: Bool
     private let takesEmptyText: Bool
     /// Whether the column stores a JSON document in a form of its own and
@@ -341,6 +347,16 @@ public struct ColumnInput: Equatable, Sendable {
         // (https://www.postgresql.org/docs/current/datatype-json.html).
         let name = ReadValueExactness.typeName(catalogType)
         isJSONStoredAnew = isChecked && (name == "jsonb" || (name == "json" && driver != .postgres))
+    }
+
+    /// The same column where MySQL's `TIMESTAMP` is shown in UTC, which it is
+    /// when the driver knows the time zone of the session
+    /// (`QueryStats.showsTimestampsInUTC`). A time that is entered without a
+    /// zone is one in UTC as well then.
+    public var shownInUTC: ColumnInput {
+        var shown = self
+        shown.input = input.shownInUTC
+        return shown
     }
 
     /// `text` as it is sent, nil for NULL. An emptied date or number is NULL:

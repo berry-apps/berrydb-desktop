@@ -21,13 +21,19 @@ struct MongoShellTextView: View {
     var onDidFocus: (() -> Void)?
     /// See `SQLEditorTextView.pendingEdit`.
     var pendingEdit: Binding<PendingEdit?>?
+    /// The place of an error is only marked with the line numbers.
+    var showsLineNumbers = false
+    var errorMark: ErrorMark?
+    /// See `SQLEditorTextView.goToErrorRequestID`.
+    var goToErrorRequestID = 0
+    var isEditable = true
 
     var body: some View {
         SQLEditorTextView(
             text: $text, documentID: documentID, onCursorMove: onCursorMove,
-            onRunCurrent: { _ in onRun() }, onRunAll: onRun, completionItems: completionItems,
-            pendingFocus: pendingFocus, onDidFocus: onDidFocus, pendingEdit: pendingEdit,
-            highlight: Self.highlight, showsLineNumbers: false
+            onRunCurrent: { _ in onRun() }, onRunAll: onRun, errorMark: errorMark, goToErrorRequestID: goToErrorRequestID,
+            completionItems: completionItems, pendingFocus: pendingFocus, onDidFocus: onDidFocus, pendingEdit: pendingEdit,
+            highlight: Self.highlight, showsLineNumbers: showsLineNumbers, isEditable: isEditable
         )
     }
 

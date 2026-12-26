@@ -248,7 +248,7 @@ final class DiagramExporter {
 
     private static func list(_ missing: [SchemaDump.LeftOut], of count: Int) -> String {
         // An alert does not scroll.
-        let shown = missing.prefix(6).map { "\($0.kind) \($0.name): \(BackupSheet.reason($0))" }
+        let shown = missing.prefix(6).map { "\($0.kind) \($0.name): \(leftOutReason($0))" }
         let more = missing.count > shown.count ? [L("The file names all \(count).")] : []
         return (shown + more).joined(separator: "\n")
     }

@@ -240,6 +240,7 @@ struct SQLiteBulkIntrospectionTests {
             }
             #expect(pairs(from: "b") == [["a_id", "a", "id"]])
             #expect(pairs(from: "c") == [["x", "d", "p"], ["y", "d", "q"]])
+            #expect(found.filter { $0.source.name == "c" }.map(\.position) == [0, 1])
             #expect(found.count == 3)
             #expect(found.allSatisfy { $0.source.database == nil && $0.target.database == nil })
             #expect(found.allSatisfy { $0.constraintName == nil })
@@ -342,7 +343,7 @@ struct SQLiteBulkIntrospectionTests {
             #expect(summaries.contains { $0.ref == quoted && $0.kind == .table && $0.fingerprint != nil })
 
             #expect(try await relations(connection).contains(
-                ForeignKeyRelation(source: quoted, column: "parent", target: quoted, referencedColumn: "id")
+                ForeignKeyRelation(source: quoted, column: "parent", target: quoted, referencedColumn: "id", position: 0)
             ))
 
             let details = try await introspector.tableDetails([quoted])

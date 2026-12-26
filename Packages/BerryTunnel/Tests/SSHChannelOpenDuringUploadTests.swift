@@ -110,7 +110,7 @@ struct SSHChannelOpenDuringUploadTests {
         await inner.stopResponding()
         let bytes = [UInt8](repeating: 0x30, count: Self.uploadBytes)
         let uploads = [upload.write(bytes), otherUpload.write(bytes)]
-        try await waitUntil { !connection.isWritable }
+        try await waitUntil { try await staysFull(connection) }
         try #require(!connection.isWritable)
 
         let last = try LocalClient(port: tunnel.localPort)
@@ -249,6 +249,18 @@ extension LoopbackSSHServer {
 private func isFull(_ connection: Channel) async throws -> Bool {
     let held = try await connection.getOption(ChannelOptions.bufferedWritableBytes).get()
     return held > SSHChannelOpenDuringUploadTests.uploadBytes / 4 && !connection.isWritable
+}
+
+/// Whether `connection`, a channel of a jump host's connection, is without
+/// room for two seconds. It has no count of what it holds, and `isWritable` is
+/// also false for a moment while the uploads still flow: a connection opened
+/// then would not have to wait.
+private func staysFull(_ connection: Channel) async throws -> Bool {
+    for _ in 0..<100 {
+        if connection.isWritable { return false }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    return !connection.isWritable
 }
 
 /// The channels waiting to be opened on `connection`.

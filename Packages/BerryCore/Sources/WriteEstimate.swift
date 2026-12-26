@@ -10,13 +10,18 @@ public enum WriteEstimate: Equatable, Sendable {
     case archive(ArchiveEstimate)
     /// Rows of a data file, such as a CSV, inserted into one table.
     case rowImport(RowImportEstimate)
+    /// Documents of a backup, nil when it does not say how many, and the
+    /// collections that are dropped for them, before or after the new ones
+    /// are filled.
+    case bundle(documents: Int?, replacing: [String], dropsFirst: Bool)
 
     /// Whether what was counted removes objects or rows.
     public var isDestructive: Bool {
         switch self {
         case .script(let script): script.isDestructive
         case .archive(let archive): archive.dropsObjectsFirst
-        case .rowImport: false
+        case .rowImport(let rows): rows.mode == .replace && rows.tableContents != .empty
+        case .bundle(_, let replaced, _): !replaced.isEmpty
         }
     }
 }
@@ -31,19 +36,40 @@ public struct RowImportEstimate: Equatable, Sendable {
         case unknown
     }
 
+    /// What an import that replaces the table's rows takes away.
+    public struct Removal: Equatable, Sendable {
+        /// Nil when they could not be counted.
+        public let rowCount: Int?
+        /// The other tables that change with it, nil when the foreign keys
+        /// could not be read.
+        public let dependents: [DependentTable]?
+
+        public init(rowCount: Int?, dependents: [DependentTable]?) {
+            self.rowCount = rowCount
+            self.dependents = dependents
+        }
+    }
+
     /// The target table as the dialog names it, not quoted for SQL.
     public let table: String
     public let rowCount: Int
     public let tableContents: TableContents
+    public let mode: CSVImporter.Mode
+    /// For the mode `replace`.
+    public let removal: Removal?
 
     /// Internal to this module, as `WriteAuthorization`'s is: `.empty` lowers
     /// the question to a click, and the approval it gives covers every
     /// statement until it ends. Only `QueryService`, which looked at the
     /// table, says so.
-    init(table: String, rowCount: Int, tableContents: TableContents) {
+    init(
+        table: String, rowCount: Int, tableContents: TableContents, mode: CSVImporter.Mode = .add, removal: Removal? = nil
+    ) {
         self.table = table
         self.rowCount = rowCount
         self.tableContents = tableContents
+        self.mode = mode
+        self.removal = removal
     }
 }
 
@@ -57,6 +83,9 @@ public struct ScriptEstimate: Equatable, Sendable {
     /// Operations by effect, in the order each effect first appeared.
     public private(set) var effects: [EffectCount] = []
     public private(set) var statementCount = 0
+    /// The counts after `GO`, each once. Their batches are counted that
+    /// often.
+    public private(set) var batchRepeats: [Int] = []
     /// Bytes read from the start of the file.
     public internal(set) var scannedBytes: Int64 = 0
     /// False when reading stopped before the end of the file: at the byte
@@ -65,8 +94,9 @@ public struct ScriptEstimate: Equatable, Sendable {
 
     public init() {}
 
-    mutating func add(_ operations: [ClassifiedOperation]) {
+    mutating func add(_ operations: [ClassifiedOperation], repeats: Int = 1) {
         statementCount += 1
+        if repeats > 1, !batchRepeats.contains(repeats) { batchRepeats.append(repeats) }
         for operation in operations {
             if let index = effects.firstIndex(where: { $0.effect == operation.effect }) {
                 effects[index].count += 1
@@ -132,9 +162,8 @@ public enum SQLScriptPrescan {
         of fileURL: URL, driver: DriverID, byteLimit: Int = defaultByteLimit, chunkSize: Int = 65536
     ) async -> ScriptEstimate {
         var estimate = ScriptEstimate()
-        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return estimate }
-        defer { try? handle.close() }
-        let header = try? BackupFileHeader.read(from: handle)
+        guard let file = try? ScriptFile(fileURL) else { return estimate }
+        let header = try? BackupFileHeader.read(from: file)
         var splitter = SQLScriptSplitter(
             syntax: .init(driver: driver), skipsClientInput: true, isFormat1Backup: header == .format1
         )
@@ -146,10 +175,10 @@ public enum SQLScriptPrescan {
                     // One more byte tells a file that ends at the limit from
                     // one that goes on. The statement cut off there is not
                     // counted.
-                    guard (try handle.read(upToCount: 1) ?? Data()).isEmpty else { return estimate }
+                    guard try file.read(upToCount: 1).isEmpty else { return estimate }
                     break
                 }
-                let chunk = try handle.read(upToCount: min(max(1, chunkSize), remaining)) ?? Data()
+                let chunk = try file.read(upToCount: min(max(1, chunkSize), remaining))
                 if chunk.isEmpty { break }
                 estimate.scannedBytes += Int64(chunk.count)
                 try splitter.feed(chunk, into: &statements)
@@ -166,7 +195,7 @@ public enum SQLScriptPrescan {
 
     private static func count(_ statements: inout [SQLStreamStatement], into estimate: inout ScriptEstimate, driver: DriverID) {
         for statement in statements {
-            estimate.add(DangerGuard.classify(statement.sql, driver: driver))
+            estimate.add(DangerGuard.classify(statement.sql, driver: driver), repeats: statement.repeats)
         }
         statements.removeAll(keepingCapacity: true)
     }

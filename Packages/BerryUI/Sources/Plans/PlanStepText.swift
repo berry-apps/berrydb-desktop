@@ -76,6 +76,7 @@ struct PlanStepText: Equatable {
     private typealias Lookup = (String.LocalizationValue) -> String
 
     private static func action(of step: PlanStep, _ text: Lookup) -> String {
+        if let words = MongoStageText.action(of: step, text) { return words }
         switch step.operation {
         case .fullScan: return fullRead(step, text)
         case .fullIndexScan: return fullIndexRead(step, text)

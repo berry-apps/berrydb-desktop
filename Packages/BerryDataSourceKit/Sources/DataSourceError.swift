@@ -23,11 +23,38 @@ public enum DataSourceError: Error, Sendable {
     case connectionFailed(String)
     case connectionLost(String)
     case queryFailed(String)
+    /// The server does not let this user do it.
+    case notAllowed(String)
     case cancelled
     case notConnected
     case unsupported(String)
     /// A delete by an id that is missing or empty, which names no document.
     case deleteWithoutID
+}
+
+extension RefusedSetting {
+    /// What the drivers name in `gaps`.
+    public static func fieldsNotKept(_ fields: [String], areTheOnlyOnesKept: Bool) -> RefusedSetting {
+        let names = fields.joined(separator: ", ")
+        return RefusedSetting(
+            name: areTheOnlyOnesKept ? String(localized: "all fields except \(names)", bundle: dataSourceKitModuleBundle) : names,
+            reason: String(localized: "The index does not keep these fields (_source leaves them out).", bundle: dataSourceKitModuleBundle)
+        )
+    }
+
+    public static var shardKeysOfPoints: RefusedSetting {
+        RefusedSetting(
+            name: String(localized: "shard keys", bundle: dataSourceKitModuleBundle),
+            reason: String(localized: "The points are copied, but not on which shard they are.", bundle: dataSourceKitModuleBundle)
+        )
+    }
+
+    public static var shardKey: RefusedSetting {
+        RefusedSetting(
+            name: String(localized: "shard key", bundle: dataSourceKitModuleBundle),
+            reason: String(localized: "The restored collection is not sharded.", bundle: dataSourceKitModuleBundle)
+        )
+    }
 }
 
 extension DataSourceError {
@@ -43,6 +70,17 @@ extension DataSourceError {
     }
 }
 
+extension DataSourceError {
+    /// The server has forgotten where the next page starts, so asking again
+    /// with the same token fails each time.
+    public static var expiredPage: DataSourceError {
+        .queryFailed(String(
+            localized: "The server keeps the place up to which documents were read only for a few minutes, and that time is over. Try again to read them from the start.",
+            bundle: dataSourceKitModuleBundle
+        ))
+    }
+}
+
 extension DataSourceError: LocalizedError {
     public var errorDescription: String? {
         switch self {
@@ -50,7 +88,7 @@ extension DataSourceError: LocalizedError {
             return String(localized: "Connection failed: \(detail)", bundle: dataSourceKitModuleBundle)
         case .connectionLost(let detail):
             return String(localized: "Connection lost: \(detail)", bundle: dataSourceKitModuleBundle)
-        case .queryFailed(let message):
+        case .queryFailed(let message), .notAllowed(let message):
             return String(localized: "Query failed: \(message)", bundle: dataSourceKitModuleBundle)
         case .cancelled:
             return String(localized: "Query cancelled", bundle: dataSourceKitModuleBundle)

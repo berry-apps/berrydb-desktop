@@ -56,8 +56,10 @@ struct CardShape: Sendable, Equatable {
         let listsMore = content.detail == .all || content.root == table.id
         let chosen = content.columns[table.id]
         let folded = all.filter { index in
-            if let chosen { return chosen.contains(table.columns[index].name) }
-            if content.detail == .names, !listsMore { return false }
+            if let chosen, chosen.contains(table.columns[index].name) { return true }
+            // What is planned is to be seen, whatever else the card leaves out.
+            if table.columns[index].mark != nil, content.detail != .names || listsMore { return true }
+            if chosen != nil || content.detail == .names && !listsMore { return false }
             if listsMore, index < Self.columnLimit { return true }
             return table.columns[index].isInKey(referenced: referenced)
         }

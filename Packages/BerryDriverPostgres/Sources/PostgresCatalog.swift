@@ -66,6 +66,10 @@ struct PostgresCatalog: Sendable {
         /// The table whose constraint made this one, or 0.
         var inheritedFrom: Int64 = 0
         var index: Int64 = 0
+        /// Empty for a check of the whole row and for an expression.
+        var columns: [String] = []
+        var isEnforced = true
+        var isValidated = true
     }
 
     struct Index: Sendable {
@@ -230,14 +234,14 @@ struct PostgresCatalog: Sendable {
 /// the backup sets it for the restore.
 struct PostgresCatalogReader: Sendable {
     let connection: PostgresDriverConnection
-    /// Only what belongs to this relation; nil reads the whole database.
-    var relation: Int64?
-    private let version: Int64
+    /// Only what belongs to these relations; nil reads the whole database.
+    let relations: [Int64]?
+    let version: Int64
     private let dialect = PostgresDialect()
 
-    init(connection: PostgresDriverConnection, relation: Int64? = nil) async throws {
+    init(connection: PostgresDriverConnection, relations: [Int64]? = nil) async throws {
         self.connection = connection
-        self.relation = relation
+        self.relations = relations
         let rows = try await connection.queryAll("SELECT current_setting('server_version_num')::bigint")
         version = rows.first?.integer(0) ?? 0
     }
@@ -300,25 +304,25 @@ struct PostgresCatalogReader: Sendable {
 
     /// Not a schema of the system; `pg_` is reserved for those
     /// (https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-CATALOG).
-    /// A single relation is read wherever it is.
+    /// Relations asked for by name are read wherever they are.
     private func isOurs() -> String {
-        relation == nil ? "n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'" : "true"
+        relations == nil ? "n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'" : "true"
     }
 
     /// CREATE EXTENSION makes the members of an extension
     /// (https://www.postgresql.org/docs/current/extend-extensions.html).
     private func notOfExtension(_ catalog: String, _ oid: String) -> String {
-        relation != nil ? "true" : """
+        relations != nil ? "true" : """
         NOT EXISTS (SELECT 1 FROM pg_depend member
                     WHERE member.classid = '\(catalog)'::regclass AND member.objid = \(oid) AND member.deptype = 'e')
         """
     }
 
-    private func only(_ column: String) -> String {
-        relation.map { "\(column) = \($0)" } ?? "true"
+    func only(_ column: String) -> String {
+        relations.map { "\(column) IN (\($0.map(String.init).joined(separator: ", ")))" } ?? "true"
     }
 
-    private func collationName(_ oid: String) -> String {
+    func collationName(_ oid: String) -> String {
         """
         (SELECT quote_ident(cn.nspname) || '.' || quote_ident(co.collname)
          FROM pg_collation co JOIN pg_namespace cn ON cn.oid = co.collnamespace WHERE co.oid = \(oid))
@@ -400,6 +404,8 @@ struct PostgresCatalogReader: Sendable {
     /// The copies PostgreSQL makes of a foreign key to a partitioned table,
     /// one for each partition of it, are left out: they come with the key.
     func constraints() async throws -> [PostgresCatalog.Constraint] {
+        // A check can be left unenforced since PostgreSQL 18
+        // (https://www.postgresql.org/docs/18/catalog-pg-constraint.html).
         try await connection.queryAll(
             """
             SELECT k.oid::bigint, k.conrelid::bigint, k.contypid::bigint, k.conname, k.contype::text, pg_get_constraintdef(k.oid),
@@ -407,7 +413,11 @@ struct PostgresCatalogReader: Sendable {
                         WHEN k.contype = 'c' AND k.coninhcount > 0 AND NOT k.conislocal
                         THEN (SELECT min(i.inhparent::bigint) FROM pg_inherits i WHERE i.inhrelid = k.conrelid)
                         ELSE 0 END,
-                   k.conindid::bigint
+                   k.conindid::bigint,
+                   (SELECT string_agg(a.attname, chr(1) ORDER BY u.position)
+                    FROM unnest(k.conkey) WITH ORDINALITY u(number, position)
+                    JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.number),
+                   \(version >= 180_000 ? "k.conenforced" : "true"), k.convalidated
             FROM pg_constraint k
             JOIN pg_namespace n ON n.oid = k.connamespace
             LEFT JOIN pg_constraint p ON p.oid = k.conparentid AND k.conparentid <> 0
@@ -420,7 +430,8 @@ struct PostgresCatalogReader: Sendable {
                   let definition = row.text(5) else { return nil }
             return PostgresCatalog.Constraint(
                 oid: oid, relation: relation, domain: row.integer(2) ?? 0, name: name, type: type, definition: definition,
-                inheritedFrom: row.integer(6) ?? 0, index: row.integer(7) ?? 0
+                inheritedFrom: row.integer(6) ?? 0, index: row.integer(7) ?? 0,
+                columns: row.text(8)?.split(separator: "\u{1}").map(String.init) ?? [], isEnforced: row.flag(9), isValidated: row.flag(10)
             )
         }
     }
@@ -675,7 +686,7 @@ struct PostgresCatalogReader: Sendable {
     }
 
     private func comments() async throws -> [PostgresCatalog.Comment] {
-        let ours = relation.map { "s.owner = 'r\($0)'" } ?? "s.owner IS NOT NULL"
+        let ours = relations.map { "s.owner IN (\($0.map { "'r\($0)'" }.joined(separator: ", ")))" } ?? "s.owner IS NOT NULL"
         return try await connection.queryAll(
             """
             SELECT s.owner, CASE WHEN s.classid = 'pg_trigger'::regclass THEN s.objid::bigint END, i.type, i.identity, s.description

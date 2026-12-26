@@ -229,12 +229,32 @@ struct CellInputTests {
     @Test func aTimeIsEditedWithoutTheMarkOfUTC() {
         let shown = "2024-01-02T03:04:05.123Z"
         let types: [(String, DriverID)] = [
-            ("timestamp without time zone", .postgres), ("timestamp with time zone", .postgres), ("timestamp(3)", .mysql),
+            ("timestamp without time zone", .postgres), ("timestamp with time zone", .postgres), ("datetime(3)", .mysql),
         ]
         for (type, driver) in types {
             #expect(CellInput(catalogType: type, driver: driver).edited(shown) == "2024-01-02T03:04:05.123")
         }
         #expect(CellInput(catalogType: "datetimeoffset", driver: .sqlserver).edited(shown) == shown && CellInput.text.edited(shown) == shown)
+    }
+
+    /// The time that is entered in a `TIMESTAMP` is in the zone the column is
+    /// shown in.
+    @Test func aTimestampOfMySQLIsEnteredAsItIsShown() throws {
+        let shown = "2024-01-02T03:04:05.123Z"
+        let bySession = ColumnInput(catalogType: "timestamp(3)", driver: .mysql, isNullable: true)
+        #expect(bySession.input.edited(shown) == shown)
+        #expect(try bySession.entered("2024-01-02 03:04") == "2024-01-02T03:04:00")
+
+        let inUTC = bySession.shownInUTC
+        #expect(inUTC.input.edited(shown) == "2024-01-02T03:04:05.123")
+        #expect(try inUTC.entered("2024-01-02 03:04") == "2024-01-02T03:04:00+00:00")
+        #expect(try inUTC.entered("0000-00-00 00:00:00") == "0000-00-00T00:00:00")
+        for text in ["2038-01-19 00:00", "2038-01-18 23:00-05:00", "2024-01-02 03:04 Asia/Tokyo"] {
+            #expect(throws: CellInput.Refusal.self) { try inUTC.entered(text) }
+        }
+
+        let other = ColumnInput(catalogType: "datetime", driver: .mysql, isNullable: true)
+        #expect(other.shownInUTC == other)
     }
 }
 

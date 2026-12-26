@@ -214,8 +214,8 @@ extension SQLServerCatalog {
         )
     }
 
-    /// Types the driver hands on as their bytes on the wire, or with fewer
-    /// digits than they hold, read in a form that the server converts back
+    /// Types whose text the driver makes itself, shortens, or hands on as their
+    /// bytes on the wire, read in a form that the server converts back
     /// without a loss: style 126 is ISO 8601, which does not depend on the
     /// session's language, and 23 the date alone
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/cast-and-convert-transact-sql#date-and-time-styles).
@@ -520,7 +520,7 @@ extension SQLServerIntrospector: SchemaDumping {
         guard let id = try await connection.queryAll("SELECT OBJECT_ID(\(name))", in: database).first?.integer(0) else {
             throw DriverError.queryFailed(message: "Cannot fetch definition for \(ref.name)", code: nil)
         }
-        let catalog = try await SQLServerCatalogReader(connection: connection, database: database, object: id).table()
+        let catalog = try await SQLServerCatalogReader(connection: connection, database: database, objects: [id]).table()
         guard let object = catalog.objects.first else {
             throw DriverError.queryFailed(message: "Cannot fetch definition for \(ref.name)", code: nil)
         }

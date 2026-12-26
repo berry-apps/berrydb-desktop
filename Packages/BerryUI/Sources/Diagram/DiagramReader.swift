@@ -2,8 +2,8 @@ import BerryCore
 import BerryDriverKit
 import Foundation
 
-/// Reads the catalog for the diagrams of a workspace, one read at a time, on
-/// a connection that nothing else uses.
+/// Reads the catalog for the diagrams of a workspace or for its object tabs,
+/// one read at a time, on a connection that nothing else uses.
 ///
 /// A read that is cancelled or takes too long is given up at once, whether or
 /// not the server stops: the drivers for SQL Server and MySQL do not cancel
@@ -35,12 +35,14 @@ actor DiagramReader {
 
     /// What `body` reads with an introspector of `database`, which is nil
     /// where a table's own reference says which database it is in.
+    /// - Parameter bound: the most this read may take, instead of `limit`.
     func read<T: Sendable>(
-        for session: Session, database: String?, _ body: @escaping @Sendable (any Introspector) async throws -> T
+        for session: Session, database: String?, within bound: Duration? = nil,
+        _ body: @escaping @Sendable (any Introspector) async throws -> T
     ) async throws -> T {
         try await takeTurn()
         do {
-            let value = try await readInTurn(for: session, database: database, body)
+            let value = try await readInTurn(for: session, database: database, within: bound ?? limit, body)
             passTurn()
             return value
         } catch {
@@ -53,12 +55,12 @@ actor DiagramReader {
     }
 
     private func readInTurn<T: Sendable>(
-        for session: Session, database: String?, _ body: @escaping @Sendable (any Introspector) async throws -> T
+        for session: Session, database: String?, within bound: Duration, _ body: @escaping @Sendable (any Introspector) async throws -> T
     ) async throws -> T {
         let connections = connections
         let connection = try await Self.answer(within: limit) { try await connections.connection(for: session) }
         do {
-            return try await Self.answer(within: limit) {
+            return try await Self.answer(within: bound) {
                 let introspector = try await Self.introspector(of: connection, in: database)
                 // PostgreSQL bounds its statements only inside such a scope.
                 guard let scoping = introspector as? any CatalogReadScoping else { return try await body(introspector) }
@@ -119,16 +121,18 @@ actor DiagramReader {
     // MARK: Giving up
 
     /// What `work` answers, unless the limit passes or the caller is cancelled
-    /// before. `work` runs in a task of its own and may go on after that; a
-    /// task group would wait for it.
-    private static func answer<T: Sendable>(
-        within limit: Duration, _ work: @escaping @Sendable () async throws -> T
+    /// before; without a limit, only until the caller is cancelled. `work` runs
+    /// in a task of its own and may go on after that; a task group would wait
+    /// for it.
+    static func answer<T: Sendable>(
+        within limit: Duration?, _ work: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         let answer = FirstAnswer<Result<T, any Error>>()
         let working = Task {
             do { answer.give(.success(try await work())) } catch { answer.give(.failure(error)) }
         }
         let timer = Task {
+            guard let limit else { return }
             // Task.sleep(nanoseconds:) and not Task.sleep(for:), which can
             // crash in a release build
             // (https://github.com/swiftlang/swift/issues/86204).

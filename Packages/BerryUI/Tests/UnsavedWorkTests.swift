@@ -497,7 +497,7 @@ struct UnsavedWorkQuestionTests {
         try await UnsavedWorkFixture.with { fixture in
             let workspace = fixture.workspace
             try await fixture.connect(try await fixture.profile("shop"))
-            let session = try #require(workspace.session)
+            try #require(workspace.session != nil)
             let document = try fixture.newEditor(typing: "SELECT id, name FROM t")
             let asked = listening(to: workspace)
             workspace.runFocusedEditor()
@@ -533,8 +533,7 @@ struct UnsavedWorkQuestionTests {
             _ = try await makeUnsavedWork(in: fixture)
             let session = try #require(workspace.session)
             #expect(await workspace.transaction.begin(session: session))
-            let designer = try #require(workspace.activeTabID)
-            workspace.detachTab(designer)
+            let designer = workspace.detachTab(try #require(workspace.activeTabID))
             #expect(workspace.unsavedWork(before: .closingWindow).items == Array(Self.expected.dropLast()))
 
             workspace.closeWorkspace()
@@ -994,8 +993,9 @@ struct UnsavedWorkQuestionTests {
             #expect(alerts[0].buttons[0].title != alerts[1].buttons[0].title)
         }
         let items: [UnsavedWork.Item] = [
-            .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .document(in: "x"),
+            .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .plannedChanges(count: 2, in: "x"), .document(in: "x"),
             .cellText, .openTransaction, .runningBackup(of: "x"), .runningClient("psql", file: "x"), .runningScript(in: "x"),
+            .runningReplace(of: "x"),
         ] + [true, false].flatMap { isUndone -> [UnsavedWork.Item] in
             [.runningRestore(of: "x", isUndone: isUndone), .runningImport(of: "x", isUndone: isUndone)]
         }
@@ -1022,14 +1022,16 @@ struct UnsavedDocumentTests {
             ref: CollectionRef(database: "shop", name: "users"), kind: .document, connection: GateTestDataSourceConnection()
         )
         var sent: [BerryDocument] = []
-        func attempt(_ refusal: String) async -> String? {
-            await state.save(.object([("name", .string("An"))]), opened: nil) { changes in
+        func attempt(_ refusal: String) async throws -> String? {
+            let result = try await state.save(.object([("name", .string("An"))]), opened: nil) { changes in
                 for case .insert(_, let document) in changes { sent.append(document) }
                 return DataSourceBatchOutcome(succeeded: 0, outcome: .failed(refusal))
             }
+            if case .refused(let reason)? = result { return reason }
+            return nil
         }
-        #expect(await attempt("connection lost") == "connection lost")
-        #expect(await attempt("connection lost") == "connection lost")
+        #expect(try await attempt("connection lost") == "connection lost")
+        #expect(try await attempt("connection lost") == "connection lost")
         let id = try #require(sent[0]["_id"])
         #expect(sent[1] == sent[0])
         guard case .objectID(let hex) = id else {
@@ -1037,21 +1039,21 @@ struct UnsavedDocumentTests {
             return
         }
         #expect(hex.count == 24)
-        #expect(await attempt("E11000 duplicate key error dup key: { _id: ObjectId('\(hex)') }")?.contains("E11000") == false)
-        #expect(await attempt("E11000 duplicate key error dup key: { email: \"a\" }")?.contains("E11000") == true)
+        #expect(try await attempt("E11000 duplicate key error dup key: { _id: ObjectId('\(hex)') }")?.contains("E11000") == false)
+        #expect(try await attempt("E11000 duplicate key error dup key: { email: \"a\" }")?.contains("E11000") == true)
 
         // The next document typed is another one.
         state.documentSheetClosed()
-        _ = await attempt("connection lost")
+        _ = try await attempt("connection lost")
         #expect(sent.last?["_id"] != id)
     }
 
-    @Test func aTypedIDIsKept() async {
+    @Test func aTypedIDIsKept() async throws {
         let state = CollectionTabState(
             ref: CollectionRef(database: "shop", name: "users"), kind: .document, connection: GateTestDataSourceConnection()
         )
         var sent: [BerryDocument] = []
-        _ = await state.save(.object([("_id", .int(7))]), opened: nil) { changes in
+        _ = try await state.save(.object([("_id", .int(7))]), opened: nil) { changes in
             for case .insert(_, let document) in changes { sent.append(document) }
             return DataSourceBatchOutcome(succeeded: 1, outcome: .succeeded)
         }
@@ -1063,17 +1065,18 @@ struct UnsavedDocumentTests {
             ref: CollectionRef(database: "shop", name: "users"), kind: .document, connection: GateTestDataSourceConnection()
         )
         var asked: [[UnsavedWork.Item]] = []
+        let editor = DocumentEditor(.object([]), isNew: true, canWrite: true, collection: state)
         let sheet = DocumentCellViewerSheet(
-            title: "Insert Document", document: .object([]), kind: .document, collection: state,
+            editor: editor, session: nil, canWrite: true,
             ask: { work, _, answer in
                 asked.append(work.items)
                 answer(.cancel)
             },
-            onSave: { _ in nil }
+            write: { _, _ in DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded) }
         )
         let host = NSHostingView(rootView: sheet)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 480), styleMask: [.titled], backing: .buffered, defer: false
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 520), styleMask: [.titled], backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -1082,14 +1085,14 @@ struct UnsavedDocumentTests {
             view as? NSTextView ?? view.subviews.lazy.compactMap(textView).first
         }
         host.layoutSubtreeIfNeeded()
-        let editor = try #require(textView(host))
+        let typing = try #require(textView(host))
 
         press("\u{1b}", keyCode: 53, in: window)
         #expect(asked.isEmpty)
 
-        window.makeFirstResponder(editor)
-        editor.selectAll(nil)
-        editor.insertText(#"{"name": "An"}"#, replacementRange: editor.selectedRange())
+        window.makeFirstResponder(typing)
+        typing.selectAll(nil)
+        typing.insertText(#"{"name": "An"}"#, replacementRange: typing.selectedRange())
         for _ in 0..<100 where !state.isEditingDocument { try await Task.sleep(for: .milliseconds(20)) }
         #expect(state.isEditingDocument)
         press("\u{1b}", keyCode: 53, in: window)

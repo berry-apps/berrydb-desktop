@@ -9,6 +9,9 @@ public struct ColumnDesign: Sendable, Equatable, Identifiable {
     public var isPrimaryKey: Bool
     /// Raw SQL default fragment (e.g. `0`, `'x'`, `CURRENT_TIMESTAMP`), or nil.
     public var defaultValue: String?
+    /// The column as it was read from its server; nil for a new one. An edit
+    /// leaves it as it is.
+    public var definition: ColumnDefinition?
 
     public init(
         id: UUID = UUID(),
@@ -32,6 +35,14 @@ public struct IndexDesign: Sendable, Equatable, Identifiable {
     public var name: String
     public var columns: [String]
     public var isUnique: Bool
+    /// What an existing index has beyond what the designer shows, such as a
+    /// filter, in the words of SQL. Built again from what is shown, it would
+    /// lose that. Nil when the server did not give all of it.
+    public var extras: [String]? = []
+    /// Nil for an index of its own.
+    public var constraint: IndexConstraint?
+
+    var isComplete: Bool { !name.isBlank && columns.contains { !$0.isBlank } }
 
     public init(id: UUID = UUID(), name: String = "", columns: [String] = [], isUnique: Bool = false) {
         self.id = id
@@ -42,15 +53,37 @@ public struct IndexDesign: Sendable, Equatable, Identifiable {
 }
 
 public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
+    /// A column of the table and the one it refers to.
+    public struct Pair: Sendable, Hashable {
+        public var column: String
+        public var referencedColumn: String
+
+        public init(column: String = "", referencedColumn: String = "") {
+            self.column = column
+            self.referencedColumn = referencedColumn
+        }
+    }
+
     public var id = UUID()
-    public var column: String
+    /// The name of the constraint, nil when the server is to choose one or
+    /// did not give it.
+    public var constraintName: String?
+    /// In the key's own order, and never empty.
+    public var pairs: [Pair]
     /// Nil means the schema of the table that holds the key.
     public var referencedSchema: String?
     public var referencedTable: String
-    public var referencedColumn: String
     /// Nil when the key was read from a table and its action was not.
     public var onDelete: ForeignKeyAction?
     public var onUpdate: ForeignKeyAction?
+    /// As in `ForeignKeyConstraint`.
+    public var match: String?
+    public var attributes: String?
+    /// What an existing key is that no statement of this app makes again, in
+    /// the words of SQL.
+    public var obstacle: String?
+    /// Whether the server said all that `obstacle` depends on.
+    public var isReadWhole = true
 
     public init(
         id: UUID = UUID(),
@@ -62,22 +95,65 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
         onUpdate: ForeignKeyAction? = .noAction
     ) {
         self.id = id
-        self.column = column
+        pairs = [Pair(column: column, referencedColumn: referencedColumn)]
         self.referencedSchema = referencedSchema
         self.referencedTable = referencedTable
-        self.referencedColumn = referencedColumn
         self.onDelete = onDelete
         self.onUpdate = onUpdate
     }
 
-    var isComplete: Bool { ![column, referencedTable, referencedColumn].contains(where: \.isBlank) }
+    /// `properties` is what `TableRulesReading.foreignKeyProperties` says of
+    /// the key, nil when that was not read.
+    init(_ key: ForeignKeyConstraint, properties: [String]? = []) {
+        self.init(
+            referencedSchema: key.target.database, referencedTable: key.target.name, onDelete: key.onDelete, onUpdate: key.onUpdate
+        )
+        constraintName = key.name
+        if !key.pairs.isEmpty {
+            pairs = key.pairs.map { Pair(column: $0.column, referencedColumn: $0.referencedColumn ?? "") }
+        }
+        match = key.match
+        attributes = key.attributes
+        if key.matchesPeriod {
+            obstacle = "PERIOD"
+        } else if let columns = key.onDeleteColumns {
+            obstacle = "ON DELETE \(key.onDelete?.rawValue ?? "") (\(columns.joined(separator: ", ")))"
+        } else if key.isEnforced == false {
+            obstacle = "NOT ENFORCED"
+        } else if key.isValidated == false {
+            obstacle = "NOT VALID"
+        } else {
+            obstacle = properties?.first
+        }
+        isReadWhole = properties != nil
+    }
+
+    /// The first pair, which is the whole of most keys.
+    public var column: String {
+        get { pairs.first?.column ?? "" }
+        set { if pairs.isEmpty { pairs = [Pair(column: newValue)] } else { pairs[0].column = newValue } }
+    }
+
+    public var referencedColumn: String {
+        get { pairs.first?.referencedColumn ?? "" }
+        set { if pairs.isEmpty { pairs = [Pair(referencedColumn: newValue)] } else { pairs[0].referencedColumn = newValue } }
+    }
+
+    var isComplete: Bool {
+        !referencedTable.isBlank && !pairs.isEmpty && pairs.allSatisfy { !$0.column.isBlank && !$0.referencedColumn.isBlank }
+    }
+
+    /// What the key is called on screen.
+    var title: String { pairs.map(\.column).joined(separator: ", ") }
 }
 
 /// A table definition as the table designer edits it. For a new table it
 /// becomes the changes that create it, for an existing one `DesignEditDiff`
 /// compares it with the original; the driver's `SchemaChangeEmitter` writes
 /// either, and the statements are shown before they run.
-public struct TableDesign: Sendable, Equatable {
+public struct TableDesign: Sendable, Equatable, Identifiable {
+    /// The same for a table and its edited copy, whatever name that gets.
+    public var id = UUID()
     public var name: String
     public var database: String?
     /// Same meaning as `TableRef.catalog`; for a new table, the database the
@@ -86,6 +162,18 @@ public struct TableDesign: Sendable, Equatable {
     public var columns: [ColumnDesign]
     public var indexes: [IndexDesign]
     public var foreignKeys: [ForeignKeyDesign]
+    /// Nil for a new table, on an engine that does not change keys, and when
+    /// the server did not give them.
+    public var keys: KeyFacts?
+    /// Nil for the same reasons.
+    public var checks: [CheckDesign]?
+    /// What uses the columns of an existing table and is not shown in the
+    /// designer. Nil when the server did not give it. An edit leaves it as it
+    /// is.
+    public var dependents: [ColumnDependent]? = []
+    /// What making the table again takes, for a table of a SQLite file. An
+    /// edit leaves it as it is.
+    package var rebuildSource: SQLiteTableSource?
 
     public init(
         name: String = "",
@@ -132,6 +220,78 @@ public struct TableDesign: Sendable, Equatable {
             },
             catalog: detail.ref.catalog
         )
+    }
+
+    /// The table as it is now, with what its changes have to know. Every
+    /// comparison of two reads of one table goes through this.
+    static func load(_ ref: TableRef, from introspector: any Introspector) async throws -> TableDesign {
+        var design = TableDesign(detail: try await introspector.tableDetail(ref))
+        if let reader = introspector as? any ColumnDefinitionReading {
+            design.take(try await orNil { try await reader.columnDefinitions(of: ref) } ?? [])
+        }
+        if let reader = introspector as? any TableRulesReading {
+            // A key as a whole and with its name, which `tableDetail` leaves
+            // out.
+            if let keys = try await orNil({ try await reader.foreignKeyConstraints(.from([ref])) }) {
+                var properties: [String: [String]]? = [:]
+                if !keys.isEmpty { properties = try await orNil { try await reader.foreignKeyProperties(of: ref) } ?? nil }
+                design.foreignKeys = keys.map { key in
+                    ForeignKeyDesign(key, properties: properties.map { $0[key.name ?? ""] ?? [] })
+                }
+            }
+            let rules = try await orNil { try await reader.rulesWithoutKeys(of: [ref])[ref] } ?? nil
+            let properties = try await orNil { try await reader.indexProperties(of: ref) } ?? nil
+            for place in design.indexes.indices {
+                let name = design.indexes[place].name
+                let index = rules?.indexes.first { $0.name == name }
+                design.indexes[place].extras = properties.flatMap { index?.extras(and: $0[name] ?? []) }
+            }
+            if let reader = introspector as? any TableCheckReading, let rules {
+                try await design.takeConstraints(rules, properties: properties, of: ref, from: reader)
+            }
+            let names = design.columns.map(\.name)
+            design.dependents = try await orNil { try await reader.columnDependents(of: ref, columns: names, rules: rules) } ?? nil
+        }
+        if let reader = introspector as? any TableSourceReading {
+            design.rebuildSource = try await orNil { try await reader.tableSource(of: ref) } ?? nil
+        }
+        return design
+    }
+
+    /// Nil when the server refuses the query. The design then opens without
+    /// what it asked for, and the edits that need it are blocked. A lock or a
+    /// time limit says nothing of the table, and a deadlock can have undone
+    /// the transaction the read is part of, so those stay errors.
+    static func orNil<Value>(_ read: () async throws -> Value) async throws -> Value? {
+        do {
+            return try await read()
+        } catch let error as DriverError {
+            guard case .queryFailed(_, let code, let fields) = error else { throw error }
+            if let code, passingCodes.contains(code) { throw error }
+            if let state = fields?.code, passingStates.contains(state) { throw error }
+            return nil
+        }
+    }
+
+    /// Lock timeouts and deadlocks of SQL Server (1205, 1222) and MySQL
+    /// (1205, 1213), and with the time limit those of PostgreSQL
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors,
+    /// https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html,
+    /// https://www.postgresql.org/docs/current/errcodes-appendix.html).
+    private static let passingCodes: Set<Int32> = [1205, 1213, 1222]
+    private static let passingStates: Set<String> = ["40P01", "55P03", "57014"]
+
+    /// The type and the default become the server's own text: some
+    /// introspection queries leave out a length or the quotes of a default.
+    mutating func take(_ definitions: [ColumnDefinition]) {
+        let byName = Dictionary(definitions.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        for index in columns.indices {
+            guard let definition = byName[columns[index].name] else { continue }
+            columns[index].definition = definition
+            columns[index].type = definition.type
+            columns[index].isNullable = definition.isNullable
+            columns[index].defaultValue = definition.defaultValue
+        }
     }
 
     var ref: TableRef { TableRef(database: database, name: name, catalog: catalog) }
@@ -190,31 +350,16 @@ public struct TableDesign: Sendable, Equatable {
     /// table would be created without them. No changes for a table without
     /// columns, which `validationErrors` reports.
     public func creationPlan(for driver: DriverID) -> SchemaChangePlan {
-        guard driver.schemaChangeEmitter != nil else {
-            return SchemaChangePlan(blocked: [BlockedEdit(subject: .table, name: name, reason: .unsupportedEngine)])
-        }
-        let named = columns.filter { !$0.name.isBlank }
-        guard !named.isEmpty else { return SchemaChangePlan() }
-        func isComplete(_ index: IndexDesign) -> Bool { !index.name.isBlank && !IndexSpec(index).columns.isEmpty }
+        DesignEditDiff.plan(original: SchemaDesign(tables: []), edited: SchemaDesign(tables: [self]), driver: driver)
+    }
 
-        let spec = TableSpec(
-            columns: named.map(ColumnSpec.init), foreignKeys: foreignKeys.filter(\.isComplete).map(ForeignKeySpec.init)
-        )
-        let unnamed = columns.filter(\.name.isBlank).map {
-            BlockedEdit(subject: .column($0.id), name: "", reason: .incomplete)
-        }
-        let unfinishedIndexes = indexes.filter { !isComplete($0) }.map {
-            BlockedEdit(subject: .index($0.id), name: $0.name, reason: .incomplete)
-        }
-        let unfinishedKeys = foreignKeys.filter { !$0.isComplete }.map {
-            BlockedEdit(subject: .foreignKey($0.id), name: $0.column, reason: .incomplete)
-        }
-        var changes: [SchemaChange] = [.createTable(ref, spec)]
-        for index in indexes where isComplete(index) { changes.append(.createIndex(ref, IndexSpec(index))) }
-        return SchemaChangePlan(
-            changes: changes,
-            blocked: unnamed + unfinishedIndexes + unfinishedKeys
-        )
+    /// The rows of the form that are not filled in.
+    var unfinishedRows: [BlockedEdit] {
+        columns.filter(\.name.isBlank).map { BlockedEdit(subject: .column($0.id), name: "", reason: .incomplete) }
+            + indexes.filter { !$0.isComplete }.map { BlockedEdit(subject: .index($0.id), name: $0.name, reason: .incomplete) }
+            + foreignKeys.filter { !$0.isComplete }.map {
+                BlockedEdit(subject: .foreignKey($0.id), name: $0.title, reason: .incomplete)
+            }
     }
 
     /// CREATE TABLE followed by CREATE INDEX statements: what the review
@@ -239,12 +384,8 @@ public struct TableDesign: Sendable, Equatable {
     /// sending anything when a row of the design is not filled in.
     @discardableResult
     public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
-        let blocked = creationPlan(for: session.config.driver).blocked
-        guard blocked.isEmpty else { throw BlockedEditsError(edits: blocked) }
-        let session = session.requiring(database: catalog)
-        let sqls = try statements(driver: session.config.driver, dialect: session.dialect)
-        guard !sqls.isEmpty else { return 0 }
-        let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
-        return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval)
+        try await TableAlteration(
+            original: SchemaDesign(tables: []), edited: SchemaDesign(tables: [self]), driver: session.config.driver
+        ).apply(on: session, authorization: authorization)
     }
 }

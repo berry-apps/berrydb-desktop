@@ -147,8 +147,8 @@ struct BerryGraphQueryServiceTests {
         let query = service(graph: graph())
         let top = try query.topCentrality(profileID: profileID, limit: 2)
         #expect(top == [
-            .init(node: "orders", inDegree: 2),
-            .init(node: "customers", inDegree: 1),
+            .init(node: "orders", inDegree: 2, database: "shop", kind: .table),
+            .init(node: "customers", inDegree: 1, database: "shop", kind: .table),
         ])
         #expect(try query.topCentrality(profileID: profileID, limit: 0).count == 1)
     }
@@ -294,7 +294,7 @@ struct BerryGraphQueryServiceTests {
             .init(name: "customer_id", type: "int", nullable: false, primaryKey: false),
             .init(name: "id", type: "int", nullable: false, primaryKey: true),
         ])
-        #expect(orders.foreignKeys == [.init(column: "customer_id", referencedTable: "customers", referencedColumn: "id")])
+        #expect(orders.foreignKeys == [.init(column: "customer_id", referencedTable: "customers", referencedColumn: "id", key: 1, position: 0)])
         let customers = try #require(listing.objects.first { $0.name == "customers" })
         #expect(customers.indexes == [.init(name: "customers_email_key", columns: ["email"], unique: true)])
     }
@@ -424,7 +424,7 @@ struct BerryGraphQueryServiceTests {
         let listing = try schema(try service(objects: objects, details: [ordersDetail]), detail: .full)
         let orders = try #require(listing.objects.first { $0.name == "orders" })
         #expect(orders.foreignKeys == [
-            .init(column: "customer_id", referencedDatabase: "crm", referencedTable: "customers", referencedColumn: "id"),
+            .init(column: "customer_id", referencedDatabase: "crm", referencedTable: "customers", referencedColumn: "id", key: 1, position: 0),
         ])
     }
 
@@ -471,9 +471,9 @@ struct BerryGraphQueryServiceTests {
 
     @Test func graphResultsEncodeWithStableKeys() throws {
         let encoder = mcpEncoder()
-        let neighbors = BerryGraphQueryService.Neighbors(node: "orders", dependsOn: ["customers"], dependedOnBy: [])
+        let neighbors = try service(graph: graph()).neighbors(profileID: profileID, node: "metrics")
         #expect(String(decoding: try encoder.encode(neighbors), as: UTF8.self)
-            == #"{"depended_on_by":[],"depends_on":["customers"],"node":"orders"}"#)
+            == #"{"depended_on_by":[],"depended_on_by_objects":[],"depends_on":[],"depends_on_known":true,"depends_on_objects":[],"node":"metrics","views_not_known":0}"#)
         let listing = BerryGraphQueryService.SchemaListing(objects: [], omittedCount: 3, harvestedAt: nil)
         #expect(String(decoding: try encoder.encode(listing), as: UTF8.self)
             == #"{"checked_at":null,"next_offset":null,"objects":[],"omitted_count":3,"stale":true,"total":3}"#)
@@ -502,9 +502,9 @@ struct BerryGraphQueryServiceTests {
         #expect(try json(query.path(profileID: profileID, from: "order_items", to: "customers"))
             == #"{"from":"order_items","path":["order_items","orders","customers"],"reachable":true,"to":"customers"}"#)
         #expect(try json(query.blastRadius(profileID: profileID, node: "customers"))
-            == #"{"count":3,"impacted":["order_items","order_summary","orders"],"node":"customers"}"#)
+            .hasPrefix(#"{"count":3,"impacted":["order_items","order_summary","orders"],"impacted_objects":[{"database":"shop","kind":"table","name":"order_items"},{"database":"shop","kind":"view","name":"order_summary"}"#))
         #expect(try json(query.topCentrality(profileID: profileID, limit: 1))
-            == #"[{"in_degree":2,"node":"orders"}]"#)
+            == #"[{"database":"shop","in_degree":2,"kind":"table","node":"orders"}]"#)
         #expect(try json(stored.statistics(profileID: profileID)).contains(#""unused_indexes":["z_idx"]"#))
         #expect(try json(stored.statistics(profileID: profileID, table: "orders")).contains(#""indexes":["#))
 
@@ -520,9 +520,9 @@ struct BerryGraphQueryServiceTests {
         let column = BerryGraphQueryService.SchemaObject.Column(name: "id", type: "int", nullable: false, primaryKey: true)
         #expect(try json(column) == #"{"name":"id","nullable":false,"primary_key":true,"type":"int"}"#)
         let foreignKey = BerryGraphQueryService.SchemaObject.ForeignKey(
-            column: "customer_id", referencedDatabase: nil, referencedTable: "customers", referencedColumn: "id")
+            column: "customer_id", referencedDatabase: nil, referencedTable: "customers", referencedColumn: "id", key: 2, position: 1)
         #expect(try json(foreignKey)
-            == #"{"column":"customer_id","referenced_column":"id","referenced_table":"customers"}"#)
+            == #"{"column":"customer_id","key":2,"position":1,"referenced_column":"id","referenced_table":"customers"}"#)
         #expect(try json(BerryGraphQueryService.SchemaDetail.overview) == #""overview""#)
     }
 }

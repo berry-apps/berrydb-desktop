@@ -17,6 +17,8 @@ final class ScriptedIntrospector: Introspector, CatalogReadScoping, @unchecked S
     var tokenError: (any Error)?
     var summaries: [SchemaObjectSummary] = []
     var relations: [ForeignKeyRelation] = []
+    var views: [ViewSources] = []
+    var viewsError: (any Error)?
     var details: [TableRef: TableDetail] = [:]
     var bulk = true
     var detailDelay: Duration = .zero
@@ -86,6 +88,10 @@ final class ScriptedIntrospector: Introspector, CatalogReadScoping, @unchecked S
         return summaries.filter { names.contains($0.ref.database ?? "") }
     }
     func foreignKeys(scope: SchemaScope) async throws -> [ForeignKeyRelation] { record("relations"); return relations }
+    func viewSources(scope: SchemaScope) async throws -> [ViewSources] {
+        if let viewsError { throw viewsError }
+        return views
+    }
     func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail] {
         record("details", refs.count)
         if let limit = failDetailsAfterChunk, calls.filter({ $0.name == "details" }).count > limit {
@@ -155,6 +161,8 @@ actor Gate {
         for waiter in waiters { waiter.resume() }
         waiters.removeAll()
     }
+
+    func close() { isOpen = false }
 }
 
 /// Polls `condition` until it holds. Gives up after 150 seconds, so a broken
@@ -194,6 +202,96 @@ struct HarvestCoordinatorTests {
         #expect(fake.calls.filter { $0.name == "details" }.map(\.count) == [500, 500, 200])
         let state = try store.schemaGraphState(profileID: profile)
         #expect(state?.detailedCount == 1_200 && state?.lastCheckedAt != nil && state?.versionToken == nil)
+    }
+
+    /// The keys of a listing are told apart without a name to go by, and
+    /// keep their id when a constraint is renamed.
+    @Test func columnPairsAreListedAsKeys() {
+        let lines = TableRef(database: "shop", name: "lines"), orders = TableRef(database: "shop", name: "orders")
+        func pair(_ column: String, _ referenced: String, _ name: String?, _ position: Int? = nil) -> ForeignKeyRelation {
+            ForeignKeyRelation(
+                source: lines, column: column, target: orders, referencedColumn: referenced, constraintName: name, position: position
+            )
+        }
+        let named = HarvestPass.listedRelations([pair("t", "t", "one"), pair("o", "id", "one"), pair("t", "t", "two")])
+        #expect(named.map(\.position) == [0, 1, 0])
+        #expect(named[0].keyID == named[1].keyID && named[2].keyID != named[0].keyID)
+        let renamed = HarvestPass.listedRelations([pair("t", "t", "new"), pair("o", "id", "new")])
+        #expect(renamed.map(\.keyID) == named.prefix(2).map(\.keyID))
+
+        let unnamed = HarvestPass.listedRelations([
+            pair("t", "t", nil, 0), pair("o", "id", nil, 1), pair("t", "t", nil, 0), pair("t", "t", nil, 0),
+        ])
+        #expect(unnamed.prefix(3).map(\.keyID) == named.map(\.keyID))
+        #expect(unnamed[3].keyID == unnamed[2].keyID + "#2")
+        // Without a name or a position nothing says that two pairs belong
+        // together.
+        #expect(Set(HarvestPass.listedRelations([pair("a", "a", nil), pair("b", "b", nil)]).map(\.keyID)).count == 2)
+    }
+
+    /// Losing the sources of views loses nothing else, and a list that is no
+    /// longer known is not kept as if it still were.
+    @Test func aRefusedReadOfViewSourcesLeavesThemUnknown() async throws {
+        let fake = ScriptedIntrospector(); fake.seed(tables: 2)
+        fake.summaries.append(SchemaObjectSummary(ref: TableRef(database: "shop", name: "v"), kind: .view, fingerprint: "fp"))
+        fake.views = [ViewSources(view: TableRef(database: "shop", name: "v"), sources: [TableRef(database: "shop", name: "t0")])]
+        let (store, coordinator) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        let reader = GraphReader(store: store)
+        #expect(try reader.tableGraph(profileID: profile).blastRadius(of: "table:shop.t0") == ["view:shop.v"])
+
+        var refusal = ServerErrorFields()
+        refusal.isRefusal = true
+        fake.viewsError = DriverError.queryFailed(message: "permission denied", code: nil, fields: refusal)
+        let refused = await coordinator.request(.userAction, for: profile)
+        guard case .updated(nil, 0, 0, 0, 0) = refused else { Issue.record("\(refused)"); return }
+        #expect(try reader.tableGraph(profileID: profile).viewsWithUnknownSources == ["view:shop.v"])
+        #expect(try store.schemaGraphState(profileID: profile)?.lastErrorCode == nil)
+        #expect(try store.schemaChangeMarks(profileID: profile).count == 1)
+        guard case .unchanged = await coordinator.request(.userAction, for: profile) else { Issue.record("changed again"); return }
+    }
+
+    /// A server that was slow once does not take away what is known, and its
+    /// unchanged version does not keep the sources from being read again.
+    @Test func aFailedReadOfViewSourcesKeepsThemAndIsTriedAgain() async throws {
+        let fake = ScriptedIntrospector(); fake.seed(tables: 2); fake.token = "v1"
+        let view = TableRef(database: "shop", name: "v")
+        fake.summaries.append(SchemaObjectSummary(ref: view, kind: .view, fingerprint: "fp"))
+        fake.views = [ViewSources(view: view, sources: [TableRef(database: "shop", name: "t0")])]
+        let (store, coordinator) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        func impacted() throws -> Set<String> { try GraphReader(store: store).tableGraph(profileID: profile).blastRadius(of: "table:shop.t0") }
+
+        fake.token = "v2"
+        fake.viewsError = DriverError.connectionLost("gone")
+        _ = await coordinator.request(.userAction, for: profile)
+        #expect(try impacted() == ["view:shop.v"])
+        fake.viewsError = nil
+        fake.views = [ViewSources(view: view, sources: [TableRef(database: "shop", name: "t1")])]
+        _ = await coordinator.request(.ownDDL, for: profile)
+        #expect(try impacted().isEmpty)
+        #expect(try store.schemaGraphState(profileID: profile)?.versionToken == "v2")
+    }
+
+    /// The right to read the sources can come without any table changing.
+    @Test func aRefreshSeesViewSourcesOfAnUnchangedCatalog() async throws {
+        let fake = ScriptedIntrospector(); fake.seed(tables: 2); fake.token = "v1"
+        let view = TableRef(database: "shop", name: "v")
+        fake.summaries.append(SchemaObjectSummary(ref: view, kind: .view, fingerprint: "fp"))
+        var refusal = ServerErrorFields()
+        refusal.isRefusal = true
+        fake.viewsError = DriverError.queryFailed(message: "permission denied", code: nil, fields: refusal)
+        let (store, coordinator) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        #expect(try GraphReader(store: store).tableGraph(profileID: profile).viewsWithUnknownSources == ["view:shop.v"])
+
+        fake.viewsError = nil
+        fake.views = [ViewSources(view: view, sources: [TableRef(database: "shop", name: "t0")])]
+        let refreshed = await coordinator.request(.userAction, for: profile)
+        guard case .updated(nil, 0, 0, 0, 0) = refreshed else { Issue.record("\(refreshed)"); return }
+        #expect(try GraphReader(store: store).tableGraph(profileID: profile).viewsWithUnknownSources.isEmpty)
+        #expect(fake.calls.filter { $0.name == "summaries" }.count == 1)
+        guard case .unchanged = await coordinator.request(.userAction, for: profile) else { Issue.record("changed again"); return }
     }
 
     @Test func unchangedTokenStopsAtTierOne() async throws {
@@ -785,6 +883,16 @@ struct HarvestCoordinatorTests {
             answered.tokenError = DriverError.queryFailed(message: "refused", code: nil, fields: fields)
             #expect(try await code(introspector: { _ in answered }) == .failed(expected))
         }
+
+        let refused = ScriptedIntrospector(), lost = ScriptedIntrospector()
+        var refusal = ServerErrorFields()
+        refusal.isRefusal = true
+        let denied = DriverError.queryFailed(message: "permission denied", code: nil, fields: refusal)
+        refused.tokenError = denied
+        lost.tokenError = DriverError.connectionLost("the server closed the connection")
+        #expect(try await code(introspector: { _ in refused }) == .failed(.permissionDenied))
+        #expect(try await code(introspector: { _ in throw denied }) == .failed(.permissionDenied))
+        #expect(try await code(introspector: { _ in lost }) == .failed(.connectionFailed))
 
         let httpTimeout = ScriptedIntrospector()
         httpTimeout.tokenError = URLError(.timedOut)

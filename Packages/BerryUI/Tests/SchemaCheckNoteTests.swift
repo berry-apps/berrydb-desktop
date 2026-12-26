@@ -104,6 +104,49 @@ struct SchemaCheckNoteTests {
         vm.disconnect()
     }
 
+    /// A key on two columns is one change, also once its rules are read.
+    @Test func aKeyOfTwoColumnsIsOneChange() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        let profile = makeProfile()
+        try await visit(vm, profile, running: """
+            CREATE TABLE customers (shop INTEGER, id INTEGER, PRIMARY KEY (shop, id));
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, shop INTEGER, buyer INTEGER);
+            """)
+        try await waitForRules(vm, after: 0)
+        vm.disconnect()
+
+        let other = try WorkspaceViewModel(storePath: tempPath("other"))
+        await other.connect(profile: ConnectionProfile(driverID: "sqlite", name: "other", filePath: profile.filePath))
+        try await exec("""
+            DROP TABLE orders;
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, shop INTEGER, buyer INTEGER, FOREIGN KEY (shop, buyer) REFERENCES customers (shop, id));
+            """, on: try #require(other.session))
+        other.disconnect()
+
+        let reads = vm.rulesRevision
+        try await visit(vm, profile)
+        try await waitForRules(vm, after: reads)
+        let mark = try #require(try await vm.timelineSnapshots().first)
+        #expect(mark.itemCount == 1 && mark.relationsAdded == 1 && mark.rulesChanged == 0)
+        // The key is listed, with its rules.
+        let entries = try await vm.timelineEntries(of: try #require(mark.id), from: nil).entries
+        #expect(entries.map(\.kind) == [.relationAdded, .relationAdded, .rulesChanged])
+        let note = SchemaCheckNote.changed(count: mark.itemCount, since: mark.at, firstChangeID: 1)
+        #expect(note.text.hasPrefix("1 schema change since "))
+        vm.disconnect()
+    }
+
+    private func waitForRules(_ vm: WorkspaceViewModel, after reads: Int) async throws {
+        let deadline = ContinuousClock.now + .seconds(150)
+        while vm.rulesRevision <= reads {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("the rules were not read")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
     @Test func aCheckThatFailedSaysNotCheckedWithTheCause() async throws {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
         let profile = makeProfile()
@@ -130,7 +173,7 @@ struct SchemaCheckNoteTests {
         await vm.harvestGraphNow()
 
         #expect(vm.schemaCheck == .notChecked(.production))
-        #expect(vm.timelineEmptyText == "A production connection is not read in the background, so no schema changes are recorded for it.")
+        #expect(vm.schemaStatus.situation == .production)
         vm.disconnect()
     }
 
@@ -142,11 +185,10 @@ struct SchemaCheckNoteTests {
         let bundle = try #require(Bundle(path: path))
         for key in [
             "%lld schema changes since %@", "1 schema change since %@", "No schema changes since the last check on %@",
-            "A production connection is not read in the background, so no schema changes are recorded for it.",
-            "Schema changes are recorded for saved connections only.",
             "Schema recorded for the first time", "Schema changes not checked: %@",
             "a production connection is not read in the background",
-            "the connection for reading the schema could not be opened", "reading the schema took too long",
+            "the connection to the database was lost or could not be opened", "this account may not read the schema of the database",
+            "reading the schema took too long",
             "the check was stopped", "the result could not be saved", "the database did not answer a read of its schema",
             "the last check did not finish", "Show these changes in Time Machine",
         ] {

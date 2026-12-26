@@ -103,6 +103,11 @@ public enum DataSourceDangerGuard {
         [ClassifiedOperation(effect: .privilege, display: display)]
     }
 
+    /// Changing a user's password, with `display` as in `classifyCreateUser`.
+    public static func classifyPasswordChange(display: String) -> [ClassifiedOperation] {
+        [ClassifiedOperation(effect: .privilege, display: display)]
+    }
+
     /// Dropping `username`, which a confirmation asks to be typed.
     public static func classifyDropUser(username: String, display: String) -> [ClassifiedOperation] {
         [ClassifiedOperation(effect: .accountDrop, display: display, typedName: username)]
@@ -118,7 +123,7 @@ public enum DataSourceDangerGuard {
     /// `UPDATE` without `WHERE`.
     public static func isUnfiltered(_ change: DataSourceChangeSet) -> Bool {
         switch change {
-        case .deleteByFilter(_, let filter, _), .updateByFilter(_, let filter, _, _):
+        case .deleteByFilter(_, let filter, _), .updateByFilter(_, let filter, _, _, _):
             return isEmptyDocument(filter)
         case .insert, .update, .delete, .dropCollection, .createIndex, .dropIndex, .renameCollection:
             return false

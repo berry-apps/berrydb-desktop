@@ -4,7 +4,7 @@ import Foundation
 /// Introspection via pg_catalog — faster and more accurate than
 /// information_schema. For Postgres, SchemaObject's
 /// `database` field means SCHEMA (namespace).
-public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
+public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, CatalogReadScoping {
     let connection: PostgresDriverConnection
     private let dialect = PostgresDialect()
 
@@ -91,6 +91,110 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
         }
 
         return result
+    }
+
+    /// The events are bits of `tgtype`
+    /// (https://github.com/postgres/postgres/blob/REL_18_STABLE/src/include/catalog/pg_trigger.h).
+    /// A trigger that is enabled for replicas alone does not run here. Those
+    /// of a partition run for the rows it holds, and those it has from its
+    /// table are marked as internal by PostgreSQL 11 to 14, which their
+    /// dependence on another trigger tells from the others
+    /// (https://github.com/postgres/postgres/blob/REL_16_STABLE/src/bin/psql/describe.c).
+    /// A rule can write to other tables as a trigger does; the numbers of its
+    /// events are in
+    /// https://www.postgresql.org/docs/current/catalog-pg-rewrite.html.
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] {
+        let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
+        return TableTrigger.reading(try await connection.queryAll(
+            """
+            WITH RECURSIVE held AS (
+                SELECT \(name)::regclass::oid AS id
+                UNION ALL
+                SELECT i.inhrelid FROM pg_inherits i JOIN held h ON i.inhparent = h.id
+            )
+            SELECT t.tgname::text, e.name
+            FROM pg_trigger t JOIN held h ON h.id = t.tgrelid
+            JOIN (VALUES (4, 'INSERT'), (8, 'DELETE'), (16, 'UPDATE')) AS e(bit, name) ON t.tgtype::int & e.bit <> 0
+            WHERE t.tgenabled NOT IN ('D', 'R') AND (NOT t.tgisinternal OR (
+                current_setting('server_version_num')::int < 150000 AND EXISTS (
+                    SELECT 1 FROM pg_depend d
+                    WHERE d.classid = 'pg_trigger'::regclass AND d.objid = t.oid AND d.refclassid = 'pg_trigger'::regclass
+                )
+            ))
+            UNION
+            SELECT r.rulename::text, e.name
+            FROM pg_rewrite r
+            JOIN (VALUES ('2', 'UPDATE'), ('3', 'INSERT'), ('4', 'DELETE')) AS e(type, name) ON r.ev_type::text = e.type
+            WHERE r.ev_class = \(name)::regclass AND r.ev_enabled NOT IN ('D', 'R')
+            """
+        ))
+    }
+
+    /// The actions of a foreign key pass row security
+    /// (https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
+    public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
+        let tables = [table] + others
+        let names = tables.enumerated().map { index, table in
+            "(\(index), \(dialect.stringLiteral(table.database ?? "public")), \(dialect.stringLiteral(table.name)))"
+        }
+        let rows = try await connection.queryAll(
+            """
+            SELECT v.place FROM (VALUES \(names.joined(separator: ", "))) AS v(place, home, title)
+            JOIN pg_namespace n ON n.nspname = v.home JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = v.title
+            WHERE row_security_active(c.oid)
+            """
+        )
+        var limits = RowLimits()
+        limits.filteredTables = Set(rows.compactMap { row in row.integer(0).map { tables[Int($0)] } })
+        let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
+        limits.tablesBelow = try await tablesBelow(name)
+        if limits.tablesBelow != .none { limits.keysBelow = try await keysBelow(name) }
+        return limits
+    }
+
+    /// Partitions have the columns of their table and no others
+    /// (https://www.postgresql.org/docs/current/ddl-partitioning.html), a
+    /// table that inherits can add some, and an INSERT is not routed to it
+    /// (https://www.postgresql.org/docs/current/ddl-inherit.html).
+    private func tablesBelow(_ name: String) async throws -> RowLimits.TablesBelow {
+        let rows = try await connection.queryAll(
+            """
+            SELECT c.relkind = 'p' FROM pg_class c
+            WHERE c.oid = \(name)::regclass AND EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhparent = c.oid)
+            """
+        )
+        guard let row = rows.first else { return .none }
+        return row.flag(0) ? .partitions : .inheriting
+    }
+
+    /// Without the copies that PostgreSQL makes for the partitions of the
+    /// table a foreign key names, see `foreignKeyConstraints`.
+    private func keysBelow(_ name: String) async throws -> [RowLimits.KeyBelow] {
+        let rows = try await connection.queryAll(
+            """
+            WITH RECURSIVE held AS (
+                SELECT i.inhrelid AS id FROM pg_inherits i WHERE i.inhparent = \(name)::regclass
+                UNION
+                SELECT i.inhrelid FROM pg_inherits i JOIN held h ON i.inhparent = h.id
+            ), candidate AS (
+                SELECT d.objid FROM pg_depend d JOIN held h ON h.id = d.refobjid
+                WHERE d.refclassid = 'pg_class'::regclass AND d.classid = 'pg_constraint'::regclass
+            )
+            SELECT n.nspname::text, c.relname::text, \(Self.columnNames("con.confkey", of: "con.confrelid")),
+                   con.confdeltype NOT IN ('a', 'r')
+            FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE con.oid IN (SELECT objid FROM candidate) AND con.confrelid IN (SELECT id FROM held)
+              AND con.contype = 'f' AND con.conparentid = 0
+              AND (con.confdeltype NOT IN ('a', 'r') OR con.confupdtype NOT IN ('a', 'r'))
+            ORDER BY con.oid
+            """
+        )
+        return try rows.compactMap { row in
+            guard let schema = row.text(0), let source = row.text(1), let columns = try Self.names(row[2]) else { return nil }
+            return RowLimits.KeyBelow(
+                source: TableRef(database: schema, name: source), columns: columns, changesRowsOnDelete: row.flag(3)
+            )
+        }
     }
 
     /// A domain can be one over another domain, and only the innermost has the
@@ -238,32 +342,56 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
         }
     }
 
- /// `pg_stat_user_tables.n_live_tup` (autovacuum's estimate, cheap
-    /// no table scan), `pg_total_relation_size` (table + indexes + TOAST),
-    /// `obj_description` for any `COMMENT ON TABLE`. Postgres has no storage
-    /// engine concept, so `engine` is always nil. `n_live_tup` is 0 (not null)
-    /// until autovacuum's first pass on a freshly-populated table — that's a
-    /// real "0 rows counted yet" state, distinct from "no stats row exists at
-    /// all" (a table with zero rows ever inserted), so it's surfaced as-is.
+    /// The server's own estimate of the live rows, `pg_total_relation_size`
+    /// (table, indexes and TOAST) and the comment, without a scan of the
+    /// table. PostgreSQL has no storage engine, so `engine` is always nil.
+    /// The estimate of a table that has no statistics yet is 0 and not nil,
+    /// and is given as it is.
+    ///
+    /// It is read with the function behind `pg_stat_user_tables` and not from
+    /// that view, which groups over every table of the database
+    /// (https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/catalog/system_views.sql):
+    /// only a constant `relid` reaches into the groups, and a join with
+    /// `parts` does not. Reasoned from the definition, not measured. The
+    /// function answers 0 for what stores no rows, which the view leaves out,
+    /// so only tables and materialized views are asked.
+    ///
+    /// A partitioned table has no rows and no size of its own, so its numbers
+    /// are those of its partitions together, at any depth. They are found
+    /// through `pg_inherits`, since `pg_partition_tree` came with version 12
+    /// and partitioned tables with 10. The children of an ordinary table are
+    /// tables of their own and are not counted.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
         let qualified = dialect.stringLiteral(
             dialect.quoteIdentifier(ref.database ?? "public") + "." + dialect.quoteIdentifier(ref.name)
         )
         let rows = try await connection.queryAll(
             """
+            WITH RECURSIVE parts(id, kind) AS (
+                SELECT c.oid, c.relkind::text FROM pg_catalog.pg_class c WHERE c.oid = \(qualified)::regclass
+                UNION ALL
+                SELECT c.oid, c.relkind::text
+                FROM parts p
+                JOIN pg_catalog.pg_inherits i ON i.inhparent = p.id AND p.kind = 'p'
+                JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+            )
             SELECT
-                (SELECT n_live_tup FROM pg_stat_user_tables WHERE relid = \(qualified)::regclass),
-                pg_total_relation_size(\(qualified)::regclass),
-                obj_description(\(qualified)::regclass, 'pg_class')
+                (SELECT sum(pg_stat_get_live_tuples(p.id))::bigint FROM parts p WHERE p.kind IN ('r', 'm')),
+                (SELECT sum(pg_total_relation_size(p.id))::bigint FROM parts p),
+                obj_description(\(qualified)::regclass, 'pg_class'),
+                (SELECT CASE WHEN bool_or(p.kind = 'p') THEN count(*) FILTER (WHERE p.kind <> 'p') END FROM parts p)
             """
         )
         guard let row = rows.first else {
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
-        let rowCount: Int64? = if case .int(let n) = row[0] { n } else { nil }
+        let counted: Int64? = if case .int(let n) = row[0] { n } else { nil }
         let size: Int64? = if case .int(let n) = row[1] { n } else { nil }
         let comment: String? = if case .text(let c) = row[2] { c } else { nil }
-        return TableStats(estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment)
+        let partitions: Int64? = if case .int(let n) = row[3] { n } else { nil }
+        // Without a partition no row can be stored.
+        let rowCount = partitions == 0 ? 0 : counted
+        return TableStats(estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment, partitionCount: partitions)
     }
 
     public func ddl(of object: SchemaObject) async throws -> String {
@@ -443,6 +571,35 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
         }
     }
 
+    /// PostgreSQL records what the query of a view refers to as dependencies
+    /// of the view's `SELECT` rule, and shows them to every role
+    /// (https://www.postgresql.org/docs/16/catalog-pg-depend.html,
+    /// https://www.postgresql.org/docs/16/rules-views.html). Every view has that
+    /// rule, so a view a compatible server lists without one is left out
+    /// rather than reported as reading nothing.
+    public func viewSources(scope: SchemaScope) async throws -> [ViewSources] {
+        let rows = try await connection.queryAll(
+            """
+            SELECT DISTINCT n.nspname, c.relname, s.nspname, s.relname
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_rewrite r ON r.ev_class = c.oid AND r.ev_type = '1'
+            LEFT JOIN (
+                SELECT d.objid, sc.oid, sn.nspname, sc.relname
+                FROM pg_depend d
+                JOIN pg_class sc ON sc.oid = d.refobjid AND sc.relkind IN ('r', 'p', 'v', 'm', 'f')
+                JOIN pg_namespace sn ON sn.oid = sc.relnamespace
+                WHERE d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass
+            ) s ON s.objid = r.oid AND s.oid <> c.oid
+            WHERE c.relkind IN ('v', 'm') AND \(scopeFilter(scope))
+            """
+        )
+        return ViewSources.grouped(rows.compactMap { row in
+            guard let schema = row.text(0), let name = row.text(1) else { return nil }
+            return (TableRef(database: schema, name: name), row.text(3).map { TableRef(database: row.text(2), name: $0) })
+        })
+    }
+
     // MARK: - Whole keys
 
     /// `pg_catalog` hides nothing from a role: one without a privilege on
@@ -472,7 +629,12 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
     /// Whether the rows still match is not known from then on.
     public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
         let ownCopy = "(up.oid IS NULL OR up.conrelid <> con.conrelid)"
-        let ownKeys = "SELECT c.oid FROM pg_constraint c WHERE c.contype = 'f' AND c.conrelid IN (SELECT oid FROM asked)"
+        let ownKeys = "SELECT c.oid FROM pg_constraint c WHERE c.contype = 'f' AND c.conrelid = ANY (ARRAY(SELECT oid FROM asked))"
+        // An array is read once. Joined instead, a server that has not
+        // analyzed its catalog since the tables came looks for the keys again
+        // for every key it has: 18 s for 500 of 2,000 tables
+        // (PostgreSQL 16.16).
+        let isCandidate = "con.oid = ANY (ARRAY(SELECT oid FROM candidate))"
         let source: String, condition: String
         switch reach {
         case .touching(let tables):
@@ -487,14 +649,14 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
                 )
                 """
             condition = """
-                con.oid IN (SELECT oid FROM candidate)
+                \(isCandidate)
                   AND ((con.conrelid IN (SELECT oid FROM asked) AND \(ownCopy))
                        OR (con.confrelid IN (SELECT oid FROM asked) AND (up.oid IS NULL OR up.confrelid <> con.confrelid)))
                 """
         case .from(let tables):
             guard !tables.isEmpty else { return [] }
-            source = "WITH asked AS (\(oids(of: tables))), candidate AS (\(ownKeys) OFFSET 0)"
-            condition = "con.oid IN (SELECT oid FROM candidate) AND \(ownCopy)"
+            source = "WITH asked AS (\(oids(of: tables))), candidate AS (\(ownKeys))"
+            condition = "\(isCandidate) AND \(ownCopy)"
         case .inScope(let scope):
             source = ""
             condition = "con.conparentid = 0 AND \(scopeFilter(scope, namespace: "sn.nspname"))"
@@ -516,7 +678,9 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
                    ) END,
                    COALESCE((all_columns.value ->> 'conenforced')::boolean, TRUE) AND NOT switched_off.value,
                    CASE WHEN con.convalidated AND switched_off.value THEN NULL ELSE con.convalidated END,
-                   COALESCE((all_columns.value ->> 'conperiod')::boolean, FALSE)
+                   COALESCE((all_columns.value ->> 'conperiod')::boolean, FALSE),
+                   CASE WHEN con.confmatchtype = 'f' THEN 'MATCH FULL' END,
+                   CASE WHEN con.condeferred THEN 'DEFERRABLE INITIALLY DEFERRED' WHEN con.condeferrable THEN 'DEFERRABLE' END
             FROM pg_constraint con
             LEFT JOIN pg_constraint up ON up.oid = con.conparentid
             JOIN pg_class sc ON sc.oid = con.conrelid
@@ -543,7 +707,8 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
                 pairs: zip(columns, referenced).map { .init(column: $0, referencedColumn: $1) },
                 onDelete: Self.foreignKeyAction(row[7]), onDeleteColumns: try Self.names(row[9]),
                 onUpdate: Self.foreignKeyAction(row[8]),
-                isEnforced: row.flag(10), isValidated: row[11].isNull ? nil : row.flag(11), matchesPeriod: row.flag(12)
+                isEnforced: row.flag(10), isValidated: row[11].isNull ? nil : row.flag(11), matchesPeriod: row.flag(12),
+                match: row.text(13), attributes: row.text(14)
             )
         }
     }

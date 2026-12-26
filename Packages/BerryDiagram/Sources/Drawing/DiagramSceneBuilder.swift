@@ -67,6 +67,7 @@ extension DiagramScene {
         gridTitle = layout.unrelatedFrame.map { grid in
             Text(string: labels.noRelationships, role: .footnote, x: grid.minX, width: grid.width, middle: grid.minY + 12)
         }
+        badges = Self.badges(of: model, cards: cards, links: links)
     }
 }
 

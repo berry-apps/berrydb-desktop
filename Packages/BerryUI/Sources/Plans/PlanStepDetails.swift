@@ -144,6 +144,7 @@ struct PlanStepParts {
         "StatementText", "SeekPredicates", "Predicate", "HashKeysBuild", "HashKeysProbe", "BuildResidual", "ProbeResidual",
         "OuterSideJoinColumns", "InnerSideJoinColumns", "Residual", "OuterReferences", "OrderBy", "GroupBy",
         "PartitionColumns", "TopExpression", "SetPredicate", "Warnings",
+        "filter", "indexBounds", "keyPattern", "sortPattern", "transformBy",
     ]
 
     init(_ step: PlanStep) {
@@ -151,7 +152,7 @@ struct PlanStepParts {
         for attribute in step.attributes {
             if attribute.name == "Output" {
                 output = attribute.values
-            } else if Self.conditionNames.contains(attribute.name) {
+            } else if Self.conditionNames.contains(attribute.name) || attribute.name.hasPrefix("$") {
                 conditions.append(attribute)
             } else if !isShownAbove(attribute, of: step) {
                 others.append(attribute)
@@ -165,6 +166,8 @@ struct PlanStepParts {
         case "Node Type", "Parent Relationship", "Relation Name", "Schema": true
         case "operation", "table_name", "schema_name": true
         case "PhysicalOp", "LogicalOp", "EstimateRows", "EstimatedTotalSubtreeCost": true
+        case "stage", "nReturned", "docsExamined", "keysExamined", "executionTimeMillisEstimate": true
+        case _ where step.shardName != nil || step.facetName != nil: true
         case "Alias", "alias": step.object?.name == attribute.values.first
         default: false
         }
@@ -197,8 +200,14 @@ struct PlanStepFact: Identifiable, Equatable {
             add(basis == .time ? L("Part of the time") : L("Part of the cost"), numbers.shareText)
         }
         if let measured = step.measured {
-            add(L("Rows"), PlanNumberText.count(measured.rows))
-            add(L("Runs"), PlanNumberText.count(measured.runs))
+            if let examined = step.examined {
+                add(L("Documents examined"), examined.documents.map { PlanNumberText.count($0) })
+                add(L("Index keys examined"), examined.keys.map { PlanNumberText.count($0) })
+                add(L("Returned"), PlanNumberText.count(measured.rows))
+            } else {
+                add(L("Rows"), PlanNumberText.count(measured.rows))
+                add(L("Runs"), PlanNumberText.count(measured.runs))
+            }
             add(isLeaf ? L("Time") : L("Time with the steps below"), measured.time.map { PlanNumberText.time($0) })
         }
         if let estimate = step.estimate {

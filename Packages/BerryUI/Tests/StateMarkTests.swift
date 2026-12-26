@@ -21,6 +21,20 @@ struct StateMarkTests {
         #expect(states.map { StatusMark($0) } == [.succeeded, .failed, .stopped, .stopped, .uncertain, .failed])
     }
 
+    /// A write whose answer was lost was not stopped, and its error says that
+    /// the outcome is open.
+    @Test func theHistorySaysStoppedOnlyOfAStoppedStatement() {
+        func entry(_ status: ExecutedStatement.Status, error: String?) -> QueryHistoryEntry {
+            QueryHistoryEntry(
+                profileID: nil, sql: "UPDATE t SET a = 1", startedAt: Date(timeIntervalSince1970: 0), durationMS: 1,
+                status: status.rawValue, errorMessage: error
+            )
+        }
+        #expect(HistoryView.note(on: entry(.unconfirmed, error: nil)) == stopNote(.unconfirmed))
+        #expect(HistoryView.note(on: entry(.unconfirmed, error: "The outcome is not known.")) == nil)
+        #expect(HistoryView.note(on: entry(.failed, error: "no")) == nil)
+    }
+
     // MARK: Contrast
 
     /// Every second row of a dark table is a transparent white on the window.

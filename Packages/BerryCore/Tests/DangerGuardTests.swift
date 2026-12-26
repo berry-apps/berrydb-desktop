@@ -643,7 +643,6 @@ struct DangerGuardTests {
                 statements += [activity.access, activity.limited?.sql].compactMap { $0 } + activity.progress
                 statements += activity.lockWaits.flatMap(\.statements)
             }
-            if let sql = dialect.listUsersSQL() { statements.append(sql) }
             for sql in statements {
                 #expect(classify(sql, isProduction: true, driver: driver) == .safe, "\(driver): \(sql)")
             }

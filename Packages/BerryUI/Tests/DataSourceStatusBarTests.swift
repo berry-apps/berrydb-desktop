@@ -71,10 +71,10 @@ struct DataSourceStatusBarTests {
         let page = DataSourceStats(itemsReturned: 500, duration: .zero, nextPageToken: "next")
         let search = DataSourceStats(itemsReturned: 10, duration: .zero, isCutShort: true)
         let vietnamese = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
-        for (stats, isBrowsing, advice) in [(page, true, "query tab"), (page, false, "Narrow"), (search, false, "\"size\"")] {
-            let text = DataSourceStatusBar.wayToTheOthers(stats, isBrowsing: isBrowsing, bundle: try ExternalToolFixture.english())
+        for (stats, advice) in [(page, "Narrow"), (search, "\"size\"")] {
+            let text = DataSourceStatusBar.wayToTheOthers(stats, bundle: try ExternalToolFixture.english())
             #expect(text.contains(advice))
-            #expect(DataSourceStatusBar.wayToTheOthers(stats, isBrowsing: isBrowsing, bundle: vietnamese) != text)
+            #expect(DataSourceStatusBar.wayToTheOthers(stats, bundle: vietnamese) != text)
         }
     }
 }

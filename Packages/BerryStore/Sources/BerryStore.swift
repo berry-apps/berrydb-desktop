@@ -122,6 +122,8 @@ public final class BerryStore: Sendable {
         } catch {
             throw Self.openError(afterFailedMigration: error, migrator: migrator, in: writer)
         }
+        // What is left when this fails is deleted at the next opening.
+        try? writer.writeWithoutTransaction { try Self.deleteOrphanedSchemaRows($0) }
         Self.eraseMaskedPasswords(in: writer, isNew: isNew)
     }
 
@@ -1213,6 +1215,19 @@ public final class BerryStore: Sendable {
                 t.column("updatedAt", .datetime).notNull()
             }
         }
+        migrator.registerMigration("v50-schema-object-rules") { db in
+            // Beside `schema_object` rather than in it, see
+            // `BerryStore+SchemaRules.swift`. The key is that of a current
+            // object.
+            try db.create(table: "schema_object_rules") { t in
+                t.column("profileID", .blob).notNull()
+                t.column("database", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("rules", .blob).notNull()
+                t.primaryKey(["profileID", "database", "name", "kind"])
+            }
+        }
         migrator.registerMigration("v53-query-replay-kept-plan") { db in
             // The plan as the server sent it, which `planJSON` is not, so
             // that it can be read again and compared. Older saves have none.
@@ -1222,11 +1237,119 @@ public final class BerryStore: Sendable {
                 t.add(column: "isPlanOnly", .boolean).notNull().defaults(to: false)
             }
         }
+        migrator.registerMigration("v60-schema-keys-and-view-sources") { db in
+            // A relation row is one column pair. `keyID` tells which pairs
+            // form one foreign key and `position` their order in it. Rows
+            // written before are grouped by constraint name until the next
+            // pass reads their keys; see `SchemaRelationRecord.keyID`.
+            try db.alter(table: "schema_relation") { t in
+                t.add(column: "keyID", .text).notNull().defaults(to: "")
+                t.add(column: "position", .integer).notNull().defaults(to: 0)
+            }
+            try db.execute(sql: "UPDATE schema_relation SET keyID = 'name:' || constraintName WHERE constraintName IS NOT NULL")
+            // Two keys can share a pair, as `tenant_id` does in a schema
+            // where every key starts with it, so the key is part of what makes
+            // a current row unique. `position` is there only so that the graph
+            // of the tables is read from this index alone.
+            try db.execute(sql: "DROP INDEX schema_relation_current")
+            try db.execute(sql: """
+                CREATE UNIQUE INDEX schema_relation_current ON schema_relation
+                    (profileID, srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn, keyID, position)
+                    WHERE removedAt IS NULL
+                """)
+            // What each view reads, as the last pass found it. A view without
+            // a row is one whose sources are not known, which is not the same
+            // as a view that reads nothing.
+            try db.create(table: "schema_view_sources", options: .withoutRowID) { t in
+                t.column("profileID", .blob).notNull()
+                t.column("database", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("sources", .text).notNull()
+                t.primaryKey(["profileID", "database", "name"])
+            }
+            // An unchanged catalog would otherwise end the next pass at its
+            // version token, before it reads the keys and the sources.
+            try db.execute(sql: "UPDATE schema_graph_state SET versionToken = NULL")
+        }
+        migrator.registerMigration("v61-statement-database") { db in
+            try db.alter(table: "query_history") { t in t.add(column: "databaseName", .text) }
+            try db.alter(table: "query_replay") { t in
+                t.add(column: "databaseName", .text)
+                t.add(column: "isDatabaseKnown", .boolean)
+            }
+        }
+        migrator.registerMigration("v62-schema-rules-history") { db in
+            // The rules of one object before and after a change, whole and
+            // compressed. An object whose rules were read for the first time
+            // has no row: they may have been there for years.
+            try db.create(table: "schema_rules_change") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("profileID", .blob).notNull()
+                t.column("changeID", .integer).notNull()
+                t.column("database", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("before", .blob).notNull()
+                t.column("after", .blob).notNull()
+                // False when the change counts the same thing already, as a
+                // new version of the object or as a foreign key.
+                t.column("isCounted", .boolean).notNull()
+            }
+            try db.execute(sql: "CREATE INDEX schema_rules_change_entries ON schema_rules_change (profileID, changeID)")
+            try db.execute(sql: """
+                CREATE INDEX schema_rules_change_object ON schema_rules_change (profileID, database, name, kind, changeID)
+                """)
+            try db.alter(table: "schema_change") { t in t.add(column: "rulesChanged", .integer).notNull().defaults(to: 0) }
+            // Set while the rules are those of the version before, kept to be
+            // compared with the ones that are read next.
+            try db.alter(table: "schema_object_rules") { t in
+                t.add(column: "isOutdated", .boolean).notNull().defaults(to: false)
+            }
+            try db.alter(table: "schema_graph_state") { t in t.add(column: "rulesFrom", .datetime) }
+        }
+        migrator.registerMigration("v63-schema-change-origins") { db in
+            try db.alter(table: "query_history") { t in
+                t.add(column: "sessionID", .blob)
+                t.add(column: "transactionState", .text)
+                t.add(column: "settledAt", .datetime)
+            }
+            // The statements of one connection in a period. The duration is
+            // there to find those that began before it and ran into it.
+            try db.execute(sql: """
+                CREATE INDEX query_history_period ON query_history (profileID, startedAt, durationMS)
+                """)
+            // Holds only the statements of transactions that have not ended.
+            try db.execute(sql: """
+                CREATE INDEX query_history_open ON query_history (sessionID) WHERE transactionState = 'open'
+                """)
+            try db.alter(table: "schema_change") { t in
+                t.add(column: "previousCheckAt", .datetime)
+                t.add(column: "finishedAt", .datetime)
+            }
+            try db.alter(table: "schema_graph_state") { t in
+                t.add(column: "historyFrom", .datetime)
+                t.add(column: "rulesCheckedAt", .datetime)
+            }
+            // An entry of an earlier version does not say whether it was
+            // saved, or where it ran.
+            try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ?", arguments: [Date()])
+        }
         migrator.registerMigration("v70-editor-session-row-limit") { db in
             // A restored tab keeps the row limit it had. Without it, a tab
             // with a limit of its own would take the default of new tabs.
             try db.alter(table: "editor_session") { t in
                 t.add(column: "rowLimit", .integer)
+            }
+        }
+        migrator.registerMigration("v100-reference-columns", migrate: createReferenceColumns)
+        migrator.registerMigration("v230-schema-comparison") { db in
+            try db.create(table: "schema_comparison") { t in
+                t.primaryKey("id", .blob)
+                t.column("name", .text).notNull()
+                t.column("sourceProfileID", .blob).notNull().indexed().references("connection_profile", onDelete: .cascade)
+                t.column("targetProfileID", .blob).notNull().indexed().references("connection_profile", onDelete: .cascade)
+                t.column("settingsJSON", .text).notNull()
+                t.column("updatedAt", .datetime).notNull()
             }
         }
         return migrator
@@ -2024,8 +2147,112 @@ public final class BerryStore: Sendable {
     }
 
     public func clearHistory() throws {
-        _ = try write { db in
+        try write { db in
             try QueryHistoryEntry.deleteAll(db)
+            try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ?", arguments: [Date()])
+        }
+    }
+
+    /// Records that statements of the profile ran up to now that are not in
+    /// its history. With `goesOn` more of them can follow without the app,
+    /// which then counts them for a day, or until this is called again.
+    public func noteHistoryGap(profileID: UUID, goesOn: Bool = false) throws {
+        let end = goesOn ? Date().addingTimeInterval(Self.unknownEndReach) : Date()
+        try write { db in
+            try db.execute(
+                sql: "UPDATE schema_graph_state SET historyFrom = ? WHERE profileID = ?", arguments: [end, profileID]
+            )
+        }
+    }
+
+    /// Records how the open transaction of a session ended for the
+    /// statements that ran in it. One that lost its connection ran in none
+    /// that the session can still end.
+    public func endTransaction(sessionID: UUID, isSaved: Bool, at end: Date = Date()) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE query_history INDEXED BY query_history_open SET transactionState = ?, settledAt = ?
+                WHERE sessionID = ? AND transactionState = 'open' AND status != 'failed'
+                """, arguments: [isSaved ? "saved" : "undone", end, sessionID])
+        }
+    }
+
+    /// Records that a part of the open transaction of a session was undone, or
+    /// that all of it was saved or undone and nothing tells which. What became
+    /// of its statements is not known, also once the rest of it is saved.
+    public func leaveTransactionUnsettled(sessionID: UUID, at rollback: Date = Date()) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE query_history INDEXED BY query_history_open SET transactionState = NULL, settledAt = ?
+                WHERE sessionID = ? AND transactionState = 'open' AND status != 'failed'
+                """, arguments: [rollback, sessionID])
+        }
+    }
+
+    /// How long before a period a statement is looked for whose end is not
+    /// known (`QueryHistoryEntry.hasUnknownEnd`), or whose transaction ended
+    /// later than it did. The server goes on with the first until it notices
+    /// that nobody waits, and an index of a large table can take hours.
+    static let unknownEndReach: TimeInterval = 86_400
+
+    /// The columns of the index come first in each condition, so that the row
+    /// of an old entry is not read.
+    static let statementsSQL = """
+        SELECT * FROM query_history INDEXED BY query_history_period
+        WHERE profileID = ?1 AND startedAt <= ?2
+          AND (startedAt >= ?3 OR durationMS >= (julianday(?3) - julianday(startedAt)) * 86400000 - 1
+            OR startedAt >= ?4 AND (status = 'unconfirmed' OR transactionState = 'open'
+              OR settledAt >= ?3 OR transactionState IS NULL AND settledAt IS NOT NULL))
+          AND status IN ('success', 'unconfirmed', 'failed') AND transactionState IS NOT 'undone'
+        ORDER BY startedAt, id
+        """
+
+    /// The statements that were sent and had not ended before `start` nor
+    /// began after `end`, oldest first, without those that were undone. One
+    /// that failed is among them, since it can have done a part. One that
+    /// began up to a day before is also given when its end is not known, or
+    /// when its transaction had not ended before `start`.
+    /// `isComplete` says whether the history holds all that was logged since
+    /// `start`: it is cleared by the user, and it keeps a limited number.
+    public func statements(
+        profileID: UUID, from start: Date?, through end: Date
+    ) throws -> (entries: [QueryHistoryEntry], isComplete: Bool) {
+        try read { db in
+            let first = start ?? .distantPast
+            let entries = try QueryHistoryEntry.fetchAll(
+                db, sql: Self.statementsSQL, arguments: [profileID, end, first, first.addingTimeInterval(-Self.unknownEndReach)]
+            )
+            let kept = try Row.fetchOne(db, sql: """
+                SELECT COUNT(*) AS count, MIN(startedAt) AS oldest FROM query_history INDEXED BY query_history_period
+                WHERE profileID = ?
+                """, arguments: [profileID])
+            let count: Int = kept?["count"] ?? 0
+            let oldest: Date? = count >= Self.historyCapPerProfile ? kept?["oldest"] : nil
+            let from = try Date.fetchOne(
+                db, sql: "SELECT historyFrom FROM schema_graph_state WHERE profileID = ?", arguments: [profileID]
+            )
+            guard let start else { return (entries, false) }
+            let limits = [from, oldest].compactMap { $0 }
+            return (
+                entries.filter { $0.canShow(since: start) },
+                limits.allSatisfy { $0 <= start }
+            )
+        }
+    }
+
+    /// A page of the history, newest first, that holds the entry `id` with
+    /// up to `newer` entries after it. Nil once the entry is gone.
+    public func history(around id: UUID, newer: Int = 10, limit: Int = 200) throws -> [QueryHistoryEntry]? {
+        try read { db in
+            guard let entry = try QueryHistoryEntry.fetchOne(db, key: id) else { return nil }
+            let ofProfile = "SELECT * FROM query_history INDEXED BY query_history_period WHERE profileID IS ?"
+            let last = try QueryHistoryEntry.fetchAll(
+                db, sql: ofProfile + " AND startedAt > ? ORDER BY startedAt LIMIT ?", arguments: [entry.profileID, entry.startedAt, newer]
+            ).last ?? entry
+            return try QueryHistoryEntry.fetchAll(
+                db, sql: ofProfile + " AND startedAt <= ? ORDER BY startedAt DESC, id DESC LIMIT ?",
+                arguments: [entry.profileID, last.startedAt, limit]
+            )
         }
     }
 

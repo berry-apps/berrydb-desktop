@@ -74,6 +74,20 @@ struct ResultEditStateTests {
         }
     }
 
+    /// A place without a value reads as NULL on SQLite, which finds no row.
+    @Test func theRowsAreReadAgainWithTheValuesOfTheRun() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let one = TypedParameter(name: ":id", type: .integer, value: .int(1))
+            let result = await fixture.openEditorResult("SELECT * FROM t WHERE id > :id ORDER BY id", parameters: [one])
+            #expect(result.buffer.rows.count == 2)
+            result.editing.pasteRows("\tadded")
+            await result.editing.save(on: fixture.session)
+            #expect(result.buffer.rows.map(\.first) == [.int(2), .int(3), .int(4)])
+            #expect(result.buffer.rows.last == [.int(4), .text("added"), .text("new")])
+            #expect(result.buffer.appendError == nil)
+        }
+    }
+
     @Test func rowsWithoutAKeyShowWhatWasSentAndSaySo() async throws {
         try await SQLiteGridFixture.with(["CREATE TABLE t (a TEXT, b TEXT DEFAULT 'x')", "INSERT INTO t VALUES ('1', '2')"]) {
             let (editing, buffer) = await $0.openResult("SELECT * FROM t")

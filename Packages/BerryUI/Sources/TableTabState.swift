@@ -51,6 +51,16 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
         staging.open(ChangeSet(table: object.ref, pkColumns: []), pkColumns: [], buffer: buffer)
     }
 
+    /// The tab of `state` for a table that has another name now, with the same
+    /// filter and order. `sortColumn` is what the column it is ordered by is
+    /// called now, nil when that is gone.
+    convenience init(following state: TableTabState, as object: SchemaObject, sortColumn: String?) {
+        self.init(object: object)
+        filterClause = state.filterClause
+        self.sortColumn = sortColumn
+        sortAscending = state.sortAscending
+    }
+
     // MARK: - Loading
 
     /// Where the table's columns are read, once `load` was called.
@@ -201,6 +211,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// and an extra read does no harm.
     func transactionRolledBack(session: Session) {
         guard awaitsCommit || isApplying else { return }
+        staging.forgetLastSave()
         awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
         readOnceNothingIsStaged(session: session)
     }
@@ -274,9 +285,31 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// Opens the SQL of the staged edits for review. Nothing runs before the
     /// sheet's Commit.
     func openReview(session: Session) {
-        staging.openReview(on: session, readAgain: { [weak self] in self?.everyRow(session: session, run: $0) }, onSaved: { [weak self] in
-            self?.awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
-        }, onEnded: { [weak self] in self?.payOwedRead() })
+        guard canReview else { return }
+        staging.openReview(
+            on: session, facts: undoFacts(),
+            readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
+            onSaved: { [weak self] in self?.noteOpenTransaction(session) }, onEnded: { [weak self] in self?.payOwedRead() }
+        )
+    }
+
+    /// Opens the statements that take the last save back.
+    @discardableResult
+    func openUndo(session: Session) -> Task<Void, Never>? {
+        guard staging.canUndoSave else { return nil }
+        return staging.openUndo(
+            on: session, facts: undoFacts, readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
+            onSaved: { [weak self] in self?.noteOpenTransaction(session) }, onEnded: { [weak self] in self?.payOwedRead() }
+        )
+    }
+
+    /// Reads them each time it is called.
+    private var undoFacts: @MainActor () -> Task<UndoFacts?, Never> {
+        return { [catalog, table = object.ref] in Task { await catalog?.undoFacts(of: table) } }
+    }
+
+    private func noteOpenTransaction(_ session: Session) {
+        awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
     }
 
     /// The table read again as it was loaded, at least as many rows as are

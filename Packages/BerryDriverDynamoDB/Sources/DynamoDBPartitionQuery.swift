@@ -167,6 +167,28 @@ enum DynamoDBPartitionQueryRequest {
         )
     }
 
+    /// The key schema with the counts and sizes a `DescribeTable` `Table`
+    /// object has for the table and each index.
+    static func tableDetails(describedTable table: [String: Any], name: String) throws -> DynamoDBTableDetails {
+        func size(of entry: [String: Any], bytes: String) -> DynamoDBTableDetails.Size? {
+            guard let count = entry["ItemCount"] as? Int64, let size = entry[bytes] as? Int64 else { return nil }
+            return DynamoDBTableDetails.Size(itemCount: count, bytes: size)
+        }
+        var indexSizes: [String: DynamoDBTableDetails.Size] = [:]
+        var globalIndexes: Set<String> = []
+        for list in ["GlobalSecondaryIndexes", "LocalSecondaryIndexes"] {
+            for index in table[list] as? [[String: Any]] ?? [] {
+                guard let indexName = index["IndexName"] as? String else { continue }
+                indexSizes[indexName] = size(of: index, bytes: "IndexSizeBytes")
+                if list == "GlobalSecondaryIndexes" { globalIndexes.insert(indexName) }
+            }
+        }
+        return DynamoDBTableDetails(
+            keys: try keySchema(describedTable: table, name: name), size: size(of: table, bytes: "TableSizeBytes"),
+            indexSizes: indexSizes, globalIndexes: globalIndexes
+        )
+    }
+
     /// Reads one `Query` response. `ScannedCount` and `CapacityUnits` are
     /// optional in the response, so a missing count reads as 0 and missing
     /// capacity as nil rather than failing the page.

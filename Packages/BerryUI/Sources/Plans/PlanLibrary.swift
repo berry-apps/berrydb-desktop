@@ -51,7 +51,12 @@ struct PlanLibrary {
     }
 
     /// Saves a plan whose statement did not run in the tab.
-    func save(_ plan: KeptPlan, isMeasured: Bool, milliseconds: Double?, note: String?) -> ReplaySaveOutcome {
+    /// `holdsParameterValues` is for one that the server made with values for
+    /// parameters, which are never stored.
+    func save(
+        _ plan: KeptPlan, isMeasured: Bool, milliseconds: Double?, note: String?, holdsParameterValues: Bool = false
+    ) -> ReplaySaveOutcome {
+        guard !holdsParameterValues else { return .notSaved(.parameterValues) }
         guard maySave else { return .notSaved(.featureUnavailable) }
         guard let profileID else { return .notSaved(.noProfile) }
         guard let store else { return .notSaved(.noStore) }

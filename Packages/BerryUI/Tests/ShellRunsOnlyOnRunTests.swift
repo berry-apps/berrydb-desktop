@@ -151,7 +151,7 @@ struct ShellRunsOnlyOnRunTests {
         }
         try await showTwice(CollectionTabView(
             state: state, session: vm.dataSourceSession,
-            onWrite: { await vm.applyDataSourceWrites($0) }
+            onWrite: { await vm.applyDataSourceWrites($0, presenter: $1) }
         ))
         #expect(state.buffer.itemCount == 1)
         #expect(connection.queries == 1)

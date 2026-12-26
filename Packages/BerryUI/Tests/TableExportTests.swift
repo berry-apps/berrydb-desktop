@@ -115,6 +115,33 @@ struct TableExportTests {
         await session.connection.close()
     }
 
+    /// The values of a MySQL TIMESTAMP column depend on the session, so the
+    /// table is read again in UTC and the file says so. The rows of the grid
+    /// stay in the time zone they were read in, and so does their file.
+    @Test func aTableIsReadAgainInAZoneOfTheExport() async throws {
+        let fixture = RowExportFixture(driver: .mysql, replies: [Self.people])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.setFilterAndReload("id > 1", session: fixture.session)
+        await state.buffer.waitUntilFinished()
+        let definition = SQLExportSheet.Definition(ddl: "CREATE TABLE here;", rules: TableInsertRules(
+            opening: ["SET HERE;"], closing: ["SET BACK;"], wholeTable: .init(
+                columns: "id, utc(at) AS at", opening: ["SET UTC;"], closing: ["SET BACK FROM UTC;"], createTable: "CREATE TABLE utc"
+            )
+        ))
+
+        let whole = definition.forWholeTable(state.exportSource(session: fixture.session))
+        #expect(whole.source.query?.sql == "SELECT id, utc(at) AS at FROM \"people\" WHERE id > 1")
+        #expect(whole.definition.rules.opening == ["SET UTC;"] && whole.definition.rules.closing == ["SET BACK FROM UTC;"])
+        #expect(whole.definition.ddl == "CREATE TABLE utc;")
+
+        let loaded = definition.forWholeTable(state.exportSource(session: nil))
+        #expect(loaded.source.query == nil && loaded.definition.rules.opening == ["SET HERE;"])
+        #expect(loaded.definition.ddl == "CREATE TABLE here;")
+        let plain = SQLExportSheet.Definition().forWholeTable(state.exportSource(session: fixture.session))
+        #expect(plain.source.query?.sql == "SELECT * FROM \"people\" WHERE id > 1")
+    }
+
     @Test func exportIsNotRecordedInHistory() async throws {
         let fixture = RowExportFixture(recordHistory: true, replies: [Self.people])
         defer { fixture.removeFile() }
@@ -142,6 +169,36 @@ struct TableExportTests {
         #expect(outcome == .finished(rowCount: 2))
         #expect(try fixture.fileText() == "id,name\n1,An\n2,Binh\n")
         #expect(fixture.connection.statements.count == 1)
+    }
+
+    /// A row that was saved after `SET time_zone` is in another zone than the
+    /// others, and the file would name one for all.
+    @Test func rowsOfTwoTimeZonesAreNotExportedAsSQL() async throws {
+        let fixture = RowExportFixture()
+        defer { fixture.removeFile() }
+        var stats = QueryStats(rowsAffected: nil, duration: .zero)
+        stats.timestampZones = ["Europe/Berlin"]
+        let end = stats, columns = [ColumnMeta(name: "id", declaredType: "")]
+        let state = tab()
+        state.buffer.consume(AsyncThrowingStream { continuation in
+            continuation.yield(.columns(columns))
+            continuation.yield(.rows([[.int(1)]]))
+            continuation.yield(.complete(end))
+            continuation.finish()
+        })
+        await state.buffer.waitUntilFinished()
+        var rules = TableInsertRules()
+        rules.opening = ["SET SESSION time_zone = 'Europe/Berlin';"]
+        let table = TableRef(name: "visits"), source = state.exportSource(session: nil)
+        let format = ExportFormat.sqlInsert(table: table, dialect: TestSQLDialect(), rules: rules)
+
+        #expect(await fixture.export(source, format: format) == .finished(rowCount: 1))
+        fixture.removeFile()
+        state.buffer.merge(changed: [0: [.int(2)]], removed: [], added: [], readIn: ["Asia/Tokyo"])
+        #expect(await fixture.export(source, format: format) == .failed(MixedTimeZonesError().localizedDescription))
+        #expect(!fixture.fileExists)
+        let withoutTimes = ExportFormat.sqlInsert(table: table, dialect: TestSQLDialect())
+        #expect(await fixture.export(source, format: withoutTimes) == .finished(rowCount: 1))
     }
 
     /// The filter is text the user wrote, and it can carry a second

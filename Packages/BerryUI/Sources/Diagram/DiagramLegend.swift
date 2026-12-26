@@ -15,7 +15,13 @@ struct DiagramLegend: View {
                     row(L("The column may be NULL")) { Text(verbatim: "text?").font(.system(size: 11, design: .monospaced)) }
                     Divider()
                 }
+                if symbol == .missingTable { Divider() }
             }
+            Divider()
+            Text(L("Drag from either end of a column to another column to make a foreign key."))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 260, alignment: .leading)
         }
         .font(.callout)
         .padding(12)
@@ -48,6 +54,9 @@ struct DiagramLegend: View {
         case .notEnforced: L("Key the database does not enforce")
         case .likely: L("Likely relationship that no foreign key declares")
         case .missingTable: L("Table not on the diagram, click to add")
+        case .added: L("New, not applied yet")
+        case .changed: L("Changed, not applied yet")
+        case .removed: L("To be removed, not applied yet")
         }
     }
 }

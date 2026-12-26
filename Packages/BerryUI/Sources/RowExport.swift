@@ -9,6 +9,8 @@ import Observation
 struct ExportQuery: Sendable {
     let sql: String
     let session: Session
+    /// The values the loaded rows were read with.
+    var parameters: [TypedParameter] = []
 
     /// DynamoDB bills what it reads, and a SELECT whose WHERE clause does not
     /// name a partition key reads the whole table
@@ -17,6 +19,14 @@ struct ExportQuery: Sendable {
     /// application's own.
     var needsBilledReadConfirmation: Bool {
         session.isProduction && session.config.driver == .dynamodb
+    }
+
+    /// The same rows with `columns` in the place of `*`. Nil for a statement
+    /// that `SQLDialect.select` did not write.
+    func reading(_ columns: String) -> ExportQuery? {
+        let start = "SELECT * FROM "
+        guard sql.hasPrefix(start) else { return nil }
+        return ExportQuery(sql: "SELECT \(columns) FROM " + sql.dropFirst(start.count), session: session, parameters: parameters)
     }
 }
 
@@ -53,6 +63,16 @@ struct ExportSource {
     func rows(everyRow: Bool) -> ExportRows {
         if everyRow, let query { return .every(query) }
         return .loaded(buffer)
+    }
+
+    /// The same source, which reads the table with `columns` when it reads it
+    /// again. Nil where it cannot.
+    func reading(_ columns: String) -> ExportSource? {
+        guard let query = query?.reading(columns) else { return nil }
+        return ExportSource(
+            kind: kind, buffer: buffer, query: query, loadedRowsOnlyReason: loadedRowsOnlyReason,
+            offersEveryRowFirst: offersEveryRowFirst, sheetName: sheetName
+        )
     }
 }
 
@@ -112,7 +132,7 @@ extension EditorResult {
             reason = L("This result did not come from the current connection, so only the loaded rows can be exported.")
         }
         let query = reason == nil ? session.map {
-            ExportQuery(sql: sql, session: $0.requiring(database: buffer.stats?.database))
+            ExportQuery(sql: sql, session: $0.requiring(database: buffer.stats?.database), parameters: parameters)
         } : nil
         return ExportSource(
             kind: .statement, buffer: buffer, query: query, loadedRowsOnlyReason: reason,
@@ -151,6 +171,14 @@ extension WorkbookExportError {
 struct ExportDestination {
     let url: URL
     let format: ExportFormat
+}
+
+/// Some rows were loaded or saved after `SET time_zone`. An SQL file names one
+/// time zone for all of its times.
+struct MixedTimeZonesError: LocalizedError {
+    var errorDescription: String? {
+        L("Nothing was exported: the rows shown may come from more than one time zone, and an SQL file can name only one. Reload the rows and export them again.")
+    }
 }
 
 /// One export at a time, with its progress and a way to stop it.
@@ -217,13 +245,19 @@ final class ExportRun {
     private func write(_ rows: ExportRows, to destination: ExportDestination) async throws -> ExportOutcome {
         switch rows {
         case .loaded(let buffer):
+            // Only a table with a TIMESTAMP has an opening that names its zone.
+            if case .sqlInsert(_, _, _, _, let rules) = destination.format, !rules.opening.isEmpty, buffer.timestampZones.count > 1 {
+                throw MixedTimeZonesError()
+            }
             return try await ExportEngine.outcome(
                 ofExporting: buffer.columns, rows: buffer.rows, to: destination.url, format: destination.format
             )
         case .every(let query):
             if query.needsBilledReadConfirmation, await !confirmBilledRead(query) { throw CancellationError() }
             return try await ExportEngine.outcome(
-                ofExporting: QueryService.execute(query.sql, on: query.session, autoLimit: nil, recordHistory: false),
+                ofExporting: QueryService.execute(
+                    query.sql, on: query.session, autoLimit: nil, recordHistory: false, parameters: query.parameters
+                ),
                 to: destination.url, format: destination.format,
                 onProgress: { rowCount in
                     Task { @MainActor in self.report(rowCount) }

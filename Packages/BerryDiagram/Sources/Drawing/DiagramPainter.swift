@@ -87,7 +87,10 @@ private struct Drawing<Surface: DrawingSurface> {
         // Of all cards and not of those in the clip, or the choice would
         // change with what is scrolled into view.
         let names = closeness == .names ? NameLabel.labels(of: scene, zoom: zoom, texts: texts) : []
-        defer { drawNotes() }
+        defer {
+            drawBadges()
+            drawNotes()
+        }
         drawAreas()
         guard let chosen = highlight.chosen else {
             draw(scene.trunks, palette.line, width: DiagramMetrics.lineWidth)
@@ -150,6 +153,23 @@ private struct Drawing<Surface: DrawingSurface> {
         context.setFillColor(palette.text.cgColor)
         fill(underlines.map(grid.rect))
         ink.draw(in: context, grid)
+    }
+
+    /// Above the cards and the lines, and as bright beside a selection: a plan
+    /// is carried out whatever is selected.
+    private func drawBadges() {
+        let isFar = closeness == .names
+        // As large on the screen from far away as it is from near.
+        let radius = DiagramScene.Badge.diameter / 2 * (isFar ? 1 / zoom : 1)
+        let near = clip.insetBy(dx: -1.5 * radius, dy: -1.5 * radius)
+        for badge in scene.badges {
+            guard let place = isFar ? badge.corner : badge.place, near.contains(place) else { continue }
+            draw(badge.mark, at: place, radius: radius)
+        }
+    }
+
+    func draw(_ mark: DiagramMark, at place: CGPoint, radius: CGFloat = DiagramScene.Badge.diameter / 2) {
+        MarkSymbols.draw(mark, on: context, at: place, radius: radius, palette: palette)
     }
 
     private func box(_ frame: CGRect, radius: CGFloat, _ ground: DiagramColor, _ border: DiagramColor, isSelected: Bool) {
@@ -663,6 +683,8 @@ private final class PageOutlines {
 /// What a legend explains.
 public enum DiagramSymbol: CaseIterable, Sendable {
     case primaryKey, foreignKey, primaryAndForeignKey, exactlyOne, zeroOrOne, zeroOrMany, notEnforced, likely, missingTable
+    /// What is planned and not carried out.
+    case added, changed, removed
 }
 
 extension DiagramPainter {
@@ -704,6 +726,9 @@ extension DiagramPainter {
         case .missingTable:
             KeySymbols.addPlus(to: context, at: CGPoint(x: 31, y: middle))
             drawing.strokeSymbol()
+        case .added: drawing.draw(.added, at: CGPoint(x: 22, y: middle))
+        case .changed: drawing.draw(.changed, at: CGPoint(x: 22, y: middle))
+        case .removed: drawing.draw(.removed, at: CGPoint(x: 22, y: middle))
         }
     }
 }

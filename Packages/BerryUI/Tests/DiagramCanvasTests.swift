@@ -2,6 +2,7 @@ import AppKit
 import BerryDriverKit
 import Testing
 
+@testable import BerryCore
 @testable import BerryDiagram
 @testable import BerryUI
 
@@ -140,14 +141,17 @@ struct DiagramCanvasTests {
         #expect(abs(later.scroll.magnification - sized.scroll.magnification) < 0.01)
     }
 
-    @Test func aNarrowCanvasHasNoRoomForAMap() throws {
+    @Test func aSmallCanvasHasNoRoomForAMap() throws {
         let canvas = Canvas(size: CGSize(width: 480, height: 400)), controls = DiagramCanvasControls()
         controls.view = canvas.scroll
         controls.updateVisible()
-        #expect(controls.isNarrow)
+        #expect(controls.isSmall)
         canvas.scroll.setFrameSize(CGSize(width: 900, height: 400))
         controls.updateVisible()
-        #expect(!controls.isNarrow)
+        #expect(!controls.isSmall)
+        canvas.scroll.setFrameSize(CGSize(width: 900, height: 200))
+        controls.updateVisible()
+        #expect(controls.isSmall)
     }
 
     // MARK: Moving
@@ -196,7 +200,8 @@ struct DiagramCanvasTests {
         // SwiftUI makes the view first and gives it its size later.
         let again = Canvas(size: CGSize(width: 700, height: 460))
         again.scroll.setFrameSize(.zero)
-        again.scroll.show(drawing, restoring: try #require(left))
+        try #require(left != nil)
+        again.scroll.show(drawing, restoring: left)
         again.scroll.setFrameSize(CGSize(width: 700, height: 460))
         #expect(again.scroll.magnification == 1.5)
         #expect(isClose(again.visible.midX, visible.midX))
@@ -583,6 +588,101 @@ struct DiagramCanvasTests {
         // It fills the pane: beside the pointer all the same.
         #expect(origin(CGPoint(x: 100, y: 100), CGRect(x: 0, y: 0, width: 400, height: 300), CGSize(width: 400, height: 300))
             == CGPoint(x: 108, y: 120))
+    }
+
+    // MARK: Changing the tables
+
+    /// What a canvas asks for, in the order it did.
+    private final class Asked {
+        var commands: [DiagramSchemaCommand] = []
+    }
+
+    private func editing(_ asked: Asked, refusal: String? = nil, edits: SchemaEdits? = nil) -> DiagramSchemaEditing {
+        let server = Server(tables: Server.shopTables, keys: Server.shopKeys)
+        let loader = DiagramLoader(
+            .table(Server.object("orders")), session: server.session(), reader: DiagramReader(connections: Server.connections())
+        )
+        let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName())
+        return DiagramSchemaEditing(perform: { asked.commands.append($0) }, refusal: refusal, steps: DiagramUndo(state: state, edits: edits))
+    }
+
+    /// A table is dropped by a command of its own, which says so.
+    @Test func everyChangeOfATableIsInItsMenu() throws {
+        let (canvas, _) = try shopCanvas(), asked = Asked()
+        let view = canvas.scroll.canvas
+        #expect(!view.menu(for: .table(Self.orders)).items.contains { $0.title == "Edit Table…" })
+        view.schema = editing(asked)
+        let menu = view.menu(for: .table(Self.orders))
+        for title in ["Edit Table…", "Rename Table…", "Add Column…", "New Foreign Key…", "Remove Table from Database"] {
+            let item = try #require(menu.items.first { $0.title == title })
+            #expect(item.isEnabled)
+            _ = item.target?.perform(item.action)
+        }
+        #expect(asked.commands == [
+            .editTable(Self.orders), .renameTable(Self.orders), .addColumn(Self.orders),
+            .addKey(from: Self.orders, column: nil, to: nil, referencedColumn: nil), .removeTable(Self.orders),
+        ])
+        let columns = try #require(menu.items.first { $0.title == "Edit Column" }?.submenu)
+        #expect(columns.items.map(\.title) == ["id", "customer_id", "address_id", "status", "total"])
+        #expect(view.menu(for: .keys([Self.ordersKey])).items.contains { $0.title == "Edit Foreign Key…" && $0.isEnabled })
+        #expect(view.menu(for: nil).items.contains { $0.title == "New Table…" && $0.isEnabled })
+    }
+
+    @Test func theMenuSaysWhyNothingCanBeChanged() throws {
+        let (canvas, _) = try shopCanvas(), asked = Asked()
+        let view = canvas.scroll.canvas
+        view.schema = editing(asked, refusal: "because")
+        let menu = view.menu(for: .table(Self.orders))
+        #expect(menu.items.contains { $0.title == "because" && !$0.isEnabled })
+        #expect(menu.items.contains { $0.title == "Edit Table…" && !$0.isEnabled })
+    }
+
+    @Test func aLineFromOneColumnToAnotherAsksForAKey() throws {
+        let (canvas, _) = try shopCanvas(), asked = Asked()
+        let view = canvas.scroll.canvas
+        view.schema = editing(asked)
+        let scene = try #require(view.drawing?.scene)
+        let from = try #require(scene.lines(of: Self.orders).columns.first { $0.name == "status" }?.area)
+        let to = try #require(scene.lines(of: Self.id("customers")).columns.first { $0.name == "id" }?.area)
+        func drag(from start: CGPoint, to end: CGPoint) throws {
+            for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end), (.leftMouseUp, end)] {
+                let event = try #require(NSEvent.mouseEvent(
+                    with: type, location: canvas.place(of: point), modifierFlags: [], timestamp: 0, windowNumber: canvas.window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ))
+                switch type {
+                case .leftMouseDown: view.mouseDown(with: event)
+                case .leftMouseDragged: view.mouseDragged(with: event)
+                default: view.mouseUp(with: event)
+                }
+            }
+        }
+        let end = CGPoint(x: to.midX, y: to.midY)
+        try drag(from: CGPoint(x: from.minX + 4, y: from.midY), to: end)
+        #expect(asked.commands == [.addKey(from: Self.orders, column: "status", to: Self.id("customers"), referencedColumn: "id")])
+        #expect(view.keyDrag == nil)
+
+        // From the middle of a row the diagram moves, and a line that ends
+        // nowhere makes nothing.
+        #expect(view.keyStart(at: CGPoint(x: from.midX, y: from.midY)) == nil)
+        try drag(from: CGPoint(x: from.minX + 4, y: from.midY), to: CGPoint(x: from.minX - 12, y: from.midY))
+        #expect(asked.commands.count == 1)
+        view.schema = editing(asked, refusal: "because")
+        #expect(view.keyStart(at: CGPoint(x: from.minX + 4, y: from.midY)) == nil)
+    }
+
+    /// Also on a diagram that is not kept, where no table can be moved.
+    @Test func theKeysTakeBackWhatIsPlanned() throws {
+        let edits = SchemaEdits(database: nil, driver: .postgres)
+        let draft = edits.take(TableDesign(name: "orders", columns: [ColumnDesign(name: "id")]))
+        edits.change { $0 = $0.renaming(table: draft.id, to: "sales", from: $1) }
+        let (canvas, _) = try shopCanvas()
+        canvas.scroll.canvas.schema = editing(Asked(), edits: edits)
+        canvas.window.makeFirstResponder(canvas.scroll.canvas)
+        #expect(try canvas.press("z"))
+        #expect(draft.design.name == "orders")
+        #expect(try canvas.press("z", [.command, .shift]))
+        #expect(draft.design.name == "sales")
     }
 
     /// The menu offers every format, and the keys copy the picture.

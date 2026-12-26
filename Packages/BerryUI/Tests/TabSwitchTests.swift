@@ -55,7 +55,13 @@ private actor ShelfConnection: DataSourceConnection {
             }
             throw Refused()
         }
-        if case .delete(_, .string(let id)) = change { deleted.append(id) }
+        switch change {
+        case .delete(_, .string(let id)): deleted.append(id)
+        // Of a store of documents whose collation is not known.
+        case .deleteByFilter(_, let filter, _):
+            if case .string(let id)? = filter["_id"]?["$eq"] { deleted.append(id) }
+        default: break
+        }
         return DataSourceWriteResult(affectedCount: 1)
     }
 

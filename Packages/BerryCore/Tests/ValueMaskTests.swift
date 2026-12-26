@@ -30,6 +30,10 @@ struct ValueMaskTests {
         // Without rows where some belong, any word can be a value.
         ("INSERT INTO people (\"Ann Lee\", Bob, 41)", .postgres, "NAME_1 NAME_2 NAME_3 (\"NAME_4\", NAME_5, VALUE_1)"),
         ("INSERT INTO people VALEUS (Ann, \"Ann\", Ann)", .sqlite, "INSERT INTO people NAME_1 (NAME_2, \"NAME_2\", NAME_2)"),
+        // Quotes of a text processor, one of them without its other half.
+        ("SELECT id FROM people WHERE name = ‘Max Long’ AND city = 'x'", .postgres, "SELECT id FROM people WHERE name = ‘NAME_1 NAME_2’ AND city = 'VALUE_1'"),
+        ("SELECT id FROM people WHERE name = “Order 5” AND id = 5", .mysql, "SELECT id FROM people WHERE name = “NAME_1 VALUE_1” AND id = VALUE_1"),
+        ("SELECT id FROM people WHERE name = «Max Long» AND city = ‘email", .sqlite, "SELECT id FROM people WHERE name = «NAME_1 NAME_2» AND city = ‘NAME_3"),
         // Another spelling can be another value.
         ("SELECT ann, \"Ann\", \"ann\", \"ANN\", ann FROM users", .sqlite,
          "SELECT NAME_1, \"NAME_2\", \"NAME_1\", \"NAME_3\", NAME_1 FROM users"),
@@ -41,6 +45,57 @@ struct ValueMaskTests {
         ("INSERT INTO people (id, name) VALUES (1, 'x') ON DUPLICATE KEY UPDATE name = VALUES(name)", .mysql,
          "INSERT INTO people (id, name) VALUES (VALUE_1, 'VALUE_2') ON DUPLICATE KEY UPDATE name = VALUES(name)"),
         ("INSERT INTO people (id) SELECT id FROM users", .postgres, nil), ("INSERT INTO people DEFAULT VALUES RETURNING id", .postgres, nil),
+        ("SELECT values FROM users WHERE id = 1", .postgres, "SELECT values FROM users WHERE id = VALUE_1"),
+        ("INSERT INTO people (id) VALUES (1) ON DUPLICATE KEY UPDATE id = 2; INSERT INTO people (name) VALUES (Max);", .mysql,
+         "INSERT INTO people (id) VALUES (VALUE_1) ON DUPLICATE KEY UPDATE id = VALUE_2; INSERT INTO people (name) VALUES (NAME_1);"),
+        ("SELECT id FROM people; INSERT INTO people (Max, city); DELETE FROM users", .postgres,
+         "SELECT id FROM people; NAME_1 NAME_2 NAME_3 (NAME_4, NAME_5); DELETE FROM users"),
+        ("SELECT id FROM people INSERT INTO people (Max)", .sqlserver, "SELECT id FROM people NAME_1 NAME_2 NAME_3 (NAME_4)"),
+        ("SELECT id FROM people INSERT people (Max, city)", .sqlserver, "SELECT id FROM people NAME_1 NAME_2 (NAME_3, NAME_4)"),
+        ("MERGE people USING users ON id = id WHEN NOT MATCHED THEN INSERT (id) (Max)", .sqlserver,
+         "MERGE people USING users ON id = id WHEN NOT MATCHED THEN NAME_1 (NAME_2) (NAME_3)"),
+        ("MERGE INTO people USING users ON (id = id) WHEN NOT MATCHED THEN INSERT (id, name) VALUES (1, Max)", .sqlserver,
+         "MERGE INTO people USING users ON (id = id) WHEN NOT MATCHED THEN INSERT (id, name) VALUES (VALUE_1, NAME_1)"),
+        ("INSERT INTO people (id) VALUES (1) ON DUPLICATE KEY UPDATE id = 2 REPLACE INTO people VALUES (Max)", .mysql,
+         "INSERT INTO people (id) VALUES (VALUE_1) ON DUPLICATE KEY UPDATE id = VALUE_2 REPLACE INTO people VALUES (NAME_1)"),
+        ("INSERT INTO people (id) SELECT id FROM users ON DUPLICATE KEY UPDATE id = VALUES(id), name = CONCAT(VALUES(name), name)", .mysql, nil),
+        ("INSERT INTO people ('id', name) VALUES (1, Max)", .mysql, "INSERT INTO people ('VALUE_1', name) VALUES (VALUE_2, NAME_1)"),
+        ("SELECT INSERT(name, 1, 2, 'x') FROM people", .mysql, "SELECT INSERT(name, VALUE_1, VALUE_2, 'VALUE_3') FROM people"),
+        ("INSERT INTO people DEFAULT VALUES (Max)", .postgres, "INSERT INTO people DEFAULT VALUES (NAME_1)"),
+        ("MERGE people USING users ON id = id WHEN NOT MATCHED INSERT (id) (Max)", .sqlserver,
+         "MERGE people USING users ON id = id WHEN NOT MATCHED NAME_1 (NAME_2) (NAME_3)"),
+        ("INSERT INTO people.copy (Max, Long)", .sqlserver, "NAME_1 NAME_2 NAME_3.NAME_4 (NAME_5, NAME_6)"),
+        ("INSERT INTO people VALUE {'id': 5, 'name': Max, 'city': copy}", .dynamodb,
+         "INSERT INTO people VALUE {'VALUE_1': VALUE_2, 'VALUE_3': NAME_1, 'VALUE_4': NAME_2}"),
+        // Rows in the place of a table.
+        ("SELECT * FROM ((5, Max), (Long, 6)) AS v (id, name) WHERE id = 5", .postgres,
+         "SELECT * FROM ((VALUE_1, NAME_1), (NAME_2, VALUE_2)) AS NAME_3 (id, name) WHERE id = VALUE_1"),
+        ("SELECT * FROM people JOIN ((Max, 5)) v ON id = 5", .mysql, "SELECT * FROM people JOIN ((NAME_1, VALUE_1)) NAME_2 ON id = VALUE_1"),
+        ("MERGE people USING (5, Max) AS s ON id = 5", .sqlserver, "MERGE people USING (VALUE_1, NAME_1) AS NAME_2 ON id = VALUE_1"),
+        ("SELECT id FROM ((people JOIN users USING (id, name)) JOIN city ON id = id)", .postgres, nil),
+        ("SELECT * FROM (VALUES Max, Long) x", .postgres, "SELECT * FROM (VALUES NAME_1, NAME_2) NAME_3"),
+        ("CREATE TABLE city PARTITION OF people FOR VALUES IN (Max)", .postgres, "CREATE TABLE city PARTITION OF people FOR VALUES NAME_1 (NAME_2)"),
+        // A `;` that came too early, and the data of a dump.
+        ("INSERT INTO people VALUES (1); (2, Max)", .postgres, "INSERT INTO people VALUES (VALUE_1); (VALUE_2, NAME_1)"),
+        // Only a clause ends the rows, also one that is misspelt.
+        ("INSERT INTO people VALUES (1) on Max, (Long)", .postgres, "INSERT INTO people VALUES (VALUE_1) NAME_1 NAME_2, (NAME_3)"),
+        ("INSERT INTO people VALUES (1) from Max, (Long)", .sqlite, "INSERT INTO people VALUES (VALUE_1) NAME_1 NAME_2, (NAME_3)"),
+        ("INSERT INTO people (id) VALUES (1) ON DUPLCIATE KEY UPDATE id = 2", .mysql,
+         "INSERT INTO people (id) VALUES (VALUE_1) ON NAME_1 KEY UPDATE id = VALUE_2"),
+        ("INSERT INTO people (id) VALUES (1) ON CONFILCT (id) DO NOTHING", .postgres,
+         "INSERT INTO people (id) VALUES (VALUE_1) ON NAME_1 (id) DO NOTHING"),
+        ("INSERT INTO people (id) SELECT value(id) FROM users", .sqlserver, "INSERT INTO people (id) SELECT value(NAME_1) FROM users"),
+        ("INSERT INTO people (1, 'x'); 2, Max)", .mysql, "NAME_1 NAME_2 NAME_3 (VALUE_1, 'VALUE_2'); VALUE_3, NAME_4)"),
+        ("INSERT INTO people (1, 'x'); Max, 2)", .sqlite, "NAME_1 NAME_2 NAME_3 (VALUE_1, 'VALUE_2'); NAME_4, VALUE_3)"),
+        ("INSERT INTO people VALUES; Max, 5", .postgres, "INSERT INTO people VALUES; NAME_1, VALUE_1"),
+        ("INSERT INTO people VALUES; ROW(5, Max)", .mysql, "INSERT INTO people VALUES; NAME_1(VALUE_1, NAME_2)"),
+        ("INSERT INTO people VALUES (1, 'x'); 2, Long", .sqlserver, "INSERT INTO people VALUES (VALUE_1, 'VALUE_2'); VALUE_3, NAME_1"),
+        ("INSERT INTO people VALUES (1); SELECT id FROM people", .postgres, "INSERT INTO people VALUES (VALUE_1); SELECT id FROM people"),
+        ("5\tMax\temail", .postgres, "VALUE_1\tNAME_1\tNAME_2"),
+        ("(SELECT id FROM people) UNION (SELECT id FROM users)", .postgres, nil), ("COPY people FROM stdin", .postgres, nil),
+        ("COPY people FROM stdin;\n1\tMax", .postgres, "COPY people FROM stdin;\nVALUE_1\tNAME_1"),
+        ("COPY people FROM stdin\nLong\tMax", .postgres, "COPY people FROM stdin\nNAME_1\tNAME_2"),
+        ("COPY people FROM STDIN WITH (FORMAT csv, HEADER)\n1,Max", .postgres, "COPY people FROM STDIN WITH (FORMAT csv, HEADER)\nVALUE_1,NAME_1"),
         ("SELECT x.id FROM (VALUES (1, Max)) x WHERE id > 1", .postgres, "SELECT NAME_1.id FROM (VALUES (VALUE_1, NAME_2)) NAME_1 WHERE id > VALUE_1"),
         ("SELECT u.id FROM users u ORDER BY Ann", .postgres, "SELECT NAME_1.id FROM users NAME_1 ORDER BY NAME_2"),
         ("SELECT id, ann.lee@corp.net FROM users", .postgres, "SELECT id, NAME_1.NAME_2@NAME_3.NAME_4 FROM users"),
@@ -50,6 +105,14 @@ struct ValueMaskTests {
         ("SELECT * FROM users WHERE id IN (1, 2, 3, 4, 5, 6, 7, 8, -9)", .sqlite, "SELECT * FROM users WHERE id IN (VALUE_1)"),
         // Comments go, and one line of MySQL's ends where the server ends it.
         ("SELECT id -- for Ann\nFROM users /* Ann /* Lee */ */", .postgres, "SELECT id\nFROM users"),
+        // Those of another language are none here, but their words go too.
+        ("SELECT id --first order\nFROM users", .mysql, "SELECT id --NAME_1 NAME_2\nFROM users"),
+        ("SELECT id # first order\nFROM users", .postgres, "SELECT id # NAME_1 NAME_2\nFROM users"),
+        ("SELECT id #first order\nFROM users", .sqlite, "SELECT id #NAME_1 NAME_2\nFROM users"),
+        ("SELECT id // first order\nFROM users", .sqlserver, "SELECT id // NAME_1 NAME_2\nFROM users"),
+        ("SELECT 5--3, id FROM users", .mysql, "SELECT VALUE_1--VALUE_2, id FROM users"),
+        ("SELECT city #>> 'x', id FROM users", .postgres, "SELECT city #>> 'VALUE_1', id FROM users"),
+        ("SELECT id FROM #name", .sqlserver, nil),
         ("SELECT id # Ann\rLee\nFROM users", .mysql, "SELECT id\nFROM users"),
         ("SELECT id FROM users -- Ann\rWHERE name = 'Ann'", .sqlite, "SELECT id FROM users"),
         ("SELECT id FROM users -- Ann\rWHERE name = 'Ann'", .postgres, "SELECT id FROM users WHERE name = 'VALUE_1'"),
@@ -80,7 +143,7 @@ struct ValueMaskTests {
     /// `Price` differs from the name of the schema only in its case.
     @Test func whatCanBeAValueOfAScriptResemblesNothing() {
         var mask = makeMask(.script, ["users", "email", "price", "active"])
-        _ = mask.mask(statement: "db.usres.fnid({ emial: Price, a: [Active, prise], Actve: 1, b: Actve, c: x.Price, d: f(Emial), e: 5 Prices })")
+        _ = mask.mask(statement: "db.usres.fnid({ emial: Price, a: [Active, prise], Actve: 1, b: Actve, c: x.Price, d: f(Emial), e: 5 Prices, Active: 1 })")
         #expect(mask.resemblances == ["NAME_1 resembles: users", "NAME_2 resembles: find", "NAME_3 resembles: email"])
     }
 
@@ -103,6 +166,36 @@ struct ValueMaskTests {
         #expect(mask.restore(statement) == nil)
     }
 
+    /// Two apostrophes in one value close every quote. The words between them
+    /// are known ones, so nothing but the place tells that they are values.
+    @Test(arguments: [
+        ("UPDATE people SET name = 'Ann's order from Max's list' WHERE id = 5", .postgres), ("SELECT id FROM people WHERE name = 'It's Max's first order'", .mysql),
+        ("SELECT id FROM people WHERE name = 'Ann's order from Max's list'", .sqlserver), ("SELECT id FROM people WHERE name = \"the \"Max Long\" order\"", .mysql),
+        ("SELECT id FROM people WHERE name = \"the \"Max Long\" order\"", .sqlite), ("SELECT id FROM people WHERE name = Max Long' AND city = Active'", .postgres),
+        ("db.people.find({ name: 'it's max size and Ann's' })", nil), ("{\"query\": {\"match\": {\"name\": \"the \"max size\" filter\"}}}", nil),
+    ] as [(String, DriverID?)])
+    func aQuoteThatClosesTooEarlyIsNotSent(statement: String, driver: DriverID?) {
+        var mask = makeMask(driver.map { .sql($0) } ?? .script)
+        #expect(mask.mask(statement: statement) == nil)
+    }
+
+    /// The sign itself is a word of no language, so it is replaced as well.
+    @Test func anAccentInThePlaceOfAQuoteIsOne() {
+        var mask = makeMask(.sql(.sqlserver))
+        #expect(mask.mask(statement: "SELECT id FROM people WHERE name = ´Max Long´") == "SELECT id FROM people WHERE name = NAME_1NAME_2 NAME_3NAME_1")
+    }
+
+    /// What can touch a quote in a text that is right.
+    @Test(arguments: [
+        ("SELECT N'x', X'4D', _utf8mb4'x', DATE'2024-01-02'", .mysql), ("SELECT E'x'::text, U&'x', INTERVAL'1 day'", .postgres),
+        ("SELECT id FROM people WHERE name = 'x'\u{A0}AND id = 5", .sqlite),
+        ("SELECT $$x$$LANGUAGE", .postgres), ("SELECT 'it''s'||'x'", .sqlite), ("db.people.find({name:\"x\",\"id\":5})", nil),
+    ] as [(String, DriverID?)])
+    func aPrefixOfATextIsNoReasonToRefuseIt(statement: String, driver: DriverID?) {
+        var mask = makeMask(driver.map { .sql($0) } ?? .script)
+        #expect(mask.mask(statement: statement) != nil)
+    }
+
     @Test(arguments: [
         (#"db.users.find({ email: "ann@mail.com", age: { $gt: 41 } }).limit(5) // Ann"#,
          #"db.users.find({ email: "VALUE_1", age: { $gt: VALUE_2 } }).limit(VALUE_3)"#),
@@ -111,8 +204,10 @@ struct ValueMaskTests {
         // A word of the language is one in its exact spelling, and in quotes only as a key.
         (#"db.users.find({ "$set": "$set", "max": "max", "Max": Max, city: max, a: ["size", "size"] })"#,
          #"db.users.find({ "$set": "VALUE_1", "max": "VALUE_2", "VALUE_3": NAME_1, city: max, NAME_2: ["VALUE_4", "VALUE_4"] })"#),
+        ("db.users.find({ city: “max size”, id: 5 })", "db.users.find({ city: “NAME_1 NAME_2”, id: VALUE_1 })"),
         ("db.usres.fnid({ emial: Price, city: citty })", "db.NAME_1.NAME_2({ NAME_3: NAME_4, city: NAME_5 })"),
-        (#"{"path": /home/guy}"#, #"{"path": /VALUE_1/NAME_1}"#),
+        (#"{"path": /home/guy}"#, #"{"path": /VALUE_1/NAME_1}"#), (#"{"path": /home/gus}"#, #"{"path": /VALUE_1/NAME_1}"#),
+        ("db.users.find({ name: /Ann/im })", "db.users.find({ name: /VALUE_1/im })"),
         (#"{"op": "search", "collection": "users", "vector": [0.1, -0.2, 3, 4, 5, 6, 7, 8, -9e-3], "filter": {"Ann": "Huế"}}"#,
          #"{"op": "VALUE_1", "collection": "VALUE_2", "vector": [VALUE_3], "filter": {"VALUE_4": "VALUE_5"}}"#),
         (#"{"index":"people","query":{"term":{"ann@mail.com":"it\"s"}}}"#, #"{"index":"VALUE_1","query":{"term":{"VALUE_2":"VALUE_3"}}}"#),
@@ -185,6 +280,9 @@ struct ValueMaskTests {
         ("SELECT id FROM people WHERE id = 'Active order'", .postgres, "Syntax für Typ integer: »Active order«", "Syntax NAME_1 NAME_2 integer: »VALUE_1«"),
         ("SELECT id FROM people WHERE id = 'Active order'", .postgres, "missing ORDER: Active order", "missing NAME_1: NAME_2 NAME_3"),
         ("SELECT \"Max\" FROM people", .sqlite, "no such column: Max", "no such column: NAME_1"),
+        // A name of people, and a word of the servers behind "too".
+        ("INSERT INTO people VALUES (5, 'Long Max')", .mysql, "Data too long for column 'name' at row 1", "Data too long for column 'name' at row VALUE_3"),
+        ("INSERT INTO people VALUES (5, 'Long Max')", .mysql, "Wrong name: Long", "Wrong name: NAME_1"),
         ("db.people.insertOne({ name: \"max\" })", nil, "E11000 dup key: { name: \"max\", id: \"size\" }", "E11000 dup key: NAME_1"),
     ] as [(String, DriverID?, String, String)])
     func aValueOfTheStatementIsOneInTheErrorToo(statement: String, driver: DriverID?, message: String, expected: String) {
@@ -200,6 +298,18 @@ struct ValueMaskTests {
         for text in ["peop", "= 'An", "Ann", "FROM"] { #expect(mask.sent(for: text) == nil) }
         _ = mask.mask(statement: "SELECT max(id); INSERT INTO people VALUES (max)")
         #expect(mask.sent(for: "max") == nil)
+    }
+
+    /// As in a function that writes a value into its statement as it is.
+    @Test func aValueOfTheStatementIsOneInTheNextStatementToo() {
+        var mask = makeMask(.sql(.postgres))
+        #expect(mask.mask(statement: "SELECT archive('Max', 'it is an email')") == "SELECT NAME_1('VALUE_1', 'VALUE_2')")
+        #expect(mask.mask(statement: "SELECT id FROM users WHERE name = Max OR city = \"email\"") == "SELECT id FROM users WHERE name = NAME_2 OR city = \"NAME_3\"")
+        #expect(mask.resemblances.isEmpty)
+        // In quotes, and only a part of the value.
+        mask = makeMask(.sql(.postgres))
+        #expect(mask.mask(statement: "SELECT archive('5 Order Items')") == "SELECT NAME_1('VALUE_1')")
+        #expect(mask.mask(statement: "SELECT id FROM \"Order Items\"") == "SELECT id FROM \"NAME_2\"")
     }
 
     @Test func aLongErrorIsCutAlsoWithItsValues() {
@@ -373,7 +483,7 @@ struct ValueMaskTests {
             "INSERT INTO people (id, name) VALUES (5, ?)", "INSERT INTO people VALEUS (?, 5)", "SELCT id FORM people WEHRE name = ? LIMIT 5",
             "UPDATE people SET name = ? WHERE id IN (?, ?)", "INSERT INTO people VALUES (§, 5)", "SELECT 'a' ? FROM people",
         ]
-        checkWords(statements, ["'§'", "'x § y'", "'§''s'", "N'§'"] + (driver == .mysql ? ["\"§\""] : []), .sql(driver))
+        checkWords(statements, ["'§'", "'x § y'", "'§''s'", "N'§'", "‘§’", "“§”"] + (driver == .mysql ? ["\"§\""] : []), .sql(driver))
     }
 
     @Test func aValueThatIsAWordIsMaskedInAScriptToo() {
@@ -381,7 +491,7 @@ struct ValueMaskTests {
             "db.people.insertOne({ id: 5, name: ? })", "db.people.fnd({ name: ? }, 5", "{\"index\": \"people\", \"query\": {\"term\": {\"name\": ?}}}",
             "{\"filter\": [{\"name\": [?, ?, {\"id\": ?}]}]}",
         ]
-        checkWords(statements, ["\"§\"", "\"$§\"", "'§'", "`§ x`", "/§/i"], .script)
+        checkWords(statements, ["\"§\"", "\"$§\"", "'§'", "`§ x`", "/§/i", "‘§’", "“§”"], .script)
     }
 
     // MARK: Any value
@@ -470,42 +580,85 @@ struct ValueMaskTests {
         }
     }
 
+    private static let rowWords = [
+        "Max", "max", "Long", "SELECT", "from", "email", "Email", "users", "error", "match", "usres", "Grant", "values", "duplicate", "row",
+    ]
+    private static let rowOthers = [
+        "", "12", "5.5", "'x'", "\"x\"", ".", "@", "/", "&", "+", "-", "%", "*", "::", ":", "=", "$1", "@x", "x.", "ann@", "NULL", "(", ")", "(5)", "[", "]", "ROW(",
+        "f(", "ARRAY[", ",", "()", ")(", "), (",
+    ]
+    private static let rowFrames = [
+        "INSERT INTO people (id, name) VALUES (5, ?)", "INSERT INTO people (id, name) VALUES (?, 5), (6, ?)", "INSERT INTO people VALUES ROW(5, ?)",
+        "INSERT INTO people VALUES ((5, ?))", "INSERT INTO people VALUES 5, ?)", "INSERT INTO people VALUES (5, ?", "INSERT INTO people (id VALUES (5, ?)",
+        "INSERT INTO people (id, name) VALUS (5, ?)", "INSERT INTO people VLAUES (?)", "insert into people value (?)", "INSERT INTO people (id) VLS (5, ?)",
+        "INSERT INTO people (5, ?)", "INSRT INTO people VALUES (?)", "INSERT people VALUES (?) RETURNING id", "REPLACE INTO people VALUES (5, ?)",
+        "INSERT INTO people VALUES (5; ?)", "INSERT INTO people (id) VAL (5, ?) ON CONFLICT (id) DO UPDATE SET id = 5",
+        "WITH x AS (INSERT INTO people (5, ?) RETURNING id) SELECT id FROM x", "INSERT INTO people DEFAULT VALUES (5, ?)", "INSERT people (id) (5, ?)",
+        "MERGE people USING users ON 1 = 1 WHEN NOT MATCHED THEN INSERT (id) (5, ?)", "SELECT * FROM (VALUES 5, ?) x", rowAlone,
+        "INSERT INTO people (5, 'x'); 6, ?)", "INSERT INTO people VALUES; ROW(5, ?)",
+    ]
+    private static let rowAlone = "(5, ?)"
+
+    private static func rowItem(_ numbers: inout Numbers) -> String {
+        var words: [String] = []
+        for _ in 0..<Int.random(in: 1...3, using: &numbers) {
+            words.append(rowOthers.randomElement(using: &numbers)! + " " + rowWords.randomElement(using: &numbers)!)
+        }
+        return words.joined(separator: " ")
+    }
+
+    private func checkRows(_ frame: String, _ driver: DriverID, _ numbers: inout Numbers) {
+        let parts = frame.components(separatedBy: "?")
+        var statement = parts[0]
+        for part in parts.dropFirst() {
+            let item = Self.rowItem(&numbers)
+            // Behind a bracket that closes these begin a clause or a statement.
+            if item.range(of: "\\)\\s*(from|SELECT)", options: .regularExpression) != nil { return }
+            statement += item + part
+        }
+        var mask = makeMask(.sql(driver))
+        // An open bracket of SQL Server can begin a name that does not end.
+        guard let sent = mask.mask(statement: statement) else { return }
+        let masked = Self.count(sent), own = Self.count(frame), hasRow = statement.contains("ROW(")
+        for word in Self.rowWords where !(word == "row" && hasRow) {
+            let key = word.lowercased()
+            if masked[key, default: 0] > own[key, default: 0] { Issue.record("\(word): \(statement)\n\(sent)") }
+        }
+        for line in mask.resemblances { #expect(line.contains("VALUE") || line.contains("INSERT"), "\(statement) \(line)") }
+        #expect(mask.restore(sent) == statement)
+    }
+
     /// Whatever stands in front of a word without quotes, in a row that is
     /// written right or wrong.
     @Test(arguments: [DriverID.postgres, .mysql, .sqlserver, .sqlite])
     func noWordOfARowIsLookedUp(driver: DriverID) {
         var numbers = Numbers()
-        let words = ["Max", "max", "Long", "SELECT", "from", "email", "Email", "users", "error", "match", "usres", "Grant", "values", "duplicate", "row"]
-        let others = [
-            "", "12", "5.5", "'x'", "\"x\"", ".", "@", "/", "&", "+", "-", "%", "*", "::", ":", "=", "$1", "@x", "x.", "ann@", "NULL", "(", ")", "(5)", "[", "]", "ROW(",
-            "f(", "ARRAY[", ",", "()", ")(", "), (",
+        for frame in Self.rowFrames {
+            for _ in 0..<150 { checkRows(frame, driver, &numbers) }
+        }
+    }
+
+    /// The tools of a conversation read a whole tab, and one of SQL Server
+    /// needs no `;`.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver, .sqlite])
+    func noWordOfARowIsLookedUpInAnyStatementOfATab(driver: DriverID) {
+        var numbers = Numbers()
+        let plain = [
+            "SELECT * FROM people WHERE id = 5", "SELECT values FROM people", "UPDATE people SET name = 'x' WHERE id = 5", "DELETE FROM people",
+            "INSERT INTO people (id) VALUES (5) ON DUPLICATE KEY UPDATE id = VALUES(id)", "INSERT INTO people (id) SELECT id FROM people",
+            "INSERT INTO people DEFAULT VALUES", "CREATE TABLE city (id int DEFAULT 5)", "SELECT max(id FROM people", "SELECT id) FROM people",
         ]
-        let frames = [
-            "INSERT INTO people (id, name) VALUES (5, ?)", "INSERT INTO people (id, name) VALUES (?, 5), (6, ?)", "INSERT INTO people VALUES ROW(5, ?)",
-            "INSERT INTO people VALUES ((5, ?))", "INSERT INTO people VALUES 5, ?)", "INSERT INTO people VALUES (5, ?", "INSERT INTO people (id VALUES (5, ?)",
-            "INSERT INTO people (id, name) VALUS (5, ?)", "INSERT INTO people VLAUES (?)", "insert into people value (?)", "INSERT INTO people (id) VLS (5, ?)",
-            "INSERT INTO people (5, ?)", "INSRT INTO people VALUES (?)", "INSERT people VALUES (?) RETURNING id", "REPLACE INTO people VALUES (5, ?)",
-        ]
-        for frame in frames {
-            for _ in 0..<150 {
-                let items = (0..<2).map { _ in
-                    (0..<Int.random(in: 1...3, using: &numbers)).map { _ in others.randomElement(using: &numbers)! + " " + words.randomElement(using: &numbers)! }
-                        .joined(separator: " ")
-                }
-                var parts = frame.components(separatedBy: "?"), statement = parts.removeFirst()
-                for (part, item) in zip(parts, items) { statement += item + part }
-                var mask = makeMask(.sql(driver))
-                // An open bracket of SQL Server can begin a name that does not
-                // end, and these two begin a statement or clause behind the rows.
-                guard statement.range(of: "\\)\\s*(from|SELECT)", options: .regularExpression) == nil,
-                      let sent = mask.mask(statement: statement) else { continue }
-                for line in mask.resemblances { #expect(line.contains("VALUE") || line.contains("INSERT"), "\(statement) \(line)") }
-                let masked = Self.count(sent), own = Self.count(frame)
-                for word in words where masked[word.lowercased(), default: 0] > own[word.lowercased(), default: 0] && !(word == "row" && items.joined().contains("ROW(")) {
-                    Issue.record("\(word): \(statement)\n\(sent)")
-                }
-                #expect(mask.restore(sent) == statement)
+        for _ in 0..<1_000 {
+            var tab: [String] = []
+            for _ in 0..<Int.random(in: 1...3, using: &numbers) {
+                let isPlain = Bool.random(using: &numbers), texts = isPlain ? plain : Self.rowFrames
+                tab.append(texts.randomElement(using: &numbers)!)
             }
+            let place = Int.random(in: 0...tab.count, using: &numbers)
+            tab.insert(Self.rowFrames.randomElement(using: &numbers)!, at: place)
+            let needsMark = driver != .sqlserver || tab.contains(Self.rowAlone)
+            let marks = needsMark ? ["; ", ";\n", " ;"] : ["; ", "\n", " "]
+            checkRows(tab.joined(separator: marks.randomElement(using: &numbers)!), driver, &numbers)
         }
     }
 

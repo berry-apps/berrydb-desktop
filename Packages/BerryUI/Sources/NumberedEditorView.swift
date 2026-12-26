@@ -42,6 +42,10 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
             updateLines()
         }
     }
+    /// The statement that runs at the caret, marked beside its numbers.
+    var statementAtCaret: NSRange? {
+        didSet { if statementAtCaret != oldValue { updateLines() } }
+    }
     private var errorTips: [(view: NSView, place: NSRect, tag: NSView.ToolTipTag)] = []
 
     private let settings: EditorSettings
@@ -242,7 +246,12 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
                 place: lineStarts.line(at: $0.target.location)
             )
         }
-        gutter.show(lines, current: current, band: hasCaret, error: error)
+        // With a selection, that is what runs.
+        let statement = hasCaret ? statementAtCaret.flatMap { $0.length > 0 ? $0 : nil } : nil
+        gutter.show(
+            lines, current: current, band: hasCaret, error: error,
+            statement: statement.map { lineStarts.line(at: $0.location)...lineStarts.line(at: $0.upperBound - 1) }
+        )
         underlineError(beside: lines.filter { error?.statement.contains($0.number) == true })
         let caretLine = hasCaret ? lines.first { $0.number == current.lowerBound } : nil
         textView.currentLineBand = caretLine.map {
@@ -390,7 +399,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     func perform(_ command: EditorCommand) {
         switch command {
         case .find: showFind()
-        case .replace: showFind(replacing: true)
+        case .replace: showFind(replacing: textView.isEditable)
         case .larger: settings.zoom(.zoomIn, in: tabID)
         case .smaller: settings.zoom(.zoomOut, in: tabID)
         case .actualSize: settings.zoom(.actualSize, in: tabID)
@@ -410,6 +419,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         let finder = finder ?? EditorFinder(self)
         if self.finder == nil {
             self.finder = finder
+            finder.bar.canReplace = textView.isEditable
             addSubview(finder.bar)
             updateLines()
         }

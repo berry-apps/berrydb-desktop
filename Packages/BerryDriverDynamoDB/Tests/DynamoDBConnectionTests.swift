@@ -342,14 +342,11 @@ extension DynamoDBConnectionTests {
 
     @Test(arguments: [
         PartiQLDialect().select(
-            from: TableRef(name: "Music"), whereClause: #""Artist" = 'Acme'"#, orderBy: nil, limit: 1000
-        ),
-        PartiQLDialect().select(
             from: TableRef(name: "Music"), whereClause: nil, orderBy: ("Artist", false), limit: 1000
         ),
         #"SELECT "Artist" FROM "Music""#,
     ])
-    func deniedSelectThatScanCannotReproduceKeepsThePartiQLError(sql: String) async throws {
+    func deniedSelectThatTheItemAPICannotAnswerKeepsThePartiQLError(sql: String) async throws {
         let (connection, calls) = try await makeRecordingConnection { _, _ in Self.accessDenied("PartiQLSelect") }
         do {
             _ = try await drain(connection.execute(sql))
@@ -358,6 +355,85 @@ extension DynamoDBConnectionTests {
             #expect(message.contains("dynamodb:PartiQLSelect"))
         }
         #expect(Self.targets(calls) == ["ExecuteStatement"])
+    }
+
+    private static var music: [String: Any] { ["Table": [
+        "TableName": "Music",
+        "KeySchema": [["AttributeName": "Artist", "KeyType": "HASH"], ["AttributeName": "Song", "KeyType": "RANGE"]],
+        "AttributeDefinitions": [
+            ["AttributeName": "Artist", "AttributeType": "S"], ["AttributeName": "Song", "AttributeType": "S"],
+        ],
+    ]] }
+
+    /// A lookup by key stays one: it is a Query, on every page.
+    @Test func aDeniedFilterOnTheKeyIsAQueryAndSoIsItsNextPage() async throws {
+        let (connection, calls) = try await makeRecordingConnection { target, body in
+            switch target {
+            case "DescribeTable": return (200, Self.music)
+            case "Query" where body["ExclusiveStartKey"] == nil:
+                return (200, ["Items": [["Song": ["S": "a"]]], "LastEvaluatedKey": ["Song": ["S": "a"]]])
+            case "Query": return (200, ["Items": [["Song": ["S": "b"]]]])
+            default: return Self.accessDenied("PartiQLSelect")
+            }
+        }
+        let sql = PartiQLDialect().select(
+            from: TableRef(name: "Music"), whereClause: #""Artist" = 'Acme' AND "Year" = 1999"#, orderBy: ("Song", false),
+            limit: 1000
+        )
+        let first = try await drain(connection.executePage(sql, rowBudget: 1, resume: nil))
+        #expect(first.rows == [[.text("a")]])
+        let resume = try #require(first.stats?.resume)
+        let second = try await drain(connection.executePage(sql, rowBudget: 1, resume: resume))
+        #expect(second.rows == [[.text("b")]])
+        #expect(Self.targets(calls).filter { $0 != "DescribeTable" } == ["ExecuteStatement", "Query", "Query"])
+        let query = try #require(calls.wrappedValue.first { $0.target == "Query" }).body
+        #expect(query["KeyConditionExpression"] as? String == "#a0 = :v0")
+        #expect(query["FilterExpression"] as? String == "#a1 = :v1")
+        #expect(query["ScanIndexForward"] as? Bool == false)
+        #expect(query["Limit"] != nil)
+    }
+
+    /// The denial came first, but the user ended the read.
+    @Test(.timeLimit(.minutes(1)))
+    func aStopWhileTheKeysAreReadIsNoDenial() async throws {
+        let (started, signalStarted) = AsyncStream.makeStream(of: Void.self)
+        let connection = try await makeConnection(host: Self.newHost()) { request, _ in
+            switch Self.target(request) {
+            case "DynamoDB_20120810.ListTables":
+                return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["TableNames": []]))
+            case "DynamoDB_20120810.DescribeTable":
+                signalStarted.yield()
+                throw DynamoDBStubURLProtocol.Suspend {}
+            default:
+                let (status, json) = Self.accessDenied("PartiQLSelect")
+                return (dynamoStubResponse(request.url!, status: status), dynamoStubJSON(json))
+            }
+        }
+        let stream = connection.execute(Self.filtered)
+        Task {
+            for await _ in started { break }
+            connection.cancelCurrentQuery()
+        }
+        do {
+            for try await _ in stream {}
+            Issue.record("the read finished although the keys never came")
+        } catch DriverError.cancelled {
+        } catch {
+            Issue.record("expected DriverError.cancelled, got \(error)")
+        }
+    }
+
+    @Test func aDeniedFilterWithoutTheKeysKeepsThePartiQLError() async throws {
+        let (connection, calls) = try await makeRecordingConnection { target, _ in
+            Self.accessDenied(target == "DescribeTable" ? "DescribeTable" : "PartiQLSelect")
+        }
+        do {
+            _ = try await drain(connection.execute(Self.filtered))
+            Issue.record("expected the PartiQL AccessDeniedException")
+        } catch DriverError.queryFailed(let message, _, _) {
+            #expect(message.contains("dynamodb:PartiQLSelect"))
+        }
+        #expect(!Self.targets(calls).contains("Scan"))
     }
 
     @Test func explicitDenyWordingAlsoFallsBack() async throws {
@@ -388,18 +464,30 @@ extension DynamoDBConnectionTests {
         #expect(Self.targets(calls) == ["ExecuteStatement"])
     }
 
-    /// The write may have been carried out, so nothing says that the
-    /// statement was wrong.
+    /// Nothing says that the statement was wrong.
     @Test func anErrorOfTheServiceIsNoneOfTheStatement() async throws {
         let (connection, _) = try await makeRecordingConnection { _, _ in
             (500, ["__type": "com.amazonaws.dynamodb.v20120810#InternalServerError", "Message": "Internal error"])
         }
         do {
-            _ = try await drain(connection.execute("DELETE FROM \"Music\" WHERE \"Artist\" = 'a'"))
+            _ = try await drain(connection.execute(Self.gridSelect))
             Issue.record("expected InternalServerError")
         } catch DriverError.queryFailed(let message, let status, let fields) {
             #expect(message == "InternalServerError: Internal error" && status == 500 && fields == nil)
         }
+    }
+
+    /// The write may have been carried out, so it is not called failed.
+    @Test(arguments: [500, 503])
+    func anErrorOfTheServiceLeavesAWriteOpen(status: Int) async throws {
+        let (connection, calls) = try await makeRecordingConnection { _, _ in (status, ["Message": "Internal error"]) }
+        do {
+            _ = try await drain(connection.execute("DELETE FROM \"Music\" WHERE \"Artist\" = 'a'"))
+            Issue.record("the write succeeded")
+        } catch {
+            #expect((error as? DriverError)?.isWriteOutcomeUnknown == true, "\(error)")
+        }
+        #expect(Self.targets(calls) == ["ExecuteStatement"])
     }
 
     @Test func denialAfterRowsWereDeliveredSurfacesWithoutScanFallback() async throws {

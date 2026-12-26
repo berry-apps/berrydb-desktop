@@ -71,6 +71,10 @@ on:
       - "scripts/test-sandbox-gate.sh"
       - "scripts/run-test-suite.sh"
       - "scripts/test-run-test-suite.sh"
+      - "scripts/ui-test-parts.sh"
+      - "scripts/check-test-division.py"
+      - "scripts/list-warnings.py"
+      - "scripts/test_list_warnings.py"
   pull_request:
     branches:
       - main
@@ -133,6 +137,8 @@ on:
       - "deploy/test-dmg.sh"
       - "deploy/staple.sh"
       - "deploy/test-staple.sh"
+      - "deploy/symbols.sh"
+      - "deploy/test-symbols.sh"
       - "deploy/app-store.sh"
       - "deploy/test-app-store.sh"
       - "scripts/stamp-helper-info-plist.sh"
@@ -162,6 +168,10 @@ on:
       - "scripts/test-sandbox-gate.sh"
       - "scripts/run-test-suite.sh"
       - "scripts/test-run-test-suite.sh"
+      - "scripts/ui-test-parts.sh"
+      - "scripts/check-test-division.py"
+      - "scripts/list-warnings.py"
+      - "scripts/test_list_warnings.py"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -185,7 +195,7 @@ jobs:
     # The steps need about 15 minutes. scripts/run-test-suite.sh ends a hung
     # test run within 11 minutes of its last output, and the limit leaves room
     # for that, for its log and for a slow runner.
-    timeout-minutes: 40
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -248,8 +258,12 @@ jobs:
             --allow-missing swift-configuration
 
       - name: Build BerryDB
+        # bash, so that a failed build fails the step through the pipe.
+        shell: bash
         run: |
-          swift build -c debug
+          {
+            swift build -c debug
+          } 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Sandboxed ssh check tests
         # After the build, which makes the supervisor these tests sign ad hoc
@@ -277,6 +291,14 @@ jobs:
         # ending silently at the job timeout.
         shell: bash
         run: scripts/run-test-suite.sh
+
+      - name: List the compiler warnings
+        # Also after a failed test. The build above holds the warnings of the
+        # app, the log of the test suite those of the tests.
+        if: ${{ !cancelled() && hashFiles('test-output.log') != '' }}
+        run: |
+          python3 -I scripts/test_list_warnings.py
+          python3 -I scripts/list-warnings.py "$RUNNER_TEMP/build.log" test-output.log
 
   package:
     name: Guard scripts and App Store variant
@@ -349,7 +371,7 @@ jobs:
         # the source build of the native libraries against a stub of curl
         # (pins and downloads only, nothing is compiled), and the package pin
         # check against a stub of swift.
-        # The signing test signs its fixture ad hoc; the App Store test runs
+        # The signing and the symbols test sign their fixtures ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
         # The DMG and stapling helpers run against stubs of hdiutil and xcrun.
         # The release upload runs against stubs of S3 and the HTTPS downloads,
@@ -373,6 +395,7 @@ jobs:
           deploy/test-sign.sh
           deploy/test-dmg.sh
           deploy/test-staple.sh
+          deploy/test-symbols.sh
           deploy/test-app-store.sh
           scripts/test-stamp-helper-info-plist.sh
           scripts/test-launch-smoke.sh

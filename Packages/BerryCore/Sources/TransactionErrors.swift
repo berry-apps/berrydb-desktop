@@ -15,16 +15,12 @@ public struct StatementFailure: Sendable {
 extension Session {
     /// Whether a statement that failed with `error`, outside a transaction,
     /// can be applied all the same: no answer to it arrived, or the answer
-    /// leaves it open. DynamoDB's HTTP 500 does: "the operation may have
-    /// succeeded or failed"
-    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html).
-    /// The driver is checked too, because 500 means something else as the
-    /// error number of another engine.
+    /// leaves it open, which a driver reports as `connectionLost` too
+    /// (`DriverError.writeOutcomeUnknownAfterServerError`).
     public func mayHaveApplied(_ error: any Error) -> Bool {
         if error.isCancellation { return true }
         return switch error as? DriverError {
         case .connectionFailed, .connectionLost: true
-        case .queryFailed(_, code: 500?, _): config.driver == .dynamodb
         default: false
         }
     }
@@ -48,9 +44,49 @@ public struct PartialApplyError: LocalizedError, Sendable {
     /// Whether the failed statement can be applied all the same, see
     /// `Session.mayHaveApplied`.
     public let failedMayBeApplied: Bool
+    /// The statements that bring back what the applied ones removed for a
+    /// later one to replace.
+    public var restoring: [String] = []
 
     public var errorDescription: String? {
         "\(applied.count) of \(total) statements were applied and stay in the database. The next one failed: \(failedAt.message)"
+    }
+}
+
+/// A statement failed and nothing of the run stays applied. Thrown only where
+/// the caller asked for it with `namesFailure`.
+public struct UndoneApplyError: LocalizedError, Sendable {
+    /// With secrets masked, as in `PartialApplyError`.
+    public let failedStatement: String
+    public let failedAt: StatementFailure
+    public let total: Int
+    /// Whether the failed statement can be applied all the same, see
+    /// `Session.mayHaveApplied`.
+    public let failedMayBeApplied: Bool
+
+    public var errorDescription: String? { failedAt.message }
+}
+
+/// Every statement ran, and the answer to what makes them permanent did not
+/// come, so nobody knows whether they are applied. Thrown only where the
+/// caller asked for it with `namesFailure`.
+public struct UnconfirmedApplyError: LocalizedError, Sendable {
+    public let cause: any Error
+    public let total: Int
+
+    public var errorDescription: String? { cause.localizedDescription }
+}
+
+extension Error {
+    /// What the server or the driver reported, where this error adds how far
+    /// a run came.
+    var ofStatement: any Error {
+        switch self {
+        case let partial as PartialApplyError: partial.failedAt.error
+        case let undone as UndoneApplyError: undone.failedAt.error
+        case let unconfirmed as UnconfirmedApplyError: unconfirmed.cause
+        default: self
+        }
     }
 }
 
@@ -95,6 +131,9 @@ public enum OpenTransactionRefusal: LocalizedError, Sendable, Equatable {
     /// Something other than the app's manual transaction opened it, on an
     /// engine whose connection does not report the transaction's state.
     case openedElsewhere
+    /// The statements cannot run in a transaction, on an engine whose other
+    /// schema changes can.
+    case standsAlone
     /// The engine commits the open transaction at each schema change.
     case schemaChange
     /// As `schemaChange`, with autocommit off, so another transaction is open
@@ -104,11 +143,16 @@ public enum OpenTransactionRefusal: LocalizedError, Sendable, Equatable {
     case statementMayCommit(line: Int?)
     /// As `statementMayCommit`, with autocommit off.
     case statementMayCommitWithoutAutocommit(line: Int?)
+    /// A rollback of the open transaction would take a change of an account
+    /// back that was reported as made.
+    case accountChange
 
     public var errorDescription: String? {
         switch self {
         case .openedElsewhere:
             "A transaction opened in the editor is still open. Commit or roll back first."
+        case .standsAlone:
+            "A transaction is open, and these statements can't run inside it. Commit or roll back first."
         case .schemaChange:
             "A transaction is open, and this database commits it at each schema change. Commit or roll back first."
         case .schemaChangeWithoutAutocommit:
@@ -117,6 +161,8 @@ public enum OpenTransactionRefusal: LocalizedError, Sendable, Equatable {
             "The statement can commit the transaction that was already open, so it was not run. Commit or roll back first."
         case .statementMayCommitWithoutAutocommit:
             "The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1."
+        case .accountChange:
+            "A transaction is open. A change to an account made in it would be undone with it. Commit or roll back first."
         }
     }
 }

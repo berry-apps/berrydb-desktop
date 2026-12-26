@@ -20,6 +20,18 @@ struct MySQLStatementSettingsTests {
         #expect(MySQLDriverConnection.perStatementForm(version: nil) == .none)
     }
 
+    @Test func aRequestForAPlanIsKnownByItsFirstWord() {
+        for sql in [
+            "EXPLAIN SELECT ?", " explain analyze select ?", "-- plan\nEXPLAIN SELECT ?", "/* a */ # b\n DESC SELECT ?",
+            "SET STATEMENT max_statement_time=5 FOR EXPLAIN SELECT ?", "/*!80000 EXPLAIN */ SELECT ?",
+        ] {
+            #expect(MySQLDriverConnection.isPlanRequest(sql), "\(sql)")
+        }
+        for sql in ["SELECT ? AS `EXPLAIN`", "-- EXPLAIN\nSELECT ?", "SET @a = ?", "SET STATEMENT max_statement_time=5 FOR SELECT ?", "-- EXPLAIN"] {
+            #expect(!MySQLDriverConnection.isPlanRequest(sql), "\(sql)")
+        }
+    }
+
     @Test func mysqlGetsEveryHintInOneCommentAfterSelect() {
         #expect(MySQLDriverConnection.statement(
             "SELECT a FROM t", form: .optimizerHints, timeout: .seconds(15), groupConcatMaxLength: nil

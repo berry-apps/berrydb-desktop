@@ -50,6 +50,31 @@ struct DiagramSentenceTests {
         ])
     }
 
+    /// The signs beside a card, a row and a line, for whoever does not see
+    /// them.
+    @Test func whatIsPlannedIsSpoken() throws {
+        var said: Set<String> = []
+        for language in ["en", "vi"] {
+            let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+            let bundle = try #require(Bundle(path: path))
+            var model = DiagramModel(details: [Self.table("customers"), Self.table("orders")], constraints: [Self.key()])
+            for mark in [DiagramMark.added, .changed, .removed] {
+                let words = try #require(DiagramText.planned(mark, bundle))
+                said.insert(words)
+                model.tables[1].mark = mark
+                model.tables[1].columns[1].mark = mark
+                model.relationships[0].mark = mark
+                #expect(DiagramText.description(of: model.tables[1], in: model, bundle: bundle).hasSuffix(words))
+                #expect(DiagramText.description(of: model.tables[1].columns[1], bundle: bundle).hasSuffix(words))
+                #expect(DiagramText.description(of: model.relationships[0], in: model, bundle: bundle).hasSuffix(words))
+                let note = try #require(DiagramText.note(for: .keys([model.relationships[0].id]), in: model, bundle: bundle))
+                #expect(note.sentences.contains(words + "."))
+            }
+            #expect(!DiagramText.description(of: model.tables[0], in: model, bundle: bundle).contains(DiagramText.planned(.added, bundle) ?? "?"))
+        }
+        #expect(said.count == 6)
+    }
+
     /// The question before every row that is deleted.
     @Test func whatHappensWhenARowIsDeleted() throws {
         func deletion(_ action: ForeignKeyAction, _ columns: [String]? = nil, isEnforced: Bool? = true) throws -> String? {

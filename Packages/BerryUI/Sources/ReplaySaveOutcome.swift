@@ -26,6 +26,8 @@ public enum ReplayNotSavedReason: Sendable, Equatable {
     case snapshotResult
     /// A plan repeats the values of its statement.
     case password
+    /// The plan repeats the values of the parameters, which are not stored.
+    case parameterValues
     /// The plan is too large to keep.
     case tooLarge
 }
@@ -101,6 +103,7 @@ struct ReplaySaveFeedback: Equatable {
         case .noStore: L("Not saved: BerryDB could not open its data store.")
         case .snapshotResult: L("Not saved: this result was not run in this tab.")
         case .password: L("Not saved: the statement holds a password.")
+        case .parameterValues: L("Not saved: the plan contains the values of the parameters.")
         case .tooLarge: L("Not saved: the plan is too large to keep.")
         }
     }

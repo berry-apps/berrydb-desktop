@@ -11,12 +11,42 @@ import Foundation
 enum RecordedHistory {
     struct SinkKeptBeingReplaced: Error {}
 
+    /// How the transactions of one session ended, true for a saved one and
+    /// nil where that is not known.
+    final class Ends: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ends: [Bool?] = []
+        let sessionID: UUID
+
+        init(of session: Session) { sessionID = session.id }
+
+        var all: [Bool?] { lock.withLock { ends } }
+        func clear() { lock.withLock { ends = [] } }
+        func add(_ isSaved: Bool?, of session: UUID) {
+            if session == sessionID { lock.withLock { ends.append(isSaved) } }
+        }
+    }
+
     private final class Sink: QueryHistorySink, @unchecked Sendable {
         private let lock = NSLock()
         private var statements: [ExecutedStatement] = []
         private let next: (any QueryHistorySink)?
+        private let ends: Ends?
 
-        init(next: (any QueryHistorySink)?) { self.next = next }
+        init(next: (any QueryHistorySink)?, ends: Ends?) {
+            self.next = next
+            self.ends = ends
+        }
+
+        func transactionEnded(sessionID: UUID, isSaved: Bool) {
+            ends?.add(isSaved, of: sessionID)
+            next?.transactionEnded(sessionID: sessionID, isSaved: isSaved)
+        }
+
+        func transactionEndedUnknown(sessionID: UUID) {
+            ends?.add(nil, of: sessionID)
+            next?.transactionEndedUnknown(sessionID: sessionID)
+        }
 
         func record(_ statement: ExecutedStatement) {
             lock.withLock { statements.append(statement) }
@@ -37,11 +67,11 @@ enum RecordedHistory {
     /// With `count` it waits for that many, since the entry of a statement
     /// whose reader has left is made by a task that nothing waits for.
     static func statements(
-        of session: Session, control: String = "SELECT 1", atLeast count: Int = 0,
+        of session: Session, control: String = "SELECT 1", atLeast count: Int = 0, ends: Ends? = nil,
         isolation: isolated (any Actor)? = #isolation, during work: () async throws -> Void
     ) async throws -> [ExecutedStatement] {
         for _ in 0..<50 {
-            let sink = Sink(next: QueryService.historySink)
+            let sink = Sink(next: QueryService.historySink, ends: ends)
             QueryService.historySink = sink
             try await within { for try await _ in QueryService.execute(control, on: session, autoLimit: nil) {} }
             try await work()

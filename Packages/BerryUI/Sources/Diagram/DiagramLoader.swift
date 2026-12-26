@@ -76,6 +76,13 @@ struct DiagramChoice: Sendable, Equatable {
 
     mutating func putBack() { removed = [] }
 
+    /// Tables that have another name now, or were only planned before.
+    mutating func follow(_ tables: [DiagramNodeID: TableRef]) {
+        added = added.map { tables[DiagramNodeID($0)] ?? $0 }
+        removed = Set(removed.map { id in tables[id].map { DiagramNodeID($0) } ?? id })
+        add(tables.filter { DiagramPlan.isNew($0.key) }.map(\.value))
+    }
+
     /// Adds as many of `children` as are added at once.
     /// - Returns: how many more there are.
     fileprivate mutating func add(children: [TableRef], besides first: [TableRef]) -> Int {

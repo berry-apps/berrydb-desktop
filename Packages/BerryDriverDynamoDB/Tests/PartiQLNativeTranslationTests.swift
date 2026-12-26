@@ -6,7 +6,19 @@ import Testing
 
 @Suite("PartiQLNativeTranslation — grid/ChangeSet PartiQL shapes → native item API")
 struct PartiQLNativeTranslationTests {
-    // MARK: scanTable
+    // MARK: select
+
+    private static let keys = DynamoDBKeySchema(
+        table: "Music", partitionKey: .init(name: "Artist", type: .string), sortKey: .init(name: "Song", type: .string),
+        indexes: []
+    )
+
+    static func grid(_ whereClause: String?, orderBy: (String, Bool)? = nil) -> String {
+        PartiQLDialect().select(
+            from: TableRef(name: "Music"), whereClause: whereClause, orderBy: orderBy.map { (column: $0.0, ascending: $0.1) },
+            limit: 1000
+        )
+    }
 
     @Test func gridUnfilteredUnsortedPageIsAScan() {
         // The exact text TableTabState.reload sends: limitClause is a no-op,
@@ -14,30 +26,70 @@ struct PartiQLNativeTranslationTests {
         let sql = PartiQLDialect().select(
             from: TableRef(name: "Music"), whereClause: nil, orderBy: nil, limit: 1000
         )
-        #expect(PartiQLNativeTranslation.scanTable(sql) == "Music")
+        #expect(PartiQLNativeTranslation.select(sql) == NativeSelect(table: "Music"))
     }
 
-    @Test func scanTableNamesAreUnquotedExactly() {
-        #expect(PartiQLNativeTranslation.scanTable(#"SELECT * FROM "a""b""#) == #"a"b"#)
-        #expect(PartiQLNativeTranslation.scanTable(#"SELECT * FROM "my.table-1""#) == "my.table-1")
-        #expect(PartiQLNativeTranslation.scanTable(#"select * from "Music""#) == "Music")
+    @Test func tableNamesAreUnquotedExactly() {
+        #expect(PartiQLNativeTranslation.select(#"SELECT * FROM "a""b""#)?.table == #"a"b"#)
+        #expect(PartiQLNativeTranslation.select(#"SELECT * FROM "my.table-1""#)?.table == "my.table-1")
+        #expect(PartiQLNativeTranslation.select(#"select * from "Music""#)?.table == "Music")
     }
 
     @Test(arguments: [
-        PartiQLDialect().select(
-            from: TableRef(name: "Music"), whereClause: #""Artist" = 'Acme'"#, orderBy: nil, limit: 1000
-        ),
-        PartiQLDialect().select(
-            from: TableRef(name: "Music"), whereClause: nil, orderBy: ("Artist", false), limit: 1000
-        ),
+        #"SELECT * FROM "Music" WHERE "Artist" = 'a' OR "Artist" = 'b'"#,
+        #"SELECT * FROM "Music" WHERE "Artist" <> 'a'"#,
+        #"SELECT * FROM "Music" WHERE "Artist" IS NULL"#,
+        #"SELECT * FROM "Music" WHERE "Artist" = NULL"#,
+        #"SELECT * FROM "Music" WHERE "Year" < TRUE"#,
+        #"SELECT * FROM "Music" WHERE size("Artist") = 1"#,
+        #"SELECT * FROM "Music" WHERE "Artist" = 'a' ORDER BY "Song", "Year""#,
         #"SELECT "Artist" FROM "Music""#,
         #"SELECT * FROM "Music"."ByAlbum""#,
         "SELECT * FROM Music",
         #"SELECT * FROM "Music"; DELETE FROM "Music" WHERE "Artist" = 'a'"#,
         #"SELECT * FROM "Music"#,
     ])
-    func anythingButAPlainSelectStarIsNotAScan(sql: String) {
-        #expect(PartiQLNativeTranslation.scanTable(sql) == nil)
+    func whatTheGridDoesNotWriteIsNotTranslated(sql: String) {
+        #expect(PartiQLNativeTranslation.select(sql) == nil)
+    }
+
+    @Test func aFilterOnThePartitionKeyIsAQuery() throws {
+        let sql = Self.grid(
+            #""Year" >= '1999' AND begins_with("Song", 'it''s') AND "Artist" = 'a'"#, orderBy: ("Song", false)
+        )
+        let read = try #require(PartiQLNativeTranslation.select(sql)).read(keys: Self.keys)
+        #expect(read == DynamoDBRead(
+            table: "Music", key: [.init("Artist", .equal, .string("a")), .init("Song", .beginsWith, .string("it's"))],
+            filters: [.init("Year", .greaterOrEqual, .string("1999"))], isAscending: false
+        ))
+    }
+
+    @Test func otherFiltersAreAScan() throws {
+        let sql = Self.grid(
+            #"contains("Title", 'x') AND "Song" < 'b' AND "Artist" > 'a' AND "Song" <= 'c'"#
+        )
+        let read = try #require(PartiQLNativeTranslation.select(sql)).read(keys: Self.keys)
+        #expect(read == DynamoDBRead(table: "Music", filters: [
+            .init("Title", .contains, .string("x")), .init("Song", .less, .string("b")),
+            .init("Artist", .greater, .string("a")), .init("Song", .lessOrEqual, .string("c")),
+        ]))
+        let number = try #require(PartiQLNativeTranslation.select(#"SELECT * FROM "Music" WHERE "Year" > 1999"#))
+        #expect(number.filters == [.init("Year", .greater, .number("1999"))])
+    }
+
+    @Test(arguments: [
+        // DynamoDB has no order across partition keys, and none by another
+        // attribute than the sort key.
+        Self.grid(nil, orderBy: ("Song", true)),
+        Self.grid(#""Year" = 1999"#, orderBy: ("Song", true)),
+        Self.grid(#""Artist" = 'a'"#, orderBy: ("Year", true)),
+        // The filter of a Query cannot name a key.
+        Self.grid(#""Artist" = 'a' AND "Artist" > 'b'"#),
+        Self.grid(#""Artist" = 'a' AND contains("Song", 'b')"#),
+        Self.grid(#""Artist" = 'a' AND "Song" > 'b' AND "Song" < 'c'"#),
+    ])
+    func whatNeitherReadAnswersIsNoRead(sql: String) throws {
+        #expect(try #require(PartiQLNativeTranslation.select(sql)).read(keys: Self.keys) == nil)
     }
 
     // MARK: write — literals rendered by PartiQLDialect.literal

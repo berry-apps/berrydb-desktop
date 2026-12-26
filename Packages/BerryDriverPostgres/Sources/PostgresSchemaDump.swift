@@ -758,7 +758,7 @@ extension PostgresIntrospector: SchemaDumping {
     /// The catalog of one table or view.
     func table(_ ref: TableRef) async throws -> PostgresCatalog {
         guard let oid = try await PostgresCatalogReader.oid(of: ref, on: connection) else { return PostgresCatalog() }
-        return try await PostgresCatalogReader(connection: connection, relation: oid).table()
+        return try await PostgresCatalogReader(connection: connection, relations: [oid]).table()
     }
 
     public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, forBackup: Bool) async throws -> SchemaDump {

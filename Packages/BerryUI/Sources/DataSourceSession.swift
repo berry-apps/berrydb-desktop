@@ -24,6 +24,8 @@ public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
  /// Non-nil when the connection runs through an SSH tunnel
     /// closed together with the session, mirroring `Session.tunnel`.
     public let tunnel: SSHTunnel?
+    /// What an editor on this connection completes.
+    let searchNames = SearchNames()
     /// Opens another connection like `connection`, through the same tunnel.
     /// The caller closes it.
     let openAnother: OpenAnother?
@@ -53,5 +55,24 @@ public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
         self.displayName = displayName
         self.tunnel = tunnel
         self.openAnother = openAnother
+    }
+}
+
+extension DataSourceSession {
+    /// Ends the read of this session that was sent with `tag`. MongoDB
+    /// answers one command of a connection after the other, so without this
+    /// the next read would wait for the one that nobody wants any more, and
+    /// the request to stop it has to come over another connection. Only the
+    /// login's own operations are looked at.
+    func stopRead(tagged tag: String) async {
+        guard let openAnother, connection is any OperationMonitoring, let another = try? await openAnother() else { return }
+        if let monitoring = another as? any OperationMonitoring {
+            let ownOnly = ActivityAccess(leavesOutSessions: true)
+            let running = try? await monitoring.operations(ownConnections: [:], knownAccess: ownOnly)
+            for operation in running?.sessions ?? [] where operation.query.contains(tag) {
+                try? await monitoring.stopOperation(operation.key.id)
+            }
+        }
+        await another.close()
     }
 }

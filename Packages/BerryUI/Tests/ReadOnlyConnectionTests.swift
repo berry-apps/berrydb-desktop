@@ -74,7 +74,9 @@ struct ReadOnlyConnectionTests {
             await DataSourceWriteGate.applyDropUser(username: "ann", on: session, presenter: presenter),
         ]
         #expect(errors.allSatisfy { $0 != nil })
-        #expect(await DataSourceWriteGate.authorizeBundle(named: "backup.json", on: session, presenter: presenter) == nil)
+        #expect(await DataSourceWriteGate.authorizeBundle(
+            named: "backup.json", documents: 1, replacing: ["c"], on: session, presenter: presenter
+        ) == nil)
         #expect(presenter.prompts.isEmpty)
         #expect(await connection.writes.isEmpty)
         #expect(await connection.createdCollections.isEmpty)
@@ -111,6 +113,82 @@ struct ReadOnlyConnectionTests {
         }
         #expect(presenter.prompts.isEmpty)
         #expect(await connection.writes.isEmpty)
+    }
+
+    @Test func theConsoleRunsOnlyWhatReads() async {
+        let server = FakeKeyChannels(), presenter = GateTestPrompter(.approve)
+        let session = GateTestSessions.keyValue(GateTestKeyValueConnection(), protection: Self.mode)
+        let console = KeyConsoleModel(database: 0, access: server.access(on: session, prompter: presenter))
+        server.answer("GET k", .status("QUEUED"))
+        server.answer("EXEC", .list([.null]))
+        console.input = "SELECT 2\nMULTI\nGET k\nEXEC"
+        console.run()
+        await console.waitUntilDone()
+        #expect(server.sent == ["SELECT 2", "MULTI", "GET k", "EXEC"])
+        for line in ["SET k v", "FROB k", "FLUSHALL", "GET k\nDEL k", "SLOWLOG RESET"] {
+            console.input = line
+            console.run()
+            await console.waitUntilDone()
+            #expect(console.problem != nil)
+            #expect(console.input == line)
+        }
+        #expect(server.sent.count == 4)
+        #expect(presenter.prompts.isEmpty)
+    }
+
+    /// EXEC makes the writes, also those queued before the mode was turned on.
+    @Test func aQueuedWriteIsNotCarriedOut() async {
+        let server = FakeKeyChannels(), presenter = GateTestPrompter(.approve)
+        let session = GateTestSessions.keyValue(GateTestKeyValueConnection(), protection: ConnectionProtection(confirmation: .never))
+        let console = KeyConsoleModel(database: 0, access: server.access(on: session, prompter: presenter))
+        server.answer("DEL k", .status("QUEUED"))
+        console.input = "MULTI\nDEL k"
+        console.run()
+        await console.waitUntilDone()
+        session.tightenProtection(by: Self.mode)
+        console.input = "EXEC"
+        console.run()
+        await console.waitUntilDone()
+        #expect(console.problem != nil)
+        #expect(server.sent == ["MULTI", "DEL k"])
+        #expect(console.isInTransaction)
+        console.input = "DISCARD"
+        console.run()
+        await console.waitUntilDone()
+        #expect(server.sent.last == "DISCARD")
+        #expect(!console.isInTransaction)
+        #expect(server.opened == [0])
+    }
+
+    /// The mode is turned on between the approval and the last line.
+    @Test func anApprovedTransactionIsNotCarriedOutEither() async throws {
+        let server = FakeKeyChannels()
+        let session = GateTestSessions.keyValue(GateTestKeyValueConnection(), protection: ConnectionProtection(confirmation: .never))
+        let state = KeyConsoleState(database: 0)
+        let lines: [[KeyValueBytes]] = [["MULTI"], ["DEL", "k"], ["EXEC"]]
+        let steps = try state.steps(for: lines.map { KeyValueCommand($0) })
+        let channel = try server.open(0)
+        let approval = try #require(await KeyValueWriteGate.authorize(steps, on: session, presenter: nil))
+        for step in steps.dropLast() {
+            _ = try await KeyValueWriteGate.send(step, through: channel, of: session, authorization: approval)
+        }
+        session.tightenProtection(by: Self.mode)
+        await #expect(throws: WriteNotApprovedError.self) {
+            _ = try await KeyValueWriteGate.send(steps[2], through: channel, of: session, authorization: approval)
+        }
+        #expect(server.sent == ["MULTI", "DEL k"])
+    }
+
+    @Test func theServerViewIsReadAndNotCleared() async {
+        let server = FakeKeyChannels(), presenter = GateTestPrompter(.approve)
+        let session = GateTestSessions.keyValue(GateTestKeyValueConnection(), protection: Self.mode)
+        let model = KeyServerModel(database: 0, access: server.access(on: session, prompter: presenter))
+        await model.read()
+        #expect(model.problem == nil)
+        #expect(server.sent.contains("INFO"))
+        await model.clearSlowCommands()
+        #expect(!server.sent.contains("SLOWLOG RESET"))
+        #expect(presenter.prompts.isEmpty)
     }
 
     // MARK: Assistant

@@ -115,8 +115,11 @@ struct DiagramDrawing: Sendable, Identifiable {
 
     /// All of it, on white.
     var picture: DiagramPicture {
-        let scene = model.guesses.isEmpty ? scene : scene.captioned(L("Dashed lines: likely relationships that no foreign key declares"), measuring: DiagramFonts.app)
-        return DiagramPicture(scene, painter: Self.painter)
+        var texts: [String] = []
+        if !model.guesses.isEmpty { texts.append(L("Dashed lines: likely relationships that no foreign key declares")) }
+        if scene.hasPlans { texts.append(L("Not applied yet: plus is new, dot is changed, minus is to be removed")) }
+        let shown = texts.isEmpty ? scene : scene.captioned(texts.joined(separator: ". "), measuring: DiagramFonts.app)
+        return DiagramPicture(shown, painter: Self.painter)
     }
 
     func frame(of table: DiagramNodeID) -> CGRect? { cards.first { $0.id == table }?.frame }

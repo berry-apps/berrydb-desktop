@@ -66,7 +66,7 @@ struct StatementMeasurementTests {
         let measurement = try await StatementMeasurement.prepare(statement, on: session)
         let authorization = try #require(await measurement.authorize(on: session, presenter: Answers(isApproved: true)))
         return try await measurement.run(
-            on: session, limit: limit, authorization: authorization, stop: stop, driverType: { _ in Driver.self }
+            on: session, limit: limit, authorization: authorization, stop: stop, patience: .seconds(3_600), driverType: { _ in Driver.self }
         )
     }
 
@@ -236,7 +236,7 @@ struct StatementMeasurementTests {
         // end the transaction of the session.
         let old = RecordedConnection(matching: .contains, replies: [.rows("OBJECT_ID", columns: ["n"], rows: [[.int(0)]])])
         _ = try await StatementMeasurement.prepare(Self.write, on: session(.sqlserver, main: old))
-        #expect(old.statements.count == 1)
+        #expect(!old.statements.contains { $0.contains("FROM sys.external_tables") })
     }
 
     // MARK: Approval
@@ -306,7 +306,7 @@ struct StatementMeasurementTests {
         let approval = try #require(await measurement.authorize(on: session, presenter: Answers(isApproved: true)))
         session.tightenProtection(by: protection)
         await #expect(throws: DriverError.self) {
-            _ = try await measurement.run(on: session, authorization: approval, driverType: { _ in Driver.self })
+            _ = try await measurement.run(on: session, authorization: approval, patience: .seconds(3_600), driverType: { _ in Driver.self })
         }
         #expect(!own.statements.contains { $0.contains(Self.write) })
     }
@@ -321,6 +321,42 @@ struct StatementMeasurementTests {
         #expect(own.statements[1].contains("ANALYZE") && own.statements[1].hasSuffix(Self.write))
         // Whether the table belongs to another server.
         #expect(main.statements.count == 1 && main.statements[0].contains("pg_foreign_table"))
+    }
+
+    /// The approved text is the one as written, and the values go apart from it.
+    @Test func theValuesOfParametersAreBound() async throws {
+        let statement = "SELECT * FROM t WHERE id = :id"
+        let value = TypedParameter(name: ":id", type: .integer, value: .int(7))
+        let own = RecordedConnection(matching: .contains, replies: [Self.plan]), session = self.session(own: own)
+        let measurement = try await StatementMeasurement.prepare(statement, binding: [value], on: session)
+        #expect(measurement.text.hasSuffix(statement))
+        let authorization = try #require(await measurement.authorize(on: session, presenter: Answers(isApproved: true)))
+        let measured = try await measurement.run(
+            on: session, limit: .seconds(3_600), authorization: authorization, stop: MeasurementStop(),
+            patience: .seconds(3_600), driverType: { _ in Driver.self }
+        )
+        #expect(measured.plan.rows == [[.json("[]")]])
+        let sent = try #require(own.calls.first { $0.parameterCount > 0 })
+        #expect(sent.sql?.hasSuffix("WHERE id = $1::integer") == true && sent.parameterCount == 1)
+        #expect(own.calls.filter { $0.parameterCount > 0 }.count == 1)
+        #expect(!own.statements.contains { $0.contains(":id") })
+    }
+
+    @Test func aStatementWithoutAllItsValuesIsNotMeasured() async throws {
+        let value = TypedParameter(name: ":id", type: .integer, value: .int(7))
+        let main = RecordedConnection(matching: .contains), session = self.session(main: main)
+        await #expect(throws: ParameterMissing(name: ":name")) {
+            try await StatementMeasurement.prepare("DELETE FROM t WHERE id = :id AND name = :name", binding: [value], on: session)
+        }
+        #expect(main.statements.isEmpty)
+        let maria = RecordedConnection(matching: .contains, replies: [
+            .rows("VERSION()", columns: ["v"], rows: [[.text("11.8.10-MariaDB")]])
+        ])
+        await #expect(throws: MeasurementRefused.parametersOnMariaDB) {
+            try await StatementMeasurement.prepare(
+                "SELECT * FROM t WHERE id = :id", binding: [value], on: self.session(.mysql, main: maria)
+            )
+        }
     }
 
     /// PostgreSQL refuses a write in it, also one of a function.
@@ -385,7 +421,7 @@ struct StatementMeasurementTests {
         let running = Task {
             try await measurement.run(
                 on: session, limit: .seconds(3_600), authorization: authorization, stop: stop,
-                undoing: { isUndoing.withLock { $0 = true } }, driverType: { _ in Driver.self }
+                undoing: { isUndoing.withLock { $0 = true } }, patience: .seconds(3_600), driverType: { _ in Driver.self }
             )
         }
         try await until { own.statements == ["BEGIN"] }
@@ -515,6 +551,38 @@ struct StatementMeasurementTests {
         }
     }
 
+    /// With XACT_ABORT on, the refused rollback to the savepoint ends the
+    /// transaction that a trigger began, and ROLLBACK finds none.
+    @Test func whatXactAbortEndsIsNotRolledBackAgain() async throws {
+        let plan = RecordedConnection.Reply.rows("DELETE", columns: ["Microsoft SQL Server 2005 XML Showplan"], rows: [[.text("<x/>")]])
+        let gone = DriverError.queryFailed(message: "Cannot roll back berrydb_measured.", code: 6401)
+        let none = DriverError.queryFailed(message: "no corresponding BEGIN", code: 3903)
+        func state(_ value: Int64) -> RecordedConnection.Reply { .rows("XACT_STATE", columns: ["s"], rows: [[.int(value)]]) }
+        for (mark, unconfirmed) in [(Int64(0), Unconfirmed.endedEarly), (1, .committed)] {
+            let own = RecordedConnection(matching: .contains, replies: [
+                plan, state(1).once, state(0), .rows("OBJECT_ID", columns: ["m"], rows: [[.int(mark)]]),
+                .fails("ROLLBACK TRANSACTION berrydb_measured", with: gone), .fails("ROLLBACK", with: none),
+            ])
+            let measured = try await measure(Self.write, on: session(.sqlserver, own: own))
+            #expect(measured.unconfirmed == unconfirmed)
+            #expect(own.statements.filter { $0.contains("ROLLBACK") } == ["ROLLBACK TRANSACTION berrydb_measured"])
+        }
+    }
+
+    /// The transaction was over although the server did not say so before.
+    @Test func aRefusedRollbackWithoutATransactionTellsWhatBecameOfTheChanges() async throws {
+        let plan = RecordedConnection.Reply.rows("DELETE", columns: ["Microsoft SQL Server 2005 XML Showplan"], rows: [[.text("<x/>")]])
+        let none = DriverError.queryFailed(message: "no corresponding BEGIN", code: 3903)
+        let unread = RecordedConnection.Reply.rows("XACT_STATE", columns: ["s"], rows: [])
+        for (mark, unconfirmed) in [(Int64(0), Unconfirmed.endedEarly), (1, .committed)] {
+            let own = RecordedConnection(matching: .contains, replies: [
+                plan, unread.once, unread.once, .rows("XACT_STATE", columns: ["s"], rows: [[.int(0)]]),
+                .rows("OBJECT_ID", columns: ["m"], rows: [[.int(mark)]]), .fails("ROLLBACK", with: none),
+            ])
+            #expect(try await measure(Self.write, on: session(.sqlserver, own: own)).unconfirmed == unconfirmed)
+        }
+    }
+
     /// The rollback succeeds and says so in a warning only.
     @Test func whatMySQLKeepsAfterARollbackIsSaid() async throws {
         func unconfirmed(_ warnings: [[BerryValue]]) async throws -> Unconfirmed? {
@@ -537,21 +605,28 @@ struct StatementMeasurementTests {
     /// A deadlock rolls back within the statement. MariaDB warns there of what
     /// stays, and has nothing left to warn of after the ROLLBACK.
     @Test func whatADeadlockKeepsIsSaid() async throws {
-        func ending(_ warnings: RecordedConnection.Reply) async throws -> (any Error)? {
+        func ending(_ warnings: RecordedConnection.Reply, rollback: [RecordedConnection.Reply] = []) async throws -> (any Error)? {
             let main = RecordedConnection(matching: .contains, replies: [
                 .rows("VERSION()", columns: ["v"], rows: [[.text("11.8.10-MariaDB")]])
             ])
             let own = RecordedConnection(matching: .contains, replies: [
                 .fails("ANALYZE", with: DriverError.queryFailed(message: "Deadlock found", code: 1213)), warnings,
-            ])
+            ] + rollback)
             let error = await #expect(throws: (any Error).self) { try await measure(Self.write, on: session(.mysql, own: own, main: main)) }
             let last = own.statements.drop { !$0.contains("ANALYZE") }.dropFirst()
             #expect(last.starts(with: ["SHOW WARNINGS", "ROLLBACK"]), "\(last)")
             return error
         }
         let columns = ["Level", "Code", "Message"]
-        let kept = try await ending(.rows("SHOW WARNINGS", columns: columns, rows: [[.text("Warning"), .int(1196), .text("Some")]]))
+        let warning = RecordedConnection.Reply.rows(
+            "SHOW WARNINGS", columns: columns, rows: [[.text("Warning"), .int(1196), .text("Some")]]
+        ).once
+        let kept = try await ending(warning)
         #expect(kept as? MeasurementEnded == .notUndone(.partly("Some"), cause: "Deadlock found"))
+        // What stays is known, whatever becomes of the ROLLBACK.
+        let lost = RecordedConnection.Reply.fails("ROLLBACK", with: DriverError.connectionLost("reset by peer"))
+        let keptAndLost = try await ending(warning, rollback: [lost])
+        #expect(keptAndLost as? MeasurementEnded == .notUndone(.partly("Some"), cause: "Deadlock found"))
         let unread = try await ending(.fails("SHOW WARNINGS", with: DriverError.queryFailed(message: "no", code: nil)))
         guard case .notUndone(.refused, _)? = unread as? MeasurementEnded else {
             Issue.record("\(String(describing: unread))")

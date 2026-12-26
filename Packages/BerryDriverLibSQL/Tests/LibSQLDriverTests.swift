@@ -694,7 +694,8 @@ struct LibSQLDriverTests {
             source: TableRef(name: "orders"),
             column: "user_id",
             target: TableRef(name: "users"),
-            referencedColumn: "id"
+            referencedColumn: "id",
+            position: 0
         )])
 
         let detail = try await inspector.tableDetail(TableRef(name: "orders"))
@@ -808,7 +809,8 @@ struct LibSQLDriverTests {
             source: TableRef(name: "Orders"),
             column: "user_id",
             target: TableRef(name: "Users"),
-            referencedColumn: "user_pk"
+            referencedColumn: "user_pk",
+            position: 0
         )])
         // 1: table list, 2: batched PRAGMA foreign_key_list for all tables, 3: batched PRAGMA table_info for implicit FK parents.
         #expect(roundTrips.withLock { $0 } == 3)

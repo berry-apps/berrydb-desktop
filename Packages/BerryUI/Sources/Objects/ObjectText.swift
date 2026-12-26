@@ -1,0 +1,341 @@
+import BerryCore
+import BerryDriverKit
+import Foundation
+
+/// One number or word about a table, with where it comes from. Without a
+/// value the note says why there is none.
+struct ObjectFact: Identifiable, Equatable {
+    enum Kind: Hashable { case rows, size, engine }
+    enum Action { case count, stopCounting }
+
+    let kind: Kind
+    let label: String
+    var value: String?
+    /// Nil for a word that is neither measured nor estimated.
+    var mark: EvidenceMark?
+    var note: String?
+    /// When the value was read.
+    var readAt: Date?
+    var action: Action?
+
+    var id: Kind { kind }
+
+    /// The note with the time, which is that of the value.
+    /// - Parameter shown: the time that stands on the page already, and is not
+    ///   said again.
+    func detail(now: Date = Date(), besides shown: Date? = nil) -> String? {
+        let time = time(now: now, besides: shown)
+        let parts = [note, time].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// The whole fact for VoiceOver.
+    func spoken(now: Date = Date(), besides shown: Date? = nil) -> String {
+        let readTime = time(now: now, besides: shown).map { L("Read at \($0)") }
+        return label + ": " + [value, note, readTime].compactMap(\.self).joined(separator: ", ")
+    }
+
+    /// Two readings of one minute look the same, though the numbers come a
+    /// moment after the columns.
+    private func time(now: Date, besides shown: Date?) -> String? {
+        guard let readAt else { return nil }
+        let text = ReadTime.text(readAt, now: now)
+        if let shown, ReadTime.text(shown, now: now) == text { return nil }
+        return text
+    }
+}
+
+/// The words of an object tab.
+enum ObjectText {
+    static let systemImage = "info.circle"
+
+    static func kind(_ kind: SchemaObjectKind) -> String {
+        switch kind {
+        case .table: L("Table")
+        case .view: L("View")
+        case .function: L("Function")
+        case .procedure: L("Procedure")
+        case .trigger: L("Trigger")
+        case .index: L("Index")
+        }
+    }
+
+    /// What the object is and where, below its name: the kind, the schema
+    /// and the database. One name is not said twice.
+    static func place(of object: SchemaObject, in database: String) -> [String] {
+        let schema: String? = object.database == database ? nil : object.database
+        let parts: [String?] = [kind(object.kind), schema, database]
+        return parts.compactMap(\.self)
+    }
+
+    /// Where the object is and what it is called, for the line at the bottom.
+    /// The title of a tab is cut when it is long.
+    static func path(of object: SchemaObject, in database: String) -> String {
+        let schema: String? = object.database == database ? nil : object.database
+        let steps: [String?] = [database, schema, object.name]
+        return steps.compactMap(\.self).joined(separator: " › ")
+    }
+
+    // MARK: Facts
+
+    /// SQLite and libSQL keep no estimate, so BerryDB counts there.
+    static func countsRows(_ driver: DriverID) -> Bool { driver == .sqlite || driver == .libsql }
+
+    /// Whether the numbers are read without a request. libSQL has only the
+    /// count, for which the server reads every row. Turso, which hosts it,
+    /// charges by rows read, also for a count
+    /// (https://docs.turso.tech/help/usage-and-billing).
+    static func countsByItself(_ driver: DriverID) -> Bool { driver != .libsql }
+
+    /// - Parameter holdsUpStatements: whether the rows are counted on the
+    ///   connection of the person's statements.
+    static func countHelp(on driver: DriverID, holdsUpStatements: Bool = false) -> String {
+        if holdsUpStatements { return L("Counts for as long as it takes. Your own statements wait until it ends or is stopped.") }
+        return driver == .sqlite
+            ? L("Counts for as long as it takes. In a file that is not in write-ahead mode, a change waits for the count, and can fail when that takes more than three seconds.")
+            : L("Counts for as long as it takes. The server reads the whole table for this, which can cost money.")
+    }
+
+    /// The facts of a table or view, in the order they are shown. Each has
+    /// its place before its value is there, so that nothing moves when it
+    /// comes.
+    static func facts(
+        of object: SchemaObject, on driver: DriverID, _ stats: ObjectReading<TableStats>, isRead: Bool,
+        uncounted: ObjectTabState.Uncounted? = nil
+    ) -> [ObjectFact] {
+        var facts = [rows(of: object, on: driver, stats, isRead: isRead, uncounted: uncounted)]
+        guard isRead else { return facts }
+        let missing = reasonForNoNumbers(on: driver, stats, uncounted: uncounted)
+        // libSQL never gives one. A view takes no room, and one that is
+        // stored says so with its size.
+        let hasSize = driver != .libsql && (object.kind == .table || (stats.value?.sizeBytes ?? 0) > 0)
+        if hasSize { facts.append(size(on: driver, stats, missing)) }
+        if driver == .mysql, object.kind == .table {
+            var fact = ObjectFact(kind: .engine, label: L("Engine"), value: stats.value?.engine)
+            if let read = stats.value {
+                if read.engine == nil { fact.note = L("Not given") }
+                if read.engineSupportsTransactions == false { fact.note = L("Cannot undo changes") }
+            } else {
+                fact.note = missing
+            }
+            facts.append(fact)
+        }
+        return facts
+    }
+
+    /// What stands in place of a number that was not read. Why it is so
+    /// stands with the rows.
+    private static func reasonForNoNumbers(
+        on driver: DriverID, _ stats: ObjectReading<TableStats>, uncounted: ObjectTabState.Uncounted?
+    ) -> String {
+        if stats.isReading { return L("Reading…") }
+        if countsRows(driver), uncounted != nil || stats.failure == nil { return L("Read when the rows are counted") }
+        return L("Not read")
+    }
+
+    private static func rows(
+        of object: SchemaObject, on driver: DriverID, _ stats: ObjectReading<TableStats>, isRead: Bool,
+        uncounted: ObjectTabState.Uncounted?
+    ) -> ObjectFact {
+        var fact = ObjectFact(kind: .rows, label: L("Rows"))
+        guard isRead else {
+            fact.mark = .notChecked
+            fact.note = L("Not counted, because that would run the view")
+            return fact
+        }
+        let isCounted = countsRows(driver)
+        if isCounted { fact.action = stats.isReading ? .stopCounting : .count }
+        guard let read = stats.value else {
+            if stats.isReading {
+                fact.note = isCounted ? L("Counting…") : L("Reading…")
+                return fact
+            }
+            fact.mark = .notChecked
+            if let failure = stats.failure {
+                fact.note = L("Not read: \(failure.message)")
+            } else {
+                fact.note = uncounted.map { reason(for: $0) } ?? L("Not read")
+            }
+            return fact
+        }
+        guard let count = read.estimatedRowCount else {
+            fact.mark = .notChecked
+            fact.note = object.kind == .view
+                ? L("A view holds no rows of its own") : L("The database gives no number")
+            return fact
+        }
+        fact.value = count.formatted()
+        fact.readAt = stats.readAt
+        if isCounted {
+            fact.mark = .measured
+            fact.note = L("Counted")
+        } else {
+            fact.mark = .estimated
+            if let partitions = read.partitionCount {
+                fact.note = L("Estimate for all partitions (\(partitions.formatted()))")
+            } else {
+                fact.note = driver == .dynamodb ? L("Estimate, up to six hours old") : L("Estimate of the database")
+            }
+        }
+        return fact
+    }
+
+    private static func reason(for uncounted: ObjectTabState.Uncounted) -> String {
+        switch uncounted {
+        case .onlyWhenAsked: L("Not counted, because your own statements would have to wait")
+        case .readsWholeTable: L("Not counted, because the server would read the whole table")
+        case .tookTooLong: L("Not counted, because it takes more than a second")
+        case .stopped: L("The count was stopped")
+        }
+    }
+
+    private static func size(on driver: DriverID, _ stats: ObjectReading<TableStats>, _ missing: String) -> ObjectFact {
+        var fact = ObjectFact(kind: .size, label: L("Size"))
+        guard let read = stats.value else {
+            fact.mark = stats.isReading ? nil : .notChecked
+            fact.note = missing
+            return fact
+        }
+        guard let bytes = read.sizeBytes else {
+            fact.mark = .notChecked
+            fact.note = L("The database gives no number")
+            return fact
+        }
+        fact.value = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)
+        fact.readAt = stats.readAt
+        switch driver {
+        case .postgres, .sqlserver:
+            fact.mark = .measured
+            fact.note = read.partitionCount.map { L("With its indexes, all partitions (\($0.formatted()))") } ?? L("With its indexes")
+        case .mysql:
+            fact.mark = .estimated
+            fact.note = L("Estimate, with its indexes")
+        case .sqlite:
+            fact.mark = .measured
+            fact.note = L("Without its indexes")
+        default:
+            fact.mark = .estimated
+            fact.note = L("Estimate of the database")
+        }
+        return fact
+    }
+
+    static func hasComments(_ driver: DriverID) -> Bool {
+        switch driver {
+        case .postgres, .mysql, .sqlserver: true
+        default: false
+        }
+    }
+
+    /// What somebody wrote about the object. MySQL and MariaDB answer VIEW
+    /// for every view, which nobody wrote.
+    static func comment(of object: SchemaObject, on driver: DriverID, _ stats: TableStats?) -> String? {
+        guard let comment = stats?.comment, !comment.isEmpty else { return nil }
+        if driver == .mysql, object.kind == .view, comment == "VIEW" { return nil }
+        return comment
+    }
+
+    // MARK: Columns and keys
+
+    /// What a column is part of, in words.
+    static func role(of column: ColumnInfo, in detail: TableDetail, keys: ObjectKeys?) -> String? {
+        let isForeign: Bool
+        if let keys {
+            isForeign = keys.outgoing.contains { key in key.pairs.contains { $0.column == column.name } }
+        } else {
+            isForeign = detail.foreignKeys.contains { $0.column == column.name }
+        }
+        if column.isPrimaryKey { return isForeign ? L("Primary and foreign key") : L("Primary key") }
+        return isForeign ? L("Foreign key") : nil
+    }
+
+    static func nullability(_ column: ColumnInfo) -> String { column.isNullable ? "NULL" : "NOT NULL" }
+
+    /// The table at the other end of a key, with its schema when that is
+    /// another one than the object's.
+    static func name(of table: TableRef, besides object: SchemaObject) -> String {
+        guard let schema = table.database, schema != object.database else { return table.name }
+        return schema + "." + table.name
+    }
+
+    static func columns(_ names: [String]) -> String { "(" + names.joined(separator: ", ") + ")" }
+
+    /// The columns a key refers to. One the server does not name is left out.
+    static func referenced(by key: ForeignKeyConstraint) -> String? {
+        let names = key.pairs.compactMap(\.referencedColumn)
+        return names.count == key.pairs.count ? columns(names) : nil
+    }
+
+    /// The name of a key, what it does when the other row goes, and what
+    /// makes it weaker than a key usually is. NO ACTION is what every key
+    /// does that says nothing else.
+    static func rules(of key: ForeignKeyConstraint) -> String {
+        var parts: [String] = []
+        if let name = key.name { parts.append(name) }
+        if let action = key.onDelete, action != .noAction { parts.append("ON DELETE " + action.rawValue) }
+        if let action = key.onUpdate, action != .noAction { parts.append("ON UPDATE " + action.rawValue) }
+        if key.isEnforced == false { parts.append(L("Not enforced")) }
+        if key.isValidated == false { parts.append(L("Existing rows not checked")) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// What stands in place of a list without entries.
+    static func empty(_ part: ObjectPart) -> String {
+        switch part {
+        case .columns: L("No columns.")
+        case .indexes: L("No indexes.")
+        case .foreignKeys: L("Refers to no other table.")
+        case .referencedBy: L("No table refers to this one.")
+        }
+    }
+
+    // MARK: Notices
+
+    static func gone(_ object: SchemaObject) -> String { L("“\(object.name)” is gone") }
+
+    static func goneReason(keepsContent: Bool) -> String {
+        keepsContent
+            ? L("The database does not list it any more: it was dropped or renamed. What is shown was read before.")
+            : L("The database does not list it any more: it was dropped or renamed.")
+    }
+
+    /// Why the tab does not read the object by itself now.
+    static func reason(for waiting: ObjectTabState.Waiting, keepsContent: Bool) -> String {
+        let reason = switch waiting {
+        case .changed: L("A transaction is open and may have changed this. It is read again when the transaction ends.")
+        case .unseen: L("This could not be read from outside the open transaction. It is read again when the transaction ends.")
+        case .noConnection: L("A transaction is open on the only connection to this database. This is read when the transaction ends.")
+        }
+        return keepsContent ? reason + " " + L("What is shown was read before.") : reason
+    }
+
+    static func openTransaction(isIncluded: Bool) -> String {
+        isIncluded ? L("With the changes of the open transaction") : L("Without the changes of the open transaction")
+    }
+
+    static func notReadAgain(_ failure: QueryFailure) -> String {
+        failure.isConnectionLost
+            ? L("The connection to the server was lost. What is shown was read before.")
+            : L("Could not be read again: \(failure.message)")
+    }
+
+    static func lines(_ count: Int) -> String { count == 1 ? L("1 line") : L("\(count.formatted()) lines") }
+}
+
+/// A list on the page of a table. Another one, for example of checks, takes
+/// a case here and its rows in the view.
+enum ObjectPart: CaseIterable, Identifiable {
+    case columns, indexes, foreignKeys, referencedBy
+
+    var id: Self { self }
+
+    /// DynamoDB describes only the attributes that a key or an index uses.
+    func title(on driver: DriverID) -> String {
+        switch self {
+        case .columns: driver == .dynamodb ? L("Key Attributes") : L("Columns")
+        case .indexes: L("Indexes")
+        case .foreignKeys: L("Foreign Keys")
+        case .referencedBy: L("Referenced By")
+        }
+    }
+}

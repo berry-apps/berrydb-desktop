@@ -164,6 +164,14 @@ struct PostgresForeignKeyConstraintTests {
             for try await _ in connection.execute("ALTER TABLE q ENABLE TRIGGER ALL") {}
             let on = try #require(try await introspector.foreignKeyConstraints(.touching([table("q")])).first)
             #expect(on.isEnforced == true)
+
+            // One of the triggers that check the key, by its name.
+            let triggers = try await connection.queryAll("SELECT tgname FROM pg_trigger WHERE tgrelid = 'q'::regclass AND tgisinternal")
+            let name = try #require(triggers.first?.text(0))
+            #expect(name.hasPrefix("RI_ConstraintTrigger"))
+            for try await _ in connection.execute("ALTER TABLE q DISABLE TRIGGER \"\(name)\"") {}
+            let without = try #require(try await introspector.foreignKeyConstraints(.touching([table("q")])).first)
+            #expect(without.isEnforced == false)
         }
     }
 
@@ -277,6 +285,42 @@ struct PostgresForeignKeyConstraintTests {
             }
             await reader.close()
             _ = try await owner.queryAll("DROP ROLE \(Self.role)")
+        }
+    }
+
+    // MARK: - Views
+
+    /// Read by a role with no privilege on any of them, since the catalog is
+    /// open to every role.
+    @Test(arguments: TestServer.postgresFamily)
+    func everyTableAndViewAViewReadsIsListed(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE orders (id int PRIMARY KEY, total int)", "CREATE TABLE \(Self.sales).orders (id int PRIMARY KEY)",
+            "CREATE VIEW recent AS SELECT o.id, o.total FROM orders o JOIN \(Self.sales).orders s ON s.id = o.id",
+            "CREATE VIEW top AS WITH t AS (SELECT * FROM recent) SELECT id FROM t WHERE EXISTS (SELECT 1 FROM orders)",
+            "CREATE MATERIALIZED VIEW kept AS SELECT * FROM top",
+            "CREATE VIEW nothing AS SELECT 1 AS one",
+            "DROP ROLE IF EXISTS \(Self.role)", "CREATE ROLE \(Self.role) LOGIN PASSWORD 'berrypass'",
+        ]) { owner in
+            let reader = try await connect(server, as: Self.role, password: "berrypass")
+            let read: Result<[ViewSources], any Error>
+            do {
+                read = .success(try await reader.introspector.viewSources(scope: .schemas([Self.shop])))
+            } catch {
+                read = .failure(error)
+            }
+            await #expect { _ = try await reader.queryAll("SELECT * FROM \(Self.shop).orders") } throws: {
+                ($0 as? DriverError)?.isRefusal == true
+            }
+            await reader.close()
+            _ = try await owner.queryAll("DROP ROLE \(Self.role)")
+            let views = try read.get().map { ($0.view, Set($0.sources)) }
+            #expect(Dictionary(uniqueKeysWithValues: views) == [
+                table("recent"): [table("orders"), table("orders", in: Self.sales)],
+                table("top"): [table("recent"), table("orders")],
+                table("kept"): [table("top")],
+                table("nothing"): [],
+            ])
         }
     }
 }

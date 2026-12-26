@@ -8,14 +8,19 @@ enum SchemaChangeKind: Equatable, Sendable {
     case added, changed, removed
 }
 
-/// One line of the schema history under a table or view: a column, an index
-/// or a foreign key that was added, changed or removed.
+/// One line of the schema history under a table or view: a column, an index,
+/// a constraint or the like that was added, changed or removed.
 struct SchemaChangeRow: Identifiable, Equatable, Sendable {
     enum Subject: Hashable, Sendable {
         case column(String)
         case index(String)
         /// The key as `column → referenced table.column`.
         case foreignKey(String)
+        /// A primary key, a unique constraint, a check or an exclusion.
+        case constraint(TableRuleChange.Part, String)
+        case viewQuery
+        /// The options of the table or view itself.
+        case options
         case columnOrder
         /// Retention deleted the version before this one, so there is nothing
         /// to compare the new definition with.
@@ -30,13 +35,18 @@ struct SchemaChangeRow: Identifiable, Equatable, Sendable {
     struct Attribute: Equatable, Sendable {
         enum Name: Equatable, Sendable {
             case type, nullable, defaultValue, primaryKey, columns, unique
+            /// By the name `TableRuleChange.Fact` has.
+            case rule(String)
         }
 
         enum Value: Equatable, Sendable {
             case text(String)
             case flag(Bool)
-            /// A column without a default.
+            /// A column without a default, or another property that is not
+            /// there.
             case none
+            /// The server does not give it to this account.
+            case unreadable
         }
 
         let name: Name
@@ -46,7 +56,7 @@ struct SchemaChangeRow: Identifiable, Equatable, Sendable {
 
     let kind: SchemaChangeKind
     let subject: Subject
-    /// Only the attributes that differ; empty unless `kind` is `changed`.
+    /// Those that differ; of what was added or removed, those of its rules.
     var attributes: [Attribute] = []
 
     var id: String { "\(kind) \(subject)" }
@@ -56,7 +66,7 @@ struct SchemaChangeRow: Identifiable, Equatable, Sendable {
 struct SchemaChangeGroup: Identifiable, Equatable, Sendable {
     let id: SchemaObjectKey
     /// What happened to the object itself, or nil when only its foreign keys
-    /// changed.
+    /// or its rules changed.
     var change: SchemaChangeKind?
     var rows: [SchemaChangeRow] = []
 }
@@ -94,6 +104,8 @@ struct SchemaChangeGroups: Equatable, Sendable {
                 groups[position].rows.append(SchemaChangeRow(kind: .added, subject: Self.foreignKey(of: entry, in: id)))
             case .relationRemoved:
                 groups[position].rows.append(SchemaChangeRow(kind: .removed, subject: Self.foreignKey(of: entry, in: id)))
+            case .rulesChanged:
+                for change in entry.rules ?? [] { Self.add(change, to: &groups[position].rows) }
             }
         }
     }
@@ -107,6 +119,98 @@ struct SchemaChangeGroups: Equatable, Sendable {
         if text.hasPrefix(source) { text.removeFirst(source.count) }
         if let arrow = text.range(of: " -> ") { text.replaceSubrange(arrow, with: " → ") }
         return .foreignKey(text)
+    }
+
+    /// Adds what a change of rules says to the row of the same column or
+    /// index, and puts a whole foreign key in the place of its columns.
+    private static func add(_ change: TableRuleChange, to rows: inout [SchemaChangeRow]) {
+        let kind: SchemaChangeKind = switch change.kind {
+        case .added: .added
+        case .changed: .changed
+        case .removed: .removed
+        }
+        var name = change.name ?? ""
+        if change.name == nil, let fact = change.facts.first(where: { $0.after != nil || $0.before != nil }) {
+            name = fact.after ?? fact.before ?? ""
+        }
+        let subject: SchemaChangeRow.Subject = switch change.part {
+        case .foreignKey: .foreignKey((change.relation ?? name).replacingOccurrences(of: " -> ", with: " → "))
+        case .index: .index(name)
+        case .column: .column(name)
+        case .viewQuery: .viewQuery
+        case .table: .options
+        case .primaryKey, .unique, .check, .exclusion: .constraint(change.part, name)
+        }
+        // What the row of a foreign key is called by.
+        let named: Set<String> = change.part == .foreignKey && kind != .changed ? ["columns", "references"] : []
+        var attributes = change.facts.filter { !named.contains($0.name) }.map { fact in
+            let isFlag = ["unique", "enforced", "validated", "invisible", "valid"].contains(fact.name)
+            func value(_ text: String?) -> SchemaChangeRow.Attribute.Value {
+                text.map { isFlag ? .flag($0 == "true") : .text($0) } ?? .none
+            }
+            return SchemaChangeRow.Attribute(
+                name: Self.name(of: fact.name), before: value(fact.before),
+                after: fact.isUnreadable == true ? .unreadable : value(fact.after)
+            )
+        }
+        if change.part == .foreignKey { removePairs(of: change, from: &rows) }
+        if change.part == .index || change.part == .column, let place = rows.firstIndex(where: { $0.subject == subject }) {
+            guard rows[place].kind != .removed else { return }
+            let known = rows[place].attributes.map(\.name)
+            attributes.removeAll { known.contains($0.name) }
+            rows[place].attributes += attributes
+        } else {
+            rows.removeAll { $0.subject == .unspecified }
+            rows.append(SchemaChangeRow(kind: kind, subject: subject, attributes: attributes))
+        }
+    }
+
+    /// Removes the rows of the column pairs of a key that has a row of its
+    /// own. One that got other columns or another target has the pairs of its
+    /// old form among the removed ones and those of its new form among the
+    /// added ones.
+    private static func removePairs(of change: TableRuleChange, from rows: inout [SchemaChangeRow]) {
+        guard let relation = change.relation, let arrow = relation.range(of: ") -> ") else { return }
+        let columns = String(relation[..<arrow.lowerBound].dropFirst())
+        let target = String(relation[arrow.upperBound...])
+        func before(_ name: String) -> String? { change.facts.first { $0.name == name }?.before }
+        switch change.kind {
+        case .added: remove(.added, columns, target, from: &rows)
+        case .removed: remove(.removed, columns, target, from: &rows)
+        case .changed:
+            guard change.facts.contains(where: { $0.name == "columns" || $0.name == "references" }) else { return }
+            remove(.added, columns, target, from: &rows)
+            remove(.removed, before("columns") ?? columns, before("references") ?? target, from: &rows)
+        }
+    }
+
+    /// `target` is `table (column, …)`. A server that does not tell it gives
+    /// `?`, and then the column alone has to do.
+    private static func remove(_ kind: SchemaChangeKind, _ columns: String, _ target: String, from rows: inout [SchemaChangeRow]) {
+        let own = columns.components(separatedBy: ", ")
+        var table: String?
+        var referenced: [String] = []
+        if let open = target.range(of: " (", options: .backwards) {
+            table = String(target[..<open.lowerBound])
+            referenced = target[open.upperBound...].dropLast().components(separatedBy: ", ")
+        }
+        for (place, column) in own.enumerated() {
+            let found = rows.firstIndex { row in
+                guard row.kind == kind, case .foreignKey(let text) = row.subject, text.hasPrefix(column + " → ") else { return false }
+                guard let table else { return true }
+                let end = text.dropFirst(column.count + 3)
+                return referenced.count == own.count ? end == "\(table).\(referenced[place])" : end.hasPrefix(table + ".")
+            }
+            if let found { rows.remove(at: found) }
+        }
+    }
+
+    private static func name(of fact: String) -> SchemaChangeRow.Attribute.Name {
+        switch fact {
+        case "columns": .columns
+        case "unique": .unique
+        default: .rule(fact)
+        }
     }
 
     private static func rows(of diff: SchemaDefinitionDiff?) -> [SchemaChangeRow] {
@@ -170,32 +274,37 @@ extension SchemaChangeRecord {
     /// Whether the record can be what the first check of a connection found:
     /// it only added. The oldest such record is shown as the first record,
     /// not as a change that added every table.
-    var addsOnly: Bool { changed == 0 && removed == 0 && relationsRemoved == 0 }
+    var addsOnly: Bool { changed == 0 && removed == 0 && relationsRemoved == 0 && rulesChanged == 0 }
 }
 
 /// The words of the schema history. Each line says in words whether a thing
 /// was added, changed or removed, so the difference never rests on a colour,
 /// and `spoken` gives VoiceOver the old and the new value in one sentence.
 enum SchemaChangeText {
-    static func symbol(_ kind: SchemaChangeKind?) -> String {
+    static func symbol(_ kind: SchemaChangeKind) -> String {
         switch kind {
         case .added: "plus.circle"
         case .removed: "minus.circle"
         case .changed: "pencil.circle"
-        case nil: "circle"
         }
     }
 
+    /// What happened to the object, or its kind when only its foreign keys or
+    /// rules changed.
+    static func icon(of group: SchemaChangeGroup) -> String {
+        if let change = group.change { return symbol(change) }
+        return group.id.kind == "view" ? "rectangle.on.rectangle" : "tablecells"
+    }
+
     /// The object's kind with what happened to it: a view is called a view.
-    /// A group without a change of its own holds foreign keys, which only a
-    /// table has.
+    /// A group without a change of its own holds foreign keys or rules.
     static func caption(of group: SchemaChangeGroup) -> String {
         let isView = group.id.kind == "view"
         switch group.change {
         case .added: return isView ? L("View added") : L("Table added")
         case .changed: return isView ? L("View changed") : L("Table changed")
         case .removed: return isView ? L("View removed") : L("Table removed")
-        case nil: return L("Table")
+        case nil: return isView ? L("View") : L("Table")
         }
     }
 
@@ -209,8 +318,8 @@ enum SchemaChangeText {
     /// its own.
     static func name(of row: SchemaChangeRow) -> String? {
         switch row.subject {
-        case let .column(name), let .index(name), let .foreignKey(name): name
-        case .columnOrder, .earlierDefinitionGone, .unspecified: nil
+        case let .column(name), let .index(name), let .foreignKey(name), let .constraint(_, name): name
+        case .viewQuery, .options, .columnOrder, .earlierDefinitionGone, .unspecified: nil
         }
     }
 
@@ -222,11 +331,32 @@ enum SchemaChangeText {
         case (.index, .added): L("Index added")
         case (.index, .changed): L("Index changed")
         case (.index, .removed): L("Index removed")
+        case (.foreignKey, .added): L("Foreign key added")
+        case (.foreignKey, .changed): L("Foreign key changed")
         case (.foreignKey, .removed): L("Foreign key removed")
-        case (.foreignKey, _): L("Foreign key added")
+        case let (.constraint(part, _), kind): caption(of: part, kind)
+        case (.viewQuery, _): L("Query of the view changed")
+        case (.options, _): L("Options changed")
         case (.columnOrder, _): L("Column order changed")
         case (.earlierDefinitionGone, _): L("The definition before this change is no longer kept, so the difference cannot be shown.")
         case (.unspecified, _): L("The definition changed. The difference is not in its columns or indexes.")
+        }
+    }
+
+    private static func caption(of part: TableRuleChange.Part, _ kind: SchemaChangeKind) -> String {
+        switch (part, kind) {
+        case (.primaryKey, .added): L("Primary key added")
+        case (.primaryKey, .changed): L("Primary key changed")
+        case (.primaryKey, .removed): L("Primary key removed")
+        case (.unique, .added): L("Unique constraint added")
+        case (.unique, .changed): L("Unique constraint changed")
+        case (.unique, .removed): L("Unique constraint removed")
+        case (.check, .added): L("Check added")
+        case (.check, .changed): L("Check changed")
+        case (.check, .removed): L("Check removed")
+        case (_, .added): L("Constraint added")
+        case (_, .changed): L("Constraint changed")
+        case (_, .removed): L("Constraint removed")
         }
     }
 
@@ -238,6 +368,38 @@ enum SchemaChangeText {
         case .primaryKey: L("Primary key")
         case .columns: L("Columns")
         case .unique: L("Unique")
+        case let .rule(name): ruleName(name)
+        }
+    }
+
+    static func ruleName(_ name: String) -> String {
+        switch name {
+        case "definition": L("Definition")
+        case "name": L("Name")
+        case "type": L("Type")
+        case "comment": L("Comment")
+        case "references": L("Refers to")
+        case "on_delete": "ON DELETE"
+        case "on_update": "ON UPDATE"
+        case "enforced": L("Enforced")
+        case "validated": L("Existing rows checked")
+        case "valid": L("Used by the server")
+        case "method": L("Index type")
+        case "included": L("Included columns")
+        case "filter": L("Condition")
+        case "properties": L("Options")
+        case "collation": L("Collation")
+        case "generation": L("Generated")
+        case "expression": L("Expression")
+        case "identity": L("Identity")
+        case "invisible": L("Invisible")
+        case "view_text": L("View query")
+        case "options": L("Options")
+        case "default": L("Default")
+        case "columns": L("Columns")
+        case "constraints": L("Constraints")
+        case "referenced_table": L("Refers to")
+        default: name.replacingOccurrences(of: "_", with: " ")
         }
     }
 
@@ -246,6 +408,7 @@ enum SchemaChangeText {
         case let .text(text): text
         case let .flag(flag): flag ? L("yes") : L("no")
         case .none: L("none")
+        case .unreadable: L("not readable")
         }
     }
 
@@ -261,12 +424,19 @@ enum SchemaChangeText {
         return parts.joined(separator: ". ")
     }
 
-    /// What a recorded change counted. A change of foreign keys alone would
-    /// read as nothing without the last two parts. The first record of a
-    /// connection counts what was there, since nothing of it was added then.
+    /// What a recorded change counted, without what it has none of. The first
+    /// record of a connection counts what was there, since nothing of it was
+    /// added then.
     static func summary(of mark: SchemaChangeRecord, isFirstRecord: Bool = false) -> String {
         if isFirstRecord { return L("First recorded check: \(mark.added) objects") }
-        return joined([L("\(mark.added) added · \(mark.changed) changed · \(mark.removed) removed")], keysOf: mark)
+        var changes: [String] = []
+        if mark.added > 0 { changes.append(L("\(mark.added) added")) }
+        if mark.changed > 0 { changes.append(L("\(mark.changed) changed")) }
+        if mark.removed > 0 { changes.append(L("\(mark.removed) removed")) }
+        let text = joined(changes, keysOf: mark)
+        // The counts are written at the end of a check. One that the app did
+        // not live to finish has none.
+        return text.isEmpty ? L("Changes not counted") : text
     }
 
     /// What a recorded change did to one table or view: `mark` counts it alone.
@@ -280,6 +450,7 @@ enum SchemaChangeText {
         var parts = changes
         if mark.relationsAdded > 0 { parts.append(L("Foreign keys added: \(mark.relationsAdded)")) }
         if mark.relationsRemoved > 0 { parts.append(L("Foreign keys removed: \(mark.relationsRemoved)")) }
+        if mark.rulesChanged > 0 { parts.append(L("Tables and views with changed rules: \(mark.rulesChanged)")) }
         return parts.joined(separator: " · ")
     }
 }

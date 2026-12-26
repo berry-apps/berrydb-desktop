@@ -26,6 +26,13 @@ struct WriteFailureMessageTests {
         )
     }
 
+    @Test func saysThatTheServerDidNotConfirm() throws {
+        let error = UnconfirmedApplyError(cause: refused, total: 2)
+        let lines = writeFailureMessage(error, bundle: try vietnamese()).components(separatedBy: "\n")
+        #expect(lines.count == 2 && lines[0].contains("Duplicate column") && lines[0].contains("không xác nhận"))
+        #expect(lines[1].contains("Không rõ"))
+    }
+
     @Test func namesTheStatementsThatStayApplied() throws {
         let error = partial(applied: ["ALTER TABLE t\n  ADD a INT"], total: 3)
 
@@ -48,7 +55,86 @@ struct WriteFailureMessageTests {
         #expect(firstLine.contains("Duplicate column"))
     }
 
-    /// The designers' sheets have a fixed height.
+    @Test func saysWhereTheStatementIsThatBringsAKeyBack() throws {
+        var error = partial(applied: ["ALTER TABLE t DROP FOREIGN KEY k"], total: 2)
+        error.restoring = ["ALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES p (id)"]
+        let lines = writeFailureMessage(error, namingTheRest: true, bundle: try vietnamese()).components(separatedBy: "\n")
+        #expect(lines.first?.contains(restoringTabTitle(for: error.restoring, bundle: try vietnamese())) == true)
+        #expect(lines.dropFirst().first?.contains("Duplicate column") == true)
+        #expect(lines.contains("ALTER TABLE t DROP FOREIGN KEY k") && lines.last == "FAILED STATEMENT")
+    }
+
+    /// Which statement it was, the server's words, and what became of those
+    /// before it.
+    @Test(arguments: ["en", "vi"])
+    func saysThatNothingOfAPlanStaysApplied(language: String) throws {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        func text(_ index: Int, mayBeApplied: Bool = false) -> [String] {
+            let error = UndoneApplyError(
+                failedStatement: "FAILED STATEMENT", failedAt: StatementFailure(index: index, line: nil, error: refused), total: 3,
+                failedMayBeApplied: mayBeApplied
+            )
+            return writeFailureMessage(error, bundle: bundle).components(separatedBy: "\n")
+        }
+        let (first, second, unknown) = (text(0), text(1), text(0, mayBeApplied: true))
+        #expect(first.first?.contains(language == "vi" ? "1 trên 3" : "1 of 3") == true)
+        #expect(second.first?.contains(language == "vi" ? "2 trên 3" : "2 of 3") == true)
+        for lines in [first, second, unknown] {
+            #expect(lines.count == 3 && lines[1] == "FAILED STATEMENT")
+            #expect(lines.first?.contains("Duplicate column") == true)
+        }
+        #expect(Set([first, second, unknown].compactMap(\.last)).count == 3)
+        #expect(second.last?.contains(language == "vi" ? "đã được hoàn lại" : "were rolled back") == true)
+    }
+
+    /// What was dropped to be made again is not always a key.
+    @Test func saysWhereALostIndexComesBackFrom() throws {
+        var error = partial(applied: ["DROP INDEX CONCURRENTLY i"], total: 2)
+        error.restoring = ["CREATE INDEX i ON t (a)"]
+        let message = writeFailureMessage(error, namingTheRest: true)
+        #expect(message.hasPrefix("Something that was to be replaced is gone") && message.contains("Restore what was removed"))
+    }
+
+    @Test(arguments: [UnfinishedChangeError.Remains.invalidIndex("i"), .possibleIndex("i"), .uncheckedConstraint("c"), .possibleConstraint("c")])
+    func namesWhatAFailedStepLeft(remains: UnfinishedChangeError.Remains) throws {
+        let removal = "DROP INDEX CONCURRENTLY i"
+        let error = UnfinishedChangeError(remains: remains, removal: removal, cause: refused)
+        let lines = writeFailureMessage(error, bundle: try vietnamese()).components(separatedBy: "\n")
+        #expect(lines.count >= 3 && lines[1] == removal + ";" && lines[2].contains("Duplicate column"))
+        #expect(lines.first != writeFailureMessage(error).components(separatedBy: "\n").first)
+
+        // Of the first step, which leaves something although it failed.
+        let undone = UndoneApplyError(
+            failedStatement: "FAILED STATEMENT", failedAt: StatementFailure(index: 0, line: nil, error: refused), total: 2,
+            failedMayBeApplied: false
+        )
+        let first = writeFailureMessage(UnfinishedChangeError(remains: remains, removal: removal, cause: undone))
+        #expect(first == writeFailureMessage(error) && !first.contains("Nothing was applied"))
+    }
+
+    /// "Cancelled" alone would read as if nothing had been changed.
+    @Test func saysThatTheStopCameAfterTheStatement() throws {
+        let error = UnfinishedChangeError(remains: .completedStep(done: 1, total: 2), removal: nil, cause: DriverError.cancelled)
+        #expect(writeFailureMessage(error).contains("1 of 2"))
+        let translated = writeFailureMessage(error, namingTheRest: true, bundle: try vietnamese())
+        #expect(translated.contains("1 trên 2") && !translated.contains("\n"))
+    }
+
+    @Test func saysWhichRowsAreInTheWay() throws {
+        let table = TableRef(name: "orders")
+        let rules: [RowRequirement.Rule] = [
+            .check(condition: "total > 0"), .reference(columns: ["user_id"], table: "users"), .sameKey(column: "code", isRowNumber: true),
+        ]
+        for rule in rules {
+            let error = RowsInTheWayError(requirement: RowRequirement(table: table, tableNow: table, rule: rule, queries: nil))
+            let message = writeFailureMessage(error)
+            #expect(message.contains("Nothing was changed"))
+            #expect(message != writeFailureMessage(error, bundle: try vietnamese()))
+        }
+    }
+
+    /// An alert or a line below a form shows the message whole.
     @Test func shortensALongList() throws {
         let statements = (1...9).map { "ALTER TABLE t ADD c\($0) VARCHAR(\(String(repeating: "9", count: 400)))" }
 
@@ -60,8 +146,8 @@ struct WriteFailureMessageTests {
         #expect(lines.last?.contains("4") == true)
     }
 
-    /// The grid keeps the edits that were not applied, so its message names
-    /// them; a designer's sheet has no room for them.
+    /// The grid keeps the edits that were not applied, and a designer has to
+    /// be told which of its changes are missing.
     @Test(arguments: ["en", "vi"])
     func namesTheEditsThatWereNotApplied(language: String) throws {
         let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
@@ -113,8 +199,8 @@ struct WriteFailureMessageTests {
 
     /// An error that already says so is not followed by the same in other
     /// words.
-    @Test func saysOnceThatTheOutcomeIsUnknown() {
-        let unknown = DriverError.writeOutcomeUnknown
+    @Test(arguments: [DriverError.writeOutcomeUnknown, .writeOutcomeUnknownAfterServerError])
+    func saysOnceThatTheOutcomeIsUnknown(unknown: DriverError) {
         let dynamoDB = ExternalToolFixture.session(driver: .dynamodb, isProduction: false, transactions: false)
         let second = partial(applied: ["UPDATE 1"], total: 2, error: unknown, mayBeApplied: true)
 
@@ -128,10 +214,10 @@ struct WriteFailureMessageTests {
         let bundle = try vietnamese()
         let errors: [any Error] = [
             TransactionControlRefused(line: 3), TransactionEndedByServer(cause: refused),
-            OpenTransactionLost(cause: refused), OpenTransactionRefusal.openedElsewhere,
+            OpenTransactionLost(cause: refused), OpenTransactionRefusal.openedElsewhere, OpenTransactionRefusal.standsAlone,
             OpenTransactionRefusal.schemaChange, OpenTransactionRefusal.schemaChangeWithoutAutocommit,
             OpenTransactionRefusal.statementMayCommit(line: 3),
-            OpenTransactionRefusal.statementMayCommitWithoutAutocommit(line: 3),
+            OpenTransactionRefusal.statementMayCommitWithoutAutocommit(line: 3), OpenTransactionRefusal.accountChange,
         ]
         for error in errors {
             #expect(writeFailureMessage(error, bundle: bundle) != writeFailureMessage(error))
@@ -151,6 +237,25 @@ struct WriteFailureMessageTests {
         #expect(refuses != joins)
         #expect(joins != openTransactionNote(.postgres, changesSchema: true))
         #expect(refuses != openTransactionNote(.mysql, changesSchema: true))
+    }
+
+    /// A libSQL server puts "SQLite error: " before the same words.
+    @Test(arguments: ["en", "vi"])
+    func saysWhatToDoAboutABrokenView(language: String) throws {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        let advice = language == "vi" ? "hãy sửa hoặc xoá nó rồi thử lại." : "repair or remove it, then try again."
+        for message in ["error in view v: no such table: main.gone", "SQLite error: error in trigger tr: no such column: gone"] {
+            let error = DriverError.queryFailed(message: message, code: 1)
+            let lines = writeFailureMessage(error, bundle: bundle).components(separatedBy: "\n")
+            #expect(lines.count == 2 && lines.first == error.localizedDescription)
+            #expect(lines.last?.hasSuffix(advice) == true)
+        }
+        // These worked until the change that was refused.
+        for message in ["error in view v after drop column: no such column: a", "error in view v after rename: no such column: a"] {
+            let error = DriverError.queryFailed(message: message, code: 1)
+            #expect(writeFailureMessage(error, bundle: bundle) == error.localizedDescription)
+        }
     }
 
     @Test func keepsTheServersOwnError() {
@@ -203,6 +308,32 @@ struct WriteFailureMessageTests {
             """)
     }
 
+    /// What the user's transaction had done to the rows is undone as well.
+    @Test func importMessageDoesNotCallTheRowsOfALostTransactionUnchanged() throws {
+        let failure = CSVImporter.Failure(line: 102, message: "deadlock", kind: .endedOpenTransaction)
+        let text = try WorkspaceViewModel.importMessage(
+            for: .init(insertedRows: 0, failure: failure), mode: .update(key: ["id"]), bundle: ExternalToolFixture.english()
+        )
+        #expect(text == """
+            Import failed at line 102: deadlock
+            Nothing was imported.
+            The transaction that was open has ended, so its changes in tables that support transactions were undone.
+            """)
+    }
+
+    /// No COMMIT was sent, so the rows are there for certain.
+    @Test func importMessageSaysThatALostConnectionLeftTheRows() throws {
+        let failure = CSVImporter.Failure(line: nil, message: "connection lost")
+        let text = try WorkspaceViewModel.importMessage(
+            for: .init(insertedRows: 0, failure: failure), mode: .replace, bundle: ExternalToolFixture.english()
+        )
+        #expect(text == """
+            Import failed: connection lost
+            Nothing was imported.
+            The rows that were in the table before are unchanged.
+            """)
+    }
+
     @Test func importMessageNamesTheOneLineOfARolledBackImport() throws {
         let bundle = try vietnamese()
         let failure = CSVImporter.Failure(line: 5, message: "refused")
@@ -248,5 +379,53 @@ struct WriteFailureMessageTests {
             The rows from line 7 to line 7 may be in the table too. Check before you import the file again.
             """)
         #expect(try text(0, .init(line: nil, message: "", cause: .stopped)) == "Import stopped.\nNothing was imported.")
+    }
+
+    @Test func importMessageCountsWhatHappenedToTheRowsThatWereThere() throws {
+        func text(_ changes: CSVImporter.Changes, _ language: Bundle) -> String {
+            WorkspaceViewModel.importMessage(
+                for: .init(insertedRows: 3, failure: nil, changes: changes), mode: .replace, bundle: language
+            )
+        }
+        let english = try ExternalToolFixture.english()
+        #expect(text(.init(updated: 6), english) == "Rows added: 3. Rows updated: 6.")
+        #expect(text(.init(skipped: 6), try vietnamese()) == "Đã thêm: 3 dòng. Đã bỏ qua: 6 dòng.")
+        #expect(text(.init(removed: 6), english) == "Rows deleted: 6. Rows added: 3.")
+        #expect(text(.init(updated: 6, isCounted: false), english)
+            == "The import is complete. The server did not say how many rows it changed.")
+        #expect(text(.init(updated: 6, leftOut: 2), english).hasSuffix("as a trigger or rule can make it: 2."))
+    }
+
+    /// Each failure says that the rows are as they were, or that nobody knows.
+    @Test func importMessageSaysWhatBecameOfTheRowsThatWereThere() throws {
+        func text(_ failure: CSVImporter.Failure) throws -> String {
+            WorkspaceViewModel.importMessage(
+                for: .init(insertedRows: 0, failure: failure), mode: .replace, bundle: try ExternalToolFixture.english()
+            )
+        }
+        #expect(try text(.init(line: 2, lastLine: 5, message: "", kind: .duplicateKey)) == """
+            Lines 2 and 5 of the file have the same key, so it is not clear which one counts. Correct the file and choose it again.
+            Nothing was imported.
+            The rows that were in the table before are unchanged.
+            """)
+        #expect(try text(.init(line: 7, message: "refused")).hasSuffix("before are unchanged."))
+        #expect(try text(.init(line: nil, message: "closed", cause: .unanswered)) == """
+            Import failed: closed
+            No answer came while the import was being saved, so either all of it was saved or nothing. Check before you import the file again.
+            """)
+        let bundle = try vietnamese()
+        for error: any Error in [
+            CSVImporter.MissingKeyValue(line: 3, column: "code"), CSVImporter.ModeNeedsTransactions(),
+            CSVImporter.TableChangedDuringImport(), RepeatedHourError(column: "at", value: "2024-10-27T02:30:00.000"),
+            RepeatedHourError(column: "at", value: "2024-10-27T00:30:00Z", line: 3), TimeZoneChangedError(),
+            TimeZoneChangedError(zone: "Europe/Berlin"),
+        ] {
+            let message = writeFailureMessage(error, bundle: bundle)
+            #expect(message != writeFailureMessage(error, bundle: try ExternalToolFixture.english()))
+        }
+        for bundle in [bundle, try ExternalToolFixture.english()] {
+            let known = writeFailureMessage(TimeZoneChangedError(zone: "Europe/Berlin"), bundle: bundle)
+            #expect(known.contains("SET time_zone = 'Europe/Berlin'"), "\(known)")
+        }
     }
 }

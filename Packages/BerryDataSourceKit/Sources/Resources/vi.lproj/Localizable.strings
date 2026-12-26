@@ -22,3 +22,46 @@
 /* A search answered by only a part of the server */
 "Results are missing: %lld of %lld shards did not answer." = "Kết quả bị thiếu: %1$lld trong %2$lld shard không trả lời.";
 "Results are missing: the search reached the server's time limit." = "Kết quả bị thiếu: lượt tìm kiếm đã hết thời gian mà server cho phép.";
+"This server is %@, which has no ES|QL. Write the search as JSON instead." = "Máy chủ này là %@ và không có ES|QL. Hãy viết lệnh tìm kiếm dưới dạng JSON.";
+"ES|QL needs Elasticsearch 8.11 or later, and this server has %@. Write the search as JSON instead." = "ES|QL cần Elasticsearch 8.11 trở lên, còn máy chủ này dùng %@. Hãy viết lệnh tìm kiếm dưới dạng JSON.";
+"This server does not offer ES|QL. An administrator can have switched it off (xpack.esql.enabled). Write the search as JSON instead." = "Máy chủ này không cung cấp ES|QL. Quản trị viên có thể đã tắt tính năng này (xpack.esql.enabled). Hãy viết lệnh tìm kiếm dưới dạng JSON.";
+"The name of an index cannot have a slash: %@. Nothing was sent." = "Tên index không được có dấu gạch chéo: %@. Chưa gửi gì đi.";
+"No index can have the name %@. Nothing was sent." = "Không index nào có thể có tên %@. Chưa gửi gì đi.";
+"A document with the id %@ cannot be written: a proxy on the way could read the id as the path of something else, even of the whole index. Nothing was sent." = "Không thể ghi tài liệu có ID %@: một proxy trên đường đi có thể hiểu ID này là đường dẫn của thứ khác, kể cả của toàn bộ index. Chưa gửi gì đi.";
+"The points of this collection have no vectors, so there is nothing to compare. Nothing was sent." = "Các point của collection này không có vector nên không có gì để so sánh. Chưa gửi gì đi.";
+"The server did not say which vectors this collection has, so the search could not be checked. Nothing was sent." = "Máy chủ không cho biết collection này có những vector nào nên không kiểm tra được lệnh tìm kiếm. Chưa gửi gì đi.";
+"The vectors of this collection have names. Choose the one to search by, in JSON with \"using\": %@. Nothing was sent." = "Các vector của collection này có tên. Hãy chọn vector để tìm, trong JSON là \"using\": %@. Chưa gửi gì đi.";
+"This collection has no vector named %@: its only vector has no name. Leave out \"using\". Nothing was sent." = "Collection này không có vector tên %@: vector duy nhất của nó không có tên. Hãy bỏ \"using\". Chưa gửi gì đi.";
+"This collection has no vector named %@. It has: %@. Nothing was sent." = "Collection này không có vector tên %1$@. Các vector hiện có: %2$@. Chưa gửi gì đi.";
+"This vector is a list of numbers. Write the query like [0.1, 0.2]. Nothing was sent." = "Vector này là một danh sách số. Hãy viết truy vấn dạng [0.1, 0.2]. Chưa gửi gì đi.";
+"This vector is sparse. Write the query like {\"indices\": [1, 5], \"values\": [0.3, 0.8]}. Nothing was sent." = "Đây là vector thưa. Hãy viết truy vấn dạng {\"indices\": [1, 5], \"values\": [0.3, 0.8]}. Chưa gửi gì đi.";
+"This vector is made of several lists. Write the query like [[0.1, 0.2], [0.3, 0.4]]. Nothing was sent." = "Vector này gồm nhiều danh sách. Hãy viết truy vấn dạng [[0.1, 0.2], [0.3, 0.4]]. Chưa gửi gì đi.";
+"The collection takes %lld numbers for this vector, and the query has %lld. Nothing was sent." = "Collection cần %1$lld số cho vector này, còn truy vấn có %2$lld. Chưa gửi gì đi.";
+"A sparse vector needs one value for each index, and each index only once. Nothing was sent." = "Vector thưa cần một giá trị cho mỗi chỉ số, và mỗi chỉ số chỉ xuất hiện một lần. Chưa gửi gì đi.";
+"The collection stores this vector as uint8, which takes whole numbers from 0 to 255. Nothing was sent." = "Collection lưu vector này dưới dạng uint8, chỉ nhận số nguyên từ 0 đến 255. Chưa gửi gì đi.";
+"A number of the vector is too large for %@. Nothing was sent." = "Một số trong vector quá lớn so với kiểu %@. Chưa gửi gì đi.";
+"A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server has %@. Nothing was sent." = "Tìm theo vector có tên, vector thưa, vector nhiều danh sách hoặc theo point tương tự cần Qdrant 1.10 trở lên, còn máy chủ này dùng %@. Chưa gửi gì đi.";
+"A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server does not have it." = "Tìm theo vector có tên, vector thưa, vector nhiều danh sách hoặc theo point tương tự cần Qdrant 1.10 trở lên, còn máy chủ này không có chức năng đó.";
+
+/* What a copy of a collection lacks */
+"“%@” has this alias." = "“%@” đang giữ alias này.";
+"The index does not keep these fields (_source leaves them out)." = "Index không lưu các trường này (_source bỏ chúng ra).";
+"all fields except %@" = "mọi trường trừ %@";
+"shard keys" = "shard key";
+"The points are copied, but not on which shard they are." = "Các point được sao chép, nhưng không kèm shard của chúng.";
+"shard key" = "shard key";
+"The restored collection is not sharded." = "Collection được khôi phục không chia shard.";
+
+/* A filter */
+"“%@” runs code on the server, which this filter does not do. Compare fields with values instead." = "“%@” chạy mã trên máy chủ, điều mà bộ lọc này không làm. Hãy so sánh trường với giá trị.";
+
+/* An edit of a document */
+"Qdrant cannot remove “%@”, because its name holds a quote or a backslash. Keep the field, or give it an empty value." = "Qdrant không xoá được “%@” vì tên có dấu ngoặc kép hoặc dấu gạch chéo ngược. Hãy giữ trường này hoặc đặt giá trị rỗng.";
+"Two fields have the same name. Rename or remove one of them." = "Hai trường trùng tên. Hãy đổi tên hoặc xoá một trường.";
+"“%@” holds a number that is too large to be read exactly. This change would write it back rounded, so it cannot be saved. Take it back, and change only fields outside of that list or object." = "“%@” chứa một số quá lớn nên không đọc được chính xác. Thay đổi này sẽ ghi lại số đó ở dạng làm tròn nên không thể lưu. Hãy bỏ thay đổi này và chỉ sửa các trường ngoài danh sách hoặc object đó.";
+"“%@” holds the fields, so it is an object. Write it like {\"name\": \"value\"}." = "“%@” chứa các trường nên phải là một object. Hãy viết như {\"tên\": \"giá trị\"}.";
+"The id of a point cannot change. Put it back, or insert a new point." = "Không thể đổi id của điểm. Hãy trả lại giá trị cũ hoặc thêm một điểm mới.";
+"The _id of a document is a text, such as \"42\". Without one the server makes it." = "_id của document là một chuỗi, ví dụ \"42\". Nếu bỏ trống, máy chủ sẽ tự tạo.";
+"“%@” stands beside %@, where nothing can change. Put new fields into %@, and leave the rest as it was." = "“%1$@” nằm bên cạnh %2$@, nơi không thay đổi được gì. Hãy đặt trường mới vào trong %3$@ và giữ nguyên phần còn lại.";
+"The vector of this point is missing or cannot be read. Write a list of numbers, a list of such lists, or an object with the named vectors." = "Vector của điểm này bị thiếu hoặc không đọc được. Hãy viết một danh sách số, một danh sách gồm các danh sách đó, hoặc một object chứa các vector có tên.";
+"The server keeps the place up to which documents were read only for a few minutes, and that time is over. Try again to read them from the start." = "Máy chủ chỉ giữ vị trí đã đọc tới trong vài phút, và thời gian đó đã hết. Hãy thử lại để đọc từ đầu.";

@@ -173,7 +173,7 @@ struct SchemaObjectMigrationTests {
     @Test func droppedReferencesAreClosedAtTheNextHarvest() throws {
         let queue = try seededQueue()
         try queue.write { try edge($0, "table:shop.legacy", "table:shop.customers", "references", t1, t2) }
-        try BerryStore.migrator.migrate(queue, upTo: "v34-schema-object-versions")
+        try BerryStore.migrator.migrate(queue)
         let relations = try queue.read { try SchemaRelationRecord.order(Column("srcName")).fetchAll($0) }
         #expect(relations.map(\.srcName) == ["legacy", "orders"])
         #expect(relations.map(\.removedAt) == [t3, nil])
@@ -181,7 +181,7 @@ struct SchemaObjectMigrationTests {
 
     @Test func referencesBecomeRelationsAndSnapshotsBecomeChanges() throws {
         let queue = try seededQueue()
-        try BerryStore.migrator.migrate(queue, upTo: "v34-schema-object-versions")
+        try BerryStore.migrator.migrate(queue)
         let relations = try queue.read { try SchemaRelationRecord.fetchAll($0) }
         #expect(relations.count == 1)
         #expect(relations.first?.srcName == "orders")
@@ -351,7 +351,7 @@ struct SchemaObjectMigrationTests {
             )
             try edge(db, "table:flat.customers", "column:flat.customers.id", "hasColumn", t1, t3)
         }
-        try BerryStore.migrator.migrate(queue, upTo: "v34-schema-object-versions")
+        try BerryStore.migrator.migrate(queue)
         let flat = try queue.read { try SchemaObjectRecord.filter(Column("database") == "").order(Column("name")).fetchAll($0) }
         #expect(flat.map(\.name) == ["customers", "orders"])
         #expect(flat.allSatisfy { $0.database == nil })

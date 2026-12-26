@@ -41,6 +41,38 @@ public enum SQLParameter: Sendable, Hashable {
     case text(String)
 }
 
+/// What the user says a value is.
+public enum ParameterType: String, Sendable, CaseIterable {
+    case text, integer, decimal, boolean, date, timestamp
+}
+
+/// A value with the type it was given as and the name of its place: as the
+/// statement writes it, `:id`, or as the driver is sent it, `$1`.
+public struct TypedParameter: Sendable, Hashable {
+    public var name: String
+    public var type: ParameterType
+    public var value: SQLParameter
+
+    public init(name: String, type: ParameterType, value: SQLParameter) {
+        self.name = name
+        self.type = type
+        self.value = value
+    }
+}
+
+/// A connection that takes the values of a statement apart from its text,
+/// also of one that writes. `ReadOnlyExecuting` does so for reads.
+public protocol ParameterBinding: DriverConnection {
+    /// Runs one statement as `execute(_:)` does. `binding` has a value for
+    /// each placeholder of `sql`, written as `SQLParameter` says, or as
+    /// `@name` for SQL Server; a statement with another number of
+    /// placeholders fails before it runs. `database` is as in
+    /// `DatabaseSwitching`, and has no meaning on an engine without it.
+    nonisolated func execute(
+        _ sql: String, binding: [TypedParameter], in database: String?
+    ) -> AsyncThrowingStream<ResultEvent, Error>
+}
+
 extension DriverError {
     /// A statement refused before it runs because it was given a different
     /// number of parameters than it has placeholders. A `queryFailed` with

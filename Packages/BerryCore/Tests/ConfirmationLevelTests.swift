@@ -119,6 +119,64 @@ struct ConfirmationLevelTests {
         }
     }
 
+    /// An INSERT asks nothing by itself where only deletions are asked about.
+    @Test(arguments: [
+        (nil, .staging, nil), (.never, .staging, nil),
+        (.destructive, .staging, .confirm(.batch(count: 3))),
+        (.everyWrite, .staging, .confirm(.batch(count: 3))),
+        (nil, .production, .typedConfirm(objectName: "appdb", reason: .batchOnProduction(count: 3))),
+    ] as [(WriteConfirmation?, EnvironmentLabel, DangerLevel?)])
+    func aRepeatedBatchThatWritesAsksOnceLikeAScript(
+        level: WriteConfirmation?, label: EnvironmentLabel, expected: DangerLevel?
+    ) async throws {
+        let policy = Self.policy(level, label: label, soft: true)
+        for write in ["INSERT INTO t VALUES (1)", "FROBNICATE t"] {
+            let prompter = RecordingPrompter(.typeExpectedName)
+            let approval = try #require(await ProtectionGate.authorize(
+                .repeatedBatch([write, "SELECT 1", write, "SELECT 1", write, "SELECT 1"], counts: [3], target: Self.target),
+                policy: policy, presenter: prompter
+            ))
+            #expect(prompter.prompts.map(\.level) == [expected].compactMap { $0 }, "\(write)")
+            #expect(prompter.prompts.allSatisfy { $0.batchRepeats == [3] })
+            let operations = DangerGuard.classify(write, driver: .postgres)
+            for isCovered in [true, true, true, false] {
+                let covers = approval.covers(write, operations: operations, sessionID: Self.target.sessionID, policy: policy)
+                #expect(covers == isCovered, "\(write)")
+            }
+        }
+    }
+
+    @Test(arguments: [nil] + WriteConfirmation.allCases.map(Optional.some), [EnvironmentLabel.staging, .production])
+    func aRepeatedBatchThatOnlyReadsAsksNothing(level: WriteConfirmation?, label: EnvironmentLabel) async {
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let approval = await ProtectionGate.authorize(
+            .repeatedBatch(["SELECT 1", "SELECT 1"], counts: [2], target: Self.target),
+            policy: Self.policy(level, label: label, soft: true), presenter: prompter
+        )
+        #expect(approval != nil && prompter.prompts.isEmpty)
+    }
+
+    /// The INSERT runs once, beside a batch that reads twice.
+    @Test func aWriteBesideARepeatedBatchIsNotRepeated() async {
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let approval = await ProtectionGate.authorize(
+            .repeatedBatch(["INSERT INTO t VALUES (1)", "SELECT 1", "SELECT 1"], counts: [2], target: Self.target),
+            policy: Self.policy(.destructive), presenter: prompter
+        )
+        #expect(approval != nil && prompter.prompts.isEmpty)
+    }
+
+    /// What a statement of the batch asks by itself says more.
+    @Test func aRepeatedDeletionIsAskedAboutAsOne() async throws {
+        let prompter = RecordingPrompter(.typeExpectedName)
+        _ = try #require(await ProtectionGate.authorize(
+            .repeatedBatch(["DELETE FROM t", "DELETE FROM t"], counts: [2], target: Self.target),
+            policy: Self.policy(.destructive), presenter: prompter
+        ))
+        #expect(prompter.prompts.map(\.level) == [.confirm(.deleteWithoutWhere)])
+        #expect(prompter.prompts.first?.batchRepeats == [2])
+    }
+
     @Test func aClientToolAsksLikeAScript() async {
         let file = URL(filePath: "/dev/null")
         let run = ExternalToolRun(plan: ExternalToolPlan(executable: .psql, executableURL: file, fileURL: file), estimate: nil)

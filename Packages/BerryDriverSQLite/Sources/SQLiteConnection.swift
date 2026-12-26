@@ -82,7 +82,7 @@ final class SQLiteHandle: @unchecked Sendable {
 
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
+public actor SQLiteConnection: DriverConnection, TransactionStateReporting, ParameterBinding {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLiteHandle
     /// Registered before the database opens, removed once it is closed.
@@ -142,8 +142,19 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
         }
     }
 
+    public nonisolated func execute(
+        _ sql: String, binding: [TypedParameter], in database: String?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        StatementTurn.stream(stop: { self.handle.interrupt($0) }) { statement, continuation in
+            await self.run(
+                sql: sql, parameters: binding.map(\.value), statement: statement, continuation: continuation
+            )
+        }
+    }
+
     private func run(
-        sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+        sql: String, parameters: [SQLParameter] = [], statement: StatementTurn,
+        continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         guard !isClosed else {
             continuation.finish(throwing: DriverError.notConnected)
@@ -177,6 +188,14 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
             }
             guard let stmt else { continue }   // whitespace/comment
             defer { sqlite3_finalize(stmt) }
+            if !parameters.isEmpty {
+                do {
+                    try bind(parameters, to: stmt, db)
+                } catch {
+                    continuation.finish(throwing: error)
+                    return
+                }
+            }
             guard await step(
                 stmt, of: statement, db: db, clock: clock, started: started, continuation: continuation
             ) else { return }
@@ -268,7 +287,12 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
             case SQLITE_FLOAT:
                 row.append(.double(sqlite3_column_double(stmt, col)))
             case SQLITE_TEXT:
-                row.append(.text(String(cString: sqlite3_column_text(stmt, col))))
+                // By its length, since a text can hold a NUL
+                // (https://www.sqlite.org/nulinstr.html). That is known in
+                // UTF-8 once the text has been asked for.
+                let start = sqlite3_column_text(stmt, col)
+                let bytes = UnsafeBufferPointer(start: start, count: Int(sqlite3_column_bytes(stmt, col)))
+                row.append(.text(String(decoding: bytes, as: UTF8.self)))
             case SQLITE_BLOB:
                 let count = Int(sqlite3_column_bytes(stmt, col))
                 let data = sqlite3_column_blob(stmt, col).map { Data(bytes: $0, count: count) } ?? Data()
@@ -447,18 +471,25 @@ extension SQLiteConnection: ReadOnlyExecuting {
             continuation.finish()
             return
         }
-        if let refusal = Self.placeholderRefusal(stmt) {
-            continuation.finish(throwing: refusal)
+        do {
+            try bind(parameters, to: stmt, db)
+        } catch {
+            continuation.finish(throwing: error)
             return
         }
+        guard await step(
+            stmt, of: statement, db: db, clock: clock, started: started, continuation: continuation
+        ) else { return }
+        continuation.finish()
+    }
+
+    private func bind(_ parameters: [SQLParameter], to stmt: OpaquePointer, _ db: OpaquePointer) throws {
+        if let refusal = Self.placeholderRefusal(stmt) { throw refusal }
         // An unbound placeholder reads as NULL (https://www.sqlite.org/c3ref/bind_blob.html),
         // so a count that does not match is refused instead of run.
         let placeholders = Int(sqlite3_bind_parameter_count(stmt))
         guard placeholders == parameters.count else {
-            continuation.finish(throwing: DriverError.placeholderCountMismatch(
-                placeholders: placeholders, parameters: parameters.count
-            ))
-            return
+            throw DriverError.placeholderCountMismatch(placeholders: placeholders, parameters: parameters.count)
         }
         for (offset, parameter) in parameters.enumerated() {
             let index = Int32(offset + 1)
@@ -472,15 +503,8 @@ extension SQLiteConnection: ReadOnlyExecuting {
             case .text(let value):
                 sqlite3_bind_text64(stmt, index, value, sqlite3_uint64(value.utf8.count), SQLITE_TRANSIENT, UInt8(SQLITE_UTF8))
             }
-            guard rc == SQLITE_OK else {
-                continuation.finish(throwing: currentError(db))
-                return
-            }
+            guard rc == SQLITE_OK else { throw currentError(db) }
         }
-        guard await step(
-            stmt, of: statement, db: db, clock: clock, started: started, continuation: continuation
-        ) else { return }
-        continuation.finish()
     }
 
     /// `compile`, a request for a plan against the schema the file has now.
@@ -536,7 +560,7 @@ extension SQLiteConnection: ReadOnlyExecuting {
             guard let name = sqlite3_bind_parameter_name(stmt, index) else { continue }
             let bytes = String(cString: name).utf8
             guard bytes.first == UInt8(ascii: "?"), bytes.dropFirst().allSatisfy({ (0x30...0x39).contains($0) }) else {
-                return .queryFailed(message: "The read-only connection binds only ? and ?NNN placeholders on SQLite.", code: nil)
+                return .queryFailed(message: "Values are bound only to ? and ?NNN placeholders on SQLite.", code: nil)
             }
             numbered += 1
         }

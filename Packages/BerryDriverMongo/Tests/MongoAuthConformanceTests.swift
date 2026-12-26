@@ -89,6 +89,28 @@ struct MongoAuthConformanceTests {
         }
     }
 
+    /// The old password is refused, and the user does not gain the mechanism
+    /// it was made without.
+    @Test(arguments: TestServer.mongoFamily)
+    func aChangedPasswordReplacesTheOldOne(server: TestServer) async throws {
+        try await withUser(server, mechanisms: [.scramSHA256]) { name in
+            let new = "new " + Self.password, database = server.database ?? "admin"
+            let root = try MongoWireClient(config: config(server, username: server.username, password: server.password))
+            try await root.connect()
+            do {
+                try await root.changePassword(database: database, username: name, password: new)
+                await root.close()
+            } catch {
+                await root.close()
+                throw error
+            }
+            try await signIn(config(server, username: name, password: new))
+            for refused in [config(server, username: name), config(server, username: name, password: new, mechanism: .scramSHA1)] {
+                await #expect(throws: DataSourceError.self) { try await signIn(refused) }
+            }
+        }
+    }
+
     @Test(arguments: TestServer.mongoFamily)
     func aUserWithBothMechanismsNegotiatesScramSha256(server: TestServer) async throws {
         try await withUser(server, mechanisms: MongoAuthMechanism.allCases) { name in

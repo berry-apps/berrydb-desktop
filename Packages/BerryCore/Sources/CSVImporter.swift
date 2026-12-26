@@ -27,13 +27,18 @@ public enum CSVImporter {
         /// reads a field; with nil every field is sent as text.
         public let catalogType: String?
         public let emptyFields: EmptyFieldValue
+        /// The column holds true or false, and the file has the words. Not
+        /// every server reads those.
+        public let isTruthValue: Bool
         public init(
-            csvIndex: Int, tableColumn: String, catalogType: String? = nil, emptyFields: EmptyFieldValue = .null
+            csvIndex: Int, tableColumn: String, catalogType: String? = nil, emptyFields: EmptyFieldValue = .null,
+            isTruthValue: Bool = false
         ) {
             self.csvIndex = csvIndex
             self.tableColumn = tableColumn
             self.catalogType = catalogType
             self.emptyFields = emptyFields
+            self.isTruthValue = isTruthValue
         }
 
         /// The text of the field that goes into the column, nil for NULL. A
@@ -116,6 +121,8 @@ public enum CSVImporter {
             /// The error ended the transaction that was open before the
             /// import too.
             case endedOpenTransaction
+            /// The rows on both lines have the same key.
+            case duplicateKey
         }
 
         public enum Cause: Sendable, Equatable {
@@ -153,6 +160,10 @@ public enum CSVImporter {
         /// A ROLLBACK of the transaction that the import ran in may leave the
         /// rows, because of the table's engine.
         public var mayOutliveRollback = false
+        /// Nil when the rows were only added.
+        public var changes: Changes?
+        /// The import failed, and the table that it made is still there.
+        public var leavesTable = false
     }
 
     /// The bytes of text one `INSERT` takes from the file, the bound of a SQL
@@ -204,24 +215,28 @@ public enum CSVImporter {
     public static func batchSize(on driver: DriverID?) -> Int { driver == .dynamodb ? 1 : 100 }
 
     /// One multi-row `INSERT` for `batch`, every field written by
-    /// the dialect, so it takes the dialect's escaping.
+    /// the dialect, so it takes the dialect's escaping. `isStaged` is for the
+    /// table of `CSVImportStaging`, which also holds each row's line.
     static func insertSQL(
         _ batch: some Collection<CSVParser.Record>,
         into table: TableRef,
         mapping: [ColumnMapping],
         nullMarker: String? = nil,
+        isStaged: Bool = false,
         dialect: any SQLDialect
     ) -> String {
-        let columns = mapping.map { dialect.quoteIdentifier($0.tableColumn) }.joined(separator: ", ")
+        let own = isStaged ? CSVImportStaging.ownColumns : []
+        let columns = (own + mapping.map(\.tableColumn)).map(dialect.quoteIdentifier).joined(separator: ", ")
         let types = mapping.map { ColumnText(catalogType: $0.catalogType) }
         let literals = mapping.map { dialect.literalWriter(to: $0.catalogType) }
         let tuples = batch.map { record in
             let values = mapping.indices.map { index in
                 guard let value = mapping[index].text(in: record, nullMarker: nullMarker) else { return literals[index](.null) }
+                if mapping[index].isTruthValue, let truth = CSVValueKind.truth(of: value) { return dialect.boolLiteral(truth) }
                 // `import` refused the file if this is nil for any field.
                 return literals[index](types[index].imported(value) ?? .text(value))
             }
-            return "(" + values.joined(separator: ", ") + ")"
+            return "(" + (isStaged ? "\(record.line), 0, " : "") + values.joined(separator: ", ") + ")"
         }
         return "INSERT INTO \(dialect.qualifiedName(of: table)) (\(columns)) VALUES\n  "
             + tuples.joined(separator: ",\n  ")
@@ -238,10 +253,15 @@ public enum CSVImporter {
     /// `batchSize` rows or `batchByteLimit`, whichever comes first, and
     /// `onProgress` gets the rows sent so far after each one. A field that is
     /// `nullMarker` is NULL.
+    ///
+    /// A `mode` other than `add` changes the table as a whole or not at all,
+    /// so it throws `ModeNeedsTransactions` where that cannot be had. One that
+    /// compares keys throws `MissingKeyValue` before it asks.
     public static func `import`(
         records: some CSVRowSource,
         into table: TableRef,
         mapping: [ColumnMapping],
+        mode: Mode = .add,
         nullMarker: String? = nil,
         batchSize: Int? = nil,
         batchByteLimit: Int = CSVImporter.batchByteLimit,
@@ -254,10 +274,17 @@ public enum CSVImporter {
             return Result(insertedRows: 0, failure: nil)
         }
         let binaryColumns = mapping.filter { BinaryText.isBinary($0.catalogType) }
-        if !binaryColumns.isEmpty {
+        let keyColumns = mapping.filter { mode.key?.contains($0.tableColumn) == true }
+        guard mode == .add || session.supportsTransactions, keyColumns.count == mode.key?.count ?? 0 else {
+            throw ModeNeedsTransactions()
+        }
+        if !binaryColumns.isEmpty || !keyColumns.isEmpty {
             let next = try records.makeReader()
             while let record = try next() {
                 try Task.checkCancellation()
+                for column in keyColumns where column.text(in: record, nullMarker: nullMarker) == nil {
+                    throw MissingKeyValue(line: record.line, column: column.tableColumn)
+                }
                 for column in binaryColumns {
                     guard let text = column.text(in: record, nullMarker: nullMarker), BinaryText.read(text) == .incomplete else { continue }
                     throw IncompleteBinaryValue(line: record.line, column: column.tableColumn)
@@ -265,10 +292,10 @@ public enum CSVImporter {
             }
         }
         guard let authorization = try await QueryService.authorizeRowImport(
-            from: file, rowCount: records.count, into: table, on: session, presenter: presenter
+            from: file, rowCount: records.count, into: table, mode: mode, on: session, presenter: presenter
         ) else { throw DriverError.cancelled }
         return try await importRows(
-            records, into: table, mapping: mapping, nullMarker: nullMarker,
+            records, into: table, mapping: mapping, mode: mode, nullMarker: nullMarker,
             batchSize: batchSize ?? Self.batchSize(on: session.config.driver),
             batchByteLimit: batchByteLimit, on: session, authorization: authorization, onProgress: onProgress
         )
@@ -279,6 +306,7 @@ public enum CSVImporter {
         _ records: some CSVRowSource,
         into table: TableRef,
         mapping: [ColumnMapping],
+        mode requested: Mode = .add,
         nullMarker: String? = nil,
         batchSize: Int,
         batchByteLimit: Int = CSVImporter.batchByteLimit,
@@ -288,22 +316,112 @@ public enum CSVImporter {
     ) async throws -> Result {
         defer { authorization.finish() }
         let session = session.requiring(database: table.catalog)
+        let staging = CSVImportStaging(table: table, mapping: mapping, mode: requested, session: session)
+        var mode = requested
+        if case .create(let design) = mode, session.dialect.transactions.ddl == .implicitCommit {
+            // No transaction can hold the table and its rows here.
+            do {
+                _ = try await TransactionScope.run(
+                    design.statements(driver: session.config.driver, dialect: session.dialect), on: session,
+                    changesSchema: true, authorization: authorization
+                )
+            } catch where session.mayHaveApplied(error) {
+                switch await isNewTableThere(table, on: session) {
+                case true?: throw CreatedTableStays(cause: error)
+                case false?: throw error
+                case nil: throw CreatedTableStays(cause: error, isCertain: false)
+                }
+            }
+            mode = .add
+        }
+        let isTableSaved = mode != requested
+        let result: Swift.Result<Result, any Error>
+        do {
+            result = .success(try await load(
+                records, into: table, mapping: mapping, mode: mode, staging: staging, nullMarker: nullMarker,
+                batchSize: batchSize, batchByteLimit: batchByteLimit, on: session, authorization: authorization,
+                onProgress: onProgress
+            ))
+        } catch {
+            result = .failure(error)
+        }
+        if let staging, staging.outlivesRollback { await staging.remove(on: session, authorization: authorization) }
+        guard isTableSaved else { return try result.get() }
+        do {
+            var loaded = try result.get()
+            loaded.leavesTable = loaded.failure != nil
+            return loaded
+        } catch {
+            throw CreatedTableStays(cause: error)
+        }
+    }
+
+    /// Whether the table is there that a CREATE TABLE was to make which ended
+    /// without an answer. Nil when the server does not say. The new table has
+    /// no rows, so one that has some was made by somebody else.
+    private static func isNewTableThere(_ table: TableRef, on session: Session) async -> Bool? {
+        // The task of a stopped import is cancelled, and would send nothing.
+        await Task { () -> Bool? in
+            do {
+                return try await QueryService.holdsRows(table, on: session).map { !$0 }
+            } catch DriverError.queryFailed(_, code: 1146?, _) {
+                // The table does not exist
+                // (https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html#error_er_no_such_table).
+                return false
+            } catch {
+                return nil
+            }
+        }.value
+    }
+
+    private static func load(
+        _ records: some CSVRowSource,
+        into table: TableRef,
+        mapping: [ColumnMapping],
+        mode: Mode,
+        staging: CSVImportStaging?,
+        nullMarker: String?,
+        batchSize: Int,
+        batchByteLimit: Int,
+        on session: Session,
+        authorization: WriteAuthorization,
+        onProgress: @Sendable (Int) -> Void
+    ) async throws -> Result {
+        // What runs before the rows, also when a batch is replayed. A TRUNCATE
+        // would commit on MySQL, and fail on a table that a key refers to.
+        var creation: [String] = []
+        if case .create(let design) = mode {
+            creation = try design.statements(driver: session.config.driver, dialect: session.dialect)
+        }
+        let emptying = mode == .replace ? "DELETE FROM \(session.dialect.qualifiedName(of: table))" : nil
+        let preparation = staging?.preparation ?? emptying.map { [$0] } ?? creation
 
         @Sendable func insertSQL(_ batch: [CSVParser.Record]) -> String {
-            Self.insertSQL(batch, into: table, mapping: mapping, nullMarker: nullMarker, dialect: session.dialect)
+            Self.insertSQL(
+                batch, into: staging?.staged ?? table, mapping: mapping, nullMarker: nullMarker,
+                isStaged: staging != nil, dialect: session.dialect
+            )
         }
 
         let options = TransactionScope.Options(recordHistory: false, authorization: authorization, work: .csvImport)
         // Nil when the server did not say.
         var undoesRows: Bool? = session.supportsTransactions
         var inserted = 0
+        var changes: Changes?
+        // Of the rows sent, where some may only change others.
+        var added: Int?
         // Sent, and not known to be in the table.
         var sent: [CSVParser.Record] = []
         // Of all rows sent.
         var firstLine: Int?, lastLine: Int?
+        var isReadyToCommit = false
+        // Whether the rows go into a transaction that the user opened. Until
+        // the scope has asked the server, the statements sent so far tell.
+        let tracker = SessionStateTracker.shared
+        var isJoined = tracker.openTransactionOrigin(for: session.id) != nil
         // Nothing says how many of the rows stayed.
         func unconfirmed(_ error: any Error) -> Result {
-            let failure = Failure(FailedBatch(records: sent, error: error), on: session, undoesRows: true)
+            let failure = Failure(FailedBatch(records: sent, error: error), on: session, undoesRows: true, isJoined: isJoined)
             return Result(insertedRows: 0, failure: Failure(
                 line: firstLine, lastLine: lastLine, message: failure.message,
                 cause: error.isCancellation ? .stopped : .unanswered, kind: failure.kind
@@ -313,8 +431,17 @@ public enum CSVImporter {
         do {
             outcome = try await TransactionScope.run(on: session, options: options) { runner -> (FailedBatch?, TransactionScope.End) in
                 do {
+                    isJoined = tracker.isTransactionJoined(for: session.id)
                     // In here, where it waits for its turn as the rows do.
                     if undoesRows == true { undoesRows = try await Self.undoesRows(of: table, on: session) }
+                    guard mode == .add || undoesRows == true else { throw ModeNeedsTransactions() }
+                    if let emptying {
+                        let removed = try await session.runCountingApart(emptying, authorization: authorization)
+                        changes = Changes(removed: removed, isCounted: removed != nil)
+                    } else {
+                        for sql in preparation { try await runner.run(sql) }
+                    }
+                    let mayRepeat = try await hoursMayRepeat(in: mapping, on: session, authorization: authorization)
                     var batches = try Batches(records, size: max(1, batchSize), byteLimit: batchByteLimit, mapping: mapping)
                     while true {
                         try Task.checkCancellation()
@@ -323,6 +450,11 @@ public enum CSVImporter {
                         sent = batch
                         firstLine = firstLine ?? batch.first?.line
                         lastLine = batch.last?.line
+                        if mayRepeat {
+                            try await requireSingleMoments(
+                                in: batch, mapping: mapping, nullMarker: nullMarker, on: session, authorization: authorization
+                            )
+                        }
                         try await runner.run(insertSQL(batch))
                         sent = []
                         inserted += batch.count
@@ -330,7 +462,18 @@ public enum CSVImporter {
                     }
                     // The file was cut off or grew while it was read.
                     guard inserted == records.count else { throw CSVFile.Changed() }
+                    if let staging, let firstLine, let lastLine {
+                        let applied = try await staging.apply(
+                            runner, on: session, authorization: authorization, lines: firstLine...lastLine, count: inserted
+                        )
+                        changes = applied.changes
+                        added = applied.added
+                    }
+                    isReadyToCommit = true
                     return (nil, .commit)
+                } catch let ended as TransactionEndedByServer {
+                    // The scope has nothing left to roll back.
+                    throw ended
                 } catch {
                     return (FailedBatch(records: sent, error: error), .rollback)
                 }
@@ -340,36 +483,83 @@ public enum CSVImporter {
         } catch where undoesRows == false && firstLine != nil {
             // What ended the transaction left the rows where they are.
             let isComplete = inserted == records.count && (error.isCancellation || Failure.isUnanswered(error, on: session))
+            let batch = FailedBatch(records: sent, error: error)
             return Result(
                 insertedRows: inserted,
-                failure: isComplete ? nil : Failure(FailedBatch(records: sent, error: error), on: session, undoesRows: false)
+                failure: isComplete ? nil : Failure(batch, on: session, undoesRows: false, isJoined: isJoined)
             )
-        } catch where !error.isCancellation && Failure.isUnanswered(error, on: session) && inserted == records.count {
-            return Result(
-                insertedRows: 0, failure: Failure(line: nil, message: error.localizedDescription, cause: .unanswered)
-            )
+        } catch where !error.isCancellation && Failure.isUnanswered(error, on: session) {
+            // The server undoes a transaction whose connection is gone, so
+            // only a COMMIT without an answer can have saved the rows. None
+            // was sent for a transaction of the user's.
+            return Result(insertedRows: 0, failure: Failure(
+                line: nil, message: error.localizedDescription, cause: isReadyToCommit && !isJoined ? .unanswered : .failed,
+                kind: isJoined && error.isLostConnection ? .endedOpenTransaction : .reported
+            ))
         }
         guard let failed = outcome.value else {
             let mayOutlive = session.supportsTransactions && undoesRows != true
-            return Result(insertedRows: inserted, failure: nil, mayOutliveRollback: mayOutlive)
+            return Result(
+                insertedRows: staging == nil ? inserted : added ?? 0, failure: nil, mayOutliveRollback: mayOutlive,
+                changes: changes
+            )
         }
+        if let refusal = failed.error as? Refusal { return Result(insertedRows: 0, failure: refusal.failure) }
+        if failed.error is ModeNeedsTransactions { throw failed.error }
         if undoesRows == nil, firstLine != nil { return unconfirmed(failed.error) }
-        let failure = Failure(failed, on: session, undoesRows: undoesRows != false)
+        let failure = Failure(failed, on: session, undoesRows: undoesRows != false, isJoined: isJoined)
         guard outcome.isAtomic, undoesRows != false else { return Result(insertedRows: inserted, failure: failure) }
+        if let repeated = failed.error as? RepeatedHourError { throw repeated }
         // A replay finds the line the server refuses; no line caused these.
         // A lost connection has undone the transaction.
         if failure.cause == .unanswered {
-            return Result(insertedRows: 0, failure: Failure(line: failure.line, lastLine: failure.lastLine, message: failure.message))
+            return Result(insertedRows: 0, failure: Failure(
+                line: failure.line, lastLine: failure.lastLine, message: failure.message, kind: failure.kind
+            ))
         }
         if failed.records.isEmpty || failed.error.isCancellation { throw failed.error }
         if case .databaseChanged? = failed.error as? DriverError { throw failed.error }
         // Nor is a line to blame for a limit of the server, which a replay
         // would wait for once more.
         if (failed.error as? DriverError)?.isStopByServer == true { return Result(insertedRows: 0, failure: failure) }
-        let line = try await pinpoint(failed, insertSQL: insertSQL, on: session, options: options)
+        let line = try await pinpoint(failed, after: preparation, insertSQL: insertSQL, on: session, options: options)
         // No single row fails when only the batch trips a constraint; the
         // batch's own error and lines then say what is known.
         return Result(insertedRows: 0, failure: line ?? failure)
+    }
+
+    /// Whether a column stores moments and the clock of the session shows some
+    /// times twice. Asked once, since the import has the session to itself.
+    private static func hoursMayRepeat(
+        in mapping: [ColumnMapping], on session: Session, authorization: WriteAuthorization
+    ) async throws -> Bool {
+        guard let dialect = session.dialect as? any MomentLiteralWriting,
+              mapping.contains(where: { column in column.catalogType.map { dialect.isMomentType($0) } == true })
+        else { return false }
+        let zone = try await RepeatedHours.zone(of: session, dialect: dialect, authorization: authorization)
+        return zone?.repeatsHours == true
+    }
+
+    /// Throws `RepeatedHourError` for a moment that the server would store as
+    /// another one. A time without a zone in the file names none.
+    private static func requireSingleMoments(
+        in batch: [CSVParser.Record], mapping: [ColumnMapping], nullMarker: String?, on session: Session,
+        authorization: WriteAuthorization
+    ) async throws {
+        guard let dialect = session.dialect as? any MomentLiteralWriting else { return }
+        let columns = mapping.filter { column in column.catalogType.map { dialect.isMomentType($0) } == true }
+        var places: [RepeatedHours.Place] = []
+        for record in batch {
+            for column in columns {
+                guard let text = column.text(in: record, nullMarker: nullMarker),
+                      let literal = dialect.momentLiteral(text)
+                else { continue }
+                let error = RepeatedHourError(column: column.tableColumn, value: text, line: record.line)
+                places.append(.init(literal: literal, error: error, isMoment: true))
+            }
+        }
+        guard !places.isEmpty else { return }
+        try await RepeatedHours.requireNone(in: places, dialect: dialect, on: session, authorization: authorization)
     }
 
     /// Whether a rollback takes rows out of `table` again. MySQL and MariaDB
@@ -378,7 +568,8 @@ public enum CSVImporter {
     /// (https://dev.mysql.com/doc/refman/8.4/en/nontransactional-tables.html).
     /// Nil when that cannot be read. A view has no engine and counts as one
     /// that undoes them.
-    private static func undoesRows(of table: TableRef, on session: Session) async throws -> Bool? {
+    public static func undoesRows(of table: TableRef, on session: Session) async throws -> Bool? {
+        guard session.supportsTransactions else { return false }
         guard session.config.driver == .mysql else { return true }
         do {
             return try await session.introspector.tableStats(table).engineSupportsTransactions ?? true
@@ -398,11 +589,12 @@ public enum CSVImporter {
     /// Throws only `OpenTransactionLost`, since the replay can then have cost
     /// the user more than the import.
     private static func pinpoint(
-        _ batch: FailedBatch, insertSQL: @Sendable ([CSVParser.Record]) -> String, on session: Session,
-        options: TransactionScope.Options
+        _ batch: FailedBatch, after preparation: [String], insertSQL: @Sendable ([CSVParser.Record]) -> String,
+        on session: Session, options: TransactionScope.Options
     ) async throws -> Failure? {
         do {
             return try await TransactionScope.run(on: session, options: options) { runner -> (Failure?, TransactionScope.End) in
+                for sql in preparation { try await runner.run(sql) }
                 for record in batch.records {
                     do {
                         try await runner.run(insertSQL([record]))
@@ -433,8 +625,11 @@ extension CSVImporter.Failure {
     /// The failure of `batch` as a whole. In a table whose rows it cannot
     /// undo, MySQL keeps those that an `INSERT` stored before the refused one
     /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sql-mode-strict).
-    fileprivate init(_ batch: CSVImporter.FailedBatch, on session: Session, undoesRows: Bool) {
+    /// `isJoined` when the user had a transaction open, which ends with the
+    /// connection too.
+    fileprivate init(_ batch: CSVImporter.FailedBatch, on session: Session, undoesRows: Bool, isJoined: Bool) {
         let lost = batch.error as? OpenTransactionLost
+        let endsTransaction = lost != nil || (isJoined && batch.error.isLostConnection)
         let isPartway = !undoesRows && session.config.driver == .mysql && batch.records.count > 1
         self.init(
             line: batch.records.first?.line, lastLine: batch.records.last?.line,
@@ -442,7 +637,7 @@ extension CSVImporter.Failure {
             cause: batch.error.isCancellation ? .stopped
                 : Self.isUnanswered(batch.error, on: session) ? .unanswered
                 : isPartway ? .failedPartway(maximum: batch.records.count - 1) : .failed,
-            kind: lost != nil ? .endedOpenTransaction : batch.error is CSVFile.Changed ? .fileChanged : .reported
+            kind: endsTransaction ? .endedOpenTransaction : batch.error is CSVFile.Changed ? .fileChanged : .reported
         )
     }
 

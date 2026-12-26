@@ -1,6 +1,7 @@
 import BerryCore
 import BerryDiagram
 import BerryDriverKit
+import Foundation
 
 extension WorkspaceViewModel {
     /// Whether the engine has foreign keys that the app can read as a whole.
@@ -44,7 +45,7 @@ extension WorkspaceViewModel {
         return { state.print() }
     }
 
-    private var selectedTable: SchemaObject? {
+    var selectedTable: SchemaObject? {
         guard selectedObjectIDs.count <= 1, let id = selectedObjectIDs.first ?? selectedObjectID else { return nil }
         return objects.first { $0.id == id }
     }
@@ -76,8 +77,7 @@ extension WorkspaceViewModel {
     ///   a diagram that is not of a statement.
     func openDiagram(_ subject: DiagramSubject, withoutNames names: [String]? = nil) {
         guard let session else { return }
-        let id = WorkspaceTab.diagramID(of: subject)
-        if case .diagram(let state)? = tab(for: id) {
+        if let state = shownDiagram(WorkspaceTab.diagramID(of: subject)) {
             // The overview was read again, and the group has other tables.
             if let names {
                 state.load(subject, without: names)
@@ -85,7 +85,7 @@ extension WorkspaceViewModel {
                 state.load(subject)
             }
             state.wantsFocus = true
-            activeTabID = id
+            activeTabID = WorkspaceTab.diagram(state).id
             return
         }
         guard let loader = makeDiagramLoader(for: subject) else { return }
@@ -149,7 +149,7 @@ extension WorkspaceViewModel {
         }
     }
 
-    private func tableNames(of session: Session) -> TableNames {
+    func tableNames(of session: Session) -> TableNames {
         let defaultSchema: String? = switch session.config.driver {
         case .postgres: "public"
         case .sqlserver: "dbo"
@@ -161,7 +161,7 @@ extension WorkspaceViewModel {
 
     /// The database that holds a table. On MySQL and MariaDB it is what the
     /// catalog calls a schema; SQLite has a file in its place.
-    private func databaseName(of table: SchemaObject, in session: Session) -> String {
+    func databaseName(of table: SchemaObject, in session: Session) -> String {
         if session.config.driver == .mysql, let database = table.database { return database }
         return table.catalog ?? session.config.database ?? session.displayName
     }
@@ -180,6 +180,13 @@ extension WorkspaceViewModel {
         }
     }
 
+    /// The open diagram that `WorkspaceTab.diagramID` names, also one in a
+    /// window of its own, whose tab has another ID.
+    func shownDiagram(_ id: String) -> DiagramTabState? {
+        for case .diagram(let state) in tabs where WorkspaceTab.diagramID(of: state.subject) == id { return state }
+        return nil
+    }
+
     func closeDiagram(_ state: DiagramTabState) {
         state.cancel()
         closeDiagramLoader(state.loader)
@@ -190,7 +197,11 @@ extension WorkspaceViewModel {
     func closeDiagramLoader(_ loader: DiagramLoader) {
         loader.cancel()
         diagramLoaders.removeAll { $0 === loader }
-        guard diagramLoaders.isEmpty, let session else { return }
+        if diagramLoaders.isEmpty { releaseDiagramConnection() }
+    }
+
+    private func releaseDiagramConnection() {
+        guard let session else { return }
         let connections = diagramConnections
         // Not `close(sessionID:)`, which opens none again for this session.
         diagramRelease = Task { await connections.abandon(sessionID: session.id) }
@@ -199,14 +210,17 @@ extension WorkspaceViewModel {
     /// Ends the diagrams that go with the workspace's window. One in a window
     /// of its own goes on, like the session, and so does the connection that
     /// is closed with the last diagram.
-    /// - Returns: the connections to close, nil while a diagram goes on.
+    /// - Returns: the connections to close. Nil while a tab in a window of its
+    ///   own goes on, since a diagram can be opened from there.
     func closeDiagramsOfWindow() -> MetadataConnections? {
         let detached = tabs.compactMap { tab -> DiagramLoader? in
             if case .diagram(let state) = tab, detachedTabIDs.contains(tab.id) { state.loader } else { nil }
         }
         for loader in diagramLoaders where !detached.contains(where: { $0 === loader }) { loader.cancel() }
         diagramLoaders = detached
-        return detached.isEmpty ? diagramConnections : nil
+        guard !detachedTabIDs.isEmpty else { return diagramConnections }
+        if detached.isEmpty { releaseDiagramConnection() }
+        return nil
     }
 
     /// Ends every reading. The caller closes the connection.

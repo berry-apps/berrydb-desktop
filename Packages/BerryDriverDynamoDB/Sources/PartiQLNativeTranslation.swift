@@ -42,24 +42,75 @@ enum NativeWrite: Equatable, Sendable {
     }
 }
 
+/// A grid page, decoded from the text `PartiQLDialect.select` renders.
+struct NativeSelect: Equatable, Sendable {
+    struct Order: Equatable, Sendable {
+        let column: String
+        let isAscending: Bool
+    }
+
+    let table: String
+    /// Joined by `AND`.
+    var filters: [DynamoDBRead.Filter] = []
+    var order: Order?
+
+    /// Whether it is every item in no order, which a Scan answers whatever
+    /// the keys are.
+    var isWholeTable: Bool { filters.isEmpty && order == nil }
+
+    /// A Query when the filters name one partition key, so that a lookup by
+    /// key does not become a Scan, and a Scan otherwise, as PartiQL does
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.select.html).
+    /// Nil where neither returns the same rows: DynamoDB orders only the items
+    /// of one key by the sort key, and the filter of a Query names no key
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html).
+    func read(keys: DynamoDBKeySchema) -> DynamoDBRead? {
+        let partition = keys.partitionKey.name
+        guard let position = filters.firstIndex(where: { $0.attribute == partition && $0.comparison == .equal }) else {
+            return order == nil ? DynamoDBRead(table: table, filters: filters) : nil
+        }
+        var rest = filters
+        var key = [rest.remove(at: position)]
+        let sort = keys.sortKey?.name
+        let comparisons = DynamoDBRead.sortKeyComparisons
+        if let sort, let position = rest.firstIndex(where: { $0.attribute == sort && comparisons.contains($0.comparison) }) {
+            key.append(rest.remove(at: position))
+        }
+        guard !rest.contains(where: { $0.attribute == partition || $0.attribute == sort }) else { return nil }
+        if let order, order.column != sort { return nil }
+        return DynamoDBRead(table: table, key: key, filters: rest, isAscending: order?.isAscending ?? true)
+    }
+}
+
 /// Recognizes the exact statement shapes BerryDB itself generates —
-/// `PartiQLDialect.select` for an unfiltered, unsorted grid page and
-/// `ChangeSet.statements` for edits — so `DynamoDBConnection` can replay them
-/// through the native item API when IAM denies `dynamodb:PartiQL*`.
+/// `PartiQLDialect.select` for a grid page and `ChangeSet.statements` for
+/// edits — so `DynamoDBConnection` can replay them through the native item API
+/// when IAM denies `dynamodb:PartiQL*`.
 ///
-/// Deliberately not a PartiQL parser: anything else (WHERE/ORDER BY on a
-/// SELECT, projections, `"Table"."Index"`, hand-written statements) returns
-/// nil and keeps the PartiQL error. Translating a WHERE into a
-/// `FilterExpression` would need an expression compiler, and would silently
-/// turn key lookups into full-table Scans.
+/// Deliberately not a PartiQL parser: anything else (projections,
+/// `"Table"."Index"`, `OR`, hand-written statements) returns nil and keeps the
+/// PartiQL error.
 enum PartiQLNativeTranslation {
-    /// `SELECT * FROM "Table"` → `"Table"`.
-    static func scanTable(_ sql: String) -> String? {
+    /// `SELECT * FROM "Table"` with the conditions of the grid's filter and
+    /// its order.
+    static func select(_ sql: String) -> NativeSelect? {
         guard var tokens = PartiQLTokens(sql) else { return nil }
-        guard tokens.keyword("SELECT"), tokens.word("*"), tokens.keyword("FROM"),
-              let table = tokens.identifier(), tokens.isAtEnd
+        guard tokens.keyword("SELECT"), tokens.word("*"), tokens.keyword("FROM"), let table = tokens.identifier()
         else { return nil }
-        return table
+        var select = NativeSelect(table: table)
+        if tokens.keyword("WHERE") {
+            repeat {
+                guard let filter = tokens.filter() else { return nil }
+                select.filters.append(filter)
+            } while tokens.keyword("AND")
+        }
+        if tokens.keyword("ORDER") {
+            guard tokens.keyword("BY"), let column = tokens.identifier() else { return nil }
+            let isDescending = tokens.keyword("DESC")
+            if !isDescending { _ = tokens.keyword("ASC") }
+            select.order = NativeSelect.Order(column: column, isAscending: !isDescending)
+        }
+        return tokens.isAtEnd ? select : nil
     }
 
     static func write(_ sql: String) -> NativeWrite? {
@@ -208,6 +259,33 @@ private struct PartiQLTokens {
         return scalar
     }
 
+    /// `"a" >= 'x'`, `contains("a", 'x')` or `begins_with("a", 'x')`. Nil for
+    /// `<>` and the tests for NULL: a filter expression holds `<>` true for an
+    /// item without the attribute, and PartiQL is not known to.
+    mutating func filter() -> DynamoDBRead.Filter? {
+        for function in [DynamoDBRead.Filter.Comparison.contains, .beginsWith] where word(function.rawValue) {
+            guard punct("("), let name = identifier(), punct(","), case .string(let text)? = literal(), punct(")")
+            else { return nil }
+            return DynamoDBRead.Filter(name, function, .string(text))
+        }
+        guard let name = identifier() else { return nil }
+        if punct("=") {
+            guard let value = literal(), value != .null else { return nil }
+            return DynamoDBRead.Filter(name, .equal, value.typedValue)
+        }
+        for comparison in [DynamoDBRead.Filter.Comparison.less, .greater] where word(comparison.rawValue) {
+            // The lexer takes the `=` of `<=` and `>=` for a token of its own.
+            let orEqual: DynamoDBRead.Filter.Comparison = comparison == .less ? .lessOrEqual : .greaterOrEqual
+            let read = punct("=") ? orEqual : comparison
+            switch literal() {
+            case .string(let text)?: return DynamoDBRead.Filter(name, read, .string(text))
+            case .number(let text)?: return DynamoDBRead.Filter(name, read, .number(text))
+            case .bool?, .null?, nil: return nil
+            }
+        }
+        return nil
+    }
+
     /// `"k1" = lit AND "k2" = lit …` — ChangeSet's WHERE over every key column.
     /// NULL never identifies a DynamoDB key (ChangeSet renders it `IS NULL`,
     /// which fails the `=` match here as well).
@@ -262,14 +340,16 @@ private struct PartiQLTokens {
 }
 
 extension DynamoDBScalar {
-    var attributeValue: [String: Any] {
+    var typedValue: DynamoDBAttributeValue {
         switch self {
-        case .string(let s): return ["S": s]
-        case .number(let n): return ["N": n]
-        case .bool(let b): return ["BOOL": b]
-        case .null: return ["NULL": true]
+        case .string(let s): return .string(s)
+        case .number(let n): return .number(n)
+        case .bool(let b): return .bool(b)
+        case .null: return .null
         }
     }
+
+    var attributeValue: [String: Any] { typedValue.json }
 }
 
 /// The native item-API operations a ChangeSet write can become.

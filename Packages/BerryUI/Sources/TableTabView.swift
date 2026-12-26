@@ -11,6 +11,8 @@ struct TableTabView: View {
     let session: Session?
  /// FK jump: open the referenced row in another table tab.
     var onOpenReference: ((ForeignKeyInfo, BerryValue) -> Void)?
+    /// How the rows are found that a foreign key can refer to.
+    var references: ((ForeignKeyInfo) -> ReferenceSource?)?
     /// Runs a read that replaces the rows, after a question when changes are
     /// staged on them.
     let confirmReread: (@escaping @MainActor () -> Void) -> Void
@@ -48,6 +50,10 @@ struct TableTabView: View {
                 canLoadMore: state.canLoadMore,
                 savesOneByOne: session?.supportsTransactions == false,
                 applyProgress: state.applyProgress,
+                onUndoSave: state.staging.lastSave.map { _ in
+                    { if let session { state.openUndo(session: session) } }
+                },
+                isPreparingUndo: state.staging.undoPreparation != nil,
                 savedRowsNote: state.staging.savedRowsNote
             )
         }
@@ -59,7 +65,7 @@ struct TableTabView: View {
         .sheet(isPresented: $showSQLExport) {
             SQLExportSheet(
                 source: state.exportSource(session: session),
-                load: { await .read(of: state.object, on: session) },
+                load: { await .read(of: state.object, rowsIn: state.buffer.timestampZones, on: session) },
                 chooseDestination: { batchSize, definition in
                     guard let session else { return nil }
                     return ExportPanel.chooseSQLDestination(
@@ -167,6 +173,7 @@ struct TableTabView: View {
                 if let session {
                     FilterBuilderPopover(
                         columns: state.buffer.columns.map(\.name),
+                        inputs: state.staging.inputs(of: state.buffer.columns),
                         dialect: session.dialect
                     ) { clause in
                         state.filterClause = clause
@@ -231,7 +238,8 @@ struct TableTabView: View {
                       )
                 else { return }
                 onOpenReference?(fk, target.value)
-            }
+            },
+            references: references.map { source in { column in state.foreignKey(forColumnIndex: column).flatMap(source) } }
         )
         .inspectingRows(isOpen: $state.isRowInspectorOpen)
     }

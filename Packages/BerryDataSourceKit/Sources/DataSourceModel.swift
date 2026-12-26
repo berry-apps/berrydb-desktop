@@ -23,19 +23,22 @@ public enum DataSourceQuery: Sendable {
     /// `getIndexes()` — lists every index on the collection (always includes
     /// at least the default `_id_` index).
     case mongoListIndexes(collection: String)
-    case qdrantSearch(collection: String, vector: [Float], filter: BerryDocument?, topK: Int, scoreThreshold: Double?)
-    case qdrantScroll(collection: String, filter: BerryDocument?, pageToken: String?)
+    case qdrantSearch(collection: String, vector: VectorQuery, filter: BerryDocument?, topK: Int, scoreThreshold: Double?)
+    /// With the vectors unless told otherwise, so that a copy of a collection
+    /// never lacks them.
+    case qdrantScroll(collection: String, filter: BerryDocument?, pageToken: String?, withVectors: Bool = true)
     /// Query DSL search, bounded by `from`/`size` — the ES analogue of
  /// `.qdrantSearch`'s bounded top-K. `query`
     /// `.null` (or an empty object) means "match everything", same
     /// empty-means-match-all convention as `.mongoFind`'s `filter`. A nil
-    /// `size` is the driver's own.
-    case esSearch(index: String, query: BerryDocument, from: Int, size: Int?)
+    /// `size` is the driver's own. `parts` holds the other keys of the search
+    /// body, such as `sort` and `aggs`, which are sent as they are.
+    case esSearch(index: String, query: BerryDocument, from: Int, size: Int?, parts: BerryDocument = .null)
     /// Point-in-Time + `search_after` deep pagination — the ES analogue of
  /// `.qdrantScroll`'s offset-token paging: one
     /// page per call, `pageToken` opaquely carries the open PIT id plus the
     /// last hit's sort values forward.
-    case esScroll(index: String, query: BerryDocument, pageToken: String?)
+    case esScroll(index: String, query: BerryDocument, pageToken: String?, withVectors: Bool = false)
 }
 
 /// Result stream event — mirrors `ResultEvent` (BerryDriverKit): batched
@@ -57,17 +60,22 @@ public struct DataSourceStats: Sendable {
     public let isCutShort: Bool
     /// Why the server left out documents that belong to the answer.
     public let missing: MissingResults?
+    /// What a search computed over the documents, as the JSON the server
+    /// sent: a parsed document has neither the order of the keys nor every
+    /// digit of a number.
+    public let aggregations: String?
 
     /// Without `isCutShort`, a next page says that there is more.
     public init(
         itemsReturned: Int, duration: Duration, nextPageToken: String? = nil, isCutShort: Bool? = nil,
-        missing: MissingResults? = nil
+        missing: MissingResults? = nil, aggregations: String? = nil
     ) {
         self.itemsReturned = itemsReturned
         self.duration = duration
         self.nextPageToken = nextPageToken
         self.isCutShort = isCutShort ?? (nextPageToken != nil)
         self.missing = missing
+        self.aggregations = aggregations
     }
 }
 
@@ -77,6 +85,8 @@ public struct DataSourceStats: Sendable {
 public enum DataSourceChangeSet: Sendable {
     case insert(collection: String, document: BerryDocument)
     /// Grid-driven edit: the row's exact `_id`/point-id is already known.
+    /// `DocumentEdit` makes the patches of the document editor and says how
+    /// one removes a field.
     case update(collection: String, id: BerryDocument, patch: BerryDocument)
     /// Grid-driven delete: the row's exact `_id`/point-id is already known.
     case delete(collection: String, id: BerryDocument)
@@ -84,7 +94,11 @@ public enum DataSourceChangeSet: Sendable {
     /// filter rather than a known id. `update` carries the full update
     /// document as written (e.g. `{ $set: {...}, $push: {...} }`), not just
     /// a patch — unlike `.update`, which the caller wraps in `$set` itself.
-    case updateByFilter(collection: String, filter: BerryDocument, update: BerryDocument, multi: Bool)
+    /// `collation` says how the filter compares texts; nil leaves that to
+    /// the collection.
+    case updateByFilter(
+        collection: String, filter: BerryDocument, update: BerryDocument, multi: Bool, collation: BerryDocument? = nil
+    )
     /// Shell-script-driven: `deleteOne`/`deleteMany` target by an arbitrary
     /// filter rather than a known id.
     case deleteByFilter(collection: String, filter: BerryDocument, multi: Bool)
@@ -109,7 +123,7 @@ public enum DataSourceChangeSet: Sendable {
         case .insert(let c, _),
              .update(let c, _, _),
              .delete(let c, _),
-             .updateByFilter(let c, _, _, _),
+             .updateByFilter(let c, _, _, _, _),
              .deleteByFilter(let c, _, _),
              .dropCollection(let c),
              .createIndex(let c, _, _),

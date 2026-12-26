@@ -589,13 +589,13 @@ struct ProcessListStateTests {
     /// stay on for one known only by the name it gave the server.
     @Test func ownSessionsAreLabelledAndOnlyThisProcessesAreProtected() {
         #expect(ProcessListText.canAct(on: Self.session(1)))
-        for role in [OwnSessionRole.main, .metadata, .monitor, .plan, .diagram, .aiReadOnly, .privilegeCheck, .mcpRelay] {
+        for role in [OwnSessionRole.main, .metadata, .monitor, .plan, .diagram, .aiReadOnly, .privilegeCheck, .backup, .mcpRelay] {
             #expect(!ProcessListText.canAct(on: Self.session(1, role: role)), "\(role)")
             #expect(ProcessListText.label(for: role).hasPrefix("BerryDB"))
         }
         #expect(ProcessListText.canAct(on: Self.session(1, role: .mcpHelper)))
-        #expect(Set([OwnSessionRole.main, .metadata, .monitor, .plan, .diagram, .aiReadOnly, .privilegeCheck, .mcpRelay, .mcpHelper]
-            .map(ProcessListText.label(for:))).count == 9)
+        #expect(Set([OwnSessionRole.main, .metadata, .monitor, .plan, .diagram, .aiReadOnly, .privilegeCheck, .backup, .mcpRelay, .mcpHelper]
+            .map(ProcessListText.label(for:))).count == 10)
     }
 
     /// The check opens by profile, so a workspace on the same profile lists

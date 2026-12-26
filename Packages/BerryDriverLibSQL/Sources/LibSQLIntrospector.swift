@@ -177,7 +177,7 @@ struct LibSQLIntrospector: Introspector {
                 column: pair.from,
                 target: TableRef(database: nil, name: targetName),
                 referencedColumn: referenced,
-                constraintName: nil
+                position: Int(pair.seq)
             ))
         }
         return relations
@@ -581,7 +581,7 @@ struct LibSQLIntrospector: Introspector {
     }
 }
 
-extension LibSQLIntrospector: SchemaDumping {
+extension LibSQLIntrospector: SchemaDumping, TableTriggerReading {
     private var dump: SQLiteSchemaDump {
         SQLiteSchemaDump(dialect: dialect) { [connection] in try await connection.queryAll($0) }
     }
@@ -591,6 +591,8 @@ extension LibSQLIntrospector: SchemaDumping {
     }
 
     func insertRules(for table: TableRef) async throws -> TableInsertRules { try await dump.insertRules(for: table) }
+
+    func triggers(of table: TableRef) async throws -> [TableTrigger] { try await dump.triggers(of: table) }
 
     func positions(of dump: SchemaDump, emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry] {
         try await self.dump.positions(of: dump)
@@ -616,5 +618,19 @@ private extension BerryValue {
         case .null: nil
         default: displayString
         }
+    }
+}
+
+extension LibSQLIntrospector: TableRulesReading {
+    func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
+        try await sqliteRules.rules(of: refs)
+    }
+
+    func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
+        try await sqliteRules.dependents(on: table, columns: columns, rules: rules)
+    }
+
+    private var sqliteRules: SQLiteRules {
+        SQLiteRules(dialect: dialect) { [connection] in try await connection.queryAll($0) }
     }
 }

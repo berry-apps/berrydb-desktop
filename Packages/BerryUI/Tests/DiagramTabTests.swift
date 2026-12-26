@@ -137,14 +137,14 @@ struct DiagramTabTests {
         let tab = try #require(vm.activeTabID)
         try await within { await server.waitUntilIgnoring() }
 
-        vm.detachTab(tab)
+        let window = vm.detachTab(tab)
         vm.closeWorkspace()
         server.answer()
         try await wait { state.reading != nil }
         #expect(state.reading?.interruption == nil)
         #expect(!server.reads.contains(.close))
 
-        vm.closeDetachedTab(tab)
+        vm.closeDetachedTab(window)
         try await within { await server.waitUntil { $0.contains { $0.connection == 1 && $0.call == .close } } }
     }
 
@@ -850,6 +850,24 @@ struct DiagramTabTests {
         state.load()
         try await wait { state.reading != nil }
         return state
+    }
+
+    /// The text is of what the server has, unlike what is on the screen.
+    @Test func copyingTextSaysThatPlannedChangesAreLeftOut() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let state = try await state(Server.shop(), of: "orders", on: pasteboard)
+        let edits = SchemaEdits(database: nil, driver: .postgres)
+        let columns = [ColumnDesign(name: "id", type: "integer", isNullable: false, isPrimaryKey: true)]
+        _ = edits.take(TableDesign(name: "orders", database: "public", columns: columns))
+        edits.change { edited, _ in edited.tables[0].columns.append(ColumnDesign(name: "planned_note", type: "integer")) }
+        let before = state.drawing?.id
+        state.show(edits.plan)
+        try await wait { state.drawing?.id != before }
+        state.copy(as: .dbml)
+        try await wait { state.message?.hasPrefix("Copied") == true }
+        #expect(state.message?.contains("Planned changes are not included.") == true)
+        #expect(pasteboard.string(forType: .string)?.contains("planned_note") == false)
     }
 
     @Test func copyingPutsAPictureOfAllTablesOnThePasteboard() async throws {

@@ -88,6 +88,11 @@ public enum TransactionScope {
         /// Joins an open transaction and opens none, for a statement that
         /// needs no transaction but must not break the user's.
         var joinsOnly = false
+        /// Opens no transaction and refuses to run in one that is open, for
+        /// statements that have to be saved one by one.
+        var standsAlone = false
+        /// Opens the transaction in place of the dialect's own statement.
+        var begin: String?
         /// Asks a driver for the rows each statement of the body changed,
         /// where it does not say so by itself (`AffectedRowCounting`).
         var countsRows = false
@@ -183,14 +188,24 @@ public enum TransactionScope {
     /// to roll back, unless a savepoint is there to return to.
     ///
     /// With `joinsOnly` the statements run inside a transaction that is
-    /// already open, and otherwise each on its own.
+    /// already open, and otherwise each on its own. With `standsAlone` each
+    /// runs on its own, and none when a transaction is open.
+    ///
+    /// `beforeEach` gets the position of a statement about to run. An error it
+    /// throws counts as that of the statement, which is not sent then.
     ///
     /// Without an `authorization` they are asked about as one request, before
     /// the run waits for its turn.
+    ///
+    /// With `namesFailure` a failure after which nothing stays applied is an
+    /// `UndoneApplyError`, which says which statement it was, and one after
+    /// the last statement whose outcome is not known an
+    /// `UnconfirmedApplyError`.
     @discardableResult
     public static func run(
         _ statements: [String], on session: Session, changesSchema: Bool = false, joinsOnly: Bool = false,
-        authorization: WriteAuthorization? = nil, check: (@Sendable () async throws -> Void)? = nil,
+        standsAlone: Bool = false, authorization: WriteAuthorization? = nil, namesFailure: Bool = false,
+        check: (@Sendable () async throws -> Void)? = nil, beforeEach: (@Sendable (Int) async throws -> Void)? = nil,
         onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> Int {
         let approval = try await QueryService.authorization(for: statements, on: session, given: authorization)
@@ -199,27 +214,50 @@ public enum TransactionScope {
             changesSchema: changesSchema, authorization: approval, work: changesSchema ? .schemaChange : .edits
         )
         options.joinsOnly = joinsOnly
-        let outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
-            try await check?()
-            for (index, sql) in statements.enumerated() {
-                do {
-                    try await runner.run(sql)
-                } catch {
-                    return (error, .rollback)
+        options.standsAlone = standsAlone
+        /// Set once every statement ran.
+        let finished = OSAllocatedUnfairLock<TransactionScopeRunner?>(initialState: nil)
+        let outcome: Outcome<StatementFailure?>
+        do {
+            outcome = try await run(on: session, options: options) { runner -> (StatementFailure?, End) in
+                try await check?()
+                for (index, sql) in statements.enumerated() {
+                    do {
+                        try await beforeEach?(index)
+                        try await runner.run(sql)
+                    } catch {
+                        return (StatementFailure(index: index, line: nil, error: error), .rollback)
+                    }
+                    if let onSaved, await !runner.isAtomic { await onSaved(index + 1) }
                 }
-                if let onSaved, await !runner.isAtomic { await onSaved(index + 1) }
+                finished.withLock { $0 = runner }
+                return (nil, .commit)
             }
-            return (nil, .commit)
+        } catch {
+            guard namesFailure, let runner = finished.withLock({ $0 }), session.mayHaveApplied(error) else { throw error }
+            // Stopped between the last statement and the COMMIT, which was
+            // not sent then.
+            if await runner.wasUndone { throw error }
+            throw UnconfirmedApplyError(cause: error, total: statements.count)
         }
-        guard let error = outcome.value else { return statements.count }
-        guard outcome.kept > 0, let failure = outcome.failures.first else { throw error }
+        guard let stopped = outcome.value else { return statements.count }
+        guard outcome.kept > 0 || namesFailure else { throw stopped.error }
+        // One that failed before it was sent is not among the failures.
+        let failure = outcome.failures.first ?? stopped
+        let mayHaveRun = !outcome.failures.isEmpty && session.mayHaveApplied(failure.error)
         func masked(_ sql: String) -> String {
             DangerGuard.classify(sql, driver: session.config.driver).first?.display ?? sql
+        }
+        if outcome.kept == 0 {
+            throw UndoneApplyError(
+                failedStatement: masked(statements[failure.index]), failedAt: failure, total: statements.count,
+                failedMayBeApplied: !outcome.isAtomic && mayHaveRun
+            )
         }
         throw PartialApplyError(
             applied: statements.prefix(outcome.kept).map(masked), failedStatement: masked(statements[failure.index]),
             notRun: statements.dropFirst(failure.index + 1).map(masked), total: statements.count, failedAt: failure,
-            failedMayBeApplied: session.mayHaveApplied(failure.error)
+            failedMayBeApplied: mayHaveRun
         )
     }
 
@@ -233,7 +271,7 @@ public enum TransactionScope {
     /// a reader that stopped early too, so the caller waits for it before it
     /// sends the next statement.
     public static func stream(
-        _ sql: String, on session: Session, authorization: WriteAuthorization? = nil
+        _ sql: String, parameters: [TypedParameter] = [], on session: Session, authorization: WriteAuthorization? = nil
     ) -> (events: AsyncThrowingStream<ResultEvent, Error>, run: Task<Void, Never>) {
         let (events, continuation) = AsyncThrowingStream<ResultEvent, Error>.makeStream()
         var options = Options(recordHistory: false, authorization: authorization, work: .explain)
@@ -241,7 +279,7 @@ public enum TransactionScope {
         let work = Task { [options] in
             do {
                 _ = try await run(on: session, options: options) { runner -> (Bool, End) in
-                    try await runner.run(sql, line: nil) { continuation.yield($0) }
+                    try await runner.run(sql, line: nil, parameters: parameters) { continuation.yield($0) }
                     return (true, .commit)
                 }
                 continuation.finish()
@@ -284,6 +322,9 @@ public actor TransactionScopeRunner {
     /// statements must not wait for the turn it has.
     private let held: [SessionGate.Hold]
     private var phase = Phase.alone
+    /// Whether an error ended the scope before it was to save its statements,
+    /// and all of them were undone. Never true where they stand alone.
+    private(set) var wasUndone = false
     /// The savepoint the scope runs behind when a transaction was already
     /// open. That transaction is not the scope's to end.
     private var joinedAt: String?
@@ -324,21 +365,21 @@ public actor TransactionScopeRunner {
     /// As `run(_:line:)`, handing on each event of the statement's result.
     @discardableResult
     func run(
-        _ sql: String, line: Int?, onEvent: @Sendable (ResultEvent) -> Void
+        _ sql: String, line: Int?, parameters: [TypedParameter] = [], onEvent: @Sendable (ResultEvent) -> Void
     ) async throws -> StatementFailure? {
         let index = given
         given += 1
         switch phase {
         case .alone, .committedByServer:
             do {
-                try await send(sql, onEvent: onEvent)
+                try await send(sql, parameters: parameters, onEvent: onEvent)
             } catch {
                 return try report(StatementFailure(index: index, line: line, error: error))
             }
             succeeded += 1
             return nil
         case .open:
-            return try await runInTransaction(sql, index: index, line: line, onEvent: onEvent)
+            return try await runInTransaction(sql, parameters: parameters, index: index, line: line, onEvent: onEvent)
         case .rollbackOnly(let error):
             throw error
         case .ended:
@@ -359,11 +400,15 @@ public actor TransactionScopeRunner {
     // MARK: Opening and ending
 
     func open() async throws {
-        guard options.opensTransaction, session.supportsTransactions, let begin = transactions.begin else { return }
+        guard options.opensTransaction, session.supportsTransactions, let begin = options.begin ?? transactions.begin else { return }
         try Task.checkCancellation()
         let savepoint = "berrydb_apply_\(tracker.nextSavepointNumber(for: session.id))"
         let found = try await openTransaction(probedWith: savepoint)
         if found != .none {
+            if options.standsAlone {
+                if found == .openBehindSavepoint, let release = transactions.releaseSavepoint(savepoint) { try await sendOwn(release) }
+                throw OpenTransactionRefusal.standsAlone
+            }
             guard try await joinsOpenTransaction() else { return }
             if found == .open, let set = transactions.savepoint(savepoint) { try await sendOwn(set) }
             joinedAt = savepoint
@@ -372,7 +417,7 @@ public actor TransactionScopeRunner {
             phase = .open
             return
         }
-        guard !options.joinsOnly, !(options.changesSchema && transactions.ddl == .implicitCommit) else { return }
+        guard !options.joinsOnly, !options.standsAlone, !(options.changesSchema && transactions.ddl == .implicitCommit) else { return }
         let origin = tracker.openTransactionOrigin(for: session.id)
         tracker.setTransactionOrigin(.scope, sessionID: session.id)
         do {
@@ -528,6 +573,7 @@ public actor TransactionScopeRunner {
             defer { tracker.setTransactionJoined(wasJoined, sessionID: session.id) }
             do {
                 try await undoInOpenTransaction(savepoint: joinedAt, after: error)
+                wasUndone = true
                 return error
             } catch {
                 return error
@@ -537,7 +583,12 @@ public actor TransactionScopeRunner {
         defer { tracker.endScopeOrigin(sessionID: session.id) }
         switch phase {
         case .alone, .committedByServer, .ended: break
-        case .open, .rollbackOnly: await rollBack()
+        case .open, .rollbackOnly:
+            // Without a COMMIT the server undoes them when the connection
+            // ends. One that lives and refused the ROLLBACK can still have
+            // the transaction.
+            let failed = await rollBack()
+            wasUndone = failed?.isLostConnection != false
         }
         return error
     }
@@ -646,7 +697,7 @@ public actor TransactionScopeRunner {
     // MARK: Statements inside the transaction
 
     private func runInTransaction(
-        _ sql: String, index: Int, line: Int?, onEvent: @Sendable (ResultEvent) -> Void
+        _ sql: String, parameters: [TypedParameter], index: Int, line: Int?, onEvent: @Sendable (ResultEvent) -> Void
     ) async throws -> StatementFailure? {
         let refusal: (any Error)? = if session.controlsTransaction(sql) {
             TransactionControlRefused(line: line)
@@ -668,7 +719,7 @@ public actor TransactionScopeRunner {
         let mayCommit = transactions.mayCommitImplicitly(sql)
         guard options.continueOnError || mayCommit else {
             do {
-                try await send(sql, onEvent: onEvent)
+                try await send(sql, parameters: parameters, onEvent: onEvent)
             } catch {
                 phase = .rollbackOnly(error)
                 return try report(StatementFailure(index: index, line: line, error: error))
@@ -681,7 +732,7 @@ public actor TransactionScopeRunner {
             try await sendInTransaction(savepoint)
         }
         do {
-            try await send(sql, onEvent: onEvent)
+            try await send(sql, parameters: parameters, onEvent: onEvent)
         } catch {
             return try await undo(StatementFailure(index: index, line: line, error: error), mayCommit: mayCommit)
         }
@@ -770,10 +821,10 @@ public actor TransactionScopeRunner {
 
     // MARK: Sending
 
-    private func send(_ sql: String, onEvent: @Sendable (ResultEvent) -> Void) async throws {
+    private func send(_ sql: String, parameters: [TypedParameter], onEvent: @Sendable (ResultEvent) -> Void) async throws {
         let events = execute(
             sql, on: session, recordHistory: options.recordHistory, authorization: options.authorization,
-            countingRows: options.countsRows
+            countingRows: options.countsRows, parameters: parameters
         )
         for try await event in events { onEvent(event) }
         // The stream of a cancelled task ends without an error, whether or
@@ -804,12 +855,12 @@ public actor TransactionScopeRunner {
     /// are not called from tasks that have it, unlike its body.
     private func execute(
         _ sql: String, on session: Session, recordHistory: Bool, authorization: WriteAuthorization? = nil,
-        countingRows: Bool = false
+        countingRows: Bool = false, parameters: [TypedParameter] = []
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         SessionGate.$held.withValue(held) {
             QueryService.execute(
                 sql, on: session, autoLimit: nil, recordHistory: recordHistory, authorization: authorization,
-                countingRows: countingRows
+                countingRows: countingRows, parameters: parameters
             )
         }
     }
@@ -860,7 +911,7 @@ extension Error {
     }
 
     /// The connection is gone, and with it any transaction it held.
-    var isLostConnection: Bool {
+    package var isLostConnection: Bool {
         switch self as? DriverError {
         case .connectionLost, .notConnected: true
         default: false

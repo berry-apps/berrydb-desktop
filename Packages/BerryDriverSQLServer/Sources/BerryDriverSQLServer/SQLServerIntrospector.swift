@@ -5,7 +5,7 @@ import Foundation
 /// For SQL Server, `SchemaObject`'s `database`
 /// field means SCHEMA (namespace, e.g. `dbo`) — same convention
 /// `PostgresIntrospector` uses for Postgres schemas.
-public struct SQLServerIntrospector: ValueTypeReading {
+public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
     let connection: SQLServerConnection
     /// The database to read; nil reads the current one, whichever it is.
     var database: String?
@@ -89,6 +89,64 @@ public struct SQLServerIntrospector: ValueTypeReading {
         dialect.stringLiteral("\(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(name))")
     }
 
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] {
+        TableTrigger.reading(try await queryAll(
+            """
+            SELECT t.name, e.type_desc
+            FROM sys.triggers t
+            JOIN sys.trigger_events e ON e.object_id = t.object_id
+            WHERE t.parent_id = OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name))) AND t.is_disabled = 0
+            """
+        ))
+    }
+
+    /// The catalog leaves out what a login has no permission on
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration).
+    ///
+    /// The rest came with SQL Server 2016. A period column takes no value
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/tables/temporal-tables),
+    /// and an account without UNMASK reads a masked one in another form
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/dynamic-data-masking).
+    /// The filter of a security policy applies to every account
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/row-level-security).
+    public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
+        var limits = RowLimits()
+        let sight = try await queryAll("SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION')")
+        guard sight.first?.integer(0) == 1 else {
+            limits.missingPermission = "VIEW DEFINITION"
+            return limits
+        }
+        guard try await queryAll("SELECT OBJECT_ID('sys.masked_columns')").first?.first?.isNull == false else { return limits }
+        let id = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
+        let rows = try await queryAll(
+            """
+            SELECT 'period', c.name FROM sys.columns c WHERE c.object_id = \(id) AND c.generated_always_type <> 0
+            UNION ALL
+            SELECT 'mask', c.name FROM sys.masked_columns c
+            WHERE c.object_id = \(id) AND c.is_masked = 1 AND COALESCE(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'UNMASK'), 0) = 0
+            """
+        )
+        for row in rows {
+            guard let kind = row.text(0), let name = row.text(1) else { continue }
+            if kind == "period" { limits.refusedColumns.insert(name) } else { limits.maskedColumns.insert(name) }
+        }
+        let tables = [table] + others
+        let ids = tables.enumerated().map { index, table in
+            "(\(index), OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name))))"
+        }
+        let filtered = try await queryAll(
+            """
+            SELECT v.place FROM (VALUES \(ids.joined(separator: ", "))) AS v(place, id)
+            WHERE EXISTS (
+                SELECT 1 FROM sys.security_predicates p JOIN sys.security_policies s ON s.object_id = p.object_id
+                WHERE p.target_object_id = v.id AND p.predicate_type_desc = 'FILTER' AND s.is_enabled = 1
+            )
+            """
+        )
+        limits.filteredTables = Set(filtered.compactMap { row in row.integer(0).map { tables[Int($0)] } })
+        return limits
+    }
+
     /// The base type of an alias type, and the digits a type keeps, which
     /// `tableDetail` does not name. A column whose base type has no name is
     /// left out.
@@ -119,8 +177,9 @@ public struct SQLServerIntrospector: ValueTypeReading {
             """
             SELECT c.name, TYPE_NAME(c.user_type_id), c.is_nullable,
                    OBJECT_DEFINITION(c.default_object_id),
-                   CASE WHEN pk.column_id IS NOT NULL THEN 1 ELSE 0 END
+                   CASE WHEN pk.column_id IS NOT NULL THEN 1 ELSE 0 END, \(Self.typeColumns)
             FROM sys.columns c
+            JOIN sys.types t ON t.user_type_id = c.user_type_id
             LEFT JOIN (
                 SELECT ic.column_id, ic.object_id
                 FROM sys.index_columns ic
@@ -131,14 +190,17 @@ public struct SQLServerIntrospector: ValueTypeReading {
             ORDER BY c.column_id
             """
         )
+        let hasVectors = columnRows.contains { $0.text(1) == Self.vector }
+        let vectors = try await hasVectors ? vectorTypes("c.object_id = OBJECT_ID(\(qualifiedLiteral))") : [:]
         let columns: [ColumnInfo] = columnRows.compactMap { row in
             guard case .text(let name) = row[0], case .text(let type) = row[1] else { return nil }
+            let vector = vectors.values.first?[name]
             let nullable: Bool = if case .bool(let b) = row[2] { b } else { true }
             let defaultValue = row[3].displayString
             let pk: Bool = if case .int(let n) = row[4] { n != 0 } else { false }
             return ColumnInfo(
                 name: name, declaredType: type, isNullable: nullable,
-                defaultValue: defaultValue, isPrimaryKey: pk
+                defaultValue: defaultValue, isPrimaryKey: pk, exactType: vector ?? Self.exactType(type, row, from: 5)
             )
         }
 
@@ -196,6 +258,42 @@ public struct SQLServerIntrospector: ValueTypeReading {
         }
 
         return TableDetail(ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys)
+    }
+
+    /// What `exactType` reads, of `sys.columns c` and `sys.types t`.
+    private static let typeColumns = """
+        CONVERT(int, c.max_length), CONVERT(int, c.precision), CONVERT(int, c.scale), t.is_user_defined, SCHEMA_NAME(t.schema_id)
+        """
+
+    /// The type as CREATE TABLE writes it, from the values of `typeColumns`
+    /// that begin at `start`.
+    private static func exactType(_ name: String, _ row: [BerryValue], from start: Int) -> String {
+        if row.flag(start + 3) { return SQLServerCatalog.qualified(row.text(start + 4) ?? "dbo", name) }
+        return SQLServerCatalogReader.typeText(
+            name, length: row.integer(start) ?? 0, precision: row.integer(start + 1) ?? 0, scale: row.integer(start + 2) ?? 0
+        )
+    }
+
+    private static let vector = "vector"
+
+    /// The types of the vector columns by object and name. The columns of the
+    /// catalog that have them came with the type, so a server without it would
+    /// refuse a query that names them
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-columns-transact-sql,
+    /// https://learn.microsoft.com/en-us/sql/t-sql/data-types/vector-data-type).
+    private func vectorTypes(_ condition: String) async throws -> [Int64: [String: String]] {
+        let rows = try await queryAll(
+            """
+            SELECT c.object_id, c.name, CONVERT(int, c.vector_dimensions), CONVERT(int, c.vector_base_type)
+            FROM sys.columns c WHERE c.vector_dimensions IS NOT NULL AND \(condition)
+            """
+        )
+        var types: [Int64: [String: String]] = [:]
+        for row in rows {
+            guard let object = row.integer(0), let name = row.text(1), let dimensions = row.integer(2) else { continue }
+            types[object, default: [:]][name] = row.integer(3) == 1 ? "vector(\(dimensions), float16)" : "vector(\(dimensions))"
+        }
+        return types
     }
 
     /// https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-foreign-keys-transact-sql
@@ -289,11 +387,25 @@ public struct SQLServerIntrospector: ValueTypeReading {
     /// maximum alone would report an unchanged catalog; the checksum moves
     /// with any single object's date, up to a hash collision, and the count
     /// covers drops.
+    ///
+    /// Checks and foreign keys are counted and summed up on their own, with
+    /// whether they are disabled or not trusted, so that dropping one or
+    /// switching it off moves the token whatever that does to the table's
+    /// date.
     public func schemaVersionToken(scope: SchemaScope) async throws -> String? {
         let rows = try await queryAll(
             """
             SELECT ISNULL(CONVERT(varchar(30), MAX(o.modify_date), 126), ''), COUNT(*),
-                   ISNULL(CHECKSUM_AGG(CHECKSUM(o.object_id, o.modify_date)), 0)
+                   ISNULL(CHECKSUM_AGG(CHECKSUM(o.object_id, o.modify_date)), 0),
+                   (
+                       SELECT CONCAT(COUNT(*), ':', CHECKSUM_AGG(CHECKSUM(k.object_id, k.modify_date, k.is_disabled, k.is_not_trusted)))
+                       FROM (
+                           SELECT schema_id, object_id, modify_date, is_disabled, is_not_trusted FROM sys.check_constraints
+                           UNION ALL SELECT schema_id, object_id, modify_date, is_disabled, is_not_trusted FROM sys.foreign_keys
+                       ) k
+                       JOIN sys.schemas ks ON ks.schema_id = k.schema_id
+                       WHERE \(Self.scopeFilter(scope, schemaColumn: "ks.name"))
+                   )
             FROM sys.objects o
             JOIN sys.schemas s ON s.schema_id = o.schema_id
             WHERE o.type IN ('U', 'V') AND \(Self.scopeFilter(scope, schemaColumn: "s.name"))
@@ -302,8 +414,9 @@ public struct SQLServerIntrospector: ValueTypeReading {
         guard let row = rows.first,
               case .text(let latest) = row[0],
               case .int(let count) = row[1],
-              case .int(let checksum) = row[2] else { return nil }
-        return "\(latest):\(count):\(checksum)"
+              case .int(let checksum) = row[2],
+              case .text(let constraints) = row[3] else { return nil }
+        return "\(latest):\(count):\(checksum):\(constraints)"
     }
 
     /// The fingerprint is the object's `modify_date` to the millisecond, so it
@@ -372,6 +485,51 @@ public struct SQLServerIntrospector: ValueTypeReading {
         }
     }
 
+    /// SQL Server records the names a view uses. Only an account with
+    /// `VIEW DEFINITION` on the database sees them all, so any other gets no
+    /// view at all
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-sql-expression-dependencies-transact-sql).
+    /// A synonym stands for the object it names. An object of another
+    /// database has no id here, and its schema is given as
+    /// `database.schema`, which no schema of this database is called.
+    /// Functions are left out.
+    public func viewSources(scope: SchemaScope) async throws -> [ViewSources] {
+        let rows = try await queryAll(
+            """
+            SELECT DISTINCT vs.name, v.name, s.source_schema, s.source_name
+            FROM sys.views v
+            JOIN sys.schemas vs ON vs.schema_id = v.schema_id
+            LEFT JOIN (
+                SELECT d.referencing_id,
+                       CASE WHEN o.object_id IS NOT NULL THEN SCHEMA_NAME(o.schema_id)
+                            ELSE ISNULL(n.database_name + '.', '') + ISNULL(n.schema_name, 'dbo') END AS source_schema,
+                       ISNULL(o.name, n.entity_name) AS source_name, o.type
+                FROM sys.sql_expression_dependencies d
+                LEFT JOIN sys.synonyms y ON y.object_id = d.referenced_id
+                CROSS APPLY (
+                    SELECT NULLIF(CASE WHEN y.object_id IS NULL THEN d.referenced_database_name
+                                       ELSE PARSENAME(y.base_object_name, 3) END, DB_NAME()) AS database_name,
+                           CASE WHEN y.object_id IS NULL THEN d.referenced_schema_name
+                                ELSE PARSENAME(y.base_object_name, 2) END AS schema_name,
+                           CASE WHEN y.object_id IS NULL THEN d.referenced_entity_name
+                                ELSE PARSENAME(y.base_object_name, 1) END AS entity_name
+                ) n
+                LEFT JOIN sys.objects o ON n.database_name IS NULL AND o.object_id = ISNULL(
+                    CASE WHEN y.object_id IS NULL THEN d.referenced_id END,
+                    OBJECT_ID(ISNULL(QUOTENAME(n.schema_name) + '.', '') + QUOTENAME(n.entity_name))
+                )
+                WHERE d.referencing_class = 1 AND d.referenced_class = 1
+            ) s ON s.referencing_id = v.object_id AND (s.type IS NULL OR s.type IN ('U', 'V'))
+            WHERE HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 1
+                AND \(Self.scopeFilter(scope, schemaColumn: "vs.name"))
+            """
+        )
+        return ViewSources.grouped(rows.compactMap { row in
+            guard let schema = row.text(0), let name = row.text(1) else { return nil }
+            return (TableRef(database: schema, name: name), row.text(3).map { TableRef(database: row.text(2), name: $0) })
+        })
+    }
+
     /// The keys that a table has and those that point at it are looked up one
     /// after the other, and the rest is joined to them. Written as an OR of
     /// the two sides, or as `object_id IN (...)`, SQL Server 2025 read every
@@ -411,7 +569,7 @@ public struct SQLServerIntrospector: ValueTypeReading {
             """
             SELECT fk.object_id, fk.name, ss.name, so.name, sc.name, rs.name, ro.name, rc.name,
                    CAST(fk.delete_referential_action AS INT), CAST(fk.update_referential_action AS INT),
-                   fk.is_disabled, fk.is_not_trusted
+                   fk.is_disabled, fk.is_not_trusted, CASE WHEN fk.is_not_for_replication = 1 THEN 'NOT FOR REPLICATION' END
             FROM \(source)
             JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
             JOIN sys.objects so ON so.object_id = fk.parent_object_id
@@ -436,7 +594,7 @@ public struct SQLServerIntrospector: ValueTypeReading {
                 target: row.text(6).map { TableRef(database: row.text(5), name: $0) } ?? ForeignKeyConstraint.unknownTarget,
                 name: name, ordinal: 0, pairs: pairs,
                 onDelete: Self.foreignKeyAction(row[8]), onUpdate: Self.foreignKeyAction(row[9]),
-                isEnforced: !row.flag(10), isValidated: !row.flag(11)
+                isEnforced: !row.flag(10), isValidated: !row.flag(11), attributes: row.text(12)
             ))
             pairs = []
         }
@@ -461,7 +619,7 @@ public struct SQLServerIntrospector: ValueTypeReading {
     /// server's names match but the result cannot be paired back to.
     ///
     /// Everything is read the way `tableDetail` reads it, so the two agree: the
-    /// type is the bare type name, a default is `OBJECT_DEFINITION` of the
+    /// declared type is the bare type name, a default is `OBJECT_DEFINITION` of the
     /// column's default object, and an index lists its columns in
     /// `key_ordinal` order, which puts the columns of an `INCLUDE` clause
     /// (ordinal 0) ahead of the key columns. `OBJECT_DEFINITION` rather than
@@ -503,13 +661,15 @@ public struct SQLServerIntrospector: ValueTypeReading {
                        SELECT 1 FROM sys.index_columns ic
                        JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
                        WHERE i.is_primary_key = 1 AND ic.object_id = c.object_id AND ic.column_id = c.column_id
-                   ) THEN 1 ELSE 0 END
+                   ) THEN 1 ELSE 0 END, \(Self.typeColumns)
             FROM sys.columns c
             JOIN sys.types t ON t.user_type_id = c.user_type_id
             WHERE c.object_id IN (\(ids))
             ORDER BY c.object_id, c.column_id
             """
         )
+        let hasVectors = columnRows.contains { $0.text(2) == Self.vector }
+        let vectors = try await hasVectors ? vectorTypes("c.object_id IN (\(ids))") : [:]
         var columnsById: [Int64: [ColumnInfo]] = [:]
         for row in columnRows {
             guard case .int(let id) = row[0],
@@ -519,7 +679,8 @@ public struct SQLServerIntrospector: ValueTypeReading {
             let primaryKey: Bool = if case .int(let n) = row[5] { n != 0 } else { false }
             columnsById[id, default: []].append(ColumnInfo(
                 name: name, declaredType: type, isNullable: nullable,
-                defaultValue: row[4].displayString, isPrimaryKey: primaryKey
+                defaultValue: row[4].displayString, isPrimaryKey: primaryKey,
+                exactType: vectors[id]?[name] ?? Self.exactType(type, row, from: 6)
             ))
         }
 

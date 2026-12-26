@@ -36,6 +36,9 @@ final class PlanOutline: Sendable {
                 parts.append(basis == .time ? L("\(amount) of the time") : L("\(amount) of the estimated cost"))
                 if numbers.isHeaviest { parts.append(L("the heaviest step")) }
             }
+            if let documents = step.examined?.documents, let kept = step.measured?.rows {
+                parts.append(L("Examined \(PlanNumberText.count(documents)) documents to keep \(PlanNumberText.count(kept))."))
+            }
             if let farOff { parts.append(farOff) }
             return parts.filter { !$0.isEmpty }.joined(separator: ", ")
         }
@@ -44,7 +47,8 @@ final class PlanOutline: Sendable {
         /// line with its numbers as the server wrote them, the share, and
         /// the conditions below.
         var copiedLines: [String] {
-            guard let numbers else { return [text.native] }
+            // The words of SQLite have everything.
+            guard numbers != nil || !step.attributes.isEmpty else { return [text.native] }
             var line = text.native
             // MySQL's text has both, except where the step is a single word.
             let isWhole = line.contains(" on ") && step.value("Node Type") == nil
@@ -64,7 +68,14 @@ final class PlanOutline: Sendable {
                 }
                 line += " (actual \(time ?? "")rows=\(rows) loops=\(loops))"
             }
-            if numbers.share != nil { line += "  " + numbers.shareText }
+            if let measured = step.measured, let examined = step.examined {
+                let counts: [(name: String, count: Double?)] = [
+                    ("nReturned", measured.rows), ("docsExamined", examined.documents), ("keysExamined", examined.keys),
+                ]
+                let known = counts.compactMap { part in part.count.map { "\(part.name)=\(PlanNumberText.count($0))" } }
+                line += " (" + known.joined(separator: " ") + ")"
+            }
+            if let numbers, numbers.share != nil { line += "  " + numbers.shareText }
             return [line] + PlanStepParts(step).conditions.map { "\($0.name): \($0.values.joined(separator: ", "))" }
         }
     }
@@ -77,6 +88,11 @@ final class PlanOutline: Sendable {
     let basis: PlanWeights.Basis?
     let hasShares: Bool
     let isMeasured: Bool
+    /// Whether the server counts what a step looked at, apart from what it
+    /// gave.
+    let countsExamined: Bool
+    /// Whether there is more to tell about a step than its row has.
+    let hasDetails: Bool
     /// The cost of the whole plan; nil where the server gave none that can
     /// be compared.
     let totalCost: Double?
@@ -99,6 +115,8 @@ final class PlanOutline: Sendable {
         basis = weights?.basis ?? (hasTimes ? .time : hasEstimates ? .cost : nil)
         hasShares = weights != nil && graph.steps.count > 1
         isMeasured = graph.kind == .actual
+        countsExamined = graph.steps.contains { $0.examined != nil }
+        hasDetails = basis != nil || graph.steps.contains { !$0.attributes.isEmpty }
         totalCost = weights.flatMap { $0.basis == .cost ? $0.total : nil }
         executionTime = graph.executionTime
         attributes = graph.attributes
@@ -145,8 +163,8 @@ final class PlanOutline: Sendable {
         return items.flatMap { item in
             let level = item.step.depth - top
             return item.copiedLines.enumerated().map { index, line in
-                let isBelow = level > 0 && item.numbers != nil
-                let indentation = String(repeating: " ", count: item.numbers == nil ? 0 : 6 * level)
+                let isTree = item.numbers != nil || !item.step.attributes.isEmpty, isBelow = level > 0 && isTree
+                let indentation = String(repeating: " ", count: isTree ? 6 * level : 0)
                 return indentation + (index > 0 ? "  " : isBelow ? "->  " : "") + line
             }
         }.joined(separator: "\n")
