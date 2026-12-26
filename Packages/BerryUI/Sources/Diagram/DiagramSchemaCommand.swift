@@ -50,13 +50,18 @@ final class SchemaTableForm {
     let isNew: Bool
     let schemas: [String]
     var design: TableDesign
+    /// The tables that the server has listed.
+    private let listed: Set<TableRef>
     @ObservationIgnored private let onMade: (UUID) -> Void
 
-    init(_ design: TableDesign, in edits: SchemaEdits, isNew: Bool, schemas: [String] = [], onMade: @escaping (UUID) -> Void = { _ in }) {
+    init(
+        _ design: TableDesign, in edits: SchemaEdits, isNew: Bool, schemas: [String] = [], listed: Set<TableRef> = [], onMade: @escaping (UUID) -> Void = { _ in }
+    ) {
         self.design = design
         self.edits = edits
         self.isNew = isNew
         self.schemas = schemas
+        self.listed = listed
         self.onMade = onMade
     }
 
@@ -68,7 +73,7 @@ final class SchemaTableForm {
         let isTaken = edits.drafts.contains { draft in
             draft.id != design.id && !edits.dropped.contains(draft.id) && draft.design.plainRef == ref
         }
-        return isTaken ? L("Another table has this name.") : nil
+        return isTaken || edits.isTaken(ref, for: design.id, among: listed) ? L("Another table has this name.") : nil
     }
 
     func save() {
@@ -217,22 +222,23 @@ extension WorkspaceViewModel {
     @discardableResult
     func plan(_ command: DiagramSchemaCommand, on state: DiagramTabState) -> Task<Void, Never>? {
         guard schemaRefusal(on: state) == nil else { return nil }
-        return Task { await carryOut(command, on: state) }
+        let edits = plannedSchema(in: state.subject.catalog)
+        return edits.start { [weak self] in await self?.carryOut(command, on: state, in: edits) }
     }
 
-    private func carryOut(_ command: DiagramSchemaCommand, on state: DiagramTabState) async {
-        let edits = plannedSchema(in: state.subject.catalog)
+    private func carryOut(_ command: DiagramSchemaCommand, on state: DiagramTabState, in edits: SchemaEdits) async {
         edits.failure = nil
         switch command {
         case .newTable:
-            state.schemaForm = .table(SchemaTableForm(newTable(on: state), in: edits, isNew: true, schemas: availableSchemas) { [weak state] in
-                state?.madeTables.insert($0)
-            })
+            let form = SchemaTableForm(
+                newTable(on: state), in: edits, isNew: true, schemas: availableSchemas, listed: listedTables(objects)
+            ) { [weak state] in state?.madeTables.insert($0) }
+            state.schemaForm = .table(form)
         case .editTable(let node):
             if let draft = await takeUp(node, on: state, in: edits) { showDesigner(draft) }
         case .renameTable(let node):
             guard let draft = await takeUp(node, on: state, in: edits) else { return }
-            state.schemaForm = .table(SchemaTableForm(draft.design, in: edits, isNew: false))
+            state.schemaForm = .table(SchemaTableForm(draft.design, in: edits, isNew: false, listed: listedTables(objects)))
         case .removeTable(let node):
             guard let draft = await takeUp(node, on: state, in: edits), await takeReferring(to: draft, in: edits) else { return }
             remove(draft, in: edits)
@@ -320,7 +326,9 @@ extension WorkspaceViewModel {
         let plain = TableRef(database: table.database, name: table.name)
         if let known = edits.draftOf(plain), known.hasEdits || edits.dropped.contains(known.id) { return known }
         let object = SchemaObject(kind: .table, name: table.name, database: table.database, catalog: edits.database)
-        guard let design = await tableDesign(of: object), !design.columns.isEmpty else {
+        let read = await tableDesign(of: object)
+        guard !Task.isCancelled else { return nil }
+        guard let design = read, !design.columns.isEmpty else {
             edits.failure = L("The table “\(table.name)” could not be read, so nothing was planned for it.")
             return nil
         }
@@ -335,11 +343,17 @@ extension WorkspaceViewModel {
         let own = draft.original.plainRef
         do {
             let keys = try await catalog.keys(touching: TableRef(database: own.database, name: own.name, catalog: edits.database))
-            for source in Set(keys.filter { $0.isTo(own, column: column) && $0.source != own }.map(\.source)) {
+            let sources = Set(keys.filter { $0.isTo(own, column: column) && $0.source != own }.map(\.source))
+            // One connection answers one after another.
+            for (count, source) in sources.enumerated() {
+                guard !Task.isCancelled else { return false }
+                edits.reading?.total = sources.count
+                edits.reading?.done = count
                 guard await takeUp(source, in: edits) != nil else { return false }
             }
-            return true
+            return !Task.isCancelled
         } catch {
+            guard !Task.isCancelled else { return false }
             edits.failure = L("The foreign keys that refer to “\(own.name)” could not be read: \(error.localizedDescription)")
             return false
         }
@@ -403,7 +417,7 @@ extension WorkspaceViewModel {
     /// what somebody else changed since.
     func reviewPlannedSchema(on state: DiagramTabState) async {
         let edits = plannedSchema(in: state.subject.catalog)
-        guard schemaRefusal(on: state) == nil, !edits.isChecking, edits.allowsReview(of: edits.tables) else { return }
+        guard schemaRefusal(on: state) == nil, !edits.isChecking, edits.reading == nil, edits.allowsReview(of: edits.tables) else { return }
         edits.isChecking = true
         defer { edits.isChecking = false }
         edits.failure = nil
@@ -428,12 +442,29 @@ extension WorkspaceViewModel {
         }
         // Somebody can have gone on in a designer meanwhile.
         guard edits.allowsReview(of: edits.tables) else { return }
-        if let message = unsavedGridReason(in: edits) {
+        if let message = await takenNameReason(in: edits) ?? unsavedGridReason(in: edits) {
             edits.failure = message
             return
         }
         state.schemaReview = review(edits.alteration, isPlanned: true) { [weak state] in state?.schemaReview = nil }
         if state.schemaReview == nil { edits.failure = L("No connection") }
+    }
+
+    private func listedTables(_ objects: [SchemaObject]) -> Set<TableRef> {
+        Set(objects.filter { $0.kind == .table }.map { TableRef(database: $0.database, name: $0.name) })
+    }
+
+    /// A table gets the name of one that nothing is planned for. The server
+    /// would refuse it, on MySQL and MariaDB with a part applied by then.
+    private func takenNameReason(in edits: SchemaEdits) async -> String? {
+        // It was read for the comparison just now.
+        let listed = listedTables((try? await catalog?.objects()) ?? objects)
+        for draft in edits.drafts where !draft.createsTable && !edits.dropped.contains(draft.id) {
+            let (former, name) = (draft.original.plainRef, draft.design.plainRef)
+            guard name != former, edits.isTaken(name, for: draft.id, among: listed) else { continue }
+            return L("“\(former.name)” cannot be renamed to “\(name.name)”: another table has this name.")
+        }
+        return nil
     }
 
     /// Edits of rows are written for the name and the columns of before.
@@ -502,6 +533,8 @@ extension WorkspaceViewModel {
             if keepingPlan { edits.adopt(current, for: draft) } else { edits.change { $0 = $0.removing(table: draft.id, of: $1) } }
         case (.referredTo, _):
             if keepingPlan {
+                edits.isChecking = true
+                defer { edits.isChecking = false }
                 guard await takeReferring(to: draft, in: edits) else { return }
                 edits.change { $0 = $0.removing(table: draft.id, of: $1) }
             } else if let table = edits.tables.first(where: { $0.id == draft.id }) {

@@ -130,7 +130,7 @@ struct DiagramTabView: View {
                 Divider()
             }
             let planned = changes?.edits.tables ?? []
-            if let changes, !planned.isEmpty || changes.edits.failure != nil {
+            if let changes, !planned.isEmpty || changes.edits.failure != nil || changes.edits.isReadingSlow {
                 SchemaChangesBar(changes: changes, tables: planned, isListShown: $showsChanges)
                 Divider()
             }

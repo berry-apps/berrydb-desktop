@@ -29,6 +29,8 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
     private(set) var sent: [String] = []
     private var applied = 0
     private var refusesReadings = false
+    private var isHolding = false
+    private var held: [CheckedContinuation<Void, Never>] = []
 
     init(_ steps: [[TableDetail]], keys: [ForeignKeyConstraint] = [], failure: Failure? = nil) {
         self.steps = steps
@@ -73,6 +75,20 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
     }
 
     func answerReadings() { refusesReadings = false }
+
+    /// Gives no answer about a table until `release()`.
+    func hold() { isHolding = true }
+
+    func release() {
+        isHolding = false
+        for reading in held { reading.resume() }
+        held = []
+    }
+
+    fileprivate func pass() async {
+        guard isHolding else { return }
+        await withCheckedContinuation { held.append($0) }
+    }
 
     /// Another person changes the tables: they are those of a later step.
     func moveOn() { applied += 1 }
@@ -151,6 +167,7 @@ private struct SteppedIntrospector: Introspector {
 
     /// Without columns for a table that is not there.
     func tableDetail(_ ref: TableRef) async throws -> TableDetail {
+        await server.pass()
         let known = try await server.tables().first { $0.ref.name == ref.name && $0.ref.database == ref.database }
         return known ?? TableDetail(ref: ref, columns: [], indexes: [], foreignKeys: [])
     }

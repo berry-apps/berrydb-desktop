@@ -32,6 +32,12 @@ final class SchemaEdits {
     /// Statements ran, and the tables were not read again since. The next
     /// review does so before anything has to be confirmed.
     var isUnread = false
+    /// How many tables the running command has read and has to read. Nil
+    /// while none runs.
+    var reading: (done: Int, total: Int)?
+    /// Whether it takes long enough to be shown.
+    private(set) var isReadingSlow = false
+    @ObservationIgnored private var command: Task<Void, Never>?
     /// The diagrams that were open when the connection was lost, each with the
     /// new tables that were made on it.
     @ObservationIgnored var diagrams: [(subject: DiagramSubject, made: Set<UUID>)] = []
@@ -64,13 +70,13 @@ final class SchemaEdits {
     init(database: String?, driver: DriverID, server: PlannedServer? = nil) {
         self.database = database
         self.driver = driver
+        self.server = server
     }
 
     // MARK: What is planned
 
     var original: SchemaDesign { SchemaDesign(tables: drafts.filter { !$0.createsTable }.map(\.original)) }
 
-        self.server = server
     /// Without the rows of a designer that were added and left empty.
     var edited: SchemaDesign { SchemaDesign(tables: drafts.map(\.planned), dropped: dropped) }
 
@@ -132,6 +138,14 @@ final class SchemaEdits {
         return drafts.first { !$0.createsTable && $0.original.plainRef == name }
     }
 
+    /// Whether a table among `listed` has the name and keeps it, so that the
+    /// table with `id` cannot get it.
+    func isTaken(_ name: TableRef, for id: UUID, among listed: Set<TableRef>) -> Bool {
+        guard listed.contains(name) else { return false }
+        guard let draft = draftOf(name) else { return true }
+        return draft.id != id && !dropped.contains(draft.id) && draft.design.plainRef == name
+    }
+
     /// How many edits no designer holds: those of removed tables, and those
     /// that a diagram made, unless one of `designers` shows the table.
     func heldEditCount(besides designers: [TableDesignDraft]) -> Int {
@@ -139,6 +153,34 @@ final class SchemaEdits {
             table.isRemoved || table.draft.isHeldByDiagram && !designers.contains { $0 === table.draft }
         }
         return held.reduce(0) { $0 + max($1.edits.count, 1) }
+    }
+
+    // MARK: Commands that read
+
+    /// Runs one command at a time. A later one takes the place of one that is
+    /// still reading, so that no form opens which nobody waits for any more.
+    func start(_ body: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        stopReading()
+        reading = (0, 1)
+        let task = Task {
+            await body()
+            // One that was stopped has left these to the next.
+            if !Task.isCancelled { stopReading() }
+        }
+        command = task
+        Task {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if command == task { isReadingSlow = true }
+        }
+        return task
+    }
+
+    /// Whatever the server still answers is not used.
+    func stopReading() {
+        command?.cancel()
+        command = nil
+        reading = nil
+        isReadingSlow = false
     }
 
     // MARK: Taking tables up

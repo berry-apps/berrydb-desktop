@@ -30,11 +30,16 @@ struct SchemaChangesBar: View {
                     Button(isListShown ? L("Hide Changes") : L("Show Changes")) { isListShown.toggle() }
                     Button(L("Review Changes…"), action: changes.onReview)
                         .buttonStyle(.borderedProminent)
-                        .disabled(edits.isChecking || !edits.allowsReview(of: tables))
+                        .disabled(edits.isChecking || edits.reading != nil || !edits.allowsReview(of: tables))
                         .accessibilityHint(L("Shows the SQL before anything is saved."))
                         .startsWrite()
                 }
                 if edits.isChecking { ProgressView().controlSize(.small).accessibilityLabel(L("Reading the tables again")) }
+                if edits.isReadingSlow, let reading = edits.reading {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text(reading.total > 1 ? L("Reading table \(reading.done + 1) of \(reading.total)…") : L("Reading the table…")).monospacedDigit()
+                    Button(L("Stop")) { edits.stopReading() }
+                }
             }
             if let reason = Self.reason(in: tables, of: edits) {
                 Text(verbatim: reason).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -53,6 +58,7 @@ struct SchemaChangesBar: View {
         .padding(.vertical, 6)
         .background(.bar)
         .onChange(of: Self.summary(of: tables)) { _, summary in if !tables.isEmpty { NSAccessibility.announce(summary) } }
+        .onChange(of: edits.isReadingSlow) { _, isSlow in if isSlow { NSAccessibility.announce(L("Reading the table…")) } }
         .onChange(of: edits.failure) { _, failure in if let failure { NSAccessibility.announce(failure) } }
     }
 

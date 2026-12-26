@@ -113,6 +113,7 @@ extension WorkspaceViewModel {
     /// stays for when the connection is open again.
     func keepPlannedSchemas() {
         for (key, edits) in plannedSchemas {
+            edits.stopReading()
             guard key.profile != nil, key.profile == activeProfileID else {
                 if key.profile == nil { plannedSchemas[key] = nil }
                 continue
@@ -154,10 +155,10 @@ extension WorkspaceViewModel {
             plannedSchemas[key] = empty
             return
         }
-    }
         edits.server = server
         edits.clearTicks()
         edits.failure = L("The connection is to another server or file than the one these changes were planned for. Check them before the review.")
+    }
 
     func forgetPlannedSchemas(of profile: UUID?) {
         plannedSchemas = plannedSchemas.filter { $0.key.profile != profile }
@@ -195,11 +196,11 @@ extension WorkspaceViewModel {
         return key.database ?? session?.displayName ?? connection ?? ""
     }
 
-        let open = diagrams(of: key.database).map { WorkspaceTab.diagram($0).id }
     /// Closing tabs loses the plan of a database with its last diagram, except
     /// for the tables whose designers stay open.
     private func countLost(_ key: PlannedSchemaKey, _ edits: SchemaEdits, closing ids: Set<String>) -> Int {
         guard key.profile == activeProfileID else { return 0 }
+        let open = diagrams(of: key.database).map { WorkspaceTab.diagram($0).id }
         guard !open.isEmpty, open.allSatisfy(ids.contains) else { return 0 }
         let staying = tabs.compactMap { tab -> TableDesignDraft? in
             if case .alterTable(let draft) = tab, !ids.contains(tab.id) { draft } else { nil }
@@ -264,7 +265,8 @@ extension WorkspaceViewModel {
                 return draft.planned.isSame(as: design) || draft.design.isSame(as: design)
             }
             if isPlanned { for draft in done { closeDesigner(of: draft) } }
-            edits.forget(Set(done.map(\.id)))
+            // A designer that ran by itself did not remove its table.
+            edits.forget(Set(done.map(\.id)).subtracting(isPlanned ? [] : edits.dropped))
         } else {
             edits.clearTicks()
         }
@@ -303,6 +305,18 @@ extension WorkspaceViewModel {
         after.isInDesigner = !isPlanned && alteration.edited.tables.contains { edits.draftWith(id: $0.id) != nil }
         edits.failure = after.warning
         return after
+    }
+
+    /// The plan that removes the table of a designer. Nil when none does.
+    func removal(of draft: TableDesignDraft) -> SchemaEdits? {
+        let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: databaseKey(draft.original.catalog))]
+        return edits?.dropped.contains(draft.id) == true ? edits : nil
+    }
+
+    /// Takes back that the table is removed, with the keys that were to go for
+    /// it.
+    func keepTable(of draft: TableDesignDraft, in edits: SchemaEdits) {
+        if let table = edits.tables.first(where: { $0.id == draft.id }) { takeBack(table, in: edits) }
     }
 
     /// A run of the plan failed and left nothing behind.
