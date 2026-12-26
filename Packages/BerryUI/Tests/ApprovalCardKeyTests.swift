@@ -42,14 +42,16 @@ struct ApprovalCardKeyTests {
     }
 
     /// Lets Tab reach the buttons, as "Keyboard navigation" in System
-    /// Settings does, which a test cannot turn on for itself alone.
+    /// Settings does, which a test cannot turn on for itself alone. Drawn
+    /// here: a bordered button is one of AppKit on macOS 15, and Tab passes
+    /// it by whatever SwiftUI says.
     private struct ReachableButtonStyle: PrimitiveButtonStyle {
         func makeBody(configuration: Configuration) -> some View {
-            Button(configuration).buttonStyle(.bordered).focusable(interactions: .edit)
+            configuration.label.onTapGesture(perform: configuration.trigger).focusable(interactions: .edit)
         }
     }
 
-    private func open() throws -> Panel {
+    private func open(asTheAppDrawsThem: Bool = false) throws -> Panel {
         let url = try #require(URL(string: "https://example.invalid"))
         let controller = AIPanelController(
             license: LicenseManager(client: LicenseClient(baseURL: url)), backendURL: url, store: try BerryStore(path: ":memory:")
@@ -71,8 +73,11 @@ struct ApprovalCardKeyTests {
             SQLEditorTextView(text: .constant("SELECT 1"), onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {})
             AIPanelView(controller: controller, onUpgrade: {}).frame(width: 340)
         }
-        .buttonStyle(ReachableButtonStyle())
-        return Panel(controller: controller, window: WorkspacePanes.openWindow(content, size: CGSize(width: 900, height: 560)))
+        let size = CGSize(width: 900, height: 560)
+        let window = asTheAppDrawsThem
+            ? WorkspacePanes.openWindow(content, size: size)
+            : WorkspacePanes.openWindow(content.buttonStyle(ReachableButtonStyle()), size: size)
+        return Panel(controller: controller, window: window)
     }
 
     enum Card: CaseIterable {
@@ -142,6 +147,30 @@ struct ApprovalCardKeyTests {
             trace.append("\(steps): \(panel.window.firstResponder.map { "\(type(of: $0))" } ?? "nil") \(given.map(String.init) ?? "-")")
         }
         #expect(answers == expected, "\(trace)")
+    }
+
+    /// On macOS 15 the buttons are those of AppKit. With the keyboard on
+    /// Deny, Return must not run the statement there either.
+    @Test func returnOnDenyOfAppKitApprovesNothing() async throws {
+        let panel = try open(asTheAppDrawsThem: true)
+        defer { panel.window.close() }
+        var deny: NSButton?
+        let given = try await answer(of: .write, in: panel) {
+            deny = Self.button(L("Deny"), in: panel.window.contentView)
+            panel.window.makeFirstResponder(deny)
+        }
+        #expect(given != true)
+        guard deny != nil else { return }
+        // Space always works. Whether Return does is up to the system.
+        withKnownIssue(isIntermittent: true) { #expect(given == false) }
+    }
+
+    private static func button(_ title: String, in view: NSView?) -> NSButton? {
+        if let button = view as? NSButton, button.title == title { return button }
+        for part in view?.subviews ?? [] {
+            if let found = button(title, in: part) { return found }
+        }
+        return nil
     }
 
     /// The first report card would send its text to the AI service.
