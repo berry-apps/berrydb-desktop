@@ -1,0 +1,162 @@
+import BerryCore
+import BerryDriverKit
+import Foundation
+import Observation
+
+/// What the Users tab reads, bound to one connection.
+struct DatabaseUsersSource: Sendable {
+    var accounts: @Sendable () async throws -> AccountListing
+    var access: @Sendable (AccountInfo, AccountListing) async throws -> AccountAccess
+    var tableAccess: @Sendable (TableRef, AccountListing) async throws -> [TableAccess]
+}
+
+/// The accounts of a server and the access of the one, or to the table, that
+/// is chosen. Access is read only for a choice: a server can have thousands
+/// of accounts and of tables.
+@MainActor
+@Observable
+final class DatabaseUsersModel {
+    /// Which question the tab answers.
+    enum Subject: Hashable { case accounts, tables }
+
+    enum Reading<Value> {
+        case none, running
+        case read(Value)
+        case failed(String)
+
+        var value: Value? {
+            if case .read(let value) = self { return value }
+            return nil
+        }
+    }
+
+    private(set) var listing: AccountListing?
+    private(set) var isLoading = false
+    private(set) var loadError: String?
+    private(set) var access: Reading<AccountAccess> = .none
+    private(set) var tableAccess: Reading<[TableAccess]> = .none
+    var subject = Subject.accounts
+    var filter = ""
+    /// Accounts the server made for itself are left out until asked for.
+    var showsSystemAccounts = false
+    private(set) var selection: AccountName?
+    private(set) var table: TableRef?
+
+    @ObservationIgnored private var source: DatabaseUsersSource?
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    @ObservationIgnored private var reading: Task<Void, Never>?
+
+    /// Reads the list, and again what is chosen. Another load that still
+    /// runs is dropped.
+    func load(from source: DatabaseUsersSource?) {
+        self.source = source
+        loading?.cancel()
+        reading?.cancel()
+        guard let source else {
+            listing = nil
+            (access, tableAccess) = (.none, .none)
+            return
+        }
+        isLoading = true
+        loading = Task { [weak self] in
+            let result: Result<AccountListing, any Error>
+            do { result = .success(try await source.accounts()) } catch { result = .failure(error) }
+            guard let self, !Task.isCancelled else { return }
+            self.isLoading = false
+            switch result {
+            case .success(let listing):
+                self.listing = listing
+                self.loadError = nil
+                if let selection = self.selection, !listing.accounts.contains(where: { $0.name == selection }) {
+                    self.selection = nil
+                }
+                self.readChoice()
+            case .failure(let error):
+                self.listing = nil
+                self.loadError = UserAccessText.message(for: error)
+            }
+        }
+    }
+
+    func reload() { load(from: source) }
+
+    func waitForReads() async {
+        await loading?.value
+        await reading?.value
+    }
+
+    func select(_ account: AccountName?) {
+        guard selection != account else { return }
+        selection = account
+        access = .none
+        readChoice()
+    }
+
+    func select(_ table: TableRef?) {
+        guard self.table != table else { return }
+        self.table = table
+        tableAccess = .none
+        readChoice()
+    }
+
+    func show(_ subject: Subject) {
+        guard self.subject != subject else { return }
+        self.subject = subject
+        filter = ""
+        readChoice()
+    }
+
+    var selectedAccount: AccountInfo? {
+        listing?.accounts.first { $0.name == selection }
+    }
+
+    private func readChoice() {
+        reading?.cancel()
+        guard let source, let listing else { return }
+        switch subject {
+        case .accounts:
+            guard let account = selectedAccount else {
+                access = .none
+                return
+            }
+            if access.value == nil { access = .running }
+            reading = Task { [weak self] in
+                let result = await Self.read { try await source.access(account, listing) }
+                guard let self, !Task.isCancelled else { return }
+                self.access = result
+            }
+        case .tables:
+            guard let table else { return }
+            if tableAccess.value == nil { tableAccess = .running }
+            reading = Task { [weak self] in
+                let result = await Self.read { try await source.tableAccess(table, listing) }
+                guard let self, !Task.isCancelled else { return }
+                self.tableAccess = result
+            }
+        }
+    }
+
+    private static func read<Value: Sendable>(_ body: () async throws -> Value) async -> Reading<Value> {
+        do {
+            return .read(try await body())
+        } catch {
+            return .failed(UserAccessText.message(for: error))
+        }
+    }
+
+    // MARK: What the list shows
+
+    /// The accounts to list, those of one database apart from those of the
+    /// server, which only SQL Server has.
+    var shownAccounts: (server: [AccountInfo], database: [AccountInfo]) {
+        let shown = (listing?.accounts ?? []).filter { account in
+            (showsSystemAccounts || !account.isSystem)
+                && (filter.isEmpty || account.name.text.localizedStandardContains(filter))
+        }
+        return (shown.filter { $0.name.database == nil }, shown.filter { $0.name.database != nil })
+    }
+
+    var hiddenSystemCount: Int {
+        showsSystemAccounts ? 0 : (listing?.accounts ?? []).count(where: \.isSystem)
+    }
+}

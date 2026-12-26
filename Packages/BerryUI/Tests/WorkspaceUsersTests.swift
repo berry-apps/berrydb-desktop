@@ -32,17 +32,21 @@ struct WorkspaceUsersTests {
 
     private let design = UserDesign(username: "app", password: "hunter2")
 
+    /// The list is read on a connection of its own, so that a refusal there
+    /// cannot end the transaction the user has open, and leaves no history.
     @Test func listUsersDoesNotRecordHistory() async throws {
-        let (vm, session) = try workspace([
-            .rows("FROM pg_roles", columns: ["user", "host", "superuser", "can_login"], rows: [[.text("app"), .null, .bool(false), .bool(true)]]),
-        ])
-        let buffer = ResultBuffer()
+        let (vm, session) = try workspace([])
+        let side = RecordedConnection(matching: .contains, replies: UserAccessCatalog.postgres)
+        vm.monitorConnections = UserAccessCatalog.connections(to: side)
+        let model = DatabaseUsersModel()
         let recorded = try await HistoryRecorder.statements(of: session, control: "SELECT 1") {
-            vm.loadUsers(into: buffer)
-            await buffer.waitUntilFinished()
+            vm.loadUsers(into: model)
+            await model.waitForReads()
         }
-        #expect(buffer.rowCount == 1)
+        #expect(model.listing?.accounts.map(\.name.name) == ["app", "pg_monitor", "postgres", "staff"])
         #expect(recorded == ["SELECT 1", "SELECT 1"])
+        let own = try #require(session.connection as? RecordedConnection).statements
+        #expect(!own.contains { $0.contains("pg_roles") })
     }
 
     @Test func createdUserLeavesNoPasswordInHistory() async throws {

@@ -31,7 +31,7 @@ public struct WorkspaceView: View {
     @State private var schemaScope: SchemaScopeModel?
     @State private var license: LicenseManager
     @State private var aiController: AIPanelController
-    @State private var usersBuffer = ResultBuffer()
+    @State private var usersModel = DatabaseUsersModel()
     /// Forwarded to `AboutSheetView`'s "Check for Updates…" button — kept as
     /// a plain closure (not the app target's own `UpdaterControlling` type)
     /// so BerryUI stays decoupled from BerryApp. Defaults to `nil`, which
@@ -2779,10 +2779,11 @@ public struct WorkspaceView: View {
             if viewModel.session != nil, viewModel.userManagementSupported {
                 UserManagementView(
                     session: viewModel.session,
-                    buffer: usersBuffer,
+                    model: usersModel,
                     driver: viewModel.session?.config.driver ?? .sqlite,
                     grantOptions: viewModel.userGrantOptions,
-                    onReload: { viewModel.loadUsers(into: usersBuffer) },
+                    tables: viewModel.tablesWithPrivileges,
+                    onReload: { viewModel.loadUsers(into: usersModel) },
                     onDrop: { username, host in await viewModel.dropUser(username: username, host: host) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
                     designRejection: { design in viewModel.userDesignRejection(design) },

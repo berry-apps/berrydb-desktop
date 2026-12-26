@@ -288,6 +288,7 @@ struct WindowFitTests {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         vm.session = session
         vm.schemaCheck = .notChecked(.production)
+        vm.monitorConnections = UserAccessCatalog.connections(to: RecordedConnection(matching: .contains, replies: UserAccessCatalog.postgres))
         for kind in [WorkspaceToolKind.processes, .users, .newTable] { vm.openTool(kind) }
         let listed = ProcessListStateTests.session(4242, query: Array(repeating: "SELECT pg_sleep(600)", count: 30).joined(separator: "\n"), progress: 40)
         let model = ProcessListModel(

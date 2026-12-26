@@ -443,7 +443,7 @@ public final class WorkspaceViewModel {
     /// PostgreSQL a session list read inside it would show the activity as
     /// of the transaction's first read
     /// (https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-STATS-VIEWS).
-    let monitorConnections = MetadataConnections(purpose: .monitor)
+    var monitorConnections = MetadataConnections(purpose: .monitor)
     /// One connection per open session for its diagrams, apart from the
     /// catalog connection: a pass holds that one from its first statement to
     /// its last, and a diagram would open only after it. Replaced by tests.
@@ -3290,14 +3290,11 @@ public final class WorkspaceViewModel {
         return nil
     }
 
-    /// Streams the server's user/role list into a buffer, through the
-    /// single SQL path. Columns normalized to: user, host, superuser,
-    /// can_login. Not recorded in history: the app runs it each time the
-    /// Users tab loads, and history feeds the workload analysis.
-    public func loadUsers(into buffer: ResultBuffer) {
-        guard let session, let sql = session.dialect.listUsersSQL() else { return }
-        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false))
-        refreshUserDesignDialect(session)
+    /// Reads the server's accounts into the Users tab, and what the chosen
+    /// one can do.
+    func loadUsers(into model: DatabaseUsersModel) {
+        model.load(from: usersSource)
+        if let session { refreshUserDesignDialect(session) }
     }
 
     /// The session's dialect fitted to how the session reads a quoted

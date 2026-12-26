@@ -2,15 +2,16 @@ import BerryCore
 import BerryDriverKit
 import SwiftUI
 
-/// Server user/role list: the DBMS's own
-/// users, with a per-row Drop action and a "New User…" sheet. Columns are
-/// normalized by the dialect to user/host/superuser/can_login. Every
-/// statement still goes through the single SQL path.
+/// The accounts of a server and what each can do, with a "New User…" sheet
+/// and the actions for one account. The other way round it lists the tables,
+/// and who can reach the chosen one.
 struct UserManagementView: View {
     let session: Session?
-    let buffer: ResultBuffer
+    let model: DatabaseUsersModel
     let driver: DriverID
     let grantOptions: [GrantOption]
+    /// The tables to choose from, as the sidebar lists them.
+    let tables: [TableRef]
     let onReload: () -> Void
     let onDrop: (_ username: String, _ host: String?) async -> String?
     let designPreview: (UserDesign) -> [String]
@@ -20,7 +21,7 @@ struct UserManagementView: View {
  /// Close this tool tab.
     let onClose: () -> Void
     @State private var dropError: String?
-    @State private var droppingUser: String?
+    @State private var droppingUser: AccountName?
     @State private var showCreateSheet = false
 
     var body: some View {
@@ -78,112 +79,178 @@ struct UserManagementView: View {
 
     @ViewBuilder
     private var content: some View {
-        if buffer.rowCount == 0 {
-            ContentUnavailableView(
-                L("No users"),
-                systemImage: "person.2",
-                description: Text(L("Database users appear here"))
-            )
-            .frame(maxHeight: .infinity)
+        if let loadError = model.loadError {
+            ContentUnavailableView(L("Couldn't load users"), systemImage: "xmark.octagon", description: Text(verbatim: loadError))
+                .frame(maxHeight: .infinity)
+        } else if model.listing == nil {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    columnHeader
-                    Divider()
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        userRow(row)
+            GeometryReader { area in
+                // Side by side only where the names on both sides stay
+                // readable.
+                if area.size.width >= 620 {
+                    HStack(spacing: 0) {
+                        list.frame(width: min(360, area.size.width * 0.4))
                         Divider()
+                        detail.frame(maxWidth: .infinity)
+                    }
+                } else {
+                    VStack(spacing: 0) {
+                        list.frame(height: area.size.height * 0.45)
+                        Divider()
+                        detail.frame(maxHeight: .infinity)
                     }
                 }
-                .padding(.horizontal, 10)
             }
         }
     }
 
-    private var columnHeader: some View {
-        HStack(spacing: 8) {
-            Text(L("User")).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading)
-            cell(L("Host"), width: 90).fontWeight(.semibold)
-            cell(L("Superuser"), width: 80).fontWeight(.semibold)
-            cell(L("Can Login"), width: 80).fontWeight(.semibold)
-            Text(verbatim: "").frame(width: 56)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .padding(.vertical, 5)
-    }
-
-    private func userRow(_ row: UserRow) -> some View {
-        HStack(spacing: 8) {
-            Text(row.user).frame(maxWidth: .infinity, alignment: .leading)
-            cell(row.host.isEmpty ? "—" : row.host, width: 90)
-            cell(row.superuser, width: 80)
-            cell(row.canLogin, width: 80)
-            Button(role: .destructive) {
-                guard droppingUser == nil else { return }
-                droppingUser = row.user
-                Task {
-                    dropError = await onDrop(row.user, row.host.isEmpty ? nil : row.host)
-                    droppingUser = nil
-                    if dropError == nil { onReload() }
+    private var list: some View {
+        @Bindable var model = model
+        return VStack(spacing: 0) {
+            VStack(spacing: 6) {
+                Picker(L("Show"), selection: Binding { model.subject } set: { model.show($0) }) {
+                    Text(L("By user")).tag(DatabaseUsersModel.Subject.accounts)
+                    Text(L("By table")).tag(DatabaseUsersModel.Subject.tables)
                 }
-            } label: {
-                if droppingUser == row.user {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Text(L("Drop"))
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                TextField(model.subject == .accounts ? L("Filter users") : L("Filter tables"), text: $model.filter)
+                    .textFieldStyle(.roundedBorder)
+                if let scope = model.listing?.scope, let incomplete = UserAccessText.incomplete(scope), model.selection == nil {
+                    AccessNote(text: incomplete, symbol: "exclamationmark.triangle.fill", color: .orange)
                 }
             }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.red)
-            .frame(width: 56)
-            .disabled(droppingUser != nil)
+            .controlSize(.small)
+            .padding(8)
+            switch model.subject {
+            case .accounts: accountList
+            case .tables: tableList
+            }
         }
-        .font(.callout)
-        .padding(.vertical, 3)
     }
 
-    private func cell(_ text: String, width: CGFloat) -> some View {
-        Text(text).lineLimit(1).frame(width: width, alignment: .leading)
+    private var accountList: some View {
+        let shown = model.shownAccounts
+        return List(selection: Binding { model.selection } set: { model.select($0) }) {
+            ForEach(shown.server) { accountRow($0) }
+            if let database = shown.database.first?.name.database {
+                Section(L("Only in the database “\(database)”")) {
+                    ForEach(shown.database) { accountRow($0) }
+                }
+            }
+        }
+        .listStyle(.inset)
+        .overlay {
+            if shown.server.isEmpty, shown.database.isEmpty {
+                ContentUnavailableView(
+                    L("No users"), systemImage: "person.2", description: Text(L("No user matches."))
+                )
+            }
+        }
+    }
+
+    private func accountRow(_ account: AccountInfo) -> some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: account.name.text).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: UserAccessText.summary(account)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 4)
+            if droppingUser == account.name {
+                ProgressView().controlSize(.mini)
+            } else {
+                Menu {
+                    actions(for: account)
+                } label: {
+                    Image(systemName: "ellipsis.circle").accessibilityLabel(L("Actions for \(account.name.text)"))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            }
+        }
+        .tag(account.name)
+        .contextMenu { actions(for: account) }
+    }
+
+    @ViewBuilder
+    private func actions(for account: AccountInfo) -> some View {
+        Button(L("Drop User"), role: .destructive) { drop(account) }
+            .disabled(droppingUser != nil || account.name.database != nil)
+    }
+
+    private func drop(_ account: AccountInfo) {
+        guard droppingUser == nil else { return }
+        droppingUser = account.name
+        Task {
+            dropError = await onDrop(account.name.name, account.name.host.flatMap { $0.isEmpty ? nil : $0 })
+            droppingUser = nil
+            if dropError == nil { onReload() }
+        }
+    }
+
+    private var tableList: some View {
+        let shown = tables.filter { model.filter.isEmpty || Self.name(of: $0).localizedStandardContains(model.filter) }
+        return List(shown, id: \.self, selection: Binding { model.table } set: { model.select($0) }) { table in
+            Text(verbatim: Self.name(of: table)).lineLimit(1).truncationMode(.middle)
+        }
+        .listStyle(.inset)
+    }
+
+    private static func name(of table: TableRef) -> String {
+        [table.database, table.name].compactMap { $0 }.joined(separator: ".")
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        switch model.subject {
+        case .accounts:
+            reading(model.access, hint: L("Choose a user to see what it can do.")) { access in
+                AccountAccessView(access: access) {
+                    (session?.dialect as? any AccountReading).map(access.statements) ?? []
+                }
+            }
+        case .tables:
+            reading(model.tableAccess, hint: L("Choose a table to see who can reach it.")) { access in
+                if let table = model.table, let scope = model.listing?.scope {
+                    TableAccessView(table: table, access: access, scope: scope)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func reading<Value>(
+        _ reading: DatabaseUsersModel.Reading<Value>, hint: String, @ViewBuilder _ content: (Value) -> some View
+    ) -> some View {
+        switch reading {
+        case .none:
+            Text(verbatim: hint).foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .running:
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .failed(let message):
+            ContentUnavailableView(L("Access could not be read"), systemImage: "xmark.octagon", description: Text(verbatim: message))
+                .frame(maxHeight: .infinity)
+        case .read(let value):
+            content(value)
+        }
     }
 
     private var footer: some View {
-        HStack {
-            Text(L("\(buffer.rowCount) users")).font(.caption).foregroundStyle(.secondary)
+        @Bindable var model = model
+        let shown = model.shownAccounts
+        return HStack {
+            Text(L("\(shown.server.count + shown.database.count) users")).font(.caption).foregroundStyle(.secondary)
+            Toggle(L("Show system accounts"), isOn: $model.showsSystemAccounts)
+                .toggleStyle(.checkbox).controlSize(.small)
+                .help(L("\(model.hiddenSystemCount) hidden"))
             Spacer()
             Button(L("Close")) { onClose() }
                 .keyboardShortcut(.cancelAction)
         }
         .padding(10)
-    }
-
-    // MARK: - Row extraction
-
-    private struct UserRow {
-        var user = ""
-        var host = ""
-        var superuser = ""
-        var canLogin = ""
-    }
-
-    private var rows: [UserRow] {
-        let index = columnIndexes
-        return buffer.rows.map { values in
-            func value(_ i: Int?) -> String {
-                guard let i, i < values.count else { return "" }
-                return values[i].displayString ?? ""
-            }
-            return UserRow(
-                user: value(index.user), host: value(index.host),
-                superuser: value(index.superuser), canLogin: value(index.canLogin)
-            )
-        }
-    }
-
-    private var columnIndexes: (user: Int?, host: Int?, superuser: Int?, canLogin: Int?) {
-        func find(_ name: String) -> Int? {
-            buffer.columns.firstIndex { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-        }
-        return (find("user"), find("host"), find("superuser"), find("can_login"))
     }
 }
