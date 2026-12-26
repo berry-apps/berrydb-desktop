@@ -213,18 +213,28 @@ struct SchemaRunTests {
         #expect(unclear.removed.isEmpty && unclear.unknown == Set(original.tables.map(\.id)))
     }
 
-    /// What such a statement makes of the table is only known from a reading.
+    /// What such a statement makes of the table is only known from a reading,
+    /// unless all statements ran: then the table is what was wanted.
     @Test func aTableWithAnotherKeyOrCheckIsLeftOpen() {
-        let original = SchemaDesign(tables: [table("t", ["a"]), table("u", ["b"])])
+        var original = SchemaDesign(tables: [table("t", ["a"]), table("u", ["b"])])
+        original.tables[0].checks = []
+        var edited = original
+        edited.tables[0].checks = [CheckDesign(name: "d", condition: "a > 0")]
         let ref = TableRef(database: "shop", name: "t")
-        let alteration = TableAlteration(original: original, edited: original, driver: .mysql)
+        let alteration = TableAlteration(original: original, edited: edited, driver: .mysql)
+        let last = SchemaChange.dropColumn(TableRef(database: "shop", name: "u"), ColumnSpec(name: "b", type: "int"))
         let changes: [SchemaChange] = [
             .addKey(ref, KeySpec(columns: ["a"], isPrimary: true)), .dropCheck(ref, CheckSpec(name: "c", condition: "a > 0")),
             .renameConstraint(ref, from: "c", to: "d"),
         ]
         for change in changes {
-            let run = alteration.run(of: [PlannedStatement(sql: "ALTER", changes: [change])], endedBy: nil)
-            #expect(run.unknown == [original.tables[0].id] && run.changes == [change])
+            let statements = [PlannedStatement(sql: "ALTER", changes: [change]), PlannedStatement(sql: "LAST", changes: [last])]
+            let part = alteration.run(of: statements, endedBy: stopped(after: 1, of: statements))
+            #expect(part.unknown == [original.tables[0].id] && part.changes == [change])
+            #expect(part.tables[0].checks == [])
+            let whole = alteration.run(of: statements, endedBy: nil)
+            #expect(whole.unknown.isEmpty && whole.touched == Set(original.tables.map(\.id)))
+            #expect(whole.tables[0].checks == edited.tables[0].checks)
         }
     }
 

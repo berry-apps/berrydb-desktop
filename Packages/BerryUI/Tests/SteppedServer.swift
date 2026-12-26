@@ -25,6 +25,9 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
     /// The tables at first, and after each statement.
     private let steps: [[TableDetail]]
     private let keys: [ForeignKeyConstraint]
+    /// The checks of its tables by their names, at first and after each
+    /// statement. Nil for a server that does not tell them.
+    fileprivate nonisolated let checks: [[String: [TableCheck]]]?
     private var failure: Failure?
     private(set) var sent: [String] = []
     private var applied = 0
@@ -34,9 +37,12 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
     private var isHoldingStatements = false
     private var held: [CheckedContinuation<Void, Never>] = []
 
-    init(_ steps: [[TableDetail]], keys: [ForeignKeyConstraint] = [], failure: Failure? = nil) {
+    init(
+        _ steps: [[TableDetail]], keys: [ForeignKeyConstraint] = [], checks: [[String: [TableCheck]]]? = nil, failure: Failure? = nil
+    ) {
         self.steps = steps
         self.keys = keys
+        self.checks = checks
         self.failure = failure
         let (name, server) = (id.uuidString, self)
         Self.servers.withLock { $0[name] = server }
@@ -109,6 +115,12 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
         return steps[min(applied, steps.count - 1)]
     }
 
+    fileprivate func checks(of table: TableRef) throws -> [TableCheck] {
+        if refusesReadings { throw DriverError.connectionLost("lost by the test") }
+        guard let checks else { return [] }
+        return checks[min(applied, checks.count - 1)][table.name] ?? []
+    }
+
     fileprivate func constraints(_ reach: ForeignKeyReach) throws -> [ForeignKeyConstraint] {
         let names = Set(try tables().map(\.ref))
         return keys.filter { key in
@@ -121,8 +133,11 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
         }
     }
 
-    nonisolated var introspector: any Introspector { SteppedIntrospector(server: self) }
-    nonisolated func introspector(in database: String) -> any Introspector { SteppedIntrospector(server: self) }
+    nonisolated var introspector: any Introspector {
+        let plain = SteppedIntrospector(server: self)
+        return checks == nil ? plain : CheckedIntrospector(plain: plain)
+    }
+    nonisolated func introspector(in database: String) -> any Introspector { introspector }
     nonisolated func cancelCurrentQuery() {}
     func setDatabase(_ name: String) {}
     func currentDatabase() -> String? { "shop" }
@@ -186,4 +201,26 @@ private struct SteppedIntrospector: Introspector {
     func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] { try await server.constraints(reach) }
     func tableStats(_ ref: TableRef) async throws -> TableStats { throw DriverError.unsupported("not scripted") }
     func ddl(of object: SchemaObject) async throws -> String { throw DriverError.unsupported("not scripted") }
+}
+
+/// Also tells the checks.
+private struct CheckedIntrospector: TableCheckReading {
+    let plain: SteppedIntrospector
+
+    var hasUniqueConstraints: Bool { false }
+
+    func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
+        Dictionary(refs.map { ($0, TableRules()) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func checks(of table: TableRef, in rules: TableRules) async throws -> [TableCheck]? { try await plain.server.checks(of: table) }
+
+    func databases() async throws -> [DatabaseInfo] { try await plain.databases() }
+    func objects(in database: String?) async throws -> [SchemaObject] { try await plain.objects(in: database) }
+    func tableDetail(_ ref: TableRef) async throws -> TableDetail { try await plain.tableDetail(ref) }
+    func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        try await plain.foreignKeyConstraints(reach)
+    }
+    func tableStats(_ ref: TableRef) async throws -> TableStats { try await plain.tableStats(ref) }
+    func ddl(of object: SchemaObject) async throws -> String { try await plain.ddl(of: object) }
 }

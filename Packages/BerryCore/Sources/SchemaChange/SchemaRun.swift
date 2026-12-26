@@ -69,6 +69,14 @@ public struct SchemaRun: Sendable, Equatable {
 
     fileprivate mutating func leaveOpen(_ ids: Set<UUID>) { unknown.formUnion(ids) }
 
+    /// All statements ran, so these tables are what was wanted.
+    fileprivate mutating func settle(_ ids: Set<UUID>, as wanted: SchemaDesign) {
+        for place in tables.indices where ids.contains(tables[place].id) {
+            let id = tables[place].id
+            if let design = wanted.tables.first(where: { $0.id == id }) { tables[place] = design }
+        }
+    }
+
     /// Without its indexes, which are statements of their own, and without the
     /// keys that are added later.
     private static func table(_ design: TableDesign, as spec: TableSpec) -> TableDesign {
@@ -122,10 +130,12 @@ extension TableAlteration {
         // statements.
         let wanted = edited.settled(from: original, driver: driver)
         var run = SchemaRun(tables: original.tables)
+        var notFollowed: Set<UUID> = []
         for statement in statements.prefix(applied) {
             let tables = run.follow(statement.changes, toward: wanted)
-            if statement.changes.contains(where: \.isNotFollowed) { run.leaveOpen(tables) }
+            if statement.changes.contains(where: \.isNotFollowed) { notFollowed.formUnion(tables) }
         }
+        if applied == statements.count { run.settle(notFollowed, as: wanted) } else { run.leaveOpen(notFollowed) }
         var further = run
         for statement in statements[open.clamped(to: all)] {
             run.leaveOpen(further.follow(statement.changes, toward: wanted))
@@ -135,7 +145,8 @@ extension TableAlteration {
 }
 
 private extension SchemaChange {
-    /// Whether the table has to be read again to know what became of it.
+    /// Whether the table has to be read again to know what became of it, when
+    /// others of the run did not follow.
     var isNotFollowed: Bool {
         switch self {
         case .addKey, .dropKey, .addCheck, .dropCheck, .renameConstraint, .rebuildTable: true

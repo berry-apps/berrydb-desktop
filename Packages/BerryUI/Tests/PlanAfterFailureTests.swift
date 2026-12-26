@@ -137,6 +137,26 @@ struct PlanAfterFailureTests {
         vm.disconnect()
     }
 
+    /// What a new check makes of a table is not followed. All of it ran, so
+    /// nothing about the table is unknown and the later edit stays.
+    @Test func aRunWithACheckLeavesTheLaterEdit() async throws {
+        let table = Server.table("t", ["a"])
+        let server = Server([[table], [table]], checks: [[:], ["t": [TableCheck(name: "positive", condition: "a > 0")]]])
+        let vm = try await server.workspace()
+        let edits = try await plan(for: ["t"], in: vm)
+        edits.change { edited, _ in edited.tables[0].checks?.append(CheckDesign(name: "positive", condition: "a > 0")) }
+        #expect(edits.tables.flatMap(\.edits).map(\.name) == ["positive"])
+        confirm(edits)
+        let review = try #require(vm.review(edits.alteration, isPlanned: true) {})
+        edits.drafts[0].design.columns.append(ColumnDesign(name: "later", type: "integer"))
+        await review.commit()?.value
+        #expect(await server.sent.count == 1)
+        #expect(review.error == nil && edits.failure == nil)
+        #expect(edits.tables.flatMap(\.edits).map(\.name) == ["later"])
+        #expect(edits.drafts[0].original.checks?.map(\.name) == ["positive"])
+        vm.disconnect()
+    }
+
     /// What was confirmed was the plan as a whole.
     @Test func whatIsStillToBeRemovedHasToBeConfirmedAgain() async throws {
         let (first, second, third) = (Server.table("t", ["a"]), Server.table("u", ["b"]), Server.table("v", ["c"]))
