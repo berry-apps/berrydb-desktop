@@ -382,7 +382,14 @@ extension ProtectionGate {
         switch request {
         case .sqlStatements(let statements, let requestTarget):
             target = requestTarget
-            let classified = statements.map { DangerGuard.classify($0, driver: requestTarget.driver) }
+            // A repeated batch has each statement once for each round.
+            var known: [String: [ClassifiedOperation]] = [:]
+            let classified = statements.map { sql -> [ClassifiedOperation] in
+                if let operations = known[sql] { return operations }
+                let operations = DangerGuard.classify(sql, driver: requestTarget.driver)
+                known[sql] = operations
+                return operations
+            }
             level = self.level(for: classified, policy: policy, target: requestTarget)
             operations = classified.flatMap { $0 }
             allowance = .init(statements: statements)

@@ -47,8 +47,15 @@ final class EditorParameters {
             places.add(text, at: 0, driver: driver)
             return places
         }
-        for statement in statements { places.add(statement.sql, at: statement.range.location, driver: driver) }
+        for statement in once(statements) { places.add(statement.sql, at: statement.range.location, driver: driver) }
         return places
+    }
+
+    /// Without the rounds of a repeated batch, which can be 10,000 and stand
+    /// in the same place.
+    private nonisolated static func once(_ statements: [StatementSplitter.Statement]) -> [StatementSplitter.Statement] {
+        var seen: Set<Int> = []
+        return statements.filter { $0.repeats == 1 || seen.insert($0.range.location).inserted }
     }
 
     func show(_ places: Places) {
@@ -70,9 +77,10 @@ final class EditorParameters {
     func values(
         for statements: [StatementSplitter.Statement], in text: String, driver: DriverID
     ) throws -> Values {
-        let used = statements.map { StatementParameters.uses(in: $0.sql, driver: driver) }
+        let distinct = Self.once(statements)
+        let used = distinct.map { StatementParameters.uses(in: $0.sql, driver: driver) }
         guard used.contains(where: { !$0.isEmpty }) else { return Values(ofStatements: statements.map { _ in [] }) }
-        for statement in statements {
+        for statement in distinct {
             if let reason = StatementParameters.refusal(of: statement.sql, driver: driver) {
                 throw ParameterRefusal(reason: reason, driver: driver, lineNumber: Self.line(of: statement, in: text))
             }
@@ -80,13 +88,14 @@ final class EditorParameters {
         var places = Self.places(in: text, driver: driver)
         // A selection can be read in another way than the whole text, such as
         // a statement in a comment.
-        for statement in statements where !places.has(statement, driver: driver) {
+        for statement in distinct where !places.has(statement, driver: driver) {
             places.add(statement.sql, at: statement.range.location, driver: driver)
         }
         show(places)
         var problems: [String: ParameterInput.Problem] = [:]
         var values = Values()
-        for (statement, uses) in zip(statements, used) {
+        var byPlace: [Int: [TypedParameter]] = [:]
+        for (statement, uses) in zip(distinct, used) {
             var own: [TypedParameter] = []
             for use in uses where !own.contains(where: { $0.name == use.name }) {
                 guard let shown = places.name(of: use, in: statement) else { continue }
@@ -100,8 +109,9 @@ final class EditorParameters {
                     problems[shown] = error
                 }
             }
-            values.ofStatements.append(own)
+            byPlace[statement.range.location] = own
         }
+        values.ofStatements = statements.map { byPlace[$0.range.location] ?? [] }
         guard problems.isEmpty else {
             self.problems = problems
             fieldToFill = names.first { problems[$0] != nil }

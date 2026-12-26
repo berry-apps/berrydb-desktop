@@ -74,6 +74,16 @@ struct EditorParameterTests {
         #expect(EditorParameters.places(in: "SELECT :a", driver: nil).names.isEmpty)
     }
 
+    @Test func eachRoundOfABatchHasTheValues() throws {
+        let text = "INSERT INTO t VALUES (:a); INSERT INTO u VALUES (:b)\nGO 3\nSELECT 1"
+        let statements = try StatementSplitter.split(text, driver: .sqlserver)
+        let parameters = EditorParameters()
+        parameters.inputs = [":a": ParameterInput(text: "x"), ":b": ParameterInput(text: "y")]
+        let values = try parameters.values(for: statements, in: text, driver: .sqlserver)
+        #expect(values.ofStatements.map { $0.map(\.name) } == [[":a"], [":b"], [":a"], [":b"], [":a"], [":b"], []])
+        #expect(values.shown.map(\.name) == [":a", ":b"])
+    }
+
     @Test func aTextWithQuotesIsFoundAsAText() async throws {
         try await withSession { session in
             let document = EditorDocument(title: "Query", text: "SELECT id FROM people WHERE name = :name")

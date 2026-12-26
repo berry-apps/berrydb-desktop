@@ -148,8 +148,8 @@ public struct AlertWritePrompter: WritePrompter {
     /// runs.
     static func objectLines(_ prompt: WritePrompt) -> [String] {
         let shown = 6
-        let objects = prompt.operations.lazy.filter { $0.effect == .schemaChange }
-            .compactMap { CreatedObject($0.display, driver: prompt.target.driver) }.uniqued()
+        let changes = prompt.operations.lazy.filter { $0.effect == .schemaChange }.map(\.display).uniqued()
+        let objects = changes.compactMap { CreatedObject($0, driver: prompt.target.driver) }.uniqued()
         var lines = objects.prefix(shown).map { object in
             switch object.change {
             case .creates: L("Creates \(object.name)")

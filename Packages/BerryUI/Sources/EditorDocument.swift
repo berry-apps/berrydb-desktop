@@ -109,7 +109,7 @@ public final class EditorDocument: Identifiable {
     var statementAtCaret: NSRange?
     /// What is open in the results pane.
     var pane = ResultPaneState()
-    /// The statements of the run in progress, plans apart.
+    /// The statements of the run in progress, each once, plans apart.
     @ObservationIgnored private var running: (statements: [String], driver: DriverID)?
     /// Whether the run in progress has a statement that changes something
     /// beside the session. Read from the text on each call.
@@ -518,7 +518,7 @@ public final class EditorDocument: Identifiable {
         guard !isRunning, !script.statements.isEmpty else { return }
 
         startRun()
-        running = (script.sql, session.config.driver)
+        running = (script.sql.uniqued(), session.config.driver)
 
         let stops = self.stops
         Task { [weak self] in
