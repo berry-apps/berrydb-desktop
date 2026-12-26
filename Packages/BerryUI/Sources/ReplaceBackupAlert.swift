@@ -1,4 +1,5 @@
 import AppKit
+import BerryCore
 import os
 
 /// Asks before a new backup takes the place of an earlier one.
