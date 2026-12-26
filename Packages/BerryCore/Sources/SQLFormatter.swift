@@ -107,8 +107,15 @@ public enum SQLFormatter {
             if !areWhole { break }
         }
         if source.refusal == .unterminated, let last = ranges.last {
-            left.removeAll { $0.tokens.overlaps(last) }
-            left.append(Left(tokens: last.lowerBound...(source.pieces.count - 1), reason: .unterminated))
+            // Any quote can be the one without a partner, and then what
+            // follows it is read inside out: strings as code, code as strings.
+            let quote = source.pieces.firstIndex(where: \.isQuoted) ?? last.lowerBound
+            let doubtful = ranges.first { $0.upperBound >= quote } ?? last
+            // A routine that is left alone up to the end can begin before.
+            let routine = left.first { $0.tokens.upperBound >= doubtful.lowerBound }
+            let start = min(routine?.tokens.lowerBound ?? doubtful.lowerBound, doubtful.lowerBound)
+            left.removeAll { $0.tokens.upperBound >= start }
+            left.append(Left(tokens: start...(source.pieces.count - 1), reason: .unterminated))
         }
         return left
     }
@@ -209,6 +216,13 @@ struct SQLFormatterText {
         let depth: Int
 
         func isPunctuation(_ scalar: Unicode.Scalar) -> Bool { kind == .punctuation(scalar) }
+
+        var isQuoted: Bool {
+            switch kind {
+            case .string, .quotedIdentifier, .dollarBody: true
+            default: false
+            }
+        }
     }
 
     /// What stands between two tokens. White space at both ends may change;

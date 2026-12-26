@@ -152,6 +152,22 @@ struct SQLFormatterStructureTests {
             == .formatted("SELECT 1"))
     }
 
+    /// Any quote before the open one can be the one without a partner. Every
+    /// string after that one then reads as code.
+    @Test(arguments: [
+        "update t set a = 'It's fine' where id = 1;\nupdate t set a = 'x  y; z  select' where id = 2;",
+        "update t set a = 'a ' b ; c  d ' where id = 1;\nselect  1",
+        "update t set a = \"It\"s ; x  y\" where id = 1;\nselect  1",
+        "select  1 as \"a  b\";\nselect  'x",
+    ])
+    func whatFollowsAQuoteIsKeptWhenOneIsOpen(sql: String) {
+        for driver in [DriverID.postgres, .mysql, .sqlserver, .sqlite] {
+            #expect(SQLFormatter.format(sql, driver: driver) == .unchanged(.unterminated), "\(driver)")
+            #expect(SQLFormatter.format("select  0;\n" + sql, driver: driver)
+                == .formatted("SELECT 0;\n" + sql, leaving: .unterminated), "\(driver)")
+        }
+    }
+
     // MARK: - Every statement in every layout
 
     /// Cuts a text without the lexer of the app: literals, quoted names and
