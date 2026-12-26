@@ -414,8 +414,9 @@ enum SchemaChangeText {
         return parts.joined(separator: ". ")
     }
 
-    /// What a recorded change counted, without what it has none of. The first record of a
-    /// connection counts what was there, since nothing of it was added then.
+    /// What a recorded change counted, without what it has none of. The first
+    /// record of a connection counts what was there, since nothing of it was
+    /// added then.
     static func summary(of mark: SchemaChangeRecord, isFirstRecord: Bool = false) -> String {
         if isFirstRecord { return L("First recorded check: \(mark.added) objects") }
         var changes: [String] = []
