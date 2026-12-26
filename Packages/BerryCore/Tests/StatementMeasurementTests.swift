@@ -515,6 +515,38 @@ struct StatementMeasurementTests {
         }
     }
 
+    /// With XACT_ABORT on, the refused rollback to the savepoint ends the
+    /// transaction that a trigger began, and ROLLBACK finds none.
+    @Test func whatXactAbortEndsIsNotRolledBackAgain() async throws {
+        let plan = RecordedConnection.Reply.rows("DELETE", columns: ["Microsoft SQL Server 2005 XML Showplan"], rows: [[.text("<x/>")]])
+        let gone = DriverError.queryFailed(message: "Cannot roll back berrydb_measured.", code: 6401)
+        let none = DriverError.queryFailed(message: "no corresponding BEGIN", code: 3903)
+        func state(_ value: Int64) -> RecordedConnection.Reply { .rows("XACT_STATE", columns: ["s"], rows: [[.int(value)]]) }
+        for (mark, unconfirmed) in [(Int64(0), Unconfirmed.endedEarly), (1, .committed)] {
+            let own = RecordedConnection(matching: .contains, replies: [
+                plan, state(1).once, state(0), .rows("OBJECT_ID", columns: ["m"], rows: [[.int(mark)]]),
+                .fails("ROLLBACK TRANSACTION berrydb_measured", with: gone), .fails("ROLLBACK", with: none),
+            ])
+            let measured = try await measure(Self.write, on: session(.sqlserver, own: own))
+            #expect(measured.unconfirmed == unconfirmed)
+            #expect(own.statements.filter { $0.contains("ROLLBACK") } == ["ROLLBACK TRANSACTION berrydb_measured"])
+        }
+    }
+
+    /// The transaction was over although the server did not say so before.
+    @Test func aRefusedRollbackWithoutATransactionTellsWhatBecameOfTheChanges() async throws {
+        let plan = RecordedConnection.Reply.rows("DELETE", columns: ["Microsoft SQL Server 2005 XML Showplan"], rows: [[.text("<x/>")]])
+        let none = DriverError.queryFailed(message: "no corresponding BEGIN", code: 3903)
+        let unread = RecordedConnection.Reply.rows("XACT_STATE", columns: ["s"], rows: [])
+        for (mark, unconfirmed) in [(Int64(0), Unconfirmed.endedEarly), (1, .committed)] {
+            let own = RecordedConnection(matching: .contains, replies: [
+                plan, unread.once, unread.once, .rows("XACT_STATE", columns: ["s"], rows: [[.int(0)]]),
+                .rows("OBJECT_ID", columns: ["m"], rows: [[.int(mark)]]), .fails("ROLLBACK", with: none),
+            ])
+            #expect(try await measure(Self.write, on: session(.sqlserver, own: own)).unconfirmed == unconfirmed)
+        }
+    }
+
     /// The rollback succeeds and says so in a warning only.
     @Test func whatMySQLKeepsAfterARollbackIsSaid() async throws {
         func unconfirmed(_ warnings: [[BerryValue]]) async throws -> Unconfirmed? {
@@ -537,21 +569,28 @@ struct StatementMeasurementTests {
     /// A deadlock rolls back within the statement. MariaDB warns there of what
     /// stays, and has nothing left to warn of after the ROLLBACK.
     @Test func whatADeadlockKeepsIsSaid() async throws {
-        func ending(_ warnings: RecordedConnection.Reply) async throws -> (any Error)? {
+        func ending(_ warnings: RecordedConnection.Reply, rollback: [RecordedConnection.Reply] = []) async throws -> (any Error)? {
             let main = RecordedConnection(matching: .contains, replies: [
                 .rows("VERSION()", columns: ["v"], rows: [[.text("11.8.10-MariaDB")]])
             ])
             let own = RecordedConnection(matching: .contains, replies: [
                 .fails("ANALYZE", with: DriverError.queryFailed(message: "Deadlock found", code: 1213)), warnings,
-            ])
+            ] + rollback)
             let error = await #expect(throws: (any Error).self) { try await measure(Self.write, on: session(.mysql, own: own, main: main)) }
             let last = own.statements.drop { !$0.contains("ANALYZE") }.dropFirst()
             #expect(last.starts(with: ["SHOW WARNINGS", "ROLLBACK"]), "\(last)")
             return error
         }
         let columns = ["Level", "Code", "Message"]
-        let kept = try await ending(.rows("SHOW WARNINGS", columns: columns, rows: [[.text("Warning"), .int(1196), .text("Some")]]))
+        let warning = RecordedConnection.Reply.rows(
+            "SHOW WARNINGS", columns: columns, rows: [[.text("Warning"), .int(1196), .text("Some")]]
+        ).once
+        let kept = try await ending(warning)
         #expect(kept as? MeasurementEnded == .notUndone(.partly("Some"), cause: "Deadlock found"))
+        // What stays is known, whatever becomes of the ROLLBACK.
+        let lost = RecordedConnection.Reply.fails("ROLLBACK", with: DriverError.connectionLost("reset by peer"))
+        let keptAndLost = try await ending(warning, rollback: [lost])
+        #expect(keptAndLost as? MeasurementEnded == .notUndone(.partly("Some"), cause: "Deadlock found"))
         let unread = try await ending(.fails("SHOW WARNINGS", with: DriverError.queryFailed(message: "no", code: nil)))
         guard case .notUndone(.refused, _)? = unread as? MeasurementEnded else {
             Issue.record("\(String(describing: unread))")

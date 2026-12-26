@@ -82,6 +82,15 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
 
         public let match: String
         let outcome: Outcome
+        var isForOneStatement = false
+
+        /// This answer for one statement. The next that matches gets the
+        /// reply behind it, so a test can script an answer that changes.
+        public var once: Reply {
+            var reply = self
+            reply.isForOneStatement = true
+            return reply
+        }
 
         /// Answers with `columns` and `rows`, then completes.
         public static func rows(_ match: String, columns: [String], rows: [[BerryValue]]) -> Reply {
@@ -157,6 +166,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         private var cancels = 0
         private var currentDatabase: String?
         private var closed = false
+        private var usedReplies: Set<Int> = []
 
         var isClosed: Bool { lock.withLock { closed } }
         func close() { lock.withLock { closed = true } }
@@ -204,6 +214,9 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
                 return probedState
             }
         }
+
+        /// False when that reply was given before.
+        func use(replyAt index: Int) -> Bool { lock.withLock { usedReplies.insert(index).inserted } }
 
         func open(_ scope: CatalogReadScope) { lock.withLock { opened.append(scope) } }
         func end(_ scope: EndedScope) { lock.withLock { ended.append(scope) } }
@@ -433,13 +446,15 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     }
 
     private nonisolated func reply(to sql: String) -> Reply? {
-        switch matching {
-        case .exact:
-            let statement = Self.normalized(sql)
-            return replies.first { Self.normalized($0.match) == statement }
-        case .contains:
-            return replies.first { sql.contains($0.match) }
+        let statement = Self.normalized(sql)
+        for (index, reply) in replies.enumerated() {
+            let isMatch = switch matching {
+            case .exact: Self.normalized(reply.match) == statement
+            case .contains: sql.contains(reply.match)
+            }
+            if isMatch, !reply.isForOneStatement || state.use(replyAt: index) { return reply }
         }
+        return nil
     }
 
     private static func normalized(_ sql: String) -> String {
