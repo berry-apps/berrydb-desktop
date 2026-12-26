@@ -47,7 +47,7 @@ struct ErrorActionsBar: View {
                     bar { Button(L("Reconnect"), systemImage: "arrow.clockwise", action: workspace.reconnect).disabled(workspace.isConnecting) }
                 }
             } else if let assistant = workspace.assistant, !workspace.isClosed {
-                bar { actions(workspace, isReady: assistant.canAskAboutError && !isAsking) }
+                bar { actions(workspace, isReady: assistant.canAskAlone && !isAsking) }
                     .task { isAboutSecrets = await ErrorQuestion.isAboutSecrets(query.statement, query.failure) }
             }
         }
