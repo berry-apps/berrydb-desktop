@@ -167,6 +167,8 @@ struct StatementParametersTests {
         // The function, the list or the comparison has a type for it.
         ("SELECT f(:id) IS NULL, \"f\"((:id)) IS NULL, a IN (:id) IS NULL", "SELECT f($1) IS NULL, \"f\"(($1)) IS NULL, a IN ($1) IS NULL"),
         ("SELECT (a = :id) IS NULL, (a, :id) IS NULL", "SELECT (a = $1) IS NULL, (a, $1) IS NULL"),
+        ("SELECT a = :id IS NULL, a = (:id) IS NULL", "SELECT a = $1 IS NULL, a = ($1) IS NULL"),
+        ("SELECT a, (:id) IS NULL, :id IS NULL", "SELECT a, ($1::text) IS NULL, $1::text IS NULL"),
         ("SELECT :id IS NOT DISTINCT FROM NULL, :id IS", "SELECT $1 IS NOT DISTINCT FROM NULL, $1 IS"),
     ])
     func everyFormOfTheQuestionForNullHasAType(sql: String, sent: String) throws {

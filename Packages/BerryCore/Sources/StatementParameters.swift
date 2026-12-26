@@ -342,12 +342,14 @@ public enum StatementParameters {
         let words = tokens.dropFirst(last).prefix(3).map { $0.text(in: statement).uppercased() }
         let isOneWord = words.first == "ISNULL" || words.first == "NOTNULL"
         guard isOneWord || words.starts(with: ["IS", "NULL"]) || words == ["IS", "NOT", "NULL"] else { return false }
-        guard last > next, opening >= 0 else { return true }
-        // In `f(:x) IS NULL` the function has a type for it.
+        guard opening >= 0 else { return true }
+        // The function has a type for it in `f(:x) IS NULL`, and the column
+        // in `a = :x IS NULL`, where the comparison comes before IS
+        // (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-PRECEDENCE).
         switch tokens[opening].kind {
-        case .word: return beforeCondition.contains(tokens[opening].text(in: statement).uppercased())
-        case .quotedIdentifier: return false
-        default: return true
+        case .word: return last == next || beforeCondition.contains(tokens[opening].text(in: statement).uppercased())
+        case .punctuation(let scalar): return scalar == "(" || scalar == ","
+        default: return false
         }
     }
 
