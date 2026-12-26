@@ -170,10 +170,10 @@ struct CrashDetails: Equatable, Sendable {
         while let entry = next {
             let name = fileName(entry["binaryName"] as? String ?? "")
             let build = (entry["binaryUUID"] as? String).flatMap { UUID(uuidString: $0) }
-            calls.append(Frame(
-                binary: binaries.contains(name) ? name : nil, build: build?.uuidString ?? "?",
-                offset: number(entry["offsetIntoBinaryTextSegment"]) ?? 0, address: number(entry["address"]) ?? 0
-            ))
+            let known: String? = binaries.contains(name) ? name : nil
+            let offset = number(entry["offsetIntoBinaryTextSegment"]) ?? 0
+            let address = number(entry["address"]) ?? 0
+            calls.append(Frame(binary: known, build: build?.uuidString ?? "?", offset: offset, address: address))
             next = (entry["subFrames"] as? [[AnyHashable: Any]])?.first
         }
         return calls

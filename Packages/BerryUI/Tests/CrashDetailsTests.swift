@@ -84,8 +84,8 @@ struct CrashDetailsTests {
             "exceptionName": secret, "composedMessage": "SELECT \(secret)", "formatString": secret, "arguments": [secret],
             "className": secret, "exceptionType": secret, "later": secret,
         ]
-        var stack = Self.stack(of: ["/Users/\(secret)/lib\(secret).dylib", secret], crashed: true)
-        stack["threadName"] = secret
+        var crashed = Self.stack(of: ["/Users/\(secret)/lib\(secret).dylib", secret], crashed: true)
+        crashed["threadName"] = secret
         var changes: [String: Any] = [
             "objectiveCexceptionReason": exception, "later": secret, "virtualMemoryRegionInfo": "/Users/\(secret)",
             "terminationReason": "Namespace DYLD, Code 1 Library not loaded: /Users/\(secret)/a.dylib",
@@ -93,7 +93,7 @@ struct CrashDetailsTests {
         for field in ["appVersion", "appBuildVersion", "osVersion", "deviceType", "platformArchitecture", "regionFormat", "bundleIdentifier"] {
             changes[field] = secret
         }
-        #expect(try Self.details(changes, stacks: [stack]).text == """
+        #expect(try Self.details(changes, stacks: [crashed]).text == """
         BerryDB ? (?)
         ?, ?, ?
         Exception type 6, code 1
@@ -154,7 +154,7 @@ struct CrashDetailsTests {
     // MARK: What is a crash
 
     @Test func anAppThatWasEndedDidNotCrash() {
-        func isCrash(_ changes: [String: Any]) -> Bool {
+        @MainActor func isCrash(_ changes: [String: Any]) -> Bool {
             CrashDetails(Self.diagnostic(changes), binaries: []) != nil
         }
         // A restart of the Mac, Force Quit, and an update of the running app.
