@@ -3144,8 +3144,8 @@ public final class WorkspaceViewModel {
                     : L("The server may have created the table all the same. Look for it before you import the file again."))
             } else if !error.isLostConnection, !(error is OpenTransactionLost),
                       let unchanged = Self.whatIsUnchanged(by: mode, berryModuleBundle) {
-                // A connection that is lost may have saved the import before,
-                // and a transaction that is lost had changed the rows, too.
+                // A transaction of the user's that is lost, also with the
+                // connection, had changed the rows, too.
                 addition = "\n" + unchanged
             }
             return switch error {
