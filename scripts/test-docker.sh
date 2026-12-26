@@ -112,6 +112,7 @@ Client tools sign in with a password read from a file
 CSV file into DynamoDB
 CSV file into libSQL
 CSV file into MySQL and MariaDB
+Database of a statement on servers
 Diagram loading on libSQL
 Diagram loading on MySQL and MariaDB
 Diagram loading on Postgres
@@ -132,6 +133,7 @@ Errors of SQL Server in an editor tab
 Explain side effects on MySQL
 Explain side effects on Postgres
 Harvest on Postgres
+Harvest of changed rules on servers
 Grid after a rollback on Postgres
 Grid filter on DynamoDB
 Grid filter on libSQL
@@ -255,6 +257,7 @@ Table alteration on MySQL
 Table alteration on Postgres
 Table alteration on SQL Server
 TLS through an SSH tunnel
+Transaction of a schema change on servers
 User grants on real servers
 User passwords in history on real servers
 Whole foreign keys on libSQL
