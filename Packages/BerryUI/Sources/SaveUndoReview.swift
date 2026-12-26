@@ -37,6 +37,12 @@ extension SaveUndo {
     }
 }
 
+/// Names inside a sentence. One like `edited` would read as a word of it
+/// without the quotation marks.
+func quotedNames(_ names: [String]) -> String {
+    names.map { "“\($0)”" }.joined(separator: ", ")
+}
+
 extension LastSave.Row {
     fileprivate func reason(bundle: Bundle) -> String {
         switch obstacle {
@@ -49,7 +55,7 @@ extension LastSave.Row {
         case .changedOtherTables(let names):
             String(localized: "The save also deleted or changed rows in: \(names.joined(separator: ", ")).", bundle: bundle)
         case .ranTriggers(let names):
-            String(localized: "Deleting it ran triggers, which can have changed other rows: \(names.joined(separator: ", ")).", bundle: bundle)
+            String(localized: "Deleting it ran these triggers: \(quotedNames(names)). They can have changed other rows.", bundle: bundle)
         case .isReferenced(let names):
             String(localized: "Rows refer to it in: \(names.joined(separator: ", ")).", bundle: bundle)
         case .refersToNothing(let names):

@@ -3708,14 +3708,14 @@
 "Reading the saved rows…" = "Reading the saved rows…";
 "Save or discard the pending changes first" = "Save or discard the pending changes first";
 "Shows the SQL that puts the earlier values back. Nothing runs before you commit it." = "Shows the SQL that puts the earlier values back. Nothing runs before you commit it.";
-"The save ran triggers. What they changed in other rows is not undone: %@." = "The save ran triggers. What they changed in other rows is not undone: %@.";
-"Commit runs triggers, which can change other rows: %@." = "Commit runs triggers, which can change other rows: %@.";
+"The save ran these triggers: %@. What they changed in other rows is not undone." = "The save ran these triggers: %@. What they changed in other rows is not undone.";
+"Commit runs these triggers: %@. They can change other rows." = "Commit runs these triggers: %@. They can change other rows.";
 "Nothing is undone if one of these rows is changed before you commit." = "Nothing is undone if one of these rows is changed before you commit.";
 "It was changed after the save." = "It was changed after the save.";
 "It was deleted after the save." = "It was deleted after the save.";
 "Another row has its key now." = "Another row has its key now.";
 "The save also deleted or changed rows in: %@." = "The save also deleted or changed rows in: %@.";
-"Deleting it ran triggers, which can have changed other rows: %@." = "Deleting it ran triggers, which can have changed other rows: %@.";
+"Deleting it ran these triggers: %@. They can have changed other rows." = "Deleting it ran these triggers: %@. They can have changed other rows.";
 "Rows refer to it in: %@." = "Rows refer to it in: %@.";
 "The row it referred to is gone from: %@." = "The row it referred to is gone from: %@.";
 "The earlier values of these columns cannot be written back exactly: %@." = "The earlier values of these columns cannot be written back exactly: %@.";

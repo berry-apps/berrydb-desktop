@@ -3708,14 +3708,14 @@
 "Reading the saved rows…" = "Đang đọc các hàng đã lưu…";
 "Save or discard the pending changes first" = "Hãy lưu hoặc bỏ các thay đổi đang chờ trước";
 "Shows the SQL that puts the earlier values back. Nothing runs before you commit it." = "Hiển thị câu SQL đưa các giá trị trước đó trở lại. Chưa có gì chạy trước khi bạn thực hiện.";
-"The save ran triggers. What they changed in other rows is not undone: %@." = "Lần lưu đã chạy trigger. Những gì chúng thay đổi ở các hàng khác không được hoàn tác: %@.";
-"Commit runs triggers, which can change other rows: %@." = "Commit sẽ chạy trigger, chúng có thể thay đổi các hàng khác: %@.";
+"The save ran these triggers: %@. What they changed in other rows is not undone." = "Lần lưu đã chạy các trigger: %@. Những gì chúng thay đổi ở các hàng khác không được hoàn tác.";
+"Commit runs these triggers: %@. They can change other rows." = "Commit sẽ chạy các trigger: %@. Chúng có thể thay đổi các hàng khác.";
 "Nothing is undone if one of these rows is changed before you commit." = "Không có gì được hoàn tác nếu một trong các hàng này bị thay đổi trước khi bạn thực hiện.";
 "It was changed after the save." = "Hàng đã bị thay đổi sau lần lưu.";
 "It was deleted after the save." = "Hàng đã bị xoá sau lần lưu.";
 "Another row has its key now." = "Hiện có hàng khác dùng khoá của hàng này.";
 "The save also deleted or changed rows in: %@." = "Lần lưu cũng đã xoá hoặc thay đổi hàng trong: %@.";
-"Deleting it ran triggers, which can have changed other rows: %@." = "Việc xoá hàng đã chạy trigger, có thể đã thay đổi các hàng khác: %@.";
+"Deleting it ran these triggers: %@. They can have changed other rows." = "Việc xoá hàng đã chạy các trigger: %@. Chúng có thể đã thay đổi các hàng khác.";
 "Rows refer to it in: %@." = "Có hàng tham chiếu đến hàng này trong: %@.";
 "The row it referred to is gone from: %@." = "Hàng mà nó tham chiếu không còn trong: %@.";
 "The earlier values of these columns cannot be written back exactly: %@." = "Không thể ghi lại chính xác giá trị trước đó của các cột này: %@.";
