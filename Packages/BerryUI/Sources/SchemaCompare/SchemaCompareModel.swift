@@ -318,8 +318,8 @@ final class SchemaCompareModel {
         phase = .comparing
         let chosen = settings
         // Of several quick changes only the last one is worked out to its end.
-        comparing?.cancel()
-        let comparing = Task.detached(priority: .userInitiated) { () -> Result<Outcome, any Error> in
+        self.comparing?.cancel()
+        let running = Task.detached(priority: .userInitiated) { () -> Result<Outcome, any Error> in
             Result {
                 let comparison = try SchemaComparison(source: snapshots.source, target: snapshots.target, settings: chosen)
                 return Outcome(
@@ -328,8 +328,8 @@ final class SchemaCompareModel {
                 )
             }
         }
-        self.comparing = comparing
-        let result = await comparing.value
+        self.comparing = running
+        let result = await running.value
         guard turn == self.turn else { return }
         self.comparing = nil
         switch result {

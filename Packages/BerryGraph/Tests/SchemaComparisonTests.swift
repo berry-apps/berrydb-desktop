@@ -682,6 +682,8 @@ struct SchemaComparisonTests {
         let other = [Compared.view("v", in: "main", "SELECT id /* a key */ FROM t")]
         #expect(try compare(engine, one, other).differences == 1)
         #expect(try compare(engine, one, other, .init(ignored: [.comments])).isClean)
+        let glued = [Compared.view("v", in: "main", "SELECT id/**/no FROM t")], word = [Compared.view("v", in: "main", "SELECT idno FROM t")]
+        #expect(try compare(engine, glued, word, .init(ignored: [.comments])).differences == 1)
         let changed = [Compared.view("v", in: "main", "SELECT no FROM t")]
         #expect(try compare(engine, one, changed, .init(ignored: [.comments])).differences == 1)
     }

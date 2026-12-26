@@ -378,7 +378,7 @@ struct SchemaCompareModelTests {
         let reads = Counter()
         let model = makeModel { _, _, _ in
             reads.count += 1
-            return reads.count == 1 ? (whole, open) : (whole, empty)
+            return (source: whole, target: reads.count == 1 ? open : empty)
         }
         model.compare()
         try await wait { model.phase == .done }

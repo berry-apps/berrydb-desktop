@@ -249,7 +249,7 @@ struct ComparableSpelling: Sendable, Equatable {
     /// comments unless they are ignored.
     func spelled(_ sql: String, columns: [String: String] = [:], isQuery: Bool = false) -> SpelledText {
         var words = tokens(of: sql).tokens
-        if !isQuery || ignored.contains(.comments) { words.removeAll { $0.kind == .comment } }
+        if !isQuery || ignored.contains(.comments) { words = Self.withoutComments(words) }
         if !isQuery { while let inner = Self.unwrapped(words) { words = inner } }
         let isAlsoATable = namesATableLikeTheSchema(words)
         let pieces = words.indices.map { place -> SpelledText.Piece in
@@ -260,6 +260,22 @@ struct ComparableSpelling: Sendable, Equatable {
             return SpelledText.Piece(kind: token.kind, text: text, space: token.space, reference: own)
         }
         return SpelledText(pieces: pieces, isQuery: isQuery)
+    }
+
+    /// A comment can be all that stands between two words: `id/**/FROM`.
+    private static func withoutComments(_ tokens: [Token]) -> [Token] {
+        var result: [Token] = []
+        var isBehindComment = false
+        for token in tokens {
+            if token.kind == .comment {
+                isBehindComment = true
+                continue
+            }
+            let space = isBehindComment && token.space.isEmpty ? " " : token.space
+            result.append(Token(kind: token.kind, text: token.text, name: token.name, space: space))
+            isBehindComment = false
+        }
+        return result
     }
 
     /// Where brackets quote no names they are a subscript or the elements of
