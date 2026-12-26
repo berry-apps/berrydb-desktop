@@ -9,8 +9,7 @@ public enum DynamoDBItemGate {
     public static func operation(of request: DynamoDBItemRequest) -> ClassifiedOperation {
         let effect: WriteEffect = switch request.operation {
         case .query, .scan, .getItem: .read
-        // Without a condition it replaces an item with the same key.
-        case .putItem: .dataWrite(request.hasCondition ? .insert : .replace, hasTopLevelWhere: false)
+        case .putItem: .dataWrite(request.onlyAdds ? .insert : .replace, hasTopLevelWhere: false)
         // Both name one item by its whole key.
         case .updateItem: .dataWrite(.update, hasTopLevelWhere: true)
         case .deleteItem: .dataWrite(.delete, hasTopLevelWhere: true)

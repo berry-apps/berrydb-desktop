@@ -85,6 +85,29 @@ struct DynamoDBItemRequestConnectionTests {
         }
     }
 
+    @Test func anErrorDoesNotShowTheSessionToken() async throws {
+        let host = Self.newHost()
+        let session = DynamoDBStubURLProtocol.session(host: host) { request, _ in
+            guard Self.target(request).hasSuffix("Scan") else { return Self.ok(request, ["TableNames": []]) }
+            return (dynamoStubResponse(request.url!, status: 400), dynamoStubJSON([
+                "__type": "com.amazon.coral.service#InvalidSignatureException",
+                "message": "The Canonical String should have been 'POST x-amz-security-token:fakeSessionToken'",
+            ]))
+        }
+        let config = ConnectionConfig(
+            driver: .dynamodb, name: "test", host: host, port: 8000, tlsMode: .disable, awsAccessKeyID: "fakeAccessKeyId",
+            awsSecretAccessKey: "fakeSecretAccessKey", awsSessionToken: "fakeSessionToken", awsRegion: "us-east-1"
+        )
+        let connection = try await DynamoDBConnection(config: config, session: session)
+        do {
+            _ = try await connection.send(DynamoDBRead(table: "orders").request())
+            Issue.record("the read succeeded")
+        } catch {
+            #expect(error.localizedDescription.contains("InvalidSignatureException"))
+            #expect(!error.localizedDescription.contains("fakeSessionToken"))
+        }
+    }
+
     /// Another tab's Stop calls `cancelCurrentQuery`.
     @Test func onlyItsOwnTaskStopsARequest() async throws {
         let started = AsyncStream<Void>.makeStream()

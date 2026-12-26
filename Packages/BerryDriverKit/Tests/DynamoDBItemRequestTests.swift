@@ -31,7 +31,7 @@ struct DynamoDBItemRequestTests {
         #expect(read == request)
         #expect(read.operation == .putItem)
         #expect(read.body["Operation"] == nil)
-        #expect(read.hasCondition)
+        #expect(read.onlyAdds)
     }
 
     private static let refused: [(String, DynamoDBRequestProblem)] = [
@@ -241,7 +241,7 @@ struct DynamoDBItemChangeTests {
             for index in 0..<count { item["c\(index)"] = .bool(true) }
             return item
         }
-        #expect(try DynamoDBItemChange.delete(item(149), keys: Self.keys).hasCondition)
+        #expect(try DynamoDBItemChange.delete(item(149), keys: Self.keys).body["ConditionExpression"] != nil)
         #expect(throws: DynamoDBChangeProblem.tooManyAttributes(150)) {
             try DynamoDBItemChange.delete(item(150), keys: Self.keys)
         }

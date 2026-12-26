@@ -81,6 +81,12 @@ struct DynamoDBItemGateTests {
     @Test func aPutWithoutAConditionCountsAsAReplacement() throws {
         let put = try DynamoDBItemRequest(.putItem, body: ["TableName": "orders", "Item": Self.item.mapValues(\.json)])
         #expect(DynamoDBItemGate.operation(of: put).effect == .dataWrite(.replace, hasTopLevelWhere: false))
+        for (condition, kind) in [("attribute_not_exists(#a0)", DataWriteKind.insert), ("attribute_exists(id)", .replace),
+                                  ("attribute_not_exists(id) OR secret = :s", .replace)] {
+            let body: [String: Any] = ["TableName": "orders", "Item": Self.item.mapValues(\.json), "ConditionExpression": condition]
+            let request = try DynamoDBItemRequest(.putItem, body: body)
+            #expect(DynamoDBItemGate.operation(of: request).effect == .dataWrite(kind, hasTopLevelWhere: false))
+        }
         let scan = try DynamoDBRead(table: "orders").request()
         #expect(DynamoDBItemGate.operation(of: scan).effect == .read)
     }

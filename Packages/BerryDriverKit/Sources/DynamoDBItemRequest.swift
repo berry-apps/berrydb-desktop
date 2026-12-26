@@ -82,9 +82,14 @@ public struct DynamoDBItemRequest: @unchecked Sendable, Equatable {
 
     public var isConsistentRead: Bool { body["ConsistentRead"] as? Bool ?? false }
 
-    /// Whether the request says when it must not write. A PutItem without it
-    /// replaces an item with the same key.
-    public var hasCondition: Bool { body["ConditionExpression"] != nil || body["Expected"] != nil }
+    /// Whether a PutItem asks for nothing but that an attribute is absent, as
+    /// the one that adds a new item does. Any other can replace an item with
+    /// the same key, also under a condition.
+    public var onlyAdds: Bool {
+        guard let condition = body["ConditionExpression"] as? String else { return false }
+        let pattern = #"^\s*attribute_not_exists\s*\(\s*#?\w+\s*\)\s*$"#
+        return condition.range(of: pattern, options: .regularExpression) != nil
+    }
 
     /// The same read from where a page of it stopped.
     public func resumed(at key: DynamoDBItem) throws(DynamoDBRequestProblem) -> DynamoDBItemRequest {

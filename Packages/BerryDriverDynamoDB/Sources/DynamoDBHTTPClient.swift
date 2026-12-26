@@ -109,7 +109,7 @@ struct DynamoDBHTTPClient: Sendable {
         }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard (200..<300).contains(http.statusCode) else {
-            throw Self.mapError(status: http.statusCode, json: json)
+            throw mapError(status: http.statusCode, json: json)
         }
         return json ?? [:]
     }
@@ -118,9 +118,16 @@ struct DynamoDBHTTPClient: Sendable {
     /// `{"__type": "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException", "Message": "..."}`
     /// — `Message` is capitalized (unlike Qdrant's lowercase `status.error`).
     /// From 500 on the service failed, not the request, so there are no fields.
-    private static func mapError(status: Int, json: [String: Any]?) -> DriverError {
+    ///
+    /// The answer to a signature that does not match can quote the headers that
+    /// were signed, and the session token is one of them. A message is shown,
+    /// copied and kept in the history, so the token is taken out of it.
+    private func mapError(status: Int, json: [String: Any]?) -> DriverError {
         let exceptionType = (json?["__type"] as? String)?.split(separator: "#").last.map(String.init)
-        let message = (json?["Message"] as? String) ?? (json?["message"] as? String) ?? "HTTP \(status)"
+        var message = (json?["Message"] as? String) ?? (json?["message"] as? String) ?? "HTTP \(status)"
+        if let token = credentials.sessionToken, !token.isEmpty {
+            message = message.replacingOccurrences(of: token, with: "…")
+        }
         let label = exceptionType ?? "HTTP \(status)"
         var fields = ServerErrorFields()
         fields.code = exceptionType
