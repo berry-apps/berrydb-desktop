@@ -665,17 +665,9 @@ struct TableDesignerSheet: View {
     }
 
     private func blockedEditRow(_ edit: BlockedEdit, original: TableDesign) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Label(blockedEditMessage(edit), systemImage: "nosign")
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            Button(L("Undo This Edit")) {
-                design = edit.reverted(in: design, original: original)
-            }
-            .controlSize(.small)
+        BlockedEditRow(message: blockedEditMessage(edit)) {
+            design = edit.reverted(in: design, original: original)
         }
-        .font(.caption)
         .padding(.horizontal, 10)
         .padding(.top, 6)
     }
