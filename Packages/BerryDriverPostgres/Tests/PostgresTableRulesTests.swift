@@ -79,6 +79,9 @@ struct PostgresTableRulesTests {
             let checked = try await introspector.tableRules([ref("checked")])
             #expect(checked[ref("checked")]?.options == ["check_option=cascaded", "security_barrier=true"])
 
+            let facts = try await introspector.catalogFacts(scope: .allUserSchemas)
+            #expect(facts.database == server.database && facts.collation?.isEmpty == false && facts.seesEverything)
+
             let table = try #require(all[ref("t")])
             let columns = Dictionary(uniqueKeysWithValues: table.columns.map { ($0.name, $0) })
             #expect(Set(columns.keys) == ["id", "x", "twice"])

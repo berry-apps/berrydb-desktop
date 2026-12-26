@@ -94,6 +94,9 @@ struct MySQLTableRulesTests {
             let checked = try await introspector.tableRules([ref("checked")])
             #expect(checked[ref("checked")]?.options == ["SQL SECURITY INVOKER", "WITH LOCAL CHECK OPTION"])
 
+            let facts = try await #require(introspector as? any CatalogFactsReading).catalogFacts(scope: .schemas([Self.database]))
+            #expect(facts.seesEverything && facts.collation == nil)
+
             let table = try #require(all[ref("t")])
             #expect(table.collation?.isEmpty == false && all[ref("v")]?.collation == nil)
             let columns = Dictionary(uniqueKeysWithValues: table.columns.map { ($0.name, $0) })

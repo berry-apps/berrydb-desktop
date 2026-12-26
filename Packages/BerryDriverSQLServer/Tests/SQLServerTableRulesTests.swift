@@ -86,7 +86,11 @@ struct SQLServerTableRulesTests {
             // SELECT alone shows the tables and hides the definitions.
             let limited = try await connect(server, as: reader, password: password)
             let hidden = try await #require(limited.introspector as? any TableRulesReading).tableRules([ref("t"), ref("v")])
+            let theirs = try await #require(limited.introspector as? any CatalogFactsReading).catalogFacts(scope: .allUserSchemas)
             await limited.close()
+            let own = try await #require(connection.introspector as? any CatalogFactsReading).catalogFacts(scope: .allUserSchemas)
+            #expect(own.seesEverything && !theirs.seesEverything && own.collation?.isEmpty == false)
+            #expect(own.database == Self.database && theirs.database == own.database)
             #expect(hidden[ref("v")]?.viewText == nil && hidden[ref("v")]?.unknown == ["view_text"])
             let twice = hidden[ref("t")]?.columns.first { $0.name == "twice" }
             #expect(twice?.expression == nil && twice?.unknown == ["expression"])
