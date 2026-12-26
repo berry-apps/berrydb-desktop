@@ -30,7 +30,7 @@ struct AccessChangeTests {
         relations: [
             AccessChangeFacts.Relation(schema: "sales", name: "orders", owner: boss),
             AccessChangeFacts.Relation(schema: "sales", name: "orders_id_seq", isSequence: true, owner: boss),
-        ]
+        ], ownedPlaces: [shop, sales, AccessObject(.schema, database: "shop", schema: "finance")]
     )
 
     private static func postgres(
@@ -230,6 +230,87 @@ struct AccessChangeTests {
         ))
     }
 
+    // MARK: Who granted it
+
+    /// A REVOKE as the owner leaves what another role granted
+    /// (https://www.postgresql.org/docs/current/sql-revoke.html#SQL-REVOKE-NOTES).
+    @Test func whatAnotherRoleGrantedStays() {
+        let lead = AccountName("lead")
+        let byLead = AccessGrant(Self.app.name, ["SELECT"], on: Self.orders, grantor: lead)
+        let only = Self.postgres([byLead]).change(.noAccess, in: Self.sales)
+        #expect(only.statements.isEmpty && !only.canApply)
+        #expect(only.staying.certain.map(\.entry.grant) == [byLead] && only.staying.doubtful.isEmpty)
+        let both = Self.postgres([AccessGrant(Self.app.name, ["INSERT", "SELECT"], on: Self.orders), byLead])
+        let none = both.change(.noAccess, in: Self.sales)
+        #expect(none.statements == [#"REVOKE INSERT, SELECT ON ALL TABLES IN SCHEMA "sales" FROM "app""#])
+        #expect(none.after.sources.map(\.entry.grant) == [byLead])
+        #expect(both.change(.readOnly, in: Self.sales).staying.certain.isEmpty)
+        // The same for the right to use the schema.
+        let usage = AccessGrant(Self.app.name, ["USAGE"], on: Self.sales, grantor: lead)
+        #expect(Self.postgres([usage]).change(.noAccess, in: Self.sales).statements.isEmpty)
+    }
+
+    /// A reader who does not act as the owner alone may take it back or not.
+    @Test func aRevokeByAnotherThanTheOwnerIsNoCertainty() {
+        var facts = Self.salesFacts
+        facts.ownedPlaces = []
+        facts.relations = facts.relations.map { relation in
+            var relation = relation
+            relation.revokesAsOwner = false
+            return relation
+        }
+        let change = Self.postgres([
+            AccessGrant(Self.app.name, ["SELECT", "UPDATE"], on: Self.orders), AccessGrant(Self.app.name, ["USAGE"], on: Self.sales),
+        ], facts: facts).change(.readOnly, in: Self.sales)
+        #expect(change.statements == [#"REVOKE UPDATE ON ALL TABLES IN SCHEMA "sales" FROM "app""#])
+        #expect(change.proposal.edits.allSatisfy(\.takes.isEmpty) && change.takesAccess)
+        #expect(change.staying.certain.isEmpty)
+        #expect(change.staying.doubtful.map(\.verbs) == [[.read, .update]])
+    }
+
+    /// The forecast is held against what the server has afterwards.
+    @Test func moreThanWasForecastIsADifference() {
+        let planner = Self.postgres([AccessGrant(Self.app.name, ["INSERT", "SELECT"], on: Self.orders)])
+        let change = planner.change(.readOnly, in: Self.sales)
+        #expect(change.difference(from: change.after) == nil)
+        // As the server lists it: other words, and a grantor.
+        let asPlanned = Self.postgres([AccessGrant(Self.app.name, ["REFERENCES", "SELECT"], on: Self.orders, isGrantable: true)])
+        #expect(change.difference(from: asPlanned.access(to: Self.sales)) == nil)
+        let unchanged = change.difference(from: planner.access(to: Self.sales))
+        #expect(unchanged?.kept.map(\.verbs) == [[.read, .insert]])
+        #expect(unchanged?.lacking.isEmpty == true)
+        let nothing = change.difference(from: Self.postgres([]).access(to: Self.sales))
+        #expect(nothing?.kept.isEmpty == true && nothing?.lacking == [.read])
+        // What was said to stay is no news.
+        let byLead = AccessGrant(Self.app.name, ["INSERT"], on: Self.orders, grantor: AccountName("lead"))
+        let kept = Self.postgres([byLead, AccessGrant(Self.app.name, ["DELETE"], on: Self.orders)])
+        #expect(kept.change(.noAccess, in: Self.sales).difference(from: Self.postgres([byLead]).access(to: Self.sales)) == nil)
+    }
+
+    /// The Users screen lists a privilege once, whoever gave it.
+    @Test func grantorsAreLeftOutOfTheList() {
+        let grants = [
+            AccessGrant(Self.app.name, ["INSERT", "SELECT"], on: Self.orders),
+            AccessGrant(Self.app.name, ["SELECT", "UPDATE"], on: Self.orders, grantor: AccountName("lead")),
+        ]
+        #expect(AccessGrant.withoutGrantors(grants) == [AccessGrant(Self.app.name, ["INSERT", "SELECT", "UPDATE"], on: Self.orders)])
+    }
+
+    @Test func sqlServerIsSureOfWhatTheOwnerGranted() {
+        let user = Self.inShop("app"), lead = Self.inShop("lead")
+        let byOwner = AccessGrant(user, ["INSERT"], on: Self.orders)
+        let byLead = AccessGrant(user, ["INSERT"], on: Self.orders, grantor: lead)
+        let revoke = "REVOKE INSERT ON OBJECT::[sales].[orders] FROM [app]"
+        let sure = Self.sqlServer([byOwner], memberships: [Self.appIsUser]).change(.noAccess, in: Self.sales)
+        #expect(sure.statements == [revoke] && sure.after.sources.isEmpty)
+        // One statement for both, of which one may stay.
+        let both = Self.sqlServer([byLead, byOwner], memberships: [Self.appIsUser]).change(.noAccess, in: Self.sales)
+        #expect(both.statements == [revoke])
+        #expect(both.staying.certain.isEmpty && both.staying.doubtful.map(\.entry.grant) == [byLead])
+        let another = Self.sqlServer([byOwner], memberships: [Self.appIsUser], isOwner: false).change(.noAccess, in: Self.sales)
+        #expect(another.statements == [revoke] && another.staying.doubtful.map(\.entry.grant) == [byOwner])
+    }
+
     // MARK: MySQL and MariaDB
 
     private static let ann = AccountInfo(AccountName("o'ann", host: "10.%"))
@@ -353,7 +434,7 @@ struct AccessChangeTests {
 
     private static func sqlServer(
         _ grants: [AccessGrant] = [], memberships: [RoleMembership] = [], accounts: [AccountInfo] = [app],
-        passable: [AccessGrant]? = nil, unknown: Set<String> = []
+        passable: [AccessGrant]? = nil, unknown: Set<String> = [], isOwner: Bool = true
     ) -> AccessChangePlanner {
         let scope = AccessScope(
             reader: AccountName("sa"), database: "shop", everyone: [AccountName("public", isEveryone: true)], product: .sqlServer
@@ -366,7 +447,7 @@ struct AccessChangeTests {
         ]
         let facts = AccessChangeFacts(
             places: [shop, sales], passable: passable ?? [AccessGrant(scope.reader, ["db_owner"], on: shop, isGrantable: true)],
-            unknown: unknown
+            unknown: unknown, ownedPlaces: isOwner ? [shop] : []
         )
         return AccessChangePlanner(
             account: app, scope: scope,
@@ -513,7 +594,10 @@ struct AccessChangeTests {
 
     @Test func postgresFactsAreRead() async throws {
         let catalog = Catalog(answers: [
-            ("has_schema_privilege", ActivityRows(columns: ["schema", "grantable"], rows: [[.null, .bool(true)], [.text("sales"), .bool(false)]])),
+            ("has_schema_privilege", ActivityRows(
+                columns: ["schema", "grantable", "revokes_as_owner"],
+                rows: [[.null, .bool(true), .bool(false)], [.text("sales"), .bool(false), .bool(true)]]
+            )),
             ("pg_default_acl", ActivityRows(
                 columns: ["maker", "schema", "is_sequence", "holder", "changeable", "privileges"],
                 rows: [[.text("boss"), .null, .bool(true), .null, .bool(false), .text("SELECT,USAGE")]]
@@ -527,6 +611,7 @@ struct AccessChangeTests {
         let facts = try await PostgresDialect().changeFacts(catalog, readerHolders: [scope.reader], scope: scope)
         #expect(facts.places == [Self.shop, Self.sales])
         #expect(facts.passable.map(\.object) == [Self.shop])
+        #expect(facts.ownedPlaces == [Self.sales])
         #expect(facts.relations == [AccessChangeFacts.Relation(
             schema: "sales", name: "orders", owner: Self.boss, ownerIsReader: false, isReadGrantable: true, isWriteGrantable: false
         )])

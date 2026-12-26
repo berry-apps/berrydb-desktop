@@ -1410,6 +1410,7 @@
 "Direct" = "Trực tiếp";
 "Through the role %@" = "Thông qua vai trò %@";
 "may pass it on" = "được cấp lại cho người khác";
+"granted by “%@”" = "do “%@” cấp";
 "All rights" = "Toàn quyền";
 "Denied: %@" = "Bị từ chối: %@";
 "No access" = "Không có quyền";
@@ -1507,6 +1508,12 @@
 "Afterwards nothing gives it access to these rows." = "Sau đó không còn quyền nào cho phép truy cập dữ liệu này.";
 "It keeps access, because this stays:" = "Tài khoản vẫn truy cập được, vì những quyền sau còn lại:";
 "With this change it still cannot: %@" = "Sau thay đổi này, tài khoản vẫn không thể: %@";
+"This may stay. The server takes back only what you granted, or what the owner did if you act for it:" = "Những quyền sau có thể vẫn còn. Server chỉ thu hồi quyền do chính kết nối này cấp, hoặc do chủ sở hữu cấp nếu kết nối này đại diện cho chủ sở hữu:";
+"What %@ granted can be taken back by that account. The owner of the object can do it too, with a REVOKE of the grant option from that account with CASCADE." = "Quyền do %@ cấp có thể được chính tài khoản đó thu hồi. Chủ sở hữu đối tượng cũng làm được, bằng cách REVOKE grant option của tài khoản đó kèm CASCADE.";
+"What is listed without a name was granted by the owner of the object, who can take it back." = "Quyền không ghi tên tài khoản cấp là do chủ sở hữu đối tượng cấp, và chủ sở hữu có thể thu hồi.";
+"The statements ran, but the account still has more access than was chosen:" = "Các câu lệnh đã chạy, nhưng tài khoản vẫn còn nhiều quyền hơn mức đã chọn:";
+"The statements ran, but the account still cannot: %@" = "Các câu lệnh đã chạy, nhưng tài khoản vẫn không thể: %@";
+"There is nothing here that you can take away from it." = "Không có quyền nào ở đây mà kết nối này thu hồi được.";
 "Denied: %@ on %@" = "Bị cấm: %@ trên %@";
 "This also holds for tables that are made later." = "Quyền này cũng áp dụng cho bảng được tạo sau này.";
 "Tables that are made later are not included." = "Không bao gồm bảng được tạo sau này.";

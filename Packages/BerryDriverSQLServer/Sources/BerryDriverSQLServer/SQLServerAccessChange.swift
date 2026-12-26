@@ -21,10 +21,18 @@ extension SQLServerDialect: AccessChanging {
     ) async throws -> AccessChangeFacts {
         let name = stringLiteral(scope.database ?? "")
         let database = AccessObject(.database, database: scope.database)
+        // `sysadmin` and the owner of a database are `dbo` in it, whichever
+        // database the connection is in
+        // (https://learn.microsoft.com/en-us/sql/relational-databases/security/authentication-access/principals-database-engine).
+        let entersAsOwner = scope.product != .sqlServer ? "" : """
+             OR IS_SRVROLEMEMBER('sysadmin') = 1
+                        OR EXISTS (SELECT 1 FROM sys.databases b WHERE b.name = \(name) AND b.owner_sid = SUSER_SID())
+            """
         let rights = """
             SELECT CASE WHEN DB_NAME() = \(name) THEN IS_ROLEMEMBER('db_owner') END AS owner,
                    CASE WHEN DB_NAME() = \(name) THEN HAS_PERMS_BY_NAME(QUOTENAME(\(name)), 'DATABASE', 'ALTER ANY USER') END AS users,
-                   CASE WHEN DB_NAME() = \(name) THEN HAS_PERMS_BY_NAME(QUOTENAME(\(name)), 'DATABASE', 'CONTROL') END AS control
+                   CASE WHEN DB_NAME() = \(name) THEN HAS_PERMS_BY_NAME(QUOTENAME(\(name)), 'DATABASE', 'CONTROL') END AS control,
+                   CASE WHEN (DB_NAME() = \(name) AND DATABASE_PRINCIPAL_ID() = 1)\(entersAsOwner) THEN 1 ELSE 0 END AS is_dbo
             """
         let schemas = """
             SELECT s.name, CASE WHEN DB_NAME() = \(name) THEN HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'CONTROL') END AS control
@@ -40,6 +48,7 @@ extension SQLServerDialect: AccessChanging {
             }
             if answer == "1" || answer == "true" { facts.passable.append(AccessGrant(scope.reader, [word], on: object, isGrantable: true)) }
         }
+        if row?.flag("is_dbo") == true { facts.ownedPlaces.insert(database) }
         note(row?.text("owner"), Self.owning, on: database)
         note(row?.text("users"), Self.makingUsers, on: database)
         note(row?.text("control"), Self.passingOn, on: database)
@@ -128,9 +137,20 @@ extension SQLServerDialect: AccessChanging {
                 // with what its holder gave on
                 // (https://learn.microsoft.com/en-us/sql/t-sql/statements/revoke-transact-sql).
                 let cascade = grant.isGrantable ? " CASCADE" : ""
-                proposal.edits.append(AccessEdit(
-                    "REVOKE \(part.privileges.joined(separator: ", "))\(clause(on: grant.object)) FROM \(name)\(cascade)", takes: [part]
-                ))
+                // The permission is kept once for each grantor. What `dbo`
+                // granted, `dbo` takes back. For another grantor the
+                // documentation gives two rules for the AS clause: any
+                // grantor (see above), or the owner of the object alone
+                // (https://learn.microsoft.com/en-us/sql/t-sql/statements/revoke-object-permissions-transact-sql#permissions).
+                // So the clause is not used, and the outcome is open.
+                let isCertain = grant.grantor == nil && basis.facts.ownedPlaces.contains(database)
+                if !isCertain { proposal.doubtful.append(part) }
+                let sql = "REVOKE \(part.privileges.joined(separator: ", "))\(clause(on: grant.object)) FROM \(name)\(cascade)"
+                if let index = proposal.edits.firstIndex(where: { $0.sql == sql }) {
+                    if isCertain { proposal.edits[index].takes.append(part) }
+                } else {
+                    proposal.edits.append(AccessEdit(sql, takes: isCertain ? [part] : []))
+                }
             }
         }
         let words = request.preset == .readOnly ? Self.reading : Self.writing

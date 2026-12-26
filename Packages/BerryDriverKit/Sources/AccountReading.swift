@@ -173,19 +173,41 @@ public struct AccessGrant: Sendable, Hashable {
     public var privileges: [String]
     /// The holder may pass them on.
     public var isGrantable: Bool
+    /// Who gave them, on an engine that keeps the same privilege once for
+    /// each giver: PostgreSQL and SQL Server. Nil for the owner of the object,
+    /// or `dbo`, in whose name an administrator grants.
+    public var grantor: AccountName?
 
     public init(
-        _ holder: AccountName, _ privileges: [String], on object: AccessObject, kind: Kind = .granted, isGrantable: Bool = false
+        _ holder: AccountName, _ privileges: [String], on object: AccessObject, kind: Kind = .granted, isGrantable: Bool = false,
+        grantor: AccountName? = nil
     ) {
         self.holder = holder
         self.object = object
         self.kind = kind
         self.privileges = privileges
         self.isGrantable = isGrantable
+        self.grantor = grantor
     }
 }
 
 extension AccessGrant {
+    /// `grants` without who gave them, so that a privilege that two gave is
+    /// there once.
+    public static func withoutGrantors(_ grants: [AccessGrant]) -> [AccessGrant] {
+        let plain = grants.map { given -> AccessGrant in
+            var grant = given
+            grant.grantor = nil
+            return grant
+        }
+        return gathered(plain).map { all -> AccessGrant in
+            var grant = all
+            var seen: Set<String> = []
+            grant.privileges = all.privileges.filter { seen.insert($0).inserted }
+            return grant
+        }
+    }
+
     /// Grants of one holder on one object that differ in their privileges
     /// alone, as one. Catalogs list each privilege in a row of its own.
     public static func gathered(_ grants: [AccessGrant]) -> [AccessGrant] {

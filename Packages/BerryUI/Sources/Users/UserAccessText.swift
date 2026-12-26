@@ -135,6 +135,7 @@ enum UserAccessText {
             }
         }
         if !entry.isActive { text += " · " + L("only after SET ROLE") }
+        if let grantor = entry.grant.grantor { text += " · " + L("granted by “\(grantor.text)”") }
         if entry.grant.isGrantable, entry.grant.kind == .granted { text += " · " + L("may pass it on") }
         return text
     }

@@ -76,6 +76,31 @@ struct AccessChangeServerTests {
         await server.close()
     }
 
+    /// What another role granted outlives a REVOKE as the owner, and that is
+    /// said before it is sent.
+    @Test(arguments: TestServer.postgresFamily)
+    func postgresKeepsWhatAnotherRoleGranted(server: TestServer) async throws {
+        let server = try await AccountServer(server)
+        let lead = server.name("lead"), user = server.name("user"), schema = server.name("sales"), password = AccountServer.password()
+        let (l, u, s) = (server.quoted(lead), server.quoted(user), server.quoted(schema))
+        do {
+            try await server.run(
+                "CREATE ROLE \(l) LOGIN PASSWORD \(server.dialect.stringLiteral(password))", "CREATE ROLE \(u) LOGIN", "CREATE SCHEMA \(s)",
+                "CREATE TABLE \(s).orders (id int)", "GRANT USAGE ON SCHEMA \(s) TO \(l), \(u)",
+                "GRANT SELECT ON \(s).orders TO \(l) WITH GRANT OPTION", "GRANT INSERT ON \(s).orders TO \(u)"
+            )
+            try await server.signIn(lead, password, run: "GRANT SELECT ON \(s).orders TO \(u)")
+            let place = AccessObject(.schema, database: server.session.config.database, schema: schema)
+            let found = try await Self.set(.noAccess, of: AccountName(user), in: place, on: server.session, server)
+            #expect(found.sources.map(\.entry.grant.grantor) == [AccountName(lead)])
+            #expect(found.sources.map(\.verbs) == [[.read]])
+        } catch {
+            Issue.record(error)
+        }
+        await server.clean("DROP SCHEMA \(s) CASCADE", "DROP ROLE \(u), \(l)")
+        await server.close()
+    }
+
     /// A role that may not grant is told before anything is sent. The server
     /// itself would answer some of these with a warning alone.
     @Test(arguments: TestServer.postgresFamily)

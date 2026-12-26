@@ -1410,6 +1410,7 @@
 "Direct" = "Direct";
 "Through the role %@" = "Through the role %@";
 "may pass it on" = "may pass it on";
+"granted by “%@”" = "granted by “%@”";
 "All rights" = "All rights";
 "Denied: %@" = "Denied: %@";
 "No access" = "No access";
@@ -1507,6 +1508,12 @@
 "Afterwards nothing gives it access to these rows." = "Afterwards nothing gives it access to these rows.";
 "It keeps access, because this stays:" = "It keeps access, because this stays:";
 "With this change it still cannot: %@" = "With this change it still cannot: %@";
+"This may stay. The server takes back only what you granted, or what the owner did if you act for it:" = "This may stay. The server takes back only what you granted, or what the owner did if you act for it:";
+"What %@ granted can be taken back by that account. The owner of the object can do it too, with a REVOKE of the grant option from that account with CASCADE." = "What %@ granted can be taken back by that account. The owner of the object can do it too, with a REVOKE of the grant option from that account with CASCADE.";
+"What is listed without a name was granted by the owner of the object, who can take it back." = "What is listed without a name was granted by the owner of the object, who can take it back.";
+"The statements ran, but the account still has more access than was chosen:" = "The statements ran, but the account still has more access than was chosen:";
+"The statements ran, but the account still cannot: %@" = "The statements ran, but the account still cannot: %@";
+"There is nothing here that you can take away from it." = "There is nothing here that you can take away from it.";
 "Denied: %@ on %@" = "Denied: %@ on %@";
 "This also holds for tables that are made later." = "This also holds for tables that are made later.";
 "Tables that are made later are not included." = "Tables that are made later are not included.";

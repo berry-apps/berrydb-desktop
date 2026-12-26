@@ -278,7 +278,8 @@ extension SQLServerDialect: AccountReading {
 
     /// Permissions on the database, its schemas and its objects, and who owns
     /// a schema or an object. An object without an owner of its own belongs
-    /// to the owner of its schema. Schemas with an id from 16384 on are those
+    /// to the owner of its schema. The same permission from two grantors is
+    /// two rows; the principal 1 is `dbo`. Schemas with an id from 16384 on are those
     /// of the fixed roles.
     private func databaseGrants(
         _ server: any ActivityQuerying, scope: AccessScope, where isHolder: String, schema: String, object: String
@@ -287,8 +288,10 @@ extension SQLServerDialect: AccountReading {
         let permissions = """
             SELECT CASE WHEN p.class = 0 THEN 'database' WHEN p.class = 3 THEN 'schema' WHEN p.minor_id > 0 THEN 'column'
                         WHEN o.type IN ('P', 'PC', 'X', 'FN', 'FS', 'AF') THEN 'routine' ELSE 'table' END AS level,
-                   s.name AS [schema], o.name AS name, c.name AS col, g.name AS holder, p.permission_name AS privilege, RTRIM(p.state) AS state
+                   s.name AS [schema], o.name AS name, c.name AS col, g.name AS holder, p.permission_name AS privilege, RTRIM(p.state) AS state,
+                   CASE WHEN r.principal_id <> 1 THEN r.name END AS grantor
             FROM \(sys).database_permissions p JOIN \(sys).database_principals g ON g.principal_id = p.grantee_principal_id
+            LEFT JOIN \(sys).database_principals r ON r.principal_id = p.grantor_principal_id
             LEFT JOIN \(sys).objects o ON p.class = 1 AND o.object_id = p.major_id
             LEFT JOIN \(sys).schemas s ON s.schema_id = CASE WHEN p.class = 3 THEN p.major_id ELSE o.schema_id END
             LEFT JOIN \(sys).columns c ON p.class = 1 AND p.minor_id > 0 AND c.object_id = p.major_id AND c.column_id = p.minor_id
@@ -322,7 +325,8 @@ extension SQLServerDialect: AccountReading {
             return AccessGrant(
                 name == "public" ? Self.everyone(in: scope.database) : AccountName(name, database: scope.database),
                 row.text("privilege").map { [$0] } ?? [], on: object,
-                kind: state == "D" ? .denied : state == "O" ? .owned : .granted, isGrantable: state == "W"
+                kind: state == "D" ? .denied : state == "O" ? .owned : .granted, isGrantable: state == "W",
+                grantor: row.text("grantor").map { AccountName($0, database: scope.database) }
             )
         }
     }

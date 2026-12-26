@@ -17,9 +17,13 @@ extension PostgresDialect: AccessChanging {
         let database = AccessObject(.database, database: scope.database)
         let schemas = try await rows(
             """
-            SELECT NULL::text AS schema, has_database_privilege(current_database(), 'CONNECT WITH GRANT OPTION') AS grantable
+            SELECT NULL::text AS schema, has_database_privilege(d.oid, 'CONNECT WITH GRANT OPTION') AS grantable,
+                   \(Self.revokesAsOwner("d.datdba", acl: "d.datacl")) AS revokes_as_owner
+            FROM pg_database d WHERE d.datname = current_database()
             UNION ALL
-            SELECT n.nspname::text, has_schema_privilege(n.oid, 'USAGE WITH GRANT OPTION') FROM pg_namespace n WHERE \(Self.userSchemas)
+            SELECT n.nspname::text, has_schema_privilege(n.oid, 'USAGE WITH GRANT OPTION'),
+                   \(Self.revokesAsOwner("n.nspowner", acl: "n.nspacl"))
+            FROM pg_namespace n WHERE \(Self.userSchemas)
             ORDER BY 1 NULLS FIRST
             """, server
         )
@@ -28,6 +32,7 @@ extension PostgresDialect: AccessChanging {
             var place = database
             if let schema = row.text("schema") { place = AccessObject(.schema, database: scope.database, schema: schema) }
             facts.places.append(place)
+            if row.flag("revokes_as_owner") { facts.ownedPlaces.insert(place) }
             guard row.flag("grantable") else { continue }
             let word = place.level == .schema ? "USAGE" : "CONNECT"
             facts.passable.append(AccessGrant(scope.reader, [word], on: place, isGrantable: true))
@@ -35,6 +40,20 @@ extension PostgresDialect: AccessChanging {
         facts.relations = try await relations(server)
         facts.later = try await laterGrants(server)
         return facts
+    }
+
+    /// Whether a REVOKE of the reader counts as one of `owner`. It does for a
+    /// superuser and for the owner. A member of the owner that has a grant
+    /// option in another way too can act as either, and the server does not
+    /// say as which
+    /// (https://www.postgresql.org/docs/current/sql-revoke.html#SQL-REVOKE-NOTES).
+    private static func revokesAsOwner(_ owner: String, acl: String) -> String {
+        """
+        (SELECT me.rolsuper OR me.oid = \(owner) OR (pg_has_role(\(owner), 'USAGE') AND NOT EXISTS (
+             SELECT 1 FROM aclexplode(\(acl)) g
+             WHERE g.is_grantable AND g.grantee NOT IN (0, \(owner)) AND pg_has_role(g.grantee, 'USAGE')))
+         FROM pg_roles me WHERE me.rolname = current_user)
+        """
     }
 
     private func relations(_ server: any ActivityQuerying) async throws -> [AccessChangeFacts.Relation] {
@@ -46,7 +65,8 @@ extension PostgresDialect: AccessChanging {
                    pg_has_role(c.relowner, 'USAGE') AS acts_as_owner,
                    CASE WHEN c.relkind = 'S' THEN \(has(["SELECT"], on: "sequence")) ELSE \(has(["SELECT"], on: "table")) END AS reads,
                    CASE WHEN c.relkind = 'S' THEN \(has(["USAGE", "UPDATE"], on: "sequence"))
-                        ELSE \(has(["INSERT", "UPDATE", "DELETE"], on: "table")) END AS writes
+                        ELSE \(has(["INSERT", "UPDATE", "DELETE"], on: "table")) END AS writes,
+                   \(Self.revokesAsOwner("c.relowner", acl: "c.relacl")) AS revokes_as_owner
             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_roles o ON o.oid = c.relowner
             WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND \(Self.userSchemas)
             ORDER BY 1, 2
@@ -55,7 +75,8 @@ extension PostgresDialect: AccessChanging {
             guard let schema = row.text("schema"), let name = row.text("name"), let owner = row.text("owner") else { return nil }
             return AccessChangeFacts.Relation(
                 schema: schema, name: name, isSequence: row.flag("is_sequence"), owner: AccountName(owner),
-                ownerIsReader: row.flag("acts_as_owner"), isReadGrantable: row.flag("reads"), isWriteGrantable: row.flag("writes")
+                ownerIsReader: row.flag("acts_as_owner"), isReadGrantable: row.flag("reads"), isWriteGrantable: row.flag("writes"),
+                revokesAsOwner: row.flag("revokes_as_owner")
             )
         }
     }
@@ -187,7 +208,8 @@ private struct PostgresAccessPlan {
 
     /// What the account holds itself, named word by word. A REVOKE on a
     /// table takes the privileges on its columns with it
-    /// (https://www.postgresql.org/docs/current/sql-revoke.html).
+    /// (https://www.postgresql.org/docs/current/sql-revoke.html). It leaves
+    /// what another role granted, so that is not counted as taken.
     mutating func takeBack() {
         let isInPlace = Set(schemas)
         let own = basis.grants.filter { $0.holder == account && $0.kind == .granted && $0.object.schema.map(isInPlace.contains) == true }
@@ -205,7 +227,7 @@ private struct PostgresAccessPlan {
                 }
                 if !grants.isEmpty { held.append(Held(relation: relation, grants: grants)) }
             }
-            let words = Set(held.flatMap(\.grants).flatMap(\.privileges)).sorted()
+            var words = Self.words(held)
             guard !words.isEmpty else { continue }
             let allowed = held.filter { isGrantable($0.relation, words) }
             guard !allowed.isEmpty else {
@@ -213,14 +235,27 @@ private struct PostgresAccessPlan {
                 continue
             }
             for one in held where !isGrantable(one.relation, words) { skipped.insert(one.relation) }
-            let touched = Set(allowed.map(\.relation.schema))
+            // As the owner nothing of another grantor can be reached.
+            let reached = allowed.compactMap { one -> Held? in
+                let grants = one.relation.revokesAsOwner ? one.grants.filter { $0.grantor == nil } : one.grants
+                return grants.isEmpty ? nil : Held(relation: one.relation, grants: grants)
+            }
+            guard !reached.isEmpty else { continue }
+            words = Self.words(reached)
+            let touched = Set(reached.map(\.relation.schema))
             let isAll = kind.filter { touched.contains($0.schema) }.allSatisfy { isGrantable($0, words) }
+            let objects = target(reached.map(\.relation), isAll: isAll, isSequence: isSequence)
+            proposal.doubtful += reached.filter { !$0.relation.revokesAsOwner }.flatMap(\.grants)
             proposal.edits.append(AccessEdit(
-                "REVOKE \(words.joined(separator: ", ")) ON \(target(allowed.map(\.relation), isAll: isAll, isSequence: isSequence)) FROM \(holder)",
-                takes: allowed.flatMap(\.grants)
+                "REVOKE \(words.joined(separator: ", ")) ON \(objects) FROM \(holder)",
+                takes: reached.filter(\.relation.revokesAsOwner).flatMap(\.grants)
             ))
         }
         takeBackPlaces(own.filter { $0.object.level == .schema })
+    }
+
+    private static func words(_ held: [Held]) -> [String] {
+        Set(held.flatMap(\.grants).flatMap(\.privileges)).sorted()
     }
 
     private mutating func takeBackPlaces(_ own: [AccessGrant]) {
@@ -238,7 +273,13 @@ private struct PostgresAccessPlan {
                 miss("\(words) ON \(target) WITH GRANT OPTION")
                 continue
             }
-            proposal.edits.append(AccessEdit("REVOKE \(words) ON \(target) FROM \(holder)", takes: [part]))
+            let isOwners = basis.facts.ownedPlaces.contains(grant.object)
+            if isOwners, grant.grantor != nil { continue }
+            if !isOwners { proposal.doubtful.append(part) }
+            let sql = "REVOKE \(words) ON \(target) FROM \(holder)"
+            // Two grantors of the same words are taken on with one statement.
+            guard !proposal.edits.contains(where: { $0.sql == sql }) else { continue }
+            proposal.edits.append(AccessEdit(sql, takes: isOwners ? [part] : []))
         }
     }
 

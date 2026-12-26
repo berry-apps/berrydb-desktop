@@ -34,7 +34,8 @@ struct AccessChangeModelTests {
     /// The account writes to one table itself and reads another through a
     /// role.
     private static func planner(
-        reader: String = "admin", isGrantable: Bool = true, extra: [AccessGrant] = [], later: [LaterGrant] = []
+        reader: String = "admin", isGrantable: Bool = true, own: [String] = ["INSERT", "SELECT"], ownGrantor: AccountName? = nil,
+        extra: [AccessGrant] = [], later: [LaterGrant] = [], isOwner: Bool = true
     ) -> AccessChangePlanner {
         let scope = AccessScope(reader: AccountName(reader), database: "shop", everyone: [everyone], product: .postgres(version: 170_000))
         let usage = [schema("public"), schema("sales")].map { AccessGrant(scope.reader, ["USAGE"], on: $0, isGrantable: true) }
@@ -43,15 +44,16 @@ struct AccessChangeModelTests {
             places: [shop, schema("finance"), schema("public"), schema("sales")], passable: isGrantable ? usage : [],
             relations: [
                 AccessChangeFacts.Relation(
-                    schema: "sales", name: "orders", owner: owner, isReadGrantable: isGrantable, isWriteGrantable: isGrantable
+                    schema: "sales", name: "orders", owner: owner, isReadGrantable: isGrantable, isWriteGrantable: isGrantable,
+                    revokesAsOwner: isOwner
                 ),
                 AccessChangeFacts.Relation(
                     schema: "sales", name: "customers", owner: owner, isReadGrantable: isGrantable, isWriteGrantable: isGrantable
                 ),
-            ], later: later
+            ], later: later, ownedPlaces: isOwner ? [shop, schema("finance"), schema("public"), schema("sales")] : []
         )
         let grants = [
-            AccessGrant(everyone, ["CONNECT", "TEMPORARY"], on: shop), AccessGrant(app.name, ["INSERT", "SELECT"], on: table("sales", "orders")),
+            AccessGrant(everyone, ["CONNECT", "TEMPORARY"], on: shop), AccessGrant(app.name, own, on: table("sales", "orders"), grantor: ownGrantor),
             AccessGrant(staff, ["USAGE"], on: schema("sales")), AccessGrant(staff, ["SELECT"], on: table("sales", "customers")),
         ]
         let basis = AccessChangeBasis(
@@ -62,11 +64,15 @@ struct AccessChangeModelTests {
     }
 
     private func prepared(
-        _ record: Record, _ planner: AccessChangePlanner = Self.planner(), send: @escaping @Sendable () throws -> Bool = { true }
+        _ record: Record, _ planner: AccessChangePlanner = Self.planner(), afterwards: AccessChangePlanner? = nil,
+        send: @escaping @Sendable () throws -> Bool = { true }
     ) async -> AccessChangeModel {
         let model = AccessChangeModel(accountText: "app", database: "shop") {
-            record.reads.withLock { $0 += 1 }
-            return planner
+            let isFirst = record.reads.withLock { reads -> Bool in
+                reads += 1
+                return reads == 1
+            }
+            return isFirst ? planner : afterwards ?? planner
         } send: { change in
             record.sent.withLock { $0.append(change.statements) }
             return try send()
@@ -99,7 +105,7 @@ struct AccessChangeModelTests {
     }
 
     @Test func theAccessIsReadAgainAfterTheChange() async throws {
-        let record = Record(), model = await prepared(record)
+        let record = Record(), model = await prepared(record, afterwards: Self.planner(own: ["SELECT"]))
         model.choose(Self.schema("sales"))
         let planned = try #require(model.change).statements
         await model.apply()
@@ -110,6 +116,24 @@ struct AccessChangeModelTests {
         // The report is about that change, not about the next one.
         model.choose(.readWrite)
         #expect(model.report == nil)
+    }
+
+    /// A REVOKE that took nothing back is no error, so the change is not
+    /// called done when the account still has the access.
+    @Test func accessThatIsLeftIsNotCalledDone() async throws {
+        let lead = AccountName("lead"), record = Record()
+        let model = await prepared(record, afterwards: Self.planner(own: ["INSERT"], ownGrantor: lead))
+        model.choose(Self.schema("sales"))
+        await model.apply()
+        guard case .differs(let difference)? = model.report else {
+            Issue.record("The access that is left is not reported")
+            return
+        }
+        #expect(difference.kept.map(\.entry.grant.grantor) == [lead])
+        #expect(difference.lacking.isEmpty)
+        let said = AccessChangeText.difference(difference)
+        #expect(said.first?.weight == .warning)
+        #expect(said.contains { $0.text.contains("INSERT") && $0.text.contains(L("granted by “\("lead")”")) })
     }
 
     /// The statements that took effect are listed, and the server is asked
@@ -152,6 +176,25 @@ struct AccessChangeModelTests {
         #expect(said.contains(L("It keeps access, because this stays:")))
         #expect(said.contains { $0.contains(kept) && $0.contains(L("Through the role \("staff")")) })
         #expect(!said.contains(L("Afterwards nothing gives it access to these rows.")))
+    }
+
+    /// Nothing is said to be gone that another role granted, and that role
+    /// is named.
+    @Test func whatAnotherRoleGrantedIsNamedWithIt() async throws {
+        let grantedByLead = Self.planner(own: ["INSERT"], ownGrantor: AccountName("lead"))
+        let model = await prepared(Record(), grantedByLead)
+        model.choose(Self.schema("sales"))
+        let said = try texts(model)
+        #expect(said.contains(L("It can still change rows, because this stays:")))
+        #expect(said.contains { $0.contains("INSERT") && $0.contains(L("granted by “\("lead")”")) })
+        #expect(!said.contains(L("Afterwards it can read and not change rows.")))
+        // Where the reader does not act as the owner, neither is certain.
+        let perhaps = await prepared(Record(), Self.planner(isOwner: false))
+        perhaps.choose(Self.schema("sales"))
+        let open = try texts(perhaps)
+        #expect(open.contains(L("This may stay. The server takes back only what you granted, or what the owner did if you act for it:")))
+        #expect(!open.contains(L("Afterwards it can read and not change rows.")))
+        #expect(!open.contains(L("It can still change rows, because this stays:")))
     }
 
     @Test func theMissingPrivilegeIsNamed() async throws {
@@ -237,10 +280,12 @@ struct AccessChangeModelTests {
         )
         vm.session = session
         let facts: [RecordedConnection.Reply] = [
-            .rows("has_schema_privilege", columns: ["schema", "grantable"], rows: [[.null, .bool(true)], [.text("sales"), .bool(true)]]),
+            .rows("has_schema_privilege", columns: ["schema", "grantable", "revokes_as_owner"], rows: [
+                [.null, .bool(true), .bool(true)], [.text("sales"), .bool(true), .bool(true)],
+            ]),
             .rows("pg_default_acl", columns: ["maker"], rows: []),
-            .rows("has_table_privilege", columns: ["schema", "name", "is_sequence", "owner", "acts_as_owner", "reads", "writes"], rows: [
-                [.text("sales"), .text("orders"), .bool(false), .text("postgres"), .bool(true), .bool(true), .bool(true)],
+            .rows("has_table_privilege", columns: ["schema", "name", "is_sequence", "owner", "acts_as_owner", "reads", "writes", "revokes_as_owner"], rows: [
+                [.text("sales"), .text("orders"), .bool(false), .text("postgres"), .bool(true), .bool(true), .bool(true), .bool(true)],
             ]),
         ]
         let side = RecordedConnection(matching: .contains, replies: facts + UserAccessCatalog.postgres)
@@ -256,7 +301,12 @@ struct AccessChangeModelTests {
             #"GRANT SELECT ON ALL TABLES IN SCHEMA "sales" TO "app""#,
         ])
         await model.apply()
-        #expect(model.report == .done)
+        // The scripted catalog has the old access for ever.
+        if case .differs(let difference)? = model.report {
+            #expect(difference.kept.map(\.entry.grant.privileges) == [["INSERT", "UPDATE"]])
+        } else {
+            Issue.record("The access that is left is not reported")
+        }
         #expect(connection.statements.filter { $0.hasPrefix("GRANT") || $0.hasPrefix("REVOKE") } == planned)
         #expect(!side.statements.contains { $0.hasPrefix("GRANT") || $0.hasPrefix("REVOKE") })
     }
@@ -289,5 +339,9 @@ struct AccessChangeModelTests {
         failed.choose(Self.schema("sales"))
         await failed.apply()
         try await write("access-change-failed", failed, looks: [.light])
+        let left = await prepared(Record(), afterwards: Self.planner(own: ["INSERT"], ownGrantor: AccountName("lead")))
+        left.choose(Self.schema("sales"))
+        await left.apply()
+        try await write("access-change-left", left)
     }
 }

@@ -65,6 +65,10 @@ struct AccessChangeSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 switch report {
                 case .done: AccessNote(text: L("The change was made."), symbol: "checkmark.circle", color: .green)
+                case .differs(let difference):
+                    ForEach(AccessChangeText.difference(difference), id: \.self) { line in
+                        AccessNote(text: line.text, symbol: line.symbol, color: line.color)
+                    }
                 case .failed(let reason):
                     AccessNote(text: reason, symbol: "xmark.octagon.fill", color: .red).textSelection(.enabled)
                 }

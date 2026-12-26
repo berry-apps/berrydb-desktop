@@ -102,6 +102,9 @@ enum AccessChangeText {
     private static func changes(_ change: AccessChange) -> [Line] {
         let edits = change.proposal.edits
         guard !edits.isEmpty else {
+            // Named below, with who can take it away.
+            let isOthers = change.after.sources.contains { $0.entry.grant.grantor != nil && $0.entry.roles.isEmpty }
+            if isOthers, change.request.preset != .readWrite { return [Line(L("There is nothing here that you can take away from it."))] }
             return [Line(change.request.preset == .noAccess
                 ? L("It has no access of its own here, so there is nothing to take away.") : L("It already has this access."))]
         }
@@ -129,20 +132,24 @@ enum AccessChangeText {
     /// What the account can do in the end, which is not what was asked for
     /// when a role, everybody's rights, ownership or a denial says otherwise.
     private static func afterwards(_ change: AccessChange) -> [Line] {
-        let kept = change.after.sources(beyond: change.wanted)
+        let (kept, doubtful) = change.staying
+        let isGone = kept.isEmpty && doubtful.isEmpty
         var lines: [Line] = []
         switch change.request.preset {
         case .readWrite: break
         case .readOnly:
-            lines.append(kept.isEmpty
-                ? Line(L("Afterwards it can read and not change rows."), .good)
-                : Line(L("It can still change rows, because this stays:"), .warning))
+            if isGone { lines.append(Line(L("Afterwards it can read and not change rows."), .good)) }
+            if !kept.isEmpty { lines.append(Line(L("It can still change rows, because this stays:"), .warning)) }
         case .noAccess:
-            lines.append(kept.isEmpty
-                ? Line(L("Afterwards nothing gives it access to these rows."), .good)
-                : Line(L("It keeps access, because this stays:"), .warning))
+            if isGone { lines.append(Line(L("Afterwards nothing gives it access to these rows."), .good)) }
+            if !kept.isEmpty { lines.append(Line(L("It keeps access, because this stays:"), .warning)) }
         }
         lines += ways(kept).map { Line($0, .warning) }
+        if !doubtful.isEmpty {
+            lines.append(Line(L("This may stay. The server takes back only what you granted, or what the owner did if you act for it:"), .warning))
+            lines += ways(doubtful).map { Line($0, .warning) }
+        }
+        lines += whoCanTake(kept, doubtful)
         if !change.lacking.isEmpty {
             lines.append(Line(L("With this change it still cannot: \(UserAccessText.list(change.lacking))"), .warning))
         }
@@ -153,6 +160,36 @@ enum AccessChangeText {
         }
         return lines
     }
+
+    /// The accounts that can take back what the reader cannot, or perhaps
+    /// cannot. Without a grantor it is the owner's grant.
+    private static func whoCanTake(_ kept: [PlaceAccess.Source], _ doubtful: [PlaceAccess.Source] = []) -> [Line] {
+        let grantors = Set((kept + doubtful).compactMap(\.entry.grant.grantor)).sorted { $0.text < $1.text }
+        var lines: [Line] = []
+        if !grantors.isEmpty {
+            lines.append(Line(L("What \(names(grantors)) granted can be taken back by that account. The owner of the object can do it too, with a REVOKE of the grant option from that account with CASCADE.")))
+        }
+        if doubtful.contains(where: { $0.entry.grant.grantor == nil }) {
+            lines.append(Line(L("What is listed without a name was granted by the owner of the object, who can take it back.")))
+        }
+        return lines
+    }
+
+    /// What the server has after a change and was not forecast.
+    static func difference(_ difference: AccessDifference) -> [Line] {
+        var lines: [Line] = []
+        if !difference.kept.isEmpty {
+            lines.append(Line(L("The statements ran, but the account still has more access than was chosen:"), .warning))
+            lines += ways(difference.kept).map { Line($0, .warning) }
+            lines += whoCanTake(difference.kept)
+        }
+        if !difference.lacking.isEmpty {
+            lines.append(Line(L("The statements ran, but the account still cannot: \(UserAccessText.list(difference.lacking))"), .warning))
+        }
+        return lines
+    }
+
+    private static func names(_ makers: [AccountName]) -> String { makers.map { "“\($0.text)”" }.joined(separator: ", ") }
 
     private static func denials(_ denials: [AccessEntry]) -> [Line] {
         denials.map { denial in
@@ -166,7 +203,6 @@ enum AccessChangeText {
         guard case .postgres = scope.product else {
             return gives ? [Line(L("This also holds for tables that are made later."))] : []
         }
-        func names(_ makers: [AccountName]) -> String { makers.map { "“\($0.text)”" }.joined(separator: ", ") }
         var lines: [Line] = []
         if gives, !change.request.includesLater { lines.append(Line(L("Tables that are made later are not included."))) }
         if !proposal.coveredMakers.isEmpty {

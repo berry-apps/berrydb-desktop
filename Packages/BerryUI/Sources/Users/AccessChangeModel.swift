@@ -16,7 +16,10 @@ final class AccessChangeModel: Identifiable {
 
     /// What came of the statements, said above what the server has now.
     enum Report: Equatable {
+        /// The server has what was forecast.
         case done
+        /// The statements were taken, and the access is another than forecast.
+        case differs(AccessDifference)
         case failed(String)
     }
 
@@ -106,7 +109,7 @@ final class AccessChangeModel: Identifiable {
         isApplying = true
         defer { isApplying = false }
         report = nil
-        let result: Report
+        var result: Report
         do {
             guard try await send(change) else { return }
             result = .done
@@ -115,6 +118,10 @@ final class AccessChangeModel: Identifiable {
         }
         hasSent = true
         await prepare()
+        // A REVOKE that takes nothing back is no error on some servers.
+        if result == .done, let planner, let difference = change.difference(from: planner.access(to: change.request.place)) {
+            result = .differs(difference)
+        }
         report = result
     }
 }

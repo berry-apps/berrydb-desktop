@@ -104,7 +104,8 @@ extension PostgresDialect: AccountReading {
         )
         return AccessGrant(
             row.text("holder").map { AccountName($0) } ?? everyone, row.list("privileges"), on: object,
-            kind: row.flag("owned") ? .owned : .granted, isGrantable: row.flag("grantable")
+            kind: row.flag("owned") ? .owned : .granted, isGrantable: row.flag("grantable"),
+            grantor: row.text("grantor").map { AccountName($0) }
         )
     }
 
@@ -126,29 +127,31 @@ extension PostgresDialect: AccountReading {
     /// stands for the defaults, which give PUBLIC some rights
     /// (https://www.postgresql.org/docs/current/ddl-priv.html). Routines are
     /// listed only when someone changed theirs: by default PUBLIC may run
-    /// every one, and a list of them would hide the rest.
+    /// every one, and a list of them would hide the rest. `maker` is the
+    /// owner also for a column, which has none of its own.
     private static func objects(schema: String = "", relation: String = "", withRoutines: Bool = true) -> String {
         let routines = """
             UNION ALL
             SELECT 'routine', current_database(), n.nspname::text, p.proname::text,
-                   '(' || pg_get_function_identity_arguments(p.oid) || ')', p.proowner, p.proacl
+                   '(' || pg_get_function_identity_arguments(p.oid) || ')', p.proowner, p.proacl, p.proowner
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE p.proacl IS NOT NULL AND \(userSchemas)
             """
         return """
             SELECT 'database' AS level, d.datname AS db, NULL::text AS schema, NULL::text AS name, NULL::text AS col,
-                   d.datdba AS owner, coalesce(d.datacl, acldefault('d', d.datdba)) AS acl
+                   d.datdba AS owner, coalesce(d.datacl, acldefault('d', d.datdba)) AS acl, d.datdba AS maker
             FROM pg_database d WHERE \(relation.isEmpty ? "NOT d.datistemplate" : "d.datname = current_database()")
             UNION ALL
-            SELECT 'schema', current_database(), n.nspname::text, NULL, NULL, n.nspowner, coalesce(n.nspacl, acldefault('n', n.nspowner))
+            SELECT 'schema', current_database(), n.nspname::text, NULL, NULL, n.nspowner, coalesce(n.nspacl, acldefault('n', n.nspowner)),
+                   n.nspowner
             FROM pg_namespace n WHERE \(userSchemas) \(schema)
             UNION ALL
             SELECT 'table', current_database(), n.nspname::text, c.relname::text, NULL, c.relowner,
-                   coalesce(c.relacl, acldefault((CASE WHEN c.relkind = 'S' THEN 's' ELSE 'r' END)::"char", c.relowner))
+                   coalesce(c.relacl, acldefault((CASE WHEN c.relkind = 'S' THEN 's' ELSE 'r' END)::"char", c.relowner)), c.relowner
             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND \(userSchemas) \(schema) \(relation)
             UNION ALL
-            SELECT 'column', current_database(), n.nspname::text, c.relname::text, a.attname::text, NULL, a.attacl
+            SELECT 'column', current_database(), n.nspname::text, c.relname::text, a.attname::text, NULL, a.attacl, c.relowner
             FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE a.attacl IS NOT NULL AND NOT a.attisdropped AND \(userSchemas) \(schema) \(relation)
             \(withRoutines ? routines : "")
@@ -158,16 +161,20 @@ extension PostgresDialect: AccountReading {
     /// The owner's own entry is left out, since the owner can give any right
     /// taken from the object back
     /// (https://www.postgresql.org/docs/current/sql-grant.html#SQL-GRANT-NOTES).
+    /// The same privilege from two grantors is two rows, and each is taken
+    /// back by its own grantor
+    /// (https://www.postgresql.org/docs/current/sql-revoke.html#SQL-REVOKE-NOTES).
     private static func grants(on objects: String, where isHolder: String) -> String {
         """
         WITH o AS (\(objects))
         SELECT o.level, o.db, o.schema, o.name, o.col, h.rolname AS holder, false AS owned, x.is_grantable AS grantable,
-               string_agg(DISTINCT x.privilege_type, ',' ORDER BY x.privilege_type) AS privileges
+               string_agg(DISTINCT x.privilege_type, ',' ORDER BY x.privilege_type) AS privileges,
+               CASE WHEN x.grantor <> o.maker THEN pg_get_userbyid(x.grantor)::text END AS grantor
         FROM o CROSS JOIN LATERAL aclexplode(o.acl) x LEFT JOIN pg_roles h ON h.oid = x.grantee
         WHERE (x.grantee = 0 OR (\(isHolder))) AND x.grantee IS DISTINCT FROM o.owner
-        GROUP BY o.level, o.db, o.schema, o.name, o.col, h.rolname, x.is_grantable
+        GROUP BY o.level, o.db, o.schema, o.name, o.col, h.rolname, x.is_grantable, x.grantor, o.maker
         UNION ALL
-        SELECT o.level, o.db, o.schema, o.name, o.col, h.rolname, true, true, NULL
+        SELECT o.level, o.db, o.schema, o.name, o.col, h.rolname, true, true, NULL, NULL
         FROM o JOIN pg_roles h ON h.oid = o.owner WHERE \(isHolder)
         """
     }
@@ -177,7 +184,8 @@ extension PostgresDialect: AccountReading {
         """
         SELECT 'server', NULL, NULL, NULL, NULL, h.rolname, false, false,
                concat_ws(',', CASE WHEN h.rolcreaterole THEN 'CREATEROLE' END, CASE WHEN h.rolcreatedb THEN 'CREATEDB' END,
-                         CASE WHEN h.rolreplication THEN 'REPLICATION' END, CASE WHEN h.rolbypassrls THEN 'BYPASSRLS' END)
+                         CASE WHEN h.rolreplication THEN 'REPLICATION' END, CASE WHEN h.rolbypassrls THEN 'BYPASSRLS' END),
+               NULL
         FROM pg_roles h
         WHERE (h.rolcreaterole OR h.rolcreatedb OR h.rolreplication OR h.rolbypassrls) AND \(isHolder)
         """

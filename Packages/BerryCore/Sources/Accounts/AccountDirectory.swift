@@ -49,7 +49,7 @@ public struct AccountDirectory: Sendable {
         try await reading(session) { dialect, server in
             let resolver = try await self.resolver(dialect, server, listing)
             let grants = try await dialect.grants(to: resolver.holders(for: account.name), server, scope: listing.scope)
-            return resolver.access(of: account, grants: grants)
+            return resolver.access(of: account, grants: AccessGrant.withoutGrantors(grants))
         }
     }
 
@@ -57,7 +57,7 @@ public struct AccountDirectory: Sendable {
         try await reading(session) { dialect, server in
             let resolver = try await self.resolver(dialect, server, listing)
             let grants = try await dialect.grants(on: table, server, scope: listing.scope)
-            return resolver.access(to: Self.object(table, scope: listing.scope), grants: grants)
+            return resolver.access(to: Self.object(table, scope: listing.scope), grants: AccessGrant.withoutGrantors(grants))
         }
     }
 

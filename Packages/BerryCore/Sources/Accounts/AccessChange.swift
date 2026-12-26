@@ -68,8 +68,45 @@ public struct AccessChange: Sendable {
 
     public var canApply: Bool { proposal.refusal == nil && proposal.missing.isEmpty && !proposal.edits.isEmpty }
 
-    /// Something of the account's own is taken away.
-    public var takesAccess: Bool { proposal.edits.contains { !$0.takes.isEmpty || !$0.leaves.isEmpty } }
+    /// Something of the account's own is taken away, or may be.
+    public var takesAccess: Bool {
+        !proposal.doubtful.isEmpty || proposal.edits.contains { !$0.takes.isEmpty || !$0.leaves.isEmpty }
+    }
+
+    /// The ways to more than is wanted that are there afterwards, and those
+    /// of them that a statement names and may take away after all.
+    public var staying: (certain: [PlaceAccess.Source], doubtful: [PlaceAccess.Source]) {
+        let named = Set(proposal.doubtful.map(GrantKey.init))
+        let all = after.sources(beyond: wanted)
+        return (
+            all.filter { !named.contains(GrantKey($0.entry.grant)) }, all.filter { named.contains(GrantKey($0.entry.grant)) }
+        )
+    }
+
+    /// What `actual`, the access the server has once the change was made,
+    /// gives beyond what was said to stay, and what of the wanted access it
+    /// does not give although nothing was said. Nil when it is as forecast.
+    /// Compared by what can be done with each grant: the server can list the
+    /// same grant in other words.
+    public func difference(from actual: PlaceAccess) -> AccessDifference? {
+        struct Way: Hashable {
+            let holder: AccountName
+            let object: AccessObject
+        }
+        var expected: [Way: Set<AccessVerb>] = [:]
+        for source in staying.certain {
+            let grant = source.entry.grant
+            expected[Way(holder: grant.holder, object: grant.object), default: []].formUnion(source.verbs)
+        }
+        let kept = actual.sources(beyond: wanted).filter { source in
+            let grant = source.entry.grant
+            let said = expected[Way(holder: grant.holder, object: grant.object)] ?? []
+            return !source.verbs.subtracting(wanted).isSubset(of: said)
+        }
+        let lacking = actual.lacking(wanted).subtracting(after.lacking(wanted))
+        guard !kept.isEmpty || !lacking.isEmpty else { return nil }
+        return AccessDifference(kept: kept, lacking: lacking)
+    }
 
     /// What may be done afterwards by this request.
     public var wanted: Set<AccessVerb> { Self.wanted(request.preset) }
@@ -99,20 +136,36 @@ public struct AccessChange: Sendable {
     }
 }
 
+/// How the access that a change led to differs from its forecast.
+public struct AccessDifference: Sendable, Equatable {
+    public let kept: [PlaceAccess.Source]
+    public let lacking: Set<AccessVerb>
+}
+
+/// What tells the grants of one privilege apart.
+private struct GrantKey: Hashable {
+    let holder: AccountName
+    let object: AccessObject
+    let kind: AccessGrant.Kind
+    let grantor: AccountName?
+
+    init(_ grant: AccessGrant) {
+        holder = grant.holder
+        object = grant.object
+        kind = grant.kind
+        grantor = grant.grantor
+    }
+}
+
 extension AccessChangeBasis {
     /// The facts after `edit`.
     func applying(_ edit: AccessEdit) -> AccessChangeBasis {
-        struct Key: Hashable {
-            let holder: AccountName
-            let object: AccessObject
-            let kind: AccessGrant.Kind
-        }
         var changed = self
         if !edit.takes.isEmpty {
-            var taken: [Key: Set<String>] = [:]
-            for grant in edit.takes { taken[Key(holder: grant.holder, object: grant.object, kind: grant.kind), default: []].formUnion(grant.privileges) }
+            var taken: [GrantKey: Set<String>] = [:]
+            for grant in edit.takes { taken[GrantKey(grant), default: []].formUnion(grant.privileges) }
             changed.grants = grants.compactMap { grant in
-                guard let words = taken[Key(holder: grant.holder, object: grant.object, kind: grant.kind)] else { return grant }
+                guard let words = taken[GrantKey(grant)] else { return grant }
                 var rest = grant
                 rest.privileges.removeAll(where: words.contains)
                 return rest.privileges.isEmpty ? nil : rest

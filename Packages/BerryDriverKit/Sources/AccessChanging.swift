@@ -31,7 +31,7 @@ public struct AccessEdit: Sendable, Hashable {
     public var sql: String
     public var gives: [AccessGrant]
     /// Privileges and denials that are gone afterwards. Compared by holder,
-    /// object and kind.
+    /// object, kind and grantor.
     public var takes: [AccessGrant]
     public var joins: [RoleMembership]
     public var leaves: [RoleMembership]
@@ -85,10 +85,13 @@ public struct AccessChangeFacts: Sendable {
         /// The reader may give and take the right to read it, and to change it.
         public var isReadGrantable: Bool
         public var isWriteGrantable: Bool
+        /// A REVOKE of the reader is one of the owner, and of no other role.
+        public var revokesAsOwner: Bool
 
+        /// `revokesAsOwner` is `ownerIsReader` where it is left out.
         public init(
             schema: String, name: String, isSequence: Bool = false, owner: AccountName, ownerIsReader: Bool = true,
-            isReadGrantable: Bool = true, isWriteGrantable: Bool = true
+            isReadGrantable: Bool = true, isWriteGrantable: Bool = true, revokesAsOwner: Bool? = nil
         ) {
             self.schema = schema
             self.name = name
@@ -97,6 +100,7 @@ public struct AccessChangeFacts: Sendable {
             self.ownerIsReader = ownerIsReader
             self.isReadGrantable = isReadGrantable
             self.isWriteGrantable = isWriteGrantable
+            self.revokesAsOwner = revokesAsOwner ?? ownerIsReader
         }
     }
 
@@ -109,15 +113,20 @@ public struct AccessChangeFacts: Sendable {
     public var unknown: Set<String>
     public var relations: [Relation]
     public var later: [LaterGrant]
+    /// The databases and schemas where a REVOKE of the reader is one of the
+    /// owner. On SQL Server the database, where the reader is `dbo`.
+    public var ownedPlaces: Set<AccessObject>
 
     public init(
-        places: [AccessObject], passable: [AccessGrant] = [], unknown: Set<String> = [], relations: [Relation] = [], later: [LaterGrant] = []
+        places: [AccessObject], passable: [AccessGrant] = [], unknown: Set<String> = [], relations: [Relation] = [], later: [LaterGrant] = [],
+        ownedPlaces: Set<AccessObject> = []
     ) {
         self.places = places
         self.passable = passable
         self.unknown = unknown
         self.relations = relations
         self.later = later
+        self.ownedPlaces = ownedPlaces
     }
 }
 
@@ -157,6 +166,10 @@ public struct AccessProposal: Sendable {
     public var refusal: Refusal?
     /// The privileges the reader lacks for the change, in the engine's words.
     public var missing: [String] = []
+    /// Privileges that a statement names and perhaps leaves, because the
+    /// engine takes back what one role granted and it is not known which one
+    /// it takes the reader for.
+    public var doubtful: [AccessGrant] = []
     /// The objects the reader has no right to grant on, by their owner. The
     /// statements leave them out.
     public var leftOut: [AccountName: Int] = [:]
