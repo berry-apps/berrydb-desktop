@@ -331,6 +331,7 @@ struct MySQLDialectTests {
     }
 
     @Test func theOtherMomentWithTheSameTimeIsAShiftAway() {
+        let dialect = MySQLDialect()
         let sql = dialect.countOfSameTime(as: "'2024-10-27 02:30:00'")
         #expect(sql.hasPrefix("(SELECT COUNT(*) FROM (SELECT CAST('2024-10-27 02:30:00' AS DATETIME(6)) AS moment) AS shown WHERE moment IN ("))
         #expect(sql.contains("FROM_UNIXTIME(UNIX_TIMESTAMP(moment) - 3600), FROM_UNIXTIME(UNIX_TIMESTAMP(moment) + 3600)"))
