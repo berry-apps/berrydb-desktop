@@ -3055,6 +3055,7 @@
 "The open transaction was not run." = "The open transaction was not run.";
 "The server's answer does not say whether a transaction is still open. DISCARD ends one. Until then only commands that read run here." = "The server's answer does not say whether a transaction is still open. DISCARD ends one. Until then only commands that read run here.";
 "The server's answer does not say which database is chosen. SELECT with a number chooses one. Until then only commands that read run here." = "The server's answer does not say which database is chosen. SELECT with a number chooses one. Until then only commands that read run here.";
+"SELECT waits for EXEC, and only then the server says whether it takes the number. If it does not, the commands behind it run on database %lld. Choose the database before MULTI." = "SELECT waits for EXEC, and only then the server says whether it takes the number. If it does not, the commands behind it run on database %lld. Choose the database before MULTI.";
 "Not run: the line was meant for %@ and the console is at %@." = "Not run: the line was meant for %@ and the console is at %@.";
 "Whether the transaction was carried out is not known." = "Whether the transaction was carried out is not known.";
 "AUTH had signed in as %@. The new connection is signed in as the settings of the connection say." = "AUTH had signed in as %@. The new connection is signed in as the settings of the connection say.";

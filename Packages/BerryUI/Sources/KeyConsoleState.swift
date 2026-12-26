@@ -25,7 +25,8 @@ struct KeyConsoleState: Equatable {
     var isKnown: Bool { isDatabaseKnown && isTransactionKnown }
 
     /// The database a waiting SELECT will choose for the commands behind it,
-    /// unless the server refuses the number, which only EXEC tells.
+    /// unless the server refuses the number. It does that at EXEC and then
+    /// runs those commands on the database chosen before.
     private var queuedDatabase: String? {
         queued?.last { $0.info?.name == "SELECT" }?.arguments.last?.display
     }
@@ -50,11 +51,14 @@ struct KeyConsoleState: Equatable {
         return L("The server's answer does not say which database is chosen. SELECT with a number chooses one. Until then only commands that read run here.")
     }
 
-    /// Whether `command` has to wait until the state is known.
-    func holdsBack(_ command: KeyValueCommand) -> Bool {
+    /// Why `command` has to wait until it is known where it would run; nil
+    /// when it does not. A read harms no database.
+    func obstacle(to command: KeyValueCommand) -> String? {
         let name = command.info?.name ?? ""
-        guard !isKnown, name != "SELECT", name != "DISCARD" else { return false }
-        return command.operation.effect != .read
+        guard name != "SELECT", name != "DISCARD", command.operation.effect != .read else { return nil }
+        if let unknown { return unknown }
+        guard queuedDatabase != nil, name != "EXEC" else { return nil }
+        return L("SELECT waits for EXEC, and only then the server says whether it takes the number. If it does not, the commands behind it run on database \(database). Choose the database before MULTI.")
     }
 
     // MARK: Following
@@ -166,12 +170,12 @@ struct KeyCommandStep {
 
 extension KeyConsoleState {
     /// Where each of `commands` runs when the ones before it go well. Stops at
-    /// one that has to wait until the state is known.
+    /// one that has to wait.
     func steps(for commands: [KeyValueCommand]) throws(KeyConsoleModel.Refusal) -> [KeyCommandStep] {
         var planned = self
         var steps: [KeyCommandStep] = []
         for command in commands {
-            if planned.holdsBack(command), let unknown = planned.unknown { throw KeyConsoleModel.Refusal(message: unknown) }
+            if let obstacle = planned.obstacle(to: command) { throw KeyConsoleModel.Refusal(message: obstacle) }
             let waiting: [KeyValueCommand]? = planned.isTransactionKnown ? planned.queued ?? [] : nil
             steps.append(KeyCommandStep(command: command, prompt: planned.prompt, waiting: waiting))
             planned.follow(command, planned.answerWhenAllIsWell(to: command))

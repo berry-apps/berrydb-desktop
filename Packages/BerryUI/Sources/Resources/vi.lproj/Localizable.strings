@@ -3055,6 +3055,7 @@
 "The open transaction was not run." = "Giao dịch đang mở chưa được chạy.";
 "The server's answer does not say whether a transaction is still open. DISCARD ends one. Until then only commands that read run here." = "Câu trả lời của máy chủ không cho biết giao dịch còn mở hay không. DISCARD kết thúc giao dịch. Từ giờ đến lúc đó chỉ lệnh đọc chạy được ở đây.";
 "The server's answer does not say which database is chosen. SELECT with a number chooses one. Until then only commands that read run here." = "Câu trả lời của máy chủ không cho biết đang ở cơ sở dữ liệu nào. SELECT kèm một số sẽ chọn lại. Từ giờ đến lúc đó chỉ lệnh đọc chạy được ở đây.";
+"SELECT waits for EXEC, and only then the server says whether it takes the number. If it does not, the commands behind it run on database %lld. Choose the database before MULTI." = "SELECT đang chờ EXEC, và đến lúc đó máy chủ mới cho biết có nhận số này không. Nếu không, các lệnh phía sau chạy trên cơ sở dữ liệu %lld. Hãy chọn cơ sở dữ liệu trước MULTI.";
 "Not run: the line was meant for %@ and the console is at %@." = "Chưa chạy: dòng này dành cho %@ còn bảng lệnh đang ở %@.";
 "Whether the transaction was carried out is not known." = "Không biết giao dịch đã được thực hiện hay chưa.";
 "AUTH had signed in as %@. The new connection is signed in as the settings of the connection say." = "AUTH đã đăng nhập bằng %@. Kết nối mới đăng nhập theo cài đặt của kết nối.";

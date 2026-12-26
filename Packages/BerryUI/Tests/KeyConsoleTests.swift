@@ -247,6 +247,31 @@ struct KeyConsoleTests {
         await run("FLUSHDB", in: console)
         #expect(prompter.prompts.last?.operations.map(\.display) == ["DB 0> FLUSHDB"])
         #expect(server.sent.last == "FLUSHDB")
+        let sent = server.sent
+        await run("MULTI\nSELECT 5\nFLUSHDB\nEXEC", in: console)
+        #expect(console.problem != nil)
+        #expect(server.sent == sent, "not even MULTI was sent")
+    }
+
+    /// The server can close the connection while nobody types.
+    @Test func afterALostConnectionTheNextOneIsOnTheNamedDatabase() async {
+        let prompter = GateTestPrompter(.approve)
+        let console = makeConsole(prompter)
+        await run("SELECT 3", in: console)
+        server.fail("FLUSHDB", KeyValueConnectionError.lost)
+        await run("FLUSHDB", in: console)
+        #expect(server.sent == ["SELECT 3", "FLUSHDB"], "it is not repeated")
+        #expect(console.state.prompt == "DB 3>")
+        server.answer("FLUSHDB", .status("OK"))
+        server.failOpening(KeyValueServerError(message: "ERR DB index is out of range"))
+        await run("FLUSHDB", in: console)
+        #expect(server.sent.count == 2, "nothing runs where the number was refused")
+        #expect(console.entries.last?.outcome == .failed("ERR DB index is out of range"))
+        server.failOpening(nil)
+        await run("FLUSHDB", in: console)
+        #expect(server.opened == [0, 3])
+        #expect(server.sent.last == "FLUSHDB")
+        #expect(prompter.prompts.flatMap(\.operations).map(\.display) == Array(repeating: "DB 3> FLUSHDB", count: 3))
     }
 
     @Test func nothingIsWrittenWhileTheStateIsNotKnown() async {
@@ -495,9 +520,22 @@ struct KeyConsoleStateTests {
     }
 
     @Test func eachLineIsPlannedForItsDatabase() throws {
-        let commands = ["SELECT 3", "MULTI", "SELECT 5", "DEL k", "EXEC", "FLUSHDB"].map { command($0) }
+        let commands = ["SELECT 3", "MULTI", "SELECT 5", "GET k", "EXEC", "FLUSHDB"].map { command($0) }
         let steps = try KeyConsoleState(database: 0).steps(for: commands)
         #expect(steps.map(\.prompt) == ["DB 0>", "DB 3>", "DB 3 MULTI>", "DB 3→5 MULTI>", "DB 3→5 MULTI>", "DB 5>"])
         #expect(steps.last?.operation.display == "DB 5> FLUSHDB")
+    }
+
+    /// The server refuses the number of a waiting SELECT only at EXEC and then
+    /// runs what is behind it where the connection was.
+    @Test(arguments: ["FLUSHDB", "DEL k", "FROB"])
+    func nothingIsWrittenBehindASelectThatWaits(_ line: String) throws {
+        let state = waiting("SET k v", "SELECT 99")
+        #expect(state.obstacle(to: command(line)) != nil)
+        #expect(throws: KeyConsoleModel.Refusal.self) { _ = try state.steps(for: [command(line)]) }
+        for other in ["GET k", "SELECT 3", "DISCARD", "EXEC"] {
+            #expect(state.obstacle(to: command(other)) == nil, "\(other)")
+        }
+        #expect(waiting("SET k v").obstacle(to: command(line)) == nil)
     }
 }
