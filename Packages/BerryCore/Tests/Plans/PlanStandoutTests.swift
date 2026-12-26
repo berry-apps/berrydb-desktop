@@ -188,4 +188,9 @@ struct PlanStandoutTests {
         #expect(!isPlan(.json("[]"), #"SELECT x AS "QUERY PLAN" FROM t"#))
         #expect(!isPlan(.json("[]"), "EXPLAIN (FORMAT JSON) SELECT 1", .mysql))
     }
+
+    @Test func aParameterIsFoundOutsideOfTexts() {
+        #expect(PlanReader.parameter(in: "SELECT * FROM t WHERE id = $1 AND b = $2") == "$1")
+        #expect(PlanReader.parameter(in: "SELECT '$1', $$ $1 $$, $tag$ $2 $tag$ -- $3") == nil)
+    }
 }

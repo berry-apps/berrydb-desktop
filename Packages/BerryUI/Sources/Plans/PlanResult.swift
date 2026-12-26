@@ -14,6 +14,8 @@ struct PlanResult {
     /// The row limit that running the statement would add and the plan does
     /// not have.
     let missingRowLimit: Int?
+    /// A `$1` in the statement, for which PostgreSQL needs a value to plan it.
+    let parameter: String?
     /// The statement has parameters, and the plan is not the one for their
     /// values: SQL Server plans no statement with values apart from it.
     let isForAnyValue: Bool
@@ -43,17 +45,22 @@ struct PlanResult {
         self.requestedAt = requestedAt
         isExplain = PlanReader.isExplain(statement, driver: session.config.driver)
         canHavePlan = SQLExplain.opensPlannedStatement(statement, driver: session.config.driver)
+        parameter = session.config.driver == .postgres ? PlanReader.parameter(in: statement) : nil
         isForAnyValue = session.config.driver == .sqlserver
             && !StatementParameters.uses(in: statement, driver: .sqlserver).isEmpty
     }
 
     /// Advice above the reason why there is no plan, when there is some.
     func failureTitle(for message: String) -> String? {
+        // A connection that was lost says nothing about the parameter. The
+        // word is much the same in most languages a server answers in.
+        let folded = message.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        if let parameter, folded.contains("param") {
+            return L("This statement has parameters such as \(parameter). Replace them with values to see its plan.")
+        }
         // PostgreSQL 16 and 19 call `EXPLAIN VACUUM` a syntax error. A first
         // word that is misspelled looks the same from here, so the title
-        // holds for both. The word is much the same in most languages a
-        // server answers in.
-        let folded = message.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        // holds for both.
         if !isExplain, !canHavePlan, folded.contains("syntax") {
             return L("Only statements such as SELECT, INSERT, UPDATE and DELETE have a plan.")
         }

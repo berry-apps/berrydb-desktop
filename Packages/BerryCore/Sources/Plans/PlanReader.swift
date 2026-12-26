@@ -186,4 +186,16 @@ public enum PlanReader {
         guard let first = SQLLexer.lex(statement, driver: driver).statements.first?.tokens.first else { return false }
         return first.text(in: statement).uppercased() == "EXPLAIN"
     }
+
+    /// The first `$1` or the like in a statement for PostgreSQL. A statement
+    /// from a log or from the code of an app can have them, and without their
+    /// values there is no plan.
+    public static func parameter(in statement: String) -> String? {
+        let tokens = SQLLexer.lex(statement, driver: .postgres).statements.flatMap(\.tokens)
+        for (sign, number) in zip(tokens, tokens.dropFirst())
+        where sign.kind == .punctuation("$") && number.kind == .number && sign.range.upperBound == number.range.lowerBound {
+            return "$" + number.text(in: statement)
+        }
+        return nil
+    }
 }

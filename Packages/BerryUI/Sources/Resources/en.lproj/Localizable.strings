@@ -1672,6 +1672,7 @@
 "Estimated runs" = "Estimated runs";
 "Cost with the steps below" = "Cost with the steps below";
 "Cost with the steps below, each run" = "Cost with the steps below, each run";
+"This statement has parameters such as %@. Replace them with values to see its plan." = "This statement has parameters such as %@. Replace them with values to see its plan.";
 "Works a value out once, before it is needed." = "Works a value out once, before it is needed.";
 "Builds %@, which other steps read." = "Builds %@, which other steps read.";
 "Works out part of an expression of the step above." = "Works out part of an expression of the step above.";

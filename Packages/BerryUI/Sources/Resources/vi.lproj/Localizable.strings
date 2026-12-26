@@ -1672,6 +1672,7 @@
 "Estimated runs" = "Số lần chạy ước tính";
 "Cost with the steps below" = "Chi phí, gồm các bước dưới";
 "Cost with the steps below, each run" = "Chi phí mỗi lần, gồm các bước dưới";
+"This statement has parameters such as %@. Replace them with values to see its plan." = "Câu lệnh này có tham số như %@. Thay bằng giá trị cụ thể để xem kế hoạch.";
 "Works a value out once, before it is needed." = "Tính một giá trị một lần, trước khi cần tới.";
 "Builds %@, which other steps read." = "Tạo %@ cho các bước khác đọc.";
 "Works out part of an expression of the step above." = "Tính một phần biểu thức của bước bên trên.";
