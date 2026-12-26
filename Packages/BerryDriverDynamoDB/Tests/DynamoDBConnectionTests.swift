@@ -357,13 +357,13 @@ extension DynamoDBConnectionTests {
         #expect(Self.targets(calls) == ["ExecuteStatement"])
     }
 
-    private static let music: [String: Any] = ["Table": [
+    private static var music: [String: Any] { ["Table": [
         "TableName": "Music",
         "KeySchema": [["AttributeName": "Artist", "KeyType": "HASH"], ["AttributeName": "Song", "KeyType": "RANGE"]],
         "AttributeDefinitions": [
             ["AttributeName": "Artist", "AttributeType": "S"], ["AttributeName": "Song", "AttributeType": "S"],
         ],
-    ]]
+    ]] }
 
     /// A lookup by key stays one: it is a Query, on every page.
     @Test func aDeniedFilterOnTheKeyIsAQueryAndSoIsItsNextPage() async throws {
