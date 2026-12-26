@@ -137,6 +137,44 @@ struct SchemaChangeOriginTests {
         #expect(added(.postgres, "ALTER TABLE \"Orders\" ADD note text", ranIn: "shop", schema: "public") == "not found")
     }
 
+    /// The server finds a temporary table before the recorded one.
+    @Test func aTemporaryTableOfTheSameNameLeavesADoubt() {
+        func found(_ driver: DriverID, _ schema: String?, _ first: String, _ add: String) -> String {
+            origin(noteAdded, schema: schema, in: history(driver, [(first, "shop", .saved), (add, "shop", .saved)]))
+        }
+        let (own, other) = ("CREATE TEMPORARY TABLE orders (id int)", "CREATE TEMPORARY TABLE bills (id int)")
+        #expect(found(.postgres, "public", own, "ALTER TABLE orders ADD note text") == "possibly 2")
+        #expect(found(.postgres, "public", other, "ALTER TABLE orders ADD note text") == "made 2")
+        #expect(found(.postgres, "public", own, "ALTER TABLE public.orders ADD note text") == "made 2")
+        #expect(found(.mysql, "shop", own, "ALTER TABLE shop.orders ADD note text") == "possibly 2")
+        #expect(found(.sqlite, nil, own, "ALTER TABLE orders ADD note text") == "possibly 2")
+        #expect(found(.postgres, "public", "ALTER TABLE orders ADD note text", own) == "made 1")
+    }
+
+    /// Another database of the server can have a schema of the same name.
+    @Test func aDroppedSchemaCountsInItsOwnDatabase() {
+        func found(ranIn database: String?, recorded: String? = "shop") -> String {
+            let table = SchemaObjectKey(database: "sales", name: "orders", kind: "table")
+            let origins = history(.postgres, database: recorded, [("DROP SCHEMA sales", database, .saved)])
+            return text(origins.parts(of: SchemaChangeGroup(id: table, change: .removed)).first?.origin)
+        }
+        #expect(found(ranIn: "shop") == "possibly 1")
+        #expect(found(ranIn: "shop_test") == "not found")
+        #expect(found(ranIn: nil) == "possibly 1" && found(ranIn: "shop", recorded: nil) == "possibly 1")
+        let add = "ALTER TABLE public.orders ADD COLUMN note text"
+        #expect(origin(noteAdded, in: history(.postgres, database: nil, [(add, "shop", .saved)])) == "possibly 1")
+    }
+
+    /// The new table of the name can be by another hand, but the old one is
+    /// gone by this one.
+    @Test func whatFreedTheNameOfATableCanBeBehindItsRows() {
+        for sql in ["ALTER TABLE public.orders RENAME TO orders_old", "DROP TABLE public.orders"] {
+            #expect(origin(noteAdded, in: history(.postgres, [(sql, "shop", .saved)])) == "possibly 1", "\(sql)")
+            let other = sql.replacingOccurrences(of: "public", with: "archive")
+            #expect(origin(noteAdded, in: history(.postgres, [(other, "shop", .saved)])) == "not found", "\(other)")
+        }
+    }
+
     /// The form in which the table designer renames on SQL Server.
     @Test func aRenameByAProcedureIsLinked() {
         let sql = "EXEC sp_rename N'[dbo].[orders].[remark]', N'note', N'COLUMN'"

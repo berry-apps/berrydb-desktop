@@ -51,6 +51,9 @@ public enum SchemaStatement {
 
     public enum Action: Hashable, Sendable {
         case created, dropped
+        /// A table or view of the session alone, which is not recorded. A name
+        /// without a schema means it from then on.
+        case temporaryCreated
         /// The object has another name from then on, which names it wherever
         /// others refer to it.
         case renamed(to: Name)
@@ -385,8 +388,12 @@ private struct Reader {
             addUnread()
             return .plain
         }
-        // A temporary object is not among those whose changes are recorded.
-        if !words.isDisjoint(with: ["TEMP", "TEMPORARY"]) { return .plain }
+        if !words.isDisjoint(with: ["TEMP", "TEMPORARY"]) {
+            guard kind == "TABLE" || kind == "VIEW" else { return .plain }
+            let isCertain = !takeCondition()
+            if let name = qualifiedName() { add(name, .temporaryCreated, isCertain: isCertain) }
+            return .plain
+        }
         switch kind {
         case "TABLE", "VIEW":
             let isCertain = !takeCondition()
@@ -594,11 +601,11 @@ private struct Reader {
         // INSERT INTO after a WITH.
         guard !tokens.contains(where: { $0.kind == .word && ["INSERT", "MERGE"].contains($0.text(in: text).uppercased()) }) else { return }
         index = into + 1
-        guard keyword() != "TEMP", keyword() != "TEMPORARY" else { return }
+        let isTemporary = driver == .postgres && (take("TEMP") || take("TEMPORARY"))
         _ = take("UNLOGGED")
         _ = take("TABLE")
         guard let name = qualifiedName() else { return addUnread() }
-        add(name, .created)
+        add(name, isTemporary ? .temporaryCreated : .created)
     }
 
     // MARK: Clauses of ALTER TABLE

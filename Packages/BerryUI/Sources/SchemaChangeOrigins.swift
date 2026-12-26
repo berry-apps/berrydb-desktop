@@ -39,6 +39,7 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         let sql: String
         let at: Date
         let database: String?
+        let session: UUID?
         /// Whether it is known to have been carried out and saved. One that
         /// was stopped or failed is not, also when its transaction was saved.
         let isSaved: Bool
@@ -50,6 +51,7 @@ struct SchemaChangeOrigins: Equatable, Sendable {
             sql = entry.sql
             at = entry.startedAt
             database = entry.databaseName
+            session = entry.sessionID
             isSaved = entry.status == ExecutedStatement.Status.success.rawValue && entry.transactionState == .saved
             let hasFailed = entry.status == ExecutedStatement.Status.failed.rawValue && !entry.hasUnknownEnd
             changes = hasFailed
@@ -185,12 +187,29 @@ struct SchemaChangeOrigins: Equatable, Sendable {
     private func match(
         _ change: SchemaStatement.Change, of statement: Statement, with item: Item, in object: SchemaObjectKey
     ) -> Fit? {
-        if change.action == .unread { return .unclear }
+        switch change.action {
+        case .unread: return .unclear
+        case .temporaryCreated: return nil
+        default: break
+        }
         guard let place = matchTarget(change.target, ranIn: statement.database, with: object) else {
             return matchElsewhere(change, of: statement, with: item, in: object)
         }
         guard let action = matchAction(change.action, with: item) else { return nil }
-        return change.isCertain ? min(place, action) : min(.possible, action)
+        let isCertain = change.isCertain && !isHidden(change.target, from: statement)
+        return isCertain ? min(place, action) : min(.possible, action)
+    }
+
+    /// Whether the session had a temporary object of the name by then, which
+    /// the server finds before the recorded one. It can be gone again.
+    private func isHidden(_ target: SchemaStatement.Target, from statement: Statement) -> Bool {
+        guard case .object(let written) = target, written.schema == nil || place.driver == .mysql else { return false }
+        return statements.contains { other in
+            other.session == statement.session && other.at <= statement.at && other.changes.contains { change in
+                guard change.action == .temporaryCreated, case .object(let made) = change.target else { return false }
+                return same(made.name, written.name) != nil
+            }
+        }
     }
 
     /// What a statement about one object does to another one, which it does
@@ -281,7 +300,8 @@ struct SchemaChangeOrigins: Equatable, Sendable {
             guard let schema else { return .possible }
             return object.database.flatMap { same(schema, $0) }.map { min($0, place) }
         case .schema(let name):
-            return object.database.flatMap { same(name, $0) }
+            guard let place = matchDatabase(database) else { return nil }
+            return object.database.flatMap { same(name, $0) }.map { min($0, place) }
         case .anything:
             return .possible
         case .object(let written):
@@ -292,8 +312,10 @@ struct SchemaChangeOrigins: Equatable, Sendable {
     }
 
     private func matchDatabase(_ database: String?) -> Fit? {
-        guard !isSQLite, let own = place.database else { return .exact }
-        return database.map { same($0, own) } ?? .possible
+        // MySQL has no level above the schema, and SQLite none above the file.
+        if isSQLite || place.driver == .mysql { return .exact }
+        guard let own = place.database, let database else { return .possible }
+        return same(database, own)
     }
 
     private func matchSchema(of written: SchemaStatement.Name, ranIn database: String?, with object: SchemaObjectKey) -> Fit? {
@@ -331,9 +353,9 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         case .row(let changed): row = changed
         }
         switch action {
-        // What dropped and created the object again can have done all of it.
-        case .created: return .possible
-        case .dropped, .renamed: return nil
+        // What dropped or renamed the object and created another of its name
+        // did all of it together, and each can be by another hand.
+        case .created, .dropped, .renamed: return .possible
         // The type of a column can also follow the table that a view reads.
         case .redefined: return row.kind == .changed && row.subject != .viewQuery ? .possible : .exact
         case .droppedWithDependents:

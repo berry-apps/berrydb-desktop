@@ -33,6 +33,7 @@ struct SchemaStatementTests {
     private func text(_ action: Action) -> String {
         switch action {
         case .created: "created"
+        case .temporaryCreated: "temporary"
         case .dropped: "dropped"
         case .redefined: "redefined"
         case .renamed(let new): "renamed to \([new.catalog, new.schema, new.name].compactMap { $0 }.joined(separator: "."))"
@@ -95,8 +96,9 @@ struct SchemaStatementTests {
         ("CREATE MATERIALIZED VIEW v AS SELECT 1", ["v: created"]),
         ("DROP TABLE a, shop.b CASCADE", ["in any: dependents?", "a: dropped", "shop.b: dropped"]),
         ("DROP SCHEMA shop CASCADE", ["in any: dependents?", "schema shop: dropped?"]),
-        ("CREATE TEMP TABLE t (id int)", []),
+        ("CREATE TEMP TABLE t (id int)", ["t: temporary"]),
         ("SELECT * INTO copy FROM orders", ["copy: created"]),
+        ("SELECT * INTO TEMP copy FROM orders", ["copy: temporary"]),
         ("CREATE FUNCTION f() RETURNS void LANGUAGE sql AS 'ALTER TABLE t ADD c int'", []),
         ("CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'; ALTER TABLE t ADD c int", ["t: column c added"]),
         ("DO $$ BEGIN ALTER TABLE t ADD c int; END $$", ["unread"]),
@@ -154,6 +156,7 @@ struct SchemaStatementTests {
         ("CREATE DEFINER=`root`@`%` SQL SECURITY INVOKER VIEW v AS SELECT 1", ["v: created"]),
         ("ALTER ALGORITHM=MERGE VIEW v AS SELECT 2", ["v: redefined"]),
         ("DROP INDEX i ON orders", ["orders: index i dropped"]),
+        ("CREATE TEMPORARY TABLE IF NOT EXISTS t (a int)", ["t: temporary?"]),
         ("ALTER TABLE t ADD c int /*!80000 INVISIBLE */", ["t: column c added?"]),
         ("CREATE TRIGGER g BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1", []),
     ])
@@ -246,7 +249,7 @@ struct SchemaStatementTests {
             "REPLACE INTO t VALUES (1)", "SHOW CREATE TABLE t", "DO SLEEP(1)", "OPTIMIZE TABLE t", "LOAD DATA INFILE 'x' INTO TABLE t",
             "ALTER TABLE t AUTO_INCREMENT = 5, ROW_FORMAT = DYNAMIC, COMMENT = 'x', ALGORITHM = INPLACE, LOCK = NONE",
             "ALTER TABLE t ADD PARTITION (PARTITION p VALUES LESS THAN (5)), DROP PARTITION q", "CREATE DATABASE other",
-            "RENAME USER a TO b", "CREATE TEMPORARY TABLE t (a int)", "DROP TEMPORARY TABLE t",
+            "RENAME USER a TO b", "DROP TEMPORARY TABLE t",
             "CREATE PROCEDURE p() BEGIN ALTER TABLE t ADD c int; END",
         ]),
         (.sqlserver, [
