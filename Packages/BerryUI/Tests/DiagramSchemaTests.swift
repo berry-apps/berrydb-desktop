@@ -417,6 +417,8 @@ struct DiagramSchemaTests {
             shop.workspace.disconnect()
             try FileManager.default.copyItem(atPath: file, toPath: file + ".copy")
             profile.filePath = file + ".copy"
+            // As the connection window does: the bookmark opens the first file.
+            profile.fileBookmark = nil
             shop.workspace.save(profile: profile, secrets: ConnectionSecrets())
             await shop.workspace.connect(profile: profile)
             #expect(edits.tables.map(\.isRemoved) == [true])
