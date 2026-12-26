@@ -26,6 +26,13 @@ struct WriteFailureMessageTests {
         )
     }
 
+    @Test func saysThatTheServerDidNotConfirm() throws {
+        let error = UnconfirmedApplyError(cause: refused, total: 2)
+        let lines = writeFailureMessage(error, bundle: try vietnamese()).components(separatedBy: "\n")
+        #expect(lines.count == 2 && lines[0].contains("Duplicate column") && lines[0].contains("không xác nhận"))
+        #expect(lines[1].contains("Không rõ"))
+    }
+
     @Test func namesTheStatementsThatStayApplied() throws {
         let error = partial(applied: ["ALTER TABLE t\n  ADD a INT"], total: 3)
 

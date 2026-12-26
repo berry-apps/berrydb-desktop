@@ -55,7 +55,8 @@ final class SchemaTableForm {
     @ObservationIgnored private let onMade: (UUID) -> Void
 
     init(
-        _ design: TableDesign, in edits: SchemaEdits, isNew: Bool, schemas: [String] = [], listed: Set<TableRef> = [], onMade: @escaping (UUID) -> Void = { _ in }
+        _ design: TableDesign, in edits: SchemaEdits, isNew: Bool, schemas: [String] = [], listed: Set<TableRef> = [],
+        onMade: @escaping (UUID) -> Void = { _ in }
     ) {
         self.design = design
         self.edits = edits
@@ -442,7 +443,11 @@ extension WorkspaceViewModel {
         }
         // Somebody can have gone on in a designer meanwhile.
         guard edits.allowsReview(of: edits.tables) else { return }
-        if let message = await takenNameReason(in: edits) ?? unsavedGridReason(in: edits) {
+        if let message = await takenNameReason(in: edits) {
+            edits.failure = message
+            return
+        }
+        if let message = unsavedGridReason(in: edits) {
             edits.failure = message
             return
         }
