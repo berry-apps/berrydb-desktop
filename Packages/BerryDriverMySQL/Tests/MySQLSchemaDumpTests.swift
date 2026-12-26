@@ -48,6 +48,18 @@ struct MySQLSchemaDumpTests {
         #expect(unknown.opening.allSatisfy { $0.hasPrefix("-- ") && $0.contains("CST") } && unknown.closing.isEmpty)
     }
 
+    /// The time zone of the session can change between two tables, so it is
+    /// asked in the statement that reads the values.
+    @Test func eachTimestampIsConvertedByTheZoneOfItsStatement() {
+        let timestamp = MySQLIntrospector.selected("`at`", type: "timestamp")
+        #expect(timestamp.contains("@@SESSION.time_zone = '+00:00'") && timestamp.contains("UNIX_TIMESTAMP(`at`)"))
+        #expect(timestamp.hasSuffix(" AS `at`"))
+        for type in ["date", "datetime", "time", "year"] {
+            #expect(MySQLIntrospector.selected("`at`", type: type) == "CAST(`at` AS CHAR) AS `at`")
+        }
+        #expect(MySQLIntrospector.selected("`n`", type: "int") == "`n`")
+    }
+
     /// A zero date is no time, and what is in a comment is no default.
     @Test(arguments: [
         ("`at` timestamp NOT NULL DEFAULT '2020-01-01 10:00:00'", "2020-01-01 10:00:00"),
