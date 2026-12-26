@@ -190,14 +190,17 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             ORDER BY c.column_id
             """
         )
+        let hasVectors = columnRows.contains { $0.text(1) == Self.vector }
+        let vectors = try await hasVectors ? vectorTypes("c.object_id = OBJECT_ID(\(qualifiedLiteral))") : [:]
         let columns: [ColumnInfo] = columnRows.compactMap { row in
             guard case .text(let name) = row[0], case .text(let type) = row[1] else { return nil }
+            let vector = vectors.values.first?[name]
             let nullable: Bool = if case .bool(let b) = row[2] { b } else { true }
             let defaultValue = row[3].displayString
             let pk: Bool = if case .int(let n) = row[4] { n != 0 } else { false }
             return ColumnInfo(
                 name: name, declaredType: type, isNullable: nullable,
-                defaultValue: defaultValue, isPrimaryKey: pk, exactType: Self.exactType(type, row, from: 5)
+                defaultValue: defaultValue, isPrimaryKey: pk, exactType: vector ?? Self.exactType(type, row, from: 5)
             )
         }
 
@@ -269,6 +272,28 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         return SQLServerCatalogReader.typeText(
             name, length: row.integer(start) ?? 0, precision: row.integer(start + 1) ?? 0, scale: row.integer(start + 2) ?? 0
         )
+    }
+
+    private static let vector = "vector"
+
+    /// The types of the vector columns by object and name. The columns of the
+    /// catalog that have them came with the type, so a server without it would
+    /// refuse a query that names them
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-columns-transact-sql,
+    /// https://learn.microsoft.com/en-us/sql/t-sql/data-types/vector-data-type).
+    private func vectorTypes(_ condition: String) async throws -> [Int64: [String: String]] {
+        let rows = try await queryAll(
+            """
+            SELECT c.object_id, c.name, CONVERT(int, c.vector_dimensions), CONVERT(int, c.vector_base_type)
+            FROM sys.columns c WHERE c.vector_dimensions IS NOT NULL AND \(condition)
+            """
+        )
+        var types: [Int64: [String: String]] = [:]
+        for row in rows {
+            guard let object = row.integer(0), let name = row.text(1), let dimensions = row.integer(2) else { continue }
+            types[object, default: [:]][name] = row.integer(3) == 1 ? "vector(\(dimensions), float16)" : "vector(\(dimensions))"
+        }
+        return types
     }
 
     /// https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-foreign-keys-transact-sql
@@ -643,6 +668,8 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             ORDER BY c.object_id, c.column_id
             """
         )
+        let hasVectors = columnRows.contains { $0.text(2) == Self.vector }
+        let vectors = try await hasVectors ? vectorTypes("c.object_id IN (\(ids))") : [:]
         var columnsById: [Int64: [ColumnInfo]] = [:]
         for row in columnRows {
             guard case .int(let id) = row[0],
@@ -652,7 +679,8 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             let primaryKey: Bool = if case .int(let n) = row[5] { n != 0 } else { false }
             columnsById[id, default: []].append(ColumnInfo(
                 name: name, declaredType: type, isNullable: nullable,
-                defaultValue: row[4].displayString, isPrimaryKey: primaryKey, exactType: Self.exactType(type, row, from: 6)
+                defaultValue: row[4].displayString, isPrimaryKey: primaryKey,
+                exactType: vectors[id]?[name] ?? Self.exactType(type, row, from: 6)
             ))
         }
 

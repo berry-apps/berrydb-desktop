@@ -117,4 +117,25 @@ struct SQLServerTableRulesTests {
         try await exec(drops, on: connection)
         await connection.close()
     }
+
+    /// The type came with SQL Server 2025.
+    @Test(arguments: TestServer.sqlServerFamily.filter { $0.label == "BERRYDB_TEST_MSSQL2025" })
+    func theDimensionsOfAVectorAreRead(server: TestServer) async throws {
+        let connection = try await connect(server)
+        let drops = ["DROP TABLE IF EXISTS bd_rules_vector"]
+        do {
+            try await exec(drops + ["CREATE TABLE bd_rules_vector (id int, small vector(3), large vector(768))"], on: connection)
+            let table = ref("bd_rules_vector")
+            let one = try await connection.introspector.tableDetail(table).columns
+            let many = try #require(try await connection.introspector.tableDetails([table]).first).columns
+            #expect(one.map(\.exactType) == ["int", "vector(3)", "vector(768)"] && one == many)
+            #expect(one.map(\.declaredType) == ["int", "vector", "vector"])
+        } catch {
+            try? await exec(drops, on: connection)
+            await connection.close()
+            throw error
+        }
+        try await exec(drops, on: connection)
+        await connection.close()
+    }
 }
