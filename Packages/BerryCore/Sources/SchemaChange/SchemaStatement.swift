@@ -95,7 +95,12 @@ public enum SchemaStatement {
         var isCertain = !lexed.hazards.contains(.executableComment)
         var changes: [Change] = []
         for statement in lexed.statements {
-            let bounds = [0] + statement.transactSQLBoundaries.sorted() + [statement.tokens.count]
+            // Elsewhere than on SQL Server only a semicolon ends an ALTER, and
+            // a second one in it is a clause: `ALTER TABLE t …, ALTER CHECK c …`.
+            let lead = statement.tokens.first { $0.kind == .word }?.text(in: sql).uppercased()
+            let isOneAlter = driver != .sqlserver && lead == "ALTER"
+            let starts = isOneAlter ? [] : statement.transactSQLBoundaries.sorted()
+            let bounds = [0] + starts + [statement.tokens.count]
             for (start, end) in zip(bounds, bounds.dropFirst()) where start < end {
                 var reader = Reader(tokens: Array(statement.tokens[start..<end]), text: sql, driver: driver)
                 switch reader.read() {

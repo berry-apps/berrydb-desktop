@@ -151,6 +151,7 @@ struct SchemaStatementTests {
             "orders: column a renamed to b",
         ]),
         ("ALTER TABLE orders DROP CHECK k, ALTER CHECK c NOT ENFORCED", ["orders: constraint k dropped", "orders: constraint c altered"]),
+        ("ALTER TABLE orders ADD a int, DROP CHECK k", ["orders: column a added", "orders: constraint k dropped"]),
         ("ALTER TABLE orders RENAME bills", ["orders: renamed to bills", "bills: created"]),
         ("RENAME TABLE a TO b, c TO shop.d", ["a: renamed to b", "b: created", "c: renamed to shop.d", "shop.d: created"]),
         ("CREATE DEFINER=`root`@`%` SQL SECURITY INVOKER VIEW v AS SELECT 1", ["v: created"]),
