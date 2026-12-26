@@ -13,6 +13,8 @@ struct AlterationReviewTests {
         .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas("SPARSE"), .checkNamesColumn,
         .primaryKeyChanged, .renameCycle(["a", "b"]), .indexRenamed, .indexHas([]), .indexHas(["NULLS NOT DISTINCT"]), .usesRemovedColumn("gone"), .foreignKeyAdded,
         .foreignKeyChanged, .foreignKeyRemoved, .foreignKeyUnread, .foreignKeyHas("PERIOD"),
+        .keyUnread, .keyHas(["DEFERRABLE"]), .keyReferenced(by: ["lines"]), .numbersRows("id"), .exclusionConstraint, .checkUnread,
+        .checkOfColumn, .checkHas(["NOT VALID"]),
     ]
 
     private func bundle(_ language: String) throws -> Bundle {
@@ -54,7 +56,7 @@ struct AlterationReviewTests {
 
     /// In English a missing entry reads the same as a present one, so the
     /// messages are compared with the Vietnamese ones.
-    @Test(arguments: [BlockedEdit.Subject.column(UUID()), .index(UUID()), .foreignKey(UUID())])
+    @Test(arguments: [BlockedEdit.Subject.column(UUID()), .index(UUID()), .foreignKey(UUID()), .primaryKey, .check(UUID())])
     func everyReasonIsTranslated(subject: BlockedEdit.Subject) throws {
         let vietnamese = try bundle("vi")
         for reason in Self.reasons {

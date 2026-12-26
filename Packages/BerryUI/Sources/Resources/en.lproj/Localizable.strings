@@ -3203,3 +3203,27 @@
 "Queries of yours that name it: %lld" = "Queries of yours that name it: %lld";
 "Triggers, routines and other applications were not checked. They may use it too." = "Triggers, routines and other applications were not checked. They may use it too.";
 "and %lld others" = "and %lld others";
+
+/* Keys and checks of an existing table */
+"Can fail on existing rows: no row of \"%@\" may break the check %@." = "Can fail on existing rows: no row of \"%@\" may break the check %@.";
+"Checks" = "Checks";
+"Add a check" = "Add a check";
+"No checks" = "No checks";
+"check_name" = "check_name";
+"condition" = "condition";
+"Remove check %@" = "Remove check %@";
+"The checks of this table could not be read. The account needs this right: %@." = "The checks of this table could not be read. The account needs this right: %@.";
+"Part of column \"%@\"" = "Part of column \"%@\"";
+"Exclusion constraint" = "Exclusion constraint";
+"A unique constraint and not only a unique index" = "A unique constraint and not only a unique index";
+"A check needs a condition without comments and with matching parentheses, and an existing check its name." = "A check needs a condition without comments and with matching parentheses, and an existing check its name.";
+"Index \"%@\" belongs to the primary key. Change the key with the PK boxes of the columns." = "Index \"%@\" belongs to the primary key. Change the key with the PK boxes of the columns.";
+"The check \"%@\" uses column \"%@\", which is being removed. Remove or change the check too." = "The check \"%@\" uses column \"%@\", which is being removed. Remove or change the check too.";
+"The server did not give the whole primary key or the foreign keys that refer to this table, so \"%@\" can't be changed here." = "The server did not give the whole primary key or the foreign keys that refer to this table, so \"%@\" can't be changed here.";
+"The primary key \"%@\" can't be made again here as it is: %@." = "The primary key \"%@\" can't be made again here as it is: %@.";
+"Foreign keys of these tables refer to \"%@\": %@. Remove them there first." = "Foreign keys of these tables refer to \"%@\": %@. Remove them there first.";
+"Index \"%@\" belongs to an exclusion constraint, which can't be changed here." = "Index \"%@\" belongs to an exclusion constraint, which can't be changed here.";
+"The server did not give the text of the check \"%@\", so it can't be changed or removed here." = "The server did not give the text of the check \"%@\", so it can't be changed or removed here.";
+"The check of column \"%@\" is a part of the column and can't be changed here." = "The check of column \"%@\" is a part of the column and can't be changed here.";
+"The check \"%@\" can't be made again here as it is: %@. It can be removed." = "The check \"%@\" can't be made again here as it is: %@. It can be removed.";
+"Column \"%@\" is AUTO_INCREMENT and needs a key that begins with it. Keep it first in the primary key, or add an index on it." = "Column \"%@\" is AUTO_INCREMENT and needs a key that begins with it. Keep it first in the primary key, or add an index on it.";

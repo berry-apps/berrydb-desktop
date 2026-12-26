@@ -34,7 +34,7 @@ struct SQLiteSchemaChangeEmitter: StatementPerChangeEmitter {
             return createIndex(spec, on: table, dialect: dialect)
         case .dropIndex(let table, let spec):
             return "DROP INDEX \(dialect.qualifiedName(of: TableRef(database: table.database, name: spec.name)))"
-        case .alterColumn, .renameIndex, .addForeignKey, .dropForeignKey:
+        case .alterColumn, .renameIndex, .addForeignKey, .dropForeignKey, .addKey, .dropKey, .addCheck, .dropCheck, .renameConstraint:
             throw SchemaChangeNotExpressible(change: change)
         }
     }

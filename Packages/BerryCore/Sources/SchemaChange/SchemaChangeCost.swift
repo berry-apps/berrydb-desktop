@@ -97,7 +97,11 @@ extension SchemaServer {
         let names = NamesBefore(statements.flatMap(\.changes))
         return statements.map { statement in
             var cost: StatementCost?
+            // MySQL drops and adds the primary key of one statement as it
+            // adds one.
+            let addsKey = statement.changes.contains { if case .addKey = $0 { true } else { false } }
             for change in statement.changes {
+                if engine == .mysql, addsKey, case .dropKey = change { continue }
                 guard let table = names.table(change.table), !Self.isSetting(statement) else { continue }
                 let next = self.cost(of: change, in: statement.sql, storage: storage[table]?.lowercased())
                 cost = cost?.joined(with: next) ?? next
@@ -163,8 +167,9 @@ extension SchemaServer {
         switch change {
         case .createTable: StatementCost(blocked: .nothing, work: .definition)
         case .dropTable: StatementCost(blocked: .everything, work: nil)
-        case .renameTable, .dropColumn, .renameColumn, .dropIndex, .dropForeignKey:
+        case .renameTable, .dropColumn, .renameColumn, .dropIndex, .dropForeignKey, .dropKey, .dropCheck, .renameConstraint:
             StatementCost(blocked: .everything, work: .definition)
+        case .addKey, .addCheck: StatementCost(blocked: .everything, work: .readsRows)
         case .addColumn(_, let column): StatementCost(blocked: .everything, work: postgresWork(adding: column))
         case .alterColumn(_, let old, let new): StatementCost(blocked: .everything, work: postgresWork(from: old, to: new))
         case .createIndex, .addForeignKey: StatementCost(blocked: .writes, work: .readsRows)
@@ -219,6 +224,11 @@ extension SchemaServer {
         // In place only with `foreign_key_checks` off, and it is on unless
         // somebody turned it off.
         case .addForeignKey: return StatementCost(blocked: .writes, work: .writesRows)
+        case .addKey(_, let key): return StatementCost(blocked: .nothing, work: key.isPrimary ? .writesRows : .readsRows)
+        case .dropKey(_, let key):
+            return key.isPrimary ? StatementCost(blocked: .writes, work: .writesRows) : StatementCost(blocked: .nothing, work: .definition)
+        // The page has no line on checks.
+        case .addCheck, .dropCheck, .renameConstraint: return .unknown
         }
     }
 
@@ -238,6 +248,7 @@ extension SchemaServer {
         case .alterColumn(_, let old, let new): return Self.innoDB(from: old, to: new, copying: copying)
         case .createIndex: return StatementCost(blocked: .nothing, work: .readsRows)
         case .addForeignKey: return StatementCost(blocked: copying, work: .writesRows)
+        case .addKey, .dropKey, .addCheck, .dropCheck, .renameConstraint: return .unknown
         }
     }
 
@@ -269,17 +280,20 @@ extension SchemaServer {
     private static func sqlServer(_ change: SchemaChange, in sql: String) -> StatementCost {
         switch change {
         case .createTable: StatementCost(blocked: .nothing, work: .definition)
-        case .renameTable, .renameColumn, .renameIndex: .unknown
-        case .dropForeignKey: StatementCost(blocked: .everything, work: .definition)
+        case .renameTable, .renameColumn, .renameIndex, .renameConstraint: .unknown
+        case .dropForeignKey, .dropCheck: StatementCost(blocked: .everything, work: .definition)
         // A clustered index leaves its rows to be written elsewhere.
-        case .dropTable, .dropIndex: StatementCost(blocked: .everything, work: nil)
+        case .dropTable, .dropIndex, .dropKey: StatementCost(blocked: .everything, work: nil)
+        // A clustered key has the rows written in its order, and the server
+        // chooses the form when the statement does not.
+        case .addKey(_, let key): StatementCost(blocked: .everything, work: key.isClustered == false ? .readsRows : nil)
         // Whether every row is changed depends on the edition and the types.
         case .addColumn(_, let column): StatementCost(blocked: .everything, work: column.isNullable ? .definition : nil)
         case .dropColumn: StatementCost(blocked: .everything, work: nil)
         // The default is taken off and put back in statements of its own.
         case .alterColumn: StatementCost(blocked: .everything, work: sql.contains(" ALTER COLUMN ") ? nil : .definition)
         case .createIndex: StatementCost(blocked: .writes, work: .readsRows)
-        case .addForeignKey: StatementCost(blocked: .everything, work: .readsRows)
+        case .addForeignKey, .addCheck: StatementCost(blocked: .everything, work: .readsRows)
         }
     }
 
@@ -300,7 +314,7 @@ extension SchemaServer {
         case .createTable, .renameTable, .addColumn, .renameColumn, .dropIndex, .renameIndex: .definition
         case .dropColumn: .writesRows
         case .createIndex: .readsRows
-        case .dropTable, .alterColumn, .addForeignKey, .dropForeignKey: nil
+        case .dropTable, .alterColumn, .addForeignKey, .dropForeignKey, .addKey, .dropKey, .addCheck, .dropCheck, .renameConstraint: nil
         }
         return StatementCost(blocked: blocked, work: work)
     }
@@ -327,7 +341,8 @@ struct NamesBefore {
             case .alterColumn(let table, let old, let new):
                 if old.name != new.name { columns[table, default: [:]][new.name] = old.name }
                 if old.type != new.type { changed[table, default: []].insert(new.name) }
-            case .dropTable, .dropColumn, .createIndex, .dropIndex, .renameIndex, .addForeignKey, .dropForeignKey: break
+            case .dropTable, .dropColumn, .createIndex, .dropIndex, .renameIndex, .addForeignKey, .dropForeignKey, .addKey, .dropKey,
+                 .addCheck, .dropCheck, .renameConstraint: break
             }
         }
     }
@@ -341,6 +356,9 @@ struct NamesBefore {
         if changed[table]?.contains(name) == true { return nil }
         return renames(of: table)[name] ?? name
     }
+
+    /// Whether a column is renamed, added or gets another type.
+    func changesColumns(of table: TableRef) -> Bool { !(columns[table] ?? [:]).isEmpty || !(changed[table] ?? []).isEmpty }
 
     /// The names that columns have now, by the ones they get.
     func renames(of table: TableRef) -> [String: String] { columns[table] ?? [:] }

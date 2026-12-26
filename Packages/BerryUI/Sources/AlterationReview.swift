@@ -61,6 +61,7 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         case .table, .column: text("A column has no name. Fill it in or remove the row.")
         case .index: text("An index needs a name and at least one column. Fill them in or remove the row.")
         case .foreignKey: text("A foreign key needs a column, a referenced table and a referenced column. Fill them in or remove the row.")
+        case .primaryKey, .check: text("A check needs a condition without comments and with matching parentheses, and an existing check its name.")
         }
     case .typeChanged:
         return text("Changing the type of column \"\(name)\" isn't supported yet.")
@@ -79,6 +80,9 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     case .checkNamesColumn:
         return text("A check of column \"\(name)\" uses its name. Apply the new name first, then the other changes.")
     case .primaryKeyChanged:
+        if case .index = edit.subject {
+            return text("Index \"\(name)\" belongs to the primary key. Change the key with the PK boxes of the columns.")
+        }
         return text("Changing the primary key (\"\(name)\") isn't supported yet.")
     case .renameCycle(let names):
         let list = names.joined(separator: ", ")
@@ -93,7 +97,8 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     case .usesRemovedColumn(let column):
         return switch edit.subject {
         case .foreignKey: text("The foreign key on \"\(name)\" uses column \"\(column)\", which is being removed. Remove the whole key too, or change its columns.")
-        case .table, .column, .index: text("Index \"\(name)\" uses column \"\(column)\", which is being removed. Remove or change the index too.")
+        case .check: text("The check \"\(name)\" uses column \"\(column)\", which is being removed. Remove or change the check too.")
+        case .table, .column, .index, .primaryKey: text("Index \"\(name)\" uses column \"\(column)\", which is being removed. Remove or change the index too.")
         }
     case .foreignKeyAdded:
         return text("This database can't add a foreign key to an existing table.")
@@ -105,6 +110,25 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         return text("The server did not give the name, the target or a rule of the foreign key on \"\(name)\", so it can't be changed or removed here.")
     case .foreignKeyHas(let attribute):
         return text("The foreign key on \"\(name)\" can't be added again as it is: \(attribute). It can be removed.")
+    case .keyUnread:
+        return text("The server did not give the whole primary key or the foreign keys that refer to this table, so \"\(name)\" can't be changed here.")
+    case .keyHas(let properties):
+        let list = properties.joined(separator: ", ")
+        return text("The primary key \"\(name)\" can't be made again here as it is: \(list).")
+    case .keyReferenced(let tables):
+        let list = tables.joined(separator: ", ")
+        return text("Foreign keys of these tables refer to \"\(name)\": \(list). Remove them there first.")
+    case .numbersRows(let column):
+        return text("Column \"\(column)\" is AUTO_INCREMENT and needs a key that begins with it. Keep it first in the primary key, or add an index on it.")
+    case .exclusionConstraint:
+        return text("Index \"\(name)\" belongs to an exclusion constraint, which can't be changed here.")
+    case .checkUnread:
+        return text("The server did not give the text of the check \"\(name)\", so it can't be changed or removed here.")
+    case .checkOfColumn:
+        return text("The check of column \"\(name)\" is a part of the column and can't be changed here.")
+    case .checkHas(let properties):
+        let list = properties.joined(separator: ", ")
+        return text("The check \"\(name)\" can't be made again here as it is: \(list). It can be removed.")
     }
 }
 

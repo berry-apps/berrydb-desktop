@@ -29,7 +29,8 @@ public struct ChangedName: Sendable, Hashable {
             case .alterColumn(let ref, let old, let new):
                 guard old.type != new.type || old.name != new.name else { continue }
                 column = names.renames(of: ref)[new.name] ?? new.name
-            case .createTable, .addColumn, .createIndex, .dropIndex, .renameIndex, .addForeignKey, .dropForeignKey: continue
+            case .createTable, .addColumn, .createIndex, .dropIndex, .renameIndex, .addForeignKey, .dropForeignKey, .addKey, .dropKey,
+                 .addCheck, .dropCheck, .renameConstraint: continue
             }
             let name = ChangedName(table: table, column: column)
             if !found.contains(name) { found.append(name) }

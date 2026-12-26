@@ -112,6 +112,13 @@ public enum SchemaChange: Sendable, Hashable {
     case renameIndex(TableRef, from: String, to: String)
     case addForeignKey(TableRef, ForeignKeySpec)
     case dropForeignKey(TableRef, ForeignKeySpec)
+    /// A primary key or a unique constraint.
+    case addKey(TableRef, KeySpec)
+    case dropKey(TableRef, KeySpec)
+    case addCheck(TableRef, CheckSpec)
+    case dropCheck(TableRef, CheckSpec)
+    /// Of a unique constraint or a check.
+    case renameConstraint(TableRef, from: String, to: String)
 
     public var table: TableRef {
         switch self {
@@ -119,7 +126,9 @@ public enum SchemaChange: Sendable, Hashable {
              .addColumn(let table, _), .dropColumn(let table, _), .renameColumn(let table, _, _),
              .alterColumn(let table, _, _),
              .createIndex(let table, _), .dropIndex(let table, _), .renameIndex(let table, _, _),
-             .addForeignKey(let table, _), .dropForeignKey(let table, _):
+             .addForeignKey(let table, _), .dropForeignKey(let table, _),
+             .addKey(let table, _), .dropKey(let table, _), .addCheck(let table, _), .dropCheck(let table, _),
+             .renameConstraint(let table, _, _):
             table
         }
     }
@@ -141,6 +150,11 @@ public enum SchemaChange: Sendable, Hashable {
         case .renameIndex(let table, let from, let to): .renameIndex(table, from: to, to: from)
         case .addForeignKey(let table, let key): .dropForeignKey(table, key)
         case .dropForeignKey(let table, let key): .addForeignKey(table, key)
+        case .addKey(let table, let key): .dropKey(table, key)
+        case .dropKey(let table, let key): .addKey(table, key)
+        case .addCheck(let table, let check): .dropCheck(table, check)
+        case .dropCheck(let table, let check): .addCheck(table, check)
+        case .renameConstraint(let table, let from, let to): .renameConstraint(table, from: to, to: from)
         }
     }
 }

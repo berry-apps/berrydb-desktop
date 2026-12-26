@@ -92,9 +92,10 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
     /// as a syntax error.
     private func clause(for change: SchemaChange, dialect: any SQLDialect) throws -> String {
         switch change {
-        case .createTable, .dropTable:
-            // Not clauses of an ALTER TABLE; `statements(for:dialect:)`
-            // writes them.
+        case .createTable, .dropTable, .renameConstraint:
+            // The first two are not clauses of an ALTER TABLE;
+            // `statements(for:dialect:)` writes them. A unique constraint is
+            // renamed as its index, and no clause renames a check.
             throw SchemaChangeNotExpressible(change: change)
         case .renameTable(let table, let name):
             // Without a database the server takes the current one.
@@ -122,6 +123,22 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
         case .dropForeignKey(_, let key):
             guard let name = key.constraintName else { throw SchemaChangeNotExpressible(change: change) }
             return "DROP FOREIGN KEY \(dialect.quoteIdentifier(name))"
+        case .addKey(_, let key):
+            return "ADD \(keyDefinition(key, dialect: dialect))"
+        case .dropKey(_, let key):
+            if key.isPrimary { return "DROP PRIMARY KEY" }
+            guard let name = key.name else { throw SchemaChangeNotExpressible(change: change) }
+            return "DROP INDEX \(dialect.quoteIdentifier(name))"
+        case .addCheck(_, let check):
+            return "ADD \(checkDefinition(check, dialect: dialect))"
+        case .dropCheck(_, let check):
+            // MariaDB has no DROP CHECK, and both take a check that is dropped
+            // and added again under its name in one statement
+            // (https://github.com/mysql/mysql-server/blob/8.4/mysql-test/r/check_constraints.result,
+            // `mysql_prepare_alter_table` in
+            // https://github.com/MariaDB/server/blob/11.8/sql/sql_table.cc).
+            guard let name = check.name else { throw SchemaChangeNotExpressible(change: change) }
+            return "DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
         }
     }
 

@@ -197,12 +197,31 @@ private struct Comparison {
         let columns = compareColumns()
         let indexes = compareIndexes()
         let keys = compareForeignKeys()
+        let primaryKey = constraints.primaryKey()
+        let checks = constraints.checks()
+        blocked += primaryKey.blocked + checks.blocked
+        // MySQL drops and adds the primary key in one statement, or the table
+        // would be without one when the server refuses the new one.
+        let isOneStatement = driver == .mysql && !primaryKey.added.isEmpty
         return TableChanges(
-            droppedKeys: keys.dropped, droppedIndexes: indexes.dropped, droppedColumns: columns.dropped,
-            renamedParts: indexes.renamed + columns.renamed, alteredColumns: columns.altered, addedColumns: columns.added,
-            createdIndexes: indexes.created, addedKeys: keys.added, blocked: blocked, rebuiltIndexes: indexes.rebuilt,
-            convertedColumns: converted
+            droppedKeys: keys.dropped + checks.dropped, droppedIndexes: indexes.dropped + (isOneStatement ? [] : primaryKey.dropped),
+            droppedColumns: columns.dropped, renamedParts: indexes.renamed + columns.renamed + checks.renamed,
+            alteredColumns: columns.altered, addedColumns: columns.added,
+            createdIndexes: (isOneStatement ? primaryKey.dropped : []) + primaryKey.added + indexes.created + checks.added,
+            addedKeys: keys.added, blocked: blocked, rebuiltIndexes: indexes.rebuilt, convertedColumns: converted
         )
+    }
+
+    private var constraints: ConstraintComparison {
+        ConstraintComparison(
+            original: original, edited: edited, driver: driver, table: table, renamedTable: renamedTable, finalNames: finalNames
+        )
+    }
+
+    /// Whether the flags of the columns can become another primary key.
+    private var changesPrimaryKey: Bool { original.keys != nil && driver.changesConstraints }
+    private var primaryKeyObstacle: BlockedEdit.Reason {
+        driver.changesConstraints ? .keyUnread : .primaryKeyChanged
     }
 
     private mutating func block(_ subject: BlockedEdit.Subject, _ name: String, _ reason: BlockedEdit.Reason) {
@@ -223,10 +242,13 @@ private struct Comparison {
             guard let before = originals[column.id] else {
                 if column.name.isBlank {
                     block(subject, "", .incomplete)
-                } else if column.isPrimaryKey {
-                    block(subject, column.name, .primaryKeyChanged)
+                } else if column.isPrimaryKey, !changesPrimaryKey {
+                    block(subject, column.name, primaryKeyObstacle)
                 } else {
-                    added.append(.addColumn(renamedTable, ColumnSpec(column)))
+                    // The key is a change of its own.
+                    var spec = ColumnSpec(column)
+                    if spec.isPrimaryKey { (spec.isPrimaryKey, spec.isNullable) = (false, false) }
+                    added.append(.addColumn(renamedTable, spec))
                 }
                 continue
             }
@@ -240,7 +262,7 @@ private struct Comparison {
             if !column.name.isBlank, column.name != before.name, !isRenamedWithIt {
                 renames.append(Rename(id: column.id, from: before.name, to: column.name))
             }
-            if column.isPrimaryKey != before.isPrimaryKey { block(subject, before.name, .primaryKeyChanged) }
+            if column.isPrimaryKey != before.isPrimaryKey, !changesPrimaryKey { block(subject, before.name, primaryKeyObstacle) }
         }
         let dropped = original.columns.filter { editedNames.byID[$0.id] == nil }
             .map { SchemaChange.dropColumn(table, ColumnSpec($0)) }
@@ -260,7 +282,10 @@ private struct Comparison {
     /// are the same or the change is blocked.
     private mutating func alteration(from before: ColumnDesign, to column: ColumnDesign) -> SchemaChange? {
         var old = ColumnSpec(before)
-        let new = ColumnSpec(column)
+        var new = ColumnSpec(column)
+        // No engine takes NULL in a primary key, and SQL Server refuses the
+        // key for a column that allows it.
+        if column.isPrimaryKey, !before.isPrimaryKey, changesPrimaryKey { new.isNullable = false }
         let isRetyped = old.type != new.type
         guard isRetyped || old.isNullable != new.isNullable || old.defaultValue != new.defaultValue else { return nil }
         let subject = BlockedEdit.Subject.column(column.id)
@@ -358,8 +383,14 @@ private struct Comparison {
             let spec = IndexSpec(index)
             let beforeSpec = before.map(IndexSpec.init)
             let references = spec.columns.map { reference($0, unchanged: spec.columns == beforeSpec?.columns) }
+            if let before, original.keys != nil, isKeyIndex(before) {
+                let hasSameColumns = index.columns == before.columns || references == before.columns.map(originalReference)
+                let isSame = hasSameColumns && index.name == before.name && index.isUnique == before.isUnique
+                if !isSame { block(subject, before.name, .primaryKeyChanged) }
+                continue
+            }
             let isRedefined = beforeSpec.map {
-                references != $0.columns.map(originalReference) || spec.isUnique != $0.isUnique
+                references != $0.columns.map(originalReference) || spec.isUnique != $0.isUnique || index.constraint != before?.constraint
             } ?? true
             if let removed = removedColumn(in: references) {
                 block(subject, before?.name ?? index.name, .usesRemovedColumn(removed))
@@ -372,17 +403,19 @@ private struct Comparison {
             var target = spec
             target.columns = references.map(finalName)
             guard let beforeSpec else {
-                created.append(.createIndex(renamedTable, target))
+                created.append(creation(of: target, as: index))
                 continue
             }
             guard isRedefined || index.name != beforeSpec.name else { continue }
-            if isPrimaryKey(beforeSpec) {
+            if let before, isKeyIndex(before) {
                 block(subject, beforeSpec.name, .primaryKeyChanged)
             } else if isRedefined, let before, before.extras != [] {
                 block(subject, beforeSpec.name, .indexHas(before.extras ?? []))
-            } else if isRedefined {
-                dropped.append(.dropIndex(table, beforeSpec))
-                created.append(.createIndex(renamedTable, target))
+            } else if isRedefined, let before, let reason = removalObstacle(of: before) {
+                block(subject, beforeSpec.name, reason)
+            } else if isRedefined, let before {
+                dropped.append(removal(of: before))
+                created.append(creation(of: target, as: index))
                 rebuilt.insert(beforeSpec.name)
             } else if driver == .sqlite || driver == .libsql {
                 // SQLite has no statement for it: ALTER TABLE renames tables
@@ -396,8 +429,10 @@ private struct Comparison {
         let kept = Set(edited.indexes.map(\.id))
         for index in original.indexes where !kept.contains(index.id) {
             let spec = IndexSpec(index)
-            if isPrimaryKey(spec) {
+            if isKeyIndex(index) {
                 block(.index(index.id), index.name, .primaryKeyChanged)
+            } else if let reason = removalObstacle(of: index) {
+                block(.index(index.id), index.name, reason)
             } else if driver == .postgres, spec.columns.contains(where: isRemoved) {
                 // PostgreSQL drops the index with the column
                 // (https://www.postgresql.org/docs/current/sql-altertable.html),
@@ -405,7 +440,7 @@ private struct Comparison {
                 // constraint, which DROP INDEX refuses.
                 continue
             } else {
-                dropped.append(.dropIndex(table, spec))
+                dropped.append(removal(of: index))
             }
         }
 
@@ -413,7 +448,35 @@ private struct Comparison {
         if let first = cyclic.first {
             block(.index(first.id), first.from, .renameCycle(cyclic.map(\.from)))
         }
-        return (dropped, ordered.map { .renameIndex(renamedTable, from: $0.from, to: $0.to) }, created, rebuilt)
+        let owned = Set(original.indexes.filter { $0.constraint != nil }.map(\.id))
+        let renamed = ordered.map { rename -> SchemaChange in
+            owned.contains(rename.id)
+                ? .renameConstraint(renamedTable, from: rename.from, to: rename.to)
+                : .renameIndex(renamedTable, from: rename.from, to: rename.to)
+        }
+        return (dropped, renamed, created, rebuilt)
+    }
+
+    /// The index of the primary key follows the flags of the columns.
+    private func isKeyIndex(_ index: IndexDesign) -> Bool {
+        index.constraint?.kind == .primaryKey || isPrimaryKey(IndexSpec(index))
+    }
+
+    private func removal(of index: IndexDesign) -> SchemaChange {
+        guard let constraint = index.constraint else { return .dropIndex(table, IndexSpec(index)) }
+        return .dropKey(table, KeySpec(name: index.name, columns: index.columns, isClustered: constraint.isClustered))
+    }
+
+    private func creation(of spec: IndexSpec, as index: IndexDesign) -> SchemaChange {
+        guard let constraint = index.constraint, spec.isUnique else { return .createIndex(renamedTable, spec) }
+        return .addKey(renamedTable, KeySpec(name: spec.name, columns: spec.columns, isClustered: constraint.isClustered))
+    }
+
+    private func removalObstacle(of index: IndexDesign) -> BlockedEdit.Reason? {
+        if index.constraint?.kind == .exclusion { return .exclusionConstraint }
+        guard index.isUnique, original.keys != nil else { return nil }
+        guard let tables = constraints.referencing(index.columns) else { return .keyUnread }
+        return tables.isEmpty ? nil : .keyReferenced(by: tables)
     }
 
     /// MySQL lists the primary key as an index of this name, which no other
@@ -562,7 +625,9 @@ extension TableRules.Index {
 
 extension IndexDesign {
     /// What its `IndexSpec` leaves out.
-    fileprivate var rest: [String?] { [name] + (extras ?? [nil]) }
+    fileprivate var rest: [String?] {
+        [name, constraint.map { "\($0.kind) \($0.isClustered == true)" }] + (extras ?? [nil])
+    }
 }
 
 extension ForeignKeyDesign {
@@ -592,7 +657,8 @@ extension TableDesign {
               columns.map(ColumnSpec.init) == other.columns.map(ColumnSpec.init),
               count(indexes.map(IndexSpec.init)) == count(other.indexes.map(IndexSpec.init)),
               count(indexes.map(\.rest)) == count(other.indexes.map(\.rest)),
-              count(foreignKeys.map(\.rest)) == count(other.foreignKeys.map(\.rest)) else { return false }
+              count(foreignKeys.map(\.rest)) == count(other.foreignKeys.map(\.rest)),
+              hasSameConstraints(as: other) else { return false }
         return count(foreignKeys.map { ForeignKeySpec($0) }) == count(other.foreignKeys.map { ForeignKeySpec($0) })
     }
 }

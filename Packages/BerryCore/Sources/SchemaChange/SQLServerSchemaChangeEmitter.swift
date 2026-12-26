@@ -39,6 +39,19 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
         case .dropForeignKey(_, let key):
             guard let name = key.constraintName else { throw SchemaChangeNotExpressible(change: change) }
             return "ALTER TABLE \(table) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
+        case .addKey(_, let key):
+            return "ALTER TABLE \(table) ADD \(keyDefinition(key, dialect: dialect, clustering: true))"
+        case .dropKey(_, let key):
+            guard let name = key.name else { throw SchemaChangeNotExpressible(change: change) }
+            return "ALTER TABLE \(table) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
+        case .addCheck(_, let check):
+            return "ALTER TABLE \(table) ADD \(checkDefinition(check, dialect: dialect))"
+        case .dropCheck(_, let check):
+            guard let name = check.name else { throw SchemaChangeNotExpressible(change: change) }
+            return "ALTER TABLE \(table) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
+        case .renameConstraint(let ref, let from, let to):
+            // A constraint is an object of the schema, not of its table.
+            return rename(dialect.qualifiedName(of: TableRef(database: ref.database, name: from)), to: to, kind: "OBJECT")
         }
     }
 

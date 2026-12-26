@@ -3203,3 +3203,27 @@
 "Queries of yours that name it: %lld" = "Số truy vấn của bạn có nhắc tới: %lld";
 "Triggers, routines and other applications were not checked. They may use it too." = "Chưa kiểm tra trigger, hàm, thủ tục và các ứng dụng khác. Chúng cũng có thể dùng tới.";
 "and %lld others" = "và %lld mục khác";
+
+/* Keys and checks of an existing table */
+"Can fail on existing rows: no row of \"%@\" may break the check %@." = "Có thể thất bại vì các dòng đang có: không dòng nào của \"%@\" được vi phạm điều kiện %@.";
+"Checks" = "Ràng buộc CHECK";
+"Add a check" = "Thêm ràng buộc CHECK";
+"No checks" = "Không có ràng buộc CHECK";
+"check_name" = "ten_check";
+"condition" = "điều kiện";
+"Remove check %@" = "Xóa ràng buộc CHECK %@";
+"The checks of this table could not be read. The account needs this right: %@." = "Không đọc được các ràng buộc CHECK của bảng này. Tài khoản cần quyền: %@.";
+"Part of column \"%@\"" = "Thuộc định nghĩa cột \"%@\"";
+"Exclusion constraint" = "Ràng buộc loại trừ (exclusion)";
+"A unique constraint and not only a unique index" = "Một ràng buộc UNIQUE, không chỉ là chỉ mục duy nhất";
+"A check needs a condition without comments and with matching parentheses, and an existing check its name." = "Ràng buộc CHECK cần một điều kiện không có chú thích và đủ cặp ngoặc; ràng buộc đang có cần thêm tên.";
+"Index \"%@\" belongs to the primary key. Change the key with the PK boxes of the columns." = "Chỉ mục \"%@\" thuộc khóa chính. Hãy đổi khóa bằng ô PK của các cột.";
+"The check \"%@\" uses column \"%@\", which is being removed. Remove or change the check too." = "Ràng buộc CHECK \"%@\" dùng cột \"%@\" đang bị xóa. Hãy xóa hoặc sửa cả ràng buộc này.";
+"The server did not give the whole primary key or the foreign keys that refer to this table, so \"%@\" can't be changed here." = "Máy chủ không cho biết đủ về khóa chính hoặc các khóa ngoại trỏ tới bảng này, nên không thể đổi \"%@\" ở đây.";
+"The primary key \"%@\" can't be made again here as it is: %@." = "Không thể tạo lại khóa chính \"%@\" đúng như hiện có ở đây: %@.";
+"Foreign keys of these tables refer to \"%@\": %@. Remove them there first." = "Khóa ngoại của các bảng sau trỏ tới \"%@\": %@. Hãy xóa chúng ở đó trước.";
+"Index \"%@\" belongs to an exclusion constraint, which can't be changed here." = "Chỉ mục \"%@\" thuộc một ràng buộc loại trừ (exclusion), không thể đổi ở đây.";
+"The server did not give the text of the check \"%@\", so it can't be changed or removed here." = "Máy chủ không cho biết nội dung ràng buộc CHECK \"%@\", nên không thể đổi hoặc xóa ở đây.";
+"The check of column \"%@\" is a part of the column and can't be changed here." = "Ràng buộc CHECK của cột \"%@\" là một phần của cột, không thể đổi ở đây.";
+"The check \"%@\" can't be made again here as it is: %@. It can be removed." = "Không thể tạo lại ràng buộc CHECK \"%@\" đúng như hiện có ở đây: %@. Có thể xóa.";
+"Column \"%@\" is AUTO_INCREMENT and needs a key that begins with it. Keep it first in the primary key, or add an index on it." = "Cột \"%@\" là AUTO_INCREMENT nên cần một khóa bắt đầu bằng nó. Hãy để cột đứng đầu khóa chính hoặc thêm chỉ mục cho cột.";

@@ -39,6 +39,8 @@ public struct IndexDesign: Sendable, Equatable, Identifiable {
     /// filter, in the words of SQL. Built again from what is shown, it would
     /// lose that. Nil when the server did not give all of it.
     public var extras: [String]? = []
+    /// Nil for an index of its own.
+    public var constraint: IndexConstraint?
 
     var isComplete: Bool { !name.isBlank && columns.contains { !$0.isBlank } }
 
@@ -153,6 +155,11 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
     public var columns: [ColumnDesign]
     public var indexes: [IndexDesign]
     public var foreignKeys: [ForeignKeyDesign]
+    /// Nil for a new table, on an engine that does not change keys, and when
+    /// the server did not give them.
+    public var keys: KeyFacts?
+    /// Nil for the same reasons.
+    public var checks: [CheckDesign]?
 
     public init(
         name: String = "",
@@ -221,6 +228,9 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
                 let index = rules?.indexes.first { $0.name == name }
                 design.indexes[place].extras = properties.flatMap { index?.extras(and: $0[name] ?? []) }
             }
+            if let reader = introspector as? any TableCheckReading, let rules {
+                try await design.takeConstraints(rules, properties: properties, of: ref, from: reader)
+            }
         }
         return design
     }
@@ -229,7 +239,7 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
     /// what it asked for, and the edits that need it are blocked. A lock or a
     /// time limit says nothing of the table, and a deadlock can have undone
     /// the transaction the read is part of, so those stay errors.
-    private static func orNil<Value>(_ read: () async throws -> Value) async throws -> Value? {
+    static func orNil<Value>(_ read: () async throws -> Value) async throws -> Value? {
         do {
             return try await read()
         } catch let error as DriverError {

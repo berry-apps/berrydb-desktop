@@ -133,6 +133,19 @@ func createTable(
     return "CREATE TABLE \(dialect.qualifiedName(of: table)) (\n  " + lines.joined(separator: ",\n  ") + "\n)"
 }
 
+/// `clustering` is for SQL Server, the one engine that lets a key say it.
+func keyDefinition(_ key: KeySpec, dialect: any SQLDialect, clustering: Bool = false) -> String {
+    let constraint = key.name.map { "CONSTRAINT \(dialect.quoteIdentifier($0)) " } ?? ""
+    var kind = key.isPrimary ? "PRIMARY KEY" : "UNIQUE"
+    if clustering, let isClustered = key.isClustered { kind += isClustered ? " CLUSTERED" : " NONCLUSTERED" }
+    return "\(constraint)\(kind) (\(key.columns.map(dialect.quoteIdentifier).joined(separator: ", ")))"
+}
+
+func checkDefinition(_ check: CheckSpec, dialect: any SQLDialect) -> String {
+    let constraint = check.name.map { "CONSTRAINT \(dialect.quoteIdentifier($0)) " } ?? ""
+    return "\(constraint)CHECK (\(check.condition))"
+}
+
 func dropTable(_ table: TableRef, dialect: any SQLDialect) -> String {
     "DROP TABLE \(dialect.qualifiedName(of: table))"
 }

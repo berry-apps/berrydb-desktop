@@ -215,3 +215,14 @@ extension PostgresIntrospector: ColumnDefinitionReading {
         }
     }
 }
+
+extension PostgresIntrospector: TableCheckReading {
+    public var hasUniqueConstraints: Bool { true }
+
+    public func checks(of table: TableRef, in rules: TableRules) async throws -> [TableCheck]? {
+        rules.constraints.filter { $0.kind == .check }.map { check in
+            let read = check.definition.flatMap { TableCheck(name: check.name, clause: $0, columns: check.columns) }
+            return read ?? TableCheck(name: check.name, condition: nil, columns: check.columns)
+        }
+    }
+}

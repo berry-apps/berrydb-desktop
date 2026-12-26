@@ -41,6 +41,7 @@ public final class TableDesignDraft {
         design.columns.removeAll { $0 == ColumnDesign(id: $0.id) }
         design.indexes.removeAll { $0 == IndexDesign(id: $0.id) }
         design.foreignKeys.removeAll { $0 == ForeignKeyDesign(id: $0.id) }
+        design.checks?.removeAll { $0 == CheckDesign(id: $0.id) }
         return design
     }
 }

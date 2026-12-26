@@ -11,6 +11,7 @@ public struct RowRequirement: Sendable, Hashable {
         case noNull(column: String)
         case unique(columns: [String])
         case reference(columns: [String], table: String)
+        case check(condition: String)
     }
 
     /// The statements that look for rows that are in the way, written with
@@ -65,18 +66,31 @@ extension SchemaServer {
                 table: ref, tableNow: table, rule: .noNull(column: new.name), queries: writer.nulls(in: name, of: table)
             )
         case .createIndex(let ref, let index):
-            guard index.isUnique else { return nil }
-            let columns = index.columns.map { writer.names.column($0, of: ref) }
-            let queries = writer.duplicates(in: columns, of: table, countsNull: engine == .sqlserver)
-            return RowRequirement(table: ref, tableNow: table, rule: .unique(columns: index.columns), queries: queries)
+            return index.isUnique ? uniqueness(of: index.columns, in: ref, now: table, writer: writer) : nil
+        case .addKey(let ref, let key):
+            return uniqueness(of: key.columns, in: ref, now: table, writer: writer)
+        case .addCheck(let ref, let check):
+            return RowRequirement(
+                table: ref, tableNow: table, rule: .check(condition: check.condition),
+                queries: writer.violations(of: check.condition, in: ref, now: table)
+            )
         case .addForeignKey(let ref, let key):
             return RowRequirement(
                 table: ref, tableNow: table, rule: .reference(columns: key.pairs.map(\.column), table: key.referencedTable),
                 queries: writer.orphans(of: key, in: ref, now: table)
             )
-        case .createTable, .dropTable, .renameTable, .dropColumn, .renameColumn, .dropIndex, .renameIndex, .dropForeignKey:
+        case .createTable, .dropTable, .renameTable, .dropColumn, .renameColumn, .dropIndex, .renameIndex, .dropForeignKey, .dropKey,
+             .dropCheck, .renameConstraint:
             return nil
         }
+    }
+
+    /// That a primary key takes no NULL is asked by the change of its column.
+    private func uniqueness(of columns: [String], in ref: TableRef, now table: TableRef, writer: RowQueryWriter) -> RowRequirement {
+        let queries = writer.duplicates(
+            in: columns.map { writer.names.column($0, of: ref) }, of: table, countsNull: engine == .sqlserver
+        )
+        return RowRequirement(table: ref, tableNow: table, rule: .unique(columns: columns), queries: queries)
     }
 
     /// The server numbers or works out the values itself.
@@ -119,6 +133,13 @@ private struct RowQueryWriter {
         return queries(
             "FROM \(name(table))\(present) GROUP BY \(list) HAVING COUNT(*) > 1", list: "\(list), COUNT(*)", ordered: " ORDER BY COUNT(*) DESC"
         )
+    }
+
+    /// A check lets a row through for which it is NULL. The condition is asked
+    /// as it stands, so only while every name in it is there already.
+    func violations(of condition: String, in ref: TableRef, now table: TableRef) -> RowRequirement.Queries? {
+        guard !names.changesColumns(of: ref) else { return nil }
+        return queries("FROM \(name(table)) WHERE NOT (\(condition))")
     }
 
     /// Rows whose values the parent table does not have. A NULL in one of

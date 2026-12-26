@@ -53,6 +53,8 @@ enum SchemaReviewText {
             String(localized: "Can fail on existing rows: no two rows of \"\(table)\" may have the same \(columns.joined(separator: ", ")).", bundle: bundle)
         case .reference(let columns, let parent):
             String(localized: "Can fail on existing rows: each \(columns.joined(separator: ", ")) in \"\(table)\" must be in \"\(parent)\".", bundle: bundle)
+        case .check(let condition):
+            String(localized: "Can fail on existing rows: no row of \"\(table)\" may break the check \(condition).", bundle: bundle)
         }
         guard let result else { return SchemaNote(mark: .notChecked, text: rule) }
         let query = result == .noneFound ? nil : requirement.queries?.list

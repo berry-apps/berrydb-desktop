@@ -242,3 +242,38 @@ extension MySQLIntrospector: ColumnDefinitionReading {
         }
     }
 }
+
+extension MySQLIntrospector: TableCheckReading {
+    public var hasUniqueConstraints: Bool { false }
+
+    /// From SHOW CREATE TABLE, which needs no more than the right to read the
+    /// table. MariaDB leaves the checks out of TABLE_CONSTRAINTS for an account
+    /// that can only read, without an error (`get_schema_constraints_record`
+    /// in https://github.com/MariaDB/server/blob/11.8/sql/sql_show.cc). The
+    /// text also tells a check of the table from one that is a part of a
+    /// column.
+    public func checks(of table: TableRef, in rules: TableRules) async throws -> [TableCheck]? {
+        let object = SchemaObject(kind: .table, name: table.name, database: table.database ?? defaultDatabase)
+        return CreateTableText(try await ddl(of: object), quotesNames: true).map(Self.checks)
+    }
+
+    static func checks(in table: CreateTableText) -> [TableCheck] {
+        table.items.flatMap { item -> [TableCheck] in
+            switch item {
+            case .column(let column):
+                return column.clauses.filter { $0.kind == .other("CHECK") }.map { clause in
+                    TableCheck(name: nil, clause: clause.text, ownColumn: column.name)
+                        ?? TableCheck(name: nil, condition: nil, ownColumn: column.name)
+                }
+            case .other(let name, "CHECK", let text):
+                guard var check = TableCheck(name: name, clause: text) else { return [TableCheck(name: name, condition: nil)] }
+                // MySQL writes `/*!80016 NOT ENFORCED */`.
+                check.extras = check.extras.map {
+                    $0.replacingOccurrences(of: #"/\*!\d* ?| ?\*/"#, with: "", options: .regularExpression)
+                }
+                return [check]
+            case .other: return []
+            }
+        }
+    }
+}

@@ -113,4 +113,14 @@ struct CreateTableTextTests {
             "CONSTRAINT short", "CHECK (length(named) < 9)", "REFERENCES p", "ON DELETE SET NULL",
         ])
     }
+
+    @Test func aCheckIsCutIntoItsConditionAndTheRest() {
+        let read = TableCheck(name: "c", clause: "CHECK (((a > 0) AND (b <> ')'::text))) NO INHERIT NOT VALID", columns: ["a", "b"])
+        #expect(read == TableCheck(
+            name: "c", condition: "((a > 0) AND (b <> ')'::text))", columns: ["a", "b"], extras: ["NO INHERIT NOT VALID"]
+        ))
+        for clause in ["UNIQUE (a)", "CHECK", "CHECK ()", "CHECK ((a > 0)", ""] {
+            #expect(TableCheck(name: "c", clause: clause) == nil)
+        }
+    }
 }

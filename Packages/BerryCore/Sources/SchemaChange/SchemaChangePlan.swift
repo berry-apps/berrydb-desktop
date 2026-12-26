@@ -34,6 +34,7 @@ public struct SchemaChangePlan: Sendable, Equatable {
         case .renameTable: [.tableRenamed]
         case .dropTable(_, let table): Set(table.columns.map { .dataLoss(column: $0.name) })
         case .dropIndex(_, let index) where rebuiltIndexes.contains(index.name): [.indexRebuild]
+        case .dropKey(_, let key) where rebuiltIndexes.contains(key.name ?? ""): [.indexRebuild]
         default: []
         }
     }
@@ -49,6 +50,8 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
         case column(UUID)
         case index(UUID)
         case foreignKey(UUID)
+        case primaryKey
+        case check(UUID)
     }
 
     public enum Reason: Sendable, Hashable {
@@ -94,6 +97,22 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
         case foreignKeyUnread
         /// The key has something that no statement of this app gives back.
         case foreignKeyHas(String)
+        /// The primary key, or the keys that refer to it, were not read.
+        case keyUnread
+        /// The primary key would lose this when it is made again.
+        case keyHas([String])
+        /// Foreign keys of these tables need the key or the index.
+        case keyReferenced(by: [String])
+        /// This column is AUTO_INCREMENT and no index would begin with it.
+        case numbersRows(String)
+        /// The index belongs to an exclusion constraint.
+        case exclusionConstraint
+        /// The server has the check and did not give its text.
+        case checkUnread
+        /// The check is a part of its column.
+        case checkOfColumn
+        /// The check would lose this when it is made again.
+        case checkHas([String])
     }
 
     public let subject: Subject
@@ -143,13 +162,23 @@ extension BlockedEdit {
             Self.restore(id, in: &design.indexes, from: original.indexes)
         case (.foreignKey(let id), _):
             Self.restore(id, in: &design.foreignKeys, from: original.foreignKeys)
+        case (.primaryKey, _):
+            for column in original.columns where column.isPrimaryKey && !design.columns.contains(where: { $0.id == column.id }) {
+                Self.restore(column.id, in: &design.columns, from: original.columns)
+            }
+            let keyColumns = Set(original.columns.filter(\.isPrimaryKey).map(\.id))
+            for place in design.columns.indices { design.columns[place].isPrimaryKey = keyColumns.contains(design.columns[place].id) }
+        case (.check(let id), _):
+            var checks = design.checks ?? []
+            Self.restore(id, in: &checks, from: original.checks ?? [])
+            design.checks = checks
         }
         return design
     }
 
     private func revertColumn(_ id: UUID, in design: inout TableDesign, original: TableDesign) {
         guard let before = original.columns.first(where: { $0.id == id }) else {
-            if reason == .primaryKeyChanged {
+            if reason == .primaryKeyChanged || reason == .keyUnread {
                 Self.update(id, in: &design.columns) { $0.isPrimaryKey = false }
             } else {
                 design.columns.removeAll { $0.id == id }
@@ -161,8 +190,11 @@ extension BlockedEdit {
             case .typeChanged: column.type = before.type
             case .nullabilityChanged: column.isNullable = before.isNullable
             case .defaultChanged: column.defaultValue = before.defaultValue
-            case .primaryKeyChanged: column.isPrimaryKey = before.isPrimaryKey
+            case .primaryKeyChanged, .keyUnread: column.isPrimaryKey = before.isPrimaryKey
             case .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas, .checkNamesColumn:
+                // A column of the primary key takes no NULL, which is then
+                // the change that was blocked.
+                if before.isNullable, !before.isPrimaryKey { column.isPrimaryKey = false }
                 column.type = before.type
                 column.isNullable = before.isNullable
                 column.defaultValue = before.defaultValue
