@@ -3137,11 +3137,16 @@ public final class WorkspaceViewModel {
                 if case .diagram(let state) = renamed { state.load(.table(object)) }
                 if case .table(let grid) = renamed { grid.load(session: session, catalog: catalog) }
                 tabs[place] = renamed
-                for group in groups.indices {
-                    groups[group].tabIDs = groups[group].tabIDs.map { $0 == oldID ? renamed.id : $0 }
-                    if groups[group].activeTabID == oldID { groups[group].activeTabID = renamed.id }
-                }
+                renameTab(oldID, to: renamed.id)
             }
+        }
+    }
+
+    /// The panes find a tab by its id, which has the name of its table.
+    func renameTab(_ id: String, to next: String) {
+        for group in groups.indices {
+            groups[group].tabIDs = groups[group].tabIDs.map { $0 == id ? next : $0 }
+            if groups[group].activeTabID == id { groups[group].activeTabID = next }
         }
     }
 

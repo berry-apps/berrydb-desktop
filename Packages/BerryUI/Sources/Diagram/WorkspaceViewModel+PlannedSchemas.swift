@@ -283,11 +283,7 @@ extension WorkspaceViewModel {
             closeDetachedTab(former)
         }
         edits.rebase(draft, onto: current)
-        guard next != former else { return }
-        for group in groups.indices {
-            groups[group].tabIDs = groups[group].tabIDs.map { $0 == former ? next : $0 }
-            if groups[group].activeTabID == former { groups[group].activeTabID = next }
-        }
+        if next != former { renameTab(former, to: next) }
     }
 
     func closeDesigner(of draft: TableDesignDraft) {
