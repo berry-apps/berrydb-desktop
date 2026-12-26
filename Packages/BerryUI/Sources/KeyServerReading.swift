@@ -119,7 +119,8 @@ struct KeySlowCommand: Identifiable, Equatable {
     let microseconds: Int
     /// Without passwords.
     let command: String
-    /// The first argument of a command that takes a key there.
+    /// The first argument of a command that takes a key there; nil when the
+    /// server did not record all of it.
     let key: KeyValueBytes?
     let client: String
 
@@ -132,7 +133,16 @@ struct KeySlowCommand: Identifiable, Equatable {
         let command = KeyValueCommand(parts[3].items.compactMap(\.bytes))
         self.command = command.display
         let takesKey = command.info?.syntax.split(separator: " ").first == "key"
-        key = takesKey && command.arguments.count > 1 ? command.arguments[1] : nil
+        let first = command.arguments.dropFirst().first
+        key = takesKey && first.map(Self.isCut) == false ? first : nil
         client = parts.count > 5 ? [parts[5].text, parts[4].text].compactMap { $0 }.first { !$0.isEmpty } ?? "" : ""
+    }
+
+    /// The server records 128 bytes of an argument and behind them how many
+    /// more there were (read in `slowlog.c` of Redis 6.0.0 and Valkey 7.2.4
+    /// and in `commandlog.c` of Valkey 9.0.0).
+    private static func isCut(_ argument: KeyValueBytes) -> Bool {
+        guard argument.data.count > 128, let end = KeyValueBytes(Data(argument.data.dropFirst(128))).text else { return false }
+        return end.hasPrefix("... (") && end.hasSuffix(" more bytes)")
     }
 }

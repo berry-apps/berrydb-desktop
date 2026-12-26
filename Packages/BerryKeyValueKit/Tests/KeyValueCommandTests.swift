@@ -128,10 +128,10 @@ struct KeyValueCommandTests {
         ("NEWCMD x password s3cret", "NEWCMD x password ••••••"),
     ])
     func passwordsAreNotShown(_ line: String, _ shown: String) throws {
-        let command = try command(line)
-        #expect(command.display == shown)
-        #expect(command.operation.display == shown)
-        #expect(command.hasSecrets)
+        let typed = try command(line)
+        #expect(typed.display == shown)
+        #expect(typed.operation.display == shown)
+        #expect(typed.hasSecrets)
     }
 
     @Test(arguments: ["GET auth:1", "HSET user password x", "ACL SETUSER ann on nopass ~* &* +get -del (+set ~a)", "CONFIG GET requirepass"])

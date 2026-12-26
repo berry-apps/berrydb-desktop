@@ -103,6 +103,18 @@ struct KeyServerTests {
         #expect(rates == .init(commands: nil, hits: nil, evicted: 0, expired: nil))
     }
 
+    /// The start of a long name is the name of another key, or of none.
+    @Test func aNameThatTheServerCutIsNoKey() {
+        func slow(_ name: String) -> KeySlowCommand? {
+            KeySlowCommand(.list([.integer(1), .integer(0), .integer(1), .list([.bytes("GET"), .bytes(KeyValueBytes(name))]), .bytes("h:1"), .bytes("")]))
+        }
+        let start = String(repeating: "k", count: 128)
+        #expect(slow(start)?.key == KeyValueBytes(start))
+        #expect(slow(start + "... (7 more bytes)")?.command.hasPrefix("GET ") == true)
+        #expect(slow(start + "... (7 more bytes)")?.key == nil)
+        #expect(slow("k... (7 more bytes)")?.key == "k... (7 more bytes)", "one as short as this was not cut")
+    }
+
     // MARK: Reading
 
     private func readAll(_ model: KeyServerModel) async {
