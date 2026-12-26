@@ -316,16 +316,15 @@ struct SchemaChangeOriginTests {
         func found(_ row: SchemaChangeRow, _ sql: String) -> String { origin(row, in: history(.postgres, [(sql, "shop", .saved)])) }
         let check = "ALTER TABLE public.orders ADD CONSTRAINT positive CHECK (total > 0)"
         #expect(found(row(.added, .constraint(.check, "positive")), check) == "made 1")
-        #expect(found(row(.changed, .constraint(.check, "positive"), ["definition"]), check) == "made 1")
         #expect(found(row(.added, .constraint(.check, "other")), check) == "not found")
         #expect(found(row(.added, .constraint(.check, "positive")), "ALTER TABLE public.orders ADD CHECK (total > 0)") == "possibly 1")
         #expect(found(row(.removed, .constraint(.check, "positive")), "ALTER TABLE public.orders DROP CONSTRAINT positive") == "made 1")
-        #expect(found(row(.changed, .constraint(.check, "positive"), ["validated"]), "ALTER TABLE public.orders VALIDATE CONSTRAINT positive") == "made 1")
         #expect(found(row(.changed, .constraint(.check, "positive"), ["definition"]), "ALTER TABLE public.orders VALIDATE CONSTRAINT positive") == "not found")
 
         let key = SchemaChangeRow.Subject.foreignKey("(shop_id, buyer_id) → public.buyers (shop_id, id)")
         let again = "ALTER TABLE public.orders DROP CONSTRAINT k, ADD CONSTRAINT k FOREIGN KEY (shop_id, buyer_id) REFERENCES public.buyers ON DELETE CASCADE"
-        #expect(found(row(.changed, key, ["on_delete"]), again) == "made 1")
+        // The columns are not written, so it can be another key by now.
+        #expect(found(row(.changed, key, ["on_delete"]), again) == "possibly 1")
         #expect(found(row(.added, key), "ALTER TABLE public.orders ADD FOREIGN KEY (buyer_id) REFERENCES public.people") == "not found")
 
         let collation = SchemaChangeRow(
@@ -333,7 +332,61 @@ struct SchemaChangeOriginTests {
         )
         #expect(origin(collation, in: history(.postgres, [("ALTER TABLE public.orders ALTER note TYPE text COLLATE \"C\"", "shop", .saved)])) == "possibly 1")
         #expect(origin(collation, in: history(.postgres, [("ALTER TABLE public.orders ALTER note SET NOT NULL", "shop", .saved)])) == "not found")
-        #expect(found(row(.changed, .viewQuery), "CREATE OR REPLACE VIEW public.orders AS SELECT 1") == "made 1")
+    }
+
+    /// A name that fits is not enough: somebody else can have changed the
+    /// same object again before it was read.
+    @Test func madeHereNeedsATextThatWritesWhatTheRowShows() {
+        typealias Name = SchemaChangeRow.Attribute.Name
+        typealias Value = SchemaChangeRow.Attribute.Value
+        func row(_ kind: SchemaChangeKind, _ subject: SchemaChangeRow.Subject, _ facts: [(Name, Value)]) -> SchemaChangeRow {
+            SchemaChangeRow(kind: kind, subject: subject, attributes: facts.map { .init(name: $0.0, before: .none, after: $0.1) })
+        }
+        func found(_ row: SchemaChangeRow, _ sql: String, _ driver: DriverID = .postgres, _ schema: String = "public") -> String {
+            origin(row, schema: schema, in: history(driver, [(sql, "shop", .saved)]))
+        }
+
+        let view = "CREATE OR REPLACE VIEW public.orders AS\n  SELECT id, \"Total\" FROM public.lines;"
+        let definition = Name.rule("definition")
+        #expect(found(row(.changed, .viewQuery, [(definition, .text("SELECT id, \"Total\"\n   FROM public.lines"))]), view) == "made 1")
+        #expect(found(row(.changed, .viewQuery, [(definition, .text("SELECT id FROM public.lines"))]), view) == "possibly 1")
+        let alter = "ALTER VIEW dbo.orders AS SELECT id FROM dbo.lines"
+        let module = Value.text("CREATE VIEW dbo.orders AS SELECT id FROM dbo.lines")
+        #expect(found(row(.changed, .viewQuery, [(definition, module)]), alter, .sqlserver, "dbo") == "made 1")
+
+        let index = "CREATE INDEX i ON public.orders USING btree (a, b DESC) WHERE closed IS NULL"
+        let columns = (Name.columns, Value.text("a, b DESC"))
+        let filter = Name.rule("filter")
+        #expect(found(row(.added, .index("i"), [columns, (filter, .text("(closed IS NULL)"))]), index) == "made 1")
+        #expect(found(row(.added, .index("i"), [(.columns, .text("a"))]), index) == "possibly 1")
+        #expect(found(row(.added, .index("i"), [columns, (.unique, .flag(true))]), index) == "possibly 1")
+        #expect(found(row(.added, .index("i"), [columns, (filter, .text("(closed IS NOT NULL)"))]), index) == "possibly 1")
+        #expect(found(row(.added, .index("i"), [columns]), "CREATE UNIQUE INDEX i ON public.orders (a, b DESC)") == "possibly 1")
+
+        let check = "ALTER TABLE public.orders ADD CONSTRAINT positive CHECK (total > 0)"
+        let positive = SchemaChangeRow.Subject.constraint(.check, "positive")
+        #expect(found(row(.added, positive, [(.columns, .text("total")), (definition, .text("CHECK ((total > 0))"))]), check) == "made 1")
+        #expect(found(row(.changed, positive, [(definition, .text("CHECK ((total > 10))"))]), check) == "possibly 1")
+        let unique = "ALTER TABLE public.orders ADD CONSTRAINT u UNIQUE (a, b)"
+        #expect(found(row(.added, .constraint(.unique, "u"), [(.columns, .text("a, b"))]), unique) == "made 1")
+        #expect(found(row(.added, .constraint(.unique, "u"), [(.columns, .text("a"))]), unique) == "possibly 1")
+
+        let key = SchemaChangeRow.Subject.foreignKey("(buyer) → public.people (id)")
+        let add = "ALTER TABLE public.orders ADD FOREIGN KEY (buyer) REFERENCES "
+        let (onDelete, onUpdate) = (Name.rule("on_delete"), Name.rule("on_update"))
+        let shown = row(.added, key, [(onDelete, .text("CASCADE")), (onUpdate, .text("NO ACTION"))])
+        #expect(found(shown, add + "public.people (id) ON DELETE CASCADE") == "made 1")
+        #expect(found(shown, add + "people (id) ON DELETE CASCADE") == "made 1")
+        #expect(found(shown, add + "public.people (id)") == "possibly 1")
+        #expect(found(shown, add + "public.clients (id) ON DELETE CASCADE") == "possibly 1")
+
+        let validated = [(Name.rule("validated"), Value.flag(true))]
+        #expect(found(row(.changed, positive, validated), "ALTER TABLE public.orders VALIDATE CONSTRAINT positive") == "made 1")
+        let enforced = [(Name.rule("enforced"), Value.flag(true))]
+        #expect(found(row(.changed, positive, enforced), "ALTER TABLE orders ALTER CHECK positive ENFORCED", .mysql, "shop") == "made 1")
+        #expect(found(row(.changed, positive, enforced), "ALTER TABLE orders ALTER CHECK positive NOT ENFORCED", .mysql, "shop") == "possibly 1")
+        // A new name leaves the columns as they were.
+        #expect(found(row(.added, .index("j"), [(.columns, .text("a"))]), "ALTER TABLE orders RENAME INDEX i TO j", .mysql, "shop") == "made 1")
     }
 
     /// PostgreSQL checks a foreign key with triggers on both of its tables.

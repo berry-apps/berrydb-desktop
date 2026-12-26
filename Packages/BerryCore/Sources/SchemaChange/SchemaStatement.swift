@@ -86,6 +86,9 @@ public enum SchemaStatement {
         /// False when the statement can succeed without doing it, as with
         /// IF EXISTS.
         public let isCertain: Bool
+        /// The text that says how the part of the table is made, for an
+        /// action that only has its name.
+        public var written: WrittenDefinition?
     }
 
     public static func changes(in sql: String, driver: DriverID) -> [Change] {
@@ -115,7 +118,7 @@ public enum SchemaStatement {
                 case .plain: break
                 }
                 changes += reader.changes.map {
-                    Change(target: $0.target, action: $0.action, isCertain: $0.isCertain && isCertain)
+                    Change(target: $0.target, action: $0.action, isCertain: $0.isCertain && isCertain, written: $0.written)
                 }
             }
         }
@@ -264,7 +267,18 @@ private struct Reader {
     private func subreader(of tokens: [SQLToken]) -> Reader { Reader(tokens: tokens, text: text, driver: driver) }
 
     private mutating func add(_ target: Name, _ action: SchemaStatement.Action, isCertain: Bool = true) {
-        changes.append(Change(target: .object(target), action: action, isCertain: isCertain))
+        changes.append(Change(target: .object(target), action: action, isCertain: isCertain, written: definition(for: action)))
+    }
+
+    /// The words of the clause, or of the statement, for what they define.
+    private func definition(for action: SchemaStatement.Action) -> WrittenDefinition? {
+        switch action {
+        case .redefined, .index(.added, _), .constraint(.added, _), .constraint(.altered, _), .foreignKeyAdded, .primaryKeyAdded: break
+        default: return nil
+        }
+        // A new name leaves the rest as it was.
+        guard let first = tokens.first?.text(in: text).uppercased(), !["RENAME", "EXEC", "EXECUTE"].contains(first) else { return nil }
+        return WrittenDefinition(tokens, in: text, driver: driver)
     }
 
     private mutating func addUnread() {
@@ -539,7 +553,7 @@ private struct Reader {
             }
             reader.clause(of: table)
             changes += reader.changes.map {
-                Change(target: $0.target, action: $0.action, isCertain: $0.isCertain && isCertain)
+                Change(target: $0.target, action: $0.action, isCertain: $0.isCertain && isCertain, written: $0.written)
             }
         }
     }

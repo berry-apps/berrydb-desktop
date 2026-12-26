@@ -205,7 +205,8 @@ struct SchemaChangeOrigins: Equatable, Sendable {
             return matchElsewhere(change, of: statement, with: item, in: object)
         }
         guard let action = matchAction(change.action, with: item) else { return nil }
-        let isCertain = change.isCertain && !isHidden(change.target, from: statement)
+        var isCertain = change.isCertain && !isHidden(change.target, from: statement)
+        if case .row(let row) = item, !Self.confirms(change.written, row) { isCertain = false }
         return isCertain ? min(place, action) : min(.possible, action)
     }
 
