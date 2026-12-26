@@ -156,6 +156,20 @@ struct ColumnChangeTests {
         #expect(plan(.sqlserver, plain) { $0.isNullable = false }.convertedColumns.isEmpty)
     }
 
+    /// Without strict mode no error stops a conversion that loses values.
+    @Test func mysqlWithoutStrictModeReplacesValues() throws {
+        var column = try mysql("`a` varchar(9) DEFAULT NULL")
+        func risks(_ edit: (inout ColumnDesign) -> Void) -> [Set<ChangeRisk>] {
+            let planned = plan(.mysql, column, edit)
+            return planned.changes.map { planned.risks(of: $0) }
+        }
+        #expect(risks { $0.type = "int" } == [[.valuesConverted(column: "a")]])
+        column.replacesValues = true
+        #expect(risks { $0.type = "int" } == [[.valuesConverted(column: "a"), .valuesReplaced(column: "a")]])
+        #expect(risks { $0.isNullable = false } == [[.valuesConverted(column: "a"), .valuesReplaced(column: "a")]])
+        #expect(risks { $0.defaultValue = "'x'" } == [[]])
+    }
+
     @Test func aTimestampThatWouldGetADefaultIsBlocked() throws {
         var column = try mysql("`a` timestamp NULL DEFAULT NULL")
         column.timestampsAreImplicit = true

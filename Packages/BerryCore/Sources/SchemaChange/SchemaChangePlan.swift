@@ -35,7 +35,10 @@ public struct SchemaChangePlan: Sendable, Equatable {
         case .dropColumn(let table, let column):
             Set(columnUses.filter { $0.table == table && $0.column == column.name }.map { ChangeRisk.columnUsed($0) })
                 .union([.dataLoss(column: column.name)])
-        case .alterColumn(_, _, let column) where convertedColumns.contains(column.name): [.valuesConverted(column: column.name)]
+        case .alterColumn(_, let old, let column) where convertedColumns.contains(column.name):
+            old.definition?.replacesValues == true
+                ? [.valuesConverted(column: column.name), .valuesReplaced(column: column.name)]
+                : [.valuesConverted(column: column.name)]
         case .alterColumn(_, let old, let new) where ColumnTypeRules.isWiderInteger(new.type, than: old.type): [.tableRewritten]
         case .renameTable: [.tableRenamed]
         case .dropTable(_, let table): Set(table.columns.map { .dataLoss(column: $0.name) })

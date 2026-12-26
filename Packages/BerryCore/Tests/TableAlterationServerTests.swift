@@ -719,6 +719,13 @@ struct MySQLColumnChangeTests {
             // The doubled backslash of the default would be read as two.
             try await fixture.rows("SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')")
             try await fixture.expectBlocked("sku", of: table, .columnHas("NO_BACKSLASH_ESCAPES")) { $0.type = "varchar(90)" }
+
+            // What strict mode refused above is stored as 0 without it.
+            #expect(after.columns.allSatisfy { $0.definition?.replacesValues == false })
+            try await fixture.rows("SET SESSION sql_mode = ''")
+            #expect(try await fixture.design(table).columns.allSatisfy { $0.definition?.replacesValues == true })
+            try await fixture.change("n", of: table) { $0.type = "int" }
+            #expect(try await fixture.rows("SELECT n FROM \(name)") == [[.int(0)]])
         }
     }
 }

@@ -75,9 +75,12 @@ struct AlterationReviewTests {
     }
 
     @Test func warnsOnceAboutEachRisk() throws {
-        let risky = PlannedStatement(sql: "x", risks: [.indexRebuild, .nonTransactional, .valuesConverted(column: "a"), .foreignKeyGap, .tableRenamed, .tableRewritten])
+        let risky = PlannedStatement(sql: "x", risks: [
+            .indexRebuild, .nonTransactional, .valuesConverted(column: "a"), .valuesReplaced(column: "a"), .foreignKeyGap, .tableRenamed,
+            .tableRewritten,
+        ])
         let vietnamese = alterationWarnings(for: [risky, risky], bundle: try bundle("vi"))
-        #expect(vietnamese.count == 6)
+        #expect(vietnamese.count == 7)
         #expect(Set(vietnamese).isDisjoint(with: alterationWarnings(for: [risky], bundle: try bundle("en"))))
         // A dropped column has its own checkbox.
         #expect(alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.dataLoss(column: "a")])]).isEmpty)

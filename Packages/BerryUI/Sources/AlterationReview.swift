@@ -188,7 +188,13 @@ func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = ber
     }
     if risks.contains(where: { if case .valuesConverted = $0 { true } else { false } }) {
         warnings.append(String(
-            localized: "The server converts the values of a changed column and may lock the table while it does. A value that doesn't fit is refused, or on some servers cut or replaced.",
+            localized: "The server converts the values of a changed column and may lock the table while it does. Digits, times or text that the new type can't hold may be rounded or cut without an error.",
+            bundle: bundle
+        ))
+    }
+    if risks.contains(where: { if case .valuesReplaced = $0 { true } else { false } }) {
+        warnings.append(String(
+            localized: "Strict mode is off for this connection (sql_mode), so the server doesn't refuse a value that the changed column can't hold. It stores another one, such as 0, an empty text or the beginning of the text.",
             bundle: bundle
         ))
     }

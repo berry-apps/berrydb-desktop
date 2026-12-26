@@ -185,6 +185,9 @@ public enum ChangeRisk: Sendable, Hashable {
     /// The values of the column are converted to another type, or to one
     /// that is not NULL.
     case valuesConverted(column: String)
+    /// The server stores another value for one that the column cannot hold,
+    /// instead of refusing it.
+    case valuesReplaced(column: String)
     /// Every value is kept, and the server writes the whole table again.
     case tableRewritten
     /// Views, routines and applications can still use the old name.
