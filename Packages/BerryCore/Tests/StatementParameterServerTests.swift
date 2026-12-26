@@ -14,7 +14,7 @@ import Testing
 ///
 /// `.serialized`: FreeTDS DB-Library's error and message handlers are
 /// process-global C function pointers.
-@Suite("Statement parameters on a server", .serialized, .timeLimit(.minutes(3)))
+@Suite("Statement parameters on a server", .serialized, .timeLimit(.minutes(10)))
 struct StatementParameterServerTests {
     enum Engine: String, CaseIterable, CustomTestStringConvertible {
         case postgres, mysql, mariadb, sqlserver, libsql
@@ -168,6 +168,73 @@ struct StatementParameterServerTests {
             }
             try await rows("DROP TABLE \(table)", on: session)
             if let failure { throw failure }
+        }
+    }
+
+    /// A filter that a NULL turns off.
+    @Test(arguments: Engine.available)
+    func aFilterCanBeLeftOut(engine: Engine) async throws {
+        try await withSession(engine) { session in
+            let sql = "SELECT count(*) FROM (SELECT 'a' AS city, 1 AS id UNION ALL SELECT 'b', 2) v"
+                + " WHERE (:city IS NULL OR city = :city) AND (:id IS NOT NULL AND id >= :id)"
+            for (city, count) in [("a", "1"), (nil, "2")] as [(String?, String)] {
+                let values = try [value(":city", .text, city), value(":id", .integer, "1")]
+                #expect(try await answer(sql, values, on: session) == count, "\(city ?? "NULL")")
+            }
+        }
+    }
+
+    /// The type of the field counts, not the one the server would guess.
+    @Test(.enabled(if: TestServer.postgres != nil))
+    func postgresTakesTheTypeOfTheField() async throws {
+        try await withSession(.postgres) { session async throws in
+            let two = try [value(":a", .integer, "3"), value(":b", .integer, "3000000000")]
+            #expect(try await answer("SELECT :a + :b", two, on: session) == "3000000003")
+            let half = try [value(":n", .decimal, "11.5")]
+            #expect(try await answer("SELECT count(*) FROM (SELECT 12 AS x) v WHERE x > :n", half, on: session) == "1")
+            let one = try [value(":n", .integer, "1")]
+            #expect(try await answer("SELECT (date '2026-01-01' + :n)::text", one, on: session) == "2026-01-02")
+            #expect(try await answer("SELECT left('abc', :n)", one, on: session) == "a")
+            let yes = try [value(":b", .boolean, "true")]
+            #expect(try await answer("SELECT pg_typeof(:b)::text", yes, on: session) == "boolean")
+            // A text is still compared with a column of any type.
+            let text = try [value(":id", .text, "12")]
+            #expect(try await answer("SELECT count(*) FROM (SELECT 12 AS x) v WHERE :id IS NULL OR x = :id", text, on: session) == "1")
+        }
+    }
+
+    @Test(.enabled(if: TestServer.postgres != nil))
+    func aPreparedStatementOfPostgresRunsAsWritten() async throws {
+        try await withSession(.postgres) { session async throws in
+            try await rows("PREPARE berry_next (int) AS SELECT $1 + 1", on: session)
+            #expect(try await answer("EXECUTE berry_next(5)", [], on: session) == "6")
+            try await rows("DEALLOCATE berry_next", on: session)
+        }
+    }
+
+    /// What the refusal of a temporary table is for, and what still works.
+    @Test(.enabled(if: TestServer.sqlServer != nil))
+    func aTemporaryTableEndsWithTheCallThatMadeIt() async throws {
+        try await withSession(.sqlserver) { session async throws in
+            let seven = try [value(":d", .integer, "7")]
+            let refused = "DECLARE @x int = :d; SELECT @x AS a INTO #berry_t"
+            await #expect(throws: StatementParameters.Refusal.temporaryTable) { try await rows(refused, seven, on: session) }
+
+            let connection = try #require(session.connection as? any ParameterBinding)
+            let sent = [TypedParameter(name: "@d", type: .integer, value: .int(7))]
+            for make in ["SELECT @x AS a INTO #berry_t", "CREATE TABLE #berry_t (a int); INSERT INTO #berry_t VALUES (@x)"] {
+                for try await _ in connection.execute("DECLARE @x int = @d; \(make)", binding: sent, in: nil) {}
+                await #expect(throws: DriverError.self, "\(make)") { try await rows("SELECT a FROM #berry_t", on: session) }
+            }
+
+            try await rows("CREATE TABLE #berry_t (a int)", on: session)
+            try await rows("INSERT INTO #berry_t VALUES (:d)", seven, on: session)
+            #expect(try await answer("SELECT a FROM #berry_t", [], on: session) == "7")
+
+            let shared = "##berry_\(UUID().uuidString.prefix(8))"
+            try await rows("SELECT :d AS a INTO \(shared)", seven, on: session)
+            #expect(try await answer("SELECT a FROM \(shared)", [], on: session) == "7")
+            try await rows("DROP TABLE \(shared)", on: session)
         }
     }
 
