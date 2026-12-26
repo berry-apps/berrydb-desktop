@@ -23,6 +23,13 @@ struct ESQLTests {
         "TS metrics | STATS MAX(RATE(requests)) BY host",
         "SET time_zone = \"Asia/Tokyo\"; FROM logs | LIMIT 1",
         "SHOW INFO",
+        // The page of the command names nothing but reading:
+        // https://www.elastic.co/docs/reference/query-languages/esql/commands/highlight
+        "FROM logs METADATA _score | WHERE MATCH(m, \"fox\") | HIGHLIGHT prefix = \"h_\" MATCH(m, \"fox\") ON m WITH {\"number_of_fragments\": 1}",
+        // The names of the functions that call a model, where they are none.
+        "FROM docs | WHERE KNN(embedding, [1, 2]) | KEEP embedding, `text_embedding` | SORT embedding",
+        "FROM docs | WHERE embedding == \"TEXT_EMBEDDING(\" AND a IN (1, 2) // EMBEDDING(",
+        "FROM embedding, (FROM text_embedding | LIMIT 1) | LIMIT 1",
     ])
     func aQueryThatOnlyReadsIsARead(query: String) {
         #expect(ESQL.classify(query).effect == .read)
@@ -37,6 +44,13 @@ struct ESQLTests {
         "FROM logs | RERANK \"q\" ON message WITH {\"inference_id\": \"m\"}",
         "FROM logs | FORK (WHERE a == 1) (LIMIT 5 | COMPLETION c = m WITH {\"inference_id\": \"m\"})",
         "FROM a, (FROM b | COMPLETION c = m WITH {\"inference_id\": \"m\"})",
+        "FROM logs | DENSE_VECTOR message WITH {\"inference_id\": \"m\"}",
+        "FROM logs | DECISION a = PREDICATE(\"angry?\") ON message WITH {\"inference_id\": \"m\"}",
+        "ROW v = TEXT_EMBEDDING(\"text\", \"m\")",
+        "FROM docs | WHERE KNN(v, text_embedding /* x */ (\"text\", \"m\"))",
+        "FROM docs | EVAL a = 1+Embedding(\"text\", \"text\", \"m\")",
+        "FROM docs | EVAL v = `TEXT_EMBEDDING`(\"text\", \"m\")",
+        "FROM docs | FORK (WHERE KNN(v, TEXT_EMBEDDING(\"text\", \"m\"))) (LIMIT 5)",
         "FROM logs | SOMETHING_NEW a",
         "EXPLAIN (FROM logs)",
         // Texts whose end the server could see elsewhere.

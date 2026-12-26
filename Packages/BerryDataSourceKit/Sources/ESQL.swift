@@ -14,6 +14,9 @@ public struct ESQL: Sendable {
     }
 
     public private(set) var commands: [Command] = []
+    /// The names before a parenthesis, in capitals: every function that is
+    /// called, and words like `IN`.
+    private var called: Set<String> = []
     /// False when the text ends inside of quotes or a comment, or when the
     /// server could find other commands in it. Reading stops there.
     public private(set) var isClear = true
@@ -28,6 +31,8 @@ public struct ESQL: Sendable {
         var outer: [Int?] = []
         var current: Int?
         var expectsName = true
+        /// The name that a parenthesis would call.
+        var lastName: String?
         var index = 0
         while index < bytes.count {
             let byte = bytes[index]
@@ -48,24 +53,32 @@ public struct ESQL: Sendable {
                     let quotes = CharacterSet(charactersIn: "\"")
                     commands[current].words.append(String(decoding: bytes[index..<end], as: UTF8.self).trimmingCharacters(in: quotes))
                 }
+                lastName = nil
                 index = end
             case Self.backquote:
                 guard !expectsName, let current, commands[current].quotesNames,
                       let end = Self.endOfName(in: bytes, from: index) else { return isClear = false }
+                // Backquotes are allowed around the name of a function too.
+                lastName = String(decoding: bytes[index + 1..<end - 1], as: UTF8.self)
                 index = end
             case UInt8(ascii: "("):
                 guard !expectsName else { return isClear = false }
+                if let lastName { called.insert(lastName.uppercased()) }
+                lastName = nil
                 outer.append(current)
                 if let current { expectsName = commands[current].holdsQueries }
                 index += 1
             case UInt8(ascii: ")"):
                 current = outer.popLast() ?? nil
                 expectsName = false
+                lastName = nil
                 index += 1
             case UInt8(ascii: "|"), UInt8(ascii: ";"):
                 expectsName = true
+                lastName = nil
                 index += 1
             case _ where Self.isSeparator(byte):
+                if byte > UInt8(ascii: " ") { lastName = nil }
                 index += 1
             default:
                 let end = Self.endOfWord(in: bytes, from: index)
@@ -81,6 +94,7 @@ public struct ESQL: Sendable {
                         guard !commands[current].namesIndexes || !Self.hidesQuote(in: bytes, index..<end) else { return isClear = false }
                         commands[current].words.append(String(decoding: bytes[index..<end], as: UTF8.self))
                     }
+                    lastName = String(decoding: bytes[index..<end].reversed().prefix(while: Self.isInName).reversed(), as: UTF8.self)
                     index = end
                 }
             }
@@ -93,6 +107,8 @@ public struct ESQL: Sendable {
     /// Commands that take rows and give rows. `COMPLETION` and `RERANK` are
     /// not here: they send the rows to a language model, which can cost money
     /// (https://www.elastic.co/docs/reference/query-languages/esql/commands/completion).
+    /// `DENSE_VECTOR` and `DECISION` do so too
+    /// (https://www.elastic.co/docs/reference/query-languages/esql/commands/decision).
     /// Neither is `INTO`, which writes the rows into an index and is part of
     /// the grammar of development builds.
     private static let readers: Set<String> = [
@@ -100,8 +116,11 @@ public struct ESQL: Sendable {
         "EVAL", "WHERE", "KEEP", "LIMIT", "STATS", "SORT", "DROP", "RENAME", "DISSECT", "GROK", "ENRICH", "MV_EXPAND",
         "LOOKUP", "INLINE", "INLINESTATS", "CHANGE_POINT", "SAMPLE", "FORK", "FUSE", "MMR", "URI_PARTS",
         "REGISTERED_DOMAIN", "USER_AGENT", "IP_LOCATION", "METRICS_INFO", "TS_INFO", "TS_COLLAPSE", "FILLNULL",
-        "DEDUP", "DESCRIBE",
+        "DEDUP", "DESCRIBE", "HIGHLIGHT",
     ]
+    /// Functions that send their text to a model as well
+    /// (https://www.elastic.co/docs/reference/query-languages/esql/functions-operators/dense-vector-functions/text_embedding).
+    private static let callsAModel: Set<String> = ["TEXT_EMBEDDING", "EMBEDDING"]
     private static let sources: Set<String> = ["FROM", "TS", "ROW", "SHOW", "META", "SET", "PROMQL"]
 
     /// What `query` does. Unless every command is known to only read, it is
@@ -109,7 +128,8 @@ public struct ESQL: Sendable {
     /// about.
     public static func classify(_ query: String) -> ClassifiedOperation {
         let esql = ESQL(query)
-        let onlyReads = esql.isClear && !esql.commands.isEmpty && esql.commands.allSatisfy { readers.contains($0.name) }
+        let isKnown = esql.isClear && !esql.commands.isEmpty && esql.commands.allSatisfy { readers.contains($0.name) }
+        let onlyReads = isKnown && esql.called.isDisjoint(with: callsAModel)
         return ClassifiedOperation(
             effect: onlyReads ? .read : .unknown, display: query.trimmingCharacters(in: .whitespacesAndNewlines)
         )
@@ -160,6 +180,11 @@ public struct ESQL: Sendable {
 
     fileprivate static func isLetter(_ byte: UInt8) -> Bool {
         (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte | 0x20)
+    }
+
+    /// Whether the name of a function can have it.
+    private static func isInName(_ byte: UInt8) -> Bool {
+        isLetter(byte) || byte == UInt8(ascii: "_") || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
     }
 
     private static func isSeparator(_ byte: UInt8) -> Bool {
