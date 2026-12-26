@@ -254,6 +254,13 @@ final class ImportCSVModel {
         outcome = nil
     }
 
+    /// Whether the rows are being read for the types of a new table. In a
+    /// file without rows there is nothing to read.
+    var isReadingTypes: Bool {
+        guard let newTable, let rows, rows.count > 0 else { return false }
+        return newTable.profiles.isEmpty && newTable.failure == nil
+    }
+
     private func readTypes(after delay: Duration = .zero) {
         newTable?.readTypes(of: rows, nullMarker: nullMarker, after: delay)
     }

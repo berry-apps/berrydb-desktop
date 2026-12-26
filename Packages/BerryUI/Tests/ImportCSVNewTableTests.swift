@@ -58,6 +58,22 @@ struct ImportCSVNewTableTests {
         }
     }
 
+    /// Nothing is read then, so nothing may look as if it were.
+    @Test func aFileWithOnlyAHeaderIsNotReadForTypes() async throws {
+        try await open("id,name\n") { model, _ in
+            #expect(!model.isReadingTypes)
+            #expect(!model.canImport)
+            #expect(blocking(model)
+                == ["The file has one row, which is taken as the header, so there is nothing to import."])
+        }
+        try await open("id,name\n1,An\n") { model, table in
+            #expect(!model.isReadingTypes)
+            table.readTypes(of: model.rows, nullMarker: "", after: .seconds(60))
+            #expect(model.isReadingTypes)
+            table.stop()
+        }
+    }
+
     @Test func everythingCanBeChangedBeforehand() async throws {
         try await open("id,name,on\n1,An,true\n2,Chi,false\n") { model, table in
             #expect(model.mapping.last?.isTruthValue == true)

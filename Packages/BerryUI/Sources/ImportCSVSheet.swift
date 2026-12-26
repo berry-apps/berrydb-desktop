@@ -162,15 +162,13 @@ struct ImportCSVSheet: View {
                 ForEach(schemas, id: \.self) { Text($0).tag(Optional($0)) }
             }
         }
-        if model.file != nil, table.failure == nil {
-            if table.profiles.isEmpty {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(L("Reading every row to find the types…")).font(.caption).foregroundStyle(.secondary)
-                }
-            } else {
-                caption(L("The suggested types fit every value: all \(model.rows?.count ?? 0) rows were read. Numbers that start with 0 stay text."))
+        if model.isReadingTypes {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(L("Reading every row to find the types…")).font(.caption).foregroundStyle(.secondary)
             }
+        } else if !table.profiles.isEmpty {
+            caption(L("The suggested types fit every value: all \(model.rows?.count ?? 0) rows were read. Numbers that start with 0 stay text."))
         }
     }
 
