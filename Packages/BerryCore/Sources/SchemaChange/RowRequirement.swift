@@ -92,6 +92,8 @@ extension SchemaServer {
                 queries: writer.violations(of: check.condition, in: ref, now: table)
             )
         case .addForeignKey(let ref, let key):
+            // No row can break it as long as one of its columns holds NULL.
+            if key.match == nil, key.pairs.contains(where: { writer.names.isEmpty($0.column, of: ref) }) { return nil }
             return RowRequirement(
                 table: ref, tableNow: table, rule: .reference(columns: key.pairs.map(\.column), table: key.referencedTable),
                 queries: writer.orphans(of: key, in: ref, now: table)
@@ -129,7 +131,7 @@ extension SchemaServer {
     }
 
     /// The server numbers or works out the values itself.
-    private static func givesValues(_ type: String) -> Bool {
+    static func givesValues(_ type: String) -> Bool {
         let words = Set(CatalogToken.all(in: type).map { $0.name.uppercased() })
         return ColumnTypeRules.isSerial(type) || !words.isDisjoint(with: ["IDENTITY", "GENERATED", "AS", "ROWVERSION"])
     }

@@ -2963,7 +2963,7 @@ public final class WorkspaceViewModel {
         }
         let keepsPart: @MainActor () -> Bool = { outcome.isPartial }
         let step: @MainActor () -> Int? = { outcome.step }
-        guard let online = OnlineSchemaChange(alteration.driver), online.suits(statements) else {
+        guard let online = OnlineSchemaChange(alteration.driver), online.suits(statements, dialect: bound.dialect) else {
             let usual = content(false)
             return ReviewChangesSheetModel(
                 statements: usual.statements, notes: usual.notes, changesSchema: true, details: usual.details, session: bound,

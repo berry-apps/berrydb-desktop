@@ -380,6 +380,8 @@ struct NamesBefore {
     private var columns: [TableRef: [String: String]] = [:]
     /// Columns that the same list adds or gives another type.
     private var changed: [TableRef: Set<String>] = [:]
+    /// Those of them that hold NULL in every row that is there.
+    private var empty: [TableRef: Set<String>] = [:]
 
     init(_ changes: [SchemaChange]) {
         for change in changes {
@@ -389,7 +391,11 @@ struct NamesBefore {
             // Each column is renamed once, from the name it has now, also when
             // two swap their names.
             case .renameColumn(let table, let from, let to): columns[table, default: [:]][to] = from
-            case .addColumn(let table, let column): changed[table, default: []].insert(column.name)
+            case .addColumn(let table, let column):
+                changed[table, default: []].insert(column.name)
+                if column.isNullable, column.defaultValue == nil, !SchemaServer.givesValues(column.type) {
+                    empty[table, default: []].insert(column.name)
+                }
             case .alterColumn(let table, let old, let new):
                 if old.name != new.name { columns[table, default: [:]][new.name] = old.name }
                 if old.type != new.type { changed[table, default: []].insert(new.name) }
@@ -438,6 +444,9 @@ struct NamesBefore {
         if changed[table]?.contains(name) == true { return nil }
         return renames(of: table)[name] ?? name
     }
+
+    /// Whether a new column holds NULL in every row that is there.
+    func isEmpty(_ column: String, of table: TableRef) -> Bool { empty[table]?.contains(column) == true }
 
     /// Whether a column is renamed, added or gets another type.
     func changesColumns(of table: TableRef) -> Bool { !(columns[table] ?? [:]).isEmpty || !(changed[table] ?? []).isEmpty }

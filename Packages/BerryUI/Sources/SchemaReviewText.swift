@@ -168,7 +168,7 @@ enum SchemaReviewText {
         case .unvalidated:
             String(localized: "Holds for new and changed rows at once. The rows that are there are checked in the next statement.", bundle: bundle)
         case .validation:
-            String(localized: "If a row breaks it, the constraint stays and holds only for new and changed rows.", bundle: bundle)
+            String(localized: "Rows that break it are looked for before the first statement, for up to \(OnlineSchemaChange.lookTime) seconds. If there is one, nothing is changed. If the look takes longer or such a row is written meanwhile, the constraint can stay and hold only for new and changed rows.", bundle: bundle)
         case .onlineOrRefused:
             if let blocked = cost?.blocked, blocked >= .writes {
                 String(localized: "The server refuses this statement, because others would have to wait. Switch the option off to run it.", bundle: bundle)

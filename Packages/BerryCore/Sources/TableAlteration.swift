@@ -160,6 +160,7 @@ public struct TableAlteration: Sendable {
                     let current = try await TableDesign.load(table.ref, from: session.introspector)
                     guard current.hasSameDefinition(as: table) else { throw TableChangedError(table: table.ref) }
                 }
+                if online == .postgres, standsAlone { try await refuseBrokenRules(of: steps, on: session) }
                 // Not known, it could not be put back.
                 guard let value = try await rows(online.waitQuery, on: session).first?.first?.displayString else {
                     try Task.checkCancellation()
@@ -198,6 +199,25 @@ public struct TableAlteration: Sendable {
                 guard let failed = begun.withLock({ $0 }) else { throw error }
                 throw await explained(error, at: steps[failed], on: session)
             }
+        }
+    }
+
+    /// Looks for a row that breaks a new check or foreign key, which would
+    /// stay behind unchecked. A look that takes too long or fails keeps
+    /// nothing from being made: the server checks the rows itself afterwards.
+    private func refuseBrokenRules(of steps: [PlannedStatement], on session: Session) async throws {
+        for requirement in OnlineSchemaChange.rules(of: steps, dialect: session.dialect) {
+            guard let query = requirement.queries?.first else { continue }
+            // The condition can call a function that writes.
+            _ = try await rows("BEGIN READ ONLY", on: session)
+            var found = false
+            do {
+                _ = try await rows("SET LOCAL statement_timeout = '\(OnlineSchemaChange.lookTime)s'", on: session)
+                found = try await !rows(query, on: session).isEmpty
+            } catch {}
+            await Task { _ = try? await rows("ROLLBACK", on: session) }.value
+            try Task.checkCancellation()
+            if found { throw RowsInTheWayError(requirement: requirement) }
         }
     }
 

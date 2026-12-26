@@ -74,6 +74,18 @@ struct WriteFailureMessageTests {
         #expect(lines.first != writeFailureMessage(error).components(separatedBy: "\n").first)
     }
 
+    @Test func saysWhichRowsAreInTheWay() throws {
+        let table = TableRef(name: "orders")
+        let rules: [RowRequirement.Rule] = [
+            .check(condition: "total > 0"), .reference(columns: ["user_id"], table: "users"), .sameKey(column: "code", isRowNumber: true),
+        ]
+        for rule in rules {
+            let error = RowsInTheWayError(requirement: RowRequirement(table: table, tableNow: table, rule: rule, queries: nil))
+            let message = writeFailureMessage(error)
+            #expect(message.contains("Nothing was changed") && message != writeFailureMessage(error, bundle: try vietnamese()))
+        }
+    }
+
     /// An alert or a line below a form shows the message whole.
     @Test func shortensALongList() throws {
         let statements = (1...9).map { "ALTER TABLE t ADD c\($0) VARCHAR(\(String(repeating: "9", count: 400)))" }

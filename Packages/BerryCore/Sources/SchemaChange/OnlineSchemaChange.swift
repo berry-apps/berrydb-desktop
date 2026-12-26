@@ -48,6 +48,9 @@ public enum OnlineSchemaChange: Sendable, Equatable {
 
     /// In seconds, for each lock a statement asks for.
     public static let lockWait = 5
+    /// For how many seconds the rows are searched for one that breaks a new
+    /// check or foreign key.
+    public static let lookTime = 5
 
     /// Nil where one writer holds the whole database anyway.
     public init?(_ driver: DriverID) {
@@ -65,9 +68,29 @@ public enum OnlineSchemaChange: Sendable, Equatable {
     /// by itself, so the table would be without it while the new one is built,
     /// and stay so when the server refuses it. SQL Server runs all of them in
     /// one transaction.
-    public func suits(_ statements: [PlannedStatement]) -> Bool {
+    ///
+    /// PostgreSQL adds a check or a foreign key before it looks at the rows,
+    /// so one that a row breaks would stay behind. It is offered only when the
+    /// rows can be asked first.
+    public func suits(_ statements: [PlannedStatement], dialect: any SQLDialect) -> Bool {
         guard !SchemaServer.tables(before: statements).isEmpty else { return false }
-        return self == .sqlServer || !Self.replaces(statements)
+        switch self {
+        case .sqlServer: return true
+        case .mysql: return !Self.replaces(statements)
+        case .postgres:
+            return !Self.replaces(statements)
+                && Self.rules(of: statements, dialect: dialect).allSatisfy { $0.queries != nil }
+        }
+    }
+
+    /// What the new checks and foreign keys ask of the rows on PostgreSQL.
+    static func rules(of statements: [PlannedStatement], dialect: any SQLDialect) -> [RowRequirement] {
+        SchemaServer(driver: .postgres, version: nil).requirements(of: statements, dialect: dialect).flatMap { $0 }.filter {
+            switch $0.rule {
+            case .check, .reference: true
+            case .noRows, .noNull, .unique, .sameKey: false
+            }
+        }
     }
 
     private static func replaces(_ statements: [PlannedStatement]) -> Bool {
@@ -128,7 +151,7 @@ public enum OnlineSchemaChange: Sendable, Equatable {
     /// `statements` in their gentler form, behind the limit on waiting.
     /// - Parameter names: of the constraints the tables have.
     func rewritten(_ statements: [PlannedStatement], names: Set<String> = [], dialect: any SQLDialect) -> [PlannedStatement] {
-        guard suits(statements) else { return statements }
+        guard suits(statements, dialect: dialect) else { return statements }
         let created = Set(statements.flatMap(\.changes).compactMap { change -> TableRef? in
             if case .createTable(let table, _) = change { table } else { nil }
         })

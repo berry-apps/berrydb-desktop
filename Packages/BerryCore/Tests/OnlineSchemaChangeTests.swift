@@ -117,7 +117,7 @@ struct OnlineSchemaChangeTests {
     private static let users = TableRef(name: "users")
 
     private func isOffered(_ changes: [SchemaChange], _ online: OnlineSchemaChange = .postgres) -> Bool {
-        online.suits(changes.map { PlannedStatement(sql: "x", changes: [$0]) })
+        online.suits(changes.map { PlannedStatement(sql: "x", changes: [$0]) }, dialect: PostgresDialect())
     }
 
     /// Removed first and then refused, it would be gone. What only shares the
@@ -144,13 +144,34 @@ struct OnlineSchemaChangeTests {
             #expect(!isOffered(changes) && !isOffered(changes, .mysql), "\(changes)")
             #expect(isOffered(changes, .sqlServer), "\(changes)")
             // One statement does both or neither.
-            #expect(OnlineSchemaChange.mysql.suits([PlannedStatement(sql: "x", changes: changes)]), "\(changes)")
+            #expect(OnlineSchemaChange.mysql.suits([PlannedStatement(sql: "x", changes: changes)], dialect: MySQLDialect()), "\(changes)")
         }
         let other = IndexSpec(name: "j", columns: ["id"])
         #expect(isOffered([.dropIndex(users, email), .createIndex(users, other)]))
         #expect(isOffered([.dropIndex(users, email), .createIndex(TableRef(name: "people"), email)]))
         #expect(isOffered([.dropCheck(users, positive), .createIndex(users, other)]))
         #expect(!isOffered([.createTable(users, TableSpec(columns: []))]))
+    }
+
+    /// A new rule whose rows cannot be asked first could stay behind broken.
+    @Test func aRuleThatCannotBeLookedAtIsNotOffered() {
+        let users = Self.users
+        let positive = SchemaChange.addCheck(users, CheckSpec(name: "c", condition: "id > 0"))
+        let number = ColumnSpec(name: "id", type: "integer")
+        let wide = SchemaChange.alterColumn(users, from: number, to: ColumnSpec(name: "id", type: "bigint"))
+        func key(_ match: String? = nil) -> SchemaChange {
+            var key = ForeignKeySpec(constraintName: "k", column: "age", referencedTable: "ages", referencedColumn: "id")
+            key.match = match
+            return .addForeignKey(users, key)
+        }
+        #expect(isOffered([positive]) && isOffered([key()]) && isOffered([wide]))
+        #expect(!isOffered([wide, positive]) && !isOffered([key("FULL")]))
+        // Every row holds NULL in the new column, so none can break the key.
+        #expect(isOffered([.addColumn(users, ColumnSpec(name: "age", type: "integer")), key()]))
+        #expect(!isOffered([.addColumn(users, ColumnSpec(name: "age", type: "integer", defaultValue: "7")), key()]))
+        #expect(!isOffered([.addColumn(users, ColumnSpec(name: "age", type: "serial")), key()]))
+        // The other engines make a rule in one statement or not at all.
+        #expect(isOffered([wide, positive], .mysql) && isOffered([wide, positive], .sqlServer))
     }
 
     /// The names a table and a column get in the same change hide nothing, nor
@@ -165,7 +186,7 @@ struct OnlineSchemaChangeTests {
             sql: "x", risks: [.indexRebuild], changes: [.dropIndex(Self.users, IndexSpec(name: "i", columns: ["email"]))]
         )
         let created = PlannedStatement(sql: "x", changes: [.createIndex(Self.users, IndexSpec(name: "j", columns: ["id"]))])
-        #expect(!OnlineSchemaChange.postgres.suits([rebuilt, created]))
+        #expect(!OnlineSchemaChange.postgres.suits([rebuilt, created], dialect: PostgresDialect()))
     }
 
     @Test func theCostIsThatOfTheFormThatRuns() throws {
@@ -314,6 +335,28 @@ struct OnlineSchemaChangeTests {
         #expect(sent.first == "BEGIN" && sent.last == "ROLLBACK" && !sent.contains { $0.contains("CONCURRENTLY") })
     }
 
+    /// Asked in a transaction that cannot write, before anything is sent that
+    /// would stay.
+    @Test func aRowThatBreaksAKeyIsFoundFirst() async throws {
+        let row = RecordedConnection.Reply.rows("NOT EXISTS", columns: ["found"], rows: [[.int(1)]])
+        let connection = postgres([row])
+        let added = alteration(.postgres) { design in
+            design.foreignKeys = [ForeignKeyDesign(column: "id", referencedTable: "ages", referencedColumn: "id")]
+        }
+        let error = try await #require(throws: RowsInTheWayError.self) { try await apply(added, on: connection) }
+        #expect(error.requirement.rule == .reference(columns: ["id"], table: "ages"))
+        let sent = connection.statementsWithoutProbe
+        #expect(!sent.contains { $0.contains("ALTER TABLE") })
+        let begin = try #require(sent.firstIndex(of: "BEGIN READ ONLY"))
+        #expect(sent[begin + 1] == "SET LOCAL statement_timeout = '5s'" && sent[begin + 3] == "ROLLBACK")
+
+        // Without an answer in time the server looks at the rows itself.
+        let slow = postgres([.fails("NOT EXISTS", with: DriverError.cancelled)])
+        try await apply(added, on: slow)
+        #expect(slow.statementsWithoutProbe.contains { $0.contains("VALIDATE CONSTRAINT") })
+    }
+
+    /// The row was written after the look.
     @Test func aConstraintThatARowBreaksStaysUnchecked() async throws {
         let connection = postgres([.fails("VALIDATE CONSTRAINT")])
         let added = alteration(.postgres) { design in

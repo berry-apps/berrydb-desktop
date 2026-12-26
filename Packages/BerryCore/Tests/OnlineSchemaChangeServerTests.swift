@@ -158,12 +158,33 @@ struct PostgresBusyTableTests {
             #expect(index.remains == .invalidIndex("\(table.name)_code"))
             try await fixture.rows(index.removal)
 
-            let check = try await #require(throws: UnfinishedChangeError.self) {
-                try await fixture.alterOnline(table) { $0.checks?.append(CheckDesign(name: "small", condition: "code < 5")) }
+        }
+    }
+
+    /// The index of the same change is not built either.
+    @Test(arguments: TestServer.postgresFamily)
+    func rowsThatBreakARuleAreFoundFirst(server: TestServer) async throws {
+        try await run(on: server)() { fixture, _, table, name in
+            let before = try await fixture.design(table)
+            let check = try await #require(throws: RowsInTheWayError.self) {
+                try await fixture.alterOnline(table) { design in
+                    addIndex(&design)
+                    design.checks?.append(CheckDesign(name: "small", condition: "code < 5"))
+                }
             }
-            #expect(check.remains == .uncheckedConstraint("small"))
-            try await fixture.rows(check.removal)
-            #expect(try await fixture.design(table).checks == [])
+            #expect(check.requirement.rule == .check(condition: "code < 5"))
+            // No row has the number 5, which both codes refer to.
+            let key = try await #require(throws: RowsInTheWayError.self) {
+                try await fixture.alterOnline(table) { design in
+                    design.foreignKeys.append(ForeignKeyDesign(column: "code", referencedTable: table.name, referencedColumn: "id"))
+                }
+            }
+            #expect(key.requirement.rule == .reference(columns: ["code"], table: table.name))
+            #expect(try await fixture.design(table).hasSameDefinition(as: before))
+
+            try await fixture.rows("UPDATE \(name) SET code = 1")
+            try await fixture.alterOnline(table) { $0.checks?.append(CheckDesign(name: "small", condition: "code < 5")) }
+            #expect(try await fixture.design(table).checks?.map(\.name) == ["small"])
         }
     }
 }
