@@ -51,6 +51,10 @@ struct BackupManagerView: View {
             toolbar
             Divider()
             content
+            ForEach(viewModel.unreachableBackupFolders) { folder in
+                Divider()
+                unreachableRow(folder)
+            }
             if check != nil || status != nil {
                 Divider()
                 HStack(spacing: 8) {
@@ -183,6 +187,22 @@ struct BackupManagerView: View {
                 BackupDetailsView(file: selectedFile, finding: findings[selectedFile])
             }
         }
+    }
+
+    private func unreachableRow(_ folder: UnreachableBackupFolder) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "externaldrive.badge.questionmark").foregroundStyle(.orange).accessibilityHidden(true)
+            Text(L("“\(folder.path)” cannot be reached now, so its backups are not in this list."))
+                .font(.caption).lineLimit(2).help(folder.path)
+            Spacer()
+            Button(L("Forget")) {
+                viewModel.backupLocations.forget(folder)
+                viewModel.refreshBackups()
+            }
+            .controlSize(.small)
+            .help(L("Leaves the folder out of this list. The backups in it stay."))
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
     }
 
     private func cell(_ text: String?) -> some View {

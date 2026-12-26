@@ -63,6 +63,9 @@ struct BackupReadingTests {
         #expect(Set(reasons.map { BackupReadingText.reason(BackupReading(oneByOne: $0)) }).count == reasons.count)
         let notes = BackupReadingText.notes(BackupReading(withoutTransactions: ["notes", "log"], blocksWriters: true, holdsTables: true))
         #expect(notes.count == 3 && notes[0].contains("notes, log"))
+        // Only a snapshot keeps old rows, and only where others can write.
+        #expect(BackupReadingText.notes(BackupReading(holdsTables: true)).count == 2)
+        #expect(BackupReadingText.notes(BackupReading(oneByOne: .openConnection)).isEmpty)
     }
 
     /// The restore window says what the file does.
@@ -107,6 +110,10 @@ struct BackupPictures {
                 .init(name: "users, " + RefusedSetting.shardKey.name, reason: RefusedSetting.shardKey.reason),
                 .init(name: L("Documents of \("salaries")"), reason: "Query failed: not authorized on shop to execute command"),
             ], onDone: {}))
+            try await ViewSnapshot.write(
+                "new-backup-other-name", size: CGSize(width: 500, height: 200),
+                IncompleteBackupView(missing: [], otherName: "shop 2026-12-26 18.05 2.sql.gz", onDone: {})
+            )
         }
     }
 }

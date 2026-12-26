@@ -4601,6 +4601,8 @@ public final class WorkspaceViewModel {
 
     /// Past backups for the active connection, newest first.
     public internal(set) var backupFiles: [BackupFile] = []
+    /// Folders with backups that are not in `backupFiles`.
+    var unreachableBackupFolders: [UnreachableBackupFolder] = []
 
     /// Per-connection key for the backups directory — stable across restarts
     /// (profile id) so a connection's backups persist, falling back to its name.
@@ -4621,6 +4623,7 @@ public final class WorkspaceViewModel {
     public func refreshBackups() {
         let locations = backupLocations.all
         listedBackupLocations = locations
+        unreachableBackupFolders = backupLocations.unreachable
         Task {
             let files = await Task.detached {
                 locations.flatMap { BackupsFolder.list(in: $0.url, onlyRecognized: $0.isChosen) }

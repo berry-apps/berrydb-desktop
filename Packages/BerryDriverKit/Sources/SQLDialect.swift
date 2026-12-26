@@ -73,6 +73,9 @@ public protocol SQLDialect: Sendable {
     /// `IS NULL` or an equality, without an operator that differs by engine.
     /// The default is nil: a dialect names the types it compares.
     func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String?
+    /// An infinite floating-point number. The default is the text that a
+    /// server with a type for it converts.
+    func infinityLiteral(isNegative: Bool) -> String
     /// A calendar date, without a time or an offset.
     func dateLiteral(_ components: DateComponents) -> String
     /// A time as a literal. `hasTimezone` is the flag the driver decoded the
@@ -285,8 +288,7 @@ extension SQLDialect {
                 // Quoted in the spelling PostgreSQL documents for float and
                 // numeric input
                 // (https://www.postgresql.org/docs/current/datatype-numeric.html).
-                if d.isNaN { return stringLiteral("NaN") }
-                return stringLiteral(d < 0 ? "-Infinity" : "Infinity")
+                return d.isNaN ? stringLiteral("NaN") : infinityLiteral(isNegative: d < 0)
             }
             return String(d)
         case .decimal(let s):
@@ -308,6 +310,10 @@ extension SQLDialect {
         case .unknown(let raw, _):
             return blobLiteral(raw)
         }
+    }
+
+    public func infinityLiteral(isNegative: Bool) -> String {
+        stringLiteral(isNegative ? "-Infinity" : "Infinity")
     }
 
     public func literal(_ value: BerryValue, catalogType: String?) -> String {
@@ -521,13 +527,31 @@ public struct SQLiteDialect: SQLDialect {
     /// `'…'` with `'` doubled: inside a string literal SQLite reads only a
     /// doubled quote as special, and a backslash as itself
     /// (https://www.sqlite.org/lang_expr.html#literal_values_constants_).
+    ///
+    /// A statement ends at its first NUL, while a value can hold one
+    /// (https://www.sqlite.org/nulinstr.html). There another character stands
+    /// in for it, one that the text does not have, and SQLite puts the NUL
+    /// back. A cast from a blob would read the bytes in the encoding of the
+    /// database, which can be UTF-16
+    /// (https://www.sqlite.org/lang_expr.html#castexpr).
     public func stringLiteral(_ s: String) -> String {
-        SQLQuoting.quoted(s, open: "'", close: "'")
+        guard s.utf8.contains(0) else { return plainQuotedString(s) }
+        let used = Set(s.unicodeScalars.map(\.value))
+        let free = (UInt32(0xE000)...UInt32(0x10FFFF)).first { !used.contains($0) }
+        guard let free, let mark = Unicode.Scalar(free) else { return plainQuotedString(s) }
+        var marked = String.UnicodeScalarView()
+        for scalar in s.unicodeScalars { marked.append(scalar.value == 0 ? mark : scalar) }
+        return "replace(\(plainQuotedString(String(marked))), char(\(free)), char(0))"
     }
 
     public func plainQuotedString(_ s: String) -> String {
-        stringLiteral(s)
+        SQLQuoting.quoted(s, open: "'", close: "'")
     }
+
+    /// SQLite has no name for infinity and keeps `'Infinity'` as text. A
+    /// number above the largest one becomes infinite
+    /// (https://www.sqlite.org/floatingpoint.html).
+    public func infinityLiteral(isNegative: Bool) -> String { isNegative ? "-9e999" : "9e999" }
 
     public func likePattern(_ value: String, match: LikeMatch) -> String? {
         likePatternWithEscapeClause(value, match: match)

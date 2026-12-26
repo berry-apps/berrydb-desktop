@@ -22,8 +22,8 @@ struct BackupSheet: View {
     @State private var work: RunningWorkList.Work?
     @State private var status: String?
     @State private var progress = BackupProgress()
-    /// What the finished backup does not hold; empty until there is one.
-    @State private var leftOut: [SchemaDump.LeftOut] = []
+    /// Nil until there is one that something has to be said about.
+    @State private var finished: FinishedBackup?
     @State private var reading: BackupReadingModel
     @State private var isCompressed = false
     @State private var location: BackupLocation
@@ -48,10 +48,10 @@ struct BackupSheet: View {
     }
 
     var body: some View {
-        if leftOut.isEmpty { form } else {
-            IncompleteBackupView(
-                missing: leftOut.map { .init(name: "\($0.kind) \($0.name)", reason: leftOutReason($0)) }, onDone: onCreated
-            )
+        if let finished {
+            IncompleteBackupView(missing: finished.missing, otherName: finished.otherName, onDone: onCreated)
+        } else {
+            form
         }
     }
 
@@ -169,21 +169,26 @@ struct BackupSheet: View {
             // Keeps the folder open for the app.
             defer { withExtendedLifetime(location) {} }
             do {
-                guard try await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
+                let place = BackupPlace(url)
+                guard try await ReplaceBackupAlert.mayWrite(to: url, progress: progress) else { return isRunning = false }
                 let result = try await BackupService.backUp(
                     session,
                     objects: chosen,
                     options: .init(includeStructure: includeStructure, includeData: includeData, isCompressed: isCompressed),
                     way: way,
                     to: url,
-                    makingRoom: BackupsFolder.makeRoom(at:),
+                    makingRoom: { place.makeRoom(at: $0) },
                     progress: { done, total, label in
                         Task { @MainActor in progress.update(done: done, total: total, label: label) }
                     }
                 )
-                if result.leftOut.isEmpty { onCreated() } else { leftOut = result.leftOut }
+                let missing = result.leftOut.map { BackupDetails.Missing(name: "\($0.kind) \($0.name)", reason: leftOutReason($0)) }
+                finished = FinishedBackup(missing: missing, otherName: place.savedInstead?.lastPathComponent)
+                if finished == nil { onCreated() }
             } catch is PartialFile.AlreadyBeingWritten {
                 status = L("Another backup is being written under this name. Choose another name.")
+            } catch let error as PartialFile.FolderNotWritable {
+                status = L("BerryDB is not allowed to save in “\(error.folder)”. Choose another folder, or change its permissions in the Finder.")
             } catch {
                 if !reading.take(error) { status = BackupReadingModel.message(for: error) }
             }

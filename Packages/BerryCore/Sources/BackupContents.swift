@@ -229,6 +229,7 @@ public struct BackupFileInfo: Sendable, Equatable {
         guard let file = try? ScriptFile(url), let end = try? BackupFileEnd(of: url) else { return nil }
         header = try? BackupFileHeader.read(from: file)
         contents = end.contents
-        if case .format2 = header, end.isComplete || !file.isCompressed { isComplete = end.isComplete } else { isComplete = nil }
+        let canTell = end.isComplete || !file.isCompressed || file.isPackedByApp
+        if case .format2 = header, canTell { isComplete = end.isComplete } else { isComplete = nil }
     }
 }

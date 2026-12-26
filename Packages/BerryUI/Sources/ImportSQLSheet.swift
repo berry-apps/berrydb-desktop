@@ -378,7 +378,10 @@ public struct ImportSQLSheet: View {
                 bundle: bundle
             )
         case .damaged:
-            String(localized: "This file is damaged or was cut off: it is not as it was written. Nothing was run.", bundle: bundle)
+            String(
+                localized: "This backup is not as it was written: it was damaged, cut off or edited. An edited one runs as a plain script once the lines that start with “-- BerryDB” are removed. Nothing was run.",
+                bundle: bundle
+            )
         }
     }
 

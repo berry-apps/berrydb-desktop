@@ -30,7 +30,12 @@ final class RunningWorkList {
 
     /// Whether a restore reads the backup with this name now.
     func isRestoring(_ name: String) -> Bool {
-        works.contains { if case .runningRestore(of: name, isUndone: _) = $0.item { true } else { false } }
+        works.contains {
+            switch $0.item {
+            case .runningRestore(of: name, isUndone: _), .runningReplace(of: name): true
+            default: false
+            }
+        }
     }
 
     /// Runs `body` and lists it as `item` until it ends.

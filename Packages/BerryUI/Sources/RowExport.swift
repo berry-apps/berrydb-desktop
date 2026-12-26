@@ -20,6 +20,14 @@ struct ExportQuery: Sendable {
     var needsBilledReadConfirmation: Bool {
         session.isProduction && session.config.driver == .dynamodb
     }
+
+    /// The same rows with `columns` in the place of `*`. Nil for a statement
+    /// that `SQLDialect.select` did not write.
+    func reading(_ columns: String) -> ExportQuery? {
+        let start = "SELECT * FROM "
+        guard sql.hasPrefix(start) else { return nil }
+        return ExportQuery(sql: "SELECT \(columns) FROM " + sql.dropFirst(start.count), session: session)
+    }
 }
 
 /// The rows one export writes.
@@ -55,6 +63,16 @@ struct ExportSource {
     func rows(everyRow: Bool) -> ExportRows {
         if everyRow, let query { return .every(query) }
         return .loaded(buffer)
+    }
+
+    /// The same source, which reads the table with `columns` when it reads it
+    /// again. Nil where it cannot.
+    func reading(_ columns: String) -> ExportSource? {
+        guard let query = query?.reading(columns) else { return nil }
+        return ExportSource(
+            kind: kind, buffer: buffer, query: query, loadedRowsOnlyReason: loadedRowsOnlyReason,
+            offersEveryRowFirst: offersEveryRowFirst, sheetName: sheetName
+        )
     }
 }
 

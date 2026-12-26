@@ -77,6 +77,8 @@ struct UnsavedWork {
         /// running. `isUndone` when stopping it is known to take back all it
         /// did (`Session.undoesAll`).
         case runningRestore(of: String, isUndone: Bool)
+        /// A restore that drops a collection before it fills the new one.
+        case runningReplace(of: String)
         case runningImport(of: String, isUndone: Bool)
         /// A command-line client with this name that reads the file. It is a
         /// process of its own, which the app cannot stop.
@@ -89,7 +91,7 @@ struct UnsavedWork {
         var isRunning: Bool {
             switch self {
             case .rowChanges, .text, .tableDesign, .newTable, .document, .cellText, .openTransaction: false
-            case .runningBackup, .runningRestore, .runningImport, .runningClient, .runningScript: true
+            case .runningBackup, .runningRestore, .runningReplace, .runningImport, .runningClient, .runningScript: true
             }
         }
 
@@ -100,7 +102,7 @@ struct UnsavedWork {
         /// Whether a statement that finishes after all is saved.
         fileprivate var keepsWhatFinishes: Bool {
             switch self {
-            case .runningRestore(_, isUndone: false), .runningImport(_, isUndone: false), .runningScript: true
+            case .runningRestore(_, isUndone: false), .runningReplace, .runningImport(_, isUndone: false), .runningScript: true
             default: false
             }
         }
@@ -555,6 +557,8 @@ enum UnsavedWorkAlert {
             String(localized: "Restore of “\(file)”: it stops and is undone", bundle: bundle)
         case .runningRestore(let file, isUndone: false):
             String(localized: "Restore of “\(file)”: it stops, and what is already committed stays", bundle: bundle)
+        case .runningReplace(let file):
+            String(localized: "Restore of “\(file)”: it stops, and a collection that was dropped to be replaced stays empty or incomplete", bundle: bundle)
         case .runningImport(let file, isUndone: true):
             String(localized: "Import of “\(file)”: it stops and is undone", bundle: bundle)
         case .runningImport(let file, isUndone: false):
