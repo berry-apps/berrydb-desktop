@@ -51,6 +51,18 @@ struct StatementParametersTests {
         #expect(names("CREATE TRIGGER g AFTER INSERT ON t BEGIN UPDATE t SET a = :a; END", .sqlite).isEmpty)
     }
 
+    /// The values of a prepared statement come with its EXECUTE.
+    @Test func thePlacesOfAPreparedStatementAreItsOwn() {
+        let script = "PREPARE p (int) AS SELECT * FROM t WHERE id = $1"
+        #expect(names(script, .postgres).isEmpty)
+        #expect(names("/* once */ prepare p as select $1, $2", .postgres).isEmpty)
+        #expect(StatementParameters.refusal(of: script, driver: .postgres) == nil)
+        // Nobody else gives this one a value.
+        #expect(names("PREPARE p AS SELECT $1, :id", .postgres) == [":id"])
+        #expect(StatementParameters.refusal(of: "PREPARE p AS SELECT :id", driver: .postgres) == .statement(lead: "PREPARE"))
+        #expect(StatementParameters.refusal(of: "EXECUTE p (:id)", driver: .postgres) == .statement(lead: "EXECUTE"))
+    }
+
     @Test func eachEngineIsSentItsOwnPlaceholders() throws {
         let sql = "SELECT :a, :b::text, :a"
         let given = [text(":a", "x"), text(":b", "y"), text(":other", "z")]

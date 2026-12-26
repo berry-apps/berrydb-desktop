@@ -30,14 +30,20 @@ public enum StatementParameters {
     /// (https://www.postgresql.org/docs/current/functions-json.html), `?` on
     /// MySQL and DynamoDB, and `?`, `?1`, `@name` and `$name` on SQLite. On
     /// MySQL and SQL Server `@name` is a variable. Literals, comments and the
-    /// definition of a routine have none.
+    /// definition of a routine have none, and the `$1` of a PostgreSQL
+    /// `PREPARE` gets its value from each `EXECUTE`
+    /// (https://www.postgresql.org/docs/current/sql-prepare.html).
     public static func uses(in statement: String, driver: DriverID?) -> [Use] {
         guard let driver, isSQL(driver), statement.utf8.contains(where: { ":?$@".utf8.contains($0) }) else { return [] }
         let pieces = SQLLexer.lex(statement, driver: driver).statements
         // Its body goes on behind each `;`.
         if let first = pieces.first, definesRoutine(first.tokens, in: statement) { return [] }
         var bare = 0
-        return pieces.flatMap { uses(among: $0.tokens, in: statement, driver: driver, bare: &bare) }
+        return pieces.flatMap { piece in
+            let found = uses(among: piece.tokens, in: statement, driver: driver, bare: &bare)
+            guard driver == .postgres, piece.tokens.first?.text(in: statement).uppercased() == "PREPARE" else { return found }
+            return found.filter { !$0.name.hasPrefix("$") }
+        }
     }
 
     private static func isSQL(_ driver: DriverID) -> Bool {
