@@ -86,6 +86,8 @@ struct TableDesignerPictures {
             let name = "designer-keys-\(driver.rawValue)"
             try await ViewSnapshot.write(name, size: CGSize(width: 1_000, height: 620), designer(Self.keys(), driver: driver))
             try await ViewSnapshot.write("\(name)-narrow", size: CGSize(width: 480, height: 420), designer(Self.keys(), driver: driver))
+            // The narrowest pane, high enough for the keys below the columns.
+            try await ViewSnapshot.write("\(name)-narrowest", size: CGSize(width: 320, height: 760), designer(Self.keys(), driver: driver))
         }
     }
 

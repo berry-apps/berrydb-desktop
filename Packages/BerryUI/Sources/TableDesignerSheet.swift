@@ -93,6 +93,10 @@ struct TableDesignerSheet: View {
     /// `character varying(80)` and a default beside the other fields.
     private nonisolated static let oneLineWidth: CGFloat = 640
     @State private var isFormWide = false
+    /// What the widest line of a foreign key needs beside a scroll bar that
+    /// always shows: the referenced schema, table and column. A pane beside
+    /// another one can be 320 points wide.
+    private nonisolated static let leastFormWidth: CGFloat = 310
 
     var body: some View {
         VStack(spacing: 0) {
@@ -100,7 +104,7 @@ struct TableDesignerSheet: View {
             Divider()
             if let editingExisting {
                 if isNarrow {
-                    form.scrollsSideways(under: 380)
+                    form.scrollsSideways(under: Self.leastFormWidth)
                     noticesBelow(original: editingExisting)
                 } else {
                     // The notices are short, and the width they leave lets a
@@ -115,7 +119,7 @@ struct TableDesignerSheet: View {
                     .scrollsSideways(under: Self.fullWidth)
                 }
             } else {
-                form.scrollsSideways(under: 380)
+                form.scrollsSideways(under: Self.leastFormWidth)
             }
             Divider()
             footer
@@ -381,12 +385,15 @@ struct TableDesignerSheet: View {
                     ForEach(Array(fk.pairs.indices.dropFirst()), id: \.self) { place in
                         furtherPair(place, of: $fk)
                     }
-                    HStack(spacing: 6) {
-                        Text(L("ON DELETE")).font(.caption2).foregroundStyle(.secondary)
-                        actionPicker($fk.onDelete)
-                        Text(L("ON UPDATE")).font(.caption2).foregroundStyle(.secondary)
-                        actionPicker($fk.onUpdate)
-                        Spacer(minLength: 0)
+                    WrappingBar(spacing: 6, startsAtLeading: true) {
+                        HStack(spacing: 6) {
+                            Text(L("ON DELETE")).font(.caption2).foregroundStyle(.secondary)
+                            actionPicker($fk.onDelete)
+                        }
+                        HStack(spacing: 6) {
+                            Text(L("ON UPDATE")).font(.caption2).foregroundStyle(.secondary)
+                            actionPicker($fk.onUpdate)
+                        }
                         Button {
                             fk.pairs.append(.init())
                         } label: {
