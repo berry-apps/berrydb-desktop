@@ -206,6 +206,21 @@ private enum NewTableCheck {
         try await SchemaCatalog(session: session).objects().contains { $0.name == name }
     }
 
+    /// Whether a table can have the name that `routine`, a statement with `%`
+    /// for the name, gives to something else, and one that differs in case.
+    static func names(_ config: ConnectionConfig, _ routine: String, kind: String, isFree: Bool, tellsCaseApart: Bool? = nil) async throws {
+        func isAccepted(_ sql: String, _ session: Session) async -> Bool { (try? await send(sql, session)) != nil }
+        try await run(config) { session, name in
+            try await send(routine.replacingOccurrences(of: "%", with: name), session)
+            #expect(await isAccepted("CREATE TABLE \(name) (a INT)", session) == isFree)
+            try await send("DROP \(kind) \(name)", session)
+            guard let tellsCaseApart else { return }
+            let other = session.dialect.quoteIdentifier(name.uppercased())
+            #expect(await isAccepted("CREATE TABLE \(other) (a INT)", session) == tellsCaseApart)
+            if tellsCaseApart { try await send("DROP TABLE \(other)", session) }
+        }
+    }
+
     /// `leavesTable` on an engine that saves a CREATE TABLE at once.
     static func all(_ config: ConnectionConfig, leavesTable: Bool = false) async throws {
         try await run(config) { session, name in
@@ -361,6 +376,15 @@ struct PostgresCSVNewTableTests {
         DriverRegistry.register(PostgresDriver.self)
         try await NewTableCheck.all(GridFilterCheck.config(.postgres, server))
     }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aFunctionLeavesItsNameFree(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        try await NewTableCheck.names(
+            GridFilterCheck.config(.postgres, server), "CREATE FUNCTION %() RETURNS INT LANGUAGE sql AS 'SELECT 1'",
+            kind: "FUNCTION", isFree: true, tellsCaseApart: true
+        )
+    }
 }
 
 @Suite("CSV file into a new table, MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
@@ -370,6 +394,15 @@ struct MySQLCSVNewTableTests {
         DriverRegistry.register(MySQLDriver.self)
         try await NewTableCheck.all(GridFilterCheck.config(.mysql, server), leavesTable: true)
     }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aFunctionLeavesItsNameFree(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        try await NewTableCheck.names(
+            GridFilterCheck.config(.mysql, server), "CREATE FUNCTION %() RETURNS INT DETERMINISTIC NO SQL RETURN 1",
+            kind: "FUNCTION", isFree: true
+        )
+    }
 }
 
 @Suite("CSV file into a new table, SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
@@ -378,6 +411,14 @@ struct SQLServerCSVNewTableTests {
     func theTableHoldsTheFileOrIsNotMade(server: TestServer) async throws {
         DriverRegistry.register(SQLServerDriver.self)
         try await NewTableCheck.all(GridFilterCheck.config(.sqlserver, server))
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aProcedureTakesItsName(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        try await NewTableCheck.names(
+            GridFilterCheck.config(.sqlserver, server), "CREATE PROCEDURE % AS SELECT 1", kind: "PROCEDURE", isFree: false
+        )
     }
 }
 
