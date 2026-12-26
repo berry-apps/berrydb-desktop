@@ -127,7 +127,7 @@ struct SchemaCheckNoteTests {
         try await visit(vm, profile)
         try await waitForRules(vm, after: reads)
         let mark = try #require(try await vm.timelineSnapshots().first)
-        #expect([mark.itemCount, mark.relationsAdded, mark.rulesChanged] == [1, 1, 0])
+        #expect(mark.itemCount == 1 && mark.relationsAdded == 1 && mark.rulesChanged == 0)
         // The key is listed, with its rules.
         let entries = try await vm.timelineEntries(of: try #require(mark.id), from: nil).entries
         #expect(entries.map(\.kind) == [.relationAdded, .relationAdded, .rulesChanged])
