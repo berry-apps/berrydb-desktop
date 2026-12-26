@@ -157,8 +157,12 @@ extension BlockedEdit {
                 Self.update(index.id, in: &design.indexes) { $0.name = index.name }
             }
         case (_, .usesRemovedColumn(let name)):
-            if let column = original.columns.first(where: { $0.name == name }) {
+            // A foreign key can also use a column that another table loses.
+            let column = original.columns.first { $0.name == name }
+            if let column, !edited.columns.contains(where: { $0.id == column.id }) {
                 Self.restore(column.id, in: &design.columns, from: original.columns)
+            } else if case .foreignKey(let id) = subject {
+                Self.restore(id, in: &design.foreignKeys, from: original.foreignKeys)
             }
         case (.column(let id), _):
             revertColumn(id, in: &design, original: original)

@@ -105,12 +105,19 @@ public enum DesignEditDiff {
             var spec = TableSpec(columns: columns.map { ColumnSpec($0) })
             for key in table.foreignKeys where key.isComplete {
                 let target = parent(of: key, in: table)
+                let parents = key.pairs.map { names.column($0.referencedColumn, of: target, isKept: false) }
+                if let removed = parents.first(where: \.isRemoved) {
+                    let reason = BlockedEdit.Reason.usesRemovedColumn(removed.name)
+                    part.blocked.append(BlockedEdit(subject: .foreignKey(key.id), name: key.title, reason: reason))
+                    continue
+                }
                 var keySpec = ForeignKeySpec(key)
                 keySpec.referencedTable = target.name
+                keySpec.pairs = zip(key.pairs, parents).map { .init(column: $0.column, referencedColumn: $1.name) }
                 let primaryKey = byRef[target].map { Set($0.columns.filter(\.isPrimaryKey).map(\.name)) }
                 let isReady: Bool
                 if let primaryKey {
-                    let referenced = Set(key.pairs.map(\.referencedColumn))
+                    let referenced = Set(parents.map(\.name))
                     isReady = done.contains(target) && primaryKey == referenced
                 } else {
                     isReady = !existing.contains(target)
@@ -488,10 +495,14 @@ private struct Comparison {
             let subject = BlockedEdit.Subject.foreignKey(key.id)
             let before = originals[key.id]
             let columns = references(key.pairs.map(\.column), before: before?.pairs.map(\.column))
-            let referenced = referencesItself(key)
+            let isOwn = referencesItself(key)
+            let referenced = isOwn
                 ? references(key.pairs.map(\.referencedColumn), before: before?.pairs.map(\.referencedColumn))
                 : key.pairs.map { .unknown($0.referencedColumn) }
-            if let removed = removedColumn(in: columns + referenced) {
+            // The names as they were read tell whether the key is edited: the
+            // server lets an untouched one follow a renamed column.
+            let target = isOwn ? referenced : parentColumns(of: key, before: before)
+            if let removed = removedColumn(in: columns + target) {
                 block(subject, before?.title ?? key.title, .usesRemovedColumn(removed))
                 continue
             }
@@ -514,7 +525,7 @@ private struct Comparison {
                 if let before { replaced.append(.dropForeignKey(table, ForeignKeySpec(before))) }
                 var spec = ForeignKeySpec(key)
                 spec.referencedTable = referencedTable(key, before: before)
-                spec.pairs = zip(columns, referenced).map { .init(column: finalName($0), referencedColumn: finalName($1)) }
+                spec.pairs = zip(columns, target).map { .init(column: finalName($0), referencedColumn: finalName($1)) }
                 added.append(.addForeignKey(renamedTable, spec))
             }
         }
@@ -547,8 +558,24 @@ private struct Comparison {
 
     /// The name the parent has once every change has run.
     private func referencedTable(_ key: ForeignKeyDesign, before: ForeignKeyDesign?) -> String {
-        let isKept = key.referencedTable == before?.referencedTable && key.referencedSchema == before?.referencedSchema
-        return names.after(key.referencedTable, in: referencedSchema(key), isKept: isKept)
+        names.after(key.referencedTable, in: referencedSchema(key), isKept: hasSameParent(key, before))
+    }
+
+    private func hasSameParent(_ key: ForeignKeyDesign, _ before: ForeignKeyDesign?) -> Bool {
+        guard let before else { return false }
+        return key.referencedTable == before.referencedTable && key.referencedSchema == before.referencedSchema
+    }
+
+    /// The columns of another table that the key refers to, by the names they
+    /// have once every change has run.
+    private func parentColumns(of key: ForeignKeyDesign, before: ForeignKeyDesign?) -> [ColumnReference] {
+        let parent = TableRef(database: referencedSchema(key), name: referencedTable(key, before: before))
+        let asked = key.pairs.map(\.referencedColumn)
+        let isKept = hasSameParent(key, before) && asked == before?.pairs.map(\.referencedColumn)
+        return asked.map { name -> ColumnReference in
+            let column = names.column(name, of: parent, isKept: isKept)
+            return column.isRemoved ? .removed(column.name) : .unknown(column.name)
+        }
     }
 
     private func referencedSchema(_ key: ForeignKeyDesign) -> String? { key.referencedSchema ?? original.database }
@@ -558,22 +585,6 @@ extension ForeignKeyDesign {
     /// The server did not give the name, the target or a rule of an existing
     /// key.
     fileprivate var isUnread: Bool { constraintName == nil || onDelete == nil || onUpdate == nil || referencedTable.isEmpty }
-}
-
-/// Looks columns up by name: the exact one first, since PostgreSQL tells
-/// `"a"` from `"A"`, then ignoring case, as the other engines compare them.
-private struct ColumnNames {
-    let byID: [UUID: String]
-    private let exact: [String: UUID]
-    private let folded: [String: UUID]
-
-    init(_ columns: [ColumnDesign]) {
-        byID = Dictionary(columns.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        exact = Dictionary(columns.map { ($0.name, $0.id) }, uniquingKeysWith: { first, _ in first })
-        folded = Dictionary(columns.map { ($0.name.lowercased(), $0.id) }, uniquingKeysWith: { first, _ in first })
-    }
-
-    func id(of name: String) -> UUID? { exact[name] ?? folded[name.lowercased()] }
 }
 
 extension String {

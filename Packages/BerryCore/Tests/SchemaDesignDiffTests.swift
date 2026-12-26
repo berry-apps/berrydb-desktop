@@ -157,6 +157,112 @@ struct SchemaDesignDiffTests {
         ])
     }
 
+    // MARK: New names of columns that other tables refer to
+
+    /// What the keys to add refer to.
+    private func addedKeys(_ plan: SchemaChangePlan) -> [String] {
+        plan.changes.compactMap { change in
+            guard case .addForeignKey(let table, let key) = change else { return nil }
+            return "\(table.name) -> \(key.referencedTable)." + key.pairs.map(\.referencedColumn).joined(separator: ",")
+        }
+    }
+
+    /// The old key goes before the column is renamed, and the new one is
+    /// added to a table that knows the new name only.
+    @Test(arguments: [DriverID.postgres, .mysql])
+    func aChangedKeyTakesTheNewNameOfAColumnOfItsParent(driver: DriverID) throws {
+        let parent = table("users")
+        var child = table("orders", keys: [("user_id", "users")])
+        child.foreignKeys[0].constraintName = "k"
+        var renamed = parent, edited = child
+        renamed.columns[0].name = "uid"
+        edited.foreignKeys[0].onDelete = .cascade
+        let planned = plan([parent, child], [renamed, edited], driver)
+        #expect(planned.blocked.isEmpty)
+        let emitter = try #require(driver.schemaChangeEmitter)
+        let sql = try emitter.statements(for: planned, dialect: driver.testDialect).map(\.sql)
+        let expected: [String] = driver == .mysql
+            ? [
+                "ALTER TABLE `orders` DROP FOREIGN KEY `k`", "ALTER TABLE `users` RENAME COLUMN `id` TO `uid`",
+                "ALTER TABLE `orders` ADD CONSTRAINT `k` FOREIGN KEY (`user_id`) REFERENCES `users` (`uid`) ON DELETE CASCADE",
+            ]
+            : [
+                #"ALTER TABLE "orders" DROP CONSTRAINT "k""#, #"ALTER TABLE "users" RENAME COLUMN "id" TO "uid""#,
+                #"ALTER TABLE "orders" ADD CONSTRAINT "k" FOREIGN KEY ("user_id") REFERENCES "users" ("uid") ON DELETE CASCADE"#,
+            ]
+        #expect(sql == expected)
+        // The server lets a key that is not edited follow.
+        let untouched = plan([parent, child], [renamed, child], driver)
+        #expect(untouched == SchemaChangePlan(changes: [.renameColumn(TableRef(name: "users"), from: "id", to: "uid")]))
+    }
+
+    /// The designer offers the names that are on the server, and the new one
+    /// can be typed.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver], ["id", "uid"])
+    func aNewKeyTakesTheNewNameOfAColumn(driver: DriverID, typed: String) {
+        let parent = table("usr"), child = table("orders")
+        var renamed = parent, edited = child
+        renamed.name = "users"
+        renamed.columns[0].name = "uid"
+        edited.columns.append(ColumnDesign(name: "user_id", type: "int"))
+        edited.foreignKeys = [ForeignKeyDesign(column: "user_id", referencedTable: "usr", referencedColumn: typed)]
+        let new = table("invoices", keys: [("user_id", "usr")], references: typed)
+        let planned = plan([parent, child], [renamed, edited, new], driver)
+        #expect(planned.blocked.isEmpty)
+        #expect(addedKeys(planned) == ["orders -> users.uid", "invoices -> users.uid"])
+    }
+
+    /// SQLite keeps the key in the CREATE TABLE, which runs after the rename.
+    @Test func aNewTableOnSQLiteTakesTheNewNameOfAColumn() {
+        let parent = table("users")
+        var renamed = parent
+        renamed.columns[0].name = "uid"
+        let planned = plan([parent], [renamed, table("orders", keys: [("user_id", "users")])], .sqlite)
+        let created = planned.changes.compactMap { change -> TableSpec? in
+            if case .createTable(_, let spec) = change { spec } else { nil }
+        }
+        #expect(created.first?.foreignKeys.first?.pairs == [.init(column: "user_id", referencedColumn: "uid")])
+    }
+
+    /// A key that was read means the column it was read with, also when a new
+    /// column takes the name. A name typed since means the new one.
+    @Test func aNameThatIsTakenAgainIsTheColumnOfItsTime() {
+        let parent = table("users"), child = table("orders", keys: [("user_id", "users"), ("payer_id", "users")])
+        var renamed = parent, edited = child
+        renamed.columns[0].name = "uid"
+        renamed.columns.append(ColumnDesign(name: "id", type: "int"))
+        for place in child.foreignKeys.indices { edited.foreignKeys[place].constraintName = "k\(place)" }
+        let original = edited
+        edited.foreignKeys[0].onDelete = .cascade
+        edited.foreignKeys[1] = ForeignKeyDesign(column: "payer_id", referencedTable: "users", referencedColumn: "id")
+        #expect(addedKeys(plan([parent, original], [renamed, edited])) == ["orders -> users.uid", "orders -> users.id"])
+    }
+
+    /// No statement is sent for a key whose column another table loses.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])
+    func aRemovedColumnOfTheParentBlocksItsKeys(driver: DriverID) throws {
+        let parent = table("users"), child = table("orders", keys: [("user_id", "users")])
+        var less = parent
+        less.columns = [ColumnDesign(name: "name", type: "int")]
+        var edited = child
+        edited.foreignKeys[0].onDelete = .cascade
+        for tables in [[less, child], [less, edited]] {
+            #expect(plan([parent, child], tables, driver).blocked.map(\.reason) == [.usesRemovedColumn("id")])
+        }
+        let new = table("invoices", keys: [("user_id", "users")])
+        let blocked = try #require(plan([parent], [less, new], driver).blocked.first)
+        #expect(blocked.reason == .usesRemovedColumn("id") && blocked.name == "user_id")
+
+        // `id` of the child is another column and stays.
+        let change = try #require(plan([parent, child], [less, edited], driver).blocked.first)
+        #expect(change.reverted(in: edited, original: child) == child)
+        #expect(blocked.reverted(in: new, original: TableDesign()).foreignKeys.isEmpty)
+        // With its key gone too, the column can go.
+        edited.foreignKeys = []
+        edited.columns.removeLast()
+        #expect(plan([parent, child], [less, edited], driver).blocked.map(\.reason).allSatisfy { $0 == .foreignKeyUnread })
+    }
+
     @Test func aDroppedKeyFollowsARenamedTable() {
         let table = TableRef(name: "c")
         let key = SchemaChange.addForeignKey(table, ForeignKeySpec(
@@ -165,6 +271,13 @@ struct SchemaDesignDiffTests {
         let after = key.renamed(by: [.renameTable(TableRef(name: "p"), to: "q")]).renamed(by: [.renameTable(table, to: "d")])
         #expect(after == .addForeignKey(TableRef(name: "d"), ForeignKeySpec(
             constraintName: "k", column: "a", referencedTable: "q", referencedColumn: "id"
+        )))
+        // MySQL does both in one statement.
+        let parent = key.renamed(by: [
+            .renameTable(TableRef(name: "p"), to: "q"), .renameColumn(TableRef(name: "q"), from: "id", to: "uid"),
+        ])
+        #expect(parent == .addForeignKey(table, ForeignKeySpec(
+            constraintName: "k", column: "a", referencedTable: "q", referencedColumn: "uid"
         )))
     }
 }
