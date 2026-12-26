@@ -328,6 +328,34 @@ struct SchemaCompareModelTests {
         #expect(model.phase == .idle && model.outcome == nil && model.canCompare)
     }
 
+    /// What is ignored stands beside the result, so it has to be what the
+    /// result was made with.
+    @Test func aCancelledChangeOfADecisionIsTakenBack() async throws {
+        let shops = snapshots
+        let store = try BerryStore(path: ":memory:")
+        for profile in [one, other] { try store.save(profile) }
+        let storage = SchemaCompareModel.Storage(
+            load: { try store.savedSchemaComparisons() }, save: { try store.save($0) }, delete: { try store.deleteSchemaComparison(id: $0) }
+        )
+        let model = makeModel(storage: storage) { _, _, _ in shops }
+        model.save(as: "Release check")
+        model.setIgnored(.collation, true)
+        model.compare()
+        try await wait { model.phase == .done }
+        let kept = try store.savedSchemaComparisons().map(\.settingsJSON)
+        let customers = model.outcome?.comparison.entries.first { $0.id.name == "customers" }
+        let rename = try #require(customers?.suggestions.first)
+
+        // No await until the end, so the new work cannot finish in between.
+        model.setIgnored(.collation, false)
+        model.answer(rename, isRename: true)
+        #expect(model.ignored.isEmpty && model.outcome?.settings.ignored == [.collation])
+        model.cancel()
+        #expect(model.phase == .done)
+        #expect(model.ignored == model.outcome?.settings.ignored && model.renames == model.outcome?.settings.renames)
+        #expect(try store.savedSchemaComparisons().map(\.settingsJSON) == kept)
+    }
+
     @Test func aFailureNamesItsSide() async throws {
         let model = makeModel { _, _, _ in throw SchemaSidesReader.SideFailure(side: .target, error: DriverError.connectionLost("reset by peer")) }
         model.compare()

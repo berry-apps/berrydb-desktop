@@ -39,6 +39,9 @@ final class SchemaCompareModel {
         let snapshots: (source: SchemaSnapshot, target: SchemaSnapshot)
         let comparison: SchemaComparison
         let rows: [Row]
+        /// What it was worked out with. The choice in the model can be another
+        /// one while the next result is worked out.
+        let settings: SchemaComparison.Settings
 
         func name(_ side: SchemaComparison.Side) -> String { side == .source ? source.name : target.name }
         /// With the database that was read.
@@ -287,7 +290,12 @@ final class SchemaCompareModel {
         turn += 1
         task?.cancel()
         task = nil
-        if isRunning { phase = outcome == nil ? .idle : .done }
+        guard isRunning else { return }
+        phase = outcome == nil ? .idle : .done
+        // The result that stays was made with these.
+        guard let settings = outcome?.settings else { return }
+        (ignored, renames, declined) = (settings.ignored, settings.renames, settings.declined)
+        keepDecisions()
     }
 
     private var settings: SchemaComparison.Settings {
@@ -306,7 +314,8 @@ final class SchemaCompareModel {
             Result {
                 let comparison = try SchemaComparison(source: snapshots.source, target: snapshots.target, settings: chosen)
                 return Outcome(
-                    source: source, target: target, snapshots: snapshots, comparison: comparison, rows: comparison.entries.map(Row.init)
+                    source: source, target: target, snapshots: snapshots, comparison: comparison,
+                    rows: comparison.entries.map(Row.init), settings: chosen
                 )
             }
         }.value
@@ -324,7 +333,13 @@ final class SchemaCompareModel {
     /// Works the result out again from what was read, without a server.
     private func workOutAgain() {
         guard let outcome, !isRunning || phase == .comparing else { return }
-        task = Task { await work(out: outcome.snapshots, outcome.source, outcome.target) }
+        task?.cancel()
+        // At once, so that `cancel()` finds something to stop.
+        phase = .comparing
+        task = Task {
+            guard !Task.isCancelled else { return }
+            await work(out: outcome.snapshots, outcome.source, outcome.target)
+        }
     }
 
     func setIgnored(_ difference: SchemaComparison.Ignorable, _ isIgnored: Bool) {

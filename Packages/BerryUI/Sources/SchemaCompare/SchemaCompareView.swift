@@ -233,8 +233,8 @@ struct SchemaCompareView: View {
             }
             Text(L("Source: \(outcome.fullName(.source)). Target: \(outcome.fullName(.target))."))
                 .font(.caption).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if !model.ignored.isEmpty {
-                let ignored = SchemaComparison.Ignorable.allCases.filter(model.ignored.contains).map { SchemaCompareText.title($0) }
+            if !outcome.settings.ignored.isEmpty {
+                let ignored = SchemaComparison.Ignorable.allCases.filter(outcome.settings.ignored.contains).map { SchemaCompareText.title($0) }
                 Text(L("Ignored: \(ignored.joined(separator: ", "))"))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -324,7 +324,7 @@ struct SchemaCompareView: View {
 
     @ViewBuilder private func detail(_ outcome: SchemaCompareModel.Outcome) -> some View {
         if let entry = model.selected {
-            SchemaCompareDetail(entry: entry, outcome: outcome, showsNames: !model.ignored.contains(.names), model: model)
+            SchemaCompareDetail(entry: entry, outcome: outcome, showsNames: !outcome.settings.ignored.contains(.names), model: model)
                 .id(entry.id)
         } else if outcome.comparison.isClean {
             ContentUnavailableView(
