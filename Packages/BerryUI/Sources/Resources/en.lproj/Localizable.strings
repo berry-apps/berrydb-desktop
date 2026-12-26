@@ -1355,7 +1355,7 @@
 "Select a vector" = "Select a vector";
 "Compare with" = "Compare with";
 "A vector" = "A vector";
-"The vector of a point" = "The vector of a point";
+"A point" = "A point";
 "Id of the point: a whole number or a UUID" = "Id of the point: a whole number or a UUID";
 "Distance ≤" = "Distance ≤";
 "Load the vectors of the points" = "Load the vectors of the points";

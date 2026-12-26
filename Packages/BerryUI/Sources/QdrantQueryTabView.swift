@@ -108,7 +108,7 @@ struct QdrantQueryTabView: View {
                 labeled(L("Compare with")) {
                     Picker(L("Compare with"), selection: $state.comparesWithPoint) {
                         Text(L("A vector")).tag(false)
-                        Text(L("The vector of a point")).tag(true)
+                        Text(L("A point")).tag(true)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()

@@ -1355,7 +1355,7 @@
 "Select a vector" = "Chọn vector";
 "Compare with" = "So sánh với";
 "A vector" = "Một vector";
-"The vector of a point" = "Vector của một point";
+"A point" = "Một point";
 "Id of the point: a whole number or a UUID" = "ID của point: số nguyên hoặc UUID";
 "Distance ≤" = "Khoảng cách ≤";
 "Load the vectors of the points" = "Tải cả vector của các point";
