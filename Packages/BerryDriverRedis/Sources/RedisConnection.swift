@@ -40,11 +40,12 @@ public actor RedisConnection: KeyValueConnection {
 
         address = Self.serverAddress(for: config)
         self.configuration = configuration
-        (client, runTask) = try await Self.open(address, configuration)
+        (client, runTask) = try await Self.open(address, configuration, single: channelConfiguration)
     }
 
+    /// - Parameter single: `configuration` for a connection beside the pool.
     private static func open(
-        _ address: ValkeyServerAddress, _ configuration: ValkeyClientConfiguration
+        _ address: ValkeyServerAddress, _ configuration: ValkeyClientConfiguration, single: ValkeyConnectionConfiguration
     ) async throws -> (ValkeyClient, Task<Void, Never>) {
         let client = ValkeyClient(address, configuration: configuration, logger: Logger(label: "berrydb.redis"))
         let runTask = Task { await client.run() }
@@ -56,7 +57,7 @@ public actor RedisConnection: KeyValueConnection {
         // without shortening the breaker that an open session relies on to
         // ride out a brief outage.
         do {
-            try await ping(client, within: connectTimeout, stopping: runTask)
+            try await ping(client, within: connectTimeout, stopping: runTask) { await refusal(at: address, single) }
             // The client sends SELECT itself on every connection it opens and
             // ignores the reply (valkey-swift 1.4.0, ValkeyChannelHandler.swift),
             // so with a number the server refuses it stays on database 0
@@ -111,14 +112,45 @@ public actor RedisConnection: KeyValueConnection {
         }
     }
 
+    struct ServerTooOld: LocalizedError {
+        var errorDescription: String? {
+            "The server does not know the command HELLO, which came with Redis 6.0. BerryDB cannot connect to an older one."
+        }
+    }
+
+    /// Why the server does not let the client sign on, in its own words. Nil
+    /// when it does, or does not answer.
+    private static func refusal(at address: ValkeyServerAddress, _ configuration: ValkeyConnectionConfiguration) async -> (any Error)? {
+        do {
+            try await RedisChannel.open(address, configuration, within: connectTimeout).close()
+            return nil
+        } catch let reason as KeyValueServerError {
+            // Servers without HELLO repeat its arguments, and the password is
+            // one of them.
+            return isUnknownCommand(reason.message) ? ServerTooOld() : reason
+        } catch {
+            return nil
+        }
+    }
+
     /// Stops the client before leaving the task group on a timeout: the group
     /// waits for the ping child, and a lease request that is still queued in
     /// the pool is failed when the client stops.
+    ///
+    /// The pool tries again when the server refuses to sign it on, as with a
+    /// wrong password, and does not say so (valkey-swift 1.4.0). So a server
+    /// that has not answered after a second is asked for its `refusal`.
     private static func ping(
-        _ client: ValkeyClient, within limit: Duration, stopping runTask: Task<Void, Never>
+        _ client: ValkeyClient, within limit: Duration, stopping runTask: Task<Void, Never>,
+        orThrow refusal: @escaping @Sendable () async -> (any Error)?
     ) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { _ = try await client.ping() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(1))
+                if let reason = await refusal() { throw reason }
+                try await Task.sleep(for: limit)
+            }
             group.addTask {
                 try await Task.sleep(for: limit)
                 throw ConnectTimeout(limit: limit)
@@ -143,7 +175,7 @@ public actor RedisConnection: KeyValueConnection {
         let selection = selections
         var selected = configuration
         selected.databaseNumber = index
-        let (newClient, newTask) = try await Self.open(address, selected)
+        let (newClient, newTask) = try await Self.open(address, selected, single: channelConfiguration)
         guard !isClosed, selection == selections else {
             newTask.cancel()
             throw CancellationError()
