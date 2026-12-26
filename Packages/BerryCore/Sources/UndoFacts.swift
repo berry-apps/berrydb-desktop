@@ -126,10 +126,7 @@ public struct UndoFacts: Sendable {
             }
             let sql = "SELECT DISTINCT \(list) FROM \(dialect.qualifiedName(of: table))\(hint) WHERE "
                 + conditions.joined(separator: " OR ") + end
-            let read = try await SavedRowReader.guarded(on: session) {
-                try await SavedRowReader.query(sql, on: session, approval: approval)
-            }
-            for row in read {
+            for row in try await SavedRowReader.rows(of: sql, on: session, approval: approval) {
                 let values = row.values.map(SavedRowReader.comparable)
                 let same = chunk.filter { $0.value.map(SavedRowReader.comparable) == values }.map(\.key)
                 // A collation can take two texts for one, and then it may be

@@ -110,8 +110,8 @@ public enum SavedRowReader {
         return try await TransactionScope.run(on: session, options: options) { _ -> (Value, TransactionScope.End) in (try await read(), .commit) }.value
     }
 
-    static func rows(of sql: String, on session: Session) async throws -> [Row] {
-        try await guarded(on: session) { try await query(sql, on: session) }
+    static func rows(of sql: String, on session: Session, approval: WriteAuthorization? = nil) async throws -> [Row] {
+        try await guarded(on: session) { try await query(sql, on: session, approval: approval) }
     }
 
     /// The key the server made for the row that was inserted last with

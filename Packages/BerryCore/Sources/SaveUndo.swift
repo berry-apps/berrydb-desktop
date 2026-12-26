@@ -93,6 +93,8 @@ extension LastSave {
     /// hour that comes twice when summer time ends reads the same both times,
     /// and is written as one of them
     /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_unix-timestamp).
+    /// Clocks go back by one hour, by half of one in `Australia/Lord_Howe` and
+    /// by two in `Antarctica/Troll` (https://github.com/eggert/tz).
     private func findRepeatedHours(in rows: inout [Row], on session: Session) async throws {
         guard session.config.driver == .mysql else { return }
         var moments: Set<BerryValue> = []
@@ -109,7 +111,7 @@ extension LastSave {
             let chunk = asked[start..<min(start + SavedRowReader.keysPerStatement, asked.count)]
             let questions = chunk.map { moment -> String in
                 let time = "CAST(\(session.dialect.literal(moment)) AS DATETIME(6))"
-                let others = [-3600, 3600].map { "\(time) <=> FROM_UNIXTIME(UNIX_TIMESTAMP(\(time)) + \($0))" }
+                let others = [-7200, -3600, -1800, 1800, 3600, 7200].map { "\(time) <=> FROM_UNIXTIME(UNIX_TIMESTAMP(\(time)) + \($0))" }
                 return others.joined(separator: " OR ")
             }
             let answers = try await SavedRowReader.rows(of: "SELECT " + questions.joined(separator: ", "), on: session)
