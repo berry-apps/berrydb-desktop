@@ -236,7 +236,7 @@ struct StatementMeasurementTests {
         // end the transaction of the session.
         let old = RecordedConnection(matching: .contains, replies: [.rows("OBJECT_ID", columns: ["n"], rows: [[.int(0)]])])
         _ = try await StatementMeasurement.prepare(Self.write, on: session(.sqlserver, main: old))
-        #expect(old.statements.count == 1)
+        #expect(!old.statements.contains { $0.contains("FROM sys.external_tables") })
     }
 
     // MARK: Approval

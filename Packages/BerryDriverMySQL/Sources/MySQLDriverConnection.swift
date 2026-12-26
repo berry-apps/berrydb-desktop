@@ -803,7 +803,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         // the box needs no lock.
         let state = StreamState(writer: writer)
         // Prepared, it lists none (see `requireWholeRun`).
-        if Self.listsWarnings(sql) { return try await streamViaTextProtocol(sql, state: state, clock: clock, started: started) }
+        if binds.isEmpty, Self.listsWarnings(sql) { return try await streamViaTextProtocol(sql, state: state, clock: clock, started: started) }
         do {
             try await connection.query(
                 sql,

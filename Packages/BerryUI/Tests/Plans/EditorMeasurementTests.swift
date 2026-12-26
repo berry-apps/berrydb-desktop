@@ -2,6 +2,7 @@ import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
 
 @testable import BerryCore
@@ -25,6 +26,10 @@ struct EditorMeasurementTests {
         "Plan Rows": 1, "Plan Width": 4, "Actual Startup Time": 0.1, "Actual Total Time": 20, "Actual Rows": 1, "Actual Loops": 1},
         "Planning Time": 0.1, "Triggers": [], "Execution Time": 21}]
         """
+    /// A read of a large table, about which the reading of the plan asks more.
+    private static let filtered = document.replacingOccurrences(
+        of: "\"Actual Loops\": 1}", with: "\"Actual Loops\": 1, \"Filter\": \"(id = 1)\", \"Rows Removed by Filter\": 99999}"
+    )
     private static let plan = RecordedConnection.Reply.rows("EXPLAIN", columns: ["QUERY PLAN"], rows: [[.json(document)]])
 
     private func document(_ text: String) -> EditorDocument {
@@ -111,8 +116,6 @@ struct EditorMeasurementTests {
             presenter: Answers(isApproved: true)
         )
         try await until { await document.results.last?.plan?.work == .undoing(isWrite: true) }
-        // As a double click does. The second one does not end the reading.
-        document.stop()
         document.stop()
         let plan = try #require(try await finish(document).plan)
         guard case .plan? = plan.reading else {
@@ -120,6 +123,87 @@ struct EditorMeasurementTests {
             return
         }
         #expect(plan.warning?.title == "The server had not finished undoing the changes.")
+    }
+
+    /// The second click of a double click comes when the plan is being read.
+    @Test func aSecondClickOnStopWaitingDoesNotEndTheReading() async throws {
+        let isUndone = FirstAnswer<Void>(), isKnown = FirstAnswer<Void>(), isReading = Mutex(false)
+        defer {
+            isUndone.give(())
+            isKnown.give(())
+        }
+        let side = RecordedConnection(matching: .contains, replies: [
+            .rows("EXPLAIN", columns: ["QUERY PLAN"], rows: [[.json(Self.filtered)]])
+        ]) { sql in
+            if sql == "ROLLBACK" { await isUndone.value() }
+        }
+        let main = RecordedConnection(matching: .contains, holdTableDetail: {
+            isReading.withLock { $0 = true }
+            await isKnown.value()
+        })
+        let plans = SplitPlans(main: main, side: side), document = self.document(Self.write)
+        document.measure(on: plans.session)
+        try await until { await document.measurementToReview != nil }
+        document.measure(
+            try #require(document.measurementToReview), within: .seconds(3_600), on: plans.session,
+            presenter: Answers(isApproved: true)
+        )
+        try await until { await document.results.last?.plan?.work == .undoing(isWrite: true) }
+        document.stop()
+        try await until { isReading.withLock { $0 } }
+        document.stop()
+        isKnown.give(())
+        let plan = try #require(try await finish(document).plan)
+        guard case .plan? = plan.reading else {
+            Issue.record("not read")
+            return
+        }
+        #expect(plan.warning != nil)
+    }
+
+    /// Nothing was rolled back when the statement was never sent.
+    @Test func anErrorBeforeTheStatementSaysNothingOfARollback() async throws {
+        let side = RecordedConnection(matching: .contains, replies: [.fails("BEGIN")])
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = self.document(Self.write)
+        document.measure(on: plans.session)
+        try await until { await document.measurementToReview != nil }
+        document.measure(
+            try #require(document.measurementToReview), within: .seconds(60), on: plans.session, presenter: Answers(isApproved: true)
+        )
+        try await until { await !document.isRunning }
+        #expect(document.failedResult?.plan?.isRolledBack == false)
+    }
+
+    /// Whatever became of the plan. The icon is the only orange there.
+    @Test func theWarningStandsAboveEveryState() async throws {
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: RecordedConnection(matching: .contains))
+        let buffer = ResultBuffer()
+        buffer.consume(AsyncThrowingStream { $0.finish() })
+        await buffer.waitUntilFinished()
+        for (name, reading) in [("steps", PlanResult.Reading.noSteps), ("stopped", .stopped), ("unreadable", .unreadable(isTooLarge: false))] {
+            var plan = PlanResult(statement: Self.write, session: plans.session)
+            plan.reading = reading
+            #expect(try await !isOrangeAtTheTop(plan, buffer), "\(name)")
+            plan.warning = MeasurementNotice(.endedEarly)
+            #expect(try await isOrangeAtTheTop(plan, buffer), "\(name)")
+            try await ViewSnapshot.write(
+                "measure-warning-\(name)", size: NSSize(width: 560, height: 300),
+                looks: ViewSnapshot.folder == nil ? [] : ViewSnapshot.Look.allCases,
+                PlanResultView(plan: plan, buffer: buffer, showsOriginal: false)
+            )
+        }
+    }
+
+    private func isOrangeAtTheTop(_ plan: PlanResult, _ buffer: ResultBuffer) async throws -> Bool {
+        let picture = try await ViewSnapshot.picture(
+            of: PlanResultView(plan: plan, buffer: buffer, showsOriginal: false), size: NSSize(width: 560, height: 300)
+        )
+        return (0..<60).contains { y in
+            (0..<80).contains { x in
+                guard let color = picture.colorAt(x: x, y: y) else { return false }
+                return color.redComponent > 0.8 && color.greenComponent < 0.75 && color.blueComponent < 0.4
+            }
+        }
     }
 
     @Test func anErrorOfTheStatementSaysThatNothingIsLeft() async throws {
@@ -288,19 +372,6 @@ struct EditorMeasurementTests {
             let warning = MeasurementNotice(.connectionLost)
             try await ViewSnapshot.write(
                 "measure-warning-\(Int(width))", size: NSSize(width: width, height: 80), MeasurementWarning(notice: warning)
-            )
-        }
-        // The warning stands above whatever became of the plan.
-        var plan = PlanResult(statement: Self.write, session: plans.session)
-        plan.warning = MeasurementNotice(.endedEarly)
-        for (name, reading) in [("steps", PlanResult.Reading.noSteps), ("stopped", .stopped)] {
-            plan.reading = reading
-            let buffer = ResultBuffer()
-            buffer.consume(AsyncThrowingStream { $0.finish() })
-            await buffer.waitUntilFinished()
-            try await ViewSnapshot.write(
-                "measure-warning-\(name)", size: NSSize(width: 560, height: 300),
-                PlanResultView(plan: plan, buffer: buffer, showsOriginal: false)
             )
         }
         for (name, server, engine) in [
