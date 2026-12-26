@@ -146,6 +146,13 @@ public struct PlaceAccess: Sendable {
 
     /// The ways that let the account do more than `verbs`.
     public func sources(beyond verbs: Set<AccessVerb>) -> [Source] { sources.filter { !$0.verbs.isSubset(of: verbs) } }
+
+    /// Those of `verbs` that nothing gives the account on any table, unless it
+    /// changes to a role first.
+    func lacking(_ verbs: Set<AccessVerb>) -> Set<AccessVerb> {
+        if administrator?.isUnlimited == true { return [] }
+        return sources.filter(\.entry.isActive).reduce(into: verbs) { left, source in left.subtract(source.verbs) }
+    }
 }
 
 /// Follows memberships from accounts to the privileges their roles hold.

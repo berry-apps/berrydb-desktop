@@ -142,6 +142,9 @@ enum AccessChangeText {
                 : Line(L("It keeps access, because this stays:"), .warning))
         }
         lines += ways(kept).map { Line($0, .warning) }
+        if !change.lacking.isEmpty {
+            lines.append(Line(L("With this change it still cannot: \(UserAccessText.list(change.lacking))"), .warning))
+        }
         if change.request.preset != .noAccess {
             lines += denials(change.after.denials.filter { denial in
                 denial.grant.privileges.contains { !AccessVerb.verbs(of: $0).isDisjoint(with: change.wanted) }

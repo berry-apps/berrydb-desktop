@@ -32,10 +32,21 @@ public struct AccessChangePlanner: Sendable {
         let request = AccessRequest(account: account, place: place, preset: preset, includesLater: includesLater)
         let proposal = dialect.proposal(for: request, basis: basis, scope: scope)
         let after = proposal.edits.reduce(basis) { $0.applying($1) }
+        let result = resolver(after).access(to: place, of: account, grants: after.grants)
         return AccessChange(
-            request: request, proposal: proposal, before: access(to: place),
-            after: resolver(after).access(to: place, of: account, grants: after.grants)
+            request: request, proposal: proposal, before: access(to: place), after: result,
+            lacking: hasTables(in: place) ? result.lacking(AccessChange.wanted(preset)) : []
         )
+    }
+
+    /// Whether there is a table to have access to, as far as it is known:
+    /// where grants on a database or a schema hold for later tables too, its
+    /// tables are not read.
+    private func hasTables(in place: AccessObject) -> Bool {
+        guard dialect.asksAboutLaterTables else { return true }
+        return basis.facts.relations.contains { relation in
+            !relation.isSequence && (place.schema == nil || relation.schema == place.schema)
+        }
     }
 
     private func resolver(_ basis: AccessChangeBasis) -> AccessResolver {
@@ -50,6 +61,8 @@ public struct AccessChange: Sendable {
     /// The access as it was read, and as it is once every statement ran.
     public let before: PlaceAccess
     public let after: PlaceAccess
+    /// What the account was to be able to do and cannot do to any table here.
+    public let lacking: Set<AccessVerb>
 
     public var statements: [String] { proposal.edits.map(\.sql) }
 
@@ -59,8 +72,10 @@ public struct AccessChange: Sendable {
     public var takesAccess: Bool { proposal.edits.contains { !$0.takes.isEmpty || !$0.leaves.isEmpty } }
 
     /// What may be done afterwards by this request.
-    public var wanted: Set<AccessVerb> {
-        switch request.preset {
+    public var wanted: Set<AccessVerb> { Self.wanted(request.preset) }
+
+    static func wanted(_ preset: AccessPreset) -> Set<AccessVerb> {
+        switch preset {
         case .noAccess: []
         case .readOnly: [.read]
         case .readWrite: Set(AccessVerb.allCases)

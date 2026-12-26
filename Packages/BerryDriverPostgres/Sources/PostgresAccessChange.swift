@@ -93,6 +93,8 @@ extension PostgresDialect: AccessChanging {
         }
     }
 
+    /// What the account has already is looked up in `basis`, the state before
+    /// the REVOKE. That holds because no REVOKE names a word the preset wants.
     public func proposal(for request: AccessRequest, basis: AccessChangeBasis, scope: AccessScope) -> AccessProposal {
         var plan = PostgresAccessPlan(request: request, basis: basis, quote: quoteIdentifier)
         plan.takeBack()
@@ -156,7 +158,16 @@ private struct PostgresAccessPlan {
         basis.facts.passable.contains { $0.object == object && $0.privileges.contains(word) }
     }
 
-    private func isTaken(_ word: String) -> Bool { request.preset == .noAccess || !["SELECT", "USAGE", "CONNECT"].contains(word) }
+    /// Whether the preset ends `word`. What a preset leaves or gives is never
+    /// in a REVOKE, so that no statement has to give it back.
+    private func isTaken(_ word: String, isSequence: Bool = false) -> Bool {
+        switch request.preset {
+        case .noAccess: true
+        case .readWrite: false
+        // A read-only account keeps no right to move a sequence on.
+        case .readOnly: word != "SELECT" && word != "CONNECT" && (isSequence || word != "USAGE")
+        }
+    }
 
     /// `schema.table`, or all of them when nothing is left out.
     private func target(_ relations: [AccessChangeFacts.Relation], isAll: Bool, isSequence: Bool) -> String {
@@ -181,10 +192,6 @@ private struct PostgresAccessPlan {
         let isInPlace = Set(schemas)
         let own = basis.grants.filter { $0.holder == account && $0.kind == .granted && $0.object.schema.map(isInPlace.contains) == true }
         for isSequence in [false, true] {
-            // A read-only account keeps no right to move a sequence on.
-            func taken(_ grant: AccessGrant) -> [String] {
-                grant.privileges.filter { isTaken($0) || (isSequence && $0 == "USAGE") }
-            }
             let kind = basis.facts.relations.filter { $0.isSequence == isSequence && isInPlace.contains($0.schema) }
             var held: [Held] = []
             let byTable = Dictionary(grouping: own.filter { [.table, .column].contains($0.object.level) }) {
@@ -193,7 +200,7 @@ private struct PostgresAccessPlan {
             for relation in kind {
                 let grants = (byTable[object(relation)] ?? []).compactMap { grant -> AccessGrant? in
                     var part = grant
-                    part.privileges = taken(grant)
+                    part.privileges = grant.privileges.filter { isTaken($0, isSequence: isSequence) }
                     return part.privileges.isEmpty ? nil : part
                 }
                 if !grants.isEmpty { held.append(Held(relation: relation, grants: grants)) }
@@ -221,7 +228,7 @@ private struct PostgresAccessPlan {
         if request.place.level == .database, request.preset == .noAccess { grants += self.own(on: request.place) }
         for grant in grants {
             var part = grant
-            part.privileges = grant.privileges.filter(isTaken)
+            part.privileges = grant.privileges.filter { isTaken($0) }
             guard !part.privileges.isEmpty else { continue }
             let words = part.privileges.joined(separator: ", ")
             let target = grant.object.level == .schema

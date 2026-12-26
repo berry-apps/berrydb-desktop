@@ -1506,6 +1506,7 @@
 "It can still change rows, because this stays:" = "Tài khoản vẫn sửa được dữ liệu, vì những quyền sau còn lại:";
 "Afterwards nothing gives it access to these rows." = "Sau đó không còn quyền nào cho phép truy cập dữ liệu này.";
 "It keeps access, because this stays:" = "Tài khoản vẫn truy cập được, vì những quyền sau còn lại:";
+"With this change it still cannot: %@" = "Sau thay đổi này, tài khoản vẫn không thể: %@";
 "Denied: %@ on %@" = "Bị cấm: %@ trên %@";
 "This also holds for tables that are made later." = "Quyền này cũng áp dụng cho bảng được tạo sau này.";
 "Tables that are made later are not included." = "Không bao gồm bảng được tạo sau này.";

@@ -113,6 +113,55 @@ struct AccessChangeTests {
         #expect(change.statements.isEmpty && !change.canApply)
     }
 
+    private static let ordersSequence = AccessObject(.table, database: "shop", schema: "sales", name: "orders_id_seq")
+
+    /// All that "Read and write" gives.
+    private static let writer = [
+        AccessGrant(app.name, ["USAGE"], on: sales), AccessGrant(app.name, ["DELETE", "INSERT", "SELECT", "UPDATE"], on: orders),
+        AccessGrant(app.name, ["SELECT", "USAGE"], on: ordersSequence),
+    ]
+
+    /// An account that writes keeps writing: what it holds is neither taken
+    /// nor sent again.
+    @Test func readAndWriteTakesNothingFromAWriter() {
+        let planner = Self.postgres(Self.writer)
+        let same = planner.change(.readWrite, in: Self.sales)
+        #expect(same.statements.isEmpty && !same.takesAccess)
+        #expect(same.lacking.isEmpty)
+        let later = planner.change(.readWrite, in: Self.sales, includesLater: true)
+        #expect(later.statements.count == 4)
+        #expect(later.statements.allSatisfy { $0.hasPrefix("ALTER DEFAULT PRIVILEGES") && $0.contains(" GRANT ") })
+        #expect(!later.takesAccess)
+    }
+
+    /// More than the preset gives is left too, on an account that lacks a
+    /// part of it.
+    @Test func readAndWriteLeavesWhatGoesFurther() {
+        let change = Self.postgres([
+            AccessGrant(Self.app.name, ["CREATE", "USAGE"], on: Self.sales),
+            AccessGrant(Self.app.name, ["INSERT", "SELECT", "TRIGGER", "TRUNCATE"], on: Self.orders),
+            AccessGrant(Self.app.name, ["SELECT", "USAGE"], on: Self.ordersSequence),
+        ]).change(.readWrite, in: Self.sales)
+        #expect(change.statements == [#"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "sales" TO "app""#])
+        #expect(!change.takesAccess && change.lacking.isEmpty)
+    }
+
+    @Test func readOnlyAndNoAccessOfAWriter() {
+        let planner = Self.postgres(Self.writer)
+        let readOnly = planner.change(.readOnly, in: Self.sales)
+        #expect(readOnly.statements == [
+            #"REVOKE DELETE, INSERT, UPDATE ON ALL TABLES IN SCHEMA "sales" FROM "app""#,
+            #"REVOKE USAGE ON ALL SEQUENCES IN SCHEMA "sales" FROM "app""#,
+        ])
+        #expect(readOnly.lacking.isEmpty)
+        let none = planner.change(.noAccess, in: Self.sales)
+        #expect(none.statements == [
+            #"REVOKE DELETE, INSERT, SELECT, UPDATE ON ALL TABLES IN SCHEMA "sales" FROM "app""#,
+            #"REVOKE SELECT, USAGE ON ALL SEQUENCES IN SCHEMA "sales" FROM "app""#, #"REVOKE USAGE ON SCHEMA "sales" FROM "app""#,
+        ])
+        #expect(none.after.sources.isEmpty)
+    }
+
     /// Nothing is sent that the server would refuse, or answer with a warning
     /// alone.
     @Test func aReaderWithoutTheRightIsToldWhichIsMissing() {
@@ -237,6 +286,20 @@ struct AccessChangeTests {
         #expect(none.after.sources.isEmpty)
     }
 
+    @Test func mysqlPresetsOfAWriter() {
+        let place = Self.on("my_shop"), ann = Self.ann.name
+        let planner = Self.mysql([AccessGrant(ann, ["SELECT", "INSERT", "UPDATE", "DELETE", "DROP", "EXECUTE", "SHOW VIEW"], on: place)])
+        let write = planner.change(.readWrite, in: place)
+        #expect(write.statements.isEmpty && !write.takesAccess && write.lacking.isEmpty)
+        let readOnly = planner.change(.readOnly, in: place)
+        #expect(readOnly.statements == ["REVOKE INSERT, UPDATE, DELETE, DROP ON `my_shop`.* FROM \(Self.annText)"])
+        #expect(readOnly.after.sources.map(\.verbs) == [[.read]])
+        // One word is missing, and the others are not taken to give it.
+        let part = Self.mysql([AccessGrant(ann, ["SELECT", "INSERT", "DROP", "SHOW VIEW"], on: place)]).change(.readWrite, in: place)
+        #expect(part.statements == ["GRANT SELECT, SHOW VIEW, INSERT, UPDATE, DELETE ON `my_shop`.* TO \(Self.annText)"])
+        #expect(!part.takesAccess)
+    }
+
     /// A pattern or a privilege on the whole server is about more than this
     /// database. It is left and named.
     @Test func mysqlLeavesWhatReachesFurther() {
@@ -335,9 +398,36 @@ struct AccessChangeTests {
         // The role that denies stays, so it does not write in the end.
         #expect(change.after.denials.map(\.roles) == [[Self.inShop("db_denydatawriter")]])
         #expect(change.after.sources.allSatisfy { $0.verbs == [.read] })
+        #expect(change.lacking == [.insert, .update, .delete])
         // A role on the whole database is not left for one schema.
         let reading = Self.sqlServer(memberships: [Self.appIsUser, RoleMembership(user, in: Self.inShop("db_datareader"))])
         #expect(reading.change(.noAccess, in: Self.sales).after.sources.map(\.entry.roles) == [[Self.inShop("db_datareader")]])
+    }
+
+    @Test func sqlServerPresetsOfAWriter() {
+        let user = Self.inShop("app"), writing = ["SELECT", "INSERT", "UPDATE", "DELETE", "ALTER"]
+        let planner = Self.sqlServer([AccessGrant(user, writing, on: Self.sales)], memberships: [Self.appIsUser])
+        let write = planner.change(.readWrite, in: Self.sales)
+        #expect(write.statements.isEmpty && !write.takesAccess && write.lacking.isEmpty)
+        #expect(planner.change(.readOnly, in: Self.sales).statements == [
+            "REVOKE INSERT, UPDATE, DELETE, ALTER ON SCHEMA::[sales] FROM [app]",
+        ])
+        // The roles that read and write are kept with the preset for both.
+        let roles = ["db_datareader", "db_datawriter"].map { RoleMembership(user, in: Self.inShop($0)) }
+        let inRoles = Self.sqlServer(
+            [AccessGrant(user, ["ALTER"], on: Self.shop)], memberships: [Self.appIsUser] + roles
+        ).change(.readWrite, in: Self.shop)
+        #expect(inRoles.statements.isEmpty && inRoles.lacking.isEmpty)
+    }
+
+    /// CONTROL includes the right to read, so the right to read is given
+    /// where CONTROL is taken.
+    @Test func readOnlyKeepsReadingWhereControlIsTaken() {
+        let planner = Self.sqlServer([AccessGrant(Self.inShop("app"), ["CONTROL"], on: Self.sales)], memberships: [Self.appIsUser])
+        let readOnly = planner.change(.readOnly, in: Self.sales)
+        #expect(readOnly.statements == ["REVOKE CONTROL ON SCHEMA::[sales] FROM [app]", "GRANT SELECT ON SCHEMA::[sales] TO [app]"])
+        #expect(readOnly.lacking.isEmpty)
+        #expect(!planner.change(.readWrite, in: Self.sales).takesAccess)
     }
 
     @Test func theOwnerAndATakenNameAreRefused() {
