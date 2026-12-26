@@ -152,6 +152,7 @@ public final class SessionStateTracker: @unchecked Sendable {
     private var savepointCounts: [UUID: Int] = [:]
     /// How often an error undid the user's transaction on each session.
     private var undoneCounts: [UUID: Int] = [:]
+    private var rollbackCounts: [UUID: Int] = [:]
     private var observers: [UUID: [UUID: @Sendable (Change) -> Void]] = [:]
 
     public init() {}
@@ -268,7 +269,9 @@ public final class SessionStateTracker: @unchecked Sendable {
         }
         // Announced once the state is recorded, which decides whether edits
         // in a grid still wait for the end of the transaction.
-        if mayHaveUndone, !isScopes { announceUndone(sessionID: sessionID, wasAskedFor: true) }
+        guard mayHaveUndone else { return }
+        countRollback(sessionID: sessionID)
+        if !isScopes { announceUndone(sessionID: sessionID, wasAskedFor: true) }
     }
 
     private func record(_ effects: [Effect], sessionID: UUID) {
@@ -277,7 +280,9 @@ public final class SessionStateTracker: @unchecked Sendable {
         update(sessionID) { apply(effects, sessionID: sessionID) }
         // Announced also with no transaction known to be open: with MySQL's
         // autocommit off the server opens one that no statement names.
-        if effects.contains(.undoesChanges), !isScopes { announceUndone(sessionID: sessionID, wasAskedFor: true) }
+        guard effects.contains(.undoesChanges) else { return }
+        countRollback(sessionID: sessionID)
+        if !isScopes { announceUndone(sessionID: sessionID, wasAskedFor: true) }
     }
 
     /// Called with the lock held.
@@ -338,7 +343,10 @@ public final class SessionStateTracker: @unchecked Sendable {
         guard serverState != .unknown else { return }
         let origin = openTransactionOrigin(for: sessionID)
         update(sessionID) { apply(serverState, sessionID: sessionID) }
-        if afterFailure, serverState == .none, let origin, origin != .scope { announceUndone(sessionID: sessionID) }
+        if afterFailure, serverState == .none, let origin {
+            countRollback(sessionID: sessionID)
+            if origin != .scope { announceUndone(sessionID: sessionID) }
+        }
     }
 
     /// Records that the server answered `sql`, which asked to commit, with a
@@ -349,6 +357,7 @@ public final class SessionStateTracker: @unchecked Sendable {
         let isScopes = openTransactionOrigin(for: sessionID) == .scope
         let opensNext = Self.opensNextTransaction(Self.words(in: sql, limit: 6))
         update(sessionID) { apply(opensNext ? .open : .none, sessionID: sessionID) }
+        countRollback(sessionID: sessionID)
         if !isScopes { announceUndone(sessionID: sessionID) }
     }
 
@@ -380,6 +389,7 @@ public final class SessionStateTracker: @unchecked Sendable {
             joined.remove(sessionID)
             savepointCounts[sessionID] = nil
             undoneCounts[sessionID] = nil
+            rollbackCounts[sessionID] = nil
         }
     }
 
@@ -485,6 +495,16 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// what it undid, and ROLLBACK TO leaves the transaction open.
     func undoneCount(for sessionID: UUID) -> Int {
         lock.withLock { undoneCounts[sessionID] ?? 0 }
+    }
+
+    /// How often work in a transaction of the session was undone, whoever
+    /// asked for it, or may have been.
+    func rollbackCount(for sessionID: UUID) -> Int {
+        lock.withLock { rollbackCounts[sessionID] ?? 0 }
+    }
+
+    private func countRollback(sessionID: UUID) {
+        lock.withLock { rollbackCounts[sessionID, default: 0] += 1 }
     }
 
     /// Called with the lock held.

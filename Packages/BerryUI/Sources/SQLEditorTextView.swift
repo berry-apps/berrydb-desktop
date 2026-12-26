@@ -22,7 +22,7 @@ struct SQLEditorTextView: NSViewRepresentable {
     /// connection is open.
     var driver: DriverID?
     /// Reports after each Format why the text was left alone, or nil.
-    var onFormat: ((SQLFormatter.Refusal?) -> Void)?
+    var onFormat: ((FormatNotice?) -> Void)?
     /// Opens a diagram of the tables in the statement at the caret. Nil
     /// without a connection that has diagrams.
     var onShowTables: (() -> Void)?
@@ -32,6 +32,8 @@ struct SQLEditorTextView: NSViewRepresentable {
     var goToLineRequestID: Int = 0
     /// The failed statement of the document.
     var errorMark: ErrorMark?
+    /// The statement that runs at the caret.
+    var statementAtCaret: NSRange?
     /// Moves the caret to the place of `errorMark` when this value changes.
     var goToErrorRequestID: Int = 0
  /// Completion source: (script, utf16Cursor) → popup rows, already
@@ -125,6 +127,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             editor.startOver(tabID: documentID)
         }
         editor.errorMark = errorMark
+        editor.statementAtCaret = statementAtCaret
         if coordinator.lastFormatID != formatRequestID {
             coordinator.lastFormatID = formatRequestID
             coordinator.performFormat()
@@ -302,14 +305,14 @@ struct SQLEditorTextView: NSViewRepresentable {
                 formatted = text
             } else {
                 let outcome = SQLFormatter.format(
-                    textView.string, driver: parent.driver, selection: hasSelection ? selection : nil
+                    textView.string, driver: parent.driver, selection: hasSelection ? selection : nil, style: parent.settings.format
                 )
                 switch outcome {
-                case .formatted(let text):
+                case .formatted(let text, let reason):
                     formatted = text
-                    parent.onFormat?(nil)
-                case .unchanged(let refusal):
-                    parent.onFormat?(refusal)
+                    parent.onFormat?(reason.map { FormatNotice(reason: $0, othersFormatted: true) })
+                case .unchanged(let reason):
+                    parent.onFormat?(FormatNotice(reason: reason, othersFormatted: false))
                     return
                 }
             }

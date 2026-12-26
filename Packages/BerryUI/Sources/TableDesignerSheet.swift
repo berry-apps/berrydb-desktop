@@ -89,7 +89,6 @@ struct TableDesignerSheet: View {
     private nonisolated static let fullWidth: CGFloat = 640
     /// The notices have no room beside the form and are below it.
     @State private var isNarrow = false
-    /// What the notices below the form need.
     /// From this width of the form on, one line holds a type such as
     /// `character varying(80)` and a default beside the other fields.
     private nonisolated static let oneLineWidth: CGFloat = 640

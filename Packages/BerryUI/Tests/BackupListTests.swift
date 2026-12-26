@@ -44,7 +44,7 @@ struct BackupListTests {
             #expect(files["new.sql.gz"]?.size ?? 0 > 0)
             let old = try #require(files["old.sql"]).details
             #expect(old == BackupDetails())
-            #expect(old.stateText == L("unknown") && old.contentsText == nil)
+            #expect(old.stateText == L("Unknown") && old.contentsText == nil)
             // A folder that a person chose can hold any script.
             #expect(Set(BackupsFolder.list(in: folder, onlyRecognized: true).map(\.name)) == ["new.sql.gz", "old.sql"])
         }
@@ -68,9 +68,33 @@ struct BackupListTests {
             #expect(locations.all.map(\.isChosen) == [false, true])
             try locations.choose(folder)
             #expect(locations.all.map(\.isChosen) == [true, false])
+            // One that may not be read would look like one without backups.
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder.path)
+            #expect(locations.all.map(\.isChosen) == [false] && locations.unreachable.count == 1)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            #expect(locations.unreachable.isEmpty)
         }
         // A folder that is gone.
         #expect(locations.all.map(\.isChosen) == [false])
+        let gone = try #require(locations.unreachable.first)
+        #expect(locations.unreachable.count == 1 && gone.isCurrent && gone.path.contains("berry-list-"))
+        locations.forget(gone)
+        #expect(locations.unreachable.isEmpty && locations.all.map(\.isChosen) == [false])
+    }
+
+    /// To read one would wait for its download.
+    @Test func aBackupThatIsNotOnThisMacIsNotRead() async throws {
+        try await inFolder { folder in
+            let session = BundleTestConnection(documents: [.object([("a", .int(1))])]).session(kind: .vector)
+            try await DataSourceBackupService.backup(session: session, to: folder.appendingPathComponent("points"), createdAt: "")
+            try Data("-- BerryDB backup — shop\n".utf8).write(to: folder.appendingPathComponent("shop.sql"))
+            let away = BackupsFolder.list(in: folder, onlyRecognized: true, isDownloaded: { _ in false })
+            #expect(Set(away.map(\.name)) == ["points", "shop.sql"])
+            #expect(away.allSatisfy { $0.details.state == .notDownloaded && $0.details.objects == nil })
+            let here = BackupsFolder.list(in: folder, onlyRecognized: true)
+            #expect(here.count == 2 && here.allSatisfy { $0.details.state != .notDownloaded })
+            #expect(here.first { $0.isBundle }?.details.roundsNumbers == true)
+        }
     }
 
     @Test(arguments: [false, true])
@@ -93,6 +117,35 @@ struct BackupListTests {
             try FileManager.default.removeItem(at: part)
             #expect(try await DataSourceBackupService.check(bundle) == .damaged)
             #expect(BackupsFolder.list(in: folder).first?.details.state == .cutOff)
+        }
+    }
+
+    /// The checksums are asked for also when the manifest has lost its word
+    /// for them.
+    @Test func aDamagedManifestDoesNotTurnTheCheckOff() async throws {
+        try await inFolder { folder in
+            let bundle = folder.appendingPathComponent("shop"), session = BundleTestConnection(documents: [.object([("a", .int(1))])]).session(kind: .document)
+            try await DataSourceBackupService.backup(session: session, to: bundle, createdAt: "")
+            let file = bundle.appendingPathComponent("manifest.json")
+            let manifest = try String(contentsOf: file, encoding: .utf8)
+            let damaged = manifest.replacingOccurrences(of: "hasChecksums", with: "hasChecksumz")
+            #expect(damaged != manifest)
+            try Data(damaged.utf8).write(to: file)
+            #expect(try await DataSourceBackupService.check(bundle) == .damaged)
+            await #expect(throws: DataSourceBackupService.BundleError.damaged) {
+                try await DataSourceBackupService.restore(session: session, from: bundle, presenter: nil)
+            }
+        }
+    }
+
+    /// Another program can drop it while the window is open.
+    @Test func aChosenCollectionThatIsGoneIsNamed() async throws {
+        try await inFolder { folder in
+            let bundle = folder.appendingPathComponent("shop"), session = BundleTestConnection(documents: [.object([("a", .int(1))])]).session(kind: .document)
+            let there = try await session.connection.listCollections().map(\.name)
+            try await DataSourceBackupService.backup(session: session, collections: there + ["gone"], to: bundle, createdAt: "")
+            let details = try #require(DataSourceBackupService.details(of: bundle))
+            #expect(details.missing.map(\.name) == ["gone"] && details.state == .incomplete && details.objects == there.count)
         }
     }
 

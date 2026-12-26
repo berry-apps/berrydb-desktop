@@ -11,6 +11,8 @@ struct BackupDetails: Hashable, Sendable {
         case incomplete
         /// Its end is missing, or it cannot be read.
         case cutOff
+        /// Not on this Mac, so it was not read.
+        case notDownloaded
         case unknown
     }
 
@@ -33,6 +35,8 @@ struct BackupDetails: Hashable, Sendable {
     var isOneMoment: Bool?
     /// Tables that are not, though the backup is.
     var withoutTransactions: [String] = []
+    /// Its engine hands out numbers as JSON, see `roundingText`.
+    var roundsNumbers = false
 
     init() {}
 
@@ -63,7 +67,8 @@ struct BackupDetails: Hashable, Sendable {
         case .complete: L("Complete")
         case .incomplete: L("Incomplete")
         case .cutOff: L("Damaged")
-        case .unknown: L("unknown")
+        case .notDownloaded: L("Not downloaded")
+        case .unknown: L("Unknown")
         }
     }
 
@@ -95,12 +100,18 @@ func leftOutReason(_ item: SchemaDump.LeftOut) -> String {
     }
 }
 
+/// What a backup of Qdrant or Elasticsearch changes. Its documents are read as
+/// `BerryDocument`, which keeps 64-bit integers and `Double`.
+var roundingText: String {
+    L("Whole numbers beyond 64 bits and decimal numbers with more than 17 digits are rounded.")
+}
+
 /// How a check of a backup ended, in words.
 func checkText(_ finding: BackupCheck.Finding) -> String {
     switch finding {
     case .whole: L("Checked: the backup is as it was written.")
     case .notRecorded: L("Checked: it can be read to its end, but it has no checksum to compare.")
-    case .damaged: L("Checked: the backup is damaged or was cut off. It cannot be restored.")
+    case .damaged: L("Checked: the backup is not as it was written. It was damaged, cut off or edited, and cannot be restored.")
     }
 }
 
@@ -112,29 +123,51 @@ func checkSymbol(_ finding: BackupCheck.Finding) -> String {
     }
 }
 
+/// What there is to say about a finished backup before New Backup closes.
+struct FinishedBackup: Equatable {
+    /// What it does not hold.
+    let missing: [BackupDetails.Missing]
+    /// Its name, when it did not get the one it was to have.
+    let otherName: String?
+
+    /// Nil when it is as it was asked for, and the window closes.
+    init?(missing: [BackupDetails.Missing], otherName: String?) {
+        guard !missing.isEmpty || otherName != nil else { return nil }
+        self.missing = missing
+        self.otherName = otherName
+    }
+}
+
 /// Shown instead of closing New Backup, so that a backup with a hole in it
-/// does not look like a whole one.
+/// does not look like a whole one, and one with another name is found.
 struct IncompleteBackupView: View {
     let missing: [BackupDetails.Missing]
+    var otherName: String?
     var onDone: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            Label(L("The backup is saved, but it is not complete"), systemImage: "exclamationmark.triangle")
-                .font(.headline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
+            Label(
+                missing.isEmpty ? L("The backup is saved under another name") : L("The backup is saved, but it is not complete"),
+                systemImage: missing.isEmpty ? "info.circle" : "exclamationmark.triangle"
+            )
+            .font(.headline)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
             Divider()
-            List(missing, id: \.self) { item in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: item.name).textSelection(.enabled)
-                    Text(item.reason).font(.caption).foregroundStyle(.secondary)
-                }
+            if let otherName {
+                Text(L("It is saved as “\(otherName)”. Something else was saved under the chosen name after this backup had started, and that was kept."))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
             }
-            .frame(maxHeight: .infinity)
+            if missing.isEmpty { Spacer(minLength: 0) } else { list }
             Divider()
             HStack {
-                Text(L("The backup file names these, too.")).font(.caption).foregroundStyle(.secondary)
+                if !missing.isEmpty {
+                    Text(L("The backup file names these, too.")).font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button(L("Done"), action: onDone)
                     .keyboardShortcut(.defaultAction)
@@ -142,7 +175,17 @@ struct IncompleteBackupView: View {
             }
             .padding(12)
         }
-        .frame(width: 500, height: 480)
+        .frame(width: 500, height: missing.isEmpty ? 200 : 480)
+    }
+
+    private var list: some View {
+        List(missing, id: \.self) { item in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: item.name).textSelection(.enabled)
+                Text(item.reason).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxHeight: .infinity)
     }
 }
 
@@ -167,8 +210,11 @@ struct BackupDetailsView: View {
                 if !details.withoutTransactions.isEmpty {
                     Text(BackupReadingText.exceptions(details.withoutTransactions)).font(.caption)
                 }
+                if details.roundsNumbers { Text(roundingText).font(.caption) }
                 switch details.state {
                 case .complete: Text(L("Nothing was left out.")).font(.caption)
+                case .notDownloaded:
+                    Text(L("It is not on this Mac, so it was not read. Check and Restore download it.")).font(.caption)
                 case .unknown: if details.objects == nil { Text(L("This backup does not say what it holds.")).font(.caption) }
                 case .cutOff: Text(L("Its end is missing. It may have been cut off.")).font(.caption)
                 case .incomplete:
@@ -197,6 +243,8 @@ struct BackupDestinationFields: View {
     /// Nil where the folder is fixed.
     let locations: BackupLocations?
     @State private var problem: String?
+    /// The folder chosen for this connection, while it cannot be reached.
+    @State private var unreachable: String?
 
     var body: some View {
         TextField(L("Name"), text: $name)
@@ -210,9 +258,18 @@ struct BackupDestinationFields: View {
                     Button(L("Choose…")) { pick(in: locations) }
                 }
             }
+            .onAppear { unreachable = locations.unreachable.first(where: \.isCurrent)?.path }
             if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
+            if let unreachable {
+                Text(L("“\(unreachable)” cannot be reached now. This backup goes to the folder named above."))
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
         }
         Toggle(L("Compress"), isOn: $isCompressed)
+        if isCompressed {
+            Text(L("Earlier versions of BerryDB cannot restore a compressed backup."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func pick(in locations: BackupLocations) {
@@ -228,7 +285,7 @@ struct BackupDestinationFields: View {
         do {
             try locations.choose(folder)
             location = locations.current
-            problem = nil
+            (problem, unreachable) = (nil, nil)
         } catch { problem = error.localizedDescription }
     }
 }

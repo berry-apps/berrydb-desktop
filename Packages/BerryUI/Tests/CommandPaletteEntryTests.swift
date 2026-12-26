@@ -64,6 +64,7 @@ struct CommandPaletteEntryTests {
             newTable: {},
             importCSV: {},
             showProcesses: {},
+            showStatements: { didRun.append("showStatements") },
             showUsers: {},
             refreshSchema: {},
             showAbout: {},
@@ -88,11 +89,22 @@ struct CommandPaletteEntryTests {
         openDiagram?.perform()
         #expect(didRun == ["newSQLTab", "openDiagram"])
 
+        // No object and no result is at hand -> disabled, but there.
+        for action in ["quick_info", "show_ddl", "visualize_result"] {
+            #expect(built.first { $0.action == action }?.isEnabled == false)
+        }
+
         // No editor is in front -> "Go to Line…" is disabled, but there.
         let goToLine = built.first { $0.action == "go_to_line" }
         #expect(goToLine?.isEnabled == false)
         goToLine?.perform()
         #expect(didRun == ["newSQLTab", "openDiagram", "goToLine"])
+
+        // The engine has a record of its statements.
+        let statements = built.first { $0.action == "costly_statements" }
+        #expect(statements?.isEnabled == true)
+        statements?.perform()
+        #expect(didRun.last == "showStatements")
 
         // hasSession is false -> "New Table…" is disabled.
         #expect(built.first { $0.title == "New Table…" }?.isEnabled == false)
@@ -121,6 +133,7 @@ struct CommandPaletteEntryTests {
         )
         let entries = CommandPaletteEntries.build(from: actions)
         #expect(entries.first { $0.title == "Open Diagram" }?.isEnabled == false)
+        #expect(entries.first { $0.action == "costly_statements" }?.isEnabled == false)
         let ids = entries.map(\.action)
         #expect(ids.allSatisfy { !$0.isEmpty })
         #expect(Set(ids).count == ids.count)

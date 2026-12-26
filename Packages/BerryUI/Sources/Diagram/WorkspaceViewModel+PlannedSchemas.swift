@@ -467,18 +467,20 @@ extension WorkspaceViewModel {
     /// and with it the id of the tab.
     func hasDesigner(of draft: TableDesignDraft) -> Bool { openDrafts.contains { $0 === draft } }
 
-    /// Closes the grid of a table that `change` removes, unless edits are
-    /// staged in it, and the grid that still has the name which another table
-    /// gets. That one goes with its edits: they name rows by their keys, and
-    /// would be applied to the rows of the other table.
-    func closeGrid(endedBy change: SchemaChange, in database: String?) {
+    /// Closes the grid and the details of a table that `change` removes,
+    /// unless edits are staged in the grid, and those that still have the name
+    /// which another table gets. That grid goes with its edits: they name rows
+    /// by their keys, and would be applied to the rows of the other table.
+    func closeTabs(endedBy change: SchemaChange, in database: String?) {
         let table: TableRef
         switch change {
         case .dropTable(let ref, _), .createTable(let ref, _): table = ref
         case .renameTable(let ref, let name): table = TableRef(database: ref.database, name: name)
         default: return
         }
-        let id = WorkspaceTab.tableID(of: SchemaObject(kind: .table, name: table.name, database: table.database, catalog: database))
+        let object = SchemaObject(kind: .table, name: table.name, database: table.database, catalog: database)
+        closeWherever(WorkspaceTab.objectID(of: object))
+        let id = WorkspaceTab.tableID(of: object)
         guard case .table(let state)? = tab(for: id) else { return }
         if case .dropTable = change, state.pendingCount > 0 { return }
         closeWherever(id)

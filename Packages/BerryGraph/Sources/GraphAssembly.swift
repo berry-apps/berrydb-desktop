@@ -38,16 +38,59 @@ struct GraphAssembly {
         }
     }
 
-    /// A foreign key is an edge between tables. An end the graph does not
-    /// hold, such as a table outside the harvested schemas, gets a node of
-    /// its own so the edge still counts in blast-radius and path queries.
-    mutating func addRelation(_ relation: SchemaRelationEnds) {
-        let source = tableNode(database: relation.srcDatabase, name: relation.srcName)
-        let target = tableNode(database: relation.dstDatabase, name: relation.dstName)
-        graph.addEdge(GraphEdge(
-            src: source, dst: target, kind: .references,
-            attrs: ["column": relation.srcColumn, "referencedColumn": relation.dstColumn]
-        ))
+    /// A foreign key is one edge between tables, whatever number of columns
+    /// it has. An end the graph does not hold, such as a table outside the
+    /// harvested schemas, gets a node of its own so the edge still counts in
+    /// blast-radius and path queries.
+    mutating func addKeys(_ pairs: [SchemaKeyPair]) {
+        struct Key: Hashable {
+            let source: ObjectKey
+            let id: String
+        }
+        var places: [Key: Int] = [:]
+        var keys: [[SchemaKeyPair]] = []
+        for pair in pairs {
+            // A pair without a key id is an unnamed key of an earlier
+            // version, which nothing groups with another pair.
+            guard !pair.keyID.isEmpty else {
+                keys.append([pair])
+                continue
+            }
+            let key = Key(source: ObjectKey(database: pair.ends.srcDatabase, name: pair.ends.srcName), id: pair.keyID)
+            if let place = places[key] {
+                keys[place].append(pair)
+            } else {
+                places[key] = keys.count
+                keys.append([pair])
+            }
+        }
+        for key in keys {
+            let ends = key[0].ends
+            graph.addEdge(GraphEdge(
+                src: tableNode(database: ends.srcDatabase, name: ends.srcName),
+                dst: tableNode(database: ends.dstDatabase, name: ends.dstName), kind: .references,
+                pairs: key.sorted { $0.position < $1.position }.map {
+                    ColumnPair(column: $0.ends.srcColumn, referencedColumn: $0.ends.dstColumn)
+                }
+            ))
+        }
+    }
+
+    /// An edge from each view to every table and view it reads. A view the
+    /// graph holds and `known` leaves out is marked as one whose sources are
+    /// not known.
+    mutating func addViewSources(_ known: [SchemaViewSources]) {
+        var missing = Set(graph.nodes.values.lazy.filter { $0.kind == .view }.map(\.id))
+        for entry in known {
+            guard missing.remove(GraphID.node(.view, database: entry.view.database, name: entry.view.name)) != nil else { continue }
+            let id = GraphID.node(.view, database: entry.view.database, name: entry.view.name)
+            for source in entry.sources {
+                let view = GraphID.node(.view, database: source.database, name: source.name)
+                let target = graph.nodes[view] == nil ? tableNode(database: source.database, name: source.name) : view
+                graph.addEdge(GraphEdge(src: id, dst: target, kind: .derivesFrom))
+            }
+        }
+        graph.viewsWithUnknownSources = missing
     }
 
     /// Statistics name an object by namespace and name only; they are

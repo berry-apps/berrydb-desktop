@@ -254,6 +254,13 @@ extension DriverError {
         return false
     }
 
+    /// Whether the server refused the statement for a missing privilege, see
+    /// `ServerErrorFields.isRefusal`.
+    public var isRefusal: Bool {
+        if case .queryFailed(_, _, let fields?) = self { return fields.isRefusal }
+        return false
+    }
+
     /// The server's or the driver's own words, without the localized wrapper
     /// `errorDescription` adds, for an error that carries another error's
     /// reason, such as `readOnlyUnavailable`.

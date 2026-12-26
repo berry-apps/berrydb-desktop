@@ -50,6 +50,9 @@ struct WorkbookRowEncoder: RowEncoder {
         case nameOfText = "3"
         case nameOfNumbers = "4"
         case everyDigit = "5"
+        /// A time in UTC, with a `Z` as in the grid and in a CSV file. A sheet
+        /// has no time zones, and the digits alone do not say which one it is.
+        case moment = "6"
     }
 
     /// The widths of the columns stand before the rows in the part, and the
@@ -276,9 +279,9 @@ struct WorkbookRowEncoder: RowEncoder {
             } else {
                 try appendUnfitting(value.fullText ?? "", column: column, to: &xml)
             }
-        case .timestamp(let date, _):
+        case .timestamp(let date, let hasTimezone):
             if let serial = Self.serial(of: date) {
-                appendCell(String(serial), style: .time, column: column, to: &xml)
+                appendCell(String(serial), style: hasTimezone ? .moment : .time, column: column, to: &xml)
             } else {
                 try appendUnfitting(value.fullText ?? "", column: column, to: &xml)
             }
@@ -304,7 +307,13 @@ struct WorkbookRowEncoder: RowEncoder {
     private mutating func appendCell(
         _ value: String, type: String? = nil, style: Style? = nil, column: Int, to xml: inout [UInt8]
     ) {
-        measure(style == .day ? 11 : style == .time ? 20 : value.utf8.count + 2, isNumber: type == nil, column: column)
+        let width = switch style {
+        case .day: 11
+        case .time: 20
+        case .moment: 21
+        default: value.utf8.count + 2
+        }
+        measure(width, isNumber: type == nil, column: column)
         appendReference(column: column, to: &xml)
         if let type { xml += Array(" t=\"\(type)\"".utf8) }
         if let style { xml += Array(" s=\"\(style.rawValue)\"".utf8) }
@@ -463,7 +472,7 @@ struct WorkbookRowEncoder: RowEncoder {
     private static let contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml"
 
     /// Everything but the sheet and the workbook, in the order of the
-    /// archive. The styles hold the two date formats and the two looks of a
+    /// archive. The styles hold the three date formats and the two looks of a
     /// column name: bold on a light grey with a line below, at the left or
     /// at the right. The name is given black letters with its fill, so that
     /// reading it does not depend on the colour a program gives to letters
@@ -499,8 +508,9 @@ struct WorkbookRowEncoder: RowEncoder {
             "xl/styles.xml",
             [
                 #"<styleSheet xmlns="\#(mainNamespace)">"#,
-                #"<numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/>"#,
-                #"<numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm:ss"/></numFmts>"#,
+                #"<numFmts count="3"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/>"#,
+                #"<numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm:ss"/>"#,
+                #"<numFmt numFmtId="166" formatCode="yyyy-mm-dd hh:mm:ss&quot;Z&quot;"/></numFmts>"#,
                 #"<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>"#,
                 #"<font><b/><sz val="11"/><color rgb="FF000000"/><name val="Calibri"/></font></fonts>"#,
                 #"<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>"#,
@@ -508,14 +518,15 @@ struct WorkbookRowEncoder: RowEncoder {
                 #"<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>"#,
                 #"<border><left/><right/><top/><bottom style="thin"><color rgb="FF7F7F7F"/></bottom><diagonal/></border></borders>"#,
                 #"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
-                #"<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
+                #"<cellXfs count="7"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
                 #"<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>"#,
                 #"<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>"#,
                 #"<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">"#,
                 #"<alignment horizontal="left"/></xf>"#,
                 #"<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">"#,
                 #"<alignment horizontal="right"/></xf>"#,
-                #"<xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>"#,
+                #"<xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>"#,
+                #"<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>"#,
                 #"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#,
             ].joined()
         ),

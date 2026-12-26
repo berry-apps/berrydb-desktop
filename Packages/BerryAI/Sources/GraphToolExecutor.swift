@@ -92,6 +92,8 @@ public final class GraphToolExecutor: AIToolExecutor {
             "node": result.node,
             "depends_on": result.dependsOn,
             "depended_on_by": result.dependedOnBy,
+            "depends_on_known": result.dependsOnKnown,
+            "views_not_known": result.viewsNotKnown,
         ]))
     }
 
@@ -116,6 +118,7 @@ public final class GraphToolExecutor: AIToolExecutor {
             "node": result.node,
             "impacted": result.impacted,
             "count": result.count,
+            "views_not_known": result.viewsNotKnown,
         ]))
     }
 

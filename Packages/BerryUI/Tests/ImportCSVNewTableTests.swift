@@ -20,7 +20,7 @@ struct ImportCSVNewTableTests {
     /// `body` gets the tab with `text` as `Customers 2026.csv` and New Table
     /// chosen, once the types are found.
     private func open(
-        _ text: String, on driver: DriverID = .postgres, existing: [SchemaObject] = [],
+        _ text: String, on driver: DriverID = .postgres, existing: [SchemaObject] = [], characterSet: String? = nil,
         _ body: @MainActor (ImportCSVModel, ImportCSVNewTable) async throws -> Void
     ) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ImportCSVNewTable-\(UUID().uuidString)")
@@ -28,12 +28,13 @@ struct ImportCSVNewTableTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("Customers 2026.csv")
         try Data(text.utf8).write(to: url)
-        let model = ImportCSVModel(driver: driver, objects: { existing })
+        let model = ImportCSVModel(driver: driver, objects: { existing }, characterSet: { characterSet })
         model.open(url)
         await model.reading?.value
         model.chooseNewTable(schemas: ["audit", "public"])
         let table = try #require(model.newTable)
         await table.profiling?.value
+        await table.characterSetReading?.value
         try await body(model, table)
     }
 
@@ -58,6 +59,22 @@ struct ImportCSVNewTableTests {
         }
     }
 
+    /// Nothing is read then, so nothing may look as if it were.
+    @Test func aFileWithOnlyAHeaderIsNotReadForTypes() async throws {
+        try await open("id,name\n") { model, _ in
+            #expect(!model.isReadingTypes)
+            #expect(!model.canImport)
+            #expect(blocking(model)
+                == ["The file has one row, which is taken as the header, so there is nothing to import."])
+        }
+        try await open("id,name\n1,An\n") { model, table in
+            #expect(!model.isReadingTypes)
+            table.readTypes(of: model.rows, nullMarker: "", after: .seconds(60))
+            #expect(model.isReadingTypes)
+            table.stop()
+        }
+    }
+
     @Test func everythingCanBeChangedBeforehand() async throws {
         try await open("id,name,on\n1,An,true\n2,Chi,false\n") { model, table in
             #expect(model.mapping.last?.isTruthValue == true)
@@ -74,6 +91,20 @@ struct ImportCSVNewTableTests {
             #expect(table.design.columns.map(\.name) == ["id", "full_name"])
             #expect(model.mapping.map(\.csvIndex) == [0, 1])
             #expect(model.targets == ["id", "full_name", nil])
+        }
+    }
+
+    /// The statement that is shown is the one that runs, so it says so there.
+    @Test func aNarrowDatabaseIsMadeUpForInTheStatement() async throws {
+        let file = "id,note\n1,An\n"
+        try await open(file, on: .mysql, characterSet: "latin1") { model, table in
+            #expect(table.design.columns.map(\.type) == ["bigint", "text CHARACTER SET utf8mb4"])
+            #expect(model.mapping.map(\.catalogType) == ["bigint", "text"])
+            let sql = try table.design.statements(driver: .mysql, dialect: MySQLDialect()).joined()
+            #expect(sql.contains("`note` text CHARACTER SET utf8mb4"))
+        }
+        try await open(file, on: .mysql, characterSet: "utf8mb4") { _, table in
+            #expect(table.design.columns.map(\.type) == ["bigint", "text"])
         }
     }
 
@@ -254,37 +285,6 @@ struct ImportCSVNewTableTests {
         }
     }
 
-    /// Stop cancels the task that lists the tables again.
-    @Test(.enabled(if: !TestServer.mysqlFamily.isEmpty), arguments: TestServer.mysqlFamily)
-    func aTableLeftByAStoppedImportIsListed(server: TestServer) async throws {
-        DriverRegistry.register(MySQLDriver.self)
-        let manager = ConnectionManager()
-        let session = try await manager.open(ConnectionConfig(
-            driver: .mysql, name: "MySQL", host: server.host, port: server.port, username: server.username,
-            password: server.password, database: server.database
-        ))
-        let vm = try WorkspaceViewModel(storePath: ":memory:")
-        vm.session = session
-        vm.catalog = SchemaCatalog(session: session)
-        let name = "berry_left_\(UUID().uuidString.prefix(8).lowercased())"
-        let design = TableDesign(name: name, columns: [ColumnDesign(name: "a", type: "text")])
-        let outcome = await Task {
-            await vm.runImport(
-                records: (2...4).map { CSVParser.Record(line: $0, fields: ["x"]) }, from: .init(name: "t.csv"),
-                into: SchemaObject(kind: .table, name: name), mapping: [.init(csvIndex: 0, tableColumn: "a")],
-                mode: .create(design), batchSize: 1, presenter: nil,
-                onProgress: { _ in withUnsafeCurrentTask { $0?.cancel() } }
-            )
-        }.value
-        #expect(outcome.kind == .cancelled)
-        let listed = vm.importableTables().first { $0.name == name }
-        #expect(listed != nil)
-        #expect(outcome.leftTable == listed)
-        for try await _ in session.connection.execute("DROP TABLE IF EXISTS \(name)") {}
-        vm.disconnect()
-        await manager.close(session.id)
-    }
-
     /// Imports one row into the new table `t` of a MySQL server.
     private func importIntoNewTable(
         _ replies: [RecordedConnection.Reply]
@@ -381,5 +381,41 @@ struct ImportCSVNewTableTests {
         ] {
             #expect(strings[key] != nil, "\(key)")
         }
+    }
+}
+
+/// A new table that an import leaves behind, as the workspace sees it.
+@MainActor
+@Suite("CSV file into a new table, workspace on MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct MySQLCSVNewTableWorkspaceTests {
+    /// Stop cancels the task that lists the tables again.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aTableLeftByAStoppedImportIsListed(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let manager = ConnectionManager()
+        let session = try await manager.open(ConnectionConfig(
+            driver: .mysql, name: "MySQL", host: server.host, port: server.port, username: server.username,
+            password: server.password, database: server.database
+        ))
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.session = session
+        vm.catalog = SchemaCatalog(session: session)
+        let name = "berry_left_\(UUID().uuidString.prefix(8).lowercased())"
+        let design = TableDesign(name: name, columns: [ColumnDesign(name: "a", type: "text")])
+        let outcome = await Task {
+            await vm.runImport(
+                records: (2...4).map { CSVParser.Record(line: $0, fields: ["x"]) }, from: .init(name: "t.csv"),
+                into: SchemaObject(kind: .table, name: name), mapping: [.init(csvIndex: 0, tableColumn: "a")],
+                mode: .create(design), batchSize: 1, presenter: nil,
+                onProgress: { _ in withUnsafeCurrentTask { $0?.cancel() } }
+            )
+        }.value
+        #expect(outcome.kind == .cancelled)
+        let listed = vm.importableTables().first { $0.name == name }
+        #expect(listed != nil)
+        #expect(outcome.leftTable == listed)
+        for try await _ in session.connection.execute("DROP TABLE IF EXISTS \(name)") {}
+        vm.disconnect()
+        await manager.close(session.id)
     }
 }

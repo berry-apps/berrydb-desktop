@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import Foundation
@@ -29,12 +30,35 @@ struct AlertWritePrompterTests {
         #expect(message.contains("PRODUCTION"))
     }
 
+    /// The buttons as the question adds them.
+    @MainActor
+    private func question(approval: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.addButton(withTitle: approval)
+        alert.addButton(withTitle: L("Cancel")).keyEquivalent = "\u{1b}"
+        AlertWritePrompter.setReturn(of: alert, approval: approval)
+        return alert
+    }
+
+    @MainActor
+    @Test func returnAndEscapeKeepTheRowsOfATable() {
+        let replacing = question(approval: L("Replace Rows"))
+        #expect(replacing.buttons.map(\.keyEquivalent) == ["", "\r"])
+        #expect(replacing.buttons[0].hasDestructiveAction)
+        let added: [NSButton] = replacing.window.contentView?.subviews.compactMap { $0 as? NSButton } ?? []
+        let escape = added.first { $0.keyEquivalent == "\u{1b}" }
+        #expect(escape?.target === replacing.buttons[1])
+
+        let adding = question(approval: L("Import"))
+        #expect(adding.buttons.map(\.keyEquivalent) == ["\r", "\u{1b}"])
+    }
+
     @Test func dialogStringsHaveAVietnameseEntry() throws {
         let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
         let bundle = try #require(Bundle(path: path))
         for key in [
             "Type “%@” to confirm.",
-            "This drops a column or constraint and the data in it.",
+            "This drops a constraint, or a column with the data in it.",
             "This ends another database session.",
             "This drops a database account.",
             "Statement not recognized as a read on a PRODUCTION connection.",

@@ -144,6 +144,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ClientPasswordFile.removeFilesLeftByEarlierRuns()
         }
 
+        // macOS hands over what it recorded about a crash only to a listener
+        // that is running. Nothing leaves the app.
+        CrashReports.shared.start()
+
         // Binding the socket blocks, so it runs off the main thread. A
         // failure, such as another instance of the app already serving the
         // socket, is logged and the app runs without it.

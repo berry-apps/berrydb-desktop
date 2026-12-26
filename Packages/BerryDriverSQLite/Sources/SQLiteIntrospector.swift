@@ -97,10 +97,14 @@ public struct SQLiteIntrospector: Introspector {
     /// failure) while the count is a hard failure like any other query.
     /// SQLite has no storage-engine or table-comment concept.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
+        // Both queries read the whole table. A caller that gave up interrupts
+        // the one that runs, and the next one must not begin.
+        try Task.checkCancellation()
         let quoted = dialect.quoteIdentifier(ref.name)
         let countRows = try await connection.queryAll("SELECT COUNT(*) FROM \(quoted)")
         let rowCount: Int64? = if case .int(let n) = countRows.first?.first { n } else { nil }
 
+        try Task.checkCancellation()
         let size: Int64?
         if let sizeRows = try? await connection.queryAll(
             "SELECT SUM(pgsize) FROM dbstat WHERE name = ?", binds: [ref.name]
@@ -255,7 +259,7 @@ public struct SQLiteIntrospector: Introspector {
                 let target = listedNames[Self.asciiFolded(pair.table)] ?? pair.table
                 relations.append(ForeignKeyRelation(
                     source: TableRef(name: object.name), column: pair.from,
-                    target: TableRef(name: target), referencedColumn: referenced
+                    target: TableRef(name: target), referencedColumn: referenced, position: Int(pair.seq)
                 ))
             }
         }
@@ -324,7 +328,7 @@ public struct SQLiteIntrospector: Introspector {
     }
 }
 
-extension SQLiteIntrospector: SchemaDumping {
+extension SQLiteIntrospector: SchemaDumping, TableTriggerReading {
     private var dump: SQLiteSchemaDump {
         SQLiteSchemaDump(dialect: dialect) { [connection] in try await connection.queryAll($0) }
     }
@@ -334,6 +338,8 @@ extension SQLiteIntrospector: SchemaDumping {
     }
 
     public func insertRules(for table: TableRef) async throws -> TableInsertRules { try await dump.insertRules(for: table) }
+
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] { try await dump.triggers(of: table) }
 
     public func positions(of dump: SchemaDump, emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry] {
         try await self.dump.positions(of: dump)

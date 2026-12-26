@@ -336,7 +336,7 @@ struct RunningWorkTests {
     @Test func aConnectionThatDoesNotCloseHoldsUpNoQuit() async throws {
         let manager = ConnectionManager(driverType: { _ in StuckDriver.self })
         _ = try await manager.open(.sqlite(path: ":memory:"))
-        let returned = await boundedAnswer(within: hangLimit) {
+        let returned: Void? = await boundedAnswer(within: hangLimit) {
             await WorkspaceViewModel.shutDown([], in: manager, within: .milliseconds(200))
         }
         #expect(returned != nil)

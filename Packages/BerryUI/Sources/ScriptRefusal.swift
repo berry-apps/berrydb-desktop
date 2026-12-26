@@ -49,7 +49,7 @@ struct ScriptRefusal: LocalizedError {
             )
         case .batchCount(let count, let line):
             String(
-                localized: "Nothing was run. Line \(line): the editor does not repeat a batch, so GO \(count) cannot run here. Write GO alone. To repeat the batch, copy it or use a WHILE loop.",
+                localized: "Nothing was run. Line \(line): GO \(count) cannot be run. A batch can be repeated up to 10,000 times, and all its rounds together can have at most 1,000,000 statements.",
                 bundle: bundle, locale: Self.plainNumbers
             )
         case .batchSeparatorLine(let line):

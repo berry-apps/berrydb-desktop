@@ -26,8 +26,8 @@ final class LibSQLStubURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     static func unregister(host: String) {
-        handlers.withLock { $0.removeValue(forKey: host) }
-        loadedBytesByHost.withLock { $0.removeValue(forKey: host) }
+        handlers.withLock { _ = $0.removeValue(forKey: host) }
+        loadedBytesByHost.withLock { _ = $0.removeValue(forKey: host) }
         hostsAnsweringConditionProbe.withLock { _ = $0.remove(host) }
     }
 

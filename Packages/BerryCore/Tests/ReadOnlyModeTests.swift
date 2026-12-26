@@ -163,6 +163,8 @@ struct ReadOnlyModeTests {
         let drop = ClassifiedOperation(effect: .schemaDrop(.drop), display: "drop", typedName: "c")
         let requests: [(WriteRequest, ReadOnlyRefusal)] = [
             (.sqlStatements(["SELECT 1", "INSERT INTO t VALUES (1)"], target: Self.target()), .change),
+            (.repeatedBatch(["SELECT 1", "DELETE FROM t"], counts: [2], target: Self.target(.sqlserver)), .change),
+            (.repeatedBatch(["FROBNICATE t", "FROBNICATE t"], counts: [2], target: Self.target()), .unrecognized),
             (.accountCreation(["CREATE ROLE ann"], highPrivileges: [], target: Self.target()), .change),
             (.sqlStream(name: "dump.sql", byteCount: 1, estimate: nil, target: Self.target()), .file),
             (.sqlStream(name: "backup.json", byteCount: nil, target: store), .file),
@@ -193,8 +195,13 @@ struct ReadOnlyModeTests {
     }
 
     @Test func aReadNeedsNobody() async {
-        let request = WriteRequest.sqlStatements(["SELECT 1"], target: Self.target())
-        #expect(await ProtectionGate.authorize(request, policy: Self.policy, presenter: nil) != nil)
+        let requests: [WriteRequest] = [
+            .sqlStatements(["SELECT 1"], target: Self.target()),
+            .repeatedBatch(["SELECT 1", "SELECT 1"], counts: [2], target: Self.target(.sqlserver)),
+        ]
+        for request in requests {
+            #expect(await ProtectionGate.authorize(request, policy: Self.policy, presenter: nil) != nil)
+        }
     }
 
     /// The mode is turned on for an open connection.

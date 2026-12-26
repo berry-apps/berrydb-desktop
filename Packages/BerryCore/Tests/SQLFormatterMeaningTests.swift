@@ -5,8 +5,8 @@ import Testing
 @testable import BerryCore
 
 /// The formatted text, or the text itself when the formatter left it alone.
-func formatted(_ sql: String, driver: DriverID? = nil) -> String {
-    guard case .formatted(let text) = SQLFormatter.format(sql, driver: driver) else { return sql }
+func formatted(_ sql: String, driver: DriverID? = nil, style: SQLFormatter.Style = .init()) -> String {
+    guard case .formatted(let text, _) = SQLFormatter.format(sql, driver: driver, style: style) else { return sql }
     return text
 }
 
@@ -110,14 +110,21 @@ struct SQLFormatterMeaningTests {
 
     @Test func keepsTheSecondConditionOfADelete() {
         let out = formatted("delete from t where a = 1 -- note\nand b = 2", driver: .postgres)
-        #expect(out == "DELETE\nFROM t\nWHERE a = 1 -- note\nAND b = 2")
+        #expect(out == "DELETE\nFROM t\nWHERE a = 1 -- note\n    AND b = 2")
     }
 
     @Test(arguments: FormatterSample.all)
     func formatsEverySampleOnceAndForAll(_ sample: FormatterSample) {
         let out = formatted(sample.sql, driver: sample.driver)
-        #expect(SQLFormatter.format(sample.sql, driver: sample.driver) == .formatted(out))
-        #expect(SQLFormatter.format(out, driver: sample.driver) == .formatted(out))
+        guard case .formatted(let once, let reason) = SQLFormatter.format(sample.sql, driver: sample.driver) else {
+            Issue.record("Not formatted")
+            return
+        }
+        #expect(once == out)
+        // With nothing left to lay out, the statement that is kept is all
+        // there is to report.
+        let again: SQLFormatter.Outcome = if let reason { .unchanged(reason) } else { .formatted(out) }
+        #expect(SQLFormatter.format(out, driver: sample.driver) == again)
     }
 
     /// A lexer that hands out one operator character at a time does not see
@@ -168,10 +175,12 @@ struct SQLFormatterMeaningTests {
     }
 
     /// Here the quote in the comment closes what is left over, so both
-    /// readings are whole, and `  a  b` is a string only in one of them.
+    /// readings are whole, and `  a  b` is a string only in one of them. The
+    /// `s` that then touches a string shows that a quote is missing.
     @Test func leavesStringsAloneThatLookWholeEitherWay() {
         let path = "select 'C:\\', '  a  b' -- it's"
-        #expect(SQLFormatter.format(path, driver: .mysql) == .unchanged(.meaningWouldChange))
+        #expect(SQLFormatter.format(path, driver: .mysql) == .unchanged(.unterminated))
+        #expect(SQLFormatter.format("select 'C:\\', '  a  b' -- it' s", driver: .mysql) == .unchanged(.meaningWouldChange))
         #expect(formatted("select 'it\\'s',  a  from t -- its", driver: .mysql) == "SELECT 'it\\'s',\n    a\nFROM t -- its")
     }
 
@@ -207,7 +216,8 @@ struct SQLFormatterMeaningTests {
         WITH x AS (
             SELECT a
             FROM t
-            WHERE b NOT LIKE 'c')
+            WHERE b NOT LIKE 'c'
+        )
         SELECT *
         FROM x
         LEFT JOIN y

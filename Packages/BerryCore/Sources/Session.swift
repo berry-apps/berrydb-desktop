@@ -21,6 +21,8 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
  /// Whether statements run in this session are logged to history
     /// off when the profile disables it.
     public let recordHistory: Bool
+    /// The database the connection was in once it had opened.
+    public internal(set) var openedIn = StatementDatabase.unknown
     /// The database statements and catalog reads of this value are for; nil
     /// takes the current one. On a mismatch they fail with
     /// `DriverError.databaseChanged` and are not sent.
@@ -73,6 +75,9 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
         }
         return switching.introspector(in: requiredDatabase)
     }
+
+    /// Whether the driver reads the rules of a table: keys, checks, indexes.
+    public var readsTableRules: Bool { introspector is any TableRulesReading }
 
     public var displayName: String { config.name }
 
@@ -328,7 +333,7 @@ public actor ConnectionManager {
             throw error
         }
 
-        let session = Session(
+        var session = Session(
             id: sessionID,
             profileID: profileID,
             protection: protection,
@@ -340,6 +345,7 @@ public actor ConnectionManager {
             tunnel: tunnel,
             recordHistory: recordHistory
         )
+        session.openedIn = .current(of: session)
         sessions[session.id] = session
         return session
     }

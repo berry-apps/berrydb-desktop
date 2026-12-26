@@ -23,6 +23,10 @@ enum DataSourceUserCommandPreview {
         "\(database(scope)).dropUser(\"\(username)\")"
     }
 
+    static func renderPasswordChange(username: String, scope: DataSourceAccountScope? = nil) -> String {
+        "\(database(scope)).updateUser(\"\(username)\", {pwd: \"\(maskedPassword)\"})"
+    }
+
     private static func database(_ scope: DataSourceAccountScope?) -> String {
         scope.map { "db.getSiblingDB(\"\($0.accounts)\")" } ?? "db"
     }

@@ -6,7 +6,6 @@ import SwiftUI
 struct WorkspaceDiagramTab: View {
     let viewModel: WorkspaceViewModel
     let state: DiagramTabState
-    @State private var ddlObject: SchemaObject?
 
     var body: some View {
         let edits = viewModel.plannedSchema(in: state.subject.catalog)
@@ -24,16 +23,7 @@ struct WorkspaceDiagramTab: View {
                 onSettle: { conflict, keepsPlan in Task { await viewModel.settle(conflict, keepingPlan: keepsPlan, in: edits) } }
             )
         ) { action, id in
-            if let group = state.group(id) { return viewModel.openDiagram(group) }
-            guard let table = viewModel.table(id, on: state) else { return }
-            switch action {
-            case .openData: viewModel.select(table)
-            case .openDiagram: viewModel.openDiagram(of: table)
-            case .showDDL: ddlObject = table
-            }
-        }
-        .sheet(item: $ddlObject) { table in
-            DDLSheet(session: viewModel.session, object: table, load: { await viewModel.ddl(of: table) })
+            viewModel.open(from: WorkspaceTab.diagram(state).id) { perform(action, on: id) }
         }
         .sheet(item: Binding { state.schemaForm } set: { state.schemaForm = $0 }) { SchemaFormSheet(form: $0) }
         .sheet(item: Binding { state.schemaReview } set: { state.schemaReview = $0 }) { ReviewChangesSheet(model: $0) }
@@ -41,6 +31,16 @@ struct WorkspaceDiagramTab: View {
             // A designer changes it with every letter.
             try? await Task.sleep(nanoseconds: 150_000_000)
             if !Task.isCancelled { state.show(shown.plan) }
+        }
+    }
+
+    private func perform(_ action: DiagramTableAction, on id: DiagramNodeID) {
+        if let group = state.group(id) { return viewModel.openDiagram(group) }
+        guard let table = viewModel.table(id, on: state) else { return }
+        switch action {
+        case .openData: viewModel.select(table)
+        case .openDiagram: viewModel.openDiagram(of: table)
+        case .showDDL: viewModel.showObject(table, at: .definition)
         }
     }
 

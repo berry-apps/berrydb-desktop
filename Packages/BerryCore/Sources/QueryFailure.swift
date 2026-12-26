@@ -50,6 +50,18 @@ public struct QueryFailure: Sendable, Equatable {
         return masked
     }
 
+    /// Without the values the statement was sent with, for a reader who is
+    /// not to see them.
+    package func masked(_ values: [TypedParameter]) -> QueryFailure {
+        guard !values.isEmpty else { return self }
+        var masked = self
+        masked.message = StatementParameters.masked(message, values: values)
+        for field in [\ServerErrorFields.detail, \.hint, \.context, \.internalQuery] {
+            masked.fields?[keyPath: field] = fields?[keyPath: field].map { StatementParameters.masked($0, values: values) }
+        }
+        return masked
+    }
+
     public init(_ error: any Error) {
         switch error as? DriverError {
         case .queryFailed(let message, let code, let fields)?:

@@ -32,7 +32,9 @@ public actor MongoConnection: DataSourceConnection {
     /// `"test"` when the connection profile doesn't specify one (deliberately
     /// different from `MongoWireClient.authDatabase`'s `"admin"` default —
     /// same distinction the mongo shell/drivers make).
-    private nonisolated let database: String
+    nonisolated let database: String
+    /// For `explain`, which has a connection of its own.
+    nonisolated let config: ConnectionConfig
     public nonisolated let accountScope: DataSourceAccountScope?
     private(set) var isClosed = false
 
@@ -44,6 +46,7 @@ public actor MongoConnection: DataSourceConnection {
 
     init(config: ConnectionConfig, transport: MongoTransport? = nil) throws {
         self.client = try MongoWireClient(config: config, transport: transport)
+        self.config = config
         let database = (config.database?.isEmpty == false) ? config.database! : "test"
         self.database = database
         if let accounts = config.mongoAuthDatabase, !accounts.isEmpty, accounts != database {
@@ -349,6 +352,18 @@ public actor MongoConnection: DataSourceConnection {
     public func dropUser(username: String) async throws {
         guard !isClosed else { throw DataSourceError.notConnected }
         try await client.dropUser(database: accountScope?.accounts ?? database, username: username)
+    }
+
+    public func changePassword(of username: String, to password: String) async throws {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        try await client.changePassword(database: accountScope?.accounts ?? database, username: username, password: password)
+        if signsIn(as: username) { useFromNowOn(password: password) }
+    }
+
+    public nonisolated func useFromNowOn(password: String) { client.useFromNowOn(password: password) }
+
+    public nonisolated func signsIn(as username: String) -> Bool {
+        client.signsIn(as: username, database: accountScope?.accounts ?? database)
     }
 
     // MARK: - Control

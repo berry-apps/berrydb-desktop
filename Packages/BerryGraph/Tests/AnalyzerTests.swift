@@ -62,7 +62,7 @@ struct SchemaAnalyzerTests {
         withColumns(table("customers"), [column("customers", "id", pk: true, nullable: false)], into: &g)
         // orders.customer_id is already an enforced FK → not flagged.
         g.addEdge(GraphEdge(src: "tbl:orders", dst: "tbl:customers", kind: .references,
-                            attrs: ["column": "customer_id"]))
+                            pairs: [ColumnPair(column: "customer_id", referencedColumn: "id")]))
         let flagged = ids(SchemaAnalyzer.analyze(g))
         #expect(!flagged.contains("schema.hidden_fk.orders.customer_id"))
         // widget_id has no matching parent table → not flagged either.
@@ -130,7 +130,7 @@ struct SchemaAnalyzerTests {
             g.addNode(col)
             g.addEdge(GraphEdge(src: "tbl:t\(i)", dst: col.id, kind: .hasColumn))
             g.addNode(GraphNode(id: "tbl:p\(i)", kind: .table, name: "p\(i)"))
-            g.addEdge(GraphEdge(src: "tbl:t\(i)", dst: "tbl:p\(i)", kind: .references, attrs: ["column": "other_id"]))
+            g.addEdge(GraphEdge(src: "tbl:t\(i)", dst: "tbl:p\(i)", kind: .references, pairs: [ColumnPair(column: "other_id", referencedColumn: "id")]))
         }
         return g
     }

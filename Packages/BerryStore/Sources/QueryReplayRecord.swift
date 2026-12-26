@@ -31,6 +31,11 @@ public struct QueryReplaySnapshotRecord: Codable, Sendable, Equatable, Fetchable
     /// libSQL. The snapshot does not name its engine, so the kind stays
     /// unknown.
     public var planKind: ReplayPlanKind?
+    /// The database of the run, nil when it had none.
+    public var databaseName: String?
+    /// Whether it was known at the time what database the run had. Nil in a
+    /// snapshot of an earlier version, which did not record it.
+    public var isDatabaseKnown: Bool?
     /// The plan as the server sent it, with where it comes from (`KeptPlan`,
     /// module BerryCore). Nil when the save got none.
     public var keptPlan: String?
@@ -47,7 +52,8 @@ public struct QueryReplaySnapshotRecord: Codable, Sendable, Equatable, Fetchable
     public init(
         id: UUID = UUID(), profileID: UUID, queryHash: String, sql: String, ts: Date,
         durationMS: Double, planJSON: String? = nil,
-        planKind: ReplayPlanKind? = nil, keptPlan: String? = nil, note: String? = nil, isPlanOnly: Bool = false
+        planKind: ReplayPlanKind? = nil, databaseName: String? = nil, isDatabaseKnown: Bool? = nil,
+        keptPlan: String? = nil, note: String? = nil, isPlanOnly: Bool = false
     ) {
         self.id = id
         self.profileID = profileID
@@ -57,6 +63,8 @@ public struct QueryReplaySnapshotRecord: Codable, Sendable, Equatable, Fetchable
         self.durationMS = durationMS
         self.planJSON = planJSON
         self.planKind = planKind
+        self.databaseName = databaseName
+        self.isDatabaseKnown = isDatabaseKnown
         self.keptPlan = keptPlan
         self.note = note
         self.isPlanOnly = isPlanOnly

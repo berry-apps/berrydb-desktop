@@ -16,6 +16,14 @@ struct PlanResult {
     let missingRowLimit: Int?
     /// A `$1` in the statement, for which PostgreSQL needs a value to plan it.
     let parameter: String?
+    /// The statement has parameters, and the plan is not the one for their
+    /// values: SQL Server plans no statement with values apart from it.
+    var isForAnyValue = false
+    /// Whether the statement was sent with values for its parameters.
+    var isGivenValues = false
+    /// Whether the server wrote such values into the plan, which is not
+    /// stored then.
+    var holdsParameterValues: Bool { isGivenValues && !isForAnyValue }
     /// Whether the statement asks for a plan by itself, which cannot be
     /// planned again.
     let isExplain: Bool
@@ -67,6 +75,20 @@ struct PlanResult {
         isExplain = PlanReader.isExplain(statement, driver: session.config.driver)
         canHavePlan = SQLExplain.opensPlannedStatement(statement, driver: session.config.driver)
         parameter = session.config.driver == .postgres ? PlanReader.parameter(in: statement) : nil
+        isForAnyValue = session.config.driver == .sqlserver
+            && !StatementParameters.uses(in: statement, driver: .sqlserver).isEmpty
+    }
+
+    /// Of a query to a document store.
+    init(statement: String, session: DataSourceSession) {
+        self.statement = statement
+        engineName = session.driverDisplayName
+        connectionName = session.displayName
+        requestedAt = Date()
+        missingRowLimit = nil
+        parameter = nil
+        isExplain = false
+        canHavePlan = true
     }
 
     /// A plan that was kept, away from its session.

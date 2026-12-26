@@ -216,11 +216,12 @@ private struct ImportModeCheck {
     }
 
     static func all(_ config: ConnectionConfig, options: String = "") async throws {
-        for part in [
-            updatesByKey, skipsByKey, replaces, aFailedImportChangesNothing, anOpenTransactionCanUndoTheImport, tellsWhatElseChanges,
-        ] {
-            try await run(config, options: options) { try await part($0)() }
-        }
+        try await run(config, options: options) { try await $0.updatesByKey() }
+        try await run(config, options: options) { try await $0.skipsByKey() }
+        try await run(config, options: options) { try await $0.replaces() }
+        try await run(config, options: options) { try await $0.aFailedImportChangesNothing() }
+        try await run(config, options: options) { try await $0.anOpenTransactionCanUndoTheImport() }
+        try await run(config, options: options) { try await $0.tellsWhatElseChanges() }
     }
 }
 
@@ -281,6 +282,27 @@ struct SQLiteCSVImportModeTests {
                 #expect(skipped.changes == .init(skipped: 0))
             }
         }
+    }
+
+    /// SQLite keeps the name of a collation as it was written.
+    @Test func theStrictestIndexDecidesHoweverItIsWritten() async throws {
+        try await ImportModeCheck.run(.sqlite(path: ":memory:")) { check in
+            try await check.makeTable(code: "TEXT", key: "code COLLATE binary", holding: ["a"])
+            try await check.send("CREATE UNIQUE INDEX a_loose_one ON \(check.name) (code COLLATE NOCASE)")
+            let twice = try await check.importing(["3 b x", "4 B x"], .update(key: ["code"]))
+            #expect(twice.failure != nil)
+            #expect(twice.failure?.kind != .duplicateKey)
+            #expect(try await check.stored() == ["1 a old keep"])
+        }
+    }
+
+    @Test func equallyStrictIndexesAreTakenByName() {
+        let rows: [[BerryValue]] = ["d", "b", "a", "c"].map { name in
+            [.text(name), .text("code"), .text("\"coll_\(name)\""), .int(0)]
+        }
+        #expect(CSVImportStaging.indexCollations(over: ["code"], from: rows) == ["code": "\"coll_a\""])
+        let exact: [BerryValue] = [.text("z"), .text("code"), .text("\"BINARY\""), .int(1)]
+        #expect(CSVImportStaging.indexCollations(over: ["code"], from: rows + [exact]) == ["code": "\"BINARY\""])
     }
 
     /// No line of the file is to blame for a statement that is refused
@@ -437,10 +459,15 @@ struct LibSQLCSVImportModeTests {
 
 @Suite("CSV import over existing rows, answers of the server")
 struct RecordedCSVImportModeTests {
-    private func update(_ replies: [RecordedConnection.Reply]) async throws -> CSVImporter.Result {
+    /// Imports one row by `mode`, with a transaction of the user's open when
+    /// `isJoining`.
+    private func importing(
+        _ mode: CSVImporter.Mode, isJoining: Bool = false, _ replies: [RecordedConnection.Reply]
+    ) async throws -> CSVImporter.Result {
+        let state: [RecordedConnection.Reply] = isJoining ? [] : [.noTransactionIsOpen(.postgres)]
         let session = Session(
             id: UUID(), profileID: UUID(), isProduction: false, config: ConnectionConfig(driver: .postgres, name: "Shop"),
-            connection: RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)] + replies),
+            connection: RecordedConnection(matching: .contains, replies: state + replies),
             capabilities: Capabilities(transactions: true), dialect: PostgresDialect(), driverDisplayName: "Recorded",
             tunnel: nil, recordHistory: false
         )
@@ -448,8 +475,12 @@ struct RecordedCSVImportModeTests {
         return try await CSVImporter.import(
             records: [CSVParser.Record(line: 2, fields: ["1", "x"])], into: TableRef(name: "t"),
             mapping: [.init(csvIndex: 0, tableColumn: "id"), .init(csvIndex: 1, tableColumn: "v")],
-            mode: .update(key: ["id"]), on: session, presenter: nil
+            mode: mode, on: session, presenter: RecordingPrompter(.typeExpectedName)
         )
+    }
+
+    private func update(_ replies: [RecordedConnection.Reply]) async throws -> CSVImporter.Result {
+        try await importing(.update(key: ["id"]), replies)
     }
 
     private static let noneKnown = RecordedConnection.Reply.rows("SELECT COUNT(*)", columns: ["n"], rows: [[.int(0)]])
@@ -462,6 +493,34 @@ struct RecordedCSVImportModeTests {
         ])
         #expect(result.failure?.cause == .failed)
         #expect(result.failure?.line == nil)
+    }
+
+    private static let lost = DriverError.connectionLost("gone")
+    /// Nothing reaches the server any more, the ROLLBACK neither.
+    private static let noRollback = RecordedConnection.Reply.fails("ROLLBACK", with: DriverError.notConnected)
+
+    /// The server undoes the DELETE, and the user has to be told so.
+    @Test func aConnectionLostWhileTheRowsAreDeletedSavedNothing() async throws {
+        let result = try await importing(.replace, [.fails("DELETE FROM", with: Self.lost), Self.noRollback])
+        #expect(result.insertedRows == 0)
+        #expect(result.changes == nil)
+        #expect(result.failure?.cause == .failed)
+        #expect(result.failure?.line == nil)
+        #expect(result.failure?.kind == .reported)
+    }
+
+    /// What the user had changed before the import is gone too, wherever the
+    /// import was.
+    @Test(arguments: [
+        (CSVImporter.Mode.replace, "DELETE FROM"), (.replace, "INSERT INTO"), (.add, "INSERT INTO"), (.add, "RELEASE"),
+        (.update(key: ["id"]), #"ORDER BY "berrydb_line""#),
+    ] as [(CSVImporter.Mode, String)])
+    func aConnectionLostInsideAnOpenTransactionEndsIt(mode: CSVImporter.Mode, statement: String) async throws {
+        let replies = [Self.noneKnown, .fails(statement, with: Self.lost), Self.noRollback]
+        let result = try await importing(mode, isJoining: true, replies)
+        #expect(result.insertedRows == 0)
+        #expect(result.failure?.cause == .failed)
+        #expect(result.failure?.kind == .endedOpenTransaction)
     }
 
     @Test func anUnreadableAnswerAboutDuplicatesStopsTheImport() async throws {

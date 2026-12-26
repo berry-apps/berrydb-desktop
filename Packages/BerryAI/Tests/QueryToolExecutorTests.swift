@@ -280,6 +280,19 @@ struct QueryToolExecutorTests {
         #expect(ddl.contains("CREATE TABLE"))
     }
 
+    @Test func getSchemaDDLHidesThePasswordOfAConnectionString() async throws {
+        let session = try await makeSession()
+        try await drain("CREATE VIEW remote AS SELECT 'host=db password=hunter2' AS source, name FROM t", on: session)
+        let executor = makeExecutor(session: session, gate: ScriptedGate(false))
+        let outcome = await executor.execute(
+            AIToolCall(id: "c", name: "get_schema", args: ["mode": "ddl", "tables": "remote"])
+        )
+        let entry = try #require((decode(outcome)["objects"] as? [[String: Any]])?.first)
+        let ddl = try #require(entry["ddl"] as? String)
+        #expect(!ddl.contains("hunter2"))
+        #expect(ddl.contains("host=db password=\(SQLSecretRedactor.mask)") && ddl.contains("name FROM t"))
+    }
+
     /// A table's DDL holds all of its constraints and comments, so a wide
     /// one must not fill the model's context, nor be cut unsaid.
     @Test func getSchemaDDLIsBoundedAndNamesWhatIsMissing() async throws {

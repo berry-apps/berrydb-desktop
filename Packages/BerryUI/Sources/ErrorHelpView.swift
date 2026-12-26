@@ -24,7 +24,7 @@ extension WorkspaceViewModel {
         guard let tab, fix.query.tab.replaceStatement(of: fix.query, with: fix.statement) else {
             return fix.query.tab.openInNewTab(fix.statement, of: self)
         }
-        if detachedTabIDs.contains(tab.id) { showDetachedTab?(tab.id) } else { activeTabID = tab.id }
+        activeTabID = tab.id
     }
 }
 

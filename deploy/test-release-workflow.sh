@@ -237,6 +237,38 @@ check("the sandboxed ssh check follows the sandbox entitlement check",
 check("the sandboxed ssh check runs on dry runs too", !ssh_check.key?("if"), ssh_check["if"].inspect)
 check("the sandboxed ssh check holds no secret and no environment",
       !ssh_check.key?("env") && !text.(ssh_check).include?("secrets."), text.(ssh_check))
+# The debug symbols exist only while the object files of the build do, and
+# belong to one build. Both scripts collect them right after the build and
+# compare them with the signed app before Apple gets it, and both workflows
+# keep them: release.yml before it publishes, app-store.yml also after a
+# failed upload, which may have arrived.
+{ "deploy/release.sh" => "xcrun notarytool submit", "deploy/app-store.sh" => "productbuild " }.each do |path, handed_over|
+  lines = File.readlines(File.join(root, path)).map(&:strip).reject { |l| l.empty? || l.start_with?("#", "echo ") }
+  at = ->(start) { lines.index { |l| l.start_with?(start) } }
+  places = [at.("swift build -c release"), at.("make_symbols "), at.("verify_profile "), at.("keep_symbols "), at.(handed_over)]
+  check("#{path} collects the debug symbols right after the build and compares them with the signed app",
+        places.none?(&:nil?) && places[1] == places[0] + 1 && places[3] == places[2] + 1 && places[3] < places[4], places.inspect)
+end
+symbols = step.("Keep the debug symbols")
+check("release.yml keeps the debug symbols after the build and before it publishes, on dry runs too",
+      !symbols.key?("if") && index.(symbols["name"]) > index.(build["name"]) && index.(symbols["name"]) < index.(prepare["name"]), names.inspect)
+store_steps = YAML.load_file(File.join(root, ".github/workflows/app-store.yml")).fetch("jobs").fetch("app-store").fetch("steps")
+store_build = store_steps.find { |s| s["run"].to_s.include?("deploy/app-store.sh") } || {}
+store_symbols = store_steps.find { |s| s["name"] == "Keep the debug symbols" } || {}
+check("app-store.yml keeps the debug symbols after the upload, also when that failed",
+      !store_build["id"].to_s.empty? && store_symbols["if"] == "${{ !cancelled() && steps.#{store_build["id"]}.outcome != 'skipped' }}" &&
+        store_steps.index(store_symbols).to_i > store_steps.index(store_build).to_i, store_symbols.inspect)
+[symbols, store_symbols].each do |kept|
+  with = kept.fetch("with", {})
+  check("#{with["name"]} is kept for 90 days and has to exist",
+        kept["uses"].to_s.start_with?("actions/upload-artifact@") && with["if-no-files-found"] == "error" &&
+          with["path"].to_s.end_with?(".dSYM.zip") && with["retention-days"].to_s.include?("90"), kept.inspect)
+  check("#{with["name"]} holds no secret", !text.(kept).include?("secrets."), text.(kept))
+end
+check("ci.yml runs deploy/test-symbols.sh, also when only that script changed",
+      ci_steps.any? { |s| s["run"].to_s.lines.map(&:strip).include?("deploy/test-symbols.sh") } &&
+        %w[deploy/symbols.sh deploy/test-symbols.sh].all? { |path| ci_triggers.fetch("pull_request").fetch("paths").include?(path) }, "")
+
 fixture = "Packages/BerryTunnel/Tests/Fixtures/SystemSSHConfig"
 check("the sandboxed ssh check runs the script on the signed bundle and the route fixture",
       ssh_check["run"].to_s.include?("scripts/check-sandboxed-ssh.sh dist/BerryDB.app") &&

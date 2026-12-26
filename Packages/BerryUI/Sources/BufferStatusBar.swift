@@ -1,5 +1,6 @@
 import AppKit
 import BerryCore
+import BerryDriverKit
 import SwiftUI
 
 /// Status line under a result grid — shared by table tabs and editor results.
@@ -28,6 +29,10 @@ struct BufferStatusBar: View {
     var savesOneByOne: Bool = false
     /// How far such a save got, while it runs.
     var applyProgress: ApplyProgress? = nil
+    /// Opens the statements that take the last save back; nil without one.
+    var onUndoSave: (() -> Void)? = nil
+    /// The rows are being read for that.
+    var isPreparingUndo: Bool = false
     /// Which rows do not show what the server holds after a save.
     var savedRowsNote: String? = nil
 
@@ -48,6 +53,13 @@ struct BufferStatusBar: View {
                         Label(L("More rows left out"), systemImage: "exclamationmark.triangle")
                             .foregroundStyle(StatusMark.uncertain.color)
                             .help(L("The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file."))
+                    }
+                    if let notices = buffer.stats?.notices, !notices.isEmpty {
+                        let texts = notices.map(\.text)
+                        Label(texts.joined(separator: " "), systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(StatusMark.uncertain.color)
+                            .lineLimit(1)
+                            .help(texts.joined(separator: "\n"))
                     }
                     if let stats = buffer.stats {
                         if let affected = stats.rowsAffected {
@@ -123,6 +135,16 @@ struct BufferStatusBar: View {
                 .help(L("Row Details"))
                 .accessibilityLabel(L("Row Details"))
                 .accessibilityValue(rowInspectorOpen.wrappedValue ? L("Shown") : L("Hidden"))
+            }
+
+            if let onUndoSave {
+                Button(isPreparingUndo ? L("Reading the saved rows…") : L("Undo Last Save…"), action: onUndoSave)
+                    .buttonStyle(.link)
+                    .disabled(pendingCount > 0 || isApplying || isPreparingUndo)
+                    .help(pendingCount > 0
+                        ? L("Save or discard the pending changes first")
+                        : L("Shows the SQL that puts the earlier values back. Nothing runs before you commit it."))
+                    .startsWrite()
             }
 
             // 4. Compact Actions for Pending Changes (Discard / Review as icons)
@@ -235,6 +257,20 @@ struct BufferStatusBar: View {
             + Double(duration.components.attoseconds) / 1e18
         return seconds < 1 ? String(format: "%.0f ms", seconds * 1000)
                            : String(format: "%.2f s", seconds)
+    }
+}
+
+extension ResultNotice {
+    var text: String {
+        switch self {
+        case .partial(let reason?): L("Results are incomplete: \(reason)")
+        case .partial(nil): L("Results are incomplete: part of the data did not answer.")
+        case .limitOfServer(let count): L("The query has no LIMIT, so the server returned only the first \(count) rows.")
+        case .maximumOfServer(let count): L("The server returns at most \(count) rows, whatever LIMIT says.")
+        case .unreadable(let columns):
+            L("The server cannot read these columns, so they are empty: \(columns.joined(separator: ", "))")
+        case .warning(let text): text
+        }
     }
 }
 

@@ -73,7 +73,7 @@ struct SchemaHistoryPictures {
         entries: @escaping @MainActor (Int64, String?) async throws -> SchemaHistoryModel.Page
     ) async throws {
         try await ViewSnapshot.write(name, size: size, settle: .milliseconds(400), TimeMachineView(
-            graphChangedAt: nil, start: openAt.map { .init(changeID: $0, serial: 1) }, object: .constant(object),
+            schema: .checked, start: openAt.map { .init(changeID: $0, serial: 1) }, object: .constant(object),
             marks: { $0 == nil ? marks : touching }, entries: { id, _, cursor in try await entries(id, cursor) },
             reveal: { changed in changed.name == "import_log" ? nil : {} },
             recorded: { isRecorded ? [object].compactMap(\.self) : [] }, onClose: {}
@@ -130,13 +130,13 @@ struct SchemaHistoryPictures {
         }
 
         try await ViewSnapshot.write("history-loading", size: Self.narrow, settle: .milliseconds(300), TimeMachineView(
-            graphChangedAt: nil, marks: { _ in
+            schema: .checked, marks: { _ in
                 try await Task.sleep(for: .seconds(30))
                 return []
             }, entries: { _, _, _ in ([], nil) }, reveal: { _ in nil }, onClose: {}
         ))
         try await ViewSnapshot.write("history-failed", size: Self.narrow, settle: .milliseconds(300), TimeMachineView(
-            graphChangedAt: nil, marks: { _ in throw Unreadable() }, entries: { _, _, _ in ([], nil) }, reveal: { _ in nil }, onClose: {}
+            schema: .checked, marks: { _ in throw Unreadable() }, entries: { _, _, _ in ([], nil) }, reveal: { _ in nil }, onClose: {}
         ))
     }
 }

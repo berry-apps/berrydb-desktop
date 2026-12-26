@@ -236,7 +236,8 @@ extension WorkspaceViewModel {
             ) { [weak state] in state?.madeTables.insert($0) }
             state.schemaForm = .table(form)
         case .editTable(let node):
-            if let draft = await takeUp(node, on: state, in: edits) { showDesigner(draft) }
+            guard let draft = await takeUp(node, on: state, in: edits) else { return }
+            open(from: WorkspaceTab.diagram(state).id) { showDesigner(draft) }
         case .renameTable(let node):
             guard let draft = await takeUp(node, on: state, in: edits) else { return }
             state.schemaForm = .table(SchemaTableForm(draft.design, in: edits, isNew: false, listed: listedTables(objects)))

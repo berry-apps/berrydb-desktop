@@ -162,12 +162,29 @@ struct SchemaChangeGroupsTests {
         #expect(Set(captions).count == 6)
     }
 
+    @Test func anObjectThatDidNotChangeItselfHasTheIconOfItsKind() {
+        func icon(_ kind: String, _ change: SchemaChangeKind?) -> String {
+            SchemaChangeText.icon(of: SchemaChangeGroup(id: SchemaObjectKey(database: nil, name: "orders", kind: kind), change: change))
+        }
+        #expect(icon("table", nil) == "tablecells")
+        #expect(icon("view", nil) == "rectangle.on.rectangle")
+        #expect(icon("view", .changed) == SchemaChangeText.symbol(.changed))
+    }
+
     @Test func aChangeOfForeignKeysAloneIsCounted() {
         let keys = SchemaChangeRecord(profileID: UUID(), at: at, added: 0, changed: 0, removed: 0, relationsAdded: 2, relationsRemoved: 1)
         let plain = SchemaChangeRecord(profileID: UUID(), at: at, added: 1, changed: 2, removed: 3, relationsAdded: 0, relationsRemoved: 0)
 
-        #expect(SchemaChangeText.summary(of: keys).hasSuffix("Foreign keys added: 2 · Foreign keys removed: 1"))
+        #expect(SchemaChangeText.summary(of: keys) == "Foreign keys added: 2 · Foreign keys removed: 1")
         #expect(SchemaChangeText.summary(of: plain) == "1 added · 2 changed · 3 removed")
+        let one = SchemaChangeRecord(profileID: UUID(), at: at, added: 0, changed: 1, removed: 0, relationsAdded: 0, relationsRemoved: 0)
+        #expect(SchemaChangeText.summary(of: one) == "1 changed")
+        let rules = SchemaChangeRecord(
+            profileID: UUID(), at: at, added: 0, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0, rulesChanged: 3
+        )
+        #expect(SchemaChangeText.summary(of: rules) == "Tables and views with changed rules: 3")
+        let open = SchemaChangeRecord(profileID: UUID(), at: at, added: 0, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0)
+        #expect(SchemaChangeText.summary(of: open) == "Changes not counted")
     }
 
     /// In English a missing entry reads the same as a present one, so every

@@ -74,27 +74,27 @@ enum ValueMaskWords {
     }
 
     /// What servers and drivers write around names and values. Not in here:
-    /// words that are also names of people, such as "will" and "mark".
+    /// words that are also names of people, such as "will", "mark" and "long".
     static let messages = set("""
         a aborted access add after aggregate aggregates aggregation ago alias aliases allow allowed already ambiguous an another api
         appear are argument arguments array as assign assigned associated at attempt attempted attribute authorized available
         b be because been begins belongs binding body bound built but by bytes call called can cannot cant casts changed
         characters child class clause clauses clustered code collation collection collections column columns comma command compatible compile
-        compiled composite conflicting conflicts connection consider constraint contain contained contains context conversion convert
+        compiled composite conflict conflicted conflicting conflicts connection consider constraint contain contained contains context conversion convert
         converted converting copy correct corresponds could count create created currently cursor cyclic data database deadlock
         deadlocked defined definition delete denied dependent depends detail did different dimension dimensions directly
         directory disk divide division document documents does doesn dup duplicate duplicated e11000 either element elements
         empty encoding encountered enough entry equal err error errors evaluating exact exceeded exceeds exception exist
         existing exists expect expected expecting expects explicit expression expressions fail failed failing fails failure
-        field fields file filter find finished follow for format found function functionally functions given got grouped has
+        field fields file filter find finished follow for foreign format found function functionally functions given got grouped has
         have hint http id identifier if illegal immediately implicit implicitly import in incompatible incorrect index
         index_not_found_exception input insert inside instead insufficient integrity interrupted invalid is isn it items its
         json_parse_exception key kind large latin1 length less like limit line list location lock longer lossy malformed manual
         many map mapper_parsing_exception mapping mariadb match matches matching maximum maybe mean meant method might
-        mismatch mismatched missing more most multiple must mysql name named names near needs neither nested no nonaggregated
+        mismatch mismatched missing more most multiple must mysql name named names near need needs neither nested no nonaggregated
         nonexistent nor not null nullable number numbers numeric object occurred of old on once one only operand operands
         operation operator operators or other out outside overflow own packet parameter parameters parent parse parser parsing
-        parsing_exception part path pattern perform perhaps permission permitted plan please point position possible
+        parsing_exception part path pattern perform perhaps permission permitted plan please point position possible present
         postgresql prevented preview previous privilege problem procedure process properties property provided pushed query
         query_shard_exception quoted reached read reading reason received recognized reference referenced references
         referencing regular related relation request requested require required requires reserved resolved resource result

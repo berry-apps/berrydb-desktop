@@ -113,7 +113,7 @@ struct FailedStatementTests {
         #expect(document.shownTab == document.failedResult.map { .error($0.id) })
         #expect(document.resultSets.map(\.result.sql) == ["SELECT 1"])
         #expect(document.notRunCount == 1)
-        #expect(document.failureNotes(driver: .sqlite) == ["Statement 2 of 3", "1 statement was not run."])
+        #expect(document.failureNotes(driver: .sqlite) == ["Statement 2 of 3", "The statement before it ran.", "1 statement was not run."])
 
         let first = ResultTabKey.result(try #require(document.resultSets.first?.result.id))
         for chosen in [.message, .summary, first] {
@@ -138,6 +138,7 @@ struct FailedStatementTests {
         await run("SELECT 1;\n/* names */ -- of all\nSELECT id,\n  name FROM customers UNION SELECT 1, 2 FROM customers", in: document, on: try await sqlite())
         #expect(document.failureNotes(driver: .sqlite) == [
             "Statement 2 of 2: SELECT id, name FROM customers UNION SELECT 1, 2 FROM customers",
+            "The statement before it ran.",
         ])
     }
 
@@ -347,7 +348,8 @@ struct FailedStatementTests {
     @Test func theNoteOfAStatementHasNoPassword() async throws {
         let document = EditorDocument(title: "Role")
         await run("SELECT 1; ALTER ROLE ann PASSWORD 'hunter2'", in: document, on: try await sqlite())
-        #expect(document.failureNotes(driver: .sqlite) == ["Statement 2 of 2: ALTER ROLE ann PASSWORD '\(SQLSecretRedactor.mask)'"])
+        #expect(document.failureNotes(driver: .sqlite)
+            == ["Statement 2 of 2: ALTER ROLE ann PASSWORD '\(SQLSecretRedactor.mask)'", "The statement before it ran."])
     }
 
     @Test func anEditedTextIsNamed() async throws {
@@ -369,7 +371,7 @@ struct FailedStatementTests {
             notes: document.failureNotes(driver: .sqlite), statement: ("SELECT 1", .sqlite, "SQLite")
         )
         let place = "SELECT 1; SELECT * FROM custmers; SELECT 2\n                        ^^^^^^^^\nLine 1, column 25"
-        let end = "Statement 2 of 3\n1 statement was not run."
+        let end = "Statement 2 of 3\nThe statement before it ran.\n1 statement was not run."
         #expect(view.text(withMore: false) == "t\nm\n\(place)\nDetail: d\n\(end)")
         #expect(view.textWithStatement == "SQLite\n\nSELECT 1\n\nt\nm\n\(place)\nDetail: d\nContext: c\n\(end)")
     }
@@ -456,7 +458,7 @@ struct FailedStatementTests {
         let strings = try #require(NSDictionary(contentsOf: file) as? [String: String])
         for key in [
             "Error", "Show the error", "Not run", "Stopped", "Results", "Copy", "Statement %lld of %lld", "1 statement was not run.",
-            "%lld statements were not run.",
+            "%lld statements were not run.", "The statement before it ran.", "The %lld statements before it ran.",
             "The first %lld of %lld characters are shown. Copying takes the whole message.",
             "Connection lost", "Detail", "Hint",
             "Table", "Column", "Constraint", "Data Type", "Code", "More", "Context", "Internal Query", "Copy Error", "Copy Message",

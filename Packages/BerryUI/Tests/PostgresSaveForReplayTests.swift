@@ -149,7 +149,7 @@ struct PostgresSaveForReplayTests {
 
         let outcome = await vm.saveQueryReplay(
             sql: result.sql, durationMS: Double(stats.duration.components.seconds) * 1000, origin: result.origin,
-            rowLimit: result.rowLimit
+            rowLimit: result.rowLimit, database: result.buffer.database
         )
 
         #expect(try store.history(for: .profile(profileID)).count == historyBefore)

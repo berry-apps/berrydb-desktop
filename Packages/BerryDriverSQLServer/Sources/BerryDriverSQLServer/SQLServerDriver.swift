@@ -166,9 +166,13 @@ public struct SQLServerDialect: SQLDialect {
 
     /// Only for types the server compares by the very value the driver read.
     /// Left out: `text`, `ntext` and `xml`, which `=` does not take, `float`
-    /// and `real`, `money`, whose text DB-Library rounds, and the types the
-    /// driver hands on undecoded, such as `datetime2` and
-    /// `uniqueidentifier`. Text is compared by code point whatever the
+    /// and `real`, and the types the driver hands on undecoded, such as
+    /// `sql_variant`. `money` beside a `decimal` literal is compared as one
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-type-precedence-transact-sql).
+    /// Two values of `datetimeoffset` are equal when they are the same
+    /// moment, so the offset is compared as well
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetimeoffset-transact-sql).
+    /// Text is compared by code point whatever the
     /// column's collation is, as in `literal(_:catalogType:)`, so that a
     /// change of letter case counts as one. Trailing spaces never do
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/string-comparison-assignment).
@@ -180,11 +184,17 @@ public struct SQLServerDialect: SQLDialect {
         let name = quoteIdentifier(column)
         if value.isNull { return "\(name) IS NULL" }
         guard let type = catalogType?.lowercased() else { return nil }
+        if case .text(let text) = value, ["time", "datetime2", "datetimeoffset"].contains(type) {
+            let isEqual = "\(name) = \(stringLiteral(text))"
+            return type == "datetimeoffset" ? "\(isEqual) AND DATENAME(tz, \(name)) = '\(text.suffix(6))'" : isEqual
+        }
         let isComparable = switch value {
         case .int: ["tinyint", "smallint", "int", "bigint"].contains(type)
         case .bool: type == "bit"
-        case .decimal: ["decimal", "numeric"].contains(type)
+        case .decimal: ["decimal", "numeric", "money", "smallmoney"].contains(type)
         case .timestamp(let date, _): ["datetime", "smalldatetime"].contains(type) && ReadValueExactness.isExact(date)
+        case .date: type == "date"
+        case .uuid: type == "uniqueidentifier"
         case .text(let text):
             ["char", "varchar", "nchar", "nvarchar", "sysname"].contains(type) && ReadValueExactness.isExact(text)
         default: false
@@ -274,16 +284,6 @@ public struct SQLServerDialect: SQLDialect {
  // MARK: User management — SQL Server logins are server-level
     // (like Postgres roles, not host-scoped like MySQL) — `host` is ignored.
 
-    public func listUsersSQL() -> String? {
-        """
-        SELECT name AS user, NULL AS host, IS_SRVROLEMEMBER('sysadmin', name) AS superuser,
-               CASE WHEN is_disabled = 0 THEN 1 ELSE 0 END AS can_login
-        FROM sys.sql_logins
-        WHERE name NOT LIKE '##%'
-        ORDER BY name
-        """
-    }
-
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
         "CREATE LOGIN \(quoteIdentifier(username)) WITH PASSWORD = \(plainQuotedString(password))"
     }
@@ -333,4 +333,10 @@ public struct SQLServerDialect: SQLDialect {
         ORDER BY sr.name
         """
     }
+}
+
+extension SQLServerDialect: GeneratedKeyReading {
+    /// Unlike `@@IDENTITY` it leaves out what a trigger inserted
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/scope-identity-transact-sql).
+    public func generatedKeySQL(of column: String, in table: TableRef) -> String { "SELECT CAST(SCOPE_IDENTITY() AS bigint)" }
 }

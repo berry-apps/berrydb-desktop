@@ -38,7 +38,7 @@ struct ImportCSVSheet: View {
                 Divider()
                 mappingColumn
             }
-            .scrollsSideways(under: 700)
+            .scrollsSideways(under: neededWidth)
             // The result is about the file and the table it was started with.
             .disabled(model.isRunning)
             Divider()
@@ -52,6 +52,12 @@ struct ImportCSVSheet: View {
         }
         // What the file sets there must not stay hidden.
         .onChange(of: model.nullMarker.isEmpty, initial: true) { if !model.nullMarker.isEmpty { showsMoreOptions = true } }
+    }
+
+    /// The width from which the names and the menus of the columns fit.
+    private var neededWidth: CGFloat {
+        if model.newTable != nil { return ImportCSVNewTableColumns.tabWidth }
+        return model.table == nil ? 700 : 780
     }
 
     // MARK: - Options
@@ -156,15 +162,13 @@ struct ImportCSVSheet: View {
                 ForEach(schemas, id: \.self) { Text($0).tag(Optional($0)) }
             }
         }
-        if model.file != nil, table.failure == nil {
-            if table.profiles.isEmpty {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(L("Reading every row to find the types…")).font(.caption).foregroundStyle(.secondary)
-                }
-            } else {
-                caption(L("The suggested types fit every value: all \(model.rows?.count ?? 0) rows were read. Numbers that start with 0 stay text."))
+        if model.isReadingTypes {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(L("Reading every row to find the types…")).font(.caption).foregroundStyle(.secondary)
             }
+        } else if !table.profiles.isEmpty {
+            caption(L("The suggested types fit every value: all \(model.rows?.count ?? 0) rows were read. Numbers that start with 0 stay text."))
         }
     }
 
@@ -237,7 +241,7 @@ struct ImportCSVSheet: View {
             } else if model.isLoadingColumns {
                 ProgressView().controlSize(.small)
             } else if let table = model.newTable {
-                ScrollView([.horizontal, .vertical]) { ImportCSVNewTableColumns(model: model, table: table) }
+                ScrollView { ImportCSVNewTableColumns(model: model, table: table) }
                     .frame(maxHeight: 260)
                 if let creation { ImportCSVNewTableStatement(sql: creation(table.design)) }
             } else if model.tableColumns.isEmpty {

@@ -31,7 +31,8 @@ actor MongoWireClient {
     /// `setName` — `nil` skips the check.
     private let replicaSetName: String?
     private let throughSSHTunnel: Bool
-    /// The profile, kept for the certificate check of every host dialed.
+    /// The profile, kept for the certificate check of every host dialed and
+    /// for the password, which can change while the connection is open.
     private let tlsConfig: ConnectionConfig
     /// Test-only hook for connecting to a *second* host during primary
     /// discovery (e.g. "seed reports it isn't primary, reconnect to the host
@@ -45,7 +46,6 @@ actor MongoWireClient {
     /// `"test"` — see `MongoConnection.database`).
     private let authDatabase: String
     private let credentials: MongoCredentials?
-    private let password: String
     private let appName: String?
     /// Makes the client's part of the SCRAM nonce; a test passes a
     /// published conversation's.
@@ -88,7 +88,6 @@ actor MongoWireClient {
         let authDatabase = named.compactMap { $0 }.first { !$0.isEmpty } ?? "admin"
         self.authDatabase = authDatabase
         self.credentials = try Self.credentials(config: config, authDatabase: authDatabase)
-        self.password = config.password ?? ""
         self.appName = config.mongoAppName ?? config.applicationName
         self.makeNonce = makeNonce
     }
@@ -402,7 +401,7 @@ actor MongoWireClient {
     /// mechanism after it would let a server in the middle pick the weaker.
     private func authenticate(_ credentials: MongoCredentials, mechanism: MongoAuthMechanism) async throws {
         let preparedPassword = try SCRAM.preparedPassword(
-            password, username: credentials.username, mechanism: mechanism
+            tlsConfig.password ?? "", username: credentials.username, mechanism: mechanism
         )
         let clientFirst = SCRAM.clientFirst(username: credentials.username, nonce: makeNonce())
 
@@ -598,26 +597,32 @@ actor MongoWireClient {
         database: String, collection: String, filter: BerryDocument, projection: BerryDocument?,
         sort: BerryDocument? = nil, limit: Int?, batchSize: Int
     ) async throws -> CursorPage {
-        var fields: [(String, BerryDocument)] = [
-            ("find", .string(collection)),
-            ("filter", filter),
-            ("batchSize", .int(Int64(batchSize))),
-        ]
+        let command = Self.findCommand(
+            collection: collection, filter: filter, projection: projection, sort: sort, limit: limit, batchSize: batchSize
+        )
+        return try Self.cursorPage(from: await runCommand(command, database: database))
+    }
+
+    static func findCommand(
+        collection: String, filter: BerryDocument, projection: BerryDocument?, sort: BerryDocument? = nil, limit: Int?, batchSize: Int? = nil
+    ) -> BerryDocument {
+        var fields: [(String, BerryDocument)] = [("find", .string(collection)), ("filter", filter)]
+        if let batchSize { fields.append(("batchSize", .int(Int64(batchSize)))) }
         if let projection { fields.append(("projection", projection)) }
         if let sort { fields.append(("sort", sort)) }
         if let limit { fields.append(("limit", .int(Int64(limit)))) }
-        let reply = try await runCommand(.object(fields), database: database)
-        return try Self.cursorPage(from: reply)
+        return .object(fields)
     }
 
     func aggregate(database: String, collection: String, pipeline: [BerryDocument], batchSize: Int) async throws -> CursorPage {
-        let fields: [(String, BerryDocument)] = [
-            ("aggregate", .string(collection)),
-            ("pipeline", .array(pipeline)),
-            ("cursor", .object([("batchSize", .int(Int64(batchSize)))])),
-        ]
-        let reply = try await runCommand(.object(fields), database: database)
-        return try Self.cursorPage(from: reply)
+        let command = Self.aggregateCommand(collection: collection, pipeline: pipeline, batchSize: batchSize)
+        return try Self.cursorPage(from: await runCommand(command, database: database))
+    }
+
+    static func aggregateCommand(collection: String, pipeline: [BerryDocument], batchSize: Int? = nil) -> BerryDocument {
+        var cursor: [(String, BerryDocument)] = []
+        if let batchSize { cursor.append(("batchSize", .int(Int64(batchSize)))) }
+        return .object([("aggregate", .string(collection)), ("pipeline", .array(pipeline)), ("cursor", .object(cursor))])
     }
 
     func listIndexes(database: String, collection: String, batchSize: Int) async throws -> CursorPage {
@@ -808,6 +813,28 @@ actor MongoWireClient {
     func dropUser(database: String, username: String) async throws {
         _ = try await runCommand(.object([("dropUser", .string(username))]), database: database)
     }
+
+    /// `updateUser` leaves what it is not given, the roles among it, as it
+    /// is (https://www.mongodb.com/docs/manual/reference/command/updateUser/).
+    /// The server calculates what it stores from the password itself, for
+    /// each SCRAM mechanism it is told. The user's own are named, so that one
+    /// who was limited to SCRAM-SHA-256 stays so. A server before version 4.0
+    /// lists none and has only one.
+    func changePassword(database: String, username: String, password: String) async throws {
+        let asked = BerryDocument.object([("user", .string(username)), ("db", .string(database))])
+        let reply = try await runCommand(.object([("usersInfo", asked)]), database: database)
+        var command: [(String, BerryDocument)] = [("updateUser", .string(username)), ("pwd", .string(password))]
+        if case .array(let users)? = reply["users"], let mechanisms = users.first?["mechanisms"] {
+            command.append(("mechanisms", mechanisms))
+        }
+        _ = try await runCommand(.object(command), database: database)
+    }
+
+    nonisolated func signsIn(as username: String, database: String) -> Bool {
+        credentials?.username == username && authDatabase == database
+    }
+
+    nonisolated func useFromNowOn(password: String) { tlsConfig.changePassword(to: password) }
 
     private static func defaultIndexName(for keys: BerryDocument) -> String {
         guard case .object(let fields) = keys else { return "index" }

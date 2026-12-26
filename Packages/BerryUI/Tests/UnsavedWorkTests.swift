@@ -497,7 +497,7 @@ struct UnsavedWorkQuestionTests {
         try await UnsavedWorkFixture.with { fixture in
             let workspace = fixture.workspace
             try await fixture.connect(try await fixture.profile("shop"))
-            let session = try #require(workspace.session)
+            try #require(workspace.session != nil)
             let document = try fixture.newEditor(typing: "SELECT id, name FROM t")
             let asked = listening(to: workspace)
             workspace.runFocusedEditor()
@@ -996,6 +996,7 @@ struct UnsavedWorkQuestionTests {
         let items: [UnsavedWork.Item] = [
             .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .plannedChanges(count: 2, in: "x"), .document(in: "x"),
             .cellText, .openTransaction, .runningBackup(of: "x"), .runningClient("psql", file: "x"), .runningScript(in: "x"),
+            .runningReplace(of: "x"),
         ] + [true, false].flatMap { isUndone -> [UnsavedWork.Item] in
             [.runningRestore(of: "x", isUndone: isUndone), .runningImport(of: "x", isUndone: isUndone)]
         }

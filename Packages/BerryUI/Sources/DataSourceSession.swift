@@ -24,6 +24,8 @@ public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
  /// Non-nil when the connection runs through an SSH tunnel
     /// closed together with the session, mirroring `Session.tunnel`.
     public let tunnel: SSHTunnel?
+    /// What an editor on this connection completes.
+    let searchNames = SearchNames()
     /// Opens another connection like `connection`, through the same tunnel.
     /// The caller closes it.
     let openAnother: OpenAnother?

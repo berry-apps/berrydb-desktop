@@ -161,15 +161,6 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
     // a login-capable role is what this app calls a "user". `host` is
     // ignored: Postgres roles have no host-scoping concept.
 
-    public func listUsersSQL() -> String? {
-        """
-        SELECT rolname AS user, NULL AS host, rolsuper AS superuser, rolcanlogin AS can_login
-        FROM pg_roles
-        WHERE rolname NOT LIKE 'pg\\_%'
-        ORDER BY rolname
-        """
-    }
-
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
         "CREATE ROLE \(quoteIdentifier(username)) WITH LOGIN PASSWORD \(plainQuotedString(password))"
     }
@@ -205,5 +196,13 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
         WHERE pg_roles.rolname = \(stringLiteral(username))
         ORDER BY datname, privilege_type
         """
+    }
+}
+
+extension PostgresDialect: GeneratedKeyReading {
+    /// NULL for a column whose default is not a sequence of its own
+    /// (https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-INFO-CATALOG).
+    public func generatedKeySQL(of column: String, in table: TableRef) -> String {
+        "SELECT currval(pg_get_serial_sequence(\(stringLiteral(qualifiedName(of: table))), \(stringLiteral(column))))"
     }
 }

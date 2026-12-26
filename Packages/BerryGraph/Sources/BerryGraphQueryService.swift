@@ -83,17 +83,56 @@ public struct BerryGraphQueryService: Sendable {
         }
     }
 
+    /// A table or view with what tells it from another of the same name.
+    public struct ObjectName: Equatable, Sendable, Codable {
+        public let name: String
+        public let database: String?
+        public let kind: NodeKind
+
+        init(_ node: GraphNode) {
+            name = node.name
+            database = node.database
+            kind = node.kind
+        }
+    }
+
     /// Direct dependencies of one node in both directions, by name, sorted.
+    /// Each table or view is named once, whatever number of keys lead to it;
+    /// two of the same name in two schemas are two entries, and the `Objects`
+    /// lists, in the same order, tell them apart.
     public struct Neighbors: Equatable, Sendable, Codable {
         public let node: String
         public let dependsOn: [String]
         public let dependedOnBy: [String]
+        public let dependsOnObjects: [ObjectName]
+        public let dependedOnByObjects: [ObjectName]
+        /// False when `node` is a view and it is not known what it reads.
+        public let dependsOnKnown: Bool
+        /// Views for which it is not known what they read, any of which may
+        /// read `node`.
+        public let viewsNotKnown: Int
 
-        /// Creates a neighbors result from already-sorted name lists.
-        public init(node: String, dependsOn: [String], dependedOnBy: [String]) {
+        init(node: String, dependsOn: [GraphNode], dependedOnBy: [GraphNode], dependsOnKnown: Bool, viewsNotKnown: Int) {
             self.node = node
-            self.dependsOn = dependsOn
-            self.dependedOnBy = dependedOnBy
+            self.dependsOn = dependsOn.map(\.name)
+            self.dependedOnBy = dependedOnBy.map(\.name)
+            dependsOnObjects = dependsOn.map(ObjectName.init)
+            dependedOnByObjects = dependedOnBy.map(ObjectName.init)
+            self.dependsOnKnown = dependsOnKnown
+            self.viewsNotKnown = viewsNotKnown
+        }
+
+        /// This result with at most `limit` entries in each list.
+        public func capped(at limit: Int) -> Neighbors { Neighbors(self, limit: limit) }
+
+        private init(_ full: Neighbors, limit: Int) {
+            node = full.node
+            dependsOn = Array(full.dependsOn.prefix(limit))
+            dependedOnBy = Array(full.dependedOnBy.prefix(limit))
+            dependsOnObjects = Array(full.dependsOnObjects.prefix(limit))
+            dependedOnByObjects = Array(full.dependedOnByObjects.prefix(limit))
+            dependsOnKnown = full.dependsOnKnown
+            viewsNotKnown = full.viewsNotKnown
         }
     }
 
@@ -111,12 +150,30 @@ public struct BerryGraphQueryService: Sendable {
         public let node: String
         public let impacted: [String]
         public let count: Int
+        /// The entries of `impacted` in the same order.
+        public let impactedObjects: [ObjectName]
+        /// Views for which it is not known what they read. Any of them may
+        /// be impacted too.
+        public let viewsNotKnown: Int
 
-        /// Creates a blast radius result; `count` is the caller's to keep as the full count.
-        public init(node: String, impacted: [String], count: Int) {
+        init(node: String, impacted: [GraphNode], viewsNotKnown: Int) {
             self.node = node
-            self.impacted = impacted
-            self.count = count
+            self.impacted = impacted.map(\.name)
+            count = impacted.count
+            impactedObjects = impacted.map(ObjectName.init)
+            self.viewsNotKnown = viewsNotKnown
+        }
+
+        /// This result with at most `limit` entries in each list, and the
+        /// full `count`.
+        public func capped(at limit: Int) -> BlastRadius { BlastRadius(self, limit: limit) }
+
+        private init(_ full: BlastRadius, limit: Int) {
+            node = full.node
+            impacted = Array(full.impacted.prefix(limit))
+            count = full.count
+            impactedObjects = Array(full.impactedObjects.prefix(limit))
+            viewsNotKnown = full.viewsNotKnown
         }
     }
 
@@ -132,10 +189,13 @@ public struct BerryGraphQueryService: Sendable {
         }
     }
 
-    /// One node and how many dependency edges point at it.
+    /// One node and how many dependency edges point at it: one for each
+    /// foreign key and one for each view that reads it.
     public struct CentralityEntry: Equatable, Sendable, Codable {
         public let node: String
         public let inDegree: Int
+        public var database: String?
+        public var kind: NodeKind?
     }
 
     /// Harvested statistics of one table or index, limited to the
@@ -209,17 +269,22 @@ public struct BerryGraphQueryService: Sendable {
 
         /// One outgoing foreign key column of the object. `referencedDatabase`
         /// is the parent table's database, which can differ from the child's
-        /// for a cross-database reference.
+        /// for a cross-database reference. Columns with the same `key`
+        /// number form one foreign key, in the order of `position`.
         public struct ForeignKey: Equatable, Sendable, Codable {
             public let column: String
             public let referencedDatabase: String?
             public let referencedTable: String
             public let referencedColumn: String
+            public let key: Int
+            public let position: Int
 
             public init(
                 column: String, referencedDatabase: String? = nil,
-                referencedTable: String, referencedColumn: String
+                referencedTable: String, referencedColumn: String, key: Int = 0, position: Int = 0
             ) {
+                self.key = key
+                self.position = position
                 self.column = column
                 self.referencedDatabase = referencedDatabase
                 self.referencedTable = referencedTable
@@ -321,8 +386,10 @@ public struct BerryGraphQueryService: Sendable {
         let node = try resolve(name, in: graph, policy: resolution)
         return Neighbors(
             node: node.name,
-            dependsOn: names(graph.neighbors(of: node.id, direction: .outgoing, kinds: Self.dependencyKinds), in: graph),
-            dependedOnBy: names(graph.neighbors(of: node.id, direction: .incoming, kinds: Self.dependencyKinds), in: graph)
+            dependsOn: graph.dependencies(of: node.id, direction: .outgoing),
+            dependedOnBy: graph.dependencies(of: node.id, direction: .incoming),
+            dependsOnKnown: !graph.viewsWithUnknownSources.contains(node.id),
+            viewsNotKnown: graph.viewsWithUnknownSources.subtracting([node.id]).count
         )
     }
 
@@ -352,8 +419,10 @@ public struct BerryGraphQueryService: Sendable {
     ) throws -> BlastRadius {
         let graph = try loadedGraph(profileID: profileID)
         let node = try resolve(name, in: graph, policy: resolution)
-        let impacted = names(Array(graph.blastRadius(of: node.id)), in: graph)
-        return BlastRadius(node: node.name, impacted: impacted, count: impacted.count)
+        return BlastRadius(
+            node: node.name, impacted: graph.impacted(by: node.id),
+            viewsNotKnown: graph.viewsWithUnknownSources.subtracting([node.id]).count
+        )
     }
 
     /// Every dependency cycle in the persisted graph of `profileID`.
@@ -370,7 +439,8 @@ public struct BerryGraphQueryService: Sendable {
     public func topCentrality(profileID: UUID, limit: Int = defaultCentralityLimit) throws -> [CentralityEntry] {
         let graph = try loadedGraph(profileID: profileID)
         return graph.topByInDegree(max(1, limit), kinds: Self.dependencyKinds).map {
-            CentralityEntry(node: graph.nodes[$0.id]?.name ?? $0.id, inDegree: $0.inDegree)
+            let node = graph.nodes[$0.id]
+            return CentralityEntry(node: node?.name ?? $0.id, inDegree: $0.inDegree, database: node?.database, kind: node?.kind)
         }
     }
 
@@ -501,11 +571,20 @@ public struct BerryGraphQueryService: Sendable {
     /// per object.
     private func foreignKeysBySource(_ relations: [SchemaRelationRecord]) -> [ObjectKey: [SchemaObject.ForeignKey]] {
         var result: [ObjectKey: [SchemaObject.ForeignKey]] = [:]
+        var numbers: [ObjectKey: [String: Int]] = [:]
         for relation in relations {
-            result[ObjectKey(database: relation.srcDatabase, name: relation.srcName), default: []].append(
+            let source = ObjectKey(database: relation.srcDatabase, name: relation.srcName)
+            // Numbered from 1 in the order of the list. A pair without a key
+            // id is a key of its own.
+            let id = relation.keyID.isEmpty ? "\(result[source]?.count ?? 0)" : relation.keyID
+            let next = (numbers[source]?.count ?? 0) + 1
+            let number = numbers[source]?[id] ?? next
+            numbers[source, default: [:]][id] = number
+            result[source, default: []].append(
                 SchemaObject.ForeignKey(
                     column: relation.srcColumn, referencedDatabase: relation.dstDatabase,
-                    referencedTable: relation.dstName, referencedColumn: relation.dstColumn
+                    referencedTable: relation.dstName, referencedColumn: relation.dstColumn,
+                    key: number, position: relation.position
                 )
             )
         }

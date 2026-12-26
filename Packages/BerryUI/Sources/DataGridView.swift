@@ -53,6 +53,9 @@ public struct DataGridView: NSViewRepresentable {
     var foreignKeyTarget: ((Int) -> String?)?
  /// FK jump: open the referenced row for (row, columnIndex).
     var onJumpToReference: ((Int, Int) -> Void)?
+    /// How the rows are found that the cells of a column can refer to; nil
+    /// for a column without a foreign key.
+    var references: ((Int) -> ReferenceSource?)?
 
     public init(buffer: ResultBuffer) {
         self.buffer = buffer
@@ -77,7 +80,8 @@ public struct DataGridView: NSViewRepresentable {
         onSort: ((String, Bool) -> Void)? = nil,
         onViewCell: ((CellTarget) -> Void)? = nil,
         foreignKeyTarget: ((Int) -> String?)? = nil,
-        onJumpToReference: ((Int, Int) -> Void)? = nil
+        onJumpToReference: ((Int, Int) -> Void)? = nil,
+        references: ((Int) -> ReferenceSource?)? = nil
     ) {
         self.buffer = buffer
         self.isEditable = isEditable
@@ -98,6 +102,7 @@ public struct DataGridView: NSViewRepresentable {
         self.onViewCell = onViewCell
         self.foreignKeyTarget = foreignKeyTarget
         self.onJumpToReference = onJumpToReference
+        self.references = references
     }
 
     func cellTarget(row: Int, column: Int) -> CellTarget? {
@@ -222,6 +227,7 @@ public struct DataGridView: NSViewRepresentable {
                 }
             }
             showSort(in: tableView)
+            for (column, input) in zip(tableView.tableColumns, inputs) { column.headerToolTip = Self.zoneNote(of: input) }
             if let place = parent?.staging?.takeReveal() { (tableView as? GridTableView)?.show(place) }
         }
 
@@ -234,6 +240,12 @@ public struct DataGridView: NSViewRepresentable {
                   cell.stamp != staging.stamp(ofRow: cell.row)
             else { return }
             window.makeFirstResponder(tableView)
+        }
+
+        /// The zone of the times below, which a time without one does not tell.
+        private static func zoneNote(of input: ColumnInput?) -> String? {
+            guard case .temporal(let column)? = input?.input, column.clock != nil else { return nil }
+            return column.note
         }
 
         private func showSort(in tableView: NSTableView) {
@@ -287,7 +299,7 @@ public struct DataGridView: NSViewRepresentable {
         private func hasInput(row: Int, column: Int) -> Bool {
             guard inputs.indices.contains(column), let input = inputs[column]?.input, let buffer else { return false }
             switch input {
-            case .text, .number: return false
+            case .text, .number: guard parent?.references != nil, parent?.foreignKeyTarget?(column) != nil else { return false }
             default: break
             }
             guard row < buffer.rowCount, case .unknown = buffer.rows[row][column] else { return true }
@@ -312,6 +324,7 @@ public struct DataGridView: NSViewRepresentable {
             guard let tableView, let parent, parent.isEditable, parent.staging?.takesEdits(row: row) == true,
                   (0..<tableView.numberOfRows).contains(row), (0..<tableView.numberOfColumns).contains(column)
             else { return }
+            (tableView as? GridTableView)?.lastColumn = column
             tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             tableView.scrollRowToVisible(row)
             tableView.scrollColumnToVisible(column)
@@ -324,20 +337,30 @@ public struct DataGridView: NSViewRepresentable {
 
         private func openInput(row: Int, column: Int, typed: String? = nil, problem: String? = nil) {
             guard let tableView, let parent, let buffer, let staging = parent.staging, tableView.window != nil,
-                  let input = inputs[column] else { return }
+                  let input = staging.input(of: buffer.columns[column]) else { return }
             let isAppended = row >= buffer.rowCount
             let value = parent.overlay?(row, column) ?? (isAppended ? .null : buffer.rows[row][column])
             let stamp = staging.stamp(ofRow: row)
+            let references = parent.references?(column).map { source in
+                // As the row is now: the grid can be read again while the list
+                // is open, and have fewer rows then.
+                var values: [String: BerryValue] = [:]
+                for (index, column) in buffer.columns.enumerated() {
+                    values[column.name.lowercased()] = parent.overlay?(row, index) ?? (isAppended ? .null : buffer.rows[row][index])
+                }
+                return ReferenceList(source, input: input) { [values] names in names.map { values[$0.lowercased()] ?? .null } }
+            }
             let model = CellInputModel(
                 column: buffer.columns[column].name, input: input.input, opened: value.displayString,
                 isUnset: isAppended && parent.unsetText?(row, column) != nil, takesNull: input.isNullable,
-                defaultName: isAppended ? parent.useDefault?.title : nil, typed: typed, problem: problem
+                defaultName: isAppended ? parent.useDefault?.title : nil, typed: typed, problem: problem, references: references
             ) { answer in
                 staging.problem(ofRow: row, stamp) {
                     switch answer {
                     case .text(let text): parent.onEdit?(row, column, text)
                     case .null: parent.onSetNull?(row, column)
                     case .useDefault: parent.useDefault?.action(row, column)
+                    case .key(let values): staging.stageKey(row: row, values)
                     }
                 }
             }
@@ -448,6 +471,8 @@ public struct DataGridView: NSViewRepresentable {
             let col = field.columnIndex
             let val = field.stringValue
             let stamp = field.stamp
+            // A click that starts the editing sends no action.
+            (tableView as? GridTableView)?.lastColumn = col
             // AppKit ends the editing of a cell that was only entered and
             // left as well. Its text is what the grid drew, such as `NULL`,
             // `DEFAULT` or the start of a binary value, and saving that would

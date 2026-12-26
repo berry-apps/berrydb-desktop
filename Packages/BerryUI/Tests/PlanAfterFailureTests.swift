@@ -338,6 +338,30 @@ struct PlanAfterFailureTests {
         vm.disconnect()
     }
 
+    /// The same for the details of the tables. What is open of the removed
+    /// one closes also where no other table takes its name.
+    @Test(arguments: [false, true])
+    func theDetailsOfARemovedTableDoNotStandForAnother(takesName: Bool) async throws {
+        let (gone, other) = (Server.table("a", ["x"]), Server.table("b", ["y"]))
+        let vm = try await Server([[gone, other], [other], [Server.table("a", ["y"])]]).workspace()
+        for name in ["a", "b"] {
+            let state = try #require(vm.newObjectState(of: object(name), at: .definition))
+            vm.openTab(.object(state))
+        }
+        guard case .object(let stale)? = vm.tabs.first else { Issue.record("no details"); return }
+        let edits = try await plan(for: takesName ? ["a", "b"] : ["a"], in: vm)
+        edits.change { edited, original in
+            edited = edited.removing(table: edited.tables[0].id, of: original)
+            if takesName { edited.tables[1].name = "a" }
+        }
+        let review = try await run(edits, in: vm)
+        #expect(review.error == nil)
+        expectTabs([WorkspaceTab.objectID(of: object(takesName ? "a" : "b"))], in: vm)
+        guard case .object(let left)? = vm.tabs.first else { Issue.record("no details are left"); return }
+        #expect(left !== stale && left.section == .definition)
+        vm.disconnect()
+    }
+
     /// The same for the diagrams around one table each.
     @Test func theDiagramOfARemovedTableDoesNotStandForAnother() async throws {
         let (gone, other) = (Server.table("a", ["x"]), Server.table("b", ["y"]))

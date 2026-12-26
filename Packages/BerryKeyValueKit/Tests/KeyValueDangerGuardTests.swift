@@ -17,7 +17,8 @@ struct KeyValueDangerGuardTests {
         )
     }
 
-    @Test(arguments: [KeyValueChangeSet.delete(key: "session:1"), .expire(key: "session:1", ttl: 60)])
+    @Test(arguments: [KeyValueChangeSet.delete(key: "session:1"), .expire(key: "session:1", ttl: 60),
+                       .expireAt(key: "session:1", date: .distantFuture)])
     func deleteIsTypedOnProduction(_ change: KeyValueChangeSet) {
         let operations = KeyValueDangerGuard.classify(change, display: "shown")
         #expect(operations.map(\.effect) == [.schemaDrop(.drop)])
@@ -43,6 +44,10 @@ struct KeyValueDangerGuardTests {
         KeyValueChangeSet.create(key: "k", value: "v", ttl: nil),
         .create(key: "k", value: "v", ttl: 30),
         .hashFieldSet(key: "h", field: "f", value: "v"),
+        .stringReplace(key: "k", value: "v", expected: "u"),
+        .persist(key: "k"),
+        .hashFieldReplace(key: "h", field: "f", value: "v", expected: "u"),
+        .sortedSetScore(key: "z", member: "m", score: 2, expected: 1),
         .listPush(key: "l", value: "v", end: .tail),
         .setAdd(key: "s", member: "m"),
         .sortedSetAdd(key: "z", member: "m", score: 1),

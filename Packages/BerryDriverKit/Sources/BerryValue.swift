@@ -12,6 +12,8 @@ public enum BerryValue: Sendable, Hashable {
     case text(String)
     case bytes(Data)
     case date(DateComponents)
+    /// A moment when `hasTimezone`. Otherwise what a clock on the wall shows,
+    /// in the `Date` that a clock in UTC shows it at.
     case timestamp(Date, hasTimezone: Bool)
     case json(String)
     case uuid(UUID)
@@ -49,8 +51,9 @@ extension BerryValue {
         case .date(let c):
             let y = c.year ?? 0, m = c.month ?? 0, d = c.day ?? 0
             return String(format: "%04d-%02d-%02d", y, m, d)
-        case .timestamp(let date, _):
-            return Self.timestampText(date)
+        case .timestamp(let date, let hasTimezone):
+            let text = Self.timestampText(date)
+            return hasTimezone || !text.hasSuffix("Z") ? text : String(text.dropLast())
         case .uuid(let u):
             return u.uuidString.lowercased()
         case .unknown(let raw, let typeName):
@@ -129,6 +132,21 @@ extension BerryValue {
         let dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
         let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
         return era * 146_097 + dayOfEra - 719_468
+    }
+
+    /// The day `days` after 1 January 1970, the other way round, by
+    /// https://howardhinnant.github.io/date_algorithms.html#civil_from_days.
+    /// 1 BC is the year 0. Foundation's Gregorian calendar turns to the
+    /// Julian one before 1582.
+    public static func day(since1970 days: Int) -> (year: Int, month: Int, day: Int) {
+        let shifted = days + 719_468
+        let era = (shifted >= 0 ? shifted : shifted - 146_096) / 146_097
+        let dayOfEra = shifted - era * 146_097
+        let yearOfEra = (dayOfEra - dayOfEra / 1_460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365
+        let dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
+        let shiftedMonth = (5 * dayOfYear + 2) / 153
+        let month = shiftedMonth < 10 ? shiftedMonth + 3 : shiftedMonth - 9
+        return (yearOfEra + era * 400 + (month <= 2 ? 1 : 0), month, dayOfYear - (153 * shiftedMonth + 2) / 5 + 1)
     }
 
     /// Numeric value for charting (Visualize Result), or nil for anything
