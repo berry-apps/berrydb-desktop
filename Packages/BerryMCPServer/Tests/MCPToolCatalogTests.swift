@@ -43,6 +43,14 @@ struct StoredSchema {
         self.rows[name] = rows
     }
 
+    static let rules: TableRules = {
+        var column = TableRules.Column(name: "id")
+        column.comment = "secret comment"
+        return TableRules(
+            columns: [column], constraints: [.init(name: "c", kind: .check, definition: "secret check")], viewText: "secret query"
+        )
+    }()
+
     /// A view whose columns were never read.
     mutating func view(_ name: String) {
         objects.append(SchemaListedObject(database: nil, name: name, kind: "view", fingerprint: nil))
@@ -60,6 +68,9 @@ struct StoredSchema {
     func write(to store: BerryStore, profileID: UUID, at: Date, checkedAt: Date) throws {
         let listing = try store.applySchemaListing(profileID: profileID, objects: objects, relations: relations, now: at)
         _ = try store.applySchemaDetails(profileID: profileID, details: definitions, now: at, changeID: listing.changeID)
+        try store.applySchemaRules(profileID: profileID, rules: try definitions.map {
+            SchemaRulesRecord(database: nil, name: $0.name, kind: $0.kind, rules: try Self.rules.json())
+        }, scope: nil)
         try store.replaceSchemaStats(profileID: profileID, rows: rows.map {
             SchemaStatsRecord(profileID: profileID, database: nil, name: $0.key, rows: $0.value, updatedAt: at)
         })
@@ -1161,6 +1172,17 @@ struct MCPToolCatalogTests {
         let created = try #require(columns.compactMap(\.objectValue).first { $0["name"]?.stringValue == "createdAt" })
         #expect(created["nullable"] == .bool(true))
         #expect(created["primary_key"] == .bool(false))
+    }
+
+    /// The store holds checks, comments and the text of views. Leave to read
+    /// the metadata was given for names and types.
+    @Test func getSchemaLeavesTheRulesOut() throws {
+        let full = try call(.getSchema, ["connection_id": connectionID, "detail": "full"])
+        #expect(!text(full).contains("secret") && !text(full).contains("rules"))
+        #expect(text(full).contains("createdAt"))
+        let tool = try #require(MCPToolCatalog.tools(for: selected()).first { $0.name == "berrydb_get_schema" })
+        let schema = String(decoding: try JSONEncoder().encode(tool.outputSchema), as: UTF8.self)
+        #expect(!schema.contains("rules") && tool.description?.contains("rules") == false)
     }
 
     @Test func searchSchemaReturnsMatches() throws {

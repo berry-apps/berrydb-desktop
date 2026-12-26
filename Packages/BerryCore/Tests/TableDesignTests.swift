@@ -124,7 +124,7 @@ struct TableDesignTests {
             column: "customer_id", referencedSchema: referencedSchema, referencedTable: "customers",
             referencedColumn: "id", onDelete: .cascade
         ))
-        let sql = try design.statements(driver: driver, dialect: Self.dialect(of: driver))
+        let sql = try design.statements(driver: driver, dialect: driver.testDialect)
         #expect(sql.count == 1)
         #expect(sql[0].contains(expected + " ON DELETE CASCADE"), "\(sql[0])")
     }
@@ -142,15 +142,6 @@ struct TableDesignTests {
         design.catalog = "crm"
         let other = try design.statements(driver: .mysql, dialect: MySQLDialect())[0]
         #expect(other.contains("REFERENCES `sales`.`customers` (`id`)"), "\(other)")
-    }
-
-    private static func dialect(of driver: DriverID) -> any SQLDialect {
-        switch driver {
-        case .postgres: PostgresDialect()
-        case .mysql: MySQLDialect()
-        case .sqlserver: SQLServerDialect()
-        default: SQLiteDialect()
-        }
     }
 
     /// What a key stores for a table that was picked. The new table can still
@@ -227,7 +218,7 @@ struct TableDesignTests {
         #expect(design.foreignKeys.map(\.onUpdate) == [.cascade])
         #expect(TableAlteration(original: design, edited: design, driver: driver).plan == SchemaChangePlan())
 
-        let sql = try design.statements(driver: driver, dialect: Self.dialect(of: driver))[0]
+        let sql = try design.statements(driver: driver, dialect: driver.testDialect)[0]
         let clause = action == .noAction ? "" : " ON DELETE \(action.rawValue)"
         #expect(sql.hasSuffix("\(clause) ON UPDATE CASCADE\n)"), "\(sql)")
     }

@@ -117,7 +117,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .table(let state): Self.tableID(of: state.object)
         case .editor(let document): "editor:\(document.id.uuidString)"
         case .tool(let kind): "tool:\(kind.rawValue)"
-        case .alterTable(let draft): Self.alterID(of: draft.original)
+        case .alterTable(let draft): draft.createsTable ? "newTable:\(draft.original.id)" : Self.alterID(of: draft.original)
         case .collection(let state): "collection:\(state.ref.id)"
         case .mongoShell(let state): "mongoShell:\(state.id.uuidString)"
         case .qdrantQuery(let state): "qdrantQuery:\(state.id.uuidString)"
@@ -162,6 +162,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
             }
         case .editor(let document): document.title
         case .tool(let kind): kind.title
+        case .alterTable(let draft) where draft.createsTable: L("New Table")
         case .alterTable(let draft):
             if let db = draft.original.database, !db.isEmpty, db != "public" && db != "dbo" {
                 L("Edit Table") + ": \(db).\(draft.original.name)"
@@ -482,6 +483,9 @@ public final class WorkspaceViewModel {
     /// When the active profile's stored schema last changed. Views that show
     /// the graph reload when it moves.
     public private(set) var graphChangedAt: Date?
+    /// Moves when a pass of the active profile stored rules, which come after
+    /// the schema and leave `graphChangedAt` as it was.
+    private(set) var rulesRevision = 0
     /// What the schema check of this session found, for the line above the
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
@@ -616,13 +620,18 @@ public final class WorkspaceViewModel {
             if let sessionID { await connections.discard(sessionID: sessionID) }
         }
         harvestCoordinator = HarvestCoordinator(
-            store: store, introspector: introspector, dropConnection: dropConnection, passGate: passGate
+            store: store, introspector: introspector, dropConnection: dropConnection,
+            onRulesRead: { [weak self] profileID in await self?.noteRulesRead(profileID) }, passGate: passGate
         )
     }
 
     /// A pass was requested for a profile with no open session; the
     /// coordinator records it as a connection failure.
     struct NoOpenSession: Error {}
+
+    private func noteRulesRead(_ profileID: UUID) {
+        if activeProfileID == profileID { rulesRevision += 1 }
+    }
 
     /// The session a pass for `profileID` reads the catalog through. A pass
     /// for a profile this workspace has left was cancelled with its session,
@@ -2600,7 +2609,8 @@ public final class WorkspaceViewModel {
                     at: marks.map(\.at), load: { try? reader.fullGraph(profileID: profileID, asOf: $0) },
                     judge: ConventionMemory.hasIndexNamingConvention
                 )
-                return InsightEngine.analyze(graph, dialect: dialect)
+                let rules = (try? reader.rules(profileID: profileID)) ?? []
+                return InsightEngine.analyze(graph, dialect: dialect) + InsightEngine.analyze(rules: rules, dialect: dialect)
                     + ConventionMemory.namingMismatches(graph, historyHeldConvention: history)
             }.value
         }
@@ -2674,7 +2684,19 @@ public final class WorkspaceViewModel {
     public func harvestedTableNames() async -> [String] {
         guard let graph = await latestGraph() else { return [] }
         return await Task.detached(priority: .userInitiated) {
-            graph.nodes.values.filter { $0.kind == .table }.map(\.name).sorted()
+            graph.nodes.values.filter(Self.isRelation).map(\.name).sorted()
+        }.value
+    }
+
+    nonisolated private static func isRelation(_ node: GraphNode) -> Bool { node.kind == .table || node.kind == .view }
+
+    /// The stored rules of the table or view the Graph Explorer shows under
+    /// `name`; nil when they have not been read.
+    func storedRules(of name: String) async -> TableRules? {
+        guard let profileID = activeProfileID, let store, let graph = await latestGraph() else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            guard let node = graph.nodes.values.first(where: { Self.isRelation($0) && $0.name == name }) else { return nil }
+            return try? GraphReader(store: store).rules(profileID: profileID, of: TableRef(database: node.database, name: name))
         }.value
     }
 
@@ -2692,7 +2714,7 @@ public final class WorkspaceViewModel {
     }
 
     nonisolated private static func overview(of table: String, in graph: SchemaGraph) -> TableGraphOverview? {
-        guard let node = graph.nodes.values.first(where: { $0.kind == .table && $0.name == table }) else { return nil }
+        guard let node = graph.nodes.values.first(where: { isRelation($0) && $0.name == table }) else { return nil }
         let kinds: Set<EdgeKind> = [.references, .derivesFrom]
         func names(_ ids: [String]) -> [String] { ids.compactMap { graph.nodes[$0]?.name }.sorted() }
         return TableGraphOverview(
@@ -2719,7 +2741,7 @@ public final class WorkspaceViewModel {
         let workload = (try? store?.history(for: .profile(profileID)))?
             .filter { $0.status == "success" }.map(\.sql) ?? []
         return await Task.detached(priority: .userInitiated) {
-            let nodeID = graph.nodes.values.first { $0.kind == .table && $0.name == table }?.id ?? ""
+            let nodeID = graph.nodes.values.first { Self.isRelation($0) && $0.name == table }?.id ?? ""
             return ImpactSimulator.simulate(changing: nodeID, in: graph, workload: workload)
         }.value
     }
@@ -2911,8 +2933,7 @@ public final class WorkspaceViewModel {
     public func tableDesign(of object: SchemaObject) async -> TableDesign? {
         guard let catalog else { return nil }
         let ref = object.ref
-        guard let detail = try? await catalog.tableDetail(ref) else { return nil }
-        var design = TableDesign(detail: detail)
+        guard var design = try? await catalog.tableDesign(ref) else { return nil }
         design.catalog = object.catalog
         return design
     }
@@ -2922,10 +2943,21 @@ public final class WorkspaceViewModel {
     func reviewAlteration(
         original: TableDesign, edited: TableDesign, onApplied: @escaping @MainActor () -> Void
     ) -> ReviewChangesSheetModel? {
-        schemaReview(
-            of: plannedAlteration(original: original, edited: edited), in: original.catalog, onApplied: onApplied
+        guard let session else { return nil }
+        return review(TableAlteration(original: original, edited: edited, driver: session.config.driver), onApplied: onApplied)
+    }
+
+    func review(_ alteration: TableAlteration, onApplied: @escaping @MainActor () -> Void) -> ReviewChangesSheetModel? {
+        guard let session else { return nil }
+        let statements = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+        var notes: [Int: String] = [:]
+        if alteration.edited.tables.count > 1 {
+            for (index, statement) in statements.enumerated() { notes[index] = statement.changes.first?.table.name }
+        }
+        return schemaReview(
+            of: statements, notes: notes, in: alteration.edited.tables.first?.catalog, onApplied: onApplied
         ) { [weak self] in
-            await self?.applyAlteration(original: original, edited: edited, authorization: $0)
+            await self?.apply(alteration, authorization: $0)
         }
     }
 
@@ -2933,12 +2965,12 @@ public final class WorkspaceViewModel {
     /// the connection it was opened on: the approval given in it is worth
     /// nothing on another one.
     private func schemaReview(
-        of statements: [PlannedStatement], in database: String?, onApplied: @escaping @MainActor () -> Void,
+        of statements: [PlannedStatement], notes: [Int: String], in database: String?, onApplied: @escaping @MainActor () -> Void,
         apply: @escaping ReviewChangesSheetModel.Run
     ) -> ReviewChangesSheetModel? {
         guard let session, !statements.isEmpty else { return nil }
         return ReviewChangesSheetModel(
-            statements: statements, changesSchema: true, session: session.requiring(database: database)
+            statements: statements, notes: notes, changesSchema: true, session: session.requiring(database: database)
         ) { [weak self] authorization in
             guard self?.session?.id == session.id else { return L("No connection") }
             if let error = await apply(authorization) { return error }
@@ -2950,9 +2982,13 @@ public final class WorkspaceViewModel {
     /// What decides whether the designer can apply the edits.
     func alterReview(original: TableDesign, edited: TableDesign) -> AlterationReview {
         guard let session else { return AlterationReview() }
-        return AlterationReview(plan: TableAlteration(
+        var review = AlterationReview(plan: TableAlteration(
             original: original, edited: edited, driver: session.config.driver
         ).plan)
+        if edited.name != original.name, let state = openGrid(of: original), state.pendingCount > 0 {
+            review.unsavedGrid = original.name
+        }
+        return review
     }
 
     /// Empty when a change cannot be written; `applyAlteration` then reports
@@ -3000,17 +3036,79 @@ public final class WorkspaceViewModel {
         original: TableDesign, edited: TableDesign, authorization: WriteAuthorization? = nil
     ) async -> String? {
         guard let session else { return nil }
+        return await apply(
+            TableAlteration(original: original, edited: edited, driver: session.config.driver), authorization: authorization
+        )
+    }
+
+    private func apply(_ alteration: TableAlteration, authorization: WriteAuthorization?) async -> String? {
+        guard let session else { return L("No connection") }
+        let catalog = alteration.edited.tables.first?.catalog
         do {
-            try await TableAlteration(
-                original: original, edited: edited, driver: session.config.driver
-            ).apply(on: session, authorization: authorization)
-            refreshSchema(harvestReason: .ownDDL)
+            try await alteration.apply(on: session, authorization: authorization)
+            followRenames(among: alteration.plan.changes, in: catalog)
+            if alteration.original.tables.isEmpty {
+                try await refreshObjects(harvestReason: .ownDDL)
+            } else {
+                refreshSchema(harvestReason: .ownDDL)
+            }
             return nil
         } catch {
             // Some statements stay applied on an engine that commits each
             // schema change, so the sidebar is out of date here too.
-            if error is PartialApplyError { refreshSchema(harvestReason: .ownDDL) }
-            return writeFailureMessage(error)
+            if let partial = error as? PartialApplyError {
+                let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+                followRenames(among: planned.prefix(partial.applied.count).flatMap(\.changes), in: catalog)
+                if !partial.restoring.isEmpty {
+                    openBehind(partial.restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle())
+                }
+                refreshSchema(harvestReason: .ownDDL)
+            }
+            return writeFailureMessage(error, namingTheRest: alteration.edited.tables.count > 1)
+        }
+    }
+
+    private func openGrid(of table: TableDesign) -> TableTabState? {
+        for case .table(let state) in tabs where state.object.ref == TableRef(
+            database: table.database, name: table.name, catalog: table.catalog
+        ) { return state }
+        return nil
+    }
+
+    /// The grids and diagrams of a renamed table go on under its new name. A
+    /// window of its own finds its tab by the old one, so that one closes.
+    private func followRenames(among changes: [SchemaChange], in database: String?) {
+        guard let session else { return }
+        for case .renameTable(let table, let name) in changes {
+            let old = TableRef(database: table.database, name: table.name, catalog: database)
+            let object = SchemaObject(kind: .table, name: name, database: table.database, catalog: database)
+            for tab in tabs {
+                let renamed: WorkspaceTab
+                switch tab {
+                case .table(let state) where state.object.ref == old:
+                    state.buffer.cancel()
+                    let grid = TableTabState(object: object)
+                    grid.filterClause = state.filterClause
+                    renamed = .table(grid)
+                case .diagram(let state):
+                    guard case .table(let subject) = state.subject, subject.ref == old else { continue }
+                    renamed = tab
+                default: continue
+                }
+                if detachedTabIDs.contains(tab.id) {
+                    closeDetachedTab(tab.id)
+                    continue
+                }
+                guard let place = tabs.firstIndex(where: { $0.id == tab.id }) else { continue }
+                let oldID = tab.id
+                if case .diagram(let state) = renamed { state.load(.table(object)) }
+                if case .table(let grid) = renamed { grid.load(session: session, catalog: catalog) }
+                tabs[place] = renamed
+                for group in groups.indices {
+                    groups[group].tabIDs = groups[group].tabIDs.map { $0 == oldID ? renamed.id : $0 }
+                    if groups[group].activeTabID == oldID { groups[group].activeTabID = renamed.id }
+                }
+            }
         }
     }
 
@@ -3730,11 +3828,86 @@ public final class WorkspaceViewModel {
     /// once they are.
     func reviewNewTable(_ design: TableDesign, onApplied: @escaping @MainActor () -> Void) -> ReviewChangesSheetModel? {
         guard let session else { return nil }
+        return review(TableAlteration(
+            original: SchemaDesign(tables: []), edited: SchemaDesign(tables: [placed(design)]), driver: session.config.driver
+        ), onApplied: onApplied)
+    }
+
+    /// A new table is made in the database that is listed.
+    private func placed(_ design: TableDesign) -> TableDesign {
         var design = design
         design.catalog = design.catalog ?? listedDatabase
-        let planned = try? design.plannedStatements(driver: session.config.driver, dialect: session.dialect)
-        return schemaReview(of: planned ?? [], in: design.catalog, onApplied: onApplied) { [weak self, design] in
-            await self?.applyTableDesign(design, authorization: $0)
+        return design
+    }
+
+    /// The other designers with edits that can run together with those of
+    /// `draft`: on the same database, complete, and with nothing left to
+    /// confirm.
+    func designs(beside draft: TableDesignDraft) -> [TableDesignDraft] {
+        let open = tabs.compactMap { tab -> TableDesignDraft? in
+            switch tab {
+            case .alterTable(let other): other
+            case .tool(.newTable): newTableDraft
+            default: nil
+            }
+        }
+        return open.filter { other in
+            guard other !== draft, other.hasEdits, other.design.isValid,
+                  placed(other.design).catalog == placed(draft.design).catalog else { return false }
+            return review(of: other).allowsApply(
+                acknowledging: other.acknowledgedDrops, conversions: other.acknowledgedConversions
+            )
+        }
+    }
+
+    func review(of draft: TableDesignDraft) -> AlterationReview {
+        draft.createsTable ? newTableReview(draft.design) : alterReview(original: draft.original, edited: draft.design)
+    }
+
+    private func alteration(of drafts: [TableDesignDraft]) -> TableAlteration? {
+        guard let session else { return nil }
+        return TableAlteration(
+            original: SchemaDesign(tables: drafts.filter { !$0.createsTable }.map(\.original)),
+            edited: SchemaDesign(tables: drafts.map { placed($0.design) }), driver: session.config.driver
+        )
+    }
+
+    /// What stops the edits of `drafts` from running as one change although
+    /// each could run by itself, such as tables that swap their names.
+    func blockedTogether(_ drafts: [TableDesignDraft]) -> [BlockedEdit] {
+        alteration(of: drafts)?.plan.blocked ?? []
+    }
+
+    /// One review for all of `drafts`. The first is the designer it was
+    /// opened from, which closes itself; the others are closed here.
+    func review(_ drafts: [TableDesignDraft], onApplied: @escaping @MainActor () -> Void) -> ReviewChangesSheetModel? {
+        guard let together = alteration(of: drafts) else { return nil }
+        return review(together) { [weak self] in
+            guard let self else { return }
+            for draft in drafts.dropFirst() {
+                let id = draft === newTableDraft ? WorkspaceTab.tool(.newTable).id : WorkspaceTab.alterTable(draft).id
+                if detachedTabIDs.contains(id) { closeDetachedTab(id) } else { closeTab(id: id) }
+            }
+            onApplied()
+        }
+    }
+
+    /// Another designer for a new table beside the one that is open, for
+    /// tables that refer to each other.
+    func openAnotherNewTable() {
+        openTab(.alterTable(TableDesignDraft(startOfNewTable, createsTable: true)))
+    }
+
+    /// The tables that open designers are about to create.
+    var plannedTables: [TableRef] {
+        tabs.compactMap { tab in
+            let draft: TableDesignDraft? = switch tab {
+            case .alterTable(let draft): draft.createsTable ? draft : nil
+            case .tool(.newTable): newTableDraft
+            default: nil
+            }
+            guard let design = draft?.design, !design.name.isEmpty else { return nil }
+            return TableRef(database: design.database, name: design.name, catalog: design.catalog)
         }
     }
 
@@ -3749,17 +3922,9 @@ public final class WorkspaceViewModel {
     /// `authorization` approves the statements where they were shown.
     public func applyTableDesign(_ design: TableDesign, authorization: WriteAuthorization? = nil) async -> String? {
         guard let session else { return L("No connection") }
-        var design = design
-        design.catalog = design.catalog ?? listedDatabase
-        do {
-            try await design.apply(on: session, authorization: authorization)
-            try await refreshObjects(harvestReason: .ownDDL)
-            return nil
-        } catch {
-            // The table can exist without the indexes that follow it.
-            if error is PartialApplyError { refreshSchema(harvestReason: .ownDDL) }
-            return writeFailureMessage(error)
-        }
+        return await apply(TableAlteration(
+            original: SchemaDesign(tables: []), edited: SchemaDesign(tables: [placed(design)]), driver: session.config.driver
+        ), authorization: authorization)
     }
 
     /// Opens the table referenced by a foreign key, filtered to the referenced
@@ -3890,6 +4055,18 @@ public final class WorkspaceViewModel {
         activeTabID = "editor:\(document.id.uuidString)"
         persistEditor(document)
         logWorkspaceAction("tab_opened", description: "Opened SQL tab \"\(document.title)\"")
+    }
+
+    /// An editor tab that leaves the one in front where it is, for a text
+    /// that has to outlive the sheet which is open there.
+    private func openBehind(_ text: String, title: String) {
+        let document = EditorDocument(title: title, text: text)
+        tabs.append(.editor(document))
+        ensureFocusedGroup()
+        if let place = groups.firstIndex(where: { $0.id == focusedGroupID }) {
+            groups[place].tabIDs.append(WorkspaceTab.editor(document).id)
+        }
+        persistEditor(document)
     }
 
     /// Maximum file size (1 MB) before warning user about sluggish interactive editing.

@@ -50,6 +50,11 @@ public struct ForeignKeyConstraint: Sendable, Hashable {
     /// Whether the last column pair is a PERIOD, matched by range instead of
     /// by equality (PostgreSQL 18).
     public let matchesPeriod: Bool
+    /// What the statement that makes the key says between its columns and its
+    /// actions, and after them, as SQL: `MATCH FULL`, `DEFERRABLE`. Nil for
+    /// what every key has.
+    public let match: String?
+    public let attributes: String?
 
     /// The parent of a key whose own table the account may see and whose
     /// parent it may not: SQL Server then lists the key without saying where
@@ -65,7 +70,7 @@ public struct ForeignKeyConstraint: Sendable, Hashable {
     public init(
         source: TableRef, target: TableRef, name: String? = nil, ordinal: Int, pairs: [Pair],
         onDelete: ForeignKeyAction? = nil, onDeleteColumns: [String]? = nil, onUpdate: ForeignKeyAction? = nil,
-        isEnforced: Bool?, isValidated: Bool?, matchesPeriod: Bool = false
+        isEnforced: Bool?, isValidated: Bool?, matchesPeriod: Bool = false, match: String? = nil, attributes: String? = nil
     ) {
         self.source = source
         self.target = target
@@ -78,6 +83,8 @@ public struct ForeignKeyConstraint: Sendable, Hashable {
         self.isEnforced = isEnforced
         self.isValidated = isValidated
         self.matchesPeriod = matchesPeriod
+        self.match = match
+        self.attributes = attributes
     }
 }
 

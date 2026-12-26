@@ -82,6 +82,36 @@ struct GraphToolExecutorTests {
         AIToolCall(id: "c", name: "graph_query", args: args)
     }
 
+    @Test func rulesAreThoseOfTheStore() async throws {
+        let store = try BerryStore(path: ":memory:")
+        _ = try store.applySchemaListing(
+            profileID: profile, objects: [table("orders", in: "shop"), table("items", in: "shop")], relations: [],
+            now: Date(timeIntervalSince1970: 1000)
+        )
+        let detail = SchemaDetailWrite(
+            database: "shop", name: "orders", kind: "table", fingerprint: nil, definitionHash: "h",
+            definition: #"{"columns":[],"indexes":[]}"#, columnText: "", indexText: ""
+        )
+        _ = try store.applySchemaDetails(profileID: profile, details: [detail], now: Date(), changeID: nil)
+        let json = #"{"columns":[],"constraints":[{"definition":"total > 0","kind":"check"}],"foreign_keys":[],"indexes":[]}"#
+        let rules = SchemaRulesRecord(database: "shop", name: "orders", kind: "table", rules: json)
+        try store.applySchemaRules(profileID: profile, rules: [rules], scope: nil)
+        let executor = GraphToolExecutor(reader: GraphReader(store: store), profileID: profile)
+        let read = await executor.execute(call(["op": "rules", "table": "orders"]))
+        #expect(read.resultJSON == #"[{"rules":\#(json),"rules_pending":false,"table":"shop.orders"}]"#)
+        let pending = await executor.execute(call(["op": "rules", "table": "shop.items"]))
+        #expect(pending.resultJSON == #"[{"rules_pending":true,"table":"shop.items"}]"#)
+        let missing = decode(await executor.execute(call(["op": "rules", "table": "nothing"])))
+        #expect(missing["error"] != nil)
+    }
+
+    /// The tool declares its argument as `table`.
+    @Test func theOtherOperationsTakeTheDeclaredArgument() async throws {
+        let executor = GraphToolExecutor(reader: try seededReader(), profileID: profile)
+        let result = decode(await executor.execute(call(["op": "neighbors", "table": "orders"])))
+        #expect(result["depends_on"] as? [String] == ["customers"])
+    }
+
     @Test func blastRadiusListsEverythingThatDependsOnATable() async throws {
         let executor = GraphToolExecutor(reader: try seededReader(), profileID: profile)
         let outcome = await executor.execute(call(["op": "blast_radius", "node": "customers"]))

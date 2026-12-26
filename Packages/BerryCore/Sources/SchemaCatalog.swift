@@ -129,6 +129,11 @@ public actor SchemaCatalog {
         return found
     }
 
+    /// The table as the designer edits it.
+    public func tableDesign(_ ref: TableRef) async throws -> TableDesign {
+        try await read(ref.catalog, quietly: false) { try await TableDesign.load(ref, from: $0) }
+    }
+
     /// quick-info panel — not cached (unlike `objects`/`tableDetail`
     /// via the catalog's normal flow): row count/size are meant to be
     /// refreshed on demand, not stale from the last schema load.

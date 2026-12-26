@@ -11,8 +11,12 @@ public final class TableDesignDraft {
     private(set) var original: TableDesign
     let createsTable: Bool
     var design: TableDesign
+    /// Whether the review also holds the edits of the other designers.
+    var isReviewedTogether = false
     /// Columns whose deletion was ticked, by the name they have in the table.
     var acknowledgedDrops: Set<String> = []
+    /// Columns whose conversion was ticked, by the name they get.
+    var acknowledgedConversions: Set<String> = []
 
     init(_ original: TableDesign, createsTable: Bool = false) {
         self.original = original
@@ -25,6 +29,7 @@ public final class TableDesignDraft {
         original = design
         self.design = design
         acknowledgedDrops = []
+        acknowledgedConversions = []
     }
 
     /// Whether something was entered. A row that was added and left empty is

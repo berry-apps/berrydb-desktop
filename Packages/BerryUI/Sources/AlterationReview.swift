@@ -8,10 +8,16 @@ struct AlterationReview: Equatable {
     var blocked: [BlockedEdit] = []
     /// Columns whose values are deleted, by the name they have in the table.
     var droppedColumns: [String] = []
+    /// Columns whose values are converted, by the name they get.
+    var convertedColumns: [String] = []
+    /// The table gets another name while its open grid holds edits, which are
+    /// written for the old one.
+    var unsavedGrid: String?
 
-    /// Whether Apply may run once the columns in `acknowledged` are ticked.
-    func allowsApply(acknowledging acknowledged: Set<String>) -> Bool {
-        blocked.isEmpty && acknowledged.isSuperset(of: droppedColumns)
+    /// Whether Apply may run once the columns in `acknowledged` and in
+    /// `conversions` are ticked.
+    func allowsApply(acknowledging acknowledged: Set<String>, conversions: Set<String> = []) -> Bool {
+        blocked.isEmpty && unsavedGrid == nil && acknowledged.isSuperset(of: droppedColumns) && conversions.isSuperset(of: convertedColumns)
     }
 }
 
@@ -21,7 +27,8 @@ extension AlterationReview {
             blocked: plan.blocked,
             droppedColumns: plan.changes.compactMap { change in
                 if case .dropColumn(_, let column) = change { column.name } else { nil }
-            }
+            },
+            convertedColumns: plan.convertedColumns.sorted()
         )
     }
 }
@@ -46,7 +53,9 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     case .unsupportedEngine:
         return text("This database has no statements for changing a table.")
     case .tableMoved:
-        return text("Renaming a table or moving it to another schema isn't supported here.")
+        return text("Moving a table to another schema isn't supported here.")
+    case .tableRenamed:
+        return text("Renaming a table isn't offered on libSQL: it isn't certain that the foreign keys and views of other tables would follow.")
     case .incomplete:
         return switch edit.subject {
         case .table, .column: text("A column has no name. Fill it in or remove the row.")
@@ -59,25 +68,51 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         return text("Changing whether column \"\(name)\" allows NULL isn't supported yet.")
     case .defaultChanged:
         return text("Changing the default of column \"\(name)\" isn't supported yet.")
+    case .typeMissing:
+        return text("Column \"\(name)\" needs a type.")
+    case .columnIsGenerated:
+        return text("The server computes column \"\(name)\", so its type, NULL rule and default can't be changed here.")
+    case .columnUnreadable:
+        return text("The server did not give the whole definition of column \"\(name)\", so a change could lose a part of it.")
+    case .columnHas(let attribute):
+        return text("Column \"\(name)\" can't be changed here without changing more than its definition: \(attribute).")
+    case .checkNamesColumn:
+        return text("A check of column \"\(name)\" uses its name. Apply the new name first, then the other changes.")
     case .primaryKeyChanged:
         return text("Changing the primary key (\"\(name)\") isn't supported yet.")
     case .renameCycle(let names):
         let list = names.joined(separator: ", ")
         return text("These take each other's names, which can't be done in one step here: \(list). Rename one of them to a free name first.")
+    case .indexHas(let properties):
+        let list = properties.joined(separator: ", ")
+        return properties.isEmpty
+            ? text("The server did not give the whole definition of index \"\(name)\", so building it again here could lose a part of it.")
+            : text("Index \"\(name)\" can't be built again here as it is: \(list). To go on without that, remove it and add a new one.")
     case .indexRenamed:
         return text("This database can't rename index \"\(name)\". Remove it and add an index with the new name.")
     case .usesRemovedColumn(let column):
         return switch edit.subject {
-        case .foreignKey: text("The foreign key on \"\(name)\" uses column \"\(column)\", which is being removed.")
+        case .foreignKey: text("The foreign key on \"\(name)\" uses column \"\(column)\", which is being removed. Remove the whole key too, or change its columns.")
         case .table, .column, .index: text("Index \"\(name)\" uses column \"\(column)\", which is being removed. Remove or change the index too.")
         }
     case .foreignKeyAdded:
         return text("This database can't add a foreign key to an existing table.")
     case .foreignKeyChanged:
-        return text("Changing the foreign key on \"\(name)\" isn't supported yet.")
+        return text("This database can't change the foreign key on \"\(name)\" of an existing table.")
     case .foreignKeyRemoved:
-        return text("Removing the foreign key on \"\(name)\" isn't supported yet.")
+        return text("This database can't remove the foreign key on \"\(name)\" from an existing table.")
+    case .foreignKeyUnread:
+        return text("The server did not give the name, the target or a rule of the foreign key on \"\(name)\", so it can't be changed or removed here.")
+    case .foreignKeyHas(let attribute):
+        return text("The foreign key on \"\(name)\" can't be added again as it is: \(attribute). It can be removed.")
     }
+}
+
+func unsavedGridMessage(_ table: String, bundle: Bundle = berryModuleBundle) -> String {
+    String(
+        localized: "The open tab of table \"\(table)\" has unsaved changes. Save or discard them before the table gets another name.",
+        bundle: bundle
+    )
 }
 
 /// The warnings that do not hold back a schema change, each once however many
@@ -85,9 +120,33 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
 func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = berryModuleBundle) -> [String] {
     let risks = statements.reduce(into: Set<ChangeRisk>()) { $0.formUnion($1.risks) }
     var warnings: [String] = []
+    if risks.contains(where: { if case .valuesConverted = $0 { true } else { false } }) {
+        warnings.append(String(
+            localized: "The server converts the values of a changed column and may lock the table while it does. A value that doesn't fit is refused, or on some servers cut or replaced.",
+            bundle: bundle
+        ))
+    }
+    if risks.contains(.tableRewritten) {
+        warnings.append(String(
+            localized: "The server writes the whole table again for the new type of a column. Nobody else can read or change the table until that is done.",
+            bundle: bundle
+        ))
+    }
+    if risks.contains(.tableRenamed) {
+        warnings.append(String(
+            localized: "Views, routines and applications may still use the old name of the table. They are not changed here.",
+            bundle: bundle
+        ))
+    }
+    if risks.contains(.foreignKeyGap) {
+        warnings.append(String(
+            localized: "The old foreign key is removed before the new one is added. If the server refuses the new one, the old one stays removed, and a tab then holds the statement that brings it back.",
+            bundle: bundle
+        ))
+    }
     if risks.contains(.indexRebuild) {
         warnings.append(String(
-            localized: "A changed index is dropped and built again from the columns and uniqueness shown here. Anything else it has, such as a filter, a sort order or an expression, is lost.",
+            localized: "A changed index is dropped and built again from the columns and uniqueness shown here.",
             bundle: bundle
         ))
     }

@@ -80,10 +80,12 @@ public enum MigrationPreviewAnalyzer {
             if result.nodes[parentID] == nil {
                 result.addNode(GraphNode(id: parentID, kind: .table, name: fk.referencedTable, database: parentSchema))
             }
-            result.addEdge(GraphEdge(
-                src: tableID, dst: parentID, kind: .references,
-                attrs: ["column": fk.column, "referencedColumn": fk.referencedColumn]
-            ))
+            for pair in fk.pairs {
+                result.addEdge(GraphEdge(
+                    src: tableID, dst: parentID, kind: .references,
+                    attrs: ["column": pair.column, "referencedColumn": pair.referencedColumn]
+                ))
+            }
         }
 
         return result

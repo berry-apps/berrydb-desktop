@@ -1,0 +1,113 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryDriverSQLServer
+
+@Suite("Rules of a SQL Server index from its catalog row")
+struct SQLServerIndexRulesTests {
+    @Test func theOptionsOfAnIndexAreKept() {
+        var index = SQLServerCatalog.Index(object: 1, name: "i", type: 2, isUnique: true)
+        index.columns = [.init(name: "a", isDescending: false, isIncluded: false)]
+        #expect(SQLServerIntrospector.index(index).properties == nil)
+        index.options = ["IGNORE_DUP_KEY = ON"]
+        index.hasFilter = true
+        let rules = SQLServerIntrospector.index(index)
+        #expect(rules.properties == ["IGNORE_DUP_KEY = ON"] && rules.unknown == ["filter"])
+    }
+}
+
+/// Serialized and named for the same reason as `SQLServerForeignKeyConstraintTests`.
+@Suite("Rules of a table on SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
+struct SQLServerTableRulesTests {
+    private static let database = "bd_rules"
+
+    private func ref(_ name: String) -> TableRef { TableRef(database: "dbo", name: name) }
+
+    private func connect(_ server: TestServer, as user: String? = nil, password: String? = nil) async throws -> SQLServerConnection {
+        try await SQLServerConnection(config: ConnectionConfig(
+            driver: .sqlserver, name: server.label, host: server.host, port: server.port,
+            username: user ?? server.username, password: password ?? server.password, database: user == nil ? "master" : Self.database
+        ))
+    }
+
+    private func exec(_ statements: [String], on connection: SQLServerConnection) async throws {
+        for sql in statements { for try await _ in connection.execute(sql) {} }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func everyRuleIsRead(server: TestServer) async throws {
+        let connection = try await connect(server)
+        let reader = "bd_rules_reader", password = "Rd-\(UUID().uuidString)"
+        let drops = [
+            "USE master",
+            """
+            IF DB_ID('\(Self.database)') IS NOT NULL BEGIN
+                ALTER DATABASE \(Self.database) SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                DROP DATABASE \(Self.database);
+            END
+            """,
+            "IF SUSER_ID('\(reader)') IS NOT NULL DROP LOGIN \(reader)",
+        ]
+        do {
+            try await exec(drops + [
+                "CREATE DATABASE \(Self.database)", "USE \(Self.database)",
+                "CREATE TABLE p (a int, b int, PRIMARY KEY (b, a))",
+                """
+                CREATE TABLE t (
+                    id int IDENTITY(5, 2) CONSTRAINT t_key PRIMARY KEY, x varchar(20) COLLATE Latin1_General_BIN, y int, z int,
+                    twice AS (y * 2) PERSISTED,
+                    CONSTRAINT positive CHECK (y > 0), CONSTRAINT pair UNIQUE (y, x),
+                    CONSTRAINT up FOREIGN KEY (y, z) REFERENCES p (b, a) ON DELETE CASCADE ON UPDATE SET NULL)
+                """,
+                "ALTER TABLE t NOCHECK CONSTRAINT positive",
+                "CREATE INDEX parts ON t (y DESC, z) INCLUDE (x) WHERE z > 1",
+                "EXEC sp_addextendedproperty 'MS_Description', N'it''s', 'SCHEMA', 'dbo', 'TABLE', 't', 'COLUMN', 'x'",
+                "CREATE VIEW v AS SELECT id FROM t",
+                "CREATE LOGIN \(reader) WITH PASSWORD = '\(password)'", "CREATE USER \(reader) FOR LOGIN \(reader)",
+                "GRANT SELECT ON SCHEMA::dbo TO \(reader)",
+            ], on: connection)
+            let introspector = try #require(connection.introspector as? any TableRulesReading)
+            let all = try await introspector.tableRules([ref("t"), ref("v"), ref("p"), ref("gone")])
+            #expect(Set(all.keys) == Set(["t", "v", "p"].map(ref)))
+            #expect(all[ref("v")]?.viewText?.contains("SELECT id FROM t") == true)
+
+            let table = try #require(all[ref("t")])
+            let columns = Dictionary(uniqueKeysWithValues: table.columns.map { ($0.name, $0) })
+            #expect(Set(columns.keys) == ["id", "x", "twice"])
+            #expect(columns["id"]?.identity == "IDENTITY(5, 2)")
+            #expect(columns["x"]?.collation == "Latin1_General_BIN" && columns["x"]?.comment == "it's")
+            #expect(columns["twice"]?.expression == "([y]*(2))" && columns["twice"]?.generation == .stored)
+
+            let constraints = Dictionary(uniqueKeysWithValues: table.constraints.map { ($0.name ?? "", $0) })
+            #expect(Set(constraints.keys) == ["t_key", "positive", "pair"])
+            #expect(constraints["pair"]?.columns == ["y", "x"] && constraints["t_key"]?.kind == .primaryKey)
+            #expect(constraints["positive"]?.definition == "([y]>(0))" && constraints["positive"]?.isEnforced == false)
+
+            let index = try #require(table.indexes.first { $0.name == "parts" })
+            #expect(index.method == "NONCLUSTERED" && index.included == ["x"] && index.filter == "([z]>(1))")
+            #expect(index.parts == [.init("y", options: "DESC"), .init("z")])
+
+            let key = try #require(table.foreignKeys.first)
+            #expect(key.name == "up" && key.columns == ["y", "z"] && key.referencedColumns == ["b", "a"])
+            #expect(key.onDelete == "CASCADE" && key.onUpdate == "SET NULL")
+
+            // SELECT alone shows the tables and hides the definitions.
+            let limited = try await connect(server, as: reader, password: password)
+            let hidden = try await #require(limited.introspector as? any TableRulesReading).tableRules([ref("t"), ref("v")])
+            await limited.close()
+            #expect(hidden[ref("v")]?.viewText == nil && hidden[ref("v")]?.unknown == ["view_text"])
+            let twice = hidden[ref("t")]?.columns.first { $0.name == "twice" }
+            #expect(twice?.expression == nil && twice?.unknown == ["expression"])
+            let filtered = hidden[ref("t")]?.indexes.first { $0.name == "parts" }
+            #expect(filtered?.filter == nil && filtered?.unknown == ["filter"])
+        } catch {
+            try? await exec(drops, on: connection)
+            await connection.close()
+            throw error
+        }
+        try await exec(drops, on: connection)
+        await connection.close()
+    }
+}

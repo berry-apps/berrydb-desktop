@@ -9,9 +9,10 @@ import Testing
 @Suite("Alteration review")
 struct AlterationReviewTests {
     private static let reasons: [BlockedEdit.Reason] = [
-        .unsupportedEngine, .tableMoved, .incomplete, .typeChanged, .nullabilityChanged, .defaultChanged,
-        .primaryKeyChanged, .renameCycle(["a", "b"]), .indexRenamed, .usesRemovedColumn("gone"), .foreignKeyAdded,
-        .foreignKeyChanged, .foreignKeyRemoved,
+        .unsupportedEngine, .tableMoved, .tableRenamed, .incomplete, .typeChanged, .nullabilityChanged, .defaultChanged,
+        .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas("SPARSE"), .checkNamesColumn,
+        .primaryKeyChanged, .renameCycle(["a", "b"]), .indexRenamed, .indexHas([]), .indexHas(["NULLS NOT DISTINCT"]), .usesRemovedColumn("gone"), .foreignKeyAdded,
+        .foreignKeyChanged, .foreignKeyRemoved, .foreignKeyUnread, .foreignKeyHas("PERIOD"),
     ]
 
     private func bundle(_ language: String) throws -> Bundle {
@@ -25,7 +26,7 @@ struct AlterationReviewTests {
         edited.columns[0].type = "text"
         edited.columns.append(ColumnDesign(name: "b", type: "int"))
         let review = AlterationReview(plan: TableAlteration(original: original, edited: edited, driver: .postgres).plan)
-        #expect(review.blocked.map(\.reason) == [.typeChanged])
+        #expect(review.blocked.map(\.reason) == [.columnUnreadable])
         #expect(!review.allowsApply(acknowledging: []))
     }
 
@@ -37,6 +38,18 @@ struct AlterationReviewTests {
         #expect(review.droppedColumns == ["b", "c"])
         #expect(!review.allowsApply(acknowledging: ["b"]))
         #expect(review.allowsApply(acknowledging: ["b", "c"]))
+    }
+
+    @Test func everyConvertedColumnHasToBeTicked() {
+        var original = TableDesign(name: "t", columns: [ColumnDesign(name: "a", type: "")])
+        original.take([ColumnDefinition(name: "a", type: "text", isNullable: true)])
+        var edited = original
+        edited.columns[0].type = "integer"
+        edited.columns[0].name = "b"
+        let review = AlterationReview(plan: TableAlteration(original: original, edited: edited, driver: .postgres).plan)
+        #expect(review.convertedColumns == ["b"])
+        #expect(!review.allowsApply(acknowledging: ["b"]))
+        #expect(review.allowsApply(acknowledging: [], conversions: ["b"]))
     }
 
     /// In English a missing entry reads the same as a present one, so the
@@ -62,9 +75,9 @@ struct AlterationReviewTests {
     }
 
     @Test func warnsOnceAboutEachRisk() throws {
-        let risky = PlannedStatement(sql: "x", risks: [.indexRebuild, .nonTransactional])
+        let risky = PlannedStatement(sql: "x", risks: [.indexRebuild, .nonTransactional, .valuesConverted(column: "a"), .foreignKeyGap, .tableRenamed, .tableRewritten])
         let vietnamese = alterationWarnings(for: [risky, risky], bundle: try bundle("vi"))
-        #expect(vietnamese.count == 2)
+        #expect(vietnamese.count == 6)
         #expect(Set(vietnamese).isDisjoint(with: alterationWarnings(for: [risky], bundle: try bundle("en"))))
         // A dropped column has its own checkbox.
         #expect(alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.dataLoss(column: "a")])]).isEmpty)

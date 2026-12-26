@@ -139,8 +139,7 @@ struct PostgresTransactionScopeTests {
         try await withTable(on: server) { fixture in
             let other = fixture.table + "_two"
             try await fixture.rows("CREATE TABLE \(other) (id INT PRIMARY KEY)", on: fixture.observer)
-            let detail = try await fixture.observer.connection.introspector.tableDetail(TableRef(name: other))
-            let original = TableDesign(detail: detail)
+            let original = try await TableDesign.load(TableRef(name: other), from: fixture.observer.connection.introspector)
             var edited = original
             edited.columns.append(ColumnDesign(name: "added", type: "INT"))
             try await fixture.rows("BEGIN", on: fixture.session)

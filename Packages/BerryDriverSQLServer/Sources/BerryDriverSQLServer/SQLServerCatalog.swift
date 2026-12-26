@@ -43,8 +43,15 @@ struct SQLServerCatalog: Sendable {
         var isColumnSet = false
         var computed: String?
         var isPersisted = false
+        /// Nil also for a name the server made up.
         var defaultName: String?
         var defaultValue: String?
+        /// The name of the constraint, whoever chose it.
+        var defaultConstraint: String?
+        var hasDefault = false
+        /// What ALTER COLUMN would have to repeat and this app does not
+        /// write, in the words of T-SQL.
+        var otherAttributes: [String] = []
 
         /// The server makes the value and refuses one.
         var isGenerated: Bool { computed != nil || isColumnSet || baseType == "timestamp" }
@@ -68,6 +75,7 @@ struct SQLServerCatalog: Sendable {
         /// The server made the name up.
         var isSystemNamed = false
         var filter: String?
+        var hasFilter = false
         /// `NAME = value` each.
         var options: [String] = []
         var isDisabled = false
@@ -98,6 +106,8 @@ struct SQLServerCatalog: Sendable {
         var isDisabled = false
         var isNotTrusted = false
         var isNotForReplication = false
+        /// False when the account may not see the condition.
+        var isReadable = true
     }
 
     struct UserType: Sendable {
@@ -158,6 +168,7 @@ struct SQLServerCatalog: Sendable {
     var indexes: [Index] = []
     var foreignKeys: [ForeignKey] = []
     var checks: [Check] = []
+    var unreadableChecks: [Check] = []
     var types: [UserType] = []
     var sequences: [Sequence] = []
     var synonyms: [Synonym] = []
@@ -180,17 +191,17 @@ struct SQLServerCatalog: Sendable {
 struct SQLServerCatalogReader: Sendable {
     let connection: SQLServerConnection
     let database: String?
-    /// Only what belongs to this object; nil reads the whole database.
-    var object: Int64?
+    /// Only what belongs to these objects; nil reads the whole database.
+    let objects: [Int64]?
     private let dialect = SQLServerDialect()
     /// The major version, or `Int64.max` on Azure, which has every feature
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql).
     private let version: Int64
 
-    init(connection: SQLServerConnection, database: String?, object: Int64? = nil) async throws {
+    init(connection: SQLServerConnection, database: String?, objects: [Int64]? = nil) async throws {
         self.connection = connection
         self.database = database
-        self.object = object
+        self.objects = objects
         let row = try await connection.queryAll(
             """
             SELECT CONVERT(int, SERVERPROPERTY('EngineEdition')),
@@ -205,7 +216,9 @@ struct SQLServerCatalogReader: Sendable {
         try await connection.queryAll(sql, in: database)
     }
 
-    private func only(_ column: String) -> String { object.map { "\(column) = \($0)" } ?? "1 = 1" }
+    private func only(_ column: String) -> String {
+        objects.map { "\(column) IN (\($0.map(String.init).joined(separator: ", ")))" } ?? "1 = 1"
+    }
 
     /// Objects a user made; those of `sp_MS_marksystemobject` and of
     /// replication are the server's.
@@ -221,7 +234,9 @@ struct SQLServerCatalogReader: Sendable {
         catalog.columns = try await columns(texts)
         catalog.indexes = try await indexes(texts)
         catalog.foreignKeys = try await foreignKeys()
-        catalog.checks = try await checks(texts)
+        let allChecks = try await checks(texts)
+        catalog.checks = allChecks.filter(\.isReadable)
+        catalog.unreadableChecks = allChecks.filter { !$0.isReadable }
         catalog.properties = try await properties(texts)
         return catalog
     }
@@ -302,7 +317,7 @@ struct SQLServerCatalogReader: Sendable {
     }
 
     private func objects(_ texts: [String: String]) async throws -> [SQLServerCatalog.Object] {
-        let isWritten = object != nil ? "" : unwrittenTables.map {
+        let isWritten = objects != nil ? "" : unwrittenTables.map {
             "AND NOT EXISTS (SELECT 1 FROM sys.tables s WHERE s.object_id = o.object_id AND \($0.condition))"
         }.joined(separator: "\n              ")
         return try await queryAll(
@@ -330,7 +345,12 @@ struct SQLServerCatalogReader: Sendable {
 
     /// Of tables and of table types.
     private func columns(_ texts: [String: String]) async throws -> [SQLServerCatalog.Column] {
-        try await queryAll(
+        // Both came with SQL Server 2016
+        // (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-columns-transact-sql).
+        let protection = version >= 13
+            ? "CASE WHEN c.is_masked = 1 THEN 'MASKED' END, CASE WHEN c.encryption_type IS NOT NULL THEN 'ENCRYPTED' END"
+            : "NULL, NULL"
+        return try await queryAll(
             """
             SELECT c.object_id, c.column_id, c.name, t.is_user_defined, SCHEMA_NAME(t.schema_id), t.name, b.name,
                    CONVERT(int, c.max_length), CONVERT(int, c.precision), CONVERT(int, c.scale), c.is_nullable,
@@ -340,7 +360,10 @@ struct SQLServerCatalogReader: Sendable {
                         THEN CONVERT(varchar(40), CONVERT(decimal(38, 0), i.seed_value)) + ', '
                              + CONVERT(varchar(40), CONVERT(decimal(38, 0), i.increment_value)) END,
                    i.is_not_for_replication, c.is_sparse, c.is_rowguidcol, c.is_column_set, c.is_computed, k.is_persisted,
-                   d.object_id, CASE WHEN d.is_system_named = 0 THEN d.name END
+                   d.object_id, CASE WHEN d.is_system_named = 0 THEN d.name END, d.name,
+                   CASE WHEN c.default_object_id <> 0 THEN 1 ELSE 0 END,
+                   CASE WHEN c.rule_object_id <> 0 THEN 'sp_bindrule' END, CASE WHEN c.xml_collection_id <> 0 THEN 'XML SCHEMA COLLECTION' END,
+                   CASE WHEN c.is_filestream = 1 THEN 'FILESTREAM' END, \(protection)
             FROM sys.columns c
             JOIN sys.types t ON t.user_type_id = c.user_type_id
             LEFT JOIN sys.types b ON b.user_type_id = CASE WHEN t.is_user_defined = 1 THEN t.system_type_id ELSE t.user_type_id END
@@ -362,7 +385,9 @@ struct SQLServerCatalogReader: Sendable {
                 baseType: base, isNullable: row.flag(10), collation: row.text(11), identity: row.text(12),
                 isNotForReplication: row.flag(13), isSparse: row.flag(14), isRowGUID: row.flag(15), isColumnSet: row.flag(16),
                 computed: row.flag(17) ? texts["c\(object).\(number)"] ?? "NULL" : nil, isPersisted: row.flag(18),
-                defaultName: row.text(20), defaultValue: row.integer(19).flatMap { texts["d\($0)"] }
+                defaultName: row.text(20), defaultValue: row.integer(19).flatMap { texts["d\($0)"] },
+                defaultConstraint: row.text(21), hasDefault: row.integer(22) == 1,
+                otherAttributes: (23...27).compactMap { row.text($0) }
             )
         }
     }
@@ -381,16 +406,25 @@ struct SQLServerCatalogReader: Sendable {
     }
 
     private func indexes(_ texts: [String: String]) async throws -> [SQLServerCatalog.Index] {
+        // In a query of its own: joined to the columns of the indexes, this
+        // view made the reading of 500 tables take 3.2 s instead of 0.2
+        // (SQL Server 2022).
+        let systemNamed = Set(try await queryAll(
+            """
+            SELECT k.parent_object_id, CONVERT(int, k.unique_index_id) FROM sys.key_constraints k
+            WHERE k.is_system_named = 1 AND \(only("k.parent_object_id"))
+            """
+        ).map { [$0.integer(0), $0.integer(1)] })
         let rows = try await queryAll(
             """
-            SELECT i.object_id, CONVERT(int, i.index_id), i.name, CONVERT(int, i.type), i.is_unique, RTRIM(k.type), k.is_system_named,
+            SELECT i.object_id, CONVERT(int, i.index_id), i.name, CONVERT(int, i.type), i.is_unique,
+                   CASE WHEN i.is_primary_key = 1 THEN 'PK' WHEN i.is_unique_constraint = 1 THEN 'UQ' END,
                    CONVERT(int, i.fill_factor), i.is_padded, i.ignore_dup_key, i.allow_row_locks, i.allow_page_locks, i.is_disabled,
                    (SELECT TOP (1) p.data_compression_desc FROM sys.partitions p
                     WHERE p.object_id = i.object_id AND p.index_id = i.index_id AND p.data_compression IN (1, 2, 4)),
-                   COL_NAME(c.object_id, c.column_id), c.is_descending_key, c.is_included_column
+                   COL_NAME(c.object_id, c.column_id), c.is_descending_key, c.is_included_column, i.has_filter
             FROM sys.indexes i
             JOIN sys.index_columns c ON c.object_id = i.object_id AND c.index_id = i.index_id
-            LEFT JOIN sys.key_constraints k ON k.parent_object_id = i.object_id AND k.unique_index_id = i.index_id
             WHERE i.object_id IN (\(tables)) AND i.type IN (1, 2, 5, 6, 7) AND i.is_hypothetical = 0
               AND (c.key_ordinal > 0 OR c.is_included_column = 1 OR i.type IN (5, 6))
             ORDER BY i.object_id, i.index_id, c.is_included_column, c.key_ordinal, c.index_column_id
@@ -400,22 +434,22 @@ struct SQLServerCatalogReader: Sendable {
         var last: [Int64?] = []
         for row in rows {
             guard let object = row.integer(0), let number = row.integer(1), let name = row.text(2), let type = row.integer(3),
-                  let column = row.text(14) else { continue }
+                  let column = row.text(13) else { continue }
             if last != [object, number] {
                 last = [object, number]
                 var options: [String] = []
-                if let factor = row.integer(7), factor > 0 { options.append("FILLFACTOR = \(factor)") }
-                if row.flag(8) { options.append("PAD_INDEX = ON") }
-                if row.flag(9) { options.append("IGNORE_DUP_KEY = ON") }
-                if row[10] == .bool(false) { options.append("ALLOW_ROW_LOCKS = OFF") }
-                if row[11] == .bool(false) { options.append("ALLOW_PAGE_LOCKS = OFF") }
-                if let compression = row.text(13) { options.append("DATA_COMPRESSION = \(compression)") }
+                if let factor = row.integer(6), factor > 0 { options.append("FILLFACTOR = \(factor)") }
+                if row.flag(7) { options.append("PAD_INDEX = ON") }
+                if row.flag(8) { options.append("IGNORE_DUP_KEY = ON") }
+                if row[9] == .bool(false) { options.append("ALLOW_ROW_LOCKS = OFF") }
+                if row[10] == .bool(false) { options.append("ALLOW_PAGE_LOCKS = OFF") }
+                if let compression = row.text(12) { options.append("DATA_COMPRESSION = \(compression)") }
                 indexes.append(.init(
                     object: object, name: name, type: type, isUnique: row.flag(4), constraintType: row.text(5),
-                    isSystemNamed: row.flag(6), filter: texts["i\(object).\(number)"], options: options, isDisabled: row.flag(12)
+                    isSystemNamed: systemNamed.contains(last), filter: texts["i\(object).\(number)"], hasFilter: row.flag(16), options: options, isDisabled: row.flag(11)
                 ))
             }
-            indexes[indexes.count - 1].columns.append(.init(name: column, isDescending: row.flag(15), isIncluded: row.flag(16)))
+            indexes[indexes.count - 1].columns.append(.init(name: column, isDescending: row.flag(14), isIncluded: row.flag(15)))
         }
         return indexes
     }
@@ -462,12 +496,11 @@ struct SQLServerCatalogReader: Sendable {
             FROM sys.check_constraints k WHERE \(only("k.parent_object_id")) ORDER BY k.parent_object_id, k.name
             """
         ).compactMap { row in
-            guard let id = row.integer(0), let object = row.integer(1), let name = row.text(2), let definition = texts["k\(id)"] else {
-                return nil
-            }
+            guard let id = row.integer(0), let object = row.integer(1), let name = row.text(2) else { return nil }
+            let definition = texts["k\(id)"]
             return SQLServerCatalog.Check(
-                object: object, name: name, isSystemNamed: row.flag(3), definition: definition, isDisabled: row.flag(4),
-                isNotTrusted: row.flag(5), isNotForReplication: row.flag(6)
+                object: object, name: name, isSystemNamed: row.flag(3), definition: definition ?? "", isDisabled: row.flag(4),
+                isNotTrusted: row.flag(5), isNotForReplication: row.flag(6), isReadable: definition != nil
             )
         }
     }
@@ -528,7 +561,7 @@ struct SQLServerCatalogReader: Sendable {
             """
         // sys.triggers and the constraint views have a parent; every other
         // object stands on its own.
-        let ofObject = object.map { "AND COALESCE(q.object_id, o.object_id) = \($0)" } ?? ""
+        let ofObject = "AND \(only("COALESCE(q.object_id, o.object_id)"))"
         return try await queryAll(
             """
             SELECT p.name, CONVERT(nvarchar(4000), p.value), COALESCE(q.object_id, o.object_id), NULL,
@@ -544,14 +577,14 @@ struct SQLServerCatalogReader: Sendable {
             WHERE p.class IN (1, 2, 7) \(ofObject)
             UNION ALL
             SELECT p.name, CONVERT(nvarchar(4000), p.value), NULL, NULL, SCHEMA_NAME(p.major_id), NULL, NULL, NULL, NULL
-            FROM sys.extended_properties p WHERE p.class = 3 AND \(object == nil ? "1 = 1" : "1 = 0")
+            FROM sys.extended_properties p WHERE p.class = 3 AND \(objects == nil ? "1 = 1" : "1 = 0")
             UNION ALL
             SELECT p.name, CONVERT(nvarchar(4000), p.value), NULL, p.major_id, SCHEMA_NAME(t.schema_id), 'TYPE', t.name, NULL, NULL
             FROM sys.extended_properties p JOIN sys.types t ON t.user_type_id = p.major_id
-            WHERE p.class = 6 AND \(object == nil ? "1 = 1" : "1 = 0")
+            WHERE p.class = 6 AND \(objects == nil ? "1 = 1" : "1 = 0")
             UNION ALL
             SELECT p.name, CONVERT(nvarchar(4000), p.value), NULL, NULL, NULL, NULL, NULL, NULL, NULL
-            FROM sys.extended_properties p WHERE p.class = 0 AND \(object == nil ? "1 = 1" : "1 = 0")
+            FROM sys.extended_properties p WHERE p.class = 0 AND \(objects == nil ? "1 = 1" : "1 = 0")
             """
         ).compactMap { row in
             guard let name = row.text(0) else { return nil }

@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryStore
 import Foundation
 
@@ -233,10 +234,17 @@ public struct BerryGraphQueryService: Sendable {
         public let indexes: [Index]
         public let foreignKeys: [ForeignKey]
         public let detailPending: Bool
+        /// Constraints, how the indexes are built and what the foreign keys
+        /// do, in the server's own words.
+        public let rules: TableRules?
+        /// Whether `rules` has not been read yet; nil for a listing that does
+        /// not have them.
+        public let rulesPending: Bool?
 
         public init(
             name: String, database: String?, kind: NodeKind,
-            columns: [Column] = [], indexes: [Index] = [], foreignKeys: [ForeignKey] = [], detailPending: Bool = false
+            columns: [Column] = [], indexes: [Index] = [], foreignKeys: [ForeignKey] = [], detailPending: Bool = false,
+            rules: TableRules? = nil, rulesPending: Bool? = nil
         ) {
             self.name = name
             self.database = database
@@ -245,6 +253,8 @@ public struct BerryGraphQueryService: Sendable {
             self.indexes = indexes
             self.foreignKeys = foreignKeys
             self.detailPending = detailPending
+            self.rules = rules
+            self.rulesPending = rulesPending
         }
     }
 
@@ -456,10 +466,15 @@ public struct BerryGraphQueryService: Sendable {
     /// also stops before an object whose estimated size would take it past
     /// `maxBytes`, though never below one object.
     ///
+    /// `includesRules` adds the rules to a full listing. Checks, comments and
+    /// the text of views can say more of a business than names and types, so
+    /// a caller has to ask for them.
+    ///
     /// Throws `noSnapshot` when no object of the profile was ever stored, and
     /// for a service built from closures, which has no stored schema to list.
     public func schema(
-        profileID: UUID, objectNames: [String]?, detail: SchemaDetail, offset: Int, limit: Int, maxBytes: Int
+        profileID: UUID, objectNames: [String]?, detail: SchemaDetail, offset: Int, limit: Int, maxBytes: Int,
+        includesRules: Bool = false
     ) throws -> SchemaListing {
         guard let reader else { throw QueryError.noSnapshot }
         let state = try reader.state(profileID: profileID)
@@ -468,10 +483,12 @@ public struct BerryGraphQueryService: Sendable {
         // against its byte budget.
         let page = try reader.objects(
             profileID: profileID, names: objectNames, offset: offset, limit: limit,
-            maxBytes: detail == .full ? maxBytes : .max, includeRelations: detail == .full
+            maxBytes: detail == .full ? maxBytes : .max, includeRelations: detail == .full,
+            includeRules: includesRules && detail == .full
         )
         let foreignKeys = detail == .full ? foreignKeysBySource(page.relations) : [:]
-        let objects = page.objects.map { schemaObject(for: $0, detail: detail, foreignKeys: foreignKeys) }
+        let rules = includesRules ? page.rules : nil
+        let objects = page.objects.map { schemaObject(for: $0, detail: detail, foreignKeys: foreignKeys, rules: rules) }
         return SchemaListing(
             objects: objects,
             omittedCount: max(0, page.total - (max(0, offset) + objects.count)),
@@ -498,7 +515,8 @@ public struct BerryGraphQueryService: Sendable {
     /// Columns are listed by name, as the listing has always ordered them;
     /// foreign keys keep the store's order, which is by column.
     private func schemaObject(
-        for row: SchemaObjectRecord, detail: SchemaDetail, foreignKeys: [ObjectKey: [SchemaObject.ForeignKey]]
+        for row: SchemaObjectRecord, detail: SchemaDetail, foreignKeys: [ObjectKey: [SchemaObject.ForeignKey]],
+        rules: [ObjectKey: TableRules]?
     ) -> SchemaObject {
         let kind: NodeKind = row.kind == "view" ? .view : .table
         // An overview shows no columns, so it needs only whether a definition
@@ -507,15 +525,17 @@ public struct BerryGraphQueryService: Sendable {
             return SchemaObject(name: row.name, database: row.database, kind: kind, detailPending: row.definition == nil)
         }
         guard let definition = GraphReader.definition(of: row) else {
-            return SchemaObject(name: row.name, database: row.database, kind: kind, detailPending: true)
+            return SchemaObject(name: row.name, database: row.database, kind: kind, detailPending: true, rulesPending: rules.map { _ in true })
         }
+        let own = rules?[ObjectKey(row)]
         return SchemaObject(
             name: row.name, database: row.database, kind: kind,
             columns: definition.columns.sorted { $0.name < $1.name }.map {
                 SchemaObject.Column(name: $0.name, type: $0.type, nullable: $0.nullable, primaryKey: $0.primaryKey)
             },
             indexes: definition.indexes.map { SchemaObject.Index(name: $0.name, columns: $0.columns, unique: $0.unique) },
-            foreignKeys: foreignKeys[ObjectKey(database: row.database, name: row.name)] ?? []
+            foreignKeys: foreignKeys[ObjectKey(database: row.database, name: row.name)] ?? [],
+            rules: own, rulesPending: rules.map { _ in own == nil }
         )
     }
 

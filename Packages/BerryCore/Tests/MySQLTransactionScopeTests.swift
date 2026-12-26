@@ -76,7 +76,7 @@ struct MySQLTransactionScopeTests {
         try await withTable(on: server) { fixture in
             let ref = TableRef(name: fixture.table)
             let introspector = fixture.observer.connection.introspector
-            let original = TableDesign(detail: try await introspector.tableDetail(ref))
+            let original = try await TableDesign.load(ref, from: introspector)
             var edited = original
             edited.columns.append(ColumnDesign(name: "added", type: "INT"))
             edited.columns.append(ColumnDesign(name: "broken", type: "berry_no_such_type"))

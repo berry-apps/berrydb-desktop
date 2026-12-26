@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryStore
 import Foundation
 
@@ -27,6 +28,8 @@ public struct GraphReader: Sendable {
         /// The current foreign keys whose source is one of `objects`, ordered
         /// by source and target.
         public let relations: [SchemaRelationRecord]
+        /// Those of `objects` whose rules have been read, when asked for.
+        let rules: [ObjectKey: TableRules]
         public let total: Int
         public let nextOffset: Int?
     }
@@ -75,10 +78,12 @@ public struct GraphReader: Sendable {
     /// but it always holds at least one object when any remains: a definition
     /// larger than the whole budget still makes progress, one page at a time.
     ///
-    /// With `includeRelations` false the foreign keys are neither read nor
-    /// counted in the estimate, for a listing that shows none.
+    /// With `includeRelations` or `includeRules` false the foreign keys or
+    /// the rules are neither read nor counted in the estimate, for a listing
+    /// that shows none.
     public func objects(
-        profileID: UUID, names: [String]?, offset: Int, limit: Int, maxBytes: Int, includeRelations: Bool = true
+        profileID: UUID, names: [String]?, offset: Int, limit: Int, maxBytes: Int, includeRelations: Bool = true,
+        includeRules: Bool = false
     ) throws -> ObjectPage {
         let start = max(0, offset)
         let page = try store.currentSchemaObjects(
@@ -88,10 +93,12 @@ public struct GraphReader: Sendable {
             profileID: profileID, sources: page.rows.map { (database: $0.database, name: $0.name) }
         ) : []
         let bySource = Dictionary(grouping: relations) { ObjectKey(database: $0.srcDatabase, name: $0.srcName) }
+        let rules = includeRules ? try storedRules(profileID: profileID, names: page.rows.map(\.name)) : [:]
         var objects: [SchemaObjectRecord] = []
         var bytes = 0
         for row in page.rows {
             let size = Self.estimatedSize(of: row, foreignKeys: bySource[ObjectKey(row)] ?? [])
+                + (rules[ObjectKey(row)]?.size ?? 0)
             if !objects.isEmpty, bytes + size > maxBytes { break }
             objects.append(row)
             bytes += size
@@ -101,8 +108,30 @@ public struct GraphReader: Sendable {
         return ObjectPage(
             objects: objects,
             relations: relations.filter { kept.contains(ObjectKey(database: $0.srcDatabase, name: $0.srcName)) },
-            total: page.total, nextOffset: next < page.total ? next : nil
+            rules: rules.mapValues(\.rules).filter { kept.contains($0.key) }, total: page.total, nextOffset: next < page.total ? next : nil
         )
+    }
+
+    /// Rules that do not decode count as not read, like a definition.
+    private func storedRules(profileID: UUID, names: [String]?) throws -> [ObjectKey: (rules: TableRules, size: Int)] {
+        var result: [ObjectKey: (rules: TableRules, size: Int)] = [:]
+        for record in try store.schemaRules(profileID: profileID, names: names) {
+            guard let rules = TableRules(json: record.rules) else { continue }
+            result[ObjectKey(database: record.database, name: record.name)] = (rules, record.rules.utf8.count)
+        }
+        return result
+    }
+
+    /// The rules of every current table and view, by namespace and name.
+    public func rules(profileID: UUID) throws -> [(ref: TableRef, rules: TableRules)] {
+        try storedRules(profileID: profileID, names: nil).map { key, entry in
+            (TableRef(database: key.database, name: key.name), entry.rules)
+        }
+    }
+
+    /// The rules of one table or view, nil when they have not been read.
+    public func rules(profileID: UUID, of ref: TableRef) throws -> TableRules? {
+        try storedRules(profileID: profileID, names: [ref.name])[ObjectKey(database: ref.database, name: ref.name)]?.rules
     }
 
     /// What one object adds to a full listing, estimated high: its definition
@@ -113,7 +142,8 @@ public struct GraphReader: Sendable {
     /// definition's JSON holds every column and index field the listing
     /// serialises and the column defaults besides, so the estimate does not
     /// fall below the compact JSON the MCP layer writes, even for a pending
-    /// row that is little more than its names.
+    /// row that is little more than its names. The rules are added by their
+    /// own text, which the listing holds as it is.
     static func estimatedSize(of row: SchemaObjectRecord, foreignKeys: [SchemaRelationRecord]) -> Int {
         var keys = 0
         for key in foreignKeys {

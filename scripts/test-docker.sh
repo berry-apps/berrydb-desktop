@@ -124,6 +124,10 @@ CSV import over existing rows, MySQL and MariaDB
 CSV import over existing rows, PostgreSQL
 CSV import over existing rows, SQL Server
 CSV import over existing rows, libSQL
+Change of a column on MySQL
+Change of a column on Postgres
+Change of a column on SQL Server
+Designer review on MySQL
 Diagram loading on libSQL
 Diagram loading on MySQL and MariaDB
 Diagram loading on Postgres
@@ -218,6 +222,9 @@ Redis driver conformance
 Row limit on MySQL
 Row limit on Postgres
 Row limit on SQL Server
+Rules of a table on MySQL and MariaDB
+Rules of a table on Postgres
+Rules of a table on SQL Server
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server app transactions
