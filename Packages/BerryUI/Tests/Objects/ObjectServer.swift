@@ -29,11 +29,15 @@ final class ObjectServer: @unchecked Sendable {
     private var failures: [Question: any Error] = [:]
     private var silent: Set<Question> = []
     private var held: [CheckedContinuation<Void, Never>] = []
+    private var refusals = 0
 
     var asked: [Question] { lock.withLock { questions } }
 
     /// Those that were asked on the connection of the open transaction.
     var askedInTransaction: [Question] { lock.withLock { inTransaction } }
+
+    /// How often a count was begun that nobody asked for, and refused.
+    var refusedCounts: Int { lock.withLock { refusals } }
 
     var isTransactionOpen: Bool { lock.withLock { answers.isTransactionOpen } }
 
@@ -76,7 +80,10 @@ final class ObjectServer: @unchecked Sendable {
     }
 
     private func count(_ access: ObjectReader.Access, isAsked: Bool) async throws -> TableStats {
-        if let refusal = lock.withLock({ answers.countRefusal }), !isAsked { throw refusal }
+        if let refusal = lock.withLock({ answers.countRefusal }), !isAsked {
+            lock.withLock { refusals += 1 }
+            throw refusal
+        }
         return try await ask(.stats, access).stats
     }
 

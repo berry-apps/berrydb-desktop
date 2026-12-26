@@ -70,13 +70,19 @@ enum ObjectText {
     /// SQLite and libSQL keep no estimate, so BerryDB counts there.
     static func countsRows(_ driver: DriverID) -> Bool { driver == .sqlite || driver == .libsql }
 
+    /// Whether the numbers are read without a request. libSQL has only the
+    /// count, for which the server reads every row. Turso, which hosts it,
+    /// charges by rows read, also for a count
+    /// (https://docs.turso.tech/help/usage-and-billing).
+    static func countsByItself(_ driver: DriverID) -> Bool { driver != .libsql }
+
     /// - Parameter holdsUpStatements: whether the rows are counted on the
     ///   connection of the person's statements.
     static func countHelp(on driver: DriverID, holdsUpStatements: Bool = false) -> String {
         if holdsUpStatements { return L("Counts for as long as it takes. Your own statements wait until it ends or is stopped.") }
         return driver == .sqlite
             ? L("Counts for as long as it takes. In a file that is not in write-ahead mode, a change waits for the count, and can fail when that takes more than three seconds.")
-            : L("Counts for as long as it takes")
+            : L("Counts for as long as it takes. The server reads the whole table for this, which can cost money.")
     }
 
     /// The facts of a table or view, in the order they are shown. Each has
@@ -166,6 +172,7 @@ enum ObjectText {
     private static func reason(for uncounted: ObjectTabState.Uncounted) -> String {
         switch uncounted {
         case .onlyWhenAsked: L("Not counted, because your own statements would have to wait")
+        case .readsWholeTable: L("Not counted, because the server would read the whole table")
         case .tookTooLong: L("Not counted, because it takes more than a second")
         case .stopped: L("The count was stopped")
         }

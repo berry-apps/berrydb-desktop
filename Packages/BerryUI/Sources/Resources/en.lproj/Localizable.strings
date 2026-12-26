@@ -971,8 +971,9 @@
 "Stop Counting" = "Stop Counting";
 "Counts for as long as it takes. In a file that is not in write-ahead mode, a change waits for the count, and can fail when that takes more than three seconds." = "Counts for as long as it takes. In a file that is not in write-ahead mode, a change waits for the count, and can fail when that takes more than three seconds.";
 "Counts for as long as it takes. Your own statements wait until it ends or is stopped." = "Counts for as long as it takes. Your own statements wait until it ends or is stopped.";
-"Counts for as long as it takes" = "Counts for as long as it takes";
+"Counts for as long as it takes. The server reads the whole table for this, which can cost money." = "Counts for as long as it takes. The server reads the whole table for this, which can cost money.";
 "Not counted, because your own statements would have to wait" = "Not counted, because your own statements would have to wait";
+"Not counted, because the server would read the whole table" = "Not counted, because the server would read the whole table";
 "Not counted, because it takes more than a second" = "Not counted, because it takes more than a second";
 "The count was stopped" = "The count was stopped";
 "Read when the rows are counted" = "Read when the rows are counted";

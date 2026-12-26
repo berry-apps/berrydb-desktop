@@ -72,6 +72,10 @@ struct ObjectTabPictures {
         sqlite.change { $0.stats = TableStats(estimatedRowCount: 1_204, sizeBytes: nil, engine: nil, comment: nil) }
         try await write("object-sqlite", await makeState(of: ObjectSamples.object(schema: nil), driver: .sqlite, database: "shop.sqlite", sqlite))
 
+        let libsql = ObjectServer()
+        libsql.change { $0.stats = TableStats(estimatedRowCount: 1_204, sizeBytes: nil, engine: "libSQL", comment: nil) }
+        try await write("object-libsql", await makeState(of: ObjectSamples.object(schema: nil), driver: .libsql, database: "shop", libsql))
+
         let dynamo = ObjectServer()
         dynamo.change {
             $0.detail = ObjectSamples.detail("orders", schema: nil, [ObjectSamples.column("customer", "S", isKey: true), ObjectSamples.column("placed_at", "N", isKey: true)])

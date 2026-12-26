@@ -380,6 +380,59 @@ struct ObjectTabStateTests {
         #expect(try rows().mark == .measured)
     }
 
+    /// Hosted libSQL can charge for every row that is read.
+    @Test func libSQLCountsOnlyWhenAsked() async throws {
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object(schema: nil), driver: .libsql, server)
+        state.show(.overview)
+        #expect(!state.isCounting)
+        await state.waitUntilRead()
+        state.read()
+        await state.waitUntilRead()
+        state.schemaWasListed(.listed)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(!server.asked.contains(.stats))
+        let rows = try #require(
+            ObjectText.facts(of: state.object, on: .libsql, state.stats, isRead: state.readsStats, uncounted: state.uncounted).first
+        )
+        #expect(rows.mark == .notChecked)
+        #expect(rows.action == .count)
+        #expect(rows.note == "Not counted, because the server would read the whole table")
+
+        state.countRows()
+        await state.waitUntilRead()
+        #expect(state.stats.value?.estimatedRowCount == 1_284_000)
+        // Reload reads the rest and keeps the number with its time.
+        state.read()
+        await state.waitUntilRead()
+        #expect(server.asked.count { $0 == .stats } == 1)
+        #expect(state.stats.value != nil)
+    }
+
+    /// The schema is listed again after each statement that changes it.
+    @Test func aCountThatTookTooLongIsNotBegunAgain() async {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        server.change { $0.countRefusal = .countTookTooLong }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(server.refusedCounts == 1)
+        state.schemaWasListed(.listed)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(server.refusedCounts == 1)
+        #expect(state.uncounted == .tookTooLong)
+
+        // Another connection can be had by now.
+        server.change { $0.countRefusal = .countsOnlyWhenAsked }
+        state.read()
+        await state.waitUntilRead()
+        server.change { $0.countRefusal = nil }
+        state.schemaWasListed(.listed)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(state.stats.value != nil)
+    }
+
     @Test func aCountCanBeStopped() async throws {
         let server = ObjectServer(), state = makeState(driver: .sqlite, server)
         server.ignore([.stats])

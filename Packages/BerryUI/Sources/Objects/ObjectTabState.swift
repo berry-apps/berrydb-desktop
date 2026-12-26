@@ -73,6 +73,8 @@ public final class ObjectTabState {
     enum Uncounted: Equatable {
         /// The count would hold up the person's own statements.
         case onlyWhenAsked
+        /// The server would read the whole table, which can cost money.
+        case readsWholeTable
         case tookTooLong
         case stopped
     }
@@ -160,6 +162,7 @@ public final class ObjectTabState {
         self.now = now
         self.typedIn = typedIn
         self.section = object.kind.isRelational ? section : .definition
+        if !ObjectText.countsByItself(driver) { uncounted = .readsWholeTable }
     }
 
     /// A routine or a trigger has no columns, keys or rows to show.
@@ -266,8 +269,10 @@ public final class ObjectTabState {
         guard waiting == nil, !isGone else { return }
         let isOutdated = outdated.remove(section) != nil
         guard isOutdated || !(hasContent || isReading) else { return }
-        // The rows are not counted again for a change of the structure.
-        start(.apart, withStats: !isOutdated || stats.value == nil || !ObjectText.countsRows(driver))
+        // The rows are not counted again for a change of the structure, nor
+        // is a count begun again that took too long or was stopped.
+        let isCountSettled = stats.value != nil || uncounted == .tookTooLong || uncounted == .stopped
+        start(.apart, withStats: !isOutdated || !isCountSettled || !ObjectText.countsRows(driver))
     }
 
     /// Reads the shown section again, because somebody asked for it. What it
@@ -280,7 +285,7 @@ public final class ObjectTabState {
     }
 
     private func start(_ access: ObjectReader.Access, withStats: Bool) {
-        let section = section, withStats = withStats && readsStats
+        let section = section, withStats = withStats && readsStats && ObjectText.countsByItself(driver)
         outdated.remove(section)
         // Noted before the answer: the transaction can end while the server
         // still reads what was there before.
