@@ -69,7 +69,7 @@ struct DiagramPictures {
             let state = try await diagram(of: "orders", in: vm)
             let edits = vm.plannedSchema(in: state.subject.catalog)
             func id(_ name: String) -> DiagramNodeID { DiagramNodeID(TableRef(name: name)) }
-            func write(_ name: String, size: CGSize = CGSize(width: 1100, height: 620)) async throws {
+            @MainActor func write(_ name: String, size: CGSize = CGSize(width: 1100, height: 620)) async throws {
                 state.show(vm.plan(for: state))
                 try await ViewSnapshot.write(name, size: size, settle: .milliseconds(700), WorkspaceDiagramTab(viewModel: vm, state: state))
             }
