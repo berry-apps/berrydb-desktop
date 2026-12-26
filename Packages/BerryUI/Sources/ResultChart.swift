@@ -364,7 +364,8 @@ private struct Builder {
         if drawn.contains(where: { $0.position.truncatingRemainder(dividingBy: 86_400) != 0 }) {
             time = time.dateTimeSeparator(.space).time(includingFractionalSeconds: false)
         }
-        let isUnjoined = foldedSeriesCount > 0 && request.kind == .line && request.combine == .none
+        var unjoinedSeries: Int?
+        if foldedSeriesCount > 0, request.kind == .line, request.combine == .none { unjoinedSeries = seriesNames.count - 1 }
         let points = drawn.map { sample in
             var label = rows[sample.row][request.x].displayString ?? ""
             if scale == .date, request.kind == .bar, label.count > 10 {
@@ -378,7 +379,7 @@ private struct Builder {
             scale: scale, series: request.split == nil ? [] : seriesNames, points: points,
             categories: points.map(\.label).filter { seen.insert($0).inserted }, pointCount: samples.count,
             valueRange: values.min().flatMap { lowest in values.max().map { lowest ... $0 } }, rowCount: rows.count,
-            rowsLeftOut: leftOut, foldedSeriesCount: foldedSeriesCount, unjoinedSeries: isUnjoined ? seriesNames.count - 1 : nil
+            rowsLeftOut: leftOut, foldedSeriesCount: foldedSeriesCount, unjoinedSeries: unjoinedSeries
         )
     }
 
