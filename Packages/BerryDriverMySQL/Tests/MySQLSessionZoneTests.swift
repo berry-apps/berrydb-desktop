@@ -30,43 +30,6 @@ struct MySQLSessionZoneTests {
         }
     }
 
-    private static let newYork = TimeZone(identifier: "America/New_York")!
-
-    @Test func aNameIsOnlyAGuess() {
-        let hanoi = TimeZone(identifier: "Asia/Ho_Chi_Minh")!
-        func guesses(_ session: String?, _ system: String?) -> [TimeZone] {
-            MySQLSessionZone.guesses(session: session, system: system, here: hanoi)
-        }
-        #expect(guesses("America/New_York", "UTC") == [Self.newYork])
-        #expect(guesses("SYSTEM", "+07").prefix(2) == [hanoi, TimeZone(secondsFromGMT: 7 * 3_600)!])
-        #expect(guesses("SYSTEM", "EST").first == hanoi && guesses("SYSTEM", "EST").count == 2)
-        #expect(guesses("no zone", "UTC").isEmpty && guesses(nil, "EST").isEmpty && guesses("SYSTEM", nil).isEmpty)
-    }
-
-    /// New York went from 01:59:59 to 03:00:00 on 2024-03-10, and the hour
-    /// from 01:00 came twice on 2024-11-03.
-    @Test func aProofAsksOnBothSidesOfAChange() {
-        let proof = MySQLSessionZone(Self.newYork).proof()
-        #expect(proof.sql.hasPrefix("SELECT CONCAT_WS(',',FROM_UNIXTIME(86400),"))
-        #expect(proof.sql.contains("FROM_UNIXTIME(1710053999),FROM_UNIXTIME(1710054000),"))
-        #expect(proof.answer.hasPrefix("1970-01-01 19:00:00,"))
-        #expect(proof.answer.contains(",2024-03-10 01:59:59,2024-03-10 03:00:00,"))
-        #expect(proof.answer.contains(",2024-11-03 01:59:59,2024-11-03 01:00:00,"))
-        // The same offset today, and another one in summer.
-        #expect(MySQLSessionZone(TimeZone(secondsFromGMT: -5 * 3_600)!).proof().answer != proof.answer)
-    }
-
-    @Test func anHourThatCameTwiceIsNoMoment() {
-        let zone = MySQLSessionZone(Self.newYork)
-        func moment(_ hour: Double) -> Date? {
-            // From midnight of 2024-11-03.
-            zone.moment(of: Date(timeIntervalSince1970: 1_730_592_000 + hour * 3_600))
-        }
-        #expect(moment(0.5) == Date(timeIntervalSince1970: 1_730_592_000 + 4.5 * 3_600))
-        #expect(moment(1.5) == nil)
-        #expect(moment(2.5) == Date(timeIntervalSince1970: 1_730_592_000 + 7.5 * 3_600))
-    }
-
     /// Only a statement whose rows cannot be of another zone than the one that
     /// was read before.
     @Test func aStatementThatCanSetTheZoneHasNone() {

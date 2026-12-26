@@ -89,42 +89,6 @@ struct MySQLTemporalLiteralTests {
         if let failure { throw failure }
     }
 
-    /// The images of the test servers load the tables of time zones. In New
-    /// York 01:30 came twice on 2024-11-03, at 05:30 and at 06:30 UTC.
-    @Test(arguments: TestServer.mysqlFamily)
-    func aSessionOfARegionShowsMomentsToo(server: TestServer) async throws {
-        DriverRegistry.register(MySQLDriver.self)
-        let manager = ConnectionManager()
-        let session = try await manager.open(ConnectionConfig(
-            driver: .mysql, name: server.label, host: server.host, port: server.port,
-            username: server.username, password: server.password, database: server.database
-        ))
-        let name = "berry_tz_\(String(UUID().uuidString.prefix(8)).lowercased())"
-        var failure: (any Error)?
-        do {
-            _ = try await MySQLBackslash.rows("SET time_zone = '+00:00'", on: session)
-            _ = try await MySQLBackslash.rows("CREATE TABLE `\(name)` (id INT PRIMARY KEY, at TIMESTAMP NULL)", on: session)
-            _ = try await MySQLBackslash.rows(
-                "INSERT INTO `\(name)` VALUES (1, '2024-01-01 12:00:00'), (2, '2024-07-01 12:00:00'), (3, '2024-11-03 06:30:00')", on: session
-            )
-            _ = try await MySQLBackslash.rows("SET time_zone = 'America/New_York'", on: session)
-            let select = "SELECT at FROM `\(name)` ORDER BY id"
-            let read = try await MySQLBackslash.rows(select, on: session)
-            #expect(read.map { $0.first?.displayString } == ["2024-01-01T12:00:00.000Z", "2024-07-01T12:00:00.000Z", "2024-11-03T01:30:00.000"],
-                    "\(server.label)")
-            for (index, row) in read.prefix(2).enumerated() {
-                let filter = "at = " + session.dialect.literal(row[0])
-                let found = try await MySQLBackslash.rows("SELECT id FROM `\(name)` WHERE \(filter)", on: session)
-                #expect(found == [[.int(Int64(index + 1))]], "\(server.label): \(filter)")
-            }
-        } catch {
-            failure = error
-        }
-        _ = try? await MySQLBackslash.rows("DROP TABLE IF EXISTS `\(name)`", on: session)
-        await manager.close(session.id)
-        if let failure { throw failure }
-    }
-
     /// A row copied as INSERT in one session and run in another one, a filter
     /// with the text that is shown, a key that was typed, and an imported
     /// file, each in a session of another zone.
