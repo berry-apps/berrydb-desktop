@@ -24,7 +24,10 @@ struct WindowFitTests {
     private static let day = Date(timeIntervalSince1970: 1_797_000_000)
 
     /// What lies outside the window, under its toolbar or over another pane.
-    private func misfits(in window: NSWindow) -> [String] {
+    /// - Parameter hasOnlyColumns: what is shown between the sidebar and the
+    ///   assistant has no tabs and no split view, so that every split view is
+    ///   one of these columns.
+    private func misfits(in window: NSWindow, hasOnlyColumns: Bool = false) -> [String] {
         guard let root = window.contentView else { return ["no content"] }
         let whole = root.convert(root.bounds, to: nil).insetBy(dx: -1, dy: -1)
         let free = window.contentLayoutRect.insetBy(dx: -1, dy: -1)
@@ -41,7 +44,7 @@ struct WindowFitTests {
             // under the toolbar, and their parts keep clear of it themselves.
             let isSplit = view is NSSplitView
             if isSplit {
-                let isOutside = !isInsideSplit || holdsTabs(view), room = isOutside ? whole : free
+                let isOutside = !isInsideSplit || hasOnlyColumns || holdsTabs(view), room = isOutside ? whole : free
                 if !room.contains(frame) {
                     found.append("\(isOutside ? "the window's columns" : "a split view") at \(text(frame)) in \(text(room))")
                 }
@@ -81,10 +84,10 @@ struct WindowFitTests {
         if still < 5 { Issue.record("the window never got still") }
     }
 
-    private func expectFit(_ name: String, _ window: NSWindow) async throws {
+    private func expectFit(_ name: String, _ window: NSWindow, hasOnlyColumns: Bool = false) async throws {
         try await settle(window)
         try save(name, window)
-        let found = misfits(in: window)
+        let found = misfits(in: window, hasOnlyColumns: hasOnlyColumns)
         #expect(found.isEmpty, "\(name): \(found.joined(separator: "; "))")
         #expect(window.contentLayoutRect.size == WorkspaceView.minimumSize)
         // Nor does a part that needs more keep the window from getting small.
@@ -378,7 +381,10 @@ struct WindowFitTests {
         vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
         let (_, window) = try WorkspacePanes.openSmallestWindow(vm, showsAIPanel: showsAssistant)
         defer { close(window) }
-        try await expectFit("redis-\(showsAssistant)", window)
+        for part in [KeyValueWorkspace.Part.keys, .console, .server] {
+            try #require(vm.keyWorkspace).part = part
+            try await expectFit("redis-\(part)-\(showsAssistant)", window, hasOnlyColumns: part != .keys)
+        }
     }
 
     // MARK: A tab in a window of its own
