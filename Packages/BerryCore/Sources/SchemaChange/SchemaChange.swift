@@ -146,23 +146,30 @@ public enum SchemaChange: Sendable, Hashable {
 }
 
 extension SchemaChange {
-    /// A key to add, by the names its tables and columns have after `change`;
-    /// any other change as it is.
-    func renamed(by change: SchemaChange) -> SchemaChange {
-        guard case .addForeignKey(let table, var key) = self else { return self }
-        let isParent = change.table == TableRef(database: key.referencedSchema ?? table.database, name: key.referencedTable)
-        let names: (from: String, to: String)
-        switch change {
-        case .renameTable(_, let name):
-            if isParent { key.referencedTable = name }
-            return .addForeignKey(change.table == table ? TableRef(database: table.database, name: name) : table, key)
-        case .renameColumn(_, let from, let to): names = (from, to)
-        case .alterColumn(_, let from, let to): names = (from.name, to.name)
-        default: return self
-        }
-        for place in key.pairs.indices {
-            if change.table == table, key.pairs[place].column == names.from { key.pairs[place].column = names.to }
-            if isParent, key.pairs[place].referencedColumn == names.from { key.pairs[place].referencedColumn = names.to }
+    /// A key to add, by the names its tables and columns have after a
+    /// statement that makes `changes`; any other change as it is. MySQL swaps
+    /// two names in one statement, so the columns are looked up by the names
+    /// they have before it.
+    func renamed(by changes: [SchemaChange]) -> SchemaChange {
+        guard case .addForeignKey(var table, var key) = self else { return self }
+        let pairs = key.pairs
+        for change in changes {
+            let isParent = change.table == TableRef(database: key.referencedSchema ?? table.database, name: key.referencedTable)
+            let isOwn = change.table == table
+            let names: (from: String, to: String)
+            switch change {
+            case .renameTable(_, let name):
+                if isParent { key.referencedTable = name }
+                if isOwn { table = TableRef(database: table.database, name: name) }
+                continue
+            case .renameColumn(_, let from, let to): names = (from, to)
+            case .alterColumn(_, let from, let to): names = (from.name, to.name)
+            default: continue
+            }
+            for (place, pair) in pairs.enumerated() {
+                if isOwn, pair.column == names.from { key.pairs[place].column = names.to }
+                if isParent, pair.referencedColumn == names.from { key.pairs[place].referencedColumn = names.to }
+            }
         }
         return .addForeignKey(table, key)
     }
@@ -175,6 +182,8 @@ public enum ChangeRisk: Sendable, Hashable {
     /// The values of the column are converted to another type, or to one
     /// that is not NULL.
     case valuesConverted(column: String)
+    /// Every value is kept, and the server writes the whole table again.
+    case tableRewritten
     /// Views, routines and applications can still use the old name.
     case tableRenamed
     /// The old key is gone before the new one is there, and stays gone when

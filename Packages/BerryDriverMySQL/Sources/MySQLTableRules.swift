@@ -60,6 +60,35 @@ extension MySQLIntrospector: TableRulesReading {
         return result
     }
 
+    /// From SHOW CREATE TABLE: `information_schema` has the comment of an
+    /// index and not its KEY_BLOCK_SIZE or ENGINE_ATTRIBUTE.
+    public func indexProperties(of table: TableRef) async throws -> [String: [String]]? {
+        let object = SchemaObject(kind: .table, name: table.name, database: table.database ?? defaultDatabase)
+        return CreateTableText(try await ddl(of: object), quotesNames: true).map(Self.indexProperties)
+    }
+
+    /// What follows the columns of each index, but for the usual USING BTREE.
+    static func indexProperties(in table: CreateTableText) -> [String: [String]] {
+        var properties: [String: [String]] = [:]
+        for case .other(_, let keyword, let text) in table.items where ["KEY", "UNIQUE", "PRIMARY"].contains(keyword) {
+            let tokens = CatalogToken.all(in: text)
+            guard let open = tokens.firstIndex(where: { $0.text == "(" }) else { continue }
+            var depth = 0
+            let close = tokens[open...].firstIndex { token in
+                if token.text == "(" { depth += 1 }
+                if token.text == ")" { depth -= 1 }
+                return depth == 0
+            }
+            var rest = tokens[((close ?? open) + 1)...]
+            if rest.first?.isWord("USING") == true, rest.dropFirst().first?.isWord("BTREE") == true { rest = rest.dropFirst(2) }
+            guard !rest.isEmpty else { continue }
+            // MySQL writes `/*!80000 INVISIBLE */`.
+            let words = rest.sourceText.replacingOccurrences(of: #"/\*!\d* ?| ?\*/"#, with: "", options: .regularExpression)
+            properties[tokens[..<open].last { $0.kind == .quotedName }?.name ?? "PRIMARY"] = [words]
+        }
+        return properties
+    }
+
     private static func table(_ row: [BerryValue]) -> String? {
         guard let schema = row.text(0), let name = row.text(1) else { return nil }
         return TableRef(database: schema, name: name).spelledOut

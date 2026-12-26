@@ -83,8 +83,11 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     case .renameCycle(let names):
         let list = names.joined(separator: ", ")
         return text("These take each other's names, which can't be done in one step here: \(list). Rename one of them to a free name first.")
-    case .indexHasMore:
-        return text("Index \"\(name)\" has more than its columns, such as a filter, a sort order or an expression, or it couldn't be read. Building it again here would lose that.")
+    case .indexHas(let properties):
+        let list = properties.joined(separator: ", ")
+        return properties.isEmpty
+            ? text("The server did not give the whole definition of index \"\(name)\", so building it again here could lose a part of it.")
+            : text("Index \"\(name)\" can't be built again here as it is: \(list). To go on without that, remove it and add a new one.")
     case .indexRenamed:
         return text("This database can't rename index \"\(name)\". Remove it and add an index with the new name.")
     case .usesRemovedColumn(let column):
@@ -123,6 +126,12 @@ func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = ber
             bundle: bundle
         ))
     }
+    if risks.contains(.tableRewritten) {
+        warnings.append(String(
+            localized: "The server writes the whole table again for the new type of a column. Nobody else can read or change the table until that is done.",
+            bundle: bundle
+        ))
+    }
     if risks.contains(.tableRenamed) {
         warnings.append(String(
             localized: "Views, routines and applications may still use the old name of the table. They are not changed here.",
@@ -131,13 +140,13 @@ func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = ber
     }
     if risks.contains(.foreignKeyGap) {
         warnings.append(String(
-            localized: "The old foreign key is removed before the new one is added. If the server refuses the new one, the old one stays removed, and the message then holds the statement that brings it back.",
+            localized: "The old foreign key is removed before the new one is added. If the server refuses the new one, the old one stays removed, and a tab then holds the statement that brings it back.",
             bundle: bundle
         ))
     }
     if risks.contains(.indexRebuild) {
         warnings.append(String(
-            localized: "A changed index is dropped and built again from the columns and uniqueness shown here. A comment or storage setting it has is lost.",
+            localized: "A changed index is dropped and built again from the columns and uniqueness shown here.",
             bundle: bundle
         ))
     }

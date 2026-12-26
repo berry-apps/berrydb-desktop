@@ -22,6 +22,9 @@ public struct ColumnDefinition: Sendable, Hashable {
     public var defaultValue: String?
     /// Only when it is not the usual one of the type or the database.
     public var collation: String?
+    /// PostgreSQL: the `SET STORAGE` and `SET COMPRESSION` that differ from
+    /// what the type has.
+    public var settings: [String] = []
     /// The constraint that holds the default on SQL Server.
     public var defaultConstraint: String?
     public var isDefaultNamedByServer = false

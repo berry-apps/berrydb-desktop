@@ -87,6 +87,7 @@ struct TableRulesText: Equatable {
         var text = [index.isUnique ? "UNIQUE" : nil, index.method, list(parts)].compactMap { $0 }.joined(separator: " ")
         if let included = index.included { text += " INCLUDE \(list(included))" }
         if let filter = index.filter { text += " WHERE \(filter)" }
+        if let properties = index.properties { text += " " + properties.joined(separator: ", ") }
         return (index.name, text, (index.isValid == false ? [L("Not used by the server")] : []) + unknown(index.unknown))
     }
 

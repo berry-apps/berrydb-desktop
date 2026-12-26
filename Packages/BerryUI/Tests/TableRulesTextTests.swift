@@ -26,6 +26,7 @@ struct TableRulesTextTests {
         ])
         open.included = ["total"]
         open.filter = "(closed_at IS NULL)"
+        open.properties = ["NULLS NOT DISTINCT"]
         var old = TableRules.Index(name: "orders_old", method: "gin", isUnique: false, parts: [.init("tags")])
         old.isValid = false
         let key = ForeignKeyConstraint(
@@ -56,7 +57,7 @@ struct TableRulesTextTests {
             "orders_customer_fkey|(region, customer_id) → shop.customers (region, id) ON DELETE CASCADE ON UPDATE NO ACTION|",
         ])
         #expect(lines("Indexes", text) == [
-            "orders_open|UNIQUE btree (lower(note), created_at DESC) INCLUDE (total) WHERE (closed_at IS NULL)|",
+            "orders_open|UNIQUE btree (lower(note), created_at DESC) INCLUDE (total) WHERE (closed_at IS NULL) NULLS NOT DISTINCT|",
             "orders_old|gin (tags)|\(L("Not used by the server"))",
         ])
         #expect(lines("Column details", text) == [

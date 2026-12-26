@@ -36,20 +36,12 @@ struct ForeignKeyChangeTests {
         ])
     }
 
-    private func dialect(of driver: DriverID) -> any SQLDialect {
-        switch driver {
-        case .mysql: MySQLDialect()
-        case .sqlserver: SQLServerDialect()
-        default: PostgresDialect()
-        }
-    }
-
     private func statements(_ driver: DriverID, _ original: TableDesign, _ edit: (inout TableDesign) -> Void) throws -> [PlannedStatement] {
         var edited = original
         edit(&edited)
         let plan = DesignEditDiff.plan(original: original, edited: edited, driver: driver)
         #expect(plan.blocked.isEmpty)
-        return try #require(driver.schemaChangeEmitter).statements(for: plan, dialect: dialect(of: driver))
+        return try #require(driver.schemaChangeEmitter).statements(for: plan, dialect: driver.testDialect)
     }
 
     private func reasons(_ original: TableDesign, _ edit: (inout TableDesign) -> Void) -> [BlockedEdit.Reason] {
@@ -61,7 +53,7 @@ struct ForeignKeyChangeTests {
     /// The other key between the same two tables is not touched.
     @Test(arguments: engines)
     func aChangedKeyIsAddedAgainUnderItsName(driver: DriverID) throws {
-        let writer = dialect(of: driver)
+        let writer = driver.testDialect
         func quoted(_ names: String...) -> String { names.map(writer.quoteIdentifier).joined(separator: ", ") }
         let alter = "ALTER TABLE \(writer.qualifiedName(of: Self.table)) "
         let drop = driver == .mysql ? "DROP FOREIGN KEY" : "DROP CONSTRAINT"
@@ -81,7 +73,7 @@ struct ForeignKeyChangeTests {
     func aRemovedKeyIsOneStatement(driver: DriverID) throws {
         let planned = try statements(driver, pairOfKeys) { $0.foreignKeys.remove(at: 0) }
         #expect(planned.count == 1)
-        #expect(planned.first?.sql.contains(dialect(of: driver).quoteIdentifier("fk_customer")) == true)
+        #expect(planned.first?.sql.contains(driver.testDialect.quoteIdentifier("fk_customer")) == true)
         #expect(planned.first?.risks == [])
     }
 
@@ -121,6 +113,13 @@ struct ForeignKeyChangeTests {
     @Test func aRenamedColumnLeavesTheKeyAlone() throws {
         let sql = try statements(.postgres, pairOfKeys) { $0.columns[1].name = "tenant_id" }.map(\.sql)
         #expect(sql == [#"ALTER TABLE "s"."orders" RENAME COLUMN "tenant" TO "tenant_id""#])
+    }
+
+    /// Added again, a key that was not checked or not enforced would be both.
+    @Test func aKeyThatBecameNotValidIsAChangedTable() {
+        var loosened = pairOfKeys
+        loosened.foreignKeys[0].obstacle = "NOT VALID"
+        #expect(!pairOfKeys.hasSameDefinition(as: loosened))
     }
 
     @Test func matchAndDeferralAreKept() throws {
@@ -199,5 +198,16 @@ struct ForeignKeyChangeTests {
 
     @Test func aHalfFilledPairIsBlocked() {
         #expect(reasons(pairOfKeys) { $0.foreignKeys[0].pairs.append(.init(column: "payer")) } == [.incomplete])
+    }
+
+    /// One ALTER TABLE of MySQL can swap two names.
+    @Test func aKeyIsBroughtBackByTheNamesAfterASwap() {
+        let key = ForeignKeySpec(constraintName: "k", column: "a", referencedTable: "p", referencedColumn: "id")
+        let swap = [SchemaChange.renameColumn(Self.table, from: "a", to: "b"), .renameColumn(Self.table, from: "b", to: "a")]
+        guard case .addForeignKey(_, let after) = SchemaChange.addForeignKey(Self.table, key).renamed(by: swap) else {
+            Issue.record("no key")
+            return
+        }
+        #expect(after.pairs == [.init(column: "b", referencedColumn: "id")])
     }
 }

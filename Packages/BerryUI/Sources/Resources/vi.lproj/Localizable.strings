@@ -2212,8 +2212,13 @@
 "Rules" = "Quy tắc";
 "No constraints, indexes or column details." = "Không có ràng buộc, index hay chi tiết cột.";
 "Not read yet. Refresh the schema to read constraints, indexes and column details." = "Chưa đọc. Làm mới schema để đọc ràng buộc, index và chi tiết cột.";
-"A changed index is dropped and built again from the columns and uniqueness shown here. A comment or storage setting it has is lost." = "Index đã đổi sẽ bị xoá rồi tạo lại từ các cột và thuộc tính duy nhất hiện ở đây. Ghi chú hoặc thiết lập lưu trữ của index sẽ mất.";
-"Index \"%@\" has more than its columns, such as a filter, a sort order or an expression, or it couldn't be read. Building it again here would lose that." = "Index \"%@\" không chỉ có các cột, chẳng hạn còn có bộ lọc, thứ tự sắp xếp hoặc biểu thức, hoặc không đọc được. Tạo lại tại đây sẽ làm mất phần đó.";
+"A changed index is dropped and built again from the columns and uniqueness shown here." = "Index đã đổi sẽ bị xoá rồi tạo lại từ các cột và thuộc tính duy nhất hiện ở đây.";
+"The server did not give the whole definition of index \"%@\", so building it again here could lose a part of it." = "Máy chủ không cho đọc đủ định nghĩa của index \"%@\", nên tạo lại tại đây có thể làm mất một phần định nghĩa.";
+"Index \"%@\" can't be built again here as it is: %@. To go on without that, remove it and add a new one." = "Không tạo lại được index \"%1$@\" tại đây đúng như hiện tại: %2$@. Nếu chấp nhận bỏ phần đó, hãy xoá index này rồi thêm index mới.";
+"The server writes the whole table again for the new type of a column. Nobody else can read or change the table until that is done." = "Máy chủ ghi lại toàn bộ bảng cho kiểu mới của cột. Trong lúc đó, không ai khác đọc hoặc sửa được bảng.";
+"The old foreign key is removed before the new one is added. If the server refuses the new one, the old one stays removed, and a tab then holds the statement that brings it back." = "Khóa ngoại cũ bị xoá trước khi thêm khóa mới. Nếu máy chủ từ chối khóa mới, khóa cũ vẫn đã bị xoá, và một tab sẽ mở sẵn câu lệnh để khôi phục.";
+"The old foreign key is gone and the new one was not added. The tab \"%@\" holds the statement that brings the old one back." = "Khóa ngoại cũ đã bị xoá và khóa mới chưa được thêm. Tab \"%@\" có sẵn câu lệnh để khôi phục khóa cũ.";
+"Restore foreign key" = "Khôi phục khóa ngoại";
 "Column \"%@\" needs a type." = "Cột \"%@\" cần có kiểu dữ liệu.";
 "The server computes column \"%@\", so its type, NULL rule and default can't be changed here." = "Máy chủ tự tính cột \"%@\", nên không đổi được kiểu, quy tắc NULL và giá trị mặc định của cột tại đây.";
 "The server did not give the whole definition of column \"%@\", so a change could lose a part of it." = "Máy chủ không cho đọc đủ định nghĩa của cột \"%@\", nên thay đổi có thể làm mất một phần định nghĩa.";
@@ -2226,8 +2231,6 @@
 "This database can't remove the foreign key on \"%@\" from an existing table." = "Database này không xoá được khóa ngoại trên \"%@\" khỏi bảng đã có.";
 "The server did not give the name, the target or a rule of the foreign key on \"%@\", so it can't be changed or removed here." = "Máy chủ không cho đọc tên, bảng đích hoặc một quy tắc của khóa ngoại trên \"%@\", nên không sửa hoặc xoá được khóa tại đây.";
 "The foreign key on \"%@\" can't be added again as it is: %@. It can be removed." = "Không thêm lại được khóa ngoại trên \"%1$@\" đúng như hiện tại: %2$@. Vẫn có thể xoá khóa này.";
-"The old foreign key is removed before the new one is added. If the server refuses the new one, the old one stays removed, and the message then holds the statement that brings it back." = "Khóa ngoại cũ bị xoá trước khi thêm khóa mới. Nếu máy chủ từ chối khóa mới, khóa cũ vẫn đã bị xoá, và thông báo lỗi sẽ kèm câu lệnh để khôi phục.";
-"The old foreign key is gone and the new one was not added: %@\nTo bring the old one back, run:\n%@" = "Khóa ngoại cũ đã bị xoá và khóa mới chưa được thêm: %1$@\nĐể khôi phục khóa cũ, chạy:\n%2$@";
 "Add a column pair to this key" = "Thêm một cặp cột vào khóa này";
 "Remove this column pair" = "Xoá cặp cột này";
 "Moving a table to another schema isn't supported here." = "Chưa hỗ trợ chuyển bảng sang schema khác tại đây.";

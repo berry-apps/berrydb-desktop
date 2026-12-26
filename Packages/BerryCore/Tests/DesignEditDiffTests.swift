@@ -230,29 +230,33 @@ struct DesignEditDiffTests {
     @Test(arguments: sqlEngines)
     func anIndexWithMoreThanItsColumnsIsNotBuiltAgain(driver: DriverID) {
         var table = original
-        table.indexes[0].hasMore = true
+        table.indexes[0].extras = ["WHERE (a > 1)"]
         func plan(_ edit: (inout TableDesign) -> Void) -> SchemaChangePlan {
             var edited = table
             edit(&edited)
             return DesignEditDiff.plan(original: table, edited: edited, driver: driver)
         }
         #expect(plan { $0.indexes[0].isUnique = true } == SchemaChangePlan(blocked: [
-            BlockedEdit(subject: .index(table.indexes[0].id), name: "idx_a", reason: .indexHasMore),
+            BlockedEdit(subject: .index(table.indexes[0].id), name: "idx_a", reason: .indexHas(["WHERE (a > 1)"])),
         ]))
         #expect(plan { $0.indexes = [] }.blocked.isEmpty)
         #expect(plan { $0.columns[1].name = "client_id" }.blocked.isEmpty)
+        table.indexes[0].extras = nil
+        #expect(plan { $0.indexes[0].isUnique = true }.blocked.map(\.reason) == [.indexHas([])])
     }
 
     @Test func onlyAnOrdinaryIndexIsPlain() {
         let plain = TableRules.Index(name: "i", method: "btree", isUnique: true, parts: [.init("a"), .init("b")])
-        #expect(plain.isPlain)
-        var others = [plain, plain, plain, plain, plain]
+        #expect(plain.extras() == [])
+        var others = [plain, plain, plain, plain, plain, plain]
         others[0].method = "gin"
         others[1].filter = "(a > 1)"
         others[2].included = ["c"]
         others[3].parts[1].options = "DESC"
-        others[4].unknown = ["filter"]
-        #expect(others.allSatisfy { !$0.isPlain })
+        others[4].properties = ["NULLS NOT DISTINCT"]
+        others[5].unknown = ["filter"]
+        #expect(others.map { $0.extras() } == [["gin"], ["WHERE (a > 1)"], ["INCLUDE (c)"], ["DESC"], ["NULLS NOT DISTINCT"], nil])
+        #expect(plain.extras(and: ["COMMENT 'x'"]) == ["COMMENT 'x'"])
     }
 
     /// Rows added to the form and not filled in used to be left out of the

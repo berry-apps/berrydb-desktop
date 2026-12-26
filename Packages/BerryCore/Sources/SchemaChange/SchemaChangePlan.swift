@@ -30,6 +30,7 @@ public struct SchemaChangePlan: Sendable, Equatable {
         switch change {
         case .dropColumn(_, let column): [.dataLoss(column: column.name)]
         case .alterColumn(_, _, let column) where convertedColumns.contains(column.name): [.valuesConverted(column: column.name)]
+        case .alterColumn(_, let old, let new) where ColumnTypeRules.isWiderInteger(new.type, than: old.type): [.tableRewritten]
         case .renameTable: [.tableRenamed]
         case .dropTable(_, let table): Set(table.columns.map { .dataLoss(column: $0.name) })
         case .dropIndex(_, let index) where rebuiltIndexes.contains(index.name): [.indexRebuild]
@@ -77,8 +78,9 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
         /// Columns or indexes that take each other's names, listed by the
         /// names they had.
         case renameCycle([String])
-        /// The index would lose what the designer does not show of it.
-        case indexHasMore
+        /// The index would lose this, which the designer does not write.
+        /// Empty when its definition was not read whole.
+        case indexHas([String])
         /// The engine cannot rename an index.
         case indexRenamed
         /// The index or foreign key uses a column that the edit removes.

@@ -132,6 +132,60 @@ struct DesignerReviewTests {
         }
     }
 
+    /// Its edits are written for the old name.
+    @Test func aRenameWaitsForTheEditsOfTheOpenGrid() async throws {
+        try await withWorkspace { workspace, session in
+            for try await _ in session.connection.execute("INSERT INTO t VALUES (1, 'a')") {}
+            let table = try #require(workspace.objects.first { $0.name == "t" })
+            workspace.select(table)
+            guard case .table(let grid)? = workspace.activeTab else { Issue.record("no grid"); return }
+            await grid.buffer.waitUntilFinished()
+            try await waitUntil { grid.canEdit }
+            grid.stageEdit(row: 0, column: 1, text: "b")
+            #expect(grid.pendingCount == 1)
+            let original = try #require(await workspace.tableDesign(of: table))
+            var edited = original
+            edited.columns.append(ColumnDesign(name: "added"))
+            #expect(workspace.alterReview(original: original, edited: edited) == AlterationReview())
+            edited.name = "people"
+            let review = workspace.alterReview(original: original, edited: edited)
+            #expect(review.unsavedGrid == "t" && !review.allowsApply(acknowledging: []))
+        }
+    }
+
+    @Test func theDiagramFollowsARenamedTable() async throws {
+        try await withWorkspace { workspace, _ in
+            let table = try #require(workspace.objects.first { $0.name == "t" })
+            workspace.openDiagram(of: table)
+            let original = try #require(await workspace.tableDesign(of: table))
+            var edited = original
+            edited.name = "people"
+            await workspace.reviewAlteration(original: original, edited: edited) {}?.commit()?.value
+            guard case .diagram(let state)? = workspace.activeTab, case .table(let subject) = state.subject else {
+                Issue.record("no diagram")
+                return
+            }
+            #expect(subject.name == "people")
+        }
+    }
+
+    /// Each could run by itself.
+    @Test func designersThatSwapNamesAreHeldBackTogether() async throws {
+        try await withWorkspace { workspace, session in
+            for try await _ in session.connection.execute("CREATE TABLE u (id INTEGER PRIMARY KEY)") {}
+            try await workspace.refreshObjects()
+            var drafts: [TableDesignDraft] = []
+            for (name, new) in [("t", "u"), ("u", "t")] {
+                let table = try #require(workspace.objects.first { $0.name == name })
+                let draft = TableDesignDraft(try #require(await workspace.tableDesign(of: table)))
+                draft.design.name = new
+                #expect(workspace.review(of: draft).blocked.isEmpty)
+                drafts.append(draft)
+            }
+            #expect(workspace.blockedTogether(drafts).map(\.reason) == [.renameCycle(["t", "u"])])
+        }
+    }
+
     @Test func designsThatReferToEachOtherAreAppliedTogether() async throws {
         try await withWorkspace { workspace, session in
             workspace.openTool(.newTable)

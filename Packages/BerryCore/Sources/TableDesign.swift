@@ -35,9 +35,10 @@ public struct IndexDesign: Sendable, Equatable, Identifiable {
     public var name: String
     public var columns: [String]
     public var isUnique: Bool
-    /// An existing index has, or may have, more than the designer shows, such
-    /// as a filter. Built again from what is shown, it would lose that.
-    public var hasMore = false
+    /// What an existing index has beyond what the designer shows, such as a
+    /// filter, in the words of SQL. Built again from what is shown, it would
+    /// lose that. Nil when the server did not give all of it.
+    public var extras: [String]? = []
 
     var isComplete: Bool { !name.isBlank && columns.contains { !$0.isBlank } }
 
@@ -214,9 +215,11 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
                 design.foreignKeys = keys.map { ForeignKeyDesign($0) }
             }
             let rules = try await orNil { try await reader.rulesWithoutKeys(of: [ref])[ref] } ?? nil
-            for index in design.indexes.indices {
-                let name = design.indexes[index].name
-                design.indexes[index].hasMore = rules?.indexes.first { $0.name == name }?.isPlain != true
+            let properties = try await orNil { try await reader.indexProperties(of: ref) } ?? nil
+            for place in design.indexes.indices {
+                let name = design.indexes[place].name
+                let index = rules?.indexes.first { $0.name == name }
+                design.indexes[place].extras = properties.flatMap { index?.extras(and: $0[name] ?? []) }
             }
         }
         return design

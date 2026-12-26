@@ -30,14 +30,6 @@ struct ColumnChangeTests {
         return read
     }
 
-    private func dialect(of driver: DriverID) -> any SQLDialect {
-        switch driver {
-        case .mysql: MySQLDialect()
-        case .sqlserver: SQLServerDialect()
-        default: PostgresDialect()
-        }
-    }
-
     private func plan(
         _ driver: DriverID, _ definition: ColumnDefinition, _ edit: (inout ColumnDesign) -> Void
     ) -> SchemaChangePlan {
@@ -53,7 +45,7 @@ struct ColumnChangeTests {
         let planned = plan(driver, definition, edit)
         #expect(planned.blocked.isEmpty)
         let emitter = try #require(driver.schemaChangeEmitter)
-        return try emitter.statements(for: planned, dialect: dialect(of: driver)).map(\.sql)
+        return try emitter.statements(for: planned, dialect: driver.testDialect).map(\.sql)
     }
 
     // MARK: PostgreSQL
@@ -93,9 +85,23 @@ struct ColumnChangeTests {
     func wideningNeedsNoTick(from old: String, to new: String, keeps: Bool) {
         let planned = plan(.postgres, ColumnDefinition(name: "a", type: old, isNullable: true)) { $0.type = new }
         let converted: Set<String> = keeps ? [] : ["a"]
-        let risks: Set<ChangeRisk> = keeps ? [] : [.valuesConverted(column: "a")]
+        // A wider integer keeps its values and still has the table rewritten.
+        let kept: Set<ChangeRisk> = old.contains("int") ? [.tableRewritten] : []
+        let risks: Set<ChangeRisk> = keeps ? kept : [.valuesConverted(column: "a")]
         #expect(planned.convertedColumns == converted)
         #expect(planned.changes.map { planned.risks(of: $0) } == [risks])
+    }
+
+    /// A new type resets how values are stored, unless the statement says it.
+    @Test func storageSettingsAreGivenAgainWithANewType() throws {
+        var column = ColumnDefinition(name: "a", type: "character varying(20)", isNullable: true)
+        column.settings = ["SET STORAGE EXTERNAL", "SET COMPRESSION lz4"]
+        let alter = #"ALTER TABLE "s"."t" ALTER COLUMN "a" "#
+        #expect(try sqls(.postgres, column) { $0.type = "text" } == [
+            alter + #"TYPE text, ALTER COLUMN "a" SET STORAGE EXTERNAL, ALTER COLUMN "a" SET COMPRESSION lz4"#,
+        ])
+        #expect(try sqls(.postgres, column) { $0.type = "integer" } == [alter + "TYPE integer"])
+        #expect(try sqls(.postgres, column) { $0.isNullable = false } == [alter + "SET NOT NULL"])
     }
 
     // MARK: MySQL and MariaDB

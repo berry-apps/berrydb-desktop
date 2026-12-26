@@ -378,8 +378,8 @@ private struct Comparison {
             guard isRedefined || index.name != beforeSpec.name else { continue }
             if isPrimaryKey(beforeSpec) {
                 block(subject, beforeSpec.name, .primaryKeyChanged)
-            } else if isRedefined, before?.hasMore == true {
-                block(subject, beforeSpec.name, .indexHasMore)
+            } else if isRedefined, let before, before.extras != [] {
+                block(subject, beforeSpec.name, .indexHas(before.extras ?? []))
             } else if isRedefined {
                 dropped.append(.dropIndex(table, beforeSpec))
                 created.append(.createIndex(renamedTable, target))
@@ -541,12 +541,33 @@ extension ColumnSpec {
 }
 
 extension TableRules.Index {
-    /// Whether its name, columns and uniqueness are all of it.
-    var isPlain: Bool {
-        let isUsual = method.map { ["BTREE", "NONCLUSTERED"].contains($0.uppercased()) } ?? true
-        let hasPlainParts = parts.allSatisfy { $0.isExpression != true && $0.options == nil }
-        return isUsual && hasPlainParts && included == nil && filter == nil && isValid != false && unknown == nil
+    /// What it is beyond its name, columns and uniqueness, in the words of
+    /// SQL; nil when the server did not give all of it. `more` is what
+    /// `TableRulesReading.indexProperties` says of it.
+    func extras(and more: [String] = []) -> [String]? {
+        guard unknown == nil else { return nil }
+        var extras: [String] = []
+        if let method, !["BTREE", "NONCLUSTERED"].contains(method.uppercased()) { extras.append(method) }
+        for part in parts {
+            if part.isExpression == true { extras.append(part.text) }
+            if let options = part.options { extras.append(options) }
+        }
+        if let included { extras.append("INCLUDE (\(included.joined(separator: ", ")))") }
+        if let filter { extras.append("WHERE \(filter)") }
+        let named = (properties ?? []) + more
+        if isValid == false, named.isEmpty { extras.append("INVALID") }
+        return extras + named
     }
+}
+
+extension IndexDesign {
+    /// What its `IndexSpec` leaves out.
+    fileprivate var rest: [String?] { [name] + (extras ?? [nil]) }
+}
+
+extension ForeignKeyDesign {
+    /// What its `ForeignKeySpec` leaves out.
+    fileprivate var rest: [String?] { [constraintName, obstacle] }
 }
 
 extension IndexSpec {
@@ -561,14 +582,17 @@ extension TableDesign {
 
     /// Whether both describe the same table, whatever the ids. Indexes and
     /// foreign keys are compared without their order, which not every
-    /// introspection query fixes.
+    /// introspection query fixes, and with what decides whether they can be
+    /// built again.
     func hasSameDefinition(as other: TableDesign) -> Bool {
         func count<Element: Hashable>(_ elements: [Element]) -> [Element: Int] {
             Dictionary(elements.map { ($0, 1) }, uniquingKeysWith: +)
         }
-        return name == other.name && database == other.database
-            && columns.map(ColumnSpec.init) == other.columns.map(ColumnSpec.init)
-            && count(indexes.map(IndexSpec.init)) == count(other.indexes.map(IndexSpec.init))
-            && count(foreignKeys.map { ForeignKeySpec($0) }) == count(other.foreignKeys.map { ForeignKeySpec($0) })
+        guard name == other.name, database == other.database,
+              columns.map(ColumnSpec.init) == other.columns.map(ColumnSpec.init),
+              count(indexes.map(IndexSpec.init)) == count(other.indexes.map(IndexSpec.init)),
+              count(indexes.map(\.rest)) == count(other.indexes.map(\.rest)),
+              count(foreignKeys.map(\.rest)) == count(other.foreignKeys.map(\.rest)) else { return false }
+        return count(foreignKeys.map { ForeignKeySpec($0) }) == count(other.foreignKeys.map { ForeignKeySpec($0) })
     }
 }

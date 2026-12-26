@@ -2955,9 +2955,10 @@ public final class WorkspaceViewModel {
 
     private func apply(_ alteration: TableAlteration, authorization: WriteAuthorization?) async -> String? {
         guard let session else { return L("No connection") }
+        let catalog = alteration.edited.tables.first?.catalog
         do {
             try await alteration.apply(on: session, authorization: authorization)
-            followRenames(alteration)
+            followRenames(among: alteration.plan.changes, in: catalog)
             if alteration.original.tables.isEmpty {
                 try await refreshObjects(harvestReason: .ownDDL)
             } else {
@@ -2967,7 +2968,14 @@ public final class WorkspaceViewModel {
         } catch {
             // Some statements stay applied on an engine that commits each
             // schema change, so the sidebar is out of date here too.
-            if error is PartialApplyError { refreshSchema(harvestReason: .ownDDL) }
+            if let partial = error as? PartialApplyError {
+                let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+                followRenames(among: planned.prefix(partial.applied.count).flatMap(\.changes), in: catalog)
+                if !partial.restoring.isEmpty {
+                    openBehind(partial.restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle())
+                }
+                refreshSchema(harvestReason: .ownDDL)
+            }
             return writeFailureMessage(error, namingTheRest: alteration.edited.tables.count > 1)
         }
     }
@@ -2981,13 +2989,11 @@ public final class WorkspaceViewModel {
 
     /// The grids and diagrams of a renamed table go on under its new name. A
     /// window of its own finds its tab by the old one, so that one closes.
-    private func followRenames(_ alteration: TableAlteration) {
+    private func followRenames(among changes: [SchemaChange], in database: String?) {
         guard let session else { return }
-        let originals = Dictionary(alteration.original.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for table in alteration.edited.tables {
-            guard let before = originals[table.id], before.name != table.name else { continue }
-            let old = TableRef(database: before.database, name: before.name, catalog: before.catalog)
-            let object = SchemaObject(kind: .table, name: table.name, database: before.database, catalog: before.catalog)
+        for case .renameTable(let table, let name) in changes {
+            let old = TableRef(database: table.database, name: table.name, catalog: database)
+            let object = SchemaObject(kind: .table, name: name, database: table.database, catalog: database)
             for tab in tabs {
                 let renamed: WorkspaceTab
                 switch tab {
@@ -3744,6 +3750,18 @@ public final class WorkspaceViewModel {
         activeTabID = "editor:\(document.id.uuidString)"
         persistEditor(document)
         logWorkspaceAction("tab_opened", description: "Opened SQL tab \"\(document.title)\"")
+    }
+
+    /// An editor tab that leaves the one in front where it is, for a text
+    /// that has to outlive the sheet which is open there.
+    private func openBehind(_ text: String, title: String) {
+        let document = EditorDocument(title: title, text: text)
+        tabs.append(.editor(document))
+        ensureFocusedGroup()
+        if let place = groups.firstIndex(where: { $0.id == focusedGroupID }) {
+            groups[place].tabIDs.append(WorkspaceTab.editor(document).id)
+        }
+        persistEditor(document)
     }
 
     /// Maximum file size (1 MB) before warning user about sluggish interactive editing.

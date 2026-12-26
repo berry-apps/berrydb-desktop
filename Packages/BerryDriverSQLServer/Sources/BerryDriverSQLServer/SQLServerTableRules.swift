@@ -64,6 +64,31 @@ extension SQLServerIntrospector: TableRulesReading {
         return result
     }
 
+    /// An index built without a place goes to that of the table
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql).
+    public func indexProperties(of table: TableRef) async throws -> [String: [String]]? {
+        let object = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
+        let rows = try await connection.queryAll(
+            """
+            SELECT i.name, CASE WHEN i.data_space_id <> t.data_space_id THEN 'ON ' + d.name END,
+                   CASE WHEN s.no_recompute = 1 THEN 'STATISTICS_NORECOMPUTE = ON' END,
+                   CASE WHEN INDEXPROPERTY(i.object_id, i.name, 'IsOptimizedForSequentialKey') = 1 THEN 'OPTIMIZE_FOR_SEQUENTIAL_KEY = ON' END,
+                   (SELECT TOP (1) p.name FROM sys.extended_properties p
+                    WHERE p.class = 7 AND p.major_id = i.object_id AND p.minor_id = i.index_id)
+            FROM sys.indexes i
+            JOIN sys.indexes t ON t.object_id = i.object_id AND t.index_id IN (0, 1)
+            JOIN sys.data_spaces d ON d.data_space_id = i.data_space_id
+            LEFT JOIN sys.stats s ON s.object_id = i.object_id AND s.stats_id = i.index_id
+            WHERE i.object_id = \(object) AND i.name IS NOT NULL
+            """, in: database
+        )
+        var properties: [String: [String]] = [:]
+        for row in rows {
+            if let name = row.text(0) { properties[name] = (1...4).compactMap { row.text($0) } }
+        }
+        return properties
+    }
+
     /// Nil when none of `refs` is there any more.
     func catalog(of refs: [TableRef]) async throws -> SQLServerCatalog? {
         let names = refs.map { "(OBJECT_ID(\(objectName(schema: $0.database ?? "dbo", name: $0.name))))" }
@@ -96,6 +121,7 @@ extension SQLServerIntrospector: TableRulesReading {
         let included = index.columns.filter(\.isIncluded).map(\.name)
         rules.included = included.isEmpty ? nil : included
         rules.filter = index.filter
+        rules.properties = index.options.isEmpty ? nil : index.options
         rules.isValid = index.isDisabled ? false : nil
         rules.unknown = index.hasFilter && index.filter == nil ? ["filter"] : nil
         return rules

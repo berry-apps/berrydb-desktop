@@ -644,6 +644,7 @@ struct PostgresColumnChangeTests {
                 seen int, base int DEFAULT 1, doubled int GENERATED ALWAYS AS (base * 2) STORED)
             """,
             "COMMENT ON COLUMN \(schema).t.code IS 'kept'",
+            "ALTER TABLE \(schema).t ALTER COLUMN code SET STORAGE EXTERNAL, ALTER COLUMN code SET COMPRESSION lz4",
             "INSERT INTO \(schema).t (code, n) VALUES ('a', '12')",
             "CREATE VIEW \(schema).v AS SELECT seen FROM \(schema).t",
         ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
@@ -656,6 +657,8 @@ struct PostgresColumnChangeTests {
             let after = try await fixture.design(table)
             #expect(after.columns[1].type == "character varying(80)" && after.columns[1].defaultValue == before.columns[1].defaultValue)
             #expect(!after.columns[1].isNullable && after.columns[1].definition?.collation == before.columns[1].definition?.collation)
+            #expect(before.columns[1].definition?.settings == ["SET STORAGE EXTERNAL", "SET COMPRESSION lz4"])
+            #expect(after.columns[1].definition?.settings == before.columns[1].definition?.settings)
             #expect(try await fixture.rows("""
             SELECT col_description('\(schema).t'::regclass, 2),
                    (SELECT attidentity::text FROM pg_attribute WHERE attrelid = '\(schema).t'::regclass AND attnum = 1)
@@ -855,7 +858,14 @@ extension SQLServerColumnChangeTests {
             """,
             "INSERT INTO dbo.\(name) VALUES (1, 1, 2, 9)",
         ], cleanup: ["DROP TABLE IF EXISTS dbo.\(name)", "DROP TABLE IF EXISTS dbo.\(name)_p"]) { fixture in
-            try await fixture.expectKeyChanges("\(name) fk", child: TableRef(database: "dbo", name: name), isUndone: true)
+            let child = TableRef(database: "dbo", name: name)
+            try await fixture.expectKeyChanges("\(name) fk", child: child, isUndone: true)
+            // The server never calls such a key checked, so it is not changed.
+            try await fixture.rows("ALTER TABLE dbo.\(name) ADD FOREIGN KEY (tenant, parent) REFERENCES dbo.\(name)_p (tenant, id) NOT FOR REPLICATION")
+            let refused = try await #require(throws: BlockedEditsError.self) {
+                try await fixture.alter(child) { $0.foreignKeys[0].onDelete = .cascade }
+            }
+            #expect(refused.edits.map(\.reason) == [.foreignKeyHas("NOT VALID")])
         }
     }
 }
@@ -983,6 +993,104 @@ extension SQLServerColumnChangeTests {
             cleanup: [keys] + tables.map { "DROP TABLE IF EXISTS \($0)" } + ["DROP SCHEMA [\(schema)]"]
         ) { fixture in
             try await fixture.expectDesignIsApplied(prefix: "x_", database: schema, integer: "int", isUndone: true)
+        }
+    }
+}
+
+// MARK: - What an index has beyond its columns
+
+extension AlterationFixture {
+    /// Another column in one of `indexes` is refused, naming what the index
+    /// would lose, and `plain` takes one.
+    fileprivate func expectIndexesStay(_ indexes: [String: [String]], plain: String, of table: TableRef) async throws {
+        func add(to name: String) async throws {
+            try await alter(table) { design in
+                let index = try #require(design.indexes.firstIndex { $0.name == name })
+                design.indexes[index].columns.append("extra")
+            }
+        }
+        for name in indexes.keys.sorted() {
+            let error = try await #require(throws: BlockedEditsError.self, "\(name)") { try await add(to: name) }
+            #expect(error.edits.map(\.reason) == [.indexHas(indexes[name] ?? [])])
+        }
+        try await add(to: plain)
+        #expect(try await detail(table).indexes.first { $0.name == plain }?.columns.last == "extra")
+    }
+}
+
+extension PostgresColumnChangeTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func anIndexIsNotBuiltAgainWithoutItsProperties(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_index")
+        let table = "\(schema).t"
+        try await AlterationFixture.run(config(.postgres, server), setup: [
+            "CREATE SCHEMA \(schema)", "CREATE TABLE \(table) (a int NOT NULL, b int, extra int)",
+            "CREATE UNIQUE INDEX i_nulls ON \(table) (a, b) NULLS NOT DISTINCT",
+            "CREATE UNIQUE INDEX i_replica ON \(table) (a)", "ALTER TABLE \(table) REPLICA IDENTITY USING INDEX i_replica",
+            "CREATE INDEX i_cluster ON \(table) (b)", "ALTER TABLE \(table) CLUSTER ON i_cluster",
+            "CREATE INDEX i_fill ON \(table) (b) WITH (fillfactor = 70)",
+            "CREATE INDEX i_comment ON \(table) (b)", "COMMENT ON INDEX \(schema).i_comment IS 'why'",
+            "CREATE INDEX i_filter ON \(table) (b DESC) WHERE a > 0", "CREATE INDEX i_plain ON \(table) (b, a)",
+        ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
+            try await fixture.expectIndexesStay([
+                "i_nulls": ["NULLS NOT DISTINCT"], "i_replica": ["REPLICA IDENTITY"], "i_cluster": ["CLUSTER"],
+                "i_fill": ["WITH (fillfactor=70)"], "i_comment": ["COMMENT"], "i_filter": ["DESC", "WHERE (a > 0)"],
+            ], plain: "i_plain", of: TableRef(database: schema, name: "t"))
+        }
+    }
+}
+
+extension MySQLColumnChangeTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func anIndexIsNotBuiltAgainWithoutItsProperties(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let name = AlterationFixture.uniqueName("berry_index")
+        try await AlterationFixture.run(config(.mysql, server), setup: [
+            """
+            CREATE TABLE \(name) (
+                id int PRIMARY KEY, a varchar(20), b int, extra int, INDEX i_comment (b) COMMENT 'why (b)', INDEX i_prefix (a(3)),
+                INDEX i_down (b DESC), INDEX i_block (b) KEY_BLOCK_SIZE = 4, FULLTEXT INDEX i_words (a), UNIQUE INDEX i_plain (b, a)
+            ) ENGINE = InnoDB
+            """,
+        ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
+            let isMariaDB = try await fixture.rows("SELECT VERSION() LIKE '%MariaDB%'") == [[.int(1)]]
+            let unused = isMariaDB ? "IGNORED" : "INVISIBLE"
+            try await fixture.rows("CREATE INDEX i_unused ON \(name) (b) \(unused)")
+            try await fixture.expectIndexesStay([
+                "i_comment": ["COMMENT 'why (b)'"], "i_prefix": ["(3)"], "i_down": ["DESC"], "i_block": ["KEY_BLOCK_SIZE=4"],
+                "i_words": ["FULLTEXT"], "i_unused": [unused],
+            ], plain: "i_plain", of: TableRef(database: server.database, name: name))
+        }
+    }
+}
+
+extension SQLServerColumnChangeTests {
+    @Test(arguments: TestServer.sqlServerFamily)
+    func anIndexIsNotBuiltAgainWithoutItsProperties(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        let name = AlterationFixture.uniqueName("berry_index")
+        let table = "dbo.\(name)"
+        try await AlterationFixture.run(config(.sqlserver, server), setup: [
+            "CREATE TABLE \(table) (id int PRIMARY KEY, a int, b int, extra int)",
+            "CREATE PARTITION FUNCTION \(name)_f (int) AS RANGE FOR VALUES (10)",
+            "CREATE PARTITION SCHEME \(name)_s AS PARTITION \(name)_f ALL TO ([PRIMARY])",
+            "CREATE UNIQUE INDEX i_ignore ON \(table) (a) WITH (IGNORE_DUP_KEY = ON)",
+            "CREATE INDEX i_fill ON \(table) (a) WITH (FILLFACTOR = 70, DATA_COMPRESSION = PAGE)",
+            "CREATE INDEX i_statistics ON \(table) (a) WITH (STATISTICS_NORECOMPUTE = ON, OPTIMIZE_FOR_SEQUENTIAL_KEY = ON)",
+            "CREATE INDEX i_place ON \(table) (a) ON \(name)_s (a)", "CREATE INDEX i_comment ON \(table) (a)",
+            "EXEC sp_addextendedproperty 'MS_Description', 'why', 'SCHEMA', 'dbo', 'TABLE', '\(name)', 'INDEX', 'i_comment'",
+            "CREATE INDEX i_off ON \(table) (a)", "ALTER INDEX i_off ON \(table) DISABLE",
+            "CREATE INDEX i_filter ON \(table) (a DESC) INCLUDE (b) WHERE a > 0", "CREATE INDEX i_plain ON \(table) (a, b)",
+        ], cleanup: [
+            "DROP TABLE IF EXISTS \(table)", "DROP PARTITION SCHEME \(name)_s", "DROP PARTITION FUNCTION \(name)_f",
+        ]) { fixture in
+            try await fixture.expectIndexesStay([
+                "i_ignore": ["IGNORE_DUP_KEY = ON"], "i_fill": ["FILLFACTOR = 70", "DATA_COMPRESSION = PAGE"],
+                "i_statistics": ["STATISTICS_NORECOMPUTE = ON", "OPTIMIZE_FOR_SEQUENTIAL_KEY = ON"],
+                "i_place": ["ON \(name)_s"], "i_comment": ["MS_Description"], "i_off": ["INVALID"],
+                "i_filter": ["DESC", "INCLUDE (b)", "WHERE ([a]>(0))"],
+            ], plain: "i_plain", of: TableRef(database: "dbo", name: name))
         }
     }
 }

@@ -61,18 +61,24 @@ struct PostgresSchemaChangeEmitter: StatementPerChangeEmitter {
         }
         if hasNewDefault, let value = new.defaultValue { actions.append("SET DEFAULT \(value)") }
         if old.isNullable != new.isNullable { actions.append(new.isNullable ? "DROP NOT NULL" : "SET NOT NULL") }
+        // A new type brings its own storage and compression. A type of a fixed
+        // length has neither, and the server refuses to set them. An array of
+        // it has both.
+        let isFixed = fixedLength.contains(ColumnTypeRules.base(new.type)) && !new.type.contains("[")
+        if isRetyped, !isFixed { actions += old.definition?.settings ?? [] }
         return actions
     }
 
     /// Not for the built-in types that have none. Any other type may be a
     /// domain over text, for which the server then says if it is wrong.
     private static func takesCollation(_ type: String) -> Bool {
-        let without: Set<String> = [
-            "smallint", "integer", "bigint", "int", "int2", "int4", "int8", "smallserial", "serial", "bigserial", "numeric",
-            "decimal", "real", "double", "float", "float4", "float8", "money", "boolean", "bool", "date", "time", "timetz",
-            "timestamp", "timestamptz", "interval", "uuid", "json", "jsonb", "xml", "bytea", "bit", "varbit", "inet", "cidr",
-            "macaddr",
-        ]
+        let without = fixedLength.union(["numeric", "decimal", "json", "jsonb", "xml", "bytea", "bit", "varbit", "inet", "cidr"])
         return !without.contains(ColumnTypeRules.base(type)) && !ColumnTypeRules.namesCollation(type)
     }
+
+    private static let fixedLength: Set<String> = [
+        "smallint", "integer", "bigint", "int", "int2", "int4", "int8", "smallserial", "serial", "bigserial", "real", "double",
+        "float", "float4", "float8", "money", "boolean", "bool", "date", "time", "timetz", "timestamp", "timestamptz",
+        "interval", "uuid", "macaddr",
+    ]
 }

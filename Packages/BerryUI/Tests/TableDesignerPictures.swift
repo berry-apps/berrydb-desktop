@@ -22,20 +22,25 @@ struct TableDesignerPictures {
         id.isPrimaryKey = true
         var gross = read("gross", "numeric(12,2)")
         gross.definition?.obstacle = .generated
+        var index = IndexDesign(name: "orders_reference", columns: ["reference"], isUnique: true)
+        if isBlocked { index.extras = ["NULLS NOT DISTINCT"] }
         let original = TableDesign(
             name: "orders", database: "shop",
             columns: [
                 id, read("reference", "character varying(20)", default: "'new'::character varying"), read("total", "integer"),
                 gross, read("legacy_code", "text"),
             ],
-            indexes: [IndexDesign(name: "orders_reference", columns: ["reference"], isUnique: true)],
+            indexes: [index],
             foreignKeys: []
         )
         let draft = TableDesignDraft(original)
         draft.design.columns[1].type = "character varying(80)"
-        draft.design.columns[2].type = "smallint"
+        draft.design.columns[2].type = isBlocked ? "bigint" : "smallint"
         draft.design.columns.remove(at: 4)
-        if isBlocked { draft.design.columns[3].type = "numeric(14,2)" }
+        if isBlocked {
+            draft.design.columns[3].type = "numeric(14,2)"
+            draft.design.indexes[0].isUnique = false
+        }
         return draft
     }
 

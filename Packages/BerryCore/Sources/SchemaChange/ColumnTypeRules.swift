@@ -39,6 +39,13 @@ enum ColumnTypeRules {
         return length <= longest
     }
 
+    /// PostgreSQL then writes the whole table again, which it does not for a
+    /// longer `varchar` (https://www.postgresql.org/docs/current/sql-altertable.html).
+    static func isWiderInteger(_ new: String, than old: String) -> Bool {
+        let name = PostgresType(old).name
+        return ["smallint", "integer"].contains(name) && PostgresType(new).name != name && isWidening(from: old, to: new)
+    }
+
     private struct PostgresType: Equatable {
         let name: String
         let length: Int?

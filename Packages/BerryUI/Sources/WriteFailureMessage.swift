@@ -28,12 +28,11 @@ func writeFailureMessage(
         )
         if !partial.restoring.isEmpty {
             // First, since the sheet shows the start of a long message.
-            let restoring = partial.restoring.map { $0 + ";" }.joined(separator: "\n")
             let gone = String(
-                localized: "The old foreign key is gone and the new one was not added: \(reason)\nTo bring the old one back, run:\n\(restoring)",
+                localized: "The old foreign key is gone and the new one was not added. The tab \"\(restoringTabTitle(bundle: bundle))\" holds the statement that brings the old one back.",
                 bundle: bundle
             )
-            return namingTheRest ? gone + "\n" + message + "\n" + notApplied(partial, bundle: bundle) : gone
+            return gone + "\n" + (namingTheRest ? message + "\n" + notApplied(partial, bundle: bundle) : reason)
         }
         return namingTheRest ? message + "\n" + notApplied(partial, bundle: bundle) : message
     case is TransactionControlRefused:
@@ -80,6 +79,11 @@ func writeFailureMessage(
     default:
         return error.localizedDescription
     }
+}
+
+/// The editor tab with `PartialApplyError.restoring`.
+func restoringTabTitle(bundle: Bundle = berryModuleBundle) -> String {
+    String(localized: "Restore foreign key", bundle: bundle)
 }
 
 /// The message for grid edits that failed on `session`: what stays saved and

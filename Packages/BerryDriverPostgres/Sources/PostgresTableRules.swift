@@ -86,6 +86,32 @@ extension PostgresCatalogReader {
         let number: Int64
     }
 
+    /// How the values of a column are stored, where it is not the way of its
+    /// type, by the number of the column. Compression can be chosen since
+    /// PostgreSQL 14
+    /// (https://www.postgresql.org/docs/current/catalog-pg-attribute.html).
+    func columnSettings(of table: Int64) async throws -> [Int64: [String]] {
+        let method = "a.attcompression::text"
+        let compression = version >= 140_000
+            ? "'SET COMPRESSION ' || CASE \(method) WHEN '' THEN NULL WHEN 'p' THEN 'pglz' WHEN 'l' THEN 'lz4' ELSE \(method) END"
+            : "NULL::text"
+        let rows = try await connection.queryAll(
+            """
+            SELECT a.attnum::bigint,
+                   CASE WHEN a.attstorage <> t.typstorage THEN 'SET STORAGE ' ||
+                        CASE a.attstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'm' THEN 'MAIN' ELSE 'EXTENDED' END END,
+                   \(compression)
+            FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+            WHERE a.attrelid = \(table) AND a.attnum > 0 AND NOT a.attisdropped
+            """
+        )
+        var settings: [Int64: [String]] = [:]
+        for row in rows {
+            if let number = row.integer(0) { settings[number] = [row.text(1), row.text(2)].compactMap { $0 } }
+        }
+        return settings
+    }
+
     func columnComments() async throws -> [ColumnID: String] {
         let rows = try await connection.queryAll(
             """
@@ -110,6 +136,8 @@ extension PostgresCatalogReader {
     func indexRules() async throws -> [(relation: Int64, index: TableRules.Index)] {
         // INCLUDE came with PostgreSQL 11.
         let keys = version >= 110_000 ? "i.indnkeyatts" : "i.indnatts"
+        // NULLS NOT DISTINCT came with PostgreSQL 15.
+        let equalNulls = version >= 150_000 ? "i.indnullsnotdistinct" : "false"
         let rows = try await connection.queryAll(
             """
             SELECT i.indrelid::bigint, i.indexrelid::bigint, c.relname, m.amname, i.indisunique, i.indisvalid OR c.relkind = 'I',
@@ -118,7 +146,12 @@ extension PostgresCatalogReader {
                    CASE WHEN p.n <= \(keys) THEN i.indoption[p.n - 1]::bigint ELSE 0 END,
                    CASE WHEN p.n <= \(keys) THEN (SELECT o.opcname::text FROM pg_opclass o WHERE o.oid = i.indclass[p.n - 1] AND NOT o.opcdefault) END,
                    CASE WHEN p.n <= \(keys) AND i.indcollation[p.n - 1] NOT IN (0, COALESCE(a.attcollation, 100))
-                        THEN \(collationName("i.indcollation[p.n - 1]")) END
+                        THEN \(collationName("i.indcollation[p.n - 1]")) END,
+                   concat_ws(chr(1), CASE WHEN \(equalNulls) THEN 'NULLS NOT DISTINCT' END,
+                             CASE WHEN i.indisreplident THEN 'REPLICA IDENTITY' END, CASE WHEN i.indisclustered THEN 'CLUSTER' END,
+                             'WITH (' || array_to_string(c.reloptions, ', ') || ')',
+                             (SELECT 'TABLESPACE ' || quote_ident(s.spcname) FROM pg_tablespace s WHERE s.oid = c.reltablespace),
+                             CASE WHEN obj_description(i.indexrelid, 'pg_class') IS NOT NULL THEN 'COMMENT' END)
             FROM pg_index i
             JOIN pg_class c ON c.oid = i.indexrelid
             JOIN pg_am m ON m.oid = c.relam
@@ -136,6 +169,8 @@ extension PostgresCatalogReader {
                 var index = TableRules.Index(name: name, method: row.text(3), isUnique: row.flag(4))
                 index.isValid = row.flag(5) ? nil : false
                 index.filter = row.text(6)
+                let properties = row.text(13)?.split(separator: "\u{1}").map(String.init) ?? []
+                index.properties = properties.isEmpty ? nil : properties
                 indexes.append((relation, index))
                 last = oid
             }
@@ -165,13 +200,16 @@ extension PostgresCatalogReader {
 extension PostgresIntrospector: ColumnDefinitionReading {
     public func columnDefinitions(of table: TableRef) async throws -> [ColumnDefinition] {
         guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [] }
-        return try await PostgresCatalogReader(connection: connection, relations: [oid]).columns().map { column in
+        let reader = try await PostgresCatalogReader(connection: connection, relations: [oid])
+        let settings = try await reader.columnSettings(of: oid)
+        return try await reader.columns().map { column in
             let isGenerated = !column.generated.isEmpty
             var definition = ColumnDefinition(
                 name: column.name, type: column.type, isNullable: !column.isNotNull,
                 defaultValue: isGenerated ? nil : column.expression
             )
             definition.collation = column.collation
+            definition.settings = settings[column.number] ?? []
             definition.obstacle = isGenerated ? .generated : nil
             return definition
         }

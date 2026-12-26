@@ -226,7 +226,8 @@ struct TableDesignerSheet: View {
             ))
             .textFieldStyle(.roundedBorder)
             .font(.system(.caption, design: .monospaced))
-            .frame(minWidth: 50, maxWidth: 90)
+            .frame(minWidth: 50, maxWidth: .infinity)
+            .help(column.wrappedValue.defaultValue ?? "")
             Button {
                 design.columns.removeAll { $0.id == column.wrappedValue.id }
             } label: {
@@ -243,7 +244,8 @@ struct TableDesignerSheet: View {
             TextField(L("type"), text: type)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.caption, design: .monospaced))
-                .frame(minWidth: 70, maxWidth: 110)
+                .frame(minWidth: 70, maxWidth: .infinity)
+                .help(type.wrappedValue)
             // Fixed-size, indicator-less menu — the default borderless menu adds
  // its own arrow and stretches, breaking the row.
             Menu {

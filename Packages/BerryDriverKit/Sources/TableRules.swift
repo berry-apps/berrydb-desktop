@@ -7,7 +7,7 @@ import Foundation
 /// Texts are the server's own. A value the server has and did not give, for
 /// example to an account without the right to see it, is named in `unknown`;
 /// a value that is neither set nor named there does not exist. The JSON is
-/// what the app stores and what agents receive.
+/// what the app stores and what the assistant receives.
 public struct TableRules: Codable, Sendable, Hashable {
     public struct Column: Codable, Sendable, Hashable {
         public enum Generation: String, Codable, Sendable { case stored, virtual }
@@ -96,6 +96,9 @@ public struct TableRules: Codable, Sendable, Hashable {
         public var parts: [Part]
         public var included: [String]?
         public var filter: String?
+        /// What else its definition says, in the words of the engine, such as
+        /// `NULLS NOT DISTINCT`.
+        public var properties: [String]?
         /// False for an index the server keeps and does not use.
         public var isValid: Bool?
         public var unknown: [String]?
@@ -108,7 +111,7 @@ public struct TableRules: Codable, Sendable, Hashable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case name, method, parts, included, filter, unknown
+            case name, method, parts, included, filter, properties, unknown
             case isUnique = "unique", isValid = "valid"
         }
     }
@@ -193,9 +196,16 @@ public protocol TableRulesReading: Introspector {
     /// The rules of `refs`, all but their foreign keys, in a few queries
     /// whatever their number. A table that is gone is left out.
     func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules]
+
+    /// What the indexes of one table have, by their names, that
+    /// `rulesWithoutKeys` leaves out because it would slow the read of a
+    /// whole catalog. Nil when the answer is not understood.
+    func indexProperties(of table: TableRef) async throws -> [String: [String]]?
 }
 
 public extension TableRulesReading {
+    func indexProperties(of table: TableRef) async throws -> [String: [String]]? { [:] }
+
     func tableRules(_ refs: [TableRef]) async throws -> [TableRef: TableRules] {
         guard !refs.isEmpty else { return [:] }
         var rules = try await rulesWithoutKeys(of: refs)
