@@ -156,7 +156,7 @@ public enum SQLFormatter {
         in source: SQLFormatterText, of sql: String, driver: DriverID?
     ) -> (ranges: [ClosedRange<Int>], areWhole: Bool) {
         let pieces = source.pieces
-        guard let split = try? StatementSplitter.split(sql, driver: driver) else {
+        guard let split = try? StatementSplitter.split(sql, driver: driver, listsRounds: false) else {
             let ends = pieces.indices.filter { pieces[$0].isPunctuation(";") && pieces[$0].depth == 0 }
             let starts = [0] + ends.map { $0 + 1 }
             return (zip(starts, ends + [pieces.count - 1]).filter { $0 <= $1 }.map { $0...$1 }, false)

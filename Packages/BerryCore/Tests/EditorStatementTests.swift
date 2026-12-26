@@ -201,6 +201,28 @@ struct EditorStatementTests {
         #expect(try StatementSplitter.statement(at: selection.location, in: script, driver: .sqlserver)?.sql == "SELECT 2")
     }
 
+    /// The panel and the mark beside the editor read the text after each pause
+    /// in typing, and run nothing of it.
+    @Test func aRepeatedBatchIsReadOnceWhereNothingRuns() throws {
+        let script = "SELECT 1;\nSELECT 2\nGO 10000\nSELECT 3"
+        let found = try StatementSplitter.split(script, driver: .sqlserver, listsRounds: false)
+        #expect(found.map(\.sql) == ["SELECT 1", "SELECT 2", "SELECT 3"])
+        #expect(found.map(\.repeats) == [10_000, 10_000, 1])
+    }
+
+    /// The count alone does not say how much there is to run.
+    @Test func theRoundsOfABatchHaveALimitTogether() throws {
+        let batch = String(repeating: "SELECT 1;\n", count: 101)
+        let refusal = SQLStreamError.batchCount("10000", lineNumber: 102)
+        for listsRounds in [true, false] {
+            #expect(throws: refusal) {
+                try StatementSplitter.split(batch + "GO 10000\nSELECT 2", driver: .sqlserver, listsRounds: listsRounds)
+            }
+        }
+        #expect(try StatementSplitter.statement(at: 3, in: batch + "GO 10000", driver: .sqlserver)?.sql == "SELECT 1")
+        #expect(try StatementSplitter.split(batch + "GO 9900", driver: .sqlserver, listsRounds: false).count == 101)
+    }
+
     /// Explain takes one statement only, and the assistant asks for the one
     /// at the caret. Others of its batch are sent with it only where they are
     /// one statement for the server.

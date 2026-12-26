@@ -676,7 +676,7 @@ public final class EditorDocument: Identifiable {
         /// All statements of `text`, also those that were not to run. None
         /// when it cannot be cut.
         func surroundings(_ driver: DriverID?) -> [StatementSplitter.Statement] {
-            isWhole && !statements.contains { $0.repeats > 1 } ? statements : (try? StatementSplitter.split(text, driver: driver)) ?? []
+            isWhole && !statements.contains { $0.repeats > 1 } ? statements : (try? StatementSplitter.split(text, driver: driver, listsRounds: false)) ?? []
         }
     }
 

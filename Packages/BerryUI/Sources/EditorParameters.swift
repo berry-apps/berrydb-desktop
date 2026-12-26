@@ -63,11 +63,11 @@ final class EditorParameters {
     nonisolated static func places(in text: String, driver: DriverID?) -> Places {
         var places = Places()
         guard text.utf8.contains(where: { ":?$@".utf8.contains($0) }) else { return places }
-        guard let statements = try? StatementSplitter.split(text, driver: driver) else {
+        guard let statements = try? StatementSplitter.split(text, driver: driver, listsRounds: false) else {
             places.add(text, at: 0, driver: driver)
             return places
         }
-        for statement in once(statements) {
+        for statement in statements {
             if let driver, let reason = StatementParameters.refusal(of: statement.sql, driver: driver) {
                 places.refusal = places.refusal
                     ?? ParameterRefusal(reason: reason, driver: driver, lineNumber: line(of: statement, in: text))
