@@ -82,6 +82,10 @@ func writeFailureMessage(
         )
     case let failure as TableRebuildError:
         return message(for: failure, bundle: bundle)
+    case let found as RowsInTheWayError:
+        return SchemaReviewText.note(of: found.requirement, result: .found, bundle: bundle).text + " " + String(
+            localized: "Nothing was changed. \"Check the Data\" opens a query that lists them.", bundle: bundle
+        )
     case let unchecked as UncheckedObjectsError:
         // A database can have hundreds of them.
         let names = unchecked.objects.prefix(10).joined(separator: ", ") + (unchecked.objects.count > 10 ? ", …" : "")
@@ -154,6 +158,11 @@ private func message(for failure: TableRebuildError, bundle: Bundle) -> String {
     case .brokenKey(let table, let parent, let rows):
         String(
             localized: "Rows of \"\(table)\" that would refer to a missing row of \"\(parent)\": \(rows). Nothing was changed.",
+            bundle: bundle
+        )
+    case .tableRemoved(let table):
+        String(
+            localized: "SQLite copies a table for this change and can't check meanwhile whether other rows still need \"\(table)\", which is removed in the same step. Nothing was changed. Remove the table first, on its own.",
             bundle: bundle
         )
     }

@@ -236,6 +236,9 @@ public enum ChangeRisk: Sendable, Hashable {
     case tableRewritten
     /// The table is removed and a copy of it takes its place.
     case tableCopied
+    /// SQLite: the column becomes the number of the row, so the numbers the
+    /// rows had give way to its values.
+    case rowsNumbered(column: String)
     /// PostgreSQL: the sequence that numbers a widened column is not widened
     /// with it, and can end where the old type did
     /// (https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-SERIAL).

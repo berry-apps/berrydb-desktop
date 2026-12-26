@@ -186,6 +186,7 @@ struct SchemaReviewTests {
         ]
         let rules: [RowRequirement.Rule] = [
             .noRows(newColumn: "c"), .noNull(column: "c"), .unique(columns: ["c"]), .reference(columns: ["c"], table: "p"), .check(condition: "c > 0"),
+            .sameKey(column: "c", isRowNumber: true), .sameKey(column: "c", isRowNumber: false),
         ]
         for rule in rules {
             let requirement = RowRequirement(table: Self.orders, tableNow: Self.orders, rule: rule, queries: nil)

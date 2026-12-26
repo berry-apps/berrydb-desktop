@@ -16,6 +16,8 @@ public enum TableRebuildError: LocalizedError, Sendable, Equatable {
     case rowsMissing(table: String, before: Int64, after: Int64)
     /// Rows of `table` would refer to rows of `parent` that are not there.
     case brokenKey(table: String, parent: String, rows: Int64)
+    /// The same plan removes this table.
+    case tableRemoved(String)
 
     public var errorDescription: String? {
         switch self {
@@ -27,6 +29,8 @@ public enum TableRebuildError: LocalizedError, Sendable, Equatable {
             "The copy of \"\(table)\" has \(after) rows instead of \(before), so nothing was changed."
         case .brokenKey(let table, let parent, let rows):
             "\(rows) rows of \"\(table)\" would refer to rows that \"\(parent)\" does not have, so nothing was changed."
+        case .tableRemoved(let table):
+            "The table \"\(table)\" can't be removed in the same step as another one is copied, so nothing was changed."
         }
     }
 }
@@ -56,6 +60,11 @@ struct SQLiteRebuildRun {
     }
 
     private func runAlone() async throws -> Int {
+        // With the keys switched off, SQLite removes a table that rows of
+        // others refer to, and the comparison of the keys looks only at the
+        // tables around the copies. Switched on, it refuses
+        // (https://www.sqlite.org/foreignkeys.html#fk_schemacommands).
+        for case .dropTable(let table, _) in planned.flatMap(\.changes) { throw TableRebuildError.tableRemoved(table.name) }
         switch await session.serverTransactionState() {
         case .none: break
         case .open: throw TableRebuildError.transactionOpen
@@ -217,34 +226,4 @@ struct SQLiteRebuildRun {
 
 extension BerryValue {
     fileprivate var wholeNumber: Int64? { if case .int(let value) = self { value } else { nil } }
-}
-
-// MARK: - Rows that hold NULL
-
-extension TableAlteration {
-    /// SQLite names the column of the copy in its own error, or none at all
-    /// for a column changed in place, and numbers a row by itself when the
-    /// NULL is in an `INTEGER PRIMARY KEY`. So the rows are asked first.
-    static func refuseNulls(for planned: [PlannedStatement], on session: Session) async throws {
-        let changes = planned.flatMap(\.changes)
-        let later = NamesBefore(changes)
-        let copying = NamesBefore.copying(changes)
-        var asked: Set<ChangedName> = []
-        for change in changes {
-            var columns: [SchemaChange] = [change]
-            var names = later
-            if case .rebuildTable(_, let rebuild) = change { (columns, names) = (rebuild.changes, copying) }
-            for case .alterColumn(let ref, let old, let new) in columns where old.isNullable && !new.isNullable {
-                guard let table = names.table(ref) else { continue }
-                let column = names.renames(of: ref)[new.name] ?? new.name
-                guard asked.insert(ChangedName(table: table, column: column)).inserted else { continue }
-                let sql = "SELECT 1 FROM \(session.dialect.quoteIdentifier(table.name)) WHERE \(session.dialect.quoteIdentifier(column)) IS NULL LIMIT 1"
-                for try await event in session.connection.execute(sql) {
-                    if case .rows(let rows) = event, !rows.isEmpty {
-                        throw TableRebuildError.nullValues(column: column, table: table.name)
-                    }
-                }
-            }
-        }
-    }
 }

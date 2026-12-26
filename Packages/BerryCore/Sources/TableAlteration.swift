@@ -123,7 +123,7 @@ public struct TableAlteration: Sendable {
                 }
             }
             if canBreakOthers { try await expectOthersAreChecked(on: session) }
-            if isSQLite { try await Self.refuseNulls(for: planned, on: session) }
+            if isSQLite { try await refuseRowsInTheWay(of: planned, on: session) }
         }
         if !copied.isEmpty {
             return try await SQLiteRebuildRun(session: session, planned: planned, approval: approval, check: check, onStep: onStep).run()
@@ -250,6 +250,26 @@ public struct TableAlteration: Sendable {
     private func restoreLegacyAlter(on session: Session) async {
         // In a task of its own: a cancelled run has to put it back too.
         await Task { _ = try? await rows("PRAGMA legacy_alter_table = ON", on: session) }.value
+    }
+
+    /// SQLite names the column of the copy in its own error, or none at all
+    /// for a column changed in place, and says nothing where it numbers or
+    /// converts a key. So the rows are asked first.
+    private func refuseRowsInTheWay(of planned: [PlannedStatement], on session: Session) async throws {
+        let server = SchemaServer(driver: .sqlite, version: nil)
+        for requirement in server.requirements(of: planned, dialect: session.dialect).flatMap({ $0 }) {
+            guard let query = requirement.queries?.first else { continue }
+            switch requirement.rule {
+            case .noNull(let column):
+                guard try await !rows(query, on: session).isEmpty else { continue }
+                throw TableRebuildError.nullValues(column: column, table: requirement.table.name)
+            case .sameKey:
+                guard try await !rows(query, on: session).isEmpty else { continue }
+                throw RowsInTheWayError(requirement: requirement)
+            // SQLite refuses these itself, or the run compares them.
+            case .noRows, .unique, .reference, .check: continue
+            }
+        }
     }
 
     /// A libSQL server names the view or trigger that a change of a column

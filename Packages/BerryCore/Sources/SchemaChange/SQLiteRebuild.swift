@@ -29,6 +29,28 @@ public struct TableRebuild: Sendable, Hashable {
         }
     }
 
+    /// The column that becomes the number of the row and was not before.
+    /// SQLite puts the next number in place of a NULL there, also when the
+    /// column says NOT NULL (verified against SQLite 3.54.0,
+    /// https://www.sqlite.org/lang_createtable.html#rowid).
+    var newRowNumber: String? {
+        guard let after = SQLiteTableText(sql)?.numberingColumn, after != SQLiteTableText(source.sql)?.numberingColumn else { return nil }
+        return after
+    }
+
+    /// The columns of the new key that get another type, with what they
+    /// prefer then.
+    var convertedKeyColumns: [(name: String, affinity: ColumnAffinity)] {
+        guard let after = SQLiteTableText(sql), let key = after.primaryKey else { return [] }
+        return changes.compactMap { change in
+            guard case .alterColumn(_, let old, let new) = change, key.columns.contains(new.name), old.type != new.type else { return nil }
+            // In a STRICT table ANY converts nothing
+            // (https://www.sqlite.org/stricttables.html).
+            if after.isStrict, new.type.uppercased() == "ANY" { return nil }
+            return (new.name, ColumnAffinity(new.type))
+        }
+    }
+
     /// The tables whose foreign keys the change could break: its own and
     /// those that refer to it.
     func checkedTables(beside table: TableRef) -> [String] {
@@ -126,7 +148,9 @@ extension TableRebuild {
     private func risks(of sql: String) -> Set<ChangeRisk> {
         if sql.hasPrefix(Self.replaces) { return [.tableCopied] }
         guard sql.hasPrefix(Self.copies) else { return [] }
-        return Set(convertedColumns.map { ChangeRisk.valuesConverted(column: $0) })
+        var risks = Set(convertedColumns.map { ChangeRisk.valuesConverted(column: $0) })
+        if let newRowNumber { risks.insert(.rowsNumbered(column: newRowNumber)) }
+        return risks
     }
 }
 

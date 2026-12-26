@@ -193,18 +193,20 @@ struct AlterationReviewTests {
 
     @Test func aCopiedTableIsExplainedFirst() throws {
         let planned = [
-            PlannedStatement(sql: "INSERT", risks: [.valuesConverted(column: "a")]), PlannedStatement(sql: "DROP", risks: [.tableCopied]),
+            PlannedStatement(sql: "INSERT", risks: [.valuesConverted(column: "a"), .rowsNumbered(column: "a")]),
+            PlannedStatement(sql: "DROP", risks: [.tableCopied]),
         ]
         let english = alterationWarnings(for: planned, driver: .sqlite, bundle: try bundle("en"))
         let vietnamese = alterationWarnings(for: planned, driver: .sqlite, bundle: try bundle("vi"))
-        #expect(english.count == 2 && vietnamese.count == 2 && Set(english).isDisjoint(with: vietnamese))
-        #expect(english.first?.contains("backup") == true && english.last?.contains("0123") == true)
+        #expect(english.count == 3 && vietnamese.count == 3 && Set(english).isDisjoint(with: vietnamese))
+        #expect(english.first?.contains("backup") == true && english.first?.contains("ANALYZE") == true)
+        #expect(english[1].contains("0123") && english[1].contains("last digits") && english[2].contains("rowid"))
     }
 
     @Test func everyReasonACopyFailedForIsTranslated() throws {
         let failures: [TableRebuildError] = [
             .transactionOpen, .settingIgnored("foreign_keys"), .fileLocked, .nullValues(column: "a", table: "t"),
-            .rowsMissing(table: "t", before: 3, after: 2), .brokenKey(table: "t", parent: "p", rows: 4),
+            .rowsMissing(table: "t", before: 3, after: 2), .brokenKey(table: "t", parent: "p", rows: 4), .tableRemoved("t"),
         ]
         for failure in failures {
             let english = writeFailureMessage(failure, bundle: try bundle("en"))

@@ -55,6 +55,10 @@ enum SchemaReviewText {
             String(localized: "Can fail on existing rows: each \(columns.joined(separator: ", ")) in \"\(table)\" must be in \"\(parent)\".", bundle: bundle)
         case .check(let condition):
             String(localized: "Can fail on existing rows: no row of \"\(table)\" may break the check \(condition).", bundle: bundle)
+        case .sameKey(let column, isRowNumber: true):
+            String(localized: "Can fail on existing rows: each \"\(column)\" in \"\(table)\" must be a whole number, or text that reads the same as one. 8 is one, 007 and 1.5 are not.", bundle: bundle)
+        case .sameKey(let column, isRowNumber: false):
+            String(localized: "Can fail on existing rows: no \"\(column)\" in \"\(table)\" may become another value with the new type, as 007 becomes 7.", bundle: bundle)
         }
         guard let result else { return SchemaNote(mark: .notChecked, text: rule) }
         let query = result == .noneFound ? nil : requirement.queries?.list

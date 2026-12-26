@@ -276,7 +276,7 @@ func alterationWarnings(
     // First, since it is the only one that says what to do before.
     if risks.contains(.tableCopied) {
         warnings.insert(String(
-            localized: "SQLite can't make this change in the table itself. The table is made again under another name, its rows are copied, and the copy takes its place. All of it is one transaction: if a step fails or you stop it, the table is as it was. Make a backup first.",
+            localized: "SQLite can't make this change in the table itself. The table is made again under another name, its rows are copied, and the copy takes its place. All of it is one transaction: if a step fails or you stop it, the table is as it was. Make a backup first. If ANALYZE was run on the table, run it again afterwards.",
             bundle: bundle
         ), at: 0)
     }
@@ -289,12 +289,19 @@ func alterationWarnings(
     let converts = risks.contains { if case .valuesConverted = $0 { true } else { false } }
     if converts, driver == .sqlite {
         warnings.append(String(
-            localized: "SQLite converts the values of a changed column where the new type prefers another kind, without an error. Text such as 0123 becomes the number 123, and text that is no number stays text.",
+            localized: "SQLite converts the values of a changed column where the new type prefers another kind, without an error. Text such as 0123 becomes the number 123, and text that is no number stays text. Very long numbers can lose their last digits.",
             bundle: bundle
         ))
     } else if converts {
         warnings.append(String(
             localized: "The server converts the values of a changed column and may lock the table while it does. Digits, times or text that the new type can't hold may be rounded or cut without an error.",
+            bundle: bundle
+        ))
+    }
+    let numbered = risks.compactMap { risk -> String? in if case .rowsNumbered(let column) = risk { column } else { nil } }
+    for column in numbered.sorted() {
+        warnings.append(String(
+            localized: "Column \"\(column)\" becomes the number of each row (rowid), and the numbers the rows had are gone. A full-text index that takes its text from this table has to be built again.",
             bundle: bundle
         ))
     }

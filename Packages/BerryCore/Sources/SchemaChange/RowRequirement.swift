@@ -1,4 +1,5 @@
 import BerryDriverKit
+import Foundation
 
 /// What the rows that are already in a table have to meet for a change to
 /// succeed. Without it the server refuses the statement.
@@ -12,6 +13,10 @@ public struct RowRequirement: Sendable, Hashable {
         case unique(columns: [String])
         case reference(columns: [String], table: String)
         case check(condition: String)
+        /// SQLite converts the values of a key to another type without an
+        /// error, and a key that becomes another one no longer finds what
+        /// refers to it. As the number of the row it holds whole numbers only.
+        case sameKey(column: String, isRowNumber: Bool)
     }
 
     /// The statements that look for rows that are in the way, written with
@@ -53,6 +58,7 @@ extension SchemaServer {
                 // Its rows meet the new rules when they are copied.
                 guard statement.sql.hasPrefix(TableRebuild.copies) else { return [] }
                 return rebuild.changes.compactMap { requirement(of: $0, writer: copyWriter) }
+                    + Self.keyRequirements(of: rebuild, for: change.table, writer: copyWriter)
             }
             return all.filter { seen.insert($0).inserted }
         }
@@ -96,6 +102,24 @@ extension SchemaServer {
         }
     }
 
+    /// What the key of the copy asks of the values it gets.
+    private static func keyRequirements(of rebuild: TableRebuild, for table: TableRef, writer: RowQueryWriter) -> [RowRequirement] {
+        func requirement(_ rule: RowRequirement.Rule, _ queries: RowRequirement.Queries) -> RowRequirement {
+            RowRequirement(table: table, tableNow: table, rule: rule, queries: queries)
+        }
+        var found: [RowRequirement] = []
+        let number = rebuild.newRowNumber
+        if let number {
+            found.append(requirement(.noNull(column: number), writer.nulls(in: number, of: table)))
+            found.append(requirement(.sameKey(column: number, isRowNumber: true), writer.changedNumbers(in: number, of: table)))
+        }
+        for (column, affinity) in rebuild.convertedKeyColumns where column != number {
+            guard let queries = writer.changedValues(in: column, of: table, as: affinity) else { continue }
+            found.append(requirement(.sameKey(column: column, isRowNumber: false), queries))
+        }
+        return found
+    }
+
     /// That a primary key takes no NULL is asked by the change of its column.
     private func uniqueness(of columns: [String], in ref: TableRef, now table: TableRef, writer: RowQueryWriter) -> RowRequirement {
         let queries = writer.duplicates(
@@ -132,6 +156,41 @@ private struct RowQueryWriter {
 
     func nulls(in column: String, of table: TableRef) -> RowRequirement.Queries {
         queries("FROM \(name(table)) WHERE \(dialect.quoteIdentifier(column)) IS NULL")
+    }
+
+    /// SQLite: keys that are no whole number, or not written as one.
+    /// `CAST` alone does not tell, since it makes 7 of '007' and 1 of '1e3'
+    /// (each case below tried with SQLite 3.54.0).
+    func changedNumbers(in column: String, of table: TableRef) -> RowRequirement.Queries {
+        let value = dialect.quoteIdentifier(column)
+        return queries("""
+            FROM \(name(table)) WHERE NOT CASE typeof(\(value)) WHEN 'integer' THEN 1 WHEN 'null' THEN 1 \
+            WHEN 'real' THEN CAST(\(value) AS INTEGER) = \(value) \
+            WHEN 'text' THEN CAST(CAST(\(value) AS INTEGER) AS TEXT) = CAST(\(value) AS TEXT) COLLATE BINARY ELSE 0 END
+            """)
+    }
+
+    /// SQLite: keys that a column of this affinity stores as another value.
+    /// Text stays text when it does not read as a number, which the first
+    /// comparison finds out: it applies the affinity of its left side to the
+    /// right one (https://www.sqlite.org/datatype3.html#type_conversions_prior_to_comparison).
+    /// Nil when each value stays what it is.
+    func changedValues(in column: String, of table: TableRef, as affinity: ColumnAffinity) -> RowRequirement.Queries? {
+        let value = dialect.quoteIdentifier(column)
+        let text = "CAST(\(value) AS TEXT)"
+        func rewritten(as type: String) -> String {
+            "typeof(\(value)) = 'text' AND CAST(\(value) AS NUMERIC) = \(text) AND CAST(CAST(\(value) AS \(type)) AS TEXT) <> \(text)"
+        }
+        let condition: String
+        switch affinity {
+        case .number: condition = rewritten(as: "NUMERIC")
+        case .real:
+            let isRounded = "typeof(\(value)) = 'integer' AND CAST(CAST(\(value) AS REAL) AS INTEGER) <> \(value)"
+            condition = "(\(isRounded)) OR (\(rewritten(as: "REAL")))"
+        case .text: condition = "typeof(\(value)) = 'real' AND CAST(\(text) AS REAL) <> \(value)"
+        case .blob: return nil
+        }
+        return queries("FROM \(name(table)) WHERE \(condition)")
     }
 
     /// NULL is a value like any other only on SQL Server
@@ -176,5 +235,17 @@ private struct RowQueryWriter {
             rest += " AND NOT EXISTS (SELECT 1 FROM \(name(parentNow)) p WHERE \(equal.joined(separator: " AND ")))"
         }
         return queries(rest, list: "c.*")
+    }
+}
+
+/// Rows that are there already keep a change from being made. They were looked
+/// for before the first statement, so nothing was changed.
+public struct RowsInTheWayError: LocalizedError, Sendable, Equatable {
+    public let requirement: RowRequirement
+
+    public init(requirement: RowRequirement) { self.requirement = requirement }
+
+    public var errorDescription: String? {
+        "Rows of \"\(requirement.table.name)\" are in the way of this change, so nothing was changed."
     }
 }

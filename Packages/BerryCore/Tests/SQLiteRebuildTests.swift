@@ -169,6 +169,91 @@ struct SQLiteRebuildTests {
         }
     }
 
+    // MARK: A key that becomes the number of the row
+
+    private static let users = TableRef(name: "users")
+
+    private func users(_ fixture: AlterationFixture) async throws -> [[BerryValue]] {
+        try await fixture.rows("SELECT * FROM users ORDER BY 2") + fixture.rows("SELECT sql FROM sqlite_schema WHERE name = 'users'")
+    }
+
+    /// SQLite would give these rows the next free number, with as many rows
+    /// as before.
+    @Test(arguments: [
+        ("(id INT PRIMARY KEY, name TEXT)", "INTEGER", false), ("(id INTEGER, name TEXT, PRIMARY KEY (id, name))", "INTEGER", true),
+        ("(id INTEGER, name TEXT)", "INTEGER", false), ("(id TEXT PRIMARY KEY, name TEXT)", "INTEGER", false),
+    ])
+    func aRowWithoutAKeyGetsNoNumber(definition: String, type: String, shrinks: Bool) async throws {
+        try await onFile(["CREATE TABLE users \(definition)", "INSERT INTO users VALUES (5, 'a'), (NULL, 'b'), (NULL, 'c')"]) { fixture, _ in
+            let before = try await users(fixture)
+            let change = try await alteration(fixture, of: Self.users) { design in
+                try update("id", in: &design) { ($0.type, $0.isPrimaryKey) = (type, true) }
+                if shrinks { try update("name", in: &design) { $0.isPrimaryKey = false } }
+            }
+            await #expect(throws: TableRebuildError.nullValues(column: "id", table: "users")) { try await change.apply(on: fixture.session) }
+            #expect(try await users(fixture) == before)
+        }
+    }
+
+    /// 007 would become 7 and find no row that says 007 any more.
+    @Test(arguments: ["'007'", "'1e3'", "' 9'", "'12345678901234567890'", "'x'", "x'38'"])
+    func aKeyThatWouldBecomeAnotherIsRefused(value: String) async throws {
+        try await onFile(["CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT)", "INSERT INTO users VALUES ('8', 'a'), (\(value), 'b')"]) { fixture, _ in
+            let before = try await users(fixture)
+            let change = try await alteration(fixture, of: Self.users) { design in try update("id", in: &design) { $0.type = "INTEGER" } }
+            let error = try await #require(throws: RowsInTheWayError.self) { try await change.apply(on: fixture.session) }
+            #expect(error.requirement.rule == .sameKey(column: "id", isRowNumber: true))
+            let list = try #require(error.requirement.queries?.list)
+            let found = try await fixture.rows(list)
+            #expect(found.count == 1 && found.first?.last == .text("b"))
+            #expect(try await users(fixture) == before)
+        }
+    }
+
+    @Test func aKeyThatStaysTheSameBecomesTheNumber() async throws {
+        let setup = ["CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT)", "INSERT INTO users VALUES ('8', 'a'), ('-3', 'b')"]
+        try await onFile(setup) { fixture, _ in
+            let change = try await alteration(fixture, of: Self.users) { design in try update("id", in: &design) { $0.type = "INTEGER" } }
+            let risks = try change.plannedStatements(dialect: SQLiteDialect()).reduce(into: Set<ChangeRisk>()) { $0.formUnion($1.risks) }
+            #expect(risks.isSuperset(of: [.rowsNumbered(column: "id"), .valuesConverted(column: "id")]))
+            try await change.apply(on: fixture.session)
+            #expect(try await fixture.rows("SELECT rowid, id, name FROM users ORDER BY id") == [
+                [.int(-3), .int(-3), .text("b")], [.int(8), .int(8), .text("a")],
+            ])
+        }
+    }
+
+    /// Neither is the number of a row, and SQLite converts its values all the
+    /// same. In a STRICT table ANY converts nothing.
+    @Test(arguments: [
+        ("(id TEXT PRIMARY KEY, name TEXT) WITHOUT ROWID", "INTEGER", false), ("(id TEXT, name TEXT, PRIMARY KEY (id, name))", "INTEGER", false),
+        ("(id TEXT PRIMARY KEY, name TEXT) STRICT", "INT", false), ("(id TEXT PRIMARY KEY, name TEXT) STRICT", "ANY", true),
+        ("(id TEXT PRIMARY KEY, name TEXT)", "BLOB", true),
+    ])
+    func aKeyOfAnotherKindKeepsItsValuesToo(definition: String, type: String, isKept: Bool) async throws {
+        try await onFile(["CREATE TABLE users \(definition)", "INSERT INTO users VALUES ('007', 'a'), ('x', 'b')"]) { fixture, _ in
+            func change() async throws -> TableAlteration {
+                try await alteration(fixture, of: Self.users) { design in try update("id", in: &design) { $0.type = type } }
+            }
+            if isKept {
+                try await change().apply(on: fixture.session)
+            } else {
+                let refused = try await change()
+                let error = try await #require(throws: RowsInTheWayError.self) { try await refused.apply(on: fixture.session) }
+                #expect(error.requirement.rule == .sameKey(column: "id", isRowNumber: false))
+            }
+            #expect(try await fixture.rows("SELECT id FROM users ORDER BY name") == [[.text("007")], [.text("x")]])
+        }
+    }
+
+    /// The column was the number before, so there is nothing to ask.
+    @Test func aNumberedTableIsNotAskedAgain() async throws {
+        try await onFile { fixture, _ in
+            let planned = try await retypeCode(fixture).plannedStatements(dialect: SQLiteDialect())
+            #expect(SchemaServer(driver: .sqlite, version: nil).requirements(of: planned, dialect: SQLiteDialect()).allSatisfy(\.isEmpty))
+        }
+    }
+
     // MARK: Without a copy
 
     /// SQLite 3.53 changes the NULL rule by itself.
@@ -292,6 +377,22 @@ struct SQLiteRebuildTests {
         #expect(try await reasons(Self.setup, of: "orders", column: "id") { $0.type = "TEXT" } == [.numbersItself("id")])
         #expect(try await reasons(Self.setup, of: "orders", column: "code") { $0.type = "INT) STRICT --" }
             == [.columnHas("INT) STRICT --")])
+    }
+
+    /// The keys are switched off during a copy, so SQLite would remove a table
+    /// that rows of others need. Alone it can go.
+    @Test func noTableIsRemovedBesideACopy() async throws {
+        try await onFile { fixture, _ in
+            let before = try await contents(fixture)
+            let copy = try await retypeCode(fixture).plan.changes
+            let plan = SchemaChangePlan(changes: copy + [.dropTable(TableRef(name: "customers"), TableSpec(columns: []))])
+            let planned = try #require(DriverID.sqlite.schemaChangeEmitter).statements(for: plan, dialect: SQLiteDialect())
+            let approval = try await QueryService.authorization(for: planned.map(\.sql), on: fixture.session, given: nil)
+            defer { approval.finish() }
+            let run = SQLiteRebuildRun(session: fixture.session, planned: planned, approval: approval, check: {}, onStep: nil)
+            await #expect(throws: TableRebuildError.tableRemoved("customers")) { try await run.run() }
+            #expect(try await contents(fixture) == before)
+        }
     }
 
     /// Lines refer to the number of an order, which would not be a key then.
