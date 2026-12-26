@@ -112,6 +112,8 @@ public struct LoginPlan: Sendable, Equatable {
     /// or dropped it. The databases were not asked.
     public struct Unanswered: Error {
         public let error: any Error
+
+        public init(error: any Error) { self.error = error }
     }
 
     /// Asks once for everything and runs step after step. Returns nil when

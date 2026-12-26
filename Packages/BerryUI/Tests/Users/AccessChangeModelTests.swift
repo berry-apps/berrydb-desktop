@@ -186,6 +186,8 @@ struct AccessChangeModelTests {
         let planner = Self.planner(extra: [
             AccessGrant(Self.app.name, ["EXECUTE"], on: routine), AccessGrant(Self.app.name, ["CREATE"], on: Self.shop),
             AccessGrant(Self.app.name, ["SELECT"], on: Self.table("sales", "customers"), isGrantable: true),
+            // The reader cannot open this schema to it.
+            AccessGrant(Self.app.name, ["USAGE"], on: Self.schema("finance")),
         ], members: [AccountName("report")])
         let model = await prepared(Record(), planner)
         let runs = L("It may still run these routines. One that runs with the rights of its owner can reach the rows: \("pay_all")")
@@ -197,6 +199,7 @@ struct AccessChangeModelTests {
         #expect(inSchema.contains(L("It is also a role for others, and the change reaches them: \("report")")))
         model.choose(Self.shop)
         #expect(try texts(model).contains(makes))
+        model.choose(Self.schema("sales"))
         model.choose(.noAccess)
         let none = try texts(model)
         #expect(none.contains(runs) && !none.contains(passesOn) && !none.contains(makes))

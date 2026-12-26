@@ -251,7 +251,8 @@ struct LoginPlanTests {
         let (session, connection) = self.session(recordHistory: true)
         let plan = Self.design.loginPlan(opening: Self.twoDatabases, dialect: Self.dialect, scope: Self.onServer)
         let kept = try await RecordedHistory.statements(of: session, atLeast: plan.statements.count) {
-            #expect(try await plan.apply(on: session, presenter: nil)?.isComplete == true)
+            let outcome = try await plan.apply(on: session, presenter: nil)
+            #expect(outcome?.isComplete == true)
         }.map(\.sql)
         #expect(!kept.contains { $0.contains(Self.password) })
         #expect(kept.contains { $0.contains("CREATE USER [app]") })
