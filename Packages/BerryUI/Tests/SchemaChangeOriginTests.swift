@@ -837,7 +837,7 @@ struct StatementOriginStoreTests {
         try store.endTransaction(sessionID: session, isSaved: false)
         let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50)).entries
         #expect(found.map(\.sql) == ["unconfirmed"])
-        #expect(found.allSatisfy(\.hasUnknownEnd))
+        #expect(found.allSatisfy { $0.hasUnknownEnd })
     }
 
     @Test func clearingTheHistoryLeavesAGap() throws {
