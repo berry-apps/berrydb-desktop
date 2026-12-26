@@ -15,6 +15,9 @@ public struct DocumentEdit: Sendable {
         case outsideOfFields(String, part: String)
         case repeatedName
         case noVector
+        /// The write would replace the number at this place, which nobody
+        /// changed, by a rounded one.
+        case inexactNumber(String)
     }
 
     /// Named from the document on, or from its payload or `_source` in the
@@ -81,9 +84,13 @@ public struct DocumentEdit: Sendable {
         case .search:
             var target = ElasticsearchDocumentID(opened)
             target?.condition = .version(nil)
-            command = .update(collection: collection, id: target?.document ?? id, patch: Self.partial(difference.changes[...], in: after))
+            let patch = Self.partial(difference.changes[...], in: after)
+            try Self.requireExact(patch, opened: Self.fields(of: opened, kind: kind))
+            command = .update(collection: collection, id: target?.document ?? id, patch: patch)
         case .vector:
             let payload = try Self.payload(difference.changes, in: after)
+            let written = BerryDocument.object(payload)["payload"] ?? .null
+            try Self.requireExact(written, opened: Self.fields(of: opened, kind: kind))
             command = .update(collection: collection, id: id, patch: .object(Self.patch(of: vectors) + payload))
         }
     }
@@ -166,6 +173,43 @@ public struct DocumentEdit: Sendable {
         case .array(let items): return items.contains { hasRepeatedName($0) }
         default: return false
         }
+    }
+
+    /// A list goes to Elasticsearch as a whole, as does each field of a
+    /// payload to Qdrant, with the numbers in it that nobody touched. A whole
+    /// number that `Int64` has no room for was read as the nearest `Double`,
+    /// so 12345678901234567890 would become 12345678901234567168.
+    private static func requireExact(_ sent: BerryDocument, opened: BerryDocument) throws {
+        var read: Set<Double> = []
+        collectLargeNumbers(in: opened, into: &read)
+        guard !read.isEmpty, let path = placeOfNumber(in: sent, among: read) else { return }
+        throw Problem.inexactNumber(DocumentChange(path: path, old: nil, new: nil).name)
+    }
+
+    private static func collectLargeNumbers(in value: BerryDocument, into numbers: inout Set<Double>) {
+        switch value {
+        case .double(let number): if number.magnitude >= 0x1p63 { numbers.insert(number) }
+        case .array(let items): for item in items { collectLargeNumbers(in: item, into: &numbers) }
+        case .object(let fields): for field in fields { collectLargeNumbers(in: field.1, into: &numbers) }
+        default: break
+        }
+    }
+
+    /// Where `value` first holds one of `numbers`.
+    private static func placeOfNumber(in value: BerryDocument, among numbers: Set<Double>) -> [String]? {
+        switch value {
+        case .double(let number): return numbers.contains(number) ? [] : nil
+        case .array(let items):
+            for (index, item) in items.enumerated() {
+                if let inner = placeOfNumber(in: item, among: numbers) { return [String(index)] + inner }
+            }
+        case .object(let fields):
+            for (name, field) in fields {
+                if let inner = placeOfNumber(in: field, among: numbers) { return [name] + inner }
+            }
+        default: break
+        }
+        return nil
     }
 
     private static func editedVectors(from opened: BerryDocument, to edited: BerryDocument) throws -> [DocumentChange] {
@@ -576,6 +620,11 @@ extension DocumentEdit.Problem: LocalizedError {
             )
         case .repeatedName:
             String(localized: "Two fields have the same name. Rename or remove one of them.", bundle: bundle)
+        case .inexactNumber(let name):
+            String(
+                localized: "“\(name)” holds a number that is too large to be read exactly. This change would write it back rounded, so it cannot be saved. Take it back, and change only fields outside of that list or object.",
+                bundle: bundle
+            )
         case .noVector:
             String(localized: "The vector of this point is missing or cannot be read. Write a list of numbers, a list of such lists, or an object with the named vectors.", bundle: bundle)
         }

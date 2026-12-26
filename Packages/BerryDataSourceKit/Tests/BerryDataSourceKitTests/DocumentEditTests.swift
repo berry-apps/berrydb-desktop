@@ -304,6 +304,45 @@ struct DocumentEditTests {
         #expect(DocumentFilter.payloadKey(#"a\b"#) == nil)
     }
 
+    /// JSON has whole numbers that Int64 has no room for. One that nobody
+    /// touched would be written back as another number.
+    @Test(arguments: [DataSourceKind.search, .vector])
+    func aNumberThatWasReadRoundedIsNotWrittenBack(kind: DataSourceKind) throws {
+        func document(_ fields: String) -> String {
+            kind == .search ? #"{"_id":"1","_source":\#(fields)}"# : #"{"id":1,"payload":\#(fields)}"#
+        }
+        func edit(_ opened: String, _ edited: String) throws -> DocumentEdit? {
+            try self.edit(document(opened), document(edited), kind)
+        }
+        let large = "12345678901234567890", line = #"{"id":\#(large),"n":1}"#
+        let refused = [
+            // Another field of the same item, another item, one that goes.
+            (#"{"lines":[\#(line)]}"#, #"{"lines":[{"id":\#(large),"n":2}]}"#, "lines.0.id"),
+            (#"{"lines":[1,\#(line)]}"#, #"{"lines":[2,\#(line)]}"#, "lines.1.id"),
+            (#"{"lines":[1,\#(line)]}"#, #"{"lines":[\#(line)]}"#, "lines.0.id"),
+            // Another name makes another field of the same value.
+            (#"{"old":-\#(large)}"#, #"{"new":-\#(large)}"#, "new"),
+        ]
+        for (opened, edited, name) in refused {
+            #expect(throws: DocumentEdit.Problem.inexactNumber(name)) { try edit(opened, edited) }
+        }
+        let allowed = [
+            // The number itself, one that is not sent, and the largest that
+            // is read exactly.
+            (#"{"lines":[\#(line)]}"#, #"{"lines":[{"id":5,"n":1}]}"#), (#"{"id":\#(large),"n":1}"#, #"{"id":\#(large),"n":2}"#),
+            (#"{"lines":[\#(line)],"n":1}"#, #"{"n":1}"#), (#"{"a":[9223372036854775807,1]}"#, #"{"a":[9223372036854775807,2]}"#),
+            (#"{"a":[1]}"#, #"{"a":[1e20]}"#),
+        ]
+        for (opened, edited) in allowed { #expect(try edit(opened, edited) != nil) }
+        // Elasticsearch takes a part of an object, Qdrant only the whole.
+        let inside = (#"{"a":{"id":\#(large),"n":1}}"#, #"{"a":{"id":\#(large),"n":2}}"#)
+        if kind == .search {
+            #expect(try edit(inside.0, inside.1) != nil)
+        } else {
+            #expect(throws: DocumentEdit.Problem.inexactNumber("a.id")) { try edit(inside.0, inside.1) }
+        }
+    }
+
     @Test(arguments: [DataSourceKind.search, .vector])
     func aNameThatIsThereTwiceIsRefused(kind: DataSourceKind) {
         let id = kind == .search ? "_id" : "id", fields = kind == .search ? "_source" : "payload"
@@ -440,7 +479,7 @@ struct DocumentEditTests {
         let vietnamese = try #require(Bundle(path: path))
         let problems: [DocumentEdit.Problem] = [
             .changedID, .changedPointID, .unusableID, .cannotRemove("a"), .fieldsNotAnObject("payload"),
-            .outsideOfFields("a", part: "payload"), .repeatedName, .noVector,
+            .outsideOfFields("a", part: "payload"), .repeatedName, .noVector, .inexactNumber("a"),
         ]
         for problem in problems {
             #expect(problem.message(in: vietnamese) != problem.localizedDescription)

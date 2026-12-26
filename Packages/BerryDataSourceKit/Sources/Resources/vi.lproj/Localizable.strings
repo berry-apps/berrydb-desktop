@@ -29,6 +29,7 @@
 /* An edit of a document */
 "Qdrant cannot remove “%@”, because its name holds a quote or a backslash. Keep the field, or give it an empty value." = "Qdrant không xoá được “%@” vì tên có dấu ngoặc kép hoặc dấu gạch chéo ngược. Hãy giữ trường này hoặc đặt giá trị rỗng.";
 "Two fields have the same name. Rename or remove one of them." = "Hai trường trùng tên. Hãy đổi tên hoặc xoá một trường.";
+"“%@” holds a number that is too large to be read exactly. This change would write it back rounded, so it cannot be saved. Take it back, and change only fields outside of that list or object." = "“%@” chứa một số quá lớn nên không đọc được chính xác. Thay đổi này sẽ ghi lại số đó ở dạng làm tròn nên không thể lưu. Hãy bỏ thay đổi này và chỉ sửa các trường ngoài danh sách hoặc object đó.";
 "“%@” holds the fields, so it is an object. Write it like {\"name\": \"value\"}." = "“%@” chứa các trường nên phải là một object. Hãy viết như {\"tên\": \"giá trị\"}.";
 "The id of a point cannot change. Put it back, or insert a new point." = "Không thể đổi id của điểm. Hãy trả lại giá trị cũ hoặc thêm một điểm mới.";
 "The _id of a document is a text, such as \"42\". Without one the server makes it." = "_id của document là một chuỗi, ví dụ \"42\". Nếu bỏ trống, máy chủ sẽ tự tạo.";
