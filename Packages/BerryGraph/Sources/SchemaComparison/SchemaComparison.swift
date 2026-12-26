@@ -137,6 +137,27 @@ public struct SchemaComparison: Sendable, Equatable {
         public let target: String
     }
 
+    /// Why it cannot be said that there are no other differences than those
+    /// listed. Each needs a line where the result is shown.
+    public enum Doubt: Sendable, Equatable {
+        /// So many tables and views were not read in full.
+        case notRead(Int)
+        case shared([SharedName])
+    }
+
+    public var doubts: [Doubt] {
+        var doubts: [Doubt] = []
+        let open = entries.filter { !$0.gaps.isEmpty && $0.source != nil && $0.target != nil }.count
+        if open > 0 { doubts.append(.notRead(open)) }
+        let shared = entries.reduce(into: Set<SharedName>()) { $0.formUnion($1.shared) }
+        if !shared.isEmpty { doubts.append(.shared(shared.sorted { $0.name < $1.name })) }
+        return doubts
+    }
+
+    /// Whether the two can be called the same. The only place that decides
+    /// it.
+    public var isClean: Bool { !entries.isEmpty && differences == 0 && doubts.isEmpty }
+
     /// Whether everything on both sides was read. Without that there can be
     /// differences beyond those listed.
     public var isComplete: Bool { entries.allSatisfy { $0.gaps.isEmpty || $0.source == nil || $0.target == nil } }

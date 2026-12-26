@@ -172,7 +172,7 @@ struct SchemaCompareModelTests {
         #expect(model.sections.map(\.outcome) == [.onlyInSource, .different])
         #expect(model.selectedID?.name == "coupons")
         let outcome = try #require(model.outcome)
-        #expect(!outcome.comparison.isComplete && SchemaCompareText.summary(of: outcome.comparison).contains("Not complete: 1"))
+        #expect(!outcome.comparison.isComplete && SchemaCompareText.doubts(of: outcome.comparison, "Dev", "Staging").contains { $0.contains("Not complete: 1") })
 
         // A column that differs is found as well as a table.
         model.search = "EMAIL"
@@ -185,6 +185,36 @@ struct SchemaCompareModelTests {
         model.kinds = .views
         #expect(model.sections.isEmpty && model.selected == nil)
         #expect(model.schemas(of: one.id) == ["public"])
+    }
+
+    /// The words, the symbol and the pane beside the list follow one rule.
+    @Test func onlyAResultWithoutDoubtIsCalledTheSame() throws {
+        typealias Table = SchemaSnapshot.Object
+        func result(_ source: [Table], _ target: [Table], _ settings: SchemaComparison.Settings = .init()) throws -> SchemaComparison {
+            try SchemaComparison(source: ComparedShops.snapshot(source), target: ComparedShops.snapshot(target), settings: settings)
+        }
+        func looksClean(_ comparison: SchemaComparison) -> Bool {
+            let isChecked = SchemaCompareText.symbol(of: comparison) == "checkmark.circle"
+            let isSaid = SchemaCompareText.summary(of: comparison) == L("No differences. Tables and views compared: \(comparison.entries.count).")
+            #expect(isChecked == comparison.isClean && isSaid == comparison.isClean)
+            return comparison.isClean
+        }
+        let orders = ComparedShops.table("orders", [("id", "integer")])
+        let (same, empty, less) = (try result([orders], [orders]), try result([], []), try result([orders], []))
+        #expect(looksClean(same) && !looksClean(empty) && !looksClean(less))
+        let hidden = ComparedShops.table("orders", [], unread: .refused("no"))
+        let unread = try result([orders], [hidden])
+        #expect(!looksClean(unread) && unread.doubts == [.notRead(1)])
+
+        // A type of the other schema, which may be meant and may be not.
+        let typed = ComparedShops.table("orders", [("state", "public.state")])
+        let other = Table(
+            key: SchemaObjectKey(database: "tenant", name: "orders", kind: "table"), definition: typed.definition, rules: typed.rules
+        )
+        let shared = try result([typed], [other], .init(sourceSchemas: ["public"], targetSchemas: ["tenant"]))
+        #expect(shared.differences == 0 && shared.isComplete && !looksClean(shared))
+        let lines = SchemaCompareText.doubts(of: shared, "Dev", "Staging")
+        #expect(lines.count == 1 && lines.first?.contains("public.state (Dev)") == true)
     }
 
     @Test func anAnswerAboutARenameIsWorkedOutWithoutReadingAgain() async throws {

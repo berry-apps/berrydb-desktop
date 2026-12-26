@@ -2359,7 +2359,7 @@
 "Neither side has a table or view that its account can see." = "Neither side has a table or view that its account can see.";
 "No differences. Tables and views compared: %lld." = "No differences. Tables and views compared: %lld.";
 "Tables and views that differ: %lld of %lld." = "Tables and views that differ: %lld of %lld.";
-"No differences in what could be read." = "No differences in what could be read.";
+"No differences in what could be compared." = "No differences in what could be compared.";
 "Not complete: %lld could not be compared in full, so there can be more differences." = "Not complete: %lld could not be compared in full, so there can be more differences.";
 "Not compared: functions, procedures, triggers, permissions, sequences, custom types, partitions, foreign tables, storage options, comments of tables and views, whether a view is materialized, and whether a foreign key can be deferred." = "Not compared: functions, procedures, triggers, permissions, sequences, custom types, partitions, foreign tables, storage options, comments of tables and views, whether a view is materialized, and whether a foreign key can be deferred.";
 "Passwords in definitions are hidden before the comparison, so two different passwords look the same." = "Passwords in definitions are hidden before the comparison, so two different passwords look the same.";
@@ -2385,3 +2385,4 @@
 "“%@” was saved by another version of BerryDB and cannot be read." = "“%@” was saved by another version of BerryDB and cannot be read.";
 "BerryDB could not open its own database, so nothing was saved." = "BerryDB could not open its own database, so nothing was saved.";
 "Ignored: %@" = "Ignored: %@";
+"Used by both sides, but in the schema of one: %@. Check that the other side is meant to use it." = "Used by both sides, but in the schema of one: %@. Check that the other side is meant to use it.";

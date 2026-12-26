@@ -83,20 +83,34 @@ enum SchemaCompareText {
 
     // MARK: Result
 
-    /// What the comparison found, in one line. It says "no differences" only
-    /// when everything was read.
+    /// What the comparison found, in one line. It says "no differences"
+    /// without more only when nothing is in doubt; `doubts` has the reasons.
     static func summary(of comparison: SchemaComparison) -> String {
         let count = comparison.entries.count
         let differences = comparison.differences
         if count == 0 { return L("Neither side has a table or view that its account can see.") }
-        if comparison.isComplete {
-            return differences == 0 ? L("No differences. Tables and views compared: \(count).")
-                : L("Tables and views that differ: \(differences) of \(count).")
-        }
-        let open = comparison.entries.filter { !$0.gaps.isEmpty }.count
-        let found = differences == 0 ? L("No differences in what could be read.")
+        if comparison.isClean { return L("No differences. Tables and views compared: \(count).") }
+        return differences == 0 ? L("No differences in what could be compared.")
             : L("Tables and views that differ: \(differences) of \(count).")
-        return found + " " + L("Not complete: \(open) could not be compared in full, so there can be more differences.")
+    }
+
+    static func symbol(of comparison: SchemaComparison) -> String {
+        if comparison.isClean { return "checkmark.circle" }
+        return comparison.doubts.isEmpty && comparison.differences > 0 ? "pencil.circle" : "exclamationmark.triangle"
+    }
+
+    /// Why there can be more differences, a line for each reason.
+    static func doubts(of comparison: SchemaComparison, _ source: String, _ target: String) -> [String] {
+        comparison.doubts.map { doubt in
+            switch doubt {
+            case let .notRead(open):
+                return L("Not complete: \(open) could not be compared in full, so there can be more differences.")
+            case let .shared(names):
+                let listed = names.prefix(5).map { $0.side == .source ? "\($0.name) (\(source))" : "\($0.name) (\(target))" }
+                let text = listed.joined(separator: ", ") + (names.count > listed.count ? ", …" : "")
+                return L("Used by both sides, but in the schema of one: \(text). Check that the other side is meant to use it.")
+            }
+        }
     }
 
     /// What a comparison never looks at, so that its result is not taken for

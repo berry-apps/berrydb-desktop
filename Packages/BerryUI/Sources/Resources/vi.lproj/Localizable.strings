@@ -2359,7 +2359,7 @@
 "Neither side has a table or view that its account can see." = "Cả hai bên đều không có bảng hay view nào mà tài khoản được xem.";
 "No differences. Tables and views compared: %lld." = "Không có điểm khác nhau. Số bảng và view đã so sánh: %lld.";
 "Tables and views that differ: %lld of %lld." = "Số bảng và view khác nhau: %lld trên %lld.";
-"No differences in what could be read." = "Không có điểm khác nhau trong phần đọc được.";
+"No differences in what could be compared." = "Không có điểm khác nhau trong phần so sánh được.";
 "Not complete: %lld could not be compared in full, so there can be more differences." = "Chưa đầy đủ: %lld bảng hoặc view không so sánh được trọn vẹn, nên có thể còn điểm khác nhau.";
 "Not compared: functions, procedures, triggers, permissions, sequences, custom types, partitions, foreign tables, storage options, comments of tables and views, whether a view is materialized, and whether a foreign key can be deferred." = "Không so sánh: function, procedure, trigger, quyền, sequence, kiểu dữ liệu tự tạo, phân vùng, foreign table, tùy chọn lưu trữ, ghi chú của bảng và view, view có phải là materialized hay không, và khóa ngoại có hoãn kiểm tra được hay không.";
 "Passwords in definitions are hidden before the comparison, so two different passwords look the same." = "Mật khẩu trong định nghĩa được che trước khi so sánh, nên hai mật khẩu khác nhau trông như nhau.";
@@ -2385,3 +2385,4 @@
 "“%@” was saved by another version of BerryDB and cannot be read." = "“%@” được lưu bởi một phiên bản BerryDB khác nên không đọc được.";
 "BerryDB could not open its own database, so nothing was saved." = "BerryDB không mở được database của ứng dụng nên chưa lưu được gì.";
 "Ignored: %@" = "Bỏ qua: %@";
+"Used by both sides, but in the schema of one: %@. Check that the other side is meant to use it." = "Cả hai bên đều dùng, nhưng chỉ nằm trong schema của một bên: %@. Kiểm tra xem bên kia có chủ ý dùng nó không.";

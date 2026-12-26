@@ -211,11 +211,10 @@ struct SchemaCompareView: View {
 
     private func banner(_ outcome: SchemaCompareModel.Outcome) -> some View {
         let comparison = outcome.comparison
-        let isClean = comparison.isComplete && comparison.differences == 0
-        let icon = comparison.isComplete ? (isClean ? "checkmark.circle" : "pencil.circle") : "exclamationmark.triangle"
+        let doubts = SchemaCompareText.doubts(of: comparison, outcome.name(.source), outcome.name(.target))
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: BerryTheme.Space.sm) {
-                Label(SchemaCompareText.summary(of: comparison), systemImage: icon)
+                Label(SchemaCompareText.summary(of: comparison), systemImage: SchemaCompareText.symbol(of: comparison))
                     .fixedSize(horizontal: false, vertical: true)
                 if model.phase == .comparing { ProgressView().controlSize(.small) }
                 Spacer()
@@ -225,6 +224,9 @@ struct SchemaCompareView: View {
                     .accessibilityLabel(L("What is not compared"))
                     .popover(isPresented: $showsLimits, arrowEdge: .bottom) { limits(outcome) }
                 ignoring
+            }
+            ForEach(doubts, id: \.self) { doubt in
+                Text(doubt).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             Text(L("Source: \(outcome.source.name). Target: \(outcome.target.name)."))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -321,7 +323,7 @@ struct SchemaCompareView: View {
         if let entry = model.selected {
             SchemaCompareDetail(entry: entry, outcome: outcome, showsNames: !model.ignored.contains(.names), model: model)
                 .id(entry.id)
-        } else if outcome.comparison.isComplete, outcome.comparison.differences == 0, !outcome.rows.isEmpty {
+        } else if outcome.comparison.isClean {
             ContentUnavailableView(
                 L("The schemas are the same"), systemImage: "checkmark.circle",
                 description: Text(L("Every table and view on one side has an equal one on the other."))
