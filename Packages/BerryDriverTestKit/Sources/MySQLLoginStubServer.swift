@@ -32,7 +32,11 @@ public final class MySQLLoginStubServer: Sendable {
     private let loginTally = LoginTally()
     private let gate = GreetingGate()
 
-    public init(certPath: String? = nil, keyPath: String? = nil, greeting: Greeting = .immediately) async throws {
+    /// With `publicKeyPEM`, a server without TLS asks for caching_sha2_password
+    /// and answers the request for its RSA key with that text.
+    public init(
+        certPath: String? = nil, keyPath: String? = nil, greeting: Greeting = .immediately, publicKeyPEM: String? = nil
+    ) async throws {
         let tls: NIOSSLContext? = if let certPath, let keyPath {
             try NIOSSLContext(configuration: .makeServerConfiguration(
                 certificateChain: try NIOSSLCertificate.fromPEMFile(certPath).map { .certificate($0) },
@@ -53,7 +57,7 @@ public final class MySQLLoginStubServer: Sendable {
                 channel.closeFuture.whenComplete { _ in disconnected.yield(()) }
                 return channel.eventLoop.makeCompletedFuture {
                     guard !silent else { return }
-                    let login = LoginHandler(report: {
+                    let login = LoginHandler(publicKeyPEM: publicKeyPEM, report: {
                         tally.add()
                         continuation.yield(())
                     })
@@ -61,7 +65,7 @@ public final class MySQLLoginStubServer: Sendable {
                     if let tls {
                         try sync.addHandler(SSLRequestHandler(context: tls, login: login, gate: held))
                     } else {
-                        try sync.addHandler(GreetingHandler(gate: held))
+                        try sync.addHandler(GreetingHandler(gate: held, asksForSHA2: publicKeyPEM != nil))
                         try sync.addHandler(login)
                     }
                 }
@@ -154,21 +158,25 @@ private final class GreetingHandler: ChannelInboundHandler {
     typealias OutboundOut = ByteBuffer
 
     private let gate: GreetingGate?
+    private let asksForSHA2: Bool
 
-    init(gate: GreetingGate?) {
+    init(gate: GreetingGate?, asksForSHA2: Bool) {
         self.gate = gate
+        self.asksForSHA2 = asksForSHA2
     }
 
     func channelActive(context: ChannelHandlerContext) {
-        greet(context, offersTLS: false, gate: gate)
+        greet(context, offersTLS: false, plugin: asksForSHA2 ? "caching_sha2_password" : "mysql_native_password", gate: gate)
         context.fireChannelActive()
     }
 }
 
 /// Writes the greeting at once without a `gate`, otherwise once the gate
 /// is released.
-private func greet(_ context: ChannelHandlerContext, offersTLS: Bool, gate: GreetingGate?) {
-    let greeting = mysqlGreeting(allocator: context.channel.allocator, offersTLS: offersTLS)
+private func greet(
+    _ context: ChannelHandlerContext, offersTLS: Bool, plugin: String = "mysql_native_password", gate: GreetingGate?
+) {
+    let greeting = mysqlGreeting(allocator: context.channel.allocator, offersTLS: offersTLS, plugin: plugin)
     guard let gate else {
         context.writeAndFlush(NIOAny(greeting), promise: nil)
         return
@@ -230,11 +238,14 @@ private final class LoginHandler: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
 
+    private let publicKeyPEM: String?
     private let report: @Sendable () -> Void
     private var buffered = ByteBuffer()
     private var loggedIn = false
+    private var hasSentKey = false
 
-    init(report: @escaping @Sendable () -> Void) {
+    init(publicKeyPEM: String?, report: @escaping @Sendable () -> Void) {
+        self.publicKeyPEM = publicKeyPEM
         self.report = report
     }
 
@@ -251,6 +262,13 @@ private final class LoginHandler: ChannelInboundHandler {
             let length = Int(b0) | Int(b1) << 8 | Int(b2) << 16
             guard buffered.readableBytes >= 4 + length else { return }
             buffered.moveReaderIndex(forwardBy: 4 + length)
+            // The request for the key is the single byte 0x02
+            // (https://dev.mysql.com/doc/dev/mysql-server/latest/page_caching_sha2_authentication_exchanges.html).
+            if loggedIn, !hasSentKey, length == 1, let publicKeyPEM {
+                hasSentKey = true
+                send([0x01] + Array(publicKeyPEM.utf8), after: sequence, context)
+                continue
+            }
             // A HandshakeResponse41 carries at least 32 bytes before the
             // user name: capability flags, maximum packet size, character
             // set and 23 reserved bytes
@@ -263,27 +281,27 @@ private final class LoginHandler: ChannelInboundHandler {
             }
             loggedIn = true
             report()
-            context.writeAndFlush(
-                wrapOutboundOut(Self.ok(sequence: sequence &+ 1, allocator: context.channel.allocator)), promise: nil
-            )
+            // AuthMoreData with perform_full_authentication, or an OK packet:
+            // header 0x00, no affected rows, no insert id,
+            // SERVER_STATUS_AUTOCOMMIT and no warnings.
+            send(publicKeyPEM == nil ? [0x00, 0, 0, 0x02, 0x00, 0x00, 0x00] : [0x01, 0x04], after: sequence, context)
         }
     }
 
-    /// An OK packet answering the login: header 0x00, no affected rows, no
-    /// insert id, SERVER_STATUS_AUTOCOMMIT and no warnings.
-    private static func ok(sequence: UInt8, allocator: ByteBufferAllocator) -> ByteBuffer {
-        var packet = allocator.buffer(capacity: 11)
-        packet.writeBytes([7, 0, 0, sequence, 0x00, 0, 0, 0x02, 0x00, 0x00, 0x00])
-        return packet
+    private func send(_ payload: [UInt8], after sequence: UInt8, _ context: ChannelHandlerContext) {
+        var packet = context.channel.allocator.buffer(capacity: payload.count + 4)
+        packet.writeBytes([UInt8(payload.count & 0xFF), UInt8(payload.count >> 8 & 0xFF), 0, sequence &+ 1])
+        packet.writeBytes(payload)
+        context.writeAndFlush(wrapOutboundOut(packet), promise: nil)
     }
 }
 
 /// A protocol 10 handshake with CLIENT_PROTOCOL_41, CLIENT_SECURE_CONNECTION,
-/// CLIENT_LONG_PASSWORD and CLIENT_PLUGIN_AUTH for mysql_native_password,
+/// CLIENT_LONG_PASSWORD and CLIENT_PLUGIN_AUTH for `plugin`,
 /// and CLIENT_SSL when `offersTLS`: the fields MySQLNIO 1.9.1 reads before
 /// it asks for TLS (MySQLProtocol+HandshakeV10.swift). Without a plugin
 /// name it stops with "Unsupported auth plugin name".
-func mysqlGreeting(allocator: ByteBufferAllocator, offersTLS: Bool) -> ByteBuffer {
+func mysqlGreeting(allocator: ByteBufferAllocator, offersTLS: Bool, plugin: String = "mysql_native_password") -> ByteBuffer {
     // CLIENT_SSL is 0x0800 in the lower capability flags.
     let lowerCapabilities: UInt16 = offersTLS ? 0x8A01 : 0x8201
     var payload = allocator.buffer(capacity: 64)
@@ -301,7 +319,7 @@ func mysqlGreeting(allocator: ByteBufferAllocator, offersTLS: Bool) -> ByteBuffe
     payload.writeRepeatingByte(0, count: 10)
     payload.writeRepeatingByte(0x62, count: 12)
     payload.writeInteger(UInt8(0))
-    payload.writeString("mysql_native_password")
+    payload.writeString(plugin)
     payload.writeInteger(UInt8(0))
     var packet = allocator.buffer(capacity: payload.readableBytes + 4)
     let length = UInt32(payload.readableBytes)

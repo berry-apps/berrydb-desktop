@@ -247,8 +247,8 @@
       ]
     },
     "swift-crypto": {
-      "version": "3.15.1",
-      "revision": "95ba0316a9b733e92bb6b071255ff46263bbe7dc",
+      "version": "4.5.1",
+      "revision": "47d3869a7291f085c1fb9fb1e6d3b97a793f45c6",
       "spdx": "Apache-2.0",
       "copyright": [
         "Copyright 2019 The SwiftCrypto Project"

@@ -101,7 +101,7 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 | [Swift Atomics](https://github.com/apple/swift-atomics) | 1.3.1 | Apache-2.0 WITH Swift-exception | (c) 2020-2025 Apple Inc. and the Swift project authors |
 | [Swift Collections](https://github.com/apple/swift-collections) | 1.6.0 | Apache-2.0 WITH Swift-exception | (c) 2019-2026 Apple Inc. and the Swift project authors |
 | [Swift Configuration](https://github.com/apple/swift-configuration) | 1.2.0 | Apache-2.0; contains other code, see section 10 | 2025 The SwiftConfiguration Project |
-| [Swift Crypto](https://github.com/apple/swift-crypto) | 3.15.1 | Apache-2.0; contains other code, see section 10 | 2019 The SwiftCrypto Project |
+| [Swift Crypto](https://github.com/apple/swift-crypto) | 4.5.1 | Apache-2.0; contains other code, see section 10 | 2019 The SwiftCrypto Project |
 | [Swift Distributed Tracing](https://github.com/apple/swift-distributed-tracing) | 1.4.1 | Apache-2.0; contains other code, see section 10 | (c) 2020-2026 Apple Inc. and the Swift Distributed Tracing project authors |
 | [Swift Log](https://github.com/apple/swift-log) | 1.14.0 | Apache-2.0 | 2018, 2019 The SwiftLog Project |
 | [Swift Metrics](https://github.com/apple/swift-metrics) | 2.11.0 | Apache-2.0 | 2018, 2019 The SwiftMetrics Project |

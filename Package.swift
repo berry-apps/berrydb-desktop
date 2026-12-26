@@ -67,9 +67,11 @@ let package = Package(
         // RSA keys the ssh-agent of BerryTunnel signs and checks signatures
         // with. `Crypto` has the Ed25519 and ECDSA keys that BerryTunnel and
         // the test SSH server sign with.
-        // `Insecure.ChaCha20CTR` first shipped in 2.5.0; the floor follows
-        // the 3.x line the SSH transport already resolves.
-        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0"),
+        // Exactly this version: 4.5.2 and later refuse to build an RSA key
+        // below 2048 bits from its numbers, which the SSH agent does for keys
+        // from 1024 bits on, the size OpenSSH accepts. Version 5 needs
+        // Swift 6.2.
+        .package(url: "https://github.com/apple/swift-crypto.git", exact: "4.5.1"),
         // The SSH transport of the in-process engine, from a fork in the
         // project owner's account: apple/swift-nio-ssh 0.15.5 plus fixes
         // written for this project, which THIRD-PARTY-NOTICES.md lists. The
