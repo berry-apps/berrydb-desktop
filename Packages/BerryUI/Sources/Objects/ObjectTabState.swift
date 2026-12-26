@@ -83,7 +83,11 @@ public final class ObjectTabState {
 
     /// Reads the section when it is shown for the first time.
     var section: Section {
-        didSet { if section != oldValue { readIfNeeded() } }
+        didSet {
+            guard section != oldValue else { return }
+            message = nil
+            readIfNeeded()
+        }
     }
 
     private(set) var detail = ObjectReading<TableDetail>()

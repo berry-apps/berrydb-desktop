@@ -276,6 +276,11 @@ struct ObjectTabStateTests {
 
         state.saveDefinition { _ in URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)/orders.sql") }
         #expect(state.message?.hasPrefix("Saved") == false)
+
+        // It was about the definition.
+        state.section = .overview
+        #expect(state.message == nil)
+        await state.waitUntilRead()
     }
 
     @Test(arguments: [("", 1), ("a", 1), ("a\nb", 2), ("a\r\nb\n", 3)])
@@ -336,8 +341,9 @@ struct ObjectTextTests {
         #expect(ObjectText.headline(of: table, in: "shop", driver: .postgres) == "Table in schema sales of database shop")
         #expect(ObjectText.headline(of: table, in: "sales", driver: .mysql) == "Table in database sales")
         #expect(ObjectText.headline(of: ObjectSamples.object("v", .view, schema: nil), in: "shop.db", driver: .sqlite) == "View in shop.db")
-        #expect(ObjectText.place(of: table, in: "shop") == "shop › sales")
-        #expect(ObjectText.place(of: table, in: "sales") == "sales")
+        #expect(ObjectText.path(of: table, in: "shop") == "shop › sales › orders")
+        #expect(ObjectText.path(of: table, in: "sales") == "sales › orders")
+        #expect(ObjectText.path(of: ObjectSamples.object(schema: nil), in: "shop.db") == "shop.db › orders")
     }
 
     @Test func theRulesOfAKeyLeaveOutTheOrdinary() {

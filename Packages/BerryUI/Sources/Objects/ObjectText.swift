@@ -51,10 +51,12 @@ enum ObjectText {
         }
     }
 
-    /// Where the object is, for the line at the bottom.
-    static func place(of object: SchemaObject, in database: String) -> String {
-        guard let schema = object.database, schema != database else { return database }
-        return database + " › " + schema
+    /// Where the object is and what it is called, for the line at the bottom.
+    /// The title of a tab is cut when it is long.
+    static func path(of object: SchemaObject, in database: String) -> String {
+        let schema: String? = object.database == database ? nil : object.database
+        let steps: [String?] = [database, schema, object.name]
+        return steps.compactMap(\.self).joined(separator: " › ")
     }
 
     // MARK: Facts

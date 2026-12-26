@@ -187,10 +187,10 @@ struct ObjectTabView: View {
                     .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                let place = ObjectText.place(of: state.object, in: state.database)
-                Text(verbatim: place)
+                let path = ObjectText.path(of: state.object, in: state.database)
+                Text(verbatim: path)
                     .truncationMode(.middle)
-                    .help(place)
+                    .help(path)
                 if state.section == .definition, state.hasContent {
                     Text(verbatim: ObjectText.lines(state.lineCount))
                         .monospacedDigit()
