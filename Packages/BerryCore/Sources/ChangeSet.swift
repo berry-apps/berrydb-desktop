@@ -239,7 +239,8 @@ public struct ChangeSet: Sendable {
     /// back and rethrows. Each statement has to change the one row it is
     /// for: `RowConflictError` says which one did not, and nothing is saved.
     /// Inside a transaction that was already open only the statements of this
-    /// change set are undone, and it stays open.
+    /// change set are undone, and it stays open. `RepeatedHourError` refuses a
+    /// time that the server could take for another moment.
     ///
     /// On an engine without transactions the rows are not counted, and a
     /// failure after the first statement is a `PartialApplyError`, which says
@@ -267,6 +268,7 @@ public struct ChangeSet: Sendable {
         let check = RowCheck(changes: self, session: session, authorization: approval)
         let alreadyDeleted = try await TransactionScope.run(on: session, options: options) { runner in
             var alreadyDeleted = 0
+            try await requireSingleMoments(on: session, authorization: approval)
             for (change, sql) in zip(changes, sqls) {
                 let rows = try await runner.runCounting(sql)
                 if try await check.confirm(change, changedRows: rows) == .wasDeletedBefore { alreadyDeleted += 1 }

@@ -319,7 +319,8 @@ struct WriteFailureMessageTests {
         let bundle = try vietnamese()
         for error: any Error in [
             CSVImporter.MissingKeyValue(line: 3, column: "code"), CSVImporter.ModeNeedsTransactions(),
-            CSVImporter.TableChangedDuringImport(),
+            CSVImporter.TableChangedDuringImport(), RepeatedHourError(column: "at", value: "2024-10-27T02:30:00.000"),
+            RepeatedHourError(column: "at", value: "2024-10-27T00:30:00Z", line: 3),
         ] {
             let message = writeFailureMessage(error, bundle: bundle)
             #expect(message != writeFailureMessage(error, bundle: try ExternalToolFixture.english()))

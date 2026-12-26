@@ -3264,4 +3264,6 @@
 "“%@” is outside the range of this column, %@ to %@" = "“%@” is outside the range of this column, %@ to %@";
 "%@, current value" = "%@, current value";
 "The calendar cannot show this value. It can be edited as text." = "The calendar cannot show this value. It can be edited as text.";
+"Not saved: “%@” in “%@” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could take one for the other. Run SET time_zone = '+00:00' and reload the rows to tell them apart." = "Not saved: “%@” in “%@” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could take one for the other. Run SET time_zone = '+00:00' and reload the rows to tell them apart.";
+"Line %lld: “%@” for “%@” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could store the other one. Run SET time_zone = '+00:00' before the import. Nothing was imported." = "Line %lld: “%@” for “%@” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could store the other one. Run SET time_zone = '+00:00' before the import. Nothing was imported.";
 "Press Return to choose a value" = "Press Return to choose a value";

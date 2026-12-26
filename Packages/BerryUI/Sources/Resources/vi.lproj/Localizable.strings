@@ -3264,4 +3264,6 @@
 "“%@” is outside the range of this column, %@ to %@" = "“%@” nằm ngoài phạm vi của cột này, từ %@ đến %@";
 "%@, current value" = "%@, giá trị hiện tại";
 "The calendar cannot show this value. It can be edited as text." = "Lịch không hiển thị được giá trị này. Có thể sửa dưới dạng văn bản.";
+"Not saved: “%@” in “%@” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could take one for the other. Run SET time_zone = '+00:00' and reload the rows to tell them apart." = "Chưa lưu: “%@” trong “%@” nằm trong giờ lặp lại hai lần ở múi giờ của kết nối, khi đồng hồ được vặn lùi. Máy chủ có thể nhầm lần này với lần kia. Chạy SET time_zone = '+00:00' rồi tải lại các hàng để phân biệt.";
+"Line %lld: “%@” for “%@” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could store the other one. Run SET time_zone = '+00:00' before the import. Nothing was imported." = "Dòng %lld: “%@” cho “%@” nằm trong giờ lặp lại hai lần ở múi giờ của kết nối, khi đồng hồ được vặn lùi. Máy chủ có thể lưu thành lần kia. Chạy SET time_zone = '+00:00' trước khi nhập. Chưa nhập gì.";
 "Press Return to choose a value" = "Nhấn Return để chọn giá trị";

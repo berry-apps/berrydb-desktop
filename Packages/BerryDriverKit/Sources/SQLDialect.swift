@@ -470,6 +470,15 @@ public protocol MomentLiteralWriting: SQLDialect {
     /// `text`, a time with `Z` or an offset, as the same moment; nil for any
     /// other text.
     func momentLiteral(_ text: String) -> String?
+    /// An expression for how many other moments the clock of the session shows
+    /// as it shows `literal`: 0, and 1 for an hour that comes twice.
+    func countOfSameTime(as literal: String) -> String
+}
+
+extension MomentLiteralWriting {
+    /// Whether a column of `catalogType` stores moments that are written in
+    /// the time zone of the session.
+    public func isMomentType(_ catalogType: String) -> Bool { ReadValueExactness.typeName(catalogType) == "timestamp" }
 }
 
 extension SQLDialect {
@@ -478,8 +487,7 @@ extension SQLDialect {
     /// for the whole column, since an import writes many values to each.
     public func literalWriter(to catalogType: String?) -> (BerryValue) -> String {
         if ColumnText.isBit(catalogType), let dialect = self as? any BitLiteralWriting { return dialect.bitLiteral }
-        if let catalogType, ReadValueExactness.typeName(catalogType) == "timestamp",
-           let dialect = self as? any MomentLiteralWriting {
+        if let catalogType, let dialect = self as? any MomentLiteralWriting, dialect.isMomentType(catalogType) {
             return { value in
                 guard case .text(let text) = value, let moment = dialect.momentLiteral(text) else { return dialect.literal(value) }
                 return moment

@@ -315,6 +315,13 @@ struct MySQLDialectTests {
         }
     }
 
+    @Test func theOtherMomentWithTheSameTimeIsAShiftAway() {
+        let sql = dialect.countOfSameTime(as: "'2024-10-27 02:30:00'")
+        #expect(sql.hasPrefix("(SELECT COUNT(*) FROM (SELECT CAST('2024-10-27 02:30:00' AS DATETIME(6)) AS moment) AS shown WHERE moment IN ("))
+        #expect(sql.contains("FROM_UNIXTIME(UNIX_TIMESTAMP(moment) - 3600), FROM_UNIXTIME(UNIX_TIMESTAMP(moment) + 3600)"))
+        #expect(dialect.isMomentType("timestamp(3)") && !dialect.isMomentType("datetime"))
+    }
+
     /// A quote followed by a combining mark is one `Character`; the quote is
     /// still doubled. Compared as UTF-8 bytes, since `String` equality
     /// treats canonically equivalent spellings as equal.

@@ -141,6 +141,72 @@ struct MySQLTemporalLiteralTests {
         if let failure { throw failure }
     }
 
+    /// In Berlin 02:30 came twice on 2024-10-27, at 00:30 and at 01:30 UTC,
+    /// and the server sends the same text for both rows. The images of the
+    /// test servers load the tables of time zones.
+    @Test(arguments: TestServer.mysqlFamily)
+    func anHourThatComesTwiceIsNotTakenForTheOther(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let manager = ConnectionManager()
+        let session = try await manager.open(ConnectionConfig(
+            driver: .mysql, name: server.label, host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        ))
+        let name = "berry_tz_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let types = ["at": "timestamp", "note": "varchar(20)"]
+        let empty = ChangeSet(table: TableRef(name: name), pkColumns: ["at"], catalogTypes: types)
+        var failure: (any Error)?
+        do {
+            _ = try await MySQLBackslash.rows("SET time_zone = '+00:00'", on: session)
+            _ = try await MySQLBackslash.rows("CREATE TABLE `\(name)` (at TIMESTAMP NOT NULL PRIMARY KEY, note VARCHAR(20) NULL)", on: session)
+            _ = try await MySQLBackslash.rows(
+                "INSERT INTO `\(name)` VALUES ('2024-10-27 00:30:00', 'a'), ('2024-10-27 01:30:00', 'b'), ('2024-10-27 02:30:00', 'c')", on: session
+            )
+            _ = try await MySQLBackslash.rows("SET time_zone = 'Europe/Berlin'", on: session)
+            let read = try await MySQLBackslash.rows("SELECT at FROM `\(name)` ORDER BY note", on: session).compactMap(\.first)
+            #expect(read.map(\.displayString) == ["2024-10-27T02:30:00.000", "2024-10-27T02:30:00.000", "2024-10-27T03:30:00.000"])
+
+            var refused: [ChangeSet] = []
+            for key in read.prefix(2) {
+                var update = empty, delete = empty
+                update.stageUpdate(pk: ["at": key], column: "note", value: .text("x"))
+                delete.stageDelete(pk: ["at": key])
+                refused += [update, delete]
+            }
+            for value in ["2024-10-27T00:30:00+00:00", "2024-10-27T01:30:00+00:00", "2024-10-27T02:30:00"] {
+                var insert = empty
+                insert.stageInsert(values: ["at": .text(value)])
+                refused.append(insert)
+            }
+            for changes in refused {
+                await #expect(throws: RepeatedHourError.self, "\(server.label): \(changes.changes)") { try await changes.apply(on: session) }
+            }
+
+            let record = CSVParser.Record(line: 4, fields: ["2024-10-27T00:30:00Z"])
+            let mapping = [CSVImporter.ColumnMapping(csvIndex: 0, tableColumn: "at", catalogType: "timestamp")]
+            await #expect(throws: RepeatedHourError(column: "at", value: record.fields[0], line: 4), "\(server.label)") {
+                try await CSVImporter.import(records: [record], into: empty.table, mapping: mapping, on: session)
+            }
+
+            var allowed = empty
+            allowed.stageUpdate(pk: ["at": read[2]], column: "note", value: .text("d"))
+            for value in ["2024-10-27T03:30:00+00:00", "2024-03-31T01:30:00+00:00", "2024-07-01T10:00:00"] {
+                allowed.stageInsert(values: ["at": .text(value), "note": .text(value)])
+            }
+            try await allowed.apply(on: session)
+            let notes = try await MySQLBackslash.rows("SELECT note, CAST(UNIX_TIMESTAMP(at) AS CHAR) FROM `\(name)` ORDER BY at", on: session)
+            #expect(notes.map { $0.compactMap(\.displayString) } == [
+                ["2024-03-31T01:30:00+00:00", "1711848600"], ["2024-07-01T10:00:00", "1719820800"], ["a", "1729989000"],
+                ["b", "1729992600"], ["d", "1729996200"], ["2024-10-27T03:30:00+00:00", "1729999800"],
+            ], "\(server.label)")
+        } catch {
+            failure = error
+        }
+        _ = try? await MySQLBackslash.rows("DROP TABLE IF EXISTS `\(name)`", on: session)
+        await manager.close(session.id)
+        if let failure { throw failure }
+    }
+
     /// A row copied as INSERT in one session and run in another one, a filter
     /// with the text that is shown, a key that was typed, and an imported
     /// file, each in a session of another zone.

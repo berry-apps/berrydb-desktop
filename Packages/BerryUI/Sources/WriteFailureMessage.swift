@@ -57,6 +57,8 @@ func writeFailureMessage(
         )
     case let conflict as RowConflictError:
         return message(for: conflict, bundle: bundle)
+    case let repeated as RepeatedHourError:
+        return message(for: repeated, bundle: bundle)
     case let changed as TableChangedError:
         return String(
             localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
@@ -142,6 +144,20 @@ private func statementList(_ statements: [String], bundle: Bundle) -> String {
     let omitted = statements.count - lines.count
     if omitted > 0 { lines.append(String(localized: "[\(omitted) more lines not shown]", bundle: bundle)) }
     return lines.joined(separator: "\n")
+}
+
+private func message(for repeated: RepeatedHourError, bundle: Bundle) -> String {
+    let (value, column) = (repeated.value, repeated.column)
+    guard let line = repeated.line else {
+        return String(
+            localized: "Not saved: “\(value)” in “\(column)” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could take one for the other. Run SET time_zone = '+00:00' and reload the rows to tell them apart.",
+            bundle: bundle
+        ) + " " + String(localized: "Nothing was saved and your changes are kept.", bundle: bundle)
+    }
+    return String(
+        localized: "Line \(line): “\(value)” for “\(column)” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could store the other one. Run SET time_zone = '+00:00' before the import. Nothing was imported.",
+        bundle: bundle
+    )
 }
 
 private func message(for conflict: RowConflictError, bundle: Bundle) -> String {

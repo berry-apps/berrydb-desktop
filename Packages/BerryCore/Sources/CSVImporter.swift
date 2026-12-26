@@ -449,6 +449,9 @@ public enum CSVImporter {
                         sent = batch
                         firstLine = firstLine ?? batch.first?.line
                         lastLine = batch.last?.line
+                        try await requireSingleMoments(
+                            in: batch, mapping: mapping, nullMarker: nullMarker, on: session, authorization: authorization
+                        )
                         try await runner.run(insertSQL(batch))
                         sent = []
                         inserted += batch.count
@@ -503,6 +506,7 @@ public enum CSVImporter {
         if undoesRows == nil, firstLine != nil { return unconfirmed(failed.error) }
         let failure = Failure(failed, on: session, undoesRows: undoesRows != false, isJoined: isJoined)
         guard outcome.isAtomic, undoesRows != false else { return Result(insertedRows: inserted, failure: failure) }
+        if let repeated = failed.error as? RepeatedHourError { throw repeated }
         // A replay finds the line the server refuses; no line caused these.
         // A lost connection has undone the transaction.
         if failure.cause == .unanswered {
@@ -519,6 +523,25 @@ public enum CSVImporter {
         // No single row fails when only the batch trips a constraint; the
         // batch's own error and lines then say what is known.
         return Result(insertedRows: 0, failure: line ?? failure)
+    }
+
+    /// Throws `RepeatedHourError` for a moment that the server would store as
+    /// another one. A time without a zone in the file names none.
+    private static func requireSingleMoments(
+        in batch: [CSVParser.Record], mapping: [ColumnMapping], nullMarker: String?, on session: Session,
+        authorization: WriteAuthorization
+    ) async throws {
+        guard let dialect = session.dialect as? any MomentLiteralWriting else { return }
+        let columns = mapping.filter { $0.catalogType.map(dialect.isMomentType) == true }
+        var places: [RepeatedHours.Place] = []
+        for record in batch {
+            for column in columns {
+                guard let text = column.text(in: record, nullMarker: nullMarker), let literal = dialect.momentLiteral(text) else { continue }
+                places.append((literal, RepeatedHourError(column: column.tableColumn, value: text, line: record.line)))
+            }
+        }
+        guard !places.isEmpty else { return }
+        try await RepeatedHours.requireNone(in: places, dialect: dialect, on: session, authorization: authorization)
     }
 
     /// Whether a rollback takes rows out of `table` again. MySQL and MariaDB

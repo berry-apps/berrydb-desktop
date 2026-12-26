@@ -63,6 +63,20 @@ enum MySQLMoment {
         "CONVERT_TZ(TIMESTAMP'\(utc)', '+00:00', @@SESSION.time_zone)"
     }
 
+    /// By how many seconds clocks went back since 1970: half an hour, one, two
+    /// and three hours, and seven in `Antarctica/Vostok`. Read from all zones
+    /// of the tz database (https://www.iana.org/time-zones).
+    private static let shifts = [1_800, 3_600, 7_200, 10_800, 25_200]
+
+    /// `UNIX_TIMESTAMP` takes one of the two moments for a time that comes
+    /// twice, and the other one is a shift away and shows the same
+    /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_unix-timestamp).
+    static func countOfSameTime(as literal: String) -> String {
+        let others = shifts.flatMap { ["- \($0)", "+ \($0)"] }.map { "FROM_UNIXTIME(UNIX_TIMESTAMP(moment) \($0))" }
+        return "(SELECT COUNT(*) FROM (SELECT CAST(\(literal) AS DATETIME(6)) AS moment) AS shown"
+            + " WHERE moment IN (\(others.joined(separator: ", "))))"
+    }
+
     private static let form = try! NSRegularExpression(
         pattern: "^([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(\\.[0-9]{1,6})?)?"
             + " ?(?:Z|([+-])([0-9]{2}):?([0-9]{2})?)$"
