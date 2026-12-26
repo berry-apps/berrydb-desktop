@@ -62,4 +62,8 @@ public protocol DocumentLookup: Actor {
     /// the one of a change set. What is returned also has the version that
     /// `DocumentEdit.command(on:)` asks for.
     func document(_ id: BerryDocument, in collection: String) async throws -> BerryDocument?
+    /// The documents with these ids, in their order, to compare with those of
+    /// a page: like there, a part can be left out. Each has its version, and
+    /// nil stands for one that is not there.
+    func documents(_ ids: [BerryDocument], in collection: String) async throws -> [BerryDocument?]
 }

@@ -73,6 +73,12 @@ private actor VersionsConnection: DataSourceConnection, DocumentLookup {
         return versions.count > 1 ? versions.removeFirst() : versions[0]
     }
 
+    /// Here each version is of another document.
+    func documents(_ ids: [BerryDocument], in collection: String) async throws -> [BerryDocument?] {
+        lookups += ids
+        return versions
+    }
+
     func listCollections() async throws -> [CollectionRef] { [] }
     func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {}
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
@@ -342,6 +348,41 @@ struct CollectionTabStateTests {
             Issue.record("a write that found another version was taken for saved")
             return
         }
+    }
+
+    /// What was read once may have been changed since, and a delete would
+    /// take that along unseen.
+    @Test func elasticsearchDeletesOnlyTheVersionOnTheScreen() async throws {
+        func delete(
+            _ shown: [BerryDocument], from stored: [BerryDocument?], affected: Int
+        ) async -> (changes: [DataSourceChangeSet], error: String?) {
+            let connection = VersionsConnection(stored)
+            let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .search, connection: connection)
+            var sent: [DataSourceChangeSet] = []
+            await state.delete(shown) { changes in
+                sent += changes
+                return DataSourceBatchOutcome(succeeded: changes.count, affected: affected, outcome: .succeeded)
+            }
+            return (sent, state.writeError)
+        }
+        let ann = Self.hit("ann"), bob = Self.hit("bob")
+        let both = await delete([ann, bob], from: [Self.hit("ann", version: 7), Self.hit("bob", version: 9)], affected: 2)
+        let conditions = both.changes.compactMap { change -> ElasticsearchDocumentID.Condition? in
+            if case .delete("users", let id) = change { ElasticsearchDocumentID(id)?.condition } else { nil }
+        }
+        #expect(conditions == [
+            .version(.init(sequenceNumber: 7, primaryTerm: 1)), .version(.init(sequenceNumber: 9, primaryTerm: 1)),
+        ])
+        #expect(both.error == nil)
+
+        // One that is another by now, or gone, stops all of them.
+        for other in [Self.hit("eve", version: 9), nil] {
+            let refused = await delete([ann, bob], from: [Self.hit("ann", version: 7), other], affected: 0)
+            #expect(refused.changes.isEmpty && refused.error != nil)
+        }
+        // Changed while the question was open.
+        let late = await delete([ann], from: [Self.hit("ann", version: 7)], affected: 0)
+        #expect(late.changes.count == 1 && late.error != nil)
     }
 
     /// Not found by its id is not deleted while a search still finds it on

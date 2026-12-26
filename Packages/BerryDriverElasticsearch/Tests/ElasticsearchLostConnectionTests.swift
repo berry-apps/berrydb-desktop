@@ -141,6 +141,44 @@ struct ElasticsearchLostConnectionTests {
         await #expect(throws: DataSourceError.self) { _ = try await insert(.none) }
     }
 
+    /// An id can be an object with an index in it, which a script writes.
+    @Test func anInsertGoesToTheIndexThatItNames() async throws {
+        let server = try LoopbackHTTPStub { _ in .answer(Self.answer) }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        let id = ElasticsearchDocumentID(id: "1", index: "other", routing: "r").document
+        let document = BerryDocument.object([("_id", id), ("a", .int(1))])
+        _ = try await within { try await connection.write(.insert(collection: "logs", document: document)) }
+        #expect(server.requests(to: "/other/").isEmpty)
+        #expect(server.requests(to: "/logs/_doc/1?").first?.line.contains("routing=r") == true)
+    }
+
+    @Test func aDeleteAsksForTheVersionThatWasRead() async throws {
+        let server = try LoopbackHTTPStub { request in
+            guard request.line.hasPrefix("DELETE ") else { return .answer(Self.answer) }
+            return request.line.contains("/_doc/gone?")
+                ? .answer(#"{"result":"not_found"}"#, status: 404)
+                : .answer(#"{"error":{"reason":"version conflict"}}"#, status: 409)
+        }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        func delete(_ id: String, _ condition: ElasticsearchDocumentID.Condition) async throws -> Int {
+            let target = ElasticsearchDocumentID(id: id, condition: condition).document
+            return try await within { try await connection.write(.delete(collection: "i", id: target)) }.affectedCount
+        }
+        for id in ["changed", "gone"] {
+            let count = try await delete(id, .version(Self.version))
+            #expect(count == 0)
+            let request = try #require(server.requests(to: "/i/_doc/\(id)?").first)
+            #expect(request.line.contains("if_seq_no=7&if_primary_term=2"))
+            // Without a version the refusal is an error, as before.
+            await #expect(throws: DataSourceError.self) { _ = try await delete(id, .none) }
+        }
+        let sent = server.requests.count
+        await #expect(throws: DataSourceError.self) { _ = try await delete("changed", .version(nil)) }
+        #expect(server.requests.count == sent)
+    }
+
     /// Only a write that asks for a version can find another one.
     @Test func anUpdateThatIsRefusedIsAnErrorWithoutACondition() async throws {
         let server = try LoopbackHTTPStub { request in

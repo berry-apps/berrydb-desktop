@@ -338,10 +338,6 @@ struct ElasticsearchHTTPClient: Sendable {
         id.parameters.map { URLQueryItem(name: $0.name, value: $0.value) }
     }
 
-    private static func parameters(_ routing: String?) -> [URLQueryItem] {
-        routing.map { [URLQueryItem(name: "routing", value: $0)] } ?? []
-    }
-
  // MARK: Write
 
     /// `id` nil lets Elasticsearch auto-generate one; the response's `_id`
@@ -392,11 +388,18 @@ struct ElasticsearchHTTPClient: Sendable {
         message.hasPrefix("HTTP 409") || message.hasPrefix("HTTP 404")
     }
 
-    func deleteDocument(index: String, id: ElasticsearchDocumentID) async throws {
+    /// False as for `updateDocument`
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-delete).
+    func deleteDocument(index: String, id: ElasticsearchDocumentID) async throws -> Bool {
         let req = try request(
-            method: "DELETE", path: "\(id.index ?? index)/_doc/\(id.id)", query: Self.refreshTrue + Self.parameters(id.routing)
+            method: "DELETE", path: "\(id.index ?? index)/_doc/\(id.id)", query: Self.refreshTrue + Self.query(of: id)
         )
-        _ = try await send(req, .writesOnce)
+        do {
+            _ = try await send(req, .writesOnce)
+            return true
+        } catch DataSourceError.queryFailed(let message) where id.condition != .none && Self.isUnmet(message) {
+            return false
+        }
     }
 
     /// `POST /{index}/_delete_by_query` — an empty/`match_all` query is the

@@ -205,6 +205,22 @@ struct ElasticsearchConformanceTests {
             let others = DocumentDifference(from: opened["_source"] ?? .null, to: stored["_source"] ?? .null, kind: .search)
             #expect(others.changes.map(\.path) == edit.changes.map(\.path))
         }
+
+        // A page and a read of its documents leave out the same, so that a
+        // delete can compare them. The version is the one that is deleted.
+        let page = try #require(try await scrollAll(connection, index: name).first)
+        let ids = [id, .string("none")]
+        let found = try await connection.documents(ids, in: name)
+        let current = try #require(found[0])
+        #expect(found.count == 2 && found[1] == nil)
+        #expect(DocumentDifference(from: page["_source"] ?? .null, to: current["_source"] ?? .null, kind: .search).isEmpty)
+        let target = try #require(ElasticsearchDocumentID(current)).document
+        _ = try await connection.write(.update(collection: name, id: id, patch: .object([("title", .string("c"))])))
+        #expect(try await connection.write(.delete(collection: name, id: target)).affectedCount == 0)
+        let latest = try #require(try await connection.document(id, in: name))
+        let last = try #require(ElasticsearchDocumentID(latest)).document
+        #expect(try await connection.write(.delete(collection: name, id: last)).affectedCount == 1)
+        #expect(try await connection.write(.delete(collection: name, id: last)).affectedCount == 0)
     }
 
     @Test func aNewDocumentLeavesTheOneWithItsID() async throws {

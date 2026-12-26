@@ -376,12 +376,47 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     /// Deletes `documents`. The write model carries one id per `.delete`, so
     /// they become one change each, approved together: one confirmation for
     /// the selection, not one per row.
+    ///
+    /// Elasticsearch deletes a document only in the version that is on screen,
+    /// as it updates one.
     func delete(_ documents: [BerryDocument], write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome) async {
         guard !documents.isEmpty else { return }
-        let batch = await write(documents.map { .delete(collection: ref.name, id: Self.id(of: $0, kind: kind)) })
+        var ids = documents.map { Self.id(of: $0, kind: kind) }
+        if kind == .search, let store = connection as? any DocumentLookup {
+            do {
+                guard let versions = Self.versions(try await store.documents(ids, in: ref.name), of: documents) else {
+                    readAgain()
+                    writeError = L("At least one of these documents was changed or deleted on the server after it was read here, so nothing was deleted. The collection was read again. Look at the documents and delete them once more.")
+                    return
+                }
+                ids = versions
+            } catch {
+                writeError = error.localizedDescription
+                return
+            }
+        }
+        let batch = await write(ids.map { .delete(collection: ref.name, id: $0) })
         writeError = nil
         readAgain()
-        if case .failed(let message) = batch.outcome { writeError = message }
+        switch batch.outcome {
+        case .failed(let message): writeError = message
+        case .succeeded where kind == .search && batch.affected < ids.count:
+            writeError = L("Not all documents were deleted: at least one was changed or deleted on the server in the meantime. The collection was read again.")
+        case .succeeded, .cancelled: break
+        }
+    }
+
+    /// The ids with the versions of `stored`; nil when one of them is no
+    /// longer as in `shown`.
+    private static func versions(_ stored: [BerryDocument?], of shown: [BerryDocument]) -> [BerryDocument]? {
+        var ids: [BerryDocument] = []
+        for (current, document) in zip(stored, shown) {
+            guard let current, let id = ElasticsearchDocumentID(current) else { return nil }
+            let before = DocumentEdit.fields(of: document, kind: .search), now = DocumentEdit.fields(of: current, kind: .search)
+            guard DocumentDifference(from: before, to: now, kind: .search).isEmpty else { return nil }
+            ids.append(id.document)
+        }
+        return ids.count == shown.count ? ids : nil
     }
 
     /// The document to open, with all that a save would write back. The pages

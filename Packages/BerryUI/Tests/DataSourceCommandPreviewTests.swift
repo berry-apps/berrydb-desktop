@@ -88,6 +88,8 @@ struct DataSourceCommandPreviewTests {
         #expect(render(new) == "PUT /logs/_doc/7?op_type=create\n" + #"{"a":1}"#)
         #expect(render(.string("7")) == "PUT /logs/_doc/7\n" + #"{"a":1}"#)
         #expect(render(nil) == "POST /logs/_doc\n" + #"{"a":1}"#)
+        let elsewhere = ElasticsearchDocumentID(id: "7", index: "other").document
+        #expect(render(elsewhere) == "PUT /logs/_doc/7\n" + #"{"a":1}"#)
     }
 
     @Test func elasticsearchUpdateRendersTheRequestThatIsSent() {

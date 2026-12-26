@@ -177,7 +177,9 @@ public actor ElasticsearchConnection: DataSourceConnection {
             throw DataSourceError.queryFailed("Insert requires a document object")
         }
         if document["_id"] == .string("") { throw DataSourceError.queryFailed("The _id of a document cannot be empty") }
-        let target = document["_id"].flatMap { ElasticsearchDocumentID($0) }
+        var target = document["_id"].flatMap { ElasticsearchDocumentID($0) }
+        // The document goes where the write says, and nowhere else.
+        target?.index = nil
         fields.removeAll { $0.0 == "_id" }
         let source = (BerryDocument.object(fields).jsonObject as? [String: Any]) ?? [:]
         guard let insertedID = try await client.indexDocument(index: index, id: target, source: source) else {
@@ -205,8 +207,12 @@ public actor ElasticsearchConnection: DataSourceConnection {
         guard let target = ElasticsearchDocumentID(id) else {
             throw DataSourceError.queryFailed("Delete requires a document _id")
         }
-        try await client.deleteDocument(index: index, id: target)
-        return DataSourceWriteResult(affectedCount: 1)
+        // Sent without the numbers, it would delete any version.
+        guard target.condition != .version(nil) else {
+            throw DataSourceError.queryFailed("Delete requires the version of the document that was read")
+        }
+        let isDeleted = try await client.deleteDocument(index: index, id: target)
+        return DataSourceWriteResult(affectedCount: isDeleted ? 1 : 0)
     }
 
     // MARK: - Control
@@ -246,5 +252,24 @@ extension ElasticsearchConnection: DocumentLookup {
             index: target.index ?? collection, shownAs: collection, ids: [target], withVectors: true
         )
         return found.first ?? nil
+    }
+
+    public func documents(_ ids: [BerryDocument], in collection: String) async throws -> [BerryDocument?] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        var asked: [String: [(place: Int, id: ElasticsearchDocumentID)]] = [:]
+        for (place, id) in ids.enumerated() {
+            guard let target = ElasticsearchDocumentID(id) else { continue }
+            asked[target.index ?? collection, default: []].append((place: place, id: target))
+        }
+        var found = [BerryDocument?](repeating: nil, count: ids.count)
+        for (index, targets) in asked {
+            for part in targets.chunked(into: Self.batchSize) {
+                let answers = try await client.documents(
+                    index: index, shownAs: collection, ids: part.map(\.id), withVectors: false
+                )
+                for (target, answer) in zip(part, answers) { found[target.place] = answer }
+            }
+        }
+        return found
     }
 }
