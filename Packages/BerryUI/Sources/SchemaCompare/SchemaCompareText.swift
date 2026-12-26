@@ -297,6 +297,9 @@ enum SchemaCompareText {
         let columns = object.definition?.columns ?? []
         let more = Dictionary((object.rules?.columns ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         lines += columns.map { line(of: $0, more[$0.name]) }
+        lines += (object.definition?.indexes ?? []).map { index in
+            "\(index.unique ? "UNIQUE INDEX" : "INDEX") \(index.name) (\(index.columns.joined(separator: ", ")))"
+        }
         if let options = object.rules?.options { lines += ["", "OPTIONS \(options.joined(separator: ", "))"] }
         guard let rules = object.rules else { return lines.joined(separator: "\n") }
         func called(_ name: String?) -> String {

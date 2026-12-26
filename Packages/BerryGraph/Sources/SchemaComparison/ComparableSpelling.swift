@@ -74,7 +74,14 @@ struct ComparableSpelling: Sendable, Equatable {
                 primaryKey: !covered.keys && column.primaryKey
             )
         }
-        let indexes: [SchemaDefinition.Index] = covered.indexes ? [] : definition.indexes.map { index in
+        // The rules leave out what an engine has beyond them, as the XML,
+        // spatial and JSON indexes of SQL Server. SQLite makes up the name of
+        // an index that a key brought with it.
+        let told: Set<String> = covered.indexes ? Set((object.rules?.indexes ?? []).map(\.name)) : []
+        let left = definition.indexes.filter { index in
+            !told.contains(index.name) && !(covered.indexes && index.name.hasPrefix("sqlite_autoindex_"))
+        }
+        let indexes: [SchemaDefinition.Index] = left.map { index in
             SchemaDefinition.Index(name: index.name, unique: index.unique, columns: index.columns.map { names[$0] ?? $0 })
         }
         return SchemaDefinition(columns: columns, indexes: indexes)

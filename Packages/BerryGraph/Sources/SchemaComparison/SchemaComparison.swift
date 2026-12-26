@@ -180,14 +180,17 @@ public struct SchemaComparison: Sendable, Equatable {
 
     /// The object of `entry` as it was compared: without the name of a schema
     /// that is called otherwise on the other side, under the names of the
-    /// source, and without the names that the server chose.
+    /// source, and without the names that the server chose. Its definition
+    /// has only the indexes that its rules do not tell of.
     public func compared(_ entry: Entry, on side: Side) -> SchemaSnapshot.Object? {
         guard let object = entry.object(side) else { return nil }
-        let definitions = spelling.definitions(entry.source, entry.target, without: .init())
         let rules = spelling.rules(entry.source, entry.target)
         let isSource = side == .source
         let names = (isSource ? spelling.source : spelling.target).serverNames(of: object)
         let own = isSource ? rules.source : rules.target
+        var covered = ComparableSpelling.Covered()
+        covered.indexes = own != nil
+        let definitions = spelling.definitions(entry.source, entry.target, without: covered)
         return SchemaSnapshot.Object(
             key: object.key, definition: isSource ? definitions.source : definitions.target,
             rules: own.map(names.removed), unread: object.unread

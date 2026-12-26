@@ -609,6 +609,26 @@ struct SchemaComparisonTests {
         #expect(try compare(engine, one, one).isClean)
     }
 
+    /// The rules of SQL Server have no index of type XML, spatial or JSON.
+    @Test func anIndexThatTheRulesLeaveOutIsCompared() throws {
+        func side(_ columns: [String]?) -> [SchemaSnapshot.Object] {
+            let known = SchemaDefinition.Index(name: "by_name", unique: false, columns: ["name"])
+            let place = columns.map { SchemaDefinition.Index(name: "by_place", unique: false, columns: $0) }
+            let rules = TableRules(indexes: [.init(name: "by_name", method: "NONCLUSTERED", isUnique: false, parts: [.init("name")])])
+            let definition = SchemaDefinition(
+                columns: ["name", "place", "area"].map { Compared.column($0) }, indexes: [known] + (place.map { [$0] } ?? [])
+            )
+            return [SchemaSnapshot.Object(key: SchemaObjectKey(database: "dbo", name: "t", kind: "table"), definition: definition, rules: rules)]
+        }
+        let missing = try compare(.sqlserver, side(["place"]), side(nil))
+        #expect(missing.entries.first?.definition?.indexesRemoved == ["by_place"] && missing.entries.first?.rules == [])
+        let changed = try compare(.sqlserver, side(["place"]), side(["area"]))
+        let entry = try #require(changed.entries.first)
+        #expect(entry.definition?.indexesChanged.map(\.name) == ["by_place"])
+        #expect(changed.compared(entry, on: .source)?.definition?.indexes.map(\.name) == ["by_place"])
+        #expect(try compare(.sqlserver, side(["place"]), side(["place"])).isClean)
+    }
+
     @Test func aDifferentQueryOfAViewIsReported() throws {
         let result = try compare([Compared.view("v", "SELECT 1")], [Compared.view("v", "SELECT 2")])
         #expect(result.entries.first?.rules.first?.part == .viewQuery && result.differences == 1)
