@@ -815,6 +815,31 @@ struct StatementOriginStoreTests {
         #expect(try store.history(for: .profile(profileID)).map(\.transactionState) == [.open])
     }
 
+    /// The ROLLBACK that sets the session free again ends nothing that ran
+    /// before the lost COMMIT.
+    @Test func aCommitWithoutAnAnswerLeavesItsStatementsUnsettled() throws {
+        let session = UUID()
+        let sink = StoreHistorySink(store: store)
+        try record("maybe saved", at: 1, session: session, .open)
+        sink.transactionEndedUnknown(sessionID: session)
+        sink.transactionEnded(sessionID: session, isSaved: false)
+        let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50)).entries
+        #expect(found.map(\.sql) == ["maybe saved"])
+        #expect(found.allSatisfy { $0.transactionState == nil && $0.settledAt != nil })
+    }
+
+    /// The session stays the same after a lost request over HTTP, so another
+    /// transaction can end in it.
+    @Test func anUnconfirmedStatementIsStillGivenAfterALaterRollback() throws {
+        let session = UUID()
+        try record("unconfirmed", at: 1, status: "unconfirmed", session: session, nil)
+        try record("undone", at: 2, session: session, .open)
+        try store.endTransaction(sessionID: session, isSaved: false)
+        let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50)).entries
+        #expect(found.map(\.sql) == ["unconfirmed"])
+        #expect(found.allSatisfy(\.hasUnknownEnd))
+    }
+
     @Test func clearingTheHistoryLeavesAGap() throws {
         try store.updateSchemaGraphState(profileID: profileID) { $0.lastCheckedAt = Date() }
         #expect(try store.schemaGraphState(profileID: profileID)?.historyFrom == nil)

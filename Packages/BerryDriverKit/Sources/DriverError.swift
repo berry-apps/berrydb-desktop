@@ -141,9 +141,28 @@ extension DriverError {
         )
     }
 
+    /// A write the server answered with an error after which it may have been
+    /// carried out all the same. To whoever sent it that is the same as no
+    /// answer, only the connection is not lost.
+    public static var writeOutcomeUnknownAfterServerError: DriverError { .connectionLost(serverErrorDetail) }
+
+    private static var serverErrorDetail: String {
+        String(
+            localized: "The server reported an error of its own, so it is not known whether this was carried out. Check the data before you try again.",
+            bundle: driverKitModuleBundle
+        )
+    }
+
     /// Whether the message already says that the outcome is unknown.
     public var isWriteOutcomeUnknown: Bool {
-        if case .connectionLost(let detail) = self { return detail == Self.writeOutcomeUnknownDetail }
+        if case .connectionLost(let detail) = self, detail == Self.writeOutcomeUnknownDetail { return true }
+        return isAnsweredWithUnknownOutcome
+    }
+
+    /// Whether this is `writeOutcomeUnknownAfterServerError`, after which
+    /// there is nothing to connect again.
+    public var isAnsweredWithUnknownOutcome: Bool {
+        if case .connectionLost(let detail) = self { return detail == Self.serverErrorDetail }
         return false
     }
 }
@@ -154,6 +173,7 @@ extension DriverError: LocalizedError {
         case .connectionFailed(let detail):
             return String(localized: "Connection failed: \(detail)", bundle: driverKitModuleBundle)
         case .connectionLost(let detail):
+            if isAnsweredWithUnknownOutcome { return detail }
             return String(localized: "Connection lost: \(detail)", bundle: driverKitModuleBundle)
         case .queryFailed(let message, let code, let fields):
             // Only the code: the detail and the hint can hold values of rows,

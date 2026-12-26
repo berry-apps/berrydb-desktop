@@ -108,6 +108,18 @@ struct HistoryView: View {
             && SchemaStatement.leadsWithChange(entry.sql)
     }
 
+    /// What a stop can have left behind. The error of a write whose answer was
+    /// lost says so itself, and nobody stopped that one.
+    nonisolated static func note(on entry: QueryHistoryEntry) -> String? {
+        guard entry.errorMessage == nil else { return nil }
+        return ExecutedStatement.Status(rawValue: entry.status).flatMap { stopNote($0) }
+    }
+
+    private static func color(ofErrorOf entry: QueryHistoryEntry) -> Color {
+        let isOpen = entry.status == ExecutedStatement.Status.unconfirmed.rawValue
+        return isOpen ? StatusMark.uncertain.color : StatusMark.failed.color
+    }
+
     nonisolated static func rows(_ count: Int) -> String { count == 1 ? L("1 row") : L("\(count) rows") }
 
     private func row(_ entry: QueryHistoryEntry) -> some View {
@@ -131,9 +143,9 @@ struct HistoryView: View {
                         Text(Self.rows(rowCount))
                     }
                     if let error = entry.errorMessage {
-                        Text(error).foregroundStyle(StatusMark.failed.color).lineLimit(1)
+                        Text(error).foregroundStyle(Self.color(ofErrorOf: entry)).lineLimit(1).help(error)
                     }
-                    if let note = ExecutedStatement.Status(rawValue: entry.status).flatMap({ stopNote($0) }) {
+                    if let note = Self.note(on: entry) {
                         Text(note).foregroundStyle(StatusMark.uncertain.color).lineLimit(1).help(note)
                     }
                 }

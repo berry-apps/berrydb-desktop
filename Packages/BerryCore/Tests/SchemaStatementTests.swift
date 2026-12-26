@@ -354,10 +354,12 @@ struct SchemaStatementTests {
 /// What the history is told of the transaction a statement ran in.
 @Suite("Transaction of a statement in the history")
 struct StatementTransactionTests {
-    private func makeSession(_ connection: RecordedConnection, _ driver: DriverID) -> Session {
+    private func makeSession(
+        _ connection: RecordedConnection, _ driver: DriverID, dialect: any SQLDialect = PostgresDialect()
+    ) -> Session {
         Session(
             id: UUID(), profileID: UUID(), isProduction: false, config: ConnectionConfig(driver: driver, name: "recorded", database: "shop"),
-            connection: connection, capabilities: Capabilities(transactions: true), dialect: PostgresDialect(),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: dialect,
             driverDisplayName: "Recorded", tunnel: nil, recordHistory: true
         )
     }
@@ -388,6 +390,103 @@ struct StatementTransactionTests {
             }
         }
         #expect(recorded.map(\.transaction) == [.open, nil, .open, .undone])
+    }
+
+    /// The COMMIT can have gone through. What the connection says of its
+    /// transaction afterwards does not tell.
+    @Test(arguments: [("COMMIT", ServerTransactionState.none), ("COMMIT; BEGIN", .open)])
+    func aCommitWithoutAnAnswerSettlesNothing(end: String, state: ServerTransactionState) async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .fails("COMMIT", with: DriverError.writeOutcomeUnknown),
+        ])
+        let session = makeSession(connection, .libsql)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let ends = RecordedHistory.Ends(of: session)
+        let recorded = try await RecordedHistory.statements(of: session, ends: ends) {
+            ends.clear()
+            await connection.reportServerTransactionState(.open)
+            for sql in ["BEGIN", "ALTER TABLE t ADD a int"] {
+                for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+            }
+            await connection.reportServerTransactionState(state)
+            await #expect(throws: DriverError.self) {
+                for try await _ in QueryService.execute(end, on: session, autoLimit: nil) {}
+            }
+        }
+        let expected: [Bool?] = [nil]
+        #expect(ends.all == expected)
+        #expect(recorded.map(\.status) == [.success, .success, .unconfirmed])
+        #expect(recorded.map(\.transaction) == [.open, .open, nil])
+    }
+
+    /// What ends a transaction, and whether that saved it. A stopped COMMIT
+    /// can have gone through, MySQL commits before DDL that then fails, and so
+    /// does a text whose COMMIT stands before what fails. An UPDATE that fails
+    /// in a deadlock undoes it, and a COMMIT that is refused does too.
+    private static let endings: [(DriverID, String, DriverError, Bool?)] = [
+        (.postgres, "COMMIT", .cancelled, nil),
+        (.mysql, "ALTER TABLE t ADD a int", .queryFailed(message: "Duplicate column name 'a'", code: 1060), nil),
+        (.mysql, "UPDATE t SET a = 1", .queryFailed(message: "Deadlock found", code: 1213), false),
+        (.sqlserver, "COMMIT; SELECT 1/0", .queryFailed(message: "Divide by zero", code: 8134), nil),
+        (.sqlserver, "COMMIT SELECT 1/0", .queryFailed(message: "Divide by zero", code: 8134), nil),
+        (.sqlserver, "INSERT INTO t VALUES (2); SELECT 1/0", .queryFailed(message: "Divide by zero", code: 8134), false),
+        (.postgres, "COMMIT", .queryFailed(message: "duplicate key value", code: nil), false),
+    ]
+
+    @Test(arguments: endings)
+    func aTransactionIsUndoneOnlyWhereThatIsKnown(
+        driver: DriverID, last: String, error: DriverError, isSaved: Bool?
+    ) async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails(last, with: error)])
+        let dialect: any SQLDialect = driver == .mysql ? MySQLDialect() : PostgresDialect()
+        let session = makeSession(connection, driver, dialect: dialect)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let ends = RecordedHistory.Ends(of: session)
+        _ = try await RecordedHistory.statements(of: session, ends: ends) {
+            ends.clear()
+            await connection.reportServerTransactionState(.open)
+            for sql in ["START TRANSACTION", "INSERT INTO t VALUES (1)"] {
+                for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+            }
+            await connection.reportServerTransactionState(.none)
+            await #expect(throws: DriverError.self) {
+                for try await _ in QueryService.execute(last, on: session, autoLimit: nil) {}
+            }
+        }
+        #expect(ends.all == [isSaved])
+    }
+
+    /// A transaction that is open afterwards is the same one, unless the
+    /// server or the text itself opens the next.
+    private static let nextTransactions: [(DriverID, String, String, DriverError, [Bool?])] = [
+        (.mysql, "SET autocommit = 0", "ALTER TABLE t ADD a int", .queryFailed(message: "Duplicate column name 'a'", code: 1060), [nil]),
+        (.mysql, "SET autocommit = 0", "COMMIT", .cancelled, [nil]),
+        (.mysql, "SET autocommit = 0", "UPDATE t SET a = 1", .queryFailed(message: "Unknown column 'a'", code: 1054), []),
+        (.postgres, "BEGIN", "COMMIT AND CHAIN", .cancelled, [nil]),
+        (.postgres, "BEGIN", "COMMIT; BEGIN", .cancelled, [nil]),
+        (.postgres, "BEGIN", "ALTER TABLE t ADD a int", .cancelled, []),
+    ]
+
+    @Test(arguments: nextTransactions)
+    func anOpenTransactionCanBeTheNextOne(
+        driver: DriverID, begin: String, last: String, error: DriverError, expected: [Bool?]
+    ) async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails(last, with: error)])
+        let dialect: any SQLDialect = driver == .mysql ? MySQLDialect() : PostgresDialect()
+        let session = makeSession(connection, driver, dialect: dialect)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let ends = RecordedHistory.Ends(of: session)
+        _ = try await RecordedHistory.statements(of: session, ends: ends) {
+            ends.clear()
+            await connection.reportServerTransactionState(.open)
+            for sql in [begin, "INSERT INTO t VALUES (1)"] {
+                for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+            }
+            await #expect(throws: DriverError.self) {
+                for try await _ in QueryService.execute(last, on: session, autoLimit: nil) {}
+            }
+        }
+        #expect(ends.all == expected)
     }
 
     /// The server can go on with a statement whose connection is gone, which

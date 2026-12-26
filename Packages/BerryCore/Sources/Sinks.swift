@@ -12,9 +12,14 @@ public struct ExecutedStatement: Sendable {
         case cancelled
         /// Stopped or refused before it was sent, or undone by the server.
         case notCarriedOut = "not_sent"
-        /// Stopped after it was sent, and nothing says how it ended. It can
-        /// have changed something.
+        /// Stopped after it was sent, or its answer was lost, and nothing says
+        /// how it ended. It can have changed something.
         case unconfirmed
+
+        /// How a statement ended that `error` ended, and no stop.
+        init(endedBy error: any Error) {
+            self = (error as? DriverError)?.isWriteOutcomeUnknown == true ? .unconfirmed : .failed
+        }
     }
 
     /// What became of the transaction a statement ran in. A statement that
@@ -75,10 +80,15 @@ public protocol QueryHistorySink: Sendable {
     /// (`SessionStateTracker.state(for:)`), and which of its statements that
     /// undid is not told.
     func transactionEnded(sessionID: UUID, isSaved: Bool)
+    /// The transaction left open by statements of the session can have been
+    /// saved or undone, and nothing tells which: the COMMIT got no answer. A
+    /// sink that passes statements on has to pass this on too.
+    func transactionEndedUnknown(sessionID: UUID)
 }
 
 extension QueryHistorySink {
     public func transactionEnded(sessionID _: UUID, isSaved _: Bool) {}
+    public func transactionEndedUnknown(sessionID _: UUID) {}
 }
 
 /// Digital Twin seed: receives the object

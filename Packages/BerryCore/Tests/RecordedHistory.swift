@@ -11,17 +11,18 @@ import Foundation
 enum RecordedHistory {
     struct SinkKeptBeingReplaced: Error {}
 
-    /// How the transactions of one session ended, true for a saved one.
+    /// How the transactions of one session ended, true for a saved one and
+    /// nil where that is not known.
     final class Ends: @unchecked Sendable {
         private let lock = NSLock()
-        private var ends: [Bool] = []
+        private var ends: [Bool?] = []
         let sessionID: UUID
 
         init(of session: Session) { sessionID = session.id }
 
-        var all: [Bool] { lock.withLock { ends } }
+        var all: [Bool?] { lock.withLock { ends } }
         func clear() { lock.withLock { ends = [] } }
-        func add(_ isSaved: Bool, of session: UUID) {
+        func add(_ isSaved: Bool?, of session: UUID) {
             if session == sessionID { lock.withLock { ends.append(isSaved) } }
         }
     }
@@ -40,6 +41,11 @@ enum RecordedHistory {
         func transactionEnded(sessionID: UUID, isSaved: Bool) {
             ends?.add(isSaved, of: sessionID)
             next?.transactionEnded(sessionID: sessionID, isSaved: isSaved)
+        }
+
+        func transactionEndedUnknown(sessionID: UUID) {
+            ends?.add(nil, of: sessionID)
+            next?.transactionEndedUnknown(sessionID: sessionID)
         }
 
         func record(_ statement: ExecutedStatement) {

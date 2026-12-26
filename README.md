@@ -62,7 +62,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
   - **Redis & Valkey**: Valkey-Swift driver, key browser with a tree of prefixes, values and expiry edited in place, viewers for Strings, Hashes, Lists, Sets, Sorted Sets, and Streams, a command console, and a view of the server with its clients and slow commands.
 - **Document & Cloud NoSQL**:
   - **MongoDB**: Collection browser, JSON document editor, custom filter syntax, and Replica Set support.
-  - **AWS DynamoDB**: Query via PartiQL syntax, item inspection, and AWS SigV4 authentication.
+  - **AWS DynamoDB**: PartiQL in the SQL editor, a form or JSON to query, scan and write items without it, item inspection, and AWS SigV4 authentication.
 - **Vector & Full-Text Search**:
   - **Elasticsearch**: Index browser, searches with their aggregations, ES|QL (Elasticsearch 8.11 or later) in a result grid, and JSON document insert/edit/delete.
   - **Qdrant**: Collection browser with a column for each vector, and searches by a named, sparse or multiple vector or by a similar point (Qdrant 1.10 or later).

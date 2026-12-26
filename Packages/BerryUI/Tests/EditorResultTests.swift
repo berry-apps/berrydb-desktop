@@ -418,6 +418,15 @@ struct FailedStatementTests {
         #expect(QueryErrorView(failure: failure).text(withMore: true) == L("The connection to the server was lost. Connect again to go on.") + "\nclosed")
     }
 
+    /// Nothing is to be connected again after a server that answered.
+    @Test func anAnswerThatLeavesAWriteOpenIsNoLostConnection() {
+        let answered = QueryFailure(DriverError.writeOutcomeUnknownAfterServerError)
+        #expect(!answered.isConnectionLost)
+        #expect(answered.message == DriverError.writeOutcomeUnknownAfterServerError.localizedDescription)
+        #expect(answered.advice == nil)
+        #expect(QueryFailure(DriverError.writeOutcomeUnknown).isConnectionLost)
+    }
+
     @Test func aStoppedStatementHasNoErrorTab() async throws {
         let stuck = HeldStatement()
         let session = self.session(on: RecordedConnection(matching: .contains, hold: stuck.hold))

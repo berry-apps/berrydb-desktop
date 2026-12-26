@@ -81,6 +81,8 @@ public struct WorkspaceMenuActions {
     public var openSampleDatabase: () -> Void
     public var openFile: () -> Void
     public var newSQLTab: () -> Void
+    /// Nil on a connection without the item API of DynamoDB.
+    public var newItemQuery: (() -> Void)?
     public var runCurrent: () -> Void
     public var runAll: () -> Void
     public var format: () -> Void
@@ -152,6 +154,7 @@ public struct WorkspaceMenuActions {
         openSampleDatabase: @escaping () -> Void,
         openFile: @escaping () -> Void,
         newSQLTab: @escaping () -> Void,
+        newItemQuery: (() -> Void)? = nil,
         runCurrent: @escaping () -> Void,
         runAll: @escaping () -> Void,
         format: @escaping () -> Void,
@@ -202,6 +205,7 @@ public struct WorkspaceMenuActions {
         self.openSampleDatabase = openSampleDatabase
         self.openFile = openFile
         self.newSQLTab = newSQLTab
+        self.newItemQuery = newItemQuery
         self.runCurrent = runCurrent
         self.runAll = runAll
         self.format = format
@@ -315,6 +319,9 @@ public struct WorkspaceCommands: Commands {
             Button(L("New SQL Tab")) { actions?.newSQLTab() }
                 .keyboardShortcut(combo(.newSQLTab))
                 .disabled(actions?.canOpenQueryTab != true)
+            if let newItemQuery = actions?.newItemQuery {
+                Button(L("New DynamoDB Query")) { newItemQuery() }
+            }
             Button(L("Open Database or SQL File…")) { actions?.openFile() }
                 .keyboardShortcut("o", modifiers: .command)
             // In the File menu rather than Settings: it acts on the app's

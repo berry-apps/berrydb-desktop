@@ -29,6 +29,8 @@ enum HistoryRecorder {
             next?.transactionEnded(sessionID: sessionID, isSaved: isSaved)
         }
 
+        func transactionEndedUnknown(sessionID: UUID) { next?.transactionEndedUnknown(sessionID: sessionID) }
+
         func sql(profileID: UUID?) -> [String] {
             lock.withLock { statements.filter { $0.profileID == profileID }.map(\.sql) }
         }

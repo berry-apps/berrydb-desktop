@@ -15,16 +15,12 @@ public struct StatementFailure: Sendable {
 extension Session {
     /// Whether a statement that failed with `error`, outside a transaction,
     /// can be applied all the same: no answer to it arrived, or the answer
-    /// leaves it open. DynamoDB's HTTP 500 does: "the operation may have
-    /// succeeded or failed"
-    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html).
-    /// The driver is checked too, because 500 means something else as the
-    /// error number of another engine.
+    /// leaves it open, which a driver reports as `connectionLost` too
+    /// (`DriverError.writeOutcomeUnknownAfterServerError`).
     public func mayHaveApplied(_ error: any Error) -> Bool {
         if error.isCancellation { return true }
         return switch error as? DriverError {
         case .connectionFailed, .connectionLost: true
-        case .queryFailed(_, code: 500?, _): config.driver == .dynamodb
         default: false
         }
     }

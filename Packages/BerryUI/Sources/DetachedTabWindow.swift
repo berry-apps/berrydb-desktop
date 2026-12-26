@@ -147,6 +147,9 @@ public struct DetachedTabWindow: View {
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
+        case .dynamoDBQuery(let state):
+            DynamoDBQueryTabView(state: state, session: viewModel.session, tables: viewModel.itemTables)
+                .id(ObjectIdentifier(state))
         case .diagram(let state):
             WorkspaceDiagramTab(viewModel: viewModel, state: state)
         case .object(let state):

@@ -9,11 +9,14 @@ struct RepeatedRoundsTests {
         private let lock = NSLock()
         private var kept: [ExecutedStatement] = []
         private var ends: [Bool] = []
+        private var unknownEnds = 0
         var statements: [ExecutedStatement] { lock.withLock { kept } }
         var ended: [Bool] { lock.withLock { ends } }
+        var endedUnknown: Int { lock.withLock { unknownEnds } }
 
         func record(_ statement: ExecutedStatement) { lock.withLock { kept.append(statement) } }
         func transactionEnded(sessionID _: UUID, isSaved: Bool) { lock.withLock { ends.append(isSaved) } }
+        func transactionEndedUnknown(sessionID _: UUID) { lock.withLock { unknownEnds += 1 } }
     }
 
     private let session = UUID()
@@ -111,6 +114,20 @@ struct RepeatedRoundsTests {
         // The entry comes after the end and has to say when that was.
         #expect(sink.statements.first?.settledAt != nil)
         #expect(sink.ended == isSaved)
+    }
+
+    @Test func aCommitWithoutAnAnswerLeavesTheOtherStatementsUnsettled() throws {
+        let sink = Sink()
+        let run = RepeatedRun(into: sink)
+        let change = run.rounds(2), end = run.rounds(2)
+        change.record(round(.success, transaction: .open))
+        end.transactionEndedUnknown(sessionID: session)
+        run.finish()
+        let entry = try #require(sink.statements.first)
+        #expect(entry.transaction == nil)
+        #expect(entry.settledAt != nil)
+        #expect(sink.endedUnknown == 1)
+        #expect(sink.ended.isEmpty)
     }
 
     @Test func theCountIsNoPartOfTheStatement() {

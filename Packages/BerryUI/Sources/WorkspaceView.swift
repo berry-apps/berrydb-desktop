@@ -865,7 +865,7 @@ public struct WorkspaceView: View {
             // comment-toggler.
             focusedTabIsQueryable: {
                 switch viewModel.activeTab {
-                case .editor, .mongoShell: return true
+                case .editor, .mongoShell, .dynamoDBQuery: return true
                 default: return false
                 }
             }(),
@@ -874,6 +874,7 @@ public struct WorkspaceView: View {
             openSampleDatabase: { openSampleDatabase() },
             openFile: { openFilePanel() },
             newSQLTab: { viewModel.newQueryTab() },
+            newItemQuery: viewModel.hasItemAPI ? { viewModel.newDynamoDBQueryTab() } : nil,
             runCurrent: { viewModel.runFocusedEditor() },
             runAll: {
                 // Selection or all, for SQL; Mongo shell/Qdrant have no
@@ -897,6 +898,8 @@ public struct WorkspaceView: View {
                             await viewModel.applyDataSourceWrites(changes)
                         })
                     }
+                case .dynamoDBQuery(let state):
+                    if let session = viewModel.session { state.run(on: session) }
                 default:
                     viewModel.runFocusedEditor()
                 }
@@ -1821,6 +1824,9 @@ public struct WorkspaceView: View {
             if object.kind.isRelational {
                 Button(L("Open Data")) { viewModel.select(object) }
             }
+            if object.kind == .table, viewModel.hasItemAPI {
+                Button(L("Query Items…")) { viewModel.newDynamoDBQueryTab(table: object.name) }
+            }
             if object.kind == .table, let session = viewModel.session, WorkspaceViewModel.hasDiagrams(session.config.driver) {
                 Button(L("Open Diagram")) { viewModel.openDiagram(of: object) }
             }
@@ -2648,6 +2654,9 @@ public struct WorkspaceView: View {
                 onRefreshSchema: { viewModel.refreshSchema() },
                 onSave: { viewModel.saveActiveElasticsearchQuery() }
             )
+        case .dynamoDBQuery(let state):
+            DynamoDBQueryTabView(state: state, session: viewModel.session, tables: viewModel.itemTables)
+                .id(ObjectIdentifier(state))
         case .diagram(let state):
             WorkspaceDiagramTab(viewModel: viewModel, state: state)
         case .object(let state):
