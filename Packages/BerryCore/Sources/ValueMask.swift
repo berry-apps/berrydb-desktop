@@ -911,9 +911,11 @@ extension ValueMask {
                 guard let close = end(of: scalar, from: start) else { return nil }
                 stop = source.index(after: close)
                 if scalar == "/" {
-                    // Anything but flags is a word of the user.
+                    // Anything but flags, written in the order JavaScript
+                    // prints them in, is a word of the user.
                     let end = source[stop...].firstIndex { !isWord($0) } ?? source.endIndex, flags = source[stop..<end]
-                    if flags.count <= 3, Set(flags).count == flags.count, flags.allSatisfy("gimsux".unicodeScalars.contains) { stop = end }
+                    let known = "gimsux".unicodeScalars.filter(flags.contains)
+                    if flags.count <= 3, known.elementsEqual(flags) { stop = end }
                 }
                 let quotes = (String(Character(scalar)), String(source[close..<stop]))
                 pieces.append(Piece(kind: .text, range: index..<stop, inner: start..<close, quotes: quotes))
