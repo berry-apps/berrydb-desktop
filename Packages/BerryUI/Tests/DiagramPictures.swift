@@ -183,6 +183,10 @@ struct DiagramPictures {
             state.viewport = nil
             state.compare(with: vm.objects.filter { !$0.name.hasPrefix("product") && $0.name != "categories" })
             try await write(state, "kept-new-tables", objects: vm.objects)
+            state.document.isDeleted = true
+            try await write(state, "kept-deleted", size: CGSize(width: 1000, height: 460), onKeep: { _ in })
+            try await write(state, "kept-deleted-narrow", size: CGSize(width: 480, height: 420), onKeep: { _ in })
+            state.document.isDeleted = false
             if let folder = ViewSnapshot.folder, let picture = state.drawing?.picture {
                 try picture.copy().png?.write(to: folder.appendingPathComponent("kept-file.png"))
                 try Data((picture.svg() ?? "").utf8).write(to: folder.appendingPathComponent("kept-file.svg"))
@@ -195,9 +199,7 @@ struct DiagramPictures {
             let left = try #require(state.kept())
             let subject = DiagramSubject.saved(UUID(), left.refs, name: "Orders and shipping", catalog: nil)
             let elsewhere = DiagramTabState(loader: try #require(vm.makeDiagramLoader(for: subject)), database: left.database, driver: .sqlite)
-            var keeper = DiagramKeeper(id: UUID(), name: "Orders and shipping") { _ in }
-            keeper.otherDatabase = "archive.sqlite"
-            elsewhere.open(left, keeper: keeper)
+            elsewhere.open(DiagramDocument(id: UUID(), name: "Orders and shipping", kept: left) { _ in true }, connectedTo: "archive.sqlite")
             elsewhere.load()
             try await finish(elsewhere)
             try await write(elsewhere, "kept-other-database")

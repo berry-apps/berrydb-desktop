@@ -2269,6 +2269,7 @@
 
 /* Diagrams that are kept under a name */
 "The last change to the diagram was not saved. %@" = "Chưa lưu được thay đổi mới nhất của sơ đồ. %@";
+"This diagram was deleted. Changes to it are not kept until it is saved again." = "Sơ đồ này đã bị xoá. Các thay đổi trên sơ đồ không được giữ cho đến khi lưu lại.";
 "This diagram is of the database “%@”, and the connection is in “%@”. Nothing was read, because tables of the same names are others there." = "Sơ đồ này thuộc cơ sở dữ liệu “%1$@”, còn kết nối đang ở “%2$@”. Chưa đọc gì, vì bảng trùng tên ở đó là bảng khác.";
 "1 table is new in the database:" = "Có 1 bảng mới trong cơ sở dữ liệu:";
 "%lld tables are new in the database:" = "Có %lld bảng mới trong cơ sở dữ liệu:";
