@@ -144,7 +144,7 @@ struct DynamoDBReadFormView: View {
     private var options: some View {
         rowOrColumn {
             labeled(L("Items read per page")) {
-                TextField(L("Items read per page"), value: $state.form.limit, format: .number)
+                TextField(L("Items read per page"), text: $state.form.limitText)
                     .textFieldStyle(.roundedBorder)
                     .labelsHidden()
                     .frame(width: 80)

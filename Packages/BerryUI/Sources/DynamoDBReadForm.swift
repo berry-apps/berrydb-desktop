@@ -96,6 +96,14 @@ struct DynamoDBReadForm: Equatable {
     /// The items one request reads at most.
     var limit = DynamoDBReadForm.defaultLimit
 
+    /// The limit as it is typed. A field with a number format would only give
+    /// it back when the focus leaves, which a click on a button does not
+    /// cause, and the request would still have the earlier one.
+    var limitText: String {
+        get { limit > 0 ? String(limit) : "" }
+        set { limit = Int(newValue.trimmingCharacters(in: .whitespaces)) ?? 0 }
+    }
+
     static let defaultLimit = 100
 
     init(table: String = "") { self.table = table }

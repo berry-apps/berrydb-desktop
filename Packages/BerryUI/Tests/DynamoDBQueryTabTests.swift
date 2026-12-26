@@ -144,6 +144,46 @@ struct DynamoDBQueryTabTests {
         #expect(sent.first?.limit == nil, "nothing is added to what was typed")
     }
 
+    /// The notice was about another request than the one that is typed now.
+    @Test func aScanThatWaitsIsDroppedWhenTheFormChanges() async {
+        let fixture = Fixture()
+        let state = fixture.state
+        let changes: [@MainActor (DynamoDBQueryTabState) -> Void] = [
+            { $0.form.limit = 10 }, { $0.form.limitText = "20" }, { $0.form.filters[0].text = "c" },
+            { $0.form.filters = [] }, { $0.form.isConsistent = true }, { $0.form.isScan = false },
+        ]
+        for change in changes {
+            var filter = DynamoDBReadForm.FilterRow()
+            filter.attribute = "a"
+            filter.text = "b"
+            state.form.filters = [filter]
+            state.run(on: fixture.session)
+            #expect(state.pendingScan != nil)
+            state.form.limit = state.form.limit
+            #expect(state.pendingScan != nil, "nothing changed")
+            change(state)
+            #expect(state.pendingScan == nil)
+            state.startScan(on: fixture.session)
+            #expect(!state.isRunning)
+        }
+        #expect(await fixture.requests().isEmpty)
+    }
+
+    @Test func aScanThatWaitsIsDroppedWhenTheJSONChanges() async {
+        let fixture = Fixture()
+        let state = fixture.state
+        state.mode = .json
+        state.json = #"{"Operation": "Scan", "TableName": "other"}"#
+        state.run(on: fixture.session)
+        #expect(state.pendingScan != nil)
+        state.json = #"{"Operation": "Scan", "TableName": "another"}"#
+        #expect(state.pendingScan == nil)
+        state.startScan(on: fixture.session)
+        #expect(!state.isRunning)
+        #expect(state.hasUnsentText, "it was not sent, so closing the tab asks")
+        #expect(await fixture.requests().isEmpty)
+    }
+
     @Test func stopEndsAReadAndItsTabCanRunAgain() async throws {
         let fixture = Fixture(waitsAtEnd: true)
         await fixture.state.loadDetails(of: "orders", on: fixture.session)

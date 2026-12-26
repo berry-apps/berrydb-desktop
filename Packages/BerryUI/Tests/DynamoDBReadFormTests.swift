@@ -105,4 +105,17 @@ struct DynamoDBReadFormTests {
         let otherType = DynamoDBRead(table: "orders", key: [.init("customer", .equal, .number("1"))], limit: 10)
         #expect(DynamoDBReadForm(otherType, keys: Self.details.keys) == nil)
     }
+
+    @Test func theLimitIsReadAsItIsTyped() {
+        var form = DynamoDBReadForm(table: "orders")
+        #expect(form.limitText == "100")
+        form.limitText = " 10 "
+        #expect(form.limit == 10)
+        form.isScan = true
+        for text in ["", "x", "0"] {
+            form.limitText = text
+            #expect(form.limitText.isEmpty)
+            #expect(Self.problem(form) == .limit)
+        }
+    }
 }

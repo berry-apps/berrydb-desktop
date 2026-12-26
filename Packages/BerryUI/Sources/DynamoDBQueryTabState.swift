@@ -33,8 +33,8 @@ public final class DynamoDBQueryTabState: Identifiable {
 
     public let id = UUID()
     var mode: Mode
-    var form: DynamoDBReadForm
-    var json: String
+    var form: DynamoDBReadForm { didSet { if form != oldValue { dropAnswer() } } }
+    var json: String { didSet { if json != oldValue { dropAnswer() } } }
     var pendingFocus = false
 
     /// By table, read once. A JSON request can name another than the form.
@@ -106,8 +106,6 @@ public final class DynamoDBQueryTabState: Identifiable {
         form = DynamoDBReadForm(table: table)
         form.isScan = old.isScan
         form.limit = old.limit
-        problem = nil
-        pendingScan = nil
     }
 
     /// The keys of another index are other attributes.
@@ -118,8 +116,13 @@ public final class DynamoDBQueryTabState: Identifiable {
         form.sortComparison = nil
         form.sortText = ""
         form.sortUpperText = ""
-        problem = nil
+    }
+
+    /// What was said about a request that is no longer the one typed. A Scan
+    /// that waits would read what neither its notice nor the fields say.
+    private func dropAnswer() {
         pendingScan = nil
+        problem = nil
     }
 
     /// Carries what was typed over to the other mode. JSON that the form can
