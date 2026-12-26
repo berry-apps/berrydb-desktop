@@ -76,6 +76,22 @@ enum ElasticsearchWire {
         return ["settings": ["index": values("index.")], "mappings": mappings, "aliases": values("aliases.")]
     }
 
+    /// Fields that the mapping keeps out of `_source`, so that no search gives
+    /// them back
+    /// (https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/mapping-source-field).
+    static func fieldsNotKept(by definition: BerryDocument) -> [RefusedSetting] {
+        func names(_ list: String) -> [String] {
+            switch definition["mappings"]?["_source"]?[list] {
+            case .array(let names)?: names.compactMap { if case .string(let name) = $0 { name } else { nil } }
+            case .string(let name)?: [name]
+            default: []
+            }
+        }
+        let kept = names("includes"), leftOut = names("excludes")
+        return (kept.isEmpty ? [] : [.fieldsNotKept(kept, areTheOnlyOnesKept: true)])
+            + (leftOut.isEmpty ? [] : [.fieldsNotKept(leftOut, areTheOnlyOnesKept: false)])
+    }
+
     static func lateSettings(of definition: BerryDocument) -> RefusedSetting.Settings {
         deferred.compactMap { name in
             guard var value = definition["settings"]?[name] else { return nil }

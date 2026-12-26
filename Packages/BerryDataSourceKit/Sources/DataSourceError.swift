@@ -32,6 +32,31 @@ public enum DataSourceError: Error, Sendable {
     case deleteWithoutID
 }
 
+extension RefusedSetting {
+    /// What the drivers name in `gaps`.
+    public static func fieldsNotKept(_ fields: [String], areTheOnlyOnesKept: Bool) -> RefusedSetting {
+        let names = fields.joined(separator: ", ")
+        return RefusedSetting(
+            name: areTheOnlyOnesKept ? String(localized: "all fields except \(names)", bundle: dataSourceKitModuleBundle) : names,
+            reason: String(localized: "The index does not keep these fields (_source leaves them out).", bundle: dataSourceKitModuleBundle)
+        )
+    }
+
+    public static var shardKeysOfPoints: RefusedSetting {
+        RefusedSetting(
+            name: String(localized: "shard keys", bundle: dataSourceKitModuleBundle),
+            reason: String(localized: "The points are copied, but not on which shard they are.", bundle: dataSourceKitModuleBundle)
+        )
+    }
+
+    public static var shardKey: RefusedSetting {
+        RefusedSetting(
+            name: String(localized: "shard key", bundle: dataSourceKitModuleBundle),
+            reason: String(localized: "The restored collection is not sharded.", bundle: dataSourceKitModuleBundle)
+        )
+    }
+}
+
 extension DataSourceError {
     /// The same failure, from the parts of BerryDriverKit that the drivers
     /// of both families share.

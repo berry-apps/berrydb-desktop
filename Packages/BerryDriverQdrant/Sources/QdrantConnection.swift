@@ -63,13 +63,18 @@ public actor QdrantConnection: DataSourceConnection {
         guard !isClosed else { throw DataSourceError.notConnected }
         // No point fits into a collection without its vectors.
         let isRequired: (String) -> Bool = { $0 == "vectors" || $0 == "sparse_vectors" }
-        let fields = definition.fields.filter { $0.0 != "payload_schema" }
+        // With shard keys of its own, a collection refuses a point that does
+        // not name one.
+        let hasShardKeys = QdrantWire.hasShardKeys(definition)
+        let later = ["payload_schema", "aliases"] + (hasShardKeys ? ["sharding_method"] : [])
+        let fields = definition.fields.filter { !later.contains($0.0) }
         let required = fields.filter { isRequired($0.0) }
         let settings = fields.filter { !isRequired($0.0) }.map { (name: $0.0, value: $0.1) }
         var refused = try await RefusedSetting.leavingOut(settings) { [client] settings in
             let body = BerryDocument.object(required + settings.map { ($0.name, $0.value) })
             try await client.createCollection(name: collection, body: body.jsonObject as? [String: Any] ?? [:])
         }
+        if hasShardKeys { refused.append(.shardKeysOfPoints) }
         for (field, schema) in (definition["payload_schema"] ?? .null).fields {
             do {
                 try await client.createPayloadIndex(collection: collection, field: field, schema: schema)
@@ -77,7 +82,27 @@ public actor QdrantConnection: DataSourceConnection {
                 refused.append(RefusedSetting(name: "payload_schema.\(field)", reason: reason))
             }
         }
+        guard case .array(let aliases)? = definition["aliases"] else { return refused }
+        let taken = try await client.aliases()
+        for case .string(let alias) in aliases {
+            if let owner = taken.first(where: { $0.alias == alias })?.collection {
+                refused.append(.aliasInUse(alias, by: owner))
+                continue
+            }
+            do { try await client.createAlias(alias, of: collection) } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
+                refused.append(RefusedSetting(name: "aliases." + alias, reason: reason))
+            }
+        }
         return refused
+    }
+
+    public func gaps(of collection: String, definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        var gaps: [RefusedSetting] = QdrantWire.hasShardKeys(definition) ? [.shardKeysOfPoints] : []
+        do { _ = try await client.aliases() } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
+            gaps.append(RefusedSetting(name: "aliases", reason: reason))
+        }
+        return gaps
     }
 
  // MARK: - Query

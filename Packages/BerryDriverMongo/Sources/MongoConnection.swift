@@ -74,6 +74,26 @@ public actor MongoConnection: DataSourceConnection {
         }
     }
 
+    /// Only a router knows that a collection is sharded
+    /// (https://www.mongodb.com/docs/manual/reference/command/hello/,
+    /// https://www.mongodb.com/docs/manual/reference/command/collStats/).
+    public func gaps(of collection: String, definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        let hello = try? await client.runCommand(.object([("hello", .int(1))]), database: "admin")
+        guard hello?["msg"] == .string("isdbgrid"), definition["type"] != .string("view") else { return [] }
+        do {
+            let stats = try await client.runCommand(.object([("collStats", .string(collection))]), database: database)
+            return stats["sharded"] == .bool(true) ? [.shardKey] : []
+        } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
+            return [RefusedSetting(name: RefusedSetting.shardKey.name, reason: reason)]
+        }
+    }
+
+    public func replace(_ collection: String, with other: String) async throws {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        try await client.renameCollection(database: database, collection: other, newName: collection, dropsTarget: true)
+    }
+
     public func complete(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
         guard !isClosed else { throw DataSourceError.notConnected }
         let client = client, database = database

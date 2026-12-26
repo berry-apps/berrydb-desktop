@@ -733,15 +733,15 @@ actor MongoWireClient {
     /// `renameCollection` is an admin-level command — it must run against
     /// the `admin` database (not `database`) using fully-qualified names,
     /// per MongoDB's wire protocol, regardless of which database the
-    /// collection actually lives in. `dropTarget: false` always, so a name
-    /// collision fails loudly instead of silently destroying a pre-existing
-    /// target (this is what keeps the operation classifiable as `.safe` at
-    /// the danger-guard layer).
-    func renameCollection(database: String, collection: String, newName: String) async throws {
+    /// collection actually lives in. Without `dropsTarget` a name collision
+    /// fails loudly instead of silently destroying a pre-existing target
+    /// (this is what keeps a rename classifiable as `.safe` at the
+    /// danger-guard layer).
+    func renameCollection(database: String, collection: String, newName: String, dropsTarget: Bool = false) async throws {
         _ = try await runCommand(.object([
             ("renameCollection", .string("\(database).\(collection)")),
             ("to", .string("\(database).\(newName)")),
-            ("dropTarget", .bool(false)),
+            ("dropTarget", .bool(dropsTarget)),
         ]), database: "admin")
     }
 

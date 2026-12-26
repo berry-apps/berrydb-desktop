@@ -140,7 +140,25 @@ struct QdrantHTTPClient: Sendable {
     /// See `QdrantWire.definition(fromInfoJSON:)`.
     func definition(name: String) async throws -> BerryDocument {
         let json = try await send(request(method: "GET", path: "collections/\(name)"), .reads)
-        return QdrantWire.definition(fromInfoJSON: json["result"] as? [String: Any] ?? [:])
+        // A user who may not list them gets the rest; `gaps` says so.
+        let own = ((try? await aliases()) ?? []).filter { $0.collection == name }.map(\.alias)
+        return QdrantWire.definition(fromInfoJSON: json["result"] as? [String: Any] ?? [:], aliases: own.sorted())
+    }
+
+    /// https://api.qdrant.tech/api-reference/aliases/get-collections-aliases
+    func aliases() async throws -> [(alias: String, collection: String)] {
+        let result = try await send(request(method: "GET", path: "aliases"), .reads)["result"] as? [String: Any]
+        return (result?["aliases"] as? [[String: Any]] ?? []).compactMap { entry in
+            guard let alias = entry["alias_name"] as? String, let collection = entry["collection_name"] as? String else { return nil }
+            return (alias, collection)
+        }
+    }
+
+    /// Takes the alias from a collection that has it
+    /// (https://api.qdrant.tech/api-reference/aliases/update-aliases).
+    func createAlias(_ alias: String, of collection: String) async throws {
+        let action = ["create_alias": ["collection_name": collection, "alias_name": alias]]
+        _ = try await send(request(method: "POST", path: "collections/aliases", jsonBody: ["actions": [action]]), .writesTheSame)
     }
 
     /// `schema` is the name of a type, or the type with its parameters

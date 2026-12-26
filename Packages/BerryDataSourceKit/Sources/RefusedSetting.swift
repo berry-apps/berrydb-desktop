@@ -9,6 +9,14 @@ public struct RefusedSetting: Sendable, Equatable {
         self.reason = reason
     }
 
+    /// An alias stays with the collection that has it, since programs read and
+    /// write through it.
+    public static func aliasInUse(_ alias: String, by owner: String) -> RefusedSetting {
+        RefusedSetting(
+            name: "aliases." + alias, reason: String(localized: "“\(owner)” has this alias.", bundle: dataSourceKitModuleBundle)
+        )
+    }
+
     public typealias Settings = [(name: String, value: BerryDocument)]
 
     /// Calls `make` with `settings`, and again without those the server

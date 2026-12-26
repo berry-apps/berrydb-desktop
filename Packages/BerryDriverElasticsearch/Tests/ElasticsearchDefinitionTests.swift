@@ -48,13 +48,13 @@ struct ElasticsearchDefinitionTests {
             driver: .elasticsearch, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
         ))
         let hit = try #require(try JSONSerialization.jsonObject(with: Data(
-            #"{"_id":"a/b ü","_routing":"r","_source":{"name":"ann"}}"#.utf8
+            #"{"_id":"a/b ü","_routing":"r+1","_source":{"name":"ann"}}"#.utf8
         )) as? [String: Any])
         let document = ElasticsearchWire.document(fromHitJSON: hit)
         _ = try await within { try await connection.write(.insert(collection: "things", document: document)) }
         let request = try #require(server.requests.first)
         #expect(request.line.hasPrefix("PUT /things/_doc/a%2Fb%20%C3%BC?"))
-        #expect(request.line.contains("routing=r"))
+        #expect(request.line.contains("routing=r%2B1"))
         #expect(String(decoding: request.body, as: UTF8.self) == #"{"name":"ann"}"#)
     }
 

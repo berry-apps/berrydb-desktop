@@ -50,9 +50,24 @@ public actor ElasticsearchConnection: DataSourceConnection {
 
     public func create(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
         guard !isClosed else { throw DataSourceError.notConnected }
-        return try await RefusedSetting.leavingOut(ElasticsearchWire.settings(of: definition)) { [client] settings in
-            try await client.createIndex(name: collection, body: ElasticsearchWire.createBody(settings))
+        // A search through an alias that two indexes have finds the documents
+        // of both, and a write fails.
+        var inUse: [RefusedSetting] = []
+        for (alias, _) in (definition["aliases"] ?? .null).fields {
+            do {
+                if let owner = try await client.indexes(withAlias: alias).first { inUse.append(.aliasInUse(alias, by: owner)) }
+            } catch DataSourceError.notAllowed(let reason) {
+                inUse.append(RefusedSetting(name: "aliases." + alias, reason: reason))
+            }
         }
+        let settings = ElasticsearchWire.settings(of: definition).filter { setting in !inUse.contains { $0.name == setting.name } }
+        return inUse + (try await RefusedSetting.leavingOut(settings) { [client] settings in
+            try await client.createIndex(name: collection, body: ElasticsearchWire.createBody(settings))
+        })
+    }
+
+    public func gaps(of collection: String, definition: BerryDocument) async throws -> [RefusedSetting] {
+        ElasticsearchWire.fieldsNotKept(by: definition)
     }
 
     public func complete(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
@@ -99,8 +114,8 @@ public actor ElasticsearchConnection: DataSourceConnection {
             ))
         case .esSearch(let index, let query, let from, let size):
             await runSearch(index: index, query: query, from: from, size: size, continuation: continuation)
-        case .esScroll(let index, let query, let pageToken):
-            await runScroll(index: index, query: query, pageToken: pageToken, continuation: continuation)
+        case .esScroll(let index, let query, let pageToken, let withVectors):
+            await runScroll(index: index, query: query, pageToken: pageToken, withVectors: withVectors, continuation: continuation)
         }
     }
 
@@ -129,13 +144,13 @@ public actor ElasticsearchConnection: DataSourceConnection {
     }
 
     private func runScroll(
-        index: String, query: BerryDocument, pageToken: String?,
+        index: String, query: BerryDocument, pageToken: String?, withVectors: Bool,
         continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
     ) async {
         let clock = ContinuousClock()
         let started = clock.now
         do {
-            let page = try await client.scroll(index: index, query: query, pageToken: pageToken, size: Self.batchSize)
+            let page = try await client.scroll(index: index, query: query, pageToken: pageToken, size: Self.batchSize, withVectors: withVectors)
             let docs = page.hits.map(ElasticsearchWire.document(fromHitJSON:))
             if !docs.isEmpty { continuation.yield(.items(docs)) }
             continuation.yield(.complete(

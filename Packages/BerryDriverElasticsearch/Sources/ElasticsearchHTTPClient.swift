@@ -72,7 +72,12 @@ struct ElasticsearchHTTPClient: Sendable {
             let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
             components.percentEncodedPath += "/" + (documentID.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")
         }
-        if !query.isEmpty { components.queryItems = query }
+        if !query.isEmpty {
+            components.queryItems = query
+            // `URLComponents` leaves a plus as it is, and a server reads it as
+            // a space.
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
         guard let url = components.url else {
             throw DataSourceError.connectionFailed("Invalid request URL")
         }
@@ -159,6 +164,13 @@ struct ElasticsearchHTTPClient: Sendable {
         return ElasticsearchWire.definition(fromIndexJSON: entry)
     }
 
+    /// The other indexes that have `alias`.
+    func indexes(withAlias alias: String) async throws -> [String] {
+        do {
+            return try await send(request(method: "GET", path: "_alias/\(alias)"), .reads).keys.sorted()
+        } catch DataSourceError.queryFailed(let message) where message.hasPrefix("HTTP 404") { return [] }
+    }
+
     func putSetting(index: String, name: String, value: BerryDocument) async throws {
         let req = try request(method: "PUT", path: "\(index)/_settings", jsonBody: ["index": [name: value.jsonObject]])
         _ = try await send(req, .writesTheSame)
@@ -226,12 +238,22 @@ struct ElasticsearchHTTPClient: Sendable {
     /// `_doc` order is the tiebreaker sort: cheapest to compute, and the
     /// standard choice for deep pagination when relevance ranking doesn't
     /// matter (Elastic's own deep-pagination guidance).
-    func scroll(index: String, query: BerryDocument, pageToken: String?, size: Int) async throws -> ElasticsearchScrollPage {
+    ///
+    /// From 9.2 on a search leaves vectors out of `_source` unless it is told
+    /// not to
+    /// (https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/dense-vector).
+    /// An earlier server refuses to be told, so the first page is then asked
+    /// for again without that.
+    func scroll(
+        index: String, query: BerryDocument, pageToken: String?, size: Int, withVectors: Bool = false
+    ) async throws -> ElasticsearchScrollPage {
         let pitID: String
         var searchAfter: [Any]?
+        var asksForVectors = withVectors
         if let pageToken, let decoded = Self.decodePageToken(pageToken) {
             pitID = decoded.pitID
             searchAfter = decoded.searchAfter
+            asksForVectors = decoded.asksForVectors
         } else {
             pitID = try await openPIT(index: index)
         }
@@ -243,8 +265,15 @@ struct ElasticsearchHTTPClient: Sendable {
             "pit": ["id": pitID, "keep_alive": Self.pitKeepAlive],
         ]
         if let searchAfter { body["search_after"] = searchAfter }
-        let req = try request(method: "POST", path: "_search", jsonBody: body)
-        let json = try await send(req, .reads)
+        if asksForVectors { body["_source"] = ["exclude_vectors": false] }
+        let json: [String: Any]
+        do {
+            json = try await send(request(method: "POST", path: "_search", jsonBody: body), .reads)
+        } catch DataSourceError.queryFailed(_) where asksForVectors && pageToken == nil {
+            asksForVectors = false
+            body["_source"] = nil
+            json = try await send(request(method: "POST", path: "_search", jsonBody: body), .reads)
+        }
         let hitsWrapper = json["hits"] as? [String: Any]
         let hits = (hitsWrapper?["hits"] as? [[String: Any]]) ?? []
 
@@ -258,7 +287,8 @@ struct ElasticsearchHTTPClient: Sendable {
             return ElasticsearchScrollPage(hits: hits, nextPageToken: nil, missing: missing)
         }
         return ElasticsearchScrollPage(
-            hits: hits, nextPageToken: Self.encodePageToken(pitID: pitID, searchAfter: lastSort), missing: missing
+            hits: hits, nextPageToken: Self.encodePageToken(pitID: pitID, searchAfter: lastSort, asksForVectors: asksForVectors),
+            missing: missing
         )
     }
 
@@ -278,19 +308,19 @@ struct ElasticsearchHTTPClient: Sendable {
         _ = try? await send(req, .reads)
     }
 
-    private static func encodePageToken(pitID: String, searchAfter: [Any]) -> String {
-        let payload: [String: Any] = ["pit_id": pitID, "search_after": searchAfter]
+    private static func encodePageToken(pitID: String, searchAfter: [Any], asksForVectors: Bool) -> String {
+        let payload: [String: Any] = ["pit_id": pitID, "search_after": searchAfter, "vectors": asksForVectors]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return "" }
         return data.base64EncodedString()
     }
 
-    private static func decodePageToken(_ token: String) -> (pitID: String, searchAfter: [Any])? {
+    private static func decodePageToken(_ token: String) -> (pitID: String, searchAfter: [Any], asksForVectors: Bool)? {
         guard let data = Data(base64Encoded: token),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let pitID = json["pit_id"] as? String,
               let searchAfter = json["search_after"] as? [Any]
         else { return nil }
-        return (pitID, searchAfter)
+        return (pitID, searchAfter, json["vectors"] as? Bool ?? false)
     }
 
  // MARK: Write

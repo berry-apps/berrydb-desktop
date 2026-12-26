@@ -59,6 +59,14 @@ public protocol DataSourceConnection: Actor {
     /// built faster at once, or a rule that older documents break.
     func complete(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting]
 
+    /// What a copy made from the definition and the documents of a collection
+    /// lacks, with the reason.
+    func gaps(of collection: String, definition: BerryDocument) async throws -> [RefusedSetting]
+
+    /// Drops `collection` and gives its name to `other` in one step. Only
+    /// MongoDB can.
+    func replace(_ collection: String, with other: String) async throws
+
     /// ALWAYS returns a stream, batched 500–1000 items — the
     /// non-SQL analogue of `DriverConnection.execute`. `nonisolated` because
     /// it only creates and returns the stream; the real work runs in a Task
@@ -111,6 +119,12 @@ extension DataSourceConnection {
     }
 
     public func complete(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] { [] }
+
+    public func gaps(of collection: String, definition: BerryDocument) async throws -> [RefusedSetting] { [] }
+
+    public func replace(_ collection: String, with other: String) async throws {
+        throw DataSourceError.unsupported("Replacing a collection in one step")
+    }
 
     public func listUsers() async throws -> [DataSourceUserInfo] {
         throw DataSourceError.unsupported("User management")

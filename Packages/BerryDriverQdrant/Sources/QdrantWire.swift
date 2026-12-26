@@ -114,8 +114,8 @@ enum QdrantWire {
     /// The part of a collection's description that creates one like it, in
     /// the form of the request
     /// (https://api.qdrant.tech/api-reference/collections/create-collection),
-    /// and under `payload_schema` the indexes by field.
-    static func definition(fromInfoJSON info: [String: Any]) -> BerryDocument {
+    /// under `payload_schema` the indexes by field, and the aliases.
+    static func definition(fromInfoJSON info: [String: Any], aliases: [String] = []) -> BerryDocument {
         let config = info["config"] as? [String: Any] ?? [:]
         var body = config["params"] as? [String: Any] ?? [:]
         for (name, value) in config where name != "params" {
@@ -129,8 +129,13 @@ enum QdrantWire {
         }
         body = body.filter { !($0.value is NSNull) }
         body["payload_schema"] = indexes
+        if !aliases.isEmpty { body["aliases"] = aliases }
         return BerryDocument(jsonObject: body)
     }
+
+    /// Whether each point is written to a shard that it names
+    /// (https://qdrant.tech/documentation/guides/distributed_deployment/#user-defined-sharding).
+    static func hasShardKeys(_ definition: BerryDocument) -> Bool { definition["sharding_method"] == .string("custom") }
 
  /// Short label for the union-of-payload-fields schema inference
  /// describes shape, not a real type system.

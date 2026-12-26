@@ -53,6 +53,12 @@ struct QdrantWireTests {
         #expect(definition["payload_schema"]?["note"]?["lowercase"] == .bool(true))
     }
 
+    @Test func shardKeysOfTheUserAreFound() {
+        func definition(_ params: [String: Any]) -> BerryDocument { QdrantWire.definition(fromInfoJSON: ["config": ["params": params]]) }
+        #expect(QdrantWire.hasShardKeys(definition(["sharding_method": "custom", "shard_number": 1])))
+        #expect(!QdrantWire.hasShardKeys(definition(["sharding_method": "auto"])) && !QdrantWire.hasShardKeys(definition([:])))
+    }
+
     @Test func berryDocumentFromPointIDRoundTrips() {
         #expect(QdrantWire.berryDocument(fromPointID: "abc") == .string("abc"))
         #expect(QdrantWire.berryDocument(fromPointID: Int64(7)) == .int(7))
