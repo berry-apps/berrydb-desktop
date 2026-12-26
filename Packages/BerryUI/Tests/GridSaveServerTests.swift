@@ -315,10 +315,81 @@ private struct GridOnServer {
             grid.stageEdit(row: 0, column: 1, text: "new")
             await grid.save(on: session)
             #expect(grid.applyError == nil)
-            try await behindTheGrid("ROLLBACK")
             #expect(try await behindTheGrid("SELECT name FROM \(table)") == [[.text("new")]])
+            try await undo(grid)
+            try await behindTheGrid("ROLLBACK")
+            #expect(try await behindTheGrid("SELECT name FROM \(table)") == [[.text("one")]])
             try await behindTheGrid("DROP TABLE \(child)")
         }
+    }
+
+    /// The trigger of a partition and a rule, `{t}` being the table.
+    func whatRunsBesideADeleteIsNamed() async throws {
+        let table = texts + "_parts"
+        try await behindTheGrid("CREATE TABLE \(table) (id INT PRIMARY KEY, name TEXT) PARTITION BY RANGE (id)")
+        do {
+            try await behindTheGrid("CREATE TABLE \(table)_1 PARTITION OF \(table) FOR VALUES FROM (0) TO (100)")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one'), (2, 'two')")
+            try await behindTheGrid("CREATE FUNCTION \(table)_f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN OLD; END'")
+            try await behindTheGrid("CREATE TRIGGER \(table)_gone AFTER DELETE ON \(table)_1 FOR EACH ROW EXECUTE FUNCTION \(table)_f()")
+            try await behindTheGrid("CREATE RULE \(table)_also AS ON DELETE TO \(table) DO ALSO NOTHING")
+            let grid = try await open(table)
+            grid.stageDeleteRows([0])
+            await grid.save(on: session)
+            await grid.openUndo(session: session)?.value
+            let reason = try #require(grid.staging.review?.leftOut.first?.reason)
+            #expect(reason.contains("\(table)_gone") && reason.contains("\(table)_also"), "\(reason)")
+        } catch {
+            _ = try? await behindTheGrid("DROP TABLE \(table)")
+            _ = try? await behindTheGrid("DROP FUNCTION \(table)_f()")
+            throw error
+        }
+        try await behindTheGrid("DROP TABLE \(table)")
+        try await behindTheGrid("DROP FUNCTION \(table)_f()")
+    }
+
+    /// 02:30 came twice in Berlin on that day, and 04:30 once.
+    func anHourThatCameTwiceIsNotPutBack() async throws {
+        try await withTable("_z", "seen_at TIMESTAMP NULL") { table in
+            try await behindTheGrid("SET time_zone = '+00:00'")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, '2024-10-27 00:30:00'), (2, '2024-10-27 03:30:00')")
+            let read = "SELECT id, CAST(seen_at AS CHAR) FROM \(table) ORDER BY id", before = try await behindTheGrid(read)
+            _ = try await Self.rows(session.connection.execute("SET time_zone = 'Europe/Berlin'"))
+            let grid = try await open(table)
+            grid.stageDeleteRows([0, 1])
+            await grid.save(on: session)
+            #expect(try await behindTheGrid(read).isEmpty)
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.leftOut.map(\.name) == ["id = 1"])
+            #expect(review.leftOut.first?.reason.contains("seen_at") == true)
+            await grid.staging.commitReview()
+            #expect(try await behindTheGrid(read) == Array(before.dropFirst()))
+        }
+    }
+
+    /// The catalog hides triggers and foreign keys from such a login without
+    /// saying so.
+    func whoMayNotSeeTheWholeCatalogUndoesNothing() async throws {
+        let user = texts + "_user"
+        try await behindTheGrid("CREATE USER \(user) WITHOUT LOGIN")
+        do {
+            try await behindTheGrid("GRANT SELECT, INSERT, UPDATE, DELETE ON \(texts) TO \(user)")
+            let grid = try await open(texts)
+            _ = try await Self.rows(session.connection.execute("EXECUTE AS USER = '\(user)'"))
+            grid.stageEdit(row: try row(.text("a"), in: grid), column: 1, text: "first")
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(review.leftOut.count == 1)
+            _ = try await Self.rows(session.connection.execute("REVERT"))
+        } catch {
+            _ = try? await behindTheGrid("DROP USER \(user)")
+            throw error
+        }
+        try await behindTheGrid("DROP USER \(user)")
     }
 
     /// The rows a foreign key can refer to are found beside the user's open
@@ -999,6 +1070,11 @@ struct GridSavePostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func whatRunsBesideADeleteIsNamed(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.whatRunsBesideADeleteIsNamed() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func aReferencedRowIsFound(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aReferencedRowIsFound() }
     }
@@ -1169,6 +1245,11 @@ struct GridSaveMySQLTests {
         try await GridOnServer.with(spelling, server) {
             try await $0.whatADeleteTookWithItIsNamed(trigger: ["CREATE TRIGGER {t}_gone AFTER DELETE ON {t} FOR EACH ROW SET @berry_gone = 1"])
         }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func anHourThatCameTwiceIsNotPutBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.anHourThatCameTwiceIsNotPutBack() }
     }
 
     @Test(arguments: TestServer.mysqlFamily)
@@ -1362,6 +1443,11 @@ struct GridSaveSQLServerTests {
         try await GridOnServer.with(spelling, server) {
             try await $0.whatADeleteTookWithItIsNamed(trigger: ["CREATE TRIGGER {t}_gone ON {t} AFTER DELETE AS SET NOCOUNT ON"])
         }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func whoMayNotSeeTheWholeCatalogUndoesNothing(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.whoMayNotSeeTheWholeCatalogUndoesNothing() }
     }
 
     @Test(arguments: TestServer.sqlServerFamily)

@@ -95,15 +95,28 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
 
     /// The events are bits of `tgtype`
     /// (https://github.com/postgres/postgres/blob/REL_18_STABLE/src/include/catalog/pg_trigger.h).
-    /// A trigger that is enabled for replicas alone does not run here.
+    /// A trigger that is enabled for replicas alone does not run here. Those
+    /// of a partition run for the rows it holds. A rule can write to other
+    /// tables as a trigger does; the numbers of its events are in
+    /// https://www.postgresql.org/docs/current/catalog-pg-rewrite.html.
     public func triggers(of table: TableRef) async throws -> [TableTrigger] {
         let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
         return TableTrigger.reading(try await connection.queryAll(
             """
+            WITH RECURSIVE held AS (
+                SELECT \(name)::regclass::oid AS id
+                UNION ALL
+                SELECT i.inhrelid FROM pg_inherits i JOIN held h ON i.inhparent = h.id
+            )
             SELECT t.tgname::text, e.name
-            FROM pg_trigger t
+            FROM pg_trigger t JOIN held h ON h.id = t.tgrelid
             JOIN (VALUES (4, 'INSERT'), (8, 'DELETE'), (16, 'UPDATE')) AS e(bit, name) ON t.tgtype::int & e.bit <> 0
-            WHERE t.tgrelid = \(name)::regclass AND NOT t.tgisinternal AND t.tgenabled NOT IN ('D', 'R')
+            WHERE NOT t.tgisinternal AND t.tgenabled NOT IN ('D', 'R')
+            UNION
+            SELECT r.rulename::text, e.name
+            FROM pg_rewrite r
+            JOIN (VALUES ('2', 'UPDATE'), ('3', 'INSERT'), ('4', 'DELETE')) AS e(type, name) ON r.ev_type::text = e.type
+            WHERE r.ev_class = \(name)::regclass AND r.ev_enabled NOT IN ('D', 'R')
             """
         ))
     }

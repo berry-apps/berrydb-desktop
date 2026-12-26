@@ -1,5 +1,6 @@
 import BerryDriverDynamoDB
 @testable import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -175,6 +176,52 @@ struct GridUndoSaveTests {
             await undo(grid, on: fixture.session)
             #expect(grid.staging.review?.leftOut.first?.reason.contains("child") == true)
         }
+    }
+
+    /// Its server would then set the reference to NULL.
+    @Test func aKeyThatOthersFollowSinceTheSaveStays() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 0, text: "7")
+            await grid.save(on: fixture.session)
+            try await fixture.behindTheGrid("CREATE TABLE child (t_id INTEGER REFERENCES t(id) ON UPDATE SET NULL)")
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(review.leftOut.first?.reason.contains("child") == true)
+        }
+    }
+
+    /// The catalog could not be read, so nobody knows what the undo would do.
+    @Test func withoutTheCatalogNothingIsUndone() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: fixture.session)
+            await grid.staging.openUndo(on: fixture.session, facts: Task { nil }, readAgain: { _ in nil })?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(!review.canCommit)
+            #expect(review.leftOut.count == 1)
+            grid.staging.review = nil
+            // The offer stays for another try.
+            await undo(grid, on: fixture.session)
+            #expect(grid.staging.review?.leftOut.isEmpty == true)
+        }
+    }
+
+    /// Undone again, its list would show the same values.
+    @Test func anOlderTransactionOfMySQLIsToBeEndedFirst() {
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .mysql, name: "older"),
+            connection: RecordedConnection(matching: .contains), capabilities: Capabilities(transactions: true),
+            dialect: SQLiteDialect(), driverDisplayName: "Older", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let error = RowConflictError(table: TableRef(name: "t"), key: ["id": .int(1)], reason: .missing)
+        let alone = undoFailureMessage(error, on: session)
+        SessionStateTracker.shared.recordServerTransactionState(.open, sessionID: session.id)
+        #expect(undoFailureMessage(error, on: session) != alone)
     }
 
     /// Taking an added row back deletes it.

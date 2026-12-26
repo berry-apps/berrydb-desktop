@@ -128,7 +128,8 @@ public actor SaveRecorder: SaveObserver {
         else { return }
         before = changed.merging(gone) { row, _ in row }
         guard let facts else { return }
-        followers = try await attempt { try await facts.referring(to: gone, thatFollow: true, on: session) }
+        // The DELETE looks for these rows as well and locks them.
+        followers = try await attempt { try await facts.referring(to: gone, thatFollow: true, on: session, approval: approval) }
     }
 
     /// The rows of the changes at `positions`, by position. Nil when a read

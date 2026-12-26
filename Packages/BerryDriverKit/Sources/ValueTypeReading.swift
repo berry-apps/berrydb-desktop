@@ -27,7 +27,8 @@ public struct TableTrigger: Sendable, Hashable {
 public protocol TableTriggerReading: Introspector {
     /// The triggers that run when a row of `table` is written, without those
     /// that are turned off and those that the server checks its constraints
-    /// with.
+    /// with. Throws where the server says that it can hide some from the
+    /// account.
     func triggers(of table: TableRef) async throws -> [TableTrigger]
 }
 

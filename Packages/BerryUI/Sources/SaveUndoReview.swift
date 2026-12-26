@@ -63,7 +63,7 @@ extension LastSave.Row {
         case .keyUnknown:
             String(localized: "The server made its key and did not say which.", bundle: bundle)
         case .effectsUnknown:
-            String(localized: "It could not be found out whether rows of other tables changed with it.", bundle: bundle)
+            String(localized: "It could not be found out whether rows of other tables change with it.", bundle: bundle)
         case .notRead, nil:
             String(localized: "Its values could not be read when it was saved.", bundle: bundle)
         }
@@ -83,6 +83,15 @@ func undoFailureMessage(_ error: any Error, on session: Session, bundle: Bundle 
     if case .isReferenced(let tables) = conflict.reason {
         return String(
             localized: "Nothing was undone: rows in \(tables.joined(separator: ", ")) refer to the row “\(row)” now, and deleting it could change them.",
+            bundle: bundle
+        )
+    }
+    // Its reads show the rows as they were when the transaction first read
+    // (https://dev.mysql.com/doc/refman/8.4/en/innodb-consistent-read.html),
+    // so the list would be the same again.
+    if session.config.driver == .mysql, SessionStateTracker.shared.state(for: session.id).hasOpenTransaction {
+        return String(
+            localized: "Nothing was undone: the row “\(row)” was changed or deleted, which the open transaction may not show. End the transaction and undo again to see the current values.",
             bundle: bundle
         )
     }

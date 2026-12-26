@@ -15,7 +15,7 @@ public struct SaveUndo: Sendable {
     /// The rows of `changes`, in the same order.
     let rows: [LastSave.Row]
     /// As they are now.
-    let facts: UndoFacts?
+    let facts: UndoFacts
 }
 
 extension LastSave {
@@ -24,11 +24,18 @@ extension LastSave {
     public func undo(on session: Session, facts now: UndoFacts?) async throws -> SaveUndo {
         let session = session.requiring(database: table.table.catalog)
         var rows = rows
+        guard let now else {
+            for index in rows.indices where rows[index].obstacle == nil { rows[index].obstacle = .effectsUnknown }
+            return SaveUndo(
+                changes: table, leftOut: rows, ranTriggers: [], runsTriggers: [], rows: [], facts: UndoFacts(table: table.table)
+            )
+        }
+        try await findRepeatedHours(in: &rows, on: session)
         let current = try await currentRows(of: rows, on: session)
         try await findReferences(of: &rows, current: current, facts: now, on: session)
 
         var changes = table
-        changes.insertRules = (now ?? facts)?.rules ?? TableInsertRules()
+        changes.insertRules = now.rules
         var undone: [Row] = [], leftOut: [Row] = []
         var freed: Set<ChangeSet.RowKey> = []
         for index in rows.indices.reversed() {
@@ -44,7 +51,7 @@ extension LastSave {
         let kinds = Set(undone.map(\.kind))
         return SaveUndo(
             changes: changes, leftOut: leftOut.reversed(), ranTriggers: facts?.triggers(on: Set(kinds.map(\.event))) ?? [],
-            runsTriggers: now?.triggers(on: Set(kinds.map(\.undoingEvent))) ?? [], rows: undone, facts: now
+            runsTriggers: now.triggers(on: Set(kinds.map(\.undoingEvent))), rows: undone, facts: now
         )
     }
 
@@ -58,26 +65,66 @@ extension LastSave {
     /// The server would refuse to delete a row that others refer to, or
     /// delete those as well, and to put back one that refers to nothing.
     private func findReferences(
-        of rows: inout [Row], current: [Int: SavedRowReader.Row], facts: UndoFacts?, on session: Session
+        of rows: inout [Row], current: [Int: SavedRowReader.Row], facts: UndoFacts, on session: Session
     ) async throws {
         var added: [Int: SavedRowReader.Row] = [:], returning: [Int: SavedRowReader.Row] = [:]
         for index in rows.indices where rows[index].obstacle == nil {
+            let cells = rows[index].cells
+            let earlier = SavedRowReader.Row(columns: cells.map(\.column), values: cells.map { $0.earlier ?? .null })
             switch rows[index].kind {
             case .added: added[index] = current[index]
-            case .changed, .deleted:
-                let cells = rows[index].cells
-                returning[index] = SavedRowReader.Row(columns: cells.map(\.column), values: cells.map { $0.earlier ?? .null })
+            case .deleted: returning[index] = earlier
+            case .changed:
+                returning[index] = earlier
+                // Of a foreign key that is newer than the save.
+                let names = facts.keysChanged(by: earlier.columns)
+                if !names.isEmpty { rows[index].obstacle = .isReferenced(names) }
             }
-        }
-        guard let facts else {
-            for index in added.keys { rows[index].obstacle = .effectsUnknown }
-            return
         }
         for (index, names) in try await facts.referring(to: added, thatFollow: false, on: session) {
             rows[index].obstacle = .isReferenced(names)
         }
         for (index, names) in try await facts.missing(for: returning, on: session) {
             rows[index].obstacle = .refersToNothing(names)
+        }
+    }
+
+    /// MySQL shows a TIMESTAMP in the time zone of the session, where the
+    /// hour that comes twice when summer time ends reads the same both times,
+    /// and is written as one of them
+    /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_unix-timestamp).
+    private func findRepeatedHours(in rows: inout [Row], on session: Session) async throws {
+        guard session.config.driver == .mysql else { return }
+        var moments: Set<BerryValue> = []
+        for row in rows where row.obstacle == nil {
+            for cell in row.cells {
+                for value in [cell.earlier, cell.saved].compactMap(\.self) {
+                    if case .timestamp(_, hasTimezone: true) = value { moments.insert(value) }
+                }
+            }
+        }
+        let asked = Array(moments)
+        var repeated: Set<BerryValue> = []
+        for start in stride(from: 0, to: asked.count, by: SavedRowReader.keysPerStatement) {
+            let chunk = asked[start..<min(start + SavedRowReader.keysPerStatement, asked.count)]
+            let questions = chunk.map { moment -> String in
+                let time = "CAST(\(session.dialect.literal(moment)) AS DATETIME(6))"
+                let others = [-3600, 3600].map { "\(time) <=> FROM_UNIXTIME(UNIX_TIMESTAMP(\(time)) + \($0))" }
+                return others.joined(separator: " OR ")
+            }
+            let answers = try await SavedRowReader.rows(of: "SELECT " + questions.joined(separator: ", "), on: session)
+            for (moment, answer) in zip(chunk, answers.first?.values ?? []) where answer != .int(0) { repeated.insert(moment) }
+        }
+        guard !repeated.isEmpty else { return }
+        for index in rows.indices where rows[index].obstacle == nil {
+            let cells = rows[index].cells
+            let earlier = cells.filter { cell in cell.earlier.map(repeated.contains) == true }.map(\.column)
+            let saved = cells.filter { cell in cell.saved.map(repeated.contains) == true }.map(\.column)
+            if !earlier.isEmpty {
+                rows[index].obstacle = .unwritable(earlier)
+            } else if !saved.isEmpty {
+                rows[index].obstacle = .indistinct(saved)
+            }
         }
     }
 
@@ -191,8 +238,12 @@ private struct UndoCheck: SaveObserver {
 
     func willSave(_ changes: ChangeSet, on session: Session, approval: WriteAuthorization) async throws {
         let rows = undo.rows.filter { $0.kind != .deleted }
+        let coversKey = rows.contains { row in
+            row.kind == .added || row.cells.contains { changes.isKey($0.column) }
+        }
         let read = try await SavedRowReader.rows(
-            withKeys: rows.compactMap(\.key), of: changes, on: session, lock: SavedRowReader.Lock(approval: approval)
+            withKeys: rows.compactMap(\.key), of: changes, on: session,
+            lock: SavedRowReader.Lock(approval: approval, coversKey: coversKey)
         )
         var added: [Int: SavedRowReader.Row] = [:]
         for (index, row) in rows.enumerated() {
@@ -207,8 +258,7 @@ private struct UndoCheck: SaveObserver {
             }
             if row.kind == .added { added[index] = current }
         }
-        guard let facts = undo.facts else { return }
-        let referring = try await facts.referring(to: added, thatFollow: false, on: session, approval: approval)
+        let referring = try await undo.facts.referring(to: added, thatFollow: false, on: session, approval: approval)
         if let first = referring.min(by: { $0.key < $1.key }) {
             throw RowConflictError(table: changes.table, key: rows[first.key].key, reason: .isReferenced(tables: first.value))
         }
