@@ -283,6 +283,27 @@ struct SQLiteCSVImportModeTests {
         }
     }
 
+    /// SQLite keeps the name of a collation as it was written.
+    @Test func theStrictestIndexDecidesHoweverItIsWritten() async throws {
+        try await ImportModeCheck.run(.sqlite(path: ":memory:")) { check in
+            try await check.makeTable(code: "TEXT", key: "code COLLATE binary", holding: ["a"])
+            try await check.send("CREATE UNIQUE INDEX a_loose_one ON \(check.name) (code COLLATE NOCASE)")
+            let twice = try await check.importing(["3 b x", "4 B x"], .update(key: ["code"]))
+            #expect(twice.failure != nil)
+            #expect(twice.failure?.kind != .duplicateKey)
+            #expect(try await check.stored() == ["1 a old keep"])
+        }
+    }
+
+    @Test func equallyStrictIndexesAreTakenByName() {
+        let rows: [[BerryValue]] = ["d", "b", "a", "c"].map { name in
+            [.text(name), .text("code"), .text("\"coll_\(name)\""), .int(0)]
+        }
+        #expect(CSVImportStaging.indexCollations(over: ["code"], from: rows) == ["code": "\"coll_a\""])
+        let exact: [BerryValue] = [.text("z"), .text("code"), .text("\"BINARY\""), .int(1)]
+        #expect(CSVImportStaging.indexCollations(over: ["code"], from: rows + [exact]) == ["code": "\"BINARY\""])
+    }
+
     /// No line of the file is to blame for a statement that is refused
     /// whatever the rows are.
     @Test func aRefusalThatNoRowCausedNamesNoLine() async throws {

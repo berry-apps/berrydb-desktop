@@ -232,7 +232,7 @@ struct CSVImportStaging: Sendable {
         switch driver {
         case .sqlite, .libsql:
             """
-            SELECT i.name, c.name, '"' || replace(c.coll, '"', '""') || '"', c.coll = 'BINARY' \
+            SELECT i.name, c.name, '"' || replace(c.coll, '"', '""') || '"', upper(c.coll) = 'BINARY' \
             FROM pragma_index_list(\(dialect.stringLiteral(table.name))) i, pragma_index_xinfo(i.name) c \
             WHERE i."unique" = 1 AND i.partial = 0 AND c.key = 1
             """
@@ -255,7 +255,8 @@ struct CSVImportStaging: Sendable {
 
     /// The collations of the unique index over the columns of the key. When
     /// there are several, the strictest: a row that it finds has the same key
-    /// by the others too. `rows` answer `collationsQuery`.
+    /// by the others too. Of equally strict ones the first by name, so that
+    /// every import compares alike. `rows` answer `collationsQuery`.
     static func indexCollations(over key: [String], from rows: [[BerryValue]]) -> [String: String] {
         struct Index {
             var collations: [String: String?] = [:]
@@ -270,8 +271,11 @@ struct CSVImportStaging: Sendable {
             indexes[index, default: Index()].collations.updateValue(row[2].displayString, forKey: column)
             if case .int(1) = row[3] { indexes[index]?.exactCount += 1 }
         }
-        let fitting: [Index] = indexes.values.filter { Set($0.collations.keys) == Set(key) }
-        guard let strictest = fitting.max(by: { $0.exactCount < $1.exactCount }) else { return [:] }
+        let byName: [Index] = indexes.sorted { $0.key < $1.key }.map(\.value)
+        let fitting: [Index] = byName.filter { Set($0.collations.keys) == Set(key) }
+        guard let most = fitting.map(\.exactCount).max(), let strictest = fitting.first(where: { $0.exactCount == most }) else {
+            return [:]
+        }
         return strictest.collations.compactMapValues { $0 }
     }
 
