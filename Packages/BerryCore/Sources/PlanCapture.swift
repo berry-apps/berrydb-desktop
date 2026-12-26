@@ -10,17 +10,21 @@ extension QueryService {
     /// `capturePlan` checks them, so that a caller can refuse before it asks
     /// the user anything. Throws `PlanRequestRefused`.
     public static func planSteps(
-        for statement: String, kind: PlanKind = .estimated, detail: PlanDetail = .text, on session: Session
+        for statement: String, kind: PlanKind = .estimated, detail: PlanDetail = .text, lacksValues: Bool = false,
+        on session: Session
     ) throws -> PlanSteps {
         guard session.capabilities.explain else { throw PlanRequestRefused.unsupported(kind) }
-        let steps = try session.dialect.planSteps(for: PlanRequest(statement: statement, kind: kind, detail: detail))
+        let steps = try session.dialect.planSteps(
+            for: PlanRequest(statement: statement, kind: kind, detail: detail, lacksValues: lacksValues)
+        )
         try PlanText.check(steps, driver: session.config.driver)
         return steps
     }
 
     /// Sends `steps` and returns what the server answered. Nothing of it
     /// enters the history. `runner` sends the plan request to another
-    /// connection of the session, as in `execute`.
+    /// connection of the session, as in `execute`, and sees to
+    /// `steps.binding` itself.
     ///
     /// `EXPLAIN` put before a text can make the server run a write that the
     /// text hides, so such a request passes the write gate like any other
@@ -55,10 +59,9 @@ extension QueryService {
             )
             guard let fallback = steps.fallback, MySQLPlanReader.holdsNoPlan(answer) else { return answer }
             // An approval covers one text, so the gate looks at this one anew.
-            return try await capturePlan(
-                PlanSteps(plan: fallback, format: steps.format, kind: steps.kind), on: session, via: runner,
-                isBackground: isBackground
-            )
+            var next = PlanSteps(plan: fallback, format: steps.format, kind: steps.kind)
+            next.binding = steps.binding
+            return try await capturePlan(next, on: session, via: runner, isBackground: isBackground)
         }
         guard runner == nil, let connection = session.connection as? any PlanCapturing else {
             throw PlanRequestRefused.unsupported(steps.kind)
@@ -67,7 +70,7 @@ extension QueryService {
         // between the look and the plan.
         return try await session.alone(for: .explain, quietly: isBackground) {
             try await refuseStateLostWithTheConnection(of: session)
-            return try await connection.capturePlan(steps, in: session.requiredDatabase)
+            return try await connection.capturePlan(steps.bound(for: session.config.driver), in: session.requiredDatabase)
         }
     }
 
@@ -88,8 +91,9 @@ extension QueryService {
         guard steps.switchesSession else {
             guard steps.kind == .estimated else { throw PlanRequestRefused.wouldRunTheStatement }
             return try await capturePlan(
-                steps, on: session, via: { connection.execute($0) }, authorization: authorization,
-                isBackground: isBackground
+                steps, on: session,
+                via: StatementParameters.runner(on: connection, binding: steps.binding, driver: session.config.driver),
+                authorization: authorization, isBackground: isBackground
             )
         }
         guard session.capabilities.explain, steps.kind == .estimated, let capturing = connection as? any PlanCapturing
@@ -103,7 +107,7 @@ extension QueryService {
             throw PlanConnectionUnavailable(reason: error)
         }
         do {
-            return try await capturing.capturePlan(steps, in: database)
+            return try await capturing.capturePlan(steps.bound(for: session.config.driver), in: database)
         } catch DriverError.databaseChanged(let expected, let current) {
             throw PlanConnectionUnavailable(reason: DriverError.databaseChanged(expected: expected, current: current))
         }
@@ -122,13 +126,15 @@ extension QueryService {
         let events: AsyncThrowingStream<ResultEvent, Error>
         var scope: Task<Void, Never>?
         if runner == nil, !isBackground {
-            let stream = TransactionScope.stream(steps.plan, on: session, authorization: approval)
+            let stream = TransactionScope.stream(
+                steps.plan, parameters: steps.binding, on: session, authorization: approval
+            )
             events = stream.events
             scope = stream.run
         } else {
             events = execute(
                 steps.plan, on: session, autoLimit: nil, recordHistory: false, authorization: approval,
-                isBackground: isBackground, via: runner
+                isBackground: isBackground, parameters: runner == nil ? steps.binding : [], via: runner
             )
         }
         var plan = RawPlan(format: steps.format, columns: [], rows: [])
@@ -168,6 +174,18 @@ extension QueryService {
     }
 }
 
+private extension PlanSteps {
+    /// For a connection that is sent the request as it is.
+    func bound(for driver: DriverID) throws -> PlanSteps {
+        guard !binding.isEmpty else { return self }
+        let bound = try StatementParameters.bind(plan, to: binding, driver: driver)
+        var steps = self
+        steps.plan = bound.sql
+        steps.binding = bound.values
+        return steps
+    }
+}
+
 /// Whether a text is fit for a plan request. The dialects build the request
 /// and cannot tell, since they do not read SQL.
 private enum PlanText {
@@ -179,12 +197,6 @@ private enum PlanText {
     private static let plannedLeads: Set<String> = [
         "SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "EXEC", "EXECUTE",
     ]
-    /// These hand a text to another data source
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/openquery-transact-sql),
-    /// and what that one does with it while the plan is made is not known. A
-    /// procedure called by a name of four parts is let through: SQL Server
-    /// 2022 plans the call without connecting to the linked server.
-    private static let remoteCalls: Set<String> = ["OPENQUERY", "OPENROWSET", "OPENDATASOURCE"]
 
     /// Refuses a text that holds more than one statement as any server reads
     /// it: the second one would run, not be planned. One that can be read in
@@ -226,7 +238,11 @@ private enum PlanText {
             if token.depth == 0, word == "EXEC" || word == "EXECUTE" { runsProcedure = true }
             let name = token.kind == .quotedIdentifier
                 ? SQLStatementClassifier.unquoted(token.text(in: source)).uppercased() : word
-            if let name, remoteCalls.contains(name) { throw PlanRequestRefused.readsAnotherServer }
+            // What the other data source does with the text while the plan is
+            // made is not known. A procedure called by a name of four parts is
+            // let through: SQL Server 2022 plans the call without connecting to
+            // the linked server.
+            if let name, SQLReadProof.remoteCalls.contains(name) { throw PlanRequestRefused.readsAnotherServer }
             // `EXEC ('…') AT linked_server`.
             if runsProcedure, word == "AT", token.depth == 0 { throw PlanRequestRefused.readsAnotherServer }
         }

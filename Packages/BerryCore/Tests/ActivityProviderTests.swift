@@ -64,7 +64,7 @@ struct ActivityProviderTests {
         #expect(snapshot.sessions.map(\.id.text) == ["7", "8"])
         #expect(snapshot.sessions.map(\.state) == [.idle, .waiting])
         #expect(snapshot.sessions.map(\.rawState) == ["executing", "executing"])
-        #expect(snapshot.access == ActivityAccess(login: "low@%", missingViewPrivilege: privilege))
+        #expect(snapshot.access == ActivityAccess(login: "low@%", missingViewPrivilege: privilege, leavesOutSessions: true))
         #expect(limited.privilege == privilege)
     }
 

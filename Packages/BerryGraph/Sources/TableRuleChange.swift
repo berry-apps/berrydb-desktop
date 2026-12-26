@@ -27,6 +27,9 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         /// True when the server did not give the later value, which can then
         /// be the one before or another.
         public let isUnreadable: Bool?
+        /// Whether the values are the parts of an index and one of them is an
+        /// expression. Not written out: the values say it where they are given.
+        var holdsExpression = false
 
         enum CodingKeys: String, CodingKey {
             case name, before, after
@@ -55,9 +58,12 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// one that is being built, and rules stored by an earlier version of the
     /// app have no options. `made` has the names each server chose: two of
     /// them are no difference, and are given beside another one.
+    /// `readsBackslashes` is for the queries of MySQL and MariaDB, as in
+    /// `CatalogToken`.
     static func all(
         from old: TableRules, to new: TableRules, names: Bool = false, comments: Bool = false, validity: Bool = false,
-        options: Bool = false, made: (old: ServerNames, new: ServerNames) = (ServerNames(), ServerNames())
+        options: Bool = false, made: (old: ServerNames, new: ServerNames) = (ServerNames(), ServerNames()),
+        readsBackslashes: Bool = false
     ) -> [TableRuleChange] {
         func constraints(_ rules: TableRules, _ names: ServerNames) -> [Item] {
             rules.constraints.map { Item($0).named(names.constraints) }
@@ -74,7 +80,7 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         changes += compare(keys(old, made.old), keys(new, made.new), names: names)
         changes += compare(indexes(old, made.old), indexes(new, made.new), names: names)
         if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments) }
-        changes += compareQueries(old, new)
+        changes += compareQueries(old, new, readsBackslashes: readsBackslashes)
         if options, !hidden.contains("options"), old.options != new.options {
             let fact = Fact(
                 name: "options", before: old.options?.joined(separator: ", "), after: new.options?.joined(separator: ", "),
@@ -83,6 +89,20 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
             changes.append(TableRuleChange(part: .table, kind: .changed, name: nil, relation: nil, facts: [fact]))
         }
         return changes.contains(where: \.isChange) ? changes : []
+    }
+
+    /// The facts whose values are texts of the schema's author.
+    private static let texts: Set<String> = ["definition", "expression", "filter"]
+
+    /// The same change without the text of checks, view queries, expressions
+    /// and index conditions, which can say more of a business than names and
+    /// types. That they differ is still told.
+    public var withoutTexts: TableRuleChange {
+        let facts = facts.map { fact in
+            guard fact.holdsExpression || Self.texts.contains(fact.name) else { return fact }
+            return Fact(name: fact.name, before: nil, after: nil, isUnreadable: fact.isUnreadable)
+        }
+        return TableRuleChange(part: part, kind: kind, name: name, relation: relation, facts: facts)
     }
 
     private var isChange: Bool { kind != .changed || facts.contains { $0.isUnreadable != true } }
@@ -147,10 +167,11 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     }
 
     /// A query that is written with other spaces or line breaks is the same.
-    private static func compareQueries(_ old: TableRules, _ new: TableRules) -> [TableRuleChange] {
+    private static func compareQueries(_ old: TableRules, _ new: TableRules, readsBackslashes: Bool) -> [TableRuleChange] {
+        func words(_ query: String) -> [String] { CatalogToken.all(in: query, readsBackslashes: readsBackslashes).map(\.text) }
         guard let before = old.viewText else { return [] }
         if let after = new.viewText {
-            guard CatalogToken.all(in: before).map(\.text) != CatalogToken.all(in: after).map(\.text) else { return [] }
+            guard words(before) != words(after) else { return [] }
         } else if new.unknown?.contains("view_text") != true {
             return []
         }
@@ -177,6 +198,8 @@ private struct Item {
     private var facts: [(name: String, value: String?)]
     /// The names of facts without a value because the server did not give it.
     private var unknown: Set<String>
+    /// Whether "columns" lists an expression.
+    private var isOnExpression = false
 
     /// Nil in these also means that the engine has nothing of the kind, which
     /// is not worth a word.
@@ -217,7 +240,9 @@ private struct Item {
             ("columns", shape),
             ("unique", index.isUnique ? "true" : nil), ("method", index.method),
             ("included", index.included.map(Self.list)), ("filter", index.filter),
+            ("properties", index.properties.map(Self.list)),
         ]
+        isOnExpression = index.parts.contains { $0.isExpression == true }
         unknown = Self.unknown(index.unknown, in: facts)
         if validity { facts.append(("valid", String(index.isValid != false))) }
     }
@@ -258,7 +283,10 @@ private struct Item {
             guard before.value != after.value, !old.unknown.contains(before.name) else { return nil }
             let isUnreadable = unknown.contains(after.name)
             if isUnreadable, Self.quiet.contains(after.name) { return nil }
-            return Fact(name: after.name, before: before.value, after: after.value, isUnreadable: isUnreadable ? true : nil)
+            return Fact(
+                name: after.name, before: before.value, after: after.value, isUnreadable: isUnreadable ? true : nil,
+                holdsExpression: after.name == "columns" && (isOnExpression || old.isOnExpression)
+            )
         }
         return differing.isEmpty ? nil : make(.changed, differing)
     }
@@ -271,7 +299,7 @@ private struct Item {
             guard fact.value != nil || isUnreadable && kind == .added else { return nil }
             return Fact(
                 name: fact.name, before: kind == .removed ? fact.value : nil, after: kind == .added ? fact.value : nil,
-                isUnreadable: isUnreadable ? true : nil
+                isUnreadable: isUnreadable ? true : nil, holdsExpression: fact.name == "columns" && isOnExpression
             )
         })
     }

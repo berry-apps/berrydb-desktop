@@ -1,5 +1,6 @@
 import AppKit
 import BerryCore
+import BerryDriverKit
 import SwiftUI
 
 /// The SQL of staged grid edits or of a designer's changes, shown before any
@@ -24,10 +25,8 @@ struct ReviewChangesSheet: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(L("Review Changes")).font(.headline)
-                if model.session.isProduction {
-                    ProductionBadge().accessibilityLabel(L("PRODUCTION"))
-                }
+                Text(verbatim: model.title).font(.headline)
+                if let label = model.session.protection.label { EnvironmentBadge(label: label) }
                 Spacer()
                 if let summary = model.summary {
                     Text(verbatim: summary).font(.callout)
@@ -42,20 +41,38 @@ struct ReviewChangesSheet: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(model.warnings, id: \.self) { warning in
-                Label(warning, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            if !model.warnings.isEmpty { warnings }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
     }
 
+    /// Removed columns can bring a dozen of them, which would leave the
+    /// statements no room, so they scroll from a few on, and earlier beside an
+    /// error. Half a line at the end shows that there are more.
+    private var warnings: some View {
+        CappedScrollView(limit: model.error == nil ? 120 : 52) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(model.warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L("Warnings"))
+    }
+
     private var statementList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                if !model.leftOut.isEmpty {
+                    RowsLeftOutList(rows: model.leftOut)
+                    Divider()
+                }
                 ForEach(model.statements.indices, id: \.self) { index in
                     ReviewedStatementRow(
                         number: index + 1, total: model.statements.count, sql: model.statements[index].sql,
@@ -71,27 +88,23 @@ struct ReviewChangesSheet: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let question = model.question {
-                Label(question, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(model.session.isProduction ? .red : .orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let name = model.expectedName {
-                HStack {
-                    Text(L("Type “\(name)” to confirm."))
-                    TextField(name, text: $model.typedName)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 260)
-                        .disabled(model.isCommitting)
-                        .accessibilityLabel(L("Type “\(name)” to confirm."))
+            WriteQuestionView(
+                level: model.level, protection: model.session.protection, sessionID: model.session.id,
+                isRunning: model.isCommitting, typedName: $model.typedName
+            )
+            if let error = model.error {
+                // The end of a long message names what was not applied.
+                CappedScrollView(limit: 100) {
+                    Label(error, systemImage: "xmark.octagon.fill")
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if let error = model.error {
-                Label(error, systemImage: "xmark.octagon.fill")
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .lineLimit(4)
-                    .help(error)
+            if model.isPartlyApplied {
+                Text(L("Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes."))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
                 Button(L("Copy SQL")) {
@@ -104,10 +117,10 @@ struct ReviewChangesSheet: View {
                     Text(BufferStatusBar.pendingText(count: progress.total, progress: progress))
                         .foregroundStyle(.secondary)
                 }
-                Button(L("Cancel")) { dismiss() }
+                Button(model.isPartlyApplied ? L("Close") : L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(model.isCommitting)
-                    .accessibilityHint(L("Runs nothing and keeps the changes."))
+                    .accessibilityHint(model.isPartlyApplied ? L("Runs nothing more.") : model.cancelHint)
                 Button { model.commit() } label: {
                     if model.isCommitting {
                         ProgressView().controlSize(.small)
@@ -124,6 +137,73 @@ struct ReviewChangesSheet: View {
             }
         }
         .padding(12)
+    }
+}
+
+/// As tall as its content up to `limit`, where it starts to scroll, so that
+/// long texts leave the rest of a window its room.
+struct CappedScrollView<Content: View>: View {
+    private let limit: CGFloat
+    private let content: Content
+    @State private var contentHeight: CGFloat = 20
+
+    init(limit: CGFloat, @ViewBuilder content: () -> Content) {
+        self.limit = limit
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            content
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .frame(height: min(contentHeight, limit))
+        .scrollIndicatorsFlash(onAppear: true)
+    }
+}
+
+/// The question of the gate in the sheet that shows what will run, with the
+/// name to type where a click is not enough. Nothing when it asks nothing.
+struct WriteQuestionView: View {
+    let level: DangerLevel
+    let protection: ConnectionProtection
+    let sessionID: UUID
+    let isRunning: Bool
+    @Binding var typedName: String
+    /// Whether the sheet can be left for the settings of the connection
+    /// without losing what was edited in it.
+    var linksToSettings = true
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if let question = level.question {
+            Label(question, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(protection.isProduction ? .red : .orange)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 4) {
+                Text(AlertWritePrompter.levelText(of: protection)).foregroundStyle(.secondary)
+                if linksToSettings, let openSettings = WorkspaceViewModel.protectionEditor(ofSession: sessionID) {
+                    Button(L("Connection Settings…")) {
+                        dismiss()
+                        openSettings()
+                    }
+                    .buttonStyle(.link)
+                    .disabled(isRunning)
+                    .help(L("Runs nothing and opens the settings of this connection."))
+                }
+            }
+            .font(.caption)
+        }
+        if let name = level.expectedName {
+            HStack {
+                Text(L("Type “\(name)” to confirm."))
+                TextField(name, text: $typedName)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 260)
+                    .disabled(isRunning)
+                    .accessibilityLabel(L("Type “\(name)” to confirm."))
+            }
+        }
     }
 }
 

@@ -2,7 +2,7 @@ import BerryDriverKit
 import Foundation
 import os
 
-public actor LibSQLConnection: TransactionStateReporting {
+public actor LibSQLConnection: TransactionStateReporting, ParameterBinding {
     public nonisolated let id = UUID()
     private nonisolated let client: LibSQLHTTPClient
     private let turn = ConnectionTurn()
@@ -87,6 +87,14 @@ public actor LibSQLConnection: TransactionStateReporting {
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
         StatementTurn.stream { await self.run(sql: sql, statement: $0, continuation: $1) }
+    }
+
+    public nonisolated func execute(
+        _ sql: String, binding: [TypedParameter], in database: String?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        StatementTurn.stream {
+            await self.run(sql: sql, parameters: binding.map(\.value), statement: $0, continuation: $1)
+        }
     }
 
     public nonisolated func cancelCurrentQuery() {
@@ -187,7 +195,10 @@ public actor LibSQLConnection: TransactionStateReporting {
 
     // MARK: - Execution
 
-    private func run(sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
+    private func run(
+        sql: String, parameters: [SQLParameter] = [], statement: StatementTurn,
+        continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    ) async {
         await turn.take()
         defer { turn.give() }
 
@@ -226,9 +237,19 @@ public actor LibSQLConnection: TransactionStateReporting {
         // batch, and only on a server known to evaluate the condition.
         let probesTransaction = statements.count > 1 && mightStayInTransaction && supportsAutocommitCondition
 
+        let args: [HranaValue]?
+        do {
+            guard parameters.isEmpty || statements.count == 1 else {
+                throw DriverError.unsupported("values for more than one statement at a time")
+            }
+            args = parameters.isEmpty ? nil : try parameters.map(HranaValue.from)
+        } catch {
+            continuation.finish(throwing: error)
+            return
+        }
         let primaryRequest: HranaStreamRequest
         if statements.count == 1 {
-            primaryRequest = .execute(HranaStatement(sql: statements[0], args: nil, want_rows: true))
+            primaryRequest = .execute(HranaStatement(sql: statements[0], args: args, want_rows: true))
         } else {
             primaryRequest = .batch(Self.scriptBatch(statements, probesTransaction: probesTransaction))
         }
@@ -683,7 +704,7 @@ public actor LibSQLConnection: TransactionStateReporting {
             case .unsupported(let detail):
                 return .unsupported("\(detail) \(notice)")
             case .notConnected, .passwordMasked, .sshHostKeyChanged, .sshLegacyAlgorithmsRequired, .readOnlyUnavailable,
-                 .databaseChanged, .commitRolledBack, .changeRunning, .transactionUndone:
+                 .databaseChanged, .commitRolledBack, .changeRunning, .transactionUndone, .refusedReadOnly:
                 return .queryFailed(message: "\(driverError.detail) \(notice)", code: nil)
             }
         }

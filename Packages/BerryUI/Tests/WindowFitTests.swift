@@ -24,7 +24,10 @@ struct WindowFitTests {
     private static let day = Date(timeIntervalSince1970: 1_797_000_000)
 
     /// What lies outside the window, under its toolbar or over another pane.
-    private func misfits(in window: NSWindow) -> [String] {
+    /// - Parameter hasOnlyColumns: what is shown between the sidebar and the
+    ///   assistant has no tabs and no split view, so that every split view is
+    ///   one of these columns.
+    private func misfits(in window: NSWindow, hasOnlyColumns: Bool = false) -> [String] {
         guard let root = window.contentView else { return ["no content"] }
         let whole = root.convert(root.bounds, to: nil).insetBy(dx: -1, dy: -1)
         let free = window.contentLayoutRect.insetBy(dx: -1, dy: -1)
@@ -41,7 +44,7 @@ struct WindowFitTests {
             // under the toolbar, and their parts keep clear of it themselves.
             let isSplit = view is NSSplitView
             if isSplit {
-                let isOutside = !isInsideSplit || holdsTabs(view), room = isOutside ? whole : free
+                let isOutside = !isInsideSplit || hasOnlyColumns || holdsTabs(view), room = isOutside ? whole : free
                 if !room.contains(frame) {
                     found.append("\(isOutside ? "the window's columns" : "a split view") at \(text(frame)) in \(text(room))")
                 }
@@ -49,6 +52,12 @@ struct WindowFitTests {
             if view is PaneKeyboard.PaneView {
                 if !free.contains(frame) { found.append("a pane at \(text(frame)) in \(text(free))") }
                 panes.append(frame)
+            }
+            if let list = view as? NSOutlineView, list.outlineTableColumn?.identifier == SessionColumn.state.identifier,
+               let clip = list.enclosingScrollView?.contentView {
+                let room = clip.bounds.height - clip.contentInsets.top
+                let rows = 2 * (list.rowHeight + list.intercellSpacing.height)
+                if room < rows { found.append("a list with room for \(room) of \(rows)") }
             }
             for child in view.subviews { check(child, isInsideSplit: isInsideSplit || isSplit) }
         }
@@ -81,10 +90,10 @@ struct WindowFitTests {
         if still < 5 { Issue.record("the window never got still") }
     }
 
-    private func expectFit(_ name: String, _ window: NSWindow) async throws {
+    private func expectFit(_ name: String, _ window: NSWindow, hasOnlyColumns: Bool = false) async throws {
         try await settle(window)
         try save(name, window)
-        let found = misfits(in: window)
+        let found = misfits(in: window, hasOnlyColumns: hasOnlyColumns)
         #expect(found.isEmpty, "\(name): \(found.joined(separator: "; "))")
         #expect(window.contentLayoutRect.size == WorkspaceView.minimumSize)
         // Nor does a part that needs more keep the window from getting small.
@@ -128,7 +137,7 @@ struct WindowFitTests {
     /// Two lines instead of a letter in each: the width of a pane beside the
     /// assistant, with what an open transaction adds.
     @Test func aToolbarWrapsBetweenItsButtons() {
-        let bar = QueryTabToolbar(canRun: true, isRunning: false, isProduction: false, onRun: {}, onStop: {}, trailing: {
+        let bar = QueryTabToolbar(canRun: true, isRunning: false, onRun: {}, onStop: {}, trailing: {
             ForEach(["LIMIT 1000", "Commit", "Rollback", "Auto-commit"], id: \.self) { Button($0) {}.frame(minHeight: 24) }
         })
         let host = NSHostingController(rootView: bar)
@@ -253,6 +262,14 @@ struct WindowFitTests {
             guard case .alterTable(let draft)? = vm.activeTab else { throw DriverError.notConnected }
             draft.design.columns.removeLast()
             vm.openMermaidDiagram(source: "graph TD; A-->B")
+            vm.showObject(table, at: .overview)
+            let view = try #require(vm.objects.first { $0.kind == .view })
+            vm.showObject(view, at: .definition)
+            let charted = try #require(vm.tabs.lazy.compactMap { tab -> EditorDocument? in
+                guard case .editor(let document) = tab, document.title == "results" else { return nil }
+                return document
+            }.first)
+            vm.openChart(of: try #require(charted.results.first), in: charted)
             // SQLite has no sessions and no users.
             for kind in WorkspaceToolKind.allCases where kind != .processes && kind != .users { vm.openTool(kind) }
             for tab in vm.tabs {
@@ -261,6 +278,8 @@ struct WindowFitTests {
                 case .diagram: names[tab.id] = "diagram"
                 case .alterTable: names[tab.id] = "alter"
                 case .mermaidDiagram: names[tab.id] = "mermaid"
+                case .object(let state): names[tab.id] = "object-\(state.section.rawValue)"
+                case .chart: names[tab.id] = "chart"
                 case .tool(let kind): names[tab.id] = "tool-\(kind.rawValue)"
                 default: break
                 }
@@ -298,8 +317,8 @@ struct WindowFitTests {
     }
 
     /// PostgreSQL has what SQLite does not: sessions and users.
-    @Test(arguments: Layout.allCases)
-    func theServerTabsFit(layout: Layout) async throws {
+    @Test(arguments: Layout.allCases, [false, true])
+    func theServerTabsFit(layout: Layout, showsPlan: Bool) async throws {
         let held = HeldStatement("INSERT import")
         let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold)
         let session = Session(
@@ -312,19 +331,34 @@ struct WindowFitTests {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         vm.session = session
         vm.schemaCheck = .notChecked(.production)
-        for kind in [WorkspaceToolKind.processes, .users, .newTable] { vm.openTool(kind) }
+        vm.accountConnections = UserAccessCatalog.connections(
+            to: RecordedConnection(matching: .contains, replies: UserAccessCatalog.postgres), named: session.config.name
+        )
+        for kind in showsPlan ? [WorkspaceToolKind.processes] : [.processes, .users, .newTable] { vm.openTool(kind) }
         let listed = ProcessListStateTests.session(4242, query: Array(repeating: "SELECT pg_sleep(600)", count: 30).joined(separator: "\n"), progress: 40)
         let model = ProcessListModel(
-            activity: PostgresDialect().activity,
-            load: { ServerActivityListing(sessions: [listed], access: ActivityAccess(login: "alice"), lockWaits: nil, connectionID: UUID()) },
-            send: { _, _, _ in .sent }, pause: { _ in try await Task.sleep(for: .seconds(3_600)) }
+            activity: PostgresDialect().activity, driver: .postgres,
+            load: { _ in ServerActivityListing(sessions: [listed], access: ActivityAccess(login: "alice"), lockWaits: nil, connectionID: UUID()) },
+            send: { _, _, _ in .sent }, openPlan: { target, _ in SessionPlanTests.plan(of: target, .success(.estimate(withoutValues: true))) },
+            pause: { _ in try await Task.sleep(for: .seconds(3_600)) }
         )
         // The widest title of that menu.
         model.options.grouping = .application
         model.appear()
         await model.waitForLoad()
         model.selection = listed.key
-        #expect(model.selected != nil)
+        if showsPlan {
+            model.showPlan(of: listed)
+            await model.plan?.waitUntilShown()
+            #expect(model.plan?.result.reading != nil)
+        } else {
+            // An earlier moment has a notice above the list as well.
+            model.reload()
+            await model.waitForLoad()
+            model.show(try #require(model.history.moments.first))
+            await model.waitForPast()
+            #expect(model.selected != nil && model.past != nil)
+        }
         vm.processes = model
 
         // Something waits for the connection, which a banner says.
@@ -343,7 +377,8 @@ struct WindowFitTests {
             held.release()
         }
         try await until { session.gate.queuedCount == 1 }
-        try await expectEachTabFits(vm, layout, ["tool:processes": "processes", "tool:users": "users", "tool:newTable": "newTable"])
+        let names = ["tool:processes": showsPlan ? "plan" : "processes", "tool:users": "users", "tool:newTable": "newTable"]
+        try await expectEachTabFits(vm, layout, names)
     }
 
     // MARK: Other databases
@@ -386,6 +421,13 @@ struct WindowFitTests {
         vm.openTool(.users)
         vm.openTool(.backup)
         vm.openTool(.history)
+        if kind == .document {
+            vm.openTool(.processes)
+            let model = try #require(vm.processes)
+            model.appear()
+            await model.waitForLoad()
+            model.selection = try #require(model.sessions.first).key
+        }
         vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
         var names: [String: String] = [:]
         for (index, tab) in vm.tabs.enumerated() { names[tab.id] = "\(kind)-\(index)-\(tab.systemImage)" }
@@ -402,7 +444,11 @@ struct WindowFitTests {
         vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
         let (_, window) = try WorkspacePanes.openSmallestWindow(vm, showsAIPanel: showsAssistant)
         defer { close(window) }
-        try await expectFit("redis-\(showsAssistant)", window)
+        let workspace = try #require(vm.keyWorkspace)
+        for part in [KeyValueWorkspace.Part.keys, .console, .server] {
+            workspace.part = part
+            try await expectFit("redis-\(part)-\(showsAssistant)", window, hasOnlyColumns: part != .keys)
+        }
     }
 
     // MARK: A tab in a window of its own
@@ -455,6 +501,15 @@ private actor StubConnection: DataSourceConnection {
     func close() async {}
 }
 
+extension StubConnection: OperationMonitoring {
+    nonisolated var serverSessionID: ServerSessionID? { ServerSessionID(1) }
+    nonisolated func stopCommand(for id: ServerSessionID) -> String { "stop \(id.text)" }
+    func stopOperation(_ id: ServerSessionID) async throws {}
+    func operations(ownConnections: [ServerSessionID: OwnSessionRole], knownAccess: ActivityAccess?) async throws -> ActivitySnapshot {
+        ActivitySnapshot(sessions: [OperationListTests.operation(4242)], access: ActivityAccess(missingViewPrivilege: "inprog"))
+    }
+}
+
 private struct StubDocuments: DataSourceDriver {
     static let id = DriverID.mongodb, displayName = "MongoDB", kind = DataSourceKind.document
     static let capabilities = DataSourceCapabilities(write: true, userManagement: true)
@@ -473,21 +528,23 @@ private struct StubSearch: DataSourceDriver {
     func connect(_ config: ConnectionConfig) async throws -> any DataSourceConnection { StubConnection() }
 }
 
-private actor StubKeyConnection: KeyValueConnection {
+actor StubKeyConnection: KeyValueConnection {
     nonisolated let id = UUID()
     func selectDatabase(_ index: Int) async throws {}
     func scan(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
         KeyValueScanPage(entries: (0..<60).map { KeyValueEntry(key: "session:\($0)", type: .string) }, nextCursor: "60")
     }
-    func get(_ key: String) async throws -> KeyValueValue { .string("value") }
-    func ttl(_ key: String) async throws -> TimeInterval? { nil }
+    func page(_ key: KeyValueBytes, after next: String?) async throws -> KeyValuePage { KeyValuePage(value: .string("value")) }
+    func ttl(_ key: KeyValueBytes) async throws -> TimeInterval? { nil }
+    func memoryUsage(of keys: [KeyValueBytes]) async throws -> [Int?] { keys.map { _ in nil } }
+    func openChannel(database: Int, timeLimit: Duration?) async throws -> any KeyValueChannel { throw KeyValueConnectionError.lost }
     func write(_ change: KeyValueChangeSet) async throws {}
     nonisolated func cancelCurrentQuery() {}
     func ping() async -> Bool { true }
     func close() async {}
 }
 
-private struct StubKeys: KeyValueDriver {
+struct StubKeys: KeyValueDriver {
     static let id = DriverID.redis, displayName = "Redis"
     static let capabilities = KeyValueCapabilities(write: true, ttl: true, numberedDatabases: true)
     func connect(_ config: ConnectionConfig) async throws -> any KeyValueConnection { StubKeyConnection() }

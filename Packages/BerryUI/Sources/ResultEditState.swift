@@ -23,8 +23,9 @@ final class ResultEditState: EditableGrid {
     /// nil when its text names the database or the connection cannot change
     /// it.
     private(set) var requiredDatabase: String?
-    /// The statement whose rows are edited.
+    /// The statement whose rows are edited, and the values it ran with.
     private var sql: String?
+    private var parameters: [TypedParameter] = []
 
     /// The resolved base table, set for any single-table SELECT that maps to a
     /// known table — even without a PK (needed for INSERT).
@@ -42,9 +43,17 @@ final class ResultEditState: EditableGrid {
     /// (EditableSelect) over a known relational object. Full edit needs the PK
     /// present in the result; otherwise only inserts are allowed. Sets
     /// `readOnlyReason` on every rejection so the UI can explain why.
-    func resolve(sql: String, buffer: ResultBuffer, objects: [SchemaObject], catalog: SchemaCatalog?) async {
+    func resolve(
+        sql: String, parameters: [TypedParameter] = [], buffer: ResultBuffer, objects: [SchemaObject], catalog: SchemaCatalog?
+    ) async {
         guard !resolved else { return }
+        if catalog?.isReadOnly == true {
+            resolved = true
+            readOnlyReason = ReadOnlyText.reason
+            return
+        }
         self.sql = sql
+        self.parameters = parameters
         resolveCall += 1
         let call = resolveCall
         await buffer.waitUntilFinished()
@@ -86,8 +95,11 @@ final class ResultEditState: EditableGrid {
 
         let ref = object.ref
         let read: Result<TableDetail, any Error>
+        var inputs: (byName: [String: ColumnInput], isComplete: Bool) = ([:], true)
         do {
-            read = .success(try await catalog.tableDetail(ref))
+            let detail = try await catalog.tableDetail(ref)
+            inputs = try await catalog.columnInputs(of: detail)
+            read = .success(detail)
         } catch {
             read = .failure(error)
         }
@@ -139,8 +151,9 @@ final class ResultEditState: EditableGrid {
         // Always allow inserts into a known table; enable full editing only when
         // the PK is present in the result (needed to target UPDATE/DELETE).
         staging.open(
-            ChangeSet(table: ref, columns: detail.columns), pkColumns: pkPresent ? pk : [], buffer: buffer
+            ChangeSet(table: ref, columns: detail.columns), pkColumns: pkPresent ? pk : [], inputs: inputs.byName, buffer: buffer
         )
+        if !inputs.isComplete { staging.editError = GridEditStaging.unreadTypes }
         if pk.isEmpty {
             readOnlyReason = "Add-only: \(object.name) has no primary key (can't edit existing rows)"
         } else if !pkPresent {
@@ -169,7 +182,8 @@ final class ResultEditState: EditableGrid {
         guard let sql, SQLReadProof.isPortablyReadOnly(sql, driver: session.config.driver) else { return nil }
         let shown = staging.buffer?.rowCount ?? 0
         return QueryService.execute(
-            sql, on: session, autoLimit: rowLimit.map { max($0, shown) }, recordHistory: false, run: run
+            sql, on: session, autoLimit: rowLimit.map { max($0, shown) }, recordHistory: false, run: run,
+            parameters: parameters
         )
     }
 }

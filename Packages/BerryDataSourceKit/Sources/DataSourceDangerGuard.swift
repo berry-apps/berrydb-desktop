@@ -67,6 +67,28 @@ public enum DataSourceDangerGuard {
         return operations
     }
 
+    /// Stages that only read
+    /// (https://www.mongodb.com/docs/manual/reference/mql/aggregation-stages/).
+    private static let readingStages: Set<String> = [
+        "$addFields", "$bucket", "$bucketAuto", "$changeStream", "$changeStreamSplitLargeEvent", "$collStats", "$count",
+        "$currentOp", "$densify", "$documents", "$facet", "$fill", "$geoNear", "$graphLookup", "$group", "$indexStats",
+        "$limit", "$listLocalSessions", "$listSampledQueries", "$listSearchIndexes", "$listSessions", "$lookup", "$match",
+        "$planCacheStats", "$project", "$querySettings", "$queryStats", "$rankFusion", "$redact", "$replaceRoot",
+        "$replaceWith", "$sample", "$scoreFusion", "$search", "$searchMeta", "$set", "$setWindowFields",
+        "$shardedDataDistribution", "$skip", "$sort", "$sortByCount", "$unionWith", "$unset", "$unwind", "$vectorSearch",
+    ]
+
+    /// Whether `query` has a stage that is not known to only read. A
+    /// connection that asks about writes lets such a stage run; one in
+    /// read-only mode does not.
+    public static func hasUnprovenStage(_ query: DataSourceQuery) -> Bool {
+        guard case .mongoAggregate(_, let pipeline) = query else { return false }
+        return pipeline.contains { stage in
+            guard case .object(let fields) = stage else { return true }
+            return fields.contains { !readingStages.contains($0.0) }
+        }
+    }
+
     /// The collection a `$out` argument names: the string itself, or the
     /// `coll` field of its `{db, coll}` form.
     private static func targetCollection(_ argument: BerryDocument, key: String) -> String? {
@@ -78,6 +100,11 @@ public enum DataSourceDangerGuard {
     /// Creating a user, with `display` as the command shown for it. The
     /// caller passes text that has the password masked.
     public static func classifyCreateUser(display: String) -> [ClassifiedOperation] {
+        [ClassifiedOperation(effect: .privilege, display: display)]
+    }
+
+    /// Changing a user's password, with `display` as in `classifyCreateUser`.
+    public static func classifyPasswordChange(display: String) -> [ClassifiedOperation] {
         [ClassifiedOperation(effect: .privilege, display: display)]
     }
 
@@ -96,7 +123,7 @@ public enum DataSourceDangerGuard {
     /// `UPDATE` without `WHERE`.
     public static func isUnfiltered(_ change: DataSourceChangeSet) -> Bool {
         switch change {
-        case .deleteByFilter(_, let filter, _), .updateByFilter(_, let filter, _, _):
+        case .deleteByFilter(_, let filter, _), .updateByFilter(_, let filter, _, _, _):
             return isEmptyDocument(filter)
         case .insert, .update, .delete, .dropCollection, .createIndex, .dropIndex, .renameCollection:
             return false

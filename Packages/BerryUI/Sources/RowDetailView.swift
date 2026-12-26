@@ -40,7 +40,8 @@ struct RowDetailView: View {
                                 Button(L("View Cell…")) {
                                     cellTarget = CellTarget(
                                         row: target.row, column: field.id,
-                                        value: field.value, columnName: field.column.name
+                                        value: field.value, columnName: field.column.name,
+                                        isJSON: CellTarget.isJSON(field.column.declaredType)
                                     )
                                 }
                             }
@@ -56,6 +57,13 @@ struct RowDetailView: View {
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            if let original = field.original {
+                                Text(L("Original value: \(RowValuePreview(original).shown)"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         .padding(12)
                         Divider()
@@ -65,10 +73,7 @@ struct RowDetailView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(item: $cellTarget) { cell in
-            CellViewerSheet(
-                value: cell.value, columnName: cell.columnName,
-                editable: false, onSave: nil
-            )
+            CellViewerSheet(value: cell.value, columnName: cell.columnName, isJSONColumn: cell.isJSON, onSave: nil)
         }
     }
 

@@ -21,11 +21,12 @@ package struct CreateTableText: Sendable {
         items.compactMap { if case .column(let column) = $0 { column } else { nil } }
     }
 
-    /// `quotesNames` is for a server that quotes every name, so that an item
-    /// beginning with a bare word is no column. SQLite keeps the statement as
-    /// it was typed, and there the words of `reserved` begin a constraint.
+    /// `quotesNames` is for MySQL and MariaDB, which quote every name, so that
+    /// an item beginning with a bare word is no column. SQLite keeps the
+    /// statement as it was typed, and there the words of `reserved` begin a
+    /// constraint.
     package init?(_ sql: String, quotesNames: Bool) {
-        let tokens = CatalogToken.all(in: sql)
+        let tokens = CatalogToken.all(in: sql, readsBackslashes: quotesNames)
         let words = tokens.filter { $0.kind != .comment }
         guard words.first?.isWord("CREATE") == true, words.dropFirst().first?.isWord("VIRTUAL") == false,
               let open = tokens.firstIndex(where: { $0.text == "(" }) else { return nil }
@@ -170,9 +171,9 @@ package struct ColumnClauses: Sendable, Hashable {
 
     /// The expression of a generated column, and whether it is stored.
     package var generation: (expression: String, isStored: Bool)? {
-        guard let value = value(of: .generated), let end = value.lastIndex(of: ")") else { return nil }
-        let kind = value[value.index(after: end)...].trimmingCharacters(in: .whitespaces).uppercased()
-        return (String(value[...end]), kind == "STORED" || kind == "PERSISTENT")
+        guard let text = value(of: .generated), let end = text.lastIndex(of: ")") else { return nil }
+        let kind = text[text.index(after: end)...].trimmingCharacters(in: .whitespaces).uppercased()
+        return (String(text[...end]), kind == "STORED" || kind == "PERSISTENT")
     }
 
     package func value(of kind: Kind) -> String? { clauses.first { $0.kind == kind }?.value }
@@ -225,7 +226,9 @@ package struct ColumnClauses: Sendable, Hashable {
 
 /// A piece of SQL text. Quotes inside a string or a name are doubled in what
 /// a server writes, also where the session gives a backslash no meaning
-/// (checked with MySQL 8.4 and MariaDB 11.8).
+/// (checked with MySQL 8.4 and MariaDB 11.8). Only for a string inside an
+/// expression MySQL and MariaDB write `\'` (`String::print` in their
+/// sources).
 package struct CatalogToken: Sendable {
     package enum Kind: Sendable { case word, string, quotedName, comment, symbol }
 
@@ -246,7 +249,9 @@ package struct CatalogToken: Sendable {
         return inner.replacingOccurrences(of: "\(close)\(close)", with: String(close))
     }
 
-    package static func all(in sql: String) -> [CatalogToken] {
+    /// `readsBackslashes` is for text of MySQL and MariaDB, where a backslash
+    /// in a string belongs to the character behind it.
+    package static func all(in sql: String, readsBackslashes: Bool = false) -> [CatalogToken] {
         var tokens: [CatalogToken] = []
         var index = sql.startIndex
         func end(after open: String.Index, closing close: Character) -> String.Index {
@@ -255,6 +260,8 @@ package struct CatalogToken: Sendable {
                 let next = sql.index(after: index)
                 if sql[index] == close {
                     guard next < sql.endIndex, sql[next] == close else { return next }
+                    index = sql.index(after: next)
+                } else if readsBackslashes, close == "'", sql[index] == "\\", next < sql.endIndex {
                     index = sql.index(after: next)
                 } else {
                     index = next

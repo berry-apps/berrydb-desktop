@@ -48,6 +48,9 @@ public struct PartialApplyError: LocalizedError, Sendable {
     /// Whether the failed statement can be applied all the same, see
     /// `Session.mayHaveApplied`.
     public let failedMayBeApplied: Bool
+    /// The statements that bring back what the applied ones removed for a
+    /// later one to replace.
+    public var restoring: [String] = []
 
     public var errorDescription: String? {
         "\(applied.count) of \(total) statements were applied and stay in the database. The next one failed: \(failedAt.message)"
@@ -104,6 +107,9 @@ public enum OpenTransactionRefusal: LocalizedError, Sendable, Equatable {
     case statementMayCommit(line: Int?)
     /// As `statementMayCommit`, with autocommit off.
     case statementMayCommitWithoutAutocommit(line: Int?)
+    /// A rollback of the open transaction would take a change of an account
+    /// back that was reported as made.
+    case accountChange
 
     public var errorDescription: String? {
         switch self {
@@ -117,6 +123,8 @@ public enum OpenTransactionRefusal: LocalizedError, Sendable, Equatable {
             "The statement can commit the transaction that was already open, so it was not run. Commit or roll back first."
         case .statementMayCommitWithoutAutocommit:
             "The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1."
+        case .accountChange:
+            "A transaction is open. A change to an account made in it would be undone with it. Commit or roll back first."
         }
     }
 }

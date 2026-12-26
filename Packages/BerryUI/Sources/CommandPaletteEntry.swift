@@ -48,12 +48,28 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.openDiagram != nil, action: "open_diagram", perform: actions.openDiagram ?? {}
             ),
             CommandPaletteEntry(
+                title: L("Quick Info"), subtitle: L("Columns, indexes, keys and size of the open or selected table"),
+                isEnabled: actions.quickInfo != nil, action: "quick_info", perform: actions.quickInfo ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Show DDL"), subtitle: L("The definition of the open or selected object"),
+                isEnabled: actions.showDDL != nil, action: "show_ddl", perform: actions.showDDL ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Visualize Result"), subtitle: L("A chart of the result in front"),
+                isEnabled: actions.visualizeResult != nil, action: "visualize_result", perform: actions.visualizeResult ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Show Tables as Diagram"), subtitle: L("Of the statement at the caret"),
+                isEnabled: actions.showTablesAsDiagram != nil, action: "show_tables_as_diagram", perform: actions.showTablesAsDiagram ?? {}
+            ),
+            CommandPaletteEntry(
                 title: L("Go to Line…"), subtitle: L("Move to a line in the SQL editor"),
                 isEnabled: actions.focusedTabIsEditor, action: "go_to_line", perform: actions.goToLine
             ),
             CommandPaletteEntry(
                 title: L("New Table…"), subtitle: L("Create a table"),
-                isEnabled: actions.hasSession, action: "new_table", perform: actions.newTable
+                isEnabled: actions.hasSession && actions.canWrite, action: "new_table", perform: actions.newTable
             ),
             CommandPaletteEntry(
                 title: L("Refresh Schema"), subtitle: L("Re-read tables, views, and indexes"),
@@ -66,6 +82,10 @@ public enum CommandPaletteEntries {
             CommandPaletteEntry(
                 title: L("Saved Queries"), subtitle: L("Open a saved query"),
                 isEnabled: actions.hasAnySession, action: "saved_queries", perform: actions.showSavedQueries
+            ),
+            CommandPaletteEntry(
+                title: L("Costly Statements"), subtitle: L("What the server's statements cost"),
+                isEnabled: actions.showStatements != nil, action: "costly_statements", perform: actions.showStatements ?? {}
             ),
             CommandPaletteEntry(
                 title: L("Insights"), subtitle: L("Schema and index findings"),

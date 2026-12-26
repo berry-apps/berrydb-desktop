@@ -10,18 +10,16 @@ import SwiftUI
 struct QueryTabToolbar<Leading: View, Trailing: View>: View {
     let canRun: Bool
     let isRunning: Bool
-    let isProduction: Bool
     let onRun: () -> Void
     let onStop: () -> Void
     @ViewBuilder var leading: () -> Leading
     @ViewBuilder var trailing: () -> Trailing
 
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
     init(
         canRun: Bool,
         isRunning: Bool,
-        isProduction: Bool,
         onRun: @escaping () -> Void,
         onStop: @escaping () -> Void,
         @ViewBuilder leading: @escaping () -> Leading = { EmptyView() },
@@ -29,7 +27,6 @@ struct QueryTabToolbar<Leading: View, Trailing: View>: View {
     ) {
         self.canRun = canRun
         self.isRunning = isRunning
-        self.isProduction = isProduction
         self.onRun = onRun
         self.onStop = onStop
         self.leading = leading
@@ -40,7 +37,7 @@ struct QueryTabToolbar<Leading: View, Trailing: View>: View {
         WrappingBar {
             HStack(spacing: 3) { execution }
             trailing()
-            if isProduction { ProductionBadge() }
+            WindowEnvironmentBadge()
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -76,6 +73,8 @@ struct QueryTabToolbar<Leading: View, Trailing: View>: View {
 /// break the words of the buttons instead.
 struct WrappingBar: Layout {
     var spacing: CGFloat = 3
+    /// Puts all but the last view at the left, one after another.
+    var startsAtLeading = false
 
     private struct Line {
         var items: [(index: Int, size: CGSize)] = []
@@ -107,6 +106,17 @@ struct WrappingBar: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var top = bounds.minY
         for line in lines(of: subviews, in: bounds.width) {
+            if startsAtLeading {
+                var left = bounds.minX
+                for (index, size) in line.items {
+                    let isLast = index == subviews.endIndex - 1
+                    let point = CGPoint(x: isLast ? bounds.maxX - size.width : left, y: top + line.height / 2)
+                    subviews[index].place(at: point, anchor: .leading, proposal: ProposedViewSize(size))
+                    left += size.width + spacing
+                }
+                top += line.height + spacing
+                continue
+            }
             var right = bounds.maxX
             for (index, size) in line.items.reversed() {
                 let x = index == subviews.startIndex ? bounds.minX : right - size.width

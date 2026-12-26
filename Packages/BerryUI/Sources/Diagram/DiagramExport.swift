@@ -45,6 +45,9 @@ struct DiagramFileContent: Sendable {
     var statements: (@Sendable () async throws -> BackupService.Structure)?
     /// The tables that keys lead to and that `statements` do not make.
     var missingParents: [TableRef] = []
+    /// The same with nothing but what the database declares. One at most, and
+    /// none when this has no likely relationships.
+    var declared: [DiagramFileContent] = []
 
     var formats: [DiagramFileFormat] {
         DiagramFileFormat.allCases.filter { format in
@@ -112,6 +115,7 @@ final class DiagramExportOptions {
     var scale: Int
     /// The index in `contents`.
     var part = 0
+    var includesLikely = true
     @ObservationIgnored private let defaults: UserDefaults
 
     init(_ contents: [DiagramFileContent], defaults: UserDefaults = .standard) {
@@ -130,7 +134,9 @@ final class DiagramExportOptions {
         if format == .png { defaults.set(scale, forKey: Self.scaleKey) }
     }
 
-    var content: DiagramFileContent { contents[part] }
+    var content: DiagramFileContent { includesLikely ? contents[part] : contents[part].declared.first ?? contents[part] }
+    /// The statements never have a likely relationship.
+    var canIncludeLikely: Bool { format != .sql && !contents[part].declared.isEmpty }
 
     /// Why this cannot be saved, and what can be done instead.
     var problem: String? {
@@ -153,7 +159,14 @@ final class DiagramExportOptions {
             return [L("With columns, keys, checks and indexes. Without triggers and rows."), DiagramText.incomplete(without: content.missingParents)]
                 .compactMap(\.self).joined(separator: " ")
         }
-        let missing = content.texts[format].map { DiagramText.notIncluded($0.losses, ofFile: true) } ?? []
+        let likely: String? = if canIncludeLikely, includesLikely {
+            switch format {
+            case .dbml: L("Likely relationships are in comments, because DBML has only foreign keys.")
+            case .mermaid: L("Likely relationships are dotted and labelled as likely.")
+            default: L("Likely relationships are dashed, and a line below the diagram says so.")
+            }
+        } else { nil }
+        let missing = [likely].compactMap(\.self) + (content.texts[format].map { DiagramText.notIncluded($0.losses, ofFile: true) } ?? [])
         return missing.isEmpty ? nil : missing.joined(separator: " ")
     }
 }
@@ -235,7 +248,7 @@ final class DiagramExporter {
 
     private static func list(_ missing: [SchemaDump.LeftOut], of count: Int) -> String {
         // An alert does not scroll.
-        let shown = missing.prefix(6).map { "\($0.kind) \($0.name): \(BackupSheet.reason($0))" }
+        let shown = missing.prefix(6).map { "\($0.kind) \($0.name): \(leftOutReason($0))" }
         let more = missing.count > shown.count ? [L("The file names all \(count).")] : []
         return (shown + more).joined(separator: "\n")
     }

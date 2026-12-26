@@ -110,6 +110,8 @@ struct ComparableSpelling: Sendable, Equatable {
         for place in rules.indexes.indices {
             let index = rules.indexes[place]
             rules.indexes[place].included = index.included.map { $0.map(renamed) }
+            let properties = (index.properties ?? []).filter(Self.comparedProperties.contains)
+            rules.indexes[place].properties = properties.isEmpty ? nil : properties
             rules.indexes[place].parts = index.parts.map { part in
                 guard part.isExpression != true else { return part }
                 return TableRules.Index.Part(renamed(part.text), options: part.options)
@@ -126,6 +128,10 @@ struct ComparableSpelling: Sendable, Equatable {
         }
         return rules
     }
+
+    /// What decides which rows a table takes. The others of an index say how
+    /// it is stored or used.
+    private static let comparedProperties: Set<String> = ["NULLS NOT DISTINCT", "IGNORE_DUP_KEY = ON"]
 
     /// The name of a table under which it has its counterpart.
     func table(schema: String?, _ name: String) -> String {
@@ -252,7 +258,7 @@ struct ComparableSpelling: Sendable, Equatable {
     private func tokens(of sql: String) -> (tokens: [Token], rest: String) {
         var result: [Token] = []
         var end = sql.startIndex
-        for token in CatalogToken.all(in: sql) {
+        for token in CatalogToken.all(in: sql, readsBackslashes: engine.readsBackslashes) {
             let space = String(sql[end..<token.source.startIndex])
             end = token.source.endIndex
             guard token.source.first == "[", !bracketsQuoteNames else {

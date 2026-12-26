@@ -37,6 +37,27 @@ struct SQLInsertEncoderTests {
             .contains(#"INSERT INTO "t" ("id", "doubled", "name") OVERRIDING SYSTEM VALUE VALUES"#))
     }
 
+    @Test func whatTheValuesDependOnIsAroundThem() {
+        let rules = TableInsertRules(opening: ["SET A;", "SET B;"], closing: ["SET BACK;"])
+        var encoder = SQLInsertRowEncoder(
+            table: TableRef(name: "t"), dialect: PostgresDriver.dialect, batchSize: 1, ddlHeader: "CREATE TABLE t (id int);", rules: rules
+        )
+        let begin = encoder.begin(columns: [ColumnMeta(name: "id", declaredType: "")]) ?? Data()
+        let row = encoder.encode(row: [.int(1)])
+        let text = String(decoding: begin + row + (encoder.end() ?? Data()), as: UTF8.self)
+        #expect(text == """
+            SET A;
+            SET B;
+
+            CREATE TABLE t (id int);
+
+            INSERT INTO "t" ("id") VALUES
+              (1);
+            SET BACK;
+
+            """)
+    }
+
     @Test func sqlServerIdentityWrapsIdentityInsert() {
         let rules = TableInsertRules(generatedColumns: ["doubled"], identity: .identityInsert, identityColumn: "id")
         #expect(encoded(rows, dialect: SQLServerDriver.dialect, rules: rules) == """

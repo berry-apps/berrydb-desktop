@@ -16,7 +16,7 @@ extension DiagramFonts {
         case .columnName: NSFont.systemFont(ofSize: 12)
         case .primaryKeyName: NSFont.systemFont(ofSize: 12, weight: .medium)
         case .columnType: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        case .footnote: NSFont.systemFont(ofSize: 11)
+        case .footnote, .note, .noteStrong, .noteEmphasis, .noteCode: NSFont.systemFont(ofSize: 11)
         }
         return font as CTFont
     }

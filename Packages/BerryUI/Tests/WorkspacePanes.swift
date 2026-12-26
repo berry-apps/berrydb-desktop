@@ -35,9 +35,11 @@ enum WorkspacePanes {
     /// sidebar, and the toolbar over the top of the content.
     static func openSmallestWindow(
         _ vm: WorkspaceViewModel, sidebarTab: WorkspaceView.SidebarTab = .objects, showsAIPanel: Bool = false,
-        columnVisibility: NavigationSplitViewVisibility = .all
+        columnVisibility: NavigationSplitViewVisibility = .all, crashReports: CrashReports = .shared
     ) throws -> (workspace: WorkspaceView, window: NSWindow) {
-        let workspace = try makeWorkspace(vm, sidebarTab: sidebarTab, showsAIPanel: showsAIPanel, columnVisibility: columnVisibility)
+        let workspace = try makeWorkspace(
+            vm, sidebarTab: sidebarTab, showsAIPanel: showsAIPanel, columnVisibility: columnVisibility, crashReports: crashReports
+        )
         let least = WorkspaceView.minimumSize
         return (workspace, openWindow(workspace.frame(minWidth: least.width, minHeight: least.height), size: least))
     }
@@ -59,6 +61,18 @@ enum WorkspacePanes {
         return window
     }
 
+    /// Types a key as a person does: the app gives it to the view with the
+    /// keyboard, and to a default button only when that one leaves it. Keys
+    /// for a window that was never made key get lost without a word.
+    static func press(_ characters: String, code: UInt16, in window: NSWindow) throws {
+        window.makeKey()
+        NSApplication.shared.sendEvent(try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: code
+        )))
+    }
+
     /// Leaves `size` below the toolbar of `window`.
     static func resize(_ window: NSWindow, to size: CGSize) {
         let bar = window.frame.height - window.contentLayoutRect.height
@@ -67,14 +81,14 @@ enum WorkspacePanes {
 
     private static func makeWorkspace(
         _ vm: WorkspaceViewModel, sidebarTab: WorkspaceView.SidebarTab = .connections, showsAIPanel: Bool = false,
-        columnVisibility: NavigationSplitViewVisibility = .all
+        columnVisibility: NavigationSplitViewVisibility = .all, crashReports: CrashReports = .shared
     ) throws -> WorkspaceView {
         let url = try #require(URL(string: "https://example.invalid"))
         let license = LicenseManager(client: LicenseClient(baseURL: url))
         let ai = AIPanelController(license: license, backendURL: url, store: try BerryStore(path: ":memory:"))
         return WorkspaceView(
             viewModel: vm, license: license, aiController: ai,
-            sidebarTab: sidebarTab, showsAIPanel: showsAIPanel, columnVisibility: columnVisibility
+            sidebarTab: sidebarTab, showsAIPanel: showsAIPanel, columnVisibility: columnVisibility, crashReports: crashReports
         )
     }
 

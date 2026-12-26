@@ -17,8 +17,8 @@ struct TableDesignerSheet: View {
     let onClose: () -> Void
     /// Closes the tab for Cancel, which may ask about the edits first.
     let onCancel: () -> Void
-    /// Non-nil when EDITING an existing table (ALTER mode): the
-    /// name is fixed and the caller's closures diff against it.
+    /// Non-nil when editing an existing table (ALTER mode): the caller's
+    /// closures diff against it.
     private var editingExisting: TableDesign? { draft.createsTable ? nil : draft.original }
     /// Edits that cannot be applied and, in ALTER mode, columns that would be
     /// dropped. Both hold back the review, so the parameter has no default: a
@@ -34,6 +34,11 @@ struct TableDesignerSheet: View {
     /// stays free-text so any DBMS-specific type still works.
     let driver: DriverID
     let availableSchemas: [String]
+    /// The tables of other designers that can be reviewed together with this
+    /// one.
+    let others: [String]
+    /// Opens a designer for one more new table.
+    let onAnother: (() -> Void)?
 
     @Bindable var draft: TableDesignDraft
     private var design: TableDesign {
@@ -61,7 +66,9 @@ struct TableDesignerSheet: View {
         referenceableTables: [TableRef],
         columnsProvider: @escaping (TableRef) async -> [String] = { _ in [] },
         driver: DriverID = .sqlite,
-        availableSchemas: [String] = []
+        availableSchemas: [String] = [],
+        others: [String] = [],
+        onAnother: (() -> Void)? = nil
     ) {
         self.draft = draft
         self.review = review
@@ -74,25 +81,39 @@ struct TableDesignerSheet: View {
         self.columnsProvider = columnsProvider
         self.driver = driver
         self.availableSchemas = availableSchemas
+        self.others = others
+        self.onAnother = onAnother
     }
 
     /// What the form and the notices beside it need.
     private nonisolated static let fullWidth: CGFloat = 640
-    /// The notices are out of sight until the pane is scrolled.
+    /// The notices have no room beside the form and are below it.
     @State private var isNarrow = false
+    /// From this width of the form on, one line holds a type such as
+    /// `character varying(80)` and a default beside the other fields.
+    private nonisolated static let oneLineWidth: CGFloat = 640
+    @State private var isFormWide = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
             if let editingExisting {
-                HSplitView {
-                    form
-                        .frame(minWidth: 380, idealWidth: 520)
-                    noticesPane(original: editingExisting)
-                        .frame(minWidth: 240, idealWidth: 340)
+                if isNarrow {
+                    form.scrollsSideways(under: 380)
+                    noticesBelow(original: editingExisting)
+                } else {
+                    // The notices are short, and the width they leave lets a
+                    // column take one line.
+                    HSplitView {
+                        form
+                            .frame(minWidth: 380, idealWidth: 660)
+                            .layoutPriority(1)
+                        noticesPane(original: editingExisting)
+                            .frame(minWidth: 240, idealWidth: 320, maxWidth: 340)
+                    }
+                    .scrollsSideways(under: Self.fullWidth)
                 }
-                .scrollsSideways(under: Self.fullWidth)
             } else {
                 form.scrollsSideways(under: 380)
             }
@@ -107,6 +128,7 @@ struct TableDesignerSheet: View {
             schedulePreviewRefresh()
             // A column put back and removed again is asked for again.
             draft.acknowledgedDrops.formIntersection(alteration.droppedColumns)
+            draft.acknowledgedConversions.formIntersection(alteration.convertedColumns)
         }
         .onDisappear { previewTask?.cancel() }
     }
@@ -134,7 +156,7 @@ struct TableDesignerSheet: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: "tablecells.badge.ellipsis")
+            Image(systemName: "tablecells.badge.ellipsis").accessibilityHidden(true)
             Text(editingExisting == nil ? L("New Table") : L("Edit Table")).font(.headline)
             Spacer()
             if availableSchemas.count > 1 {
@@ -158,7 +180,14 @@ struct TableDesignerSheet: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .frame(minWidth: 80, maxWidth: 220)
-                    .disabled(editingExisting != nil) // rename is out of v1 scope
+            }
+            if editingExisting == nil, let onAnother {
+                Button(action: onAnother) {
+                    Image(systemName: "plus.rectangle.on.rectangle")
+                }
+                .buttonStyle(.borderless)
+                .help(L("Design another new table, to create both together"))
+                .accessibilityLabel(L("Design another new table, to create both together"))
             }
         }
         .lineLimit(1)
@@ -176,6 +205,7 @@ struct TableDesignerSheet: View {
             }
             .padding(12)
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= Self.oneLineWidth } action: { isFormWide = $0 }
     }
 
  // MARK: - Columns
@@ -191,12 +221,38 @@ struct TableDesignerSheet: View {
         }
     }
 
+    /// The same fields in one line or two, so a field keeps the keyboard when
+    /// the pane is resized.
     private func columnRow(_ column: Binding<ColumnDesign>) -> some View {
+        let lines = isFormWide ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 4))
+        return HStack(spacing: 6) {
+            lines {
+                nameAndType(of: column)
+                nullKeyAndDefault(of: column)
+            }
+            Button {
+                design.columns.removeAll { $0.id == column.wrappedValue.id }
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.red)
+            .iconName(L("Remove"), spoken: L("Remove column \(column.wrappedValue.name)"))
+        }
+        .padding(.bottom, isFormWide ? 0 : 6)
+    }
+
+    private func nameAndType(of column: Binding<ColumnDesign>) -> some View {
         HStack(spacing: 6) {
             TextField(L("name"), text: column.name)
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 80, maxWidth: 120)
             typeField(column.type)
+        }
+    }
+
+    private func nullKeyAndDefault(of column: Binding<ColumnDesign>) -> some View {
+        HStack(spacing: 6) {
             Toggle(L("Null"), isOn: column.isNullable)
                 .toggleStyle(.checkbox)
                 .help(L("Allow NULL"))
@@ -209,15 +265,8 @@ struct TableDesignerSheet: View {
             ))
             .textFieldStyle(.roundedBorder)
             .font(.system(.caption, design: .monospaced))
-            .frame(minWidth: 50, maxWidth: 90)
-            Button {
-                design.columns.removeAll { $0.id == column.wrappedValue.id }
-            } label: {
-                Image(systemName: "minus.circle")
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.red)
-            .accessibilityLabel(L("Remove"))
+            .frame(minWidth: 50, maxWidth: .infinity)
+            .help(column.wrappedValue.defaultValue ?? "")
         }
     }
 
@@ -226,7 +275,8 @@ struct TableDesignerSheet: View {
             TextField(L("type"), text: type)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.caption, design: .monospaced))
-                .frame(minWidth: 70, maxWidth: 110)
+                .frame(minWidth: 70, maxWidth: .infinity)
+                .help(type.wrappedValue)
             // Fixed-size, indicator-less menu — the default borderless menu adds
  // its own arrow and stretches, breaking the row.
             Menu {
@@ -239,6 +289,7 @@ struct TableDesignerSheet: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .iconName(L("Choose a type"))
             .frame(width: 18)
         }
     }
@@ -272,6 +323,7 @@ struct TableDesignerSheet: View {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.borderless)
+                    .iconName(L("Remove"), spoken: L("Remove index \(index.name)"))
                     .foregroundStyle(.red)
                 }
             }
@@ -290,6 +342,14 @@ struct TableDesignerSheet: View {
             }
             ForEach($draft.design.foreignKeys) { $fk in
                 VStack(alignment: .leading, spacing: 4) {
+                    if let name = fk.constraintName {
+                        Text(name)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(name)
+                    }
                     HStack(spacing: 6) {
                         // FK column is one of THIS table's columns.
                         suggestField(L("column"), text: $fk.column, width: 100,
@@ -301,12 +361,13 @@ struct TableDesignerSheet: View {
                             Image(systemName: "minus.circle")
                         }
                         .buttonStyle(.borderless)
+                        .iconName(L("Remove"), spoken: L("Remove foreign key on \(fk.column)"))
                         .foregroundStyle(.red)
                     }
                     // A line of its own: with the schema it would not fit
                     // beside the column in the pane of an existing table.
                     HStack(spacing: 6) {
-                        Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                        Image(systemName: "arrow.right").accessibilityHidden(true).foregroundStyle(.secondary)
                         referencedTableFields($fk)
                         // Referenced column from that table's columns (fetched).
                         suggestField(L("ref column"), text: $fk.referencedColumn, width: 110,
@@ -317,17 +378,53 @@ struct TableDesignerSheet: View {
                                 refColumnCache[table] = await columnsProvider(table)
                             }
                     }
+                    ForEach(Array(fk.pairs.indices.dropFirst()), id: \.self) { place in
+                        furtherPair(place, of: $fk)
+                    }
                     HStack(spacing: 6) {
                         Text(L("ON DELETE")).font(.caption2).foregroundStyle(.secondary)
                         actionPicker($fk.onDelete)
                         Text(L("ON UPDATE")).font(.caption2).foregroundStyle(.secondary)
                         actionPicker($fk.onUpdate)
-                        Spacer()
+                        Spacer(minLength: 0)
+                        Button {
+                            fk.pairs.append(.init())
+                        } label: {
+                            Image(systemName: "plus.square.on.square")
+                        }
+                        .buttonStyle(.borderless)
+                        .help(L("Add a column pair to this key"))
+                        .accessibilityLabel(L("Add a column pair to this key"))
                     }
                 }
                 .padding(6)
                 .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
             }
+        }
+    }
+
+    /// A key of several columns has one row more for each. The position comes
+    /// from the row that was drawn, so it is checked against the key.
+    private func furtherPair(_ place: Int, of key: Binding<ForeignKeyDesign>) -> some View {
+        func field(_ part: WritableKeyPath<ForeignKeyDesign.Pair, String>) -> Binding<String> {
+            Binding(
+                get: { key.wrappedValue.pairs.indices.contains(place) ? key.wrappedValue.pairs[place][keyPath: part] : "" },
+                set: { if key.wrappedValue.pairs.indices.contains(place) { key.wrappedValue.pairs[place][keyPath: part] = $0 } }
+            )
+        }
+        return HStack(spacing: 6) {
+            suggestField(L("column"), text: field(\.column), width: 100, options: design.columns.map(\.name).filter { !$0.isEmpty })
+            Image(systemName: "arrow.right").accessibilityHidden(true).foregroundStyle(.secondary)
+            suggestField(L("ref column"), text: field(\.referencedColumn), width: 110,
+                         options: refColumnCache[referencedTable(of: key.wrappedValue)] ?? [])
+            Button {
+                if key.wrappedValue.pairs.indices.contains(place) { key.wrappedValue.pairs.remove(at: place) }
+            } label: {
+                Image(systemName: "minus.square")
+            }
+            .buttonStyle(.borderless)
+            .help(L("Remove this column pair"))
+            .accessibilityLabel(L("Remove this column pair"))
         }
     }
 
@@ -390,6 +487,7 @@ struct TableDesignerSheet: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .iconName(L("Choose from a list"))
             .frame(width: 16)
         }
     }
@@ -401,17 +499,16 @@ struct TableDesignerSheet: View {
             }
         }
         .labelsHidden()
-        .frame(minWidth: 80, maxWidth: 130)
+        .frame(minWidth: 80, maxWidth: 150)
     }
 
     // MARK: - Notices + footer
 
     /// What has to be settled or considered before the edits can be reviewed.
     private func noticesPane(original: TableDesign) -> some View {
-        let alteration = self.alteration
-        return VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Image(systemName: "checklist")
+                Image(systemName: "checklist").accessibilityHidden(true)
                 Text(L("Notices")).font(.headline)
             }
             .padding(10)
@@ -419,41 +516,92 @@ struct TableDesignerSheet: View {
             // An edit can drop more columns than fit here, and each has its
             // own checkbox.
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if alteration.blocked.isEmpty, alteration.droppedColumns.isEmpty, previewInsights.isEmpty {
-                        Text(L("No notices for these edits."))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(12)
-                    }
-                    ForEach(alteration.blocked) { edit in
-                        blockedEditRow(edit, original: original)
-                    }
-                    ForEach(alteration.droppedColumns, id: \.self) { column in
-                        dropToggle(column)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 6)
-                    }
-                    // AI Schema Review — findings this edit would introduce,
-                    // compared against the currently harvested schema. Debounced via
-                    // `schedulePreviewRefresh`, not called live here.
-                    ForEach(previewInsights) { insight in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label(insight.title, systemImage: insightIcon(insight.severity))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(insightColor(insight.severity))
-                            Text(insight.detail)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.top, 6)
-                    }
+                if hasNotices {
+                    noticesList(original: original)
+                } else {
+                    Text(L("No notices for these edits."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .background(.quaternary.opacity(0.15))
+    }
+
+    /// The same notices across the whole width, with a scroll bar once they
+    /// would take more than their share of a small window.
+    @ViewBuilder
+    private func noticesBelow(original: TableDesign) -> some View {
+        if hasNotices {
+            Divider()
+            CappedScrollView(limit: 160) {
+                noticesList(original: original)
+                    .padding(.bottom, 8)
+            }
+            .background(.quaternary.opacity(0.15))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(L("Notices"))
+        }
+    }
+
+    private var hasNotices: Bool {
+        let alteration = self.alteration
+        return !alteration.blocked.isEmpty || !alteration.droppedColumns.isEmpty || !alteration.convertedColumns.isEmpty
+            || alteration.unsavedGrid != nil || !previewInsights.isEmpty
+    }
+
+    private func noticesList(original: TableDesign) -> some View {
+        let alteration = self.alteration
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(alteration.blocked) { edit in
+                blockedEditRow(edit, original: original)
+            }
+            if let table = alteration.unsavedGrid {
+                Label(unsavedGridMessage(table), systemImage: "tablecells")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+            }
+            ForEach(alteration.droppedColumns, id: \.self) { column in
+                dropToggle(column)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+                ForEach(alteration.notes(ofRemoving: column), id: \.self) { note in
+                    Text(verbatim: note)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 28)
+                        .padding(.trailing, 10)
+                        .padding(.top, 4)
+                }
+            }
+            ForEach(alteration.convertedColumns, id: \.self) { column in
+                conversionToggle(column)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+            }
+            // AI Schema Review — findings this edit would introduce,
+            // compared against the currently harvested schema. Debounced via
+            // `schedulePreviewRefresh`, not called live here.
+            ForEach(previewInsights) { insight in
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(insight.title, systemImage: insightIcon(insight.severity))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(insightColor(insight.severity))
+                    Text(insight.detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func blockedEditRow(_ edit: BlockedEdit, original: TableDesign) -> some View {
@@ -473,36 +621,44 @@ struct TableDesignerSheet: View {
     }
 
     private func dropToggle(_ column: String) -> some View {
-        Toggle(isOn: Binding(
-            get: { draft.acknowledgedDrops.contains(column) },
-            set: { isOn in
-                if isOn {
-                    draft.acknowledgedDrops.insert(column)
-                } else {
-                    draft.acknowledgedDrops.remove(column)
-                }
-            }
-        )) {
-            Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
+        tick(column, in: $draft.acknowledgedDrops) {
+            Text(L("Delete column \"\(column)\" and its data"))
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func conversionToggle(_ column: String) -> some View {
+        tick(column, in: $draft.acknowledgedConversions) {
+            Text(L("Convert the values of column \"\(column)\""))
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func tick(_ column: String, in ticked: Binding<Set<String>>, @ViewBuilder label: () -> some View) -> some View {
+        Toggle(isOn: Binding(
+            get: { ticked.wrappedValue.contains(column) },
+            set: { isOn in
+                if isOn { ticked.wrappedValue.insert(column) } else { ticked.wrappedValue.remove(column) }
+            }
+        ), label: label)
         .toggleStyle(.checkbox)
         .font(.caption)
     }
 
-    /// Why Review Changes is not to be had, or was refused.
+    /// Why Review Changes is not to be had, or was refused. What holds back
+    /// the edits of an existing table is in its notices.
     @ViewBuilder
     private var reason: some View {
         if let first = design.validationErrors.first {
             Label(designErrorMessage(first), systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundStyle(.orange)
-        } else if editingExisting == nil || isNarrow, let edit = alteration.blocked.first {
-            // An existing table's are listed in the notices.
+        } else if editingExisting == nil, let edit = alteration.blocked.first {
             Label(blockedEditMessage(edit), systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundStyle(.orange)
-        } else if isNarrow, let column = alteration.droppedColumns.first(where: { !draft.acknowledgedDrops.contains($0) }) {
-            dropToggle(column)
         } else if let reviewError {
             Label(reviewError, systemImage: "xmark.octagon.fill")
                 .font(.caption)
@@ -513,6 +669,13 @@ struct TableDesignerSheet: View {
     private var footer: some View {
         WrappingBar(spacing: 10) {
             HStack(spacing: 0) { reason }
+            if !others.isEmpty {
+                Toggle(L("Together with: \(others.joined(separator: ", "))"), isOn: $draft.isReviewedTogether)
+                    .toggleStyle(.checkbox)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(L("One review for the edits of these tables too, in the order in which they can run"))
+            }
             Button(L("Cancel")) { onCancel() }
                 .keyboardShortcut(.cancelAction)
             Button(L("Review Changes…")) {
@@ -527,6 +690,7 @@ struct TableDesignerSheet: View {
             .buttonStyle(.borderedProminent)
             .accessibilityHint(L("Shows the SQL before anything is saved."))
             .disabled(!canReview)
+            .startsWrite()
         }
         .padding(10)
     }
@@ -547,8 +711,10 @@ struct TableDesignerSheet: View {
 
     private var canReview: Bool {
         guard design.isValid else { return false }
-        if editingExisting != nil, !hasStatements(design) { return false }
-        return alteration.allowsApply(acknowledging: draft.acknowledgedDrops)
+        if editingExisting != nil, !hasStatements(design), !(draft.isReviewedTogether && !others.isEmpty) { return false }
+        return alteration.allowsApply(
+            acknowledging: draft.acknowledgedDrops, conversions: draft.acknowledgedConversions
+        )
     }
 
     private func splitList(_ text: String) -> [String] {

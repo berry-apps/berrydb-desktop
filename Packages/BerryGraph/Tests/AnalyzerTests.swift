@@ -69,6 +69,23 @@ struct SchemaAnalyzerTests {
         #expect(!flagged.contains("schema.hidden_fk.orders.widget_id"))
     }
 
+    /// What a diagram draws as likely, Insights reports, and nothing else.
+    @Test func hiddenForeignKeysFollowTheRuleOfTheDiagram() {
+        var g = SchemaGraph()
+        func text(_ table: String, _ name: String) -> GraphNode {
+            GraphNode(id: "col:\(table).\(name)", kind: .column, name: name, attrs: ["primaryKey": "false", "type": "text"])
+        }
+        withColumns(table("categories"), [column("categories", "id", pk: true)], into: &g)
+        withColumns(table("addresses"), [column("addresses", "id", pk: true)], into: &g)
+        withColumns(table("products"), [
+            column("products", "id", pk: true), column("products", "category_id"), column("products", "billing_address_id"),
+            text("products", "address_id"),
+        ], into: &g)
+        let found = SchemaAnalyzer.analyze(g).filter { $0.id.contains("hidden_fk") }
+        #expect(found.allSatisfy { $0.targetNode == "tbl:products" })
+        #expect(found.count == 2 && ids(found) == ["schema.hidden_fk.products.category_id", "schema.hidden_fk.products.billing_address_id"])
+    }
+
     /// `hiddenForeignKeys` once checked "already constrained?" with a scan of
     /// every edge per `_id` column, O(tables × edges), where every sibling
     /// rule goes through `SchemaGraph`'s adjacency maps. The test compares

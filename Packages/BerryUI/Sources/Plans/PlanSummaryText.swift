@@ -63,6 +63,9 @@ struct PlanSummaryText: Equatable {
         case .findsRows(let search):
             headline = Self.search(search, text)
             if let range = search.range { notes = [text("Searching by \(range) can still cover many rows.")] }
+        case .readsDocuments(let reads):
+            headline = MongoStageText.headline(reads, text)
+            notes = MongoStageText.notes(reads, text)
         case .standsOut(let standout):
             let words = PlanStandoutText(standout, text)
             headline = words.headline
@@ -96,10 +99,6 @@ struct PlanSummaryText: Equatable {
             case .leavesOutFunctions: text("The cost leaves out the work of the functions that the statement calls.")
             }
             notes.append(note)
-        }
-        if let index = summary.suggestedIndex {
-            let columns = index.columns.joined(separator: ", ")
-            advice = text("\(engine) suggests an index on \(index.table) (\(columns)). Each index makes writing a little slower.")
         }
         if let column = summary.advice?.column {
             advice = text("Fine for a small table. For a large one, an index on \(column) can avoid it.")

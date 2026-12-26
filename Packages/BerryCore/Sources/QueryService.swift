@@ -65,6 +65,13 @@ public enum QueryService {
     /// what became of it. It also takes that the caller keeps no more rows. A
     /// connection that can then ends the statement on the server, if it is a
     /// single query; any other one is read to its end.
+    ///
+    /// `parameters` has the values of the places `StatementParameters` finds
+    /// in `sql`. They go to the session's own connection apart from the text,
+    /// which is what is approved and recorded, and never into the history.
+    ///
+    /// `history` takes the entry in place of the installed sink, for a
+    /// caller that makes one entry of several runs.
     public static func execute(
         _ sql: String,
         on session: Session,
@@ -74,15 +81,31 @@ public enum QueryService {
         isBackground: Bool = false,
         countingRows: Bool = false,
         run: StatementRun? = nil,
+        parameters: [TypedParameter] = [],
+        history: (any QueryHistorySink)? = nil,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let effectiveSQL = applyAutoLimitIfNeeded(
             sql, dialect: session.dialect, driver: session.config.driver, limit: autoLimit
         )
+        let bound: StatementParameters.Bound?
+        do {
+            bound = parameters.isEmpty
+                ? nil : try StatementParameters.bind(effectiveSQL, to: parameters, driver: session.config.driver)
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: error) }
+        }
         return instrumented(
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
-            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil, run: run
+            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil, run: run,
+            bound: bound, history: history
         ) {
+            if let bound {
+                guard let connection = session.connection as? any ParameterBinding else {
+                    return AsyncThrowingStream { $0.finish(throwing: StatementParameters.Refusal.engine) }
+                }
+                return connection.execute(bound.sql, binding: bound.values, in: session.requiredDatabase)
+            }
             if countingRows, let counting = session.connection as? any AffectedRowCounting {
                 return counting.executeCountingRows(effectiveSQL, in: session.requiredDatabase)
             }
@@ -92,7 +115,7 @@ public enum QueryService {
 
     /// The policy the session's statements are confirmed under.
     public static func policy(for session: Session) -> ProtectionPolicy {
-        ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: confirmsDataDeletion)
+        ProtectionPolicy(session.protection, softDeletionConfirms: confirmsDataDeletion)
     }
 
     /// What `authorize` asks for these statements, so that a screen showing
@@ -108,13 +131,19 @@ public enum QueryService {
     /// One approval for a run of statements, asked through `presenter`,
     /// the installed prompter unless a caller passes its own. Nil when
     /// refused.
+    ///
+    /// `batchRepeats` has the counts after `GO` of the batches that
+    /// `statements` came from, whose statements are listed as often as they
+    /// run. See `WriteRequest.repeatedBatch`.
     public static func authorize(
-        _ statements: [String], on session: Session, presenter: (any WritePrompter)? = writePrompter
+        _ statements: [String], batchRepeats: [Int] = [], on session: Session,
+        presenter: (any WritePrompter)? = writePrompter
     ) async -> WriteAuthorization? {
-        await ProtectionGate.authorize(
-            .sqlStatements(statements, target: WriteTarget(session: session)),
-            policy: policy(for: session), presenter: presenter
-        )
+        let target = WriteTarget(session: session)
+        let request: WriteRequest = batchRepeats.isEmpty
+            ? .sqlStatements(statements, target: target)
+            : .repeatedBatch(statements, counts: batchRepeats, target: target)
+        return await ProtectionGate.authorize(request, policy: policy(for: session), presenter: presenter)
     }
 
     /// One approval for creating an account with its grants. See
@@ -148,7 +177,7 @@ public enum QueryService {
     ) async -> WriteAuthorization? {
         let policy = policy(for: session)
         var estimate: WriteEstimate?
-        if let file, policy.isProduction {
+        if let file, policy.asksBeforeScripts {
             estimate = .script(await SQLScriptPrescan.estimate(of: file, driver: session.config.driver))
         }
         return await ProtectionGate.authorize(
@@ -163,14 +192,20 @@ public enum QueryService {
     /// when the session's policy asks before such an import. Throws when that
     /// shows the import cannot run, as a lost connection does.
     static func authorizeRowImport(
-        from file: CSVImporter.SourceFile?, rowCount: Int, into table: TableRef, on session: Session,
-        presenter: (any WritePrompter)?
+        from file: CSVImporter.SourceFile?, rowCount: Int, into table: TableRef, mode: CSVImporter.Mode = .add,
+        on session: Session, presenter: (any WritePrompter)?
     ) async throws -> WriteAuthorization? {
         let session = session.requiring(database: table.catalog)
         let policy = policy(for: session)
         let tableName = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
+        if mode != .add {
+            let rows = try await Self.estimate(of: mode, rowCount: rowCount, table, named: tableName, on: session, policy: policy)
+            return await ProtectionGate.authorize(
+                rows, from: file, policy: policy, target: WriteTarget(session: session), presenter: presenter
+            )
+        }
         var estimate: WriteEstimate?
-        if policy.isProduction {
+        if policy.asksBeforeScripts {
             estimate = .rowImport(RowImportEstimate(
                 table: tableName, rowCount: rowCount, tableContents: try await contents(of: table, on: session)
             ))
@@ -184,31 +219,76 @@ public enum QueryService {
         )
     }
 
+    /// What an import that changes rows does, read as far as the question
+    /// about it needs. What a replacement removes is read wherever deletions
+    /// are asked about.
+    private static func estimate(
+        of mode: CSVImporter.Mode, rowCount: Int, _ table: TableRef, named name: String, on session: Session,
+        policy: ProtectionPolicy
+    ) async throws -> RowImportEstimate {
+        if case .create = mode {
+            return RowImportEstimate(table: name, rowCount: rowCount, tableContents: .empty, mode: mode)
+        }
+        guard mode == .replace, policy.protection.confirmation != .never else {
+            let found: RowImportEstimate.TableContents = policy.asksBeforeScripts ? try await contents(of: table, on: session) : .unknown
+            return RowImportEstimate(table: name, rowCount: rowCount, tableContents: found, mode: mode)
+        }
+        let present = try await count(of: table, on: session)
+        var dependents: [DependentTable]?
+        do {
+            dependents = present == 0 ? [] : try await SchemaCatalog(session: session).dependents(of: table)
+        } catch DriverError.queryFailed, DriverError.unsupported {
+            dependents = nil
+        }
+        return RowImportEstimate(
+            table: name, rowCount: rowCount, tableContents: present.map { $0 == 0 ? .empty : .holdsRows } ?? .unknown,
+            mode: mode, removal: .init(rowCount: present, dependents: dependents)
+        )
+    }
+
+    /// The rows of `table`, counted as `contents(of:on:)` looks for one. Nil
+    /// when the server refuses to.
+    private static func count(of table: TableRef, on session: Session) async throws -> Int? {
+        var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
+        options.joinsOnly = true
+        do {
+            return try await TransactionScope.run(on: session, options: options) { runner -> (Int, TransactionScope.End) in
+                (try await runner.number("SELECT COUNT(*) FROM \(session.dialect.qualifiedName(of: table))"), .commit)
+            }.value
+        } catch DriverError.queryFailed {
+            return nil
+        }
+    }
+
     /// Whether `table` holds a row, from a read of at most one. The read runs
     /// on the session's own connection, which sees what its open transaction
     /// wrote, and behind a savepoint there: on PostgreSQL a refused read
     /// would otherwise end that transaction (checked on a server by
     /// `PostgresTransactionScopeTests`).
     static func contents(of table: TableRef, on session: Session) async throws -> RowImportEstimate.TableContents {
-        let session = session.requiring(database: table.catalog)
-        let sql = session.dialect.selectAll(from: table, limit: nil)
-        // Without the limit the read would return the whole table.
-        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, driver: session.config.driver, limit: 1) != sql
-        else { return .unknown }
-        var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
-        options.joinsOnly = true
         do {
-            let holdsRows = try await TransactionScope.run(on: session, options: options) { _ -> (Bool, TransactionScope.End) in
-                var found = false
-                for try await event in execute(sql, on: session, autoLimit: 1, recordHistory: false) {
-                    if case .rows(let rows) = event, !rows.isEmpty { found = true }
-                }
-                return (found, .commit)
-            }.value
-            return holdsRows ? .holdsRows : .empty
+            return try await holdsRows(table, on: session).map { $0 ? .holdsRows : .empty } ?? .unknown
         } catch DriverError.queryFailed {
             return .unknown
         }
+    }
+
+    /// As `contents(of:on:)`, and throws what the server refuses the read for.
+    /// Nil where the read would return the whole table.
+    static func holdsRows(_ table: TableRef, on session: Session) async throws -> Bool? {
+        let session = session.requiring(database: table.catalog)
+        let sql = session.dialect.selectAll(from: table, limit: nil)
+        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, driver: session.config.driver, limit: 1) != sql
+        else { return nil }
+        var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
+        options.joinsOnly = true
+        return try await TransactionScope.run(on: session, options: options) { _ -> (Bool, TransactionScope.End) in
+            var found = false
+            for try await event in execute(sql, on: session, autoLimit: 1, recordHistory: false) {
+                if case .rows(let rows) = event, !rows.isEmpty { found = true }
+            }
+            return (found, .commit)
+        }.value
     }
 
  /// SELECT an entire table for the grid with optional filter/sort
@@ -293,6 +373,8 @@ public enum QueryService {
         isBackground: Bool = false,
         tracksSessionState: Bool = true,
         run: StatementRun? = nil,
+        bound: StatementParameters.Bound? = nil,
+        history: (any QueryHistorySink)? = nil,
         check: (@Sendable () async throws -> Void)? = nil,
         makeInner: @escaping @Sendable () -> AsyncThrowingStream<ResultEvent, Error>
     ) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -340,14 +422,17 @@ public enum QueryService {
                     } ?? .unknown
                     run.database.withLock { $0 = database }
                     guard shouldRecord else { return }
-                    historySink?.record(ExecutedStatement(
+                    (history ?? historySink)?.record(ExecutedStatement(
                         profileID: profileID,
                         sql: SQLSecretRedactor.redact(sql, driver: driver),
                         startedAt: startedAt,
                         duration: took ?? clock.now - began,
                         status: status,
                         rowCount: sawRows ? rowCount : nil,
-                        errorMessage: error.map { SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver) },
+                        errorMessage: error.map {
+                            let message = SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver)
+                            return bound?.masked(message) ?? message
+                        },
                         database: database.name,
                         sessionID: sessionID,
                         transaction: transaction
@@ -365,7 +450,7 @@ public enum QueryService {
                     let isOpen = tracker.openTransactionOrigin(for: sessionID) != nil
                     let isSavedByServer = succeeded && !isUndone && session.dialect.transactions.savesSchemaChange(sql)
                     if isUndone || before.isOpen && (!isOpen || isSavedByServer) {
-                        historySink?.transactionEnded(sessionID: sessionID, isSaved: !isUndone)
+                        (history ?? historySink)?.transactionEnded(sessionID: sessionID, isSaved: !isUndone)
                     }
                     // A change behind the ROLLBACK is not undone by it.
                     if isUndone { return SchemaStatement.changes(in: sql, driver: driver).isEmpty ? .undone : nil }
@@ -400,8 +485,14 @@ public enum QueryService {
                     return
                 }
 
+                if let refusal = readOnlyRefusal(of: sql, on: session) {
+                    continuation.finish(throwing: DriverError.refusedReadOnly(refusal))
+                    return
+                }
+
                 // The run can be stopped before this task starts, or while
                 // the question is open.
+                var asked = policy(for: session)
                 guard await isApproved(approvalSQL, on: session, authorization: authorization), !Task.isCancelled else {
                     report(run.cancellation())
                     continuation.finish(throwing: DriverError.cancelled)
@@ -430,6 +521,16 @@ public enum QueryService {
                 }
                 do {
                     try await check?()
+                    // The mode may have been turned on while this waited.
+                    if let refusal = readOnlyRefusal(of: sql, on: session) { throw DriverError.refusedReadOnly(refusal) }
+                    // And so may a stricter level, for which it was not asked.
+                    while case let now = policy(for: session), !now.isMet(by: asked) {
+                        asked = now
+                        guard await isApproved(approvalSQL, on: session, authorization: authorization), !Task.isCancelled else {
+                            report(run.cancellation())
+                            throw DriverError.cancelled
+                        }
+                    }
                     // Sent for a reader that is gone, the statement would be
                     // cancelled on the server, which on PostgreSQL aborts
                     // the user's transaction.
@@ -491,7 +592,8 @@ public enum QueryService {
                     }
                     report(status, transaction: settleTransaction(succeeded: true))
                     finish()
-                } catch let error as DriverError {
+                } catch let sent as DriverError {
+                    let error = bound?.translated(sent) ?? sent
                     if case .cancelled = error {
                         report(run.cancellation())
                     } else {
@@ -525,6 +627,10 @@ public enum QueryService {
         }
     }
 
+    private static func readOnlyRefusal(of sql: String, on session: Session) -> ReadOnlyRefusal? {
+        session.protection.isReadOnly ? ReadOnlyMode.refusal(of: sql, driver: session.config.driver) : nil
+    }
+
     /// True when `sql` needs no prompt, is covered by `authorization`, or
     /// is approved now on its own.
     private static func isApproved(_ sql: String, on session: Session, authorization: WriteAuthorization?) async -> Bool {
@@ -533,12 +639,12 @@ public enum QueryService {
         let operations = DangerGuard.classify(sql, driver: target.driver)
         let level = ProtectionGate.level(for: [operations], policy: policy, target: target)
         if level == .safe { return true }
-        if let authorization, authorization.covers(sql, sessionID: session.id, policy: policy, level: level) {
+        if let authorization, authorization.covers(sql, operations: operations, sessionID: session.id, policy: policy) {
             return true
         }
         let prompt = WritePrompt(
             level: level, operations: operations, scriptName: nil, byteCount: nil,
-            target: target, isProduction: policy.isProduction
+            target: target, protection: policy.protection
         )
         return await ProtectionGate.approves(prompt, policy: policy, presenter: writePrompter)
     }

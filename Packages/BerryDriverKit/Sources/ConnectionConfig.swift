@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// TLS behaviour for network drivers.
 public enum TLSMode: String, Sendable, CaseIterable, Codable {
@@ -120,7 +121,9 @@ public struct ConnectionConfig: Sendable {
     public let host: String?
     public let port: Int?
     public let username: String?
-    public let password: String?
+    /// See `changePassword(to:)`.
+    public var password: String? { livePassword.withLock { $0 } }
+    private var livePassword: LivePassword
     public let database: String?
     public let tlsMode: TLSMode
     /// Custom CA certificate (PEM) used to verify the server when `tlsMode`
@@ -162,6 +165,12 @@ public struct ConnectionConfig: Sendable {
     /// DB asks for the value of its connection string unchanged
     /// (https://learn.microsoft.com/en-us/azure/cosmos-db/mongodb/connect-account#driver-requirements).
     public let mongoAppName: String?
+    /// The database that holds the account of a MongoDB connection
+    /// (`authSource`), `database` being the one it works in. Nil takes
+    /// `database`, else "admin", as a connection string without `authSource`
+    /// does
+    /// (https://www.mongodb.com/docs/manual/reference/connection-string-options/#mongodb-urioption-urioption.authSource).
+    public let mongoAuthDatabase: String?
 
     /// Elasticsearch only — a real auth-mode field, not another
  /// `password`-reuse hack like Qdrant's API key:
@@ -175,9 +184,12 @@ public struct ConnectionConfig: Sendable {
     /// parameter and shows it in `pg_stat_activity`
     /// (https://www.postgresql.org/docs/current/runtime-config-logging.html#GUC-APPLICATION-NAME),
     /// SQL Server as the program name, and MongoDB as the client's
-    /// application name when `mongoAppName` is nil.
+    /// application name when `mongoAppName` is nil. The MySQL driver puts it
+    /// in a comment before each statement, except `mainApplicationName`.
     /// Nil leaves the driver's default. Other drivers ignore it.
     public let applicationName: String?
+    /// The name of the connection the user's own statements run on.
+    public static let mainApplicationName = "BerryDB"
     /// True when `host`/`port` are the local end of an SSH tunnel (set by
     /// `replacingEndpoint`). A driver that learns other addresses from the
     /// server, such as a Mongo secondary naming its primary, must not dial
@@ -208,6 +220,11 @@ public struct ConnectionConfig: Sendable {
     /// match when a DNS server name is set; once one does and the drivers
     /// depend on it, the TCP port is enough and this socket can go.
     public let tunnelSocketPath: String?
+    /// Every statement on the connection must run in a mode where the server
+    /// refuses writes, on the engines of `DriverID.enforcesReadOnlyMode`. A
+    /// driver that cannot set the mode does not connect. Kept by every copy
+    /// of the configuration, so a side connection and a reconnect have it too.
+    public var isReadOnly: Bool
 
     public init(
         driver: DriverID,
@@ -231,12 +248,14 @@ public struct ConnectionConfig: Sendable {
         mongoReplicaSet: String? = nil,
         mongoAuthMechanism: String? = nil,
         mongoAppName: String? = nil,
+        mongoAuthDatabase: String? = nil,
         elasticsearchAPIKey: String? = nil,
         applicationName: String? = nil,
         throughSSHTunnel: Bool = false,
         tlsServerName: String? = nil,
         tunnelTargetPort: Int? = nil,
-        tunnelSocketPath: String? = nil
+        tunnelSocketPath: String? = nil,
+        isReadOnly: Bool = false
     ) {
         self.driver = driver
         self.name = name
@@ -244,7 +263,7 @@ public struct ConnectionConfig: Sendable {
         self.host = host
         self.port = port
         self.username = username
-        self.password = password
+        self.livePassword = LivePassword(initialState: password)
         self.database = database
         self.tlsMode = tlsMode
         // An empty path is no CA file. The drivers would otherwise load
@@ -262,12 +281,14 @@ public struct ConnectionConfig: Sendable {
         self.mongoReplicaSet = mongoReplicaSet
         self.mongoAuthMechanism = mongoAuthMechanism
         self.mongoAppName = mongoAppName
+        self.mongoAuthDatabase = mongoAuthDatabase
         self.elasticsearchAPIKey = elasticsearchAPIKey
         self.applicationName = applicationName
         self.throughSSHTunnel = throughSSHTunnel
         self.tlsServerName = tlsServerName
         self.tunnelTargetPort = tunnelTargetPort
         self.tunnelSocketPath = tunnelSocketPath
+        self.isReadOnly = isReadOnly
     }
 
     /// The name the server certificate is checked against: the profile's own
@@ -322,6 +343,22 @@ public struct ConnectionConfig: Sendable {
         }
     }
 
+    private typealias LivePassword = OSAllocatedUnfairLock<String?>
+
+    /// Gives this configuration and everything that was copied from it the
+    /// password its account has from now on. What an open connection opens
+    /// later signs in with it: another one beside it, one that cancels a
+    /// statement, a client tool.
+    public func changePassword(to password: String) {
+        livePassword.withLock { $0 = password }
+    }
+
+    private func sharingPassword(of other: ConnectionConfig) -> ConnectionConfig {
+        var copy = self
+        copy.livePassword = other.livePassword
+        return copy
+    }
+
     /// Copy of this config whose connection the server lists under `name`.
     public func withApplicationName(_ name: String) -> ConnectionConfig {
         ConnectionConfig(
@@ -334,10 +371,11 @@ public struct ConnectionConfig: Sendable {
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
             mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
+            mongoAuthDatabase: mongoAuthDatabase,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
-            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath
-        )
+            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
+        ).sharingPassword(of: self)
     }
 
     /// Copy of this config that opens `database`, every other setting kept.
@@ -352,10 +390,11 @@ public struct ConnectionConfig: Sendable {
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
             mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
+            mongoAuthDatabase: mongoAuthDatabase,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
-            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath
-        )
+            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
+        ).sharingPassword(of: self)
     }
 
     public static func sqlite(path: String, name: String? = nil) -> ConnectionConfig {
@@ -534,11 +573,12 @@ public struct ConnectionConfig: Sendable {
             awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
+            mongoAuthDatabase: mongoAuthDatabase,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
             throughSSHTunnel: true,
             tlsServerName: tlsServerName ?? (self.host?.isEmpty == false ? self.host : nil),
             tunnelTargetPort: throughSSHTunnel ? tunnelTargetPort : self.port,
-            tunnelSocketPath: socketPath
-        )
+            tunnelSocketPath: socketPath, isReadOnly: isReadOnly
+        ).sharingPassword(of: self)
     }
 }

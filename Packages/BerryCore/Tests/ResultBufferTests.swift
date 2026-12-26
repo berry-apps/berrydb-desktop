@@ -12,6 +12,11 @@ import Testing
 struct ResultBufferTests {
     private static let columns = [ColumnMeta(name: "a", declaredType: "N")]
 
+    @MainActor
+    private final class Clock {
+        var time = Date(timeIntervalSince1970: 1_000)
+    }
+
     private func stream(
         columns: [ColumnMeta]? = Self.columns, rows: [[BerryValue]], resumeAt: Int? = nil,
         duration: Duration = .milliseconds(10), capacity: Double? = nil, error: DriverError? = nil
@@ -38,6 +43,33 @@ struct ResultBufferTests {
         buffer.consume(stream(rows: rows, resumeAt: resumeAt, capacity: capacity))
         await buffer.waitUntilFinished()
         return buffer
+    }
+
+    /// The time belongs to the statement, and each change of the rows can be
+    /// told from the version.
+    @Test func theRowsSayWhenTheyWereRead() async {
+        let clock = Clock()
+        let buffer = ResultBuffer(now: { clock.time })
+        buffer.consume(stream(rows: [[.int(1)]], resumeAt: 1))
+        #expect(buffer.readAt == nil)
+        await buffer.waitUntilFinished()
+        #expect(buffer.readAt == Date(timeIntervalSince1970: 1_000))
+
+        clock.time = Date(timeIntervalSince1970: 2_000)
+        var version = buffer.version
+        buffer.append(stream(rows: [[.int(2)]], resumeAt: 2))
+        await buffer.waitUntilFinished()
+        #expect(buffer.version > version)
+        version = buffer.version
+        buffer.merge(changed: [0: [.int(9)]], removed: [], added: [])
+        #expect(buffer.version > version)
+        version = buffer.version
+        #expect(buffer.readAt == Date(timeIntervalSince1970: 1_000))
+
+        buffer.refresh(stream(rows: [[.int(3)]])) {}
+        await buffer.waitUntilFinished()
+        #expect(buffer.version > version)
+        #expect(buffer.readAt == Date(timeIntervalSince1970: 2_000))
     }
 
     @Test func appendKeepsExistingRows() async {
@@ -239,6 +271,33 @@ struct ResultBufferTests {
 
         #expect(buffer.rows == [[.int(1)], [.int(30)], [.int(4)]])
         #expect(buffer.columns == Self.columns)
+    }
+
+    /// A save reads its rows again, which can be in another time zone than
+    /// the others were read in.
+    @Test func theTimeZoneOfASavedRowIsKnown() async {
+        func read(in zones: Set<String>) -> AsyncThrowingStream<ResultEvent, Error> {
+            var stats = QueryStats(rowsAffected: nil, duration: .zero)
+            stats.timestampZones = zones
+            let end = stats
+            return AsyncThrowingStream { continuation in
+                continuation.yield(.columns(Self.columns))
+                continuation.yield(.rows([[.int(1)]]))
+                continuation.yield(.complete(end))
+                continuation.finish()
+            }
+        }
+        let buffer = ResultBuffer()
+        buffer.consume(read(in: ["Europe/Berlin"]))
+        await buffer.waitUntilFinished()
+        buffer.merge(changed: [0: [.int(2)]], removed: [], added: [], readIn: ["Europe/Berlin"])
+        #expect(buffer.timestampZones == ["Europe/Berlin"])
+        buffer.merge(changed: [0: [.int(3)]], removed: [], added: [], readIn: ["Asia/Tokyo"])
+        #expect(buffer.timestampZones == ["Europe/Berlin", "Asia/Tokyo"])
+
+        buffer.refresh(read(in: ["Asia/Tokyo"])) {}
+        await buffer.waitUntilFinished()
+        #expect(buffer.timestampZones == ["Asia/Tokyo"])
     }
 
     /// A new row was added below the loaded ones. The rest of the table holds

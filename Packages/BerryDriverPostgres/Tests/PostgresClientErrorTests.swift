@@ -83,7 +83,7 @@ struct PostgresServerErrorTests {
     }
 
     /// The code is also that of a function that does not exist.
-    @Test(arguments: [("getTypeBinaryOutputInfo", true), ("array_send", true), ("ParseFuncOrColumn", false)])
+    @Test(arguments: [("getTypeBinaryOutputInfo", true), ("array_send", true), ("get_range_io_data", true), ("ParseFuncOrColumn", false)])
     func aTypeWithoutABinaryFormIsToldFromAMissingFunction(routine: String, needsTextCast: Bool) {
         guard case .queryFailed(_, nil, let fields?) = error([.sqlState: "42883", .routine: routine, .message: "m"]) else {
             Issue.record("mapped otherwise")
@@ -383,5 +383,24 @@ struct PostgresClientErrorLiveTests {
         #expect(message == "PostgreSQL client error: tooManyParameters")
         #expect(debugText(in: message).isEmpty, "\(message)")
         #expect(try await drain(readOnly.executeReadOnly("SELECT 1", timeout: .seconds(30))) == [[.int(1)]])
+    }
+}
+
+@Suite("Postgres password forms")
+struct PostgresPasswordFormsTests {
+    /// `==` would take the two spellings of a letter for one.
+    private func bytes(_ password: String?) -> [[UInt8]?] {
+        PostgresDriverConnection.passwordForms(password).map { form in form.map { Array($0.utf8) } }
+    }
+
+    @Test(arguments: ["", "secret", "m\u{1EAD}t kh\u{1EA9}u", "bell\u{7}"])
+    func aPasswordIsSentOnceWhenItHasOneForm(password: String) {
+        #expect(bytes(password) == [Array(password.utf8)])
+        #expect(bytes(nil) == [nil])
+    }
+
+    @Test(arguments: [("a\u{2163}", "aIV"), ("no\u{A0}break", "no break"), ("ma\u{302}\u{323}t", "m\u{1EAD}t")])
+    func theFormThatSCRAMTakesComesFirst(typed: String, prepared: String) {
+        #expect(bytes(typed) == [Array(prepared.utf8), Array(typed.utf8)])
     }
 }

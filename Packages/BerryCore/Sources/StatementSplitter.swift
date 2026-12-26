@@ -15,12 +15,18 @@ public enum StatementSplitter {
         public let sql: String
         /// Range in the original script (UTF-16 offsets, matching NSText*).
         public let range: NSRange
+        /// How often its batch runs, by the count after `GO`. For a run the
+        /// statement is there once for each time.
+        public internal(set) var repeats = 1
     }
 
     /// The statements of `script`. With no `driver`, by the rules the
     /// engines without a script format of their own share.
-    public static func split(_ script: String, driver: DriverID? = nil) throws -> [Statement] {
-        try Reading(script, driver: driver).allStatements()
+    /// - Parameter listsRounds: false for a text that is only read. A
+    ///   repeated statement is there once then, since 10,000 rounds are too
+    ///   much to list after each pause in typing.
+    public static func split(_ script: String, driver: DriverID? = nil, listsRounds: Bool = true) throws -> [Statement] {
+        try Reading(script, driver: driver, listsRounds: listsRounds).allStatements()
     }
 
     /// The statements of the part of `script` in `selection`. The part is
@@ -41,7 +47,10 @@ public enum StatementSplitter {
             }
         }
         return try reading.allStatements().map {
-            Statement(sql: $0.sql, range: NSRange(location: selection.location + $0.range.location, length: $0.range.length))
+            Statement(
+                sql: $0.sql, range: NSRange(location: selection.location + $0.range.location, length: $0.range.length),
+                repeats: $0.repeats
+            )
         }
     }
 
@@ -49,16 +58,33 @@ public enum StatementSplitter {
     /// the cursor when it sits between statements. Throws when the cursor is
     /// past the place up to which the script can be cut. Statements that a
     /// run sends together, because one needs a variable of another, are taken
-    /// one by one here.
+    /// one by one here, and one of a repeated batch runs once.
     public static func statement(at utf16Cursor: Int, in script: String, driver: DriverID? = nil) throws -> Statement? {
-        let reading = Reading(script, driver: driver, isForCaret: true)
-        if let refusal = reading.refusal {
-            let end = min(reading.statements.last?.range.upperBound ?? 0, utf16Cursor)
-            let passed = (script as NSString).substring(with: NSRange(location: end, length: utf16Cursor - end))
-            let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";"))
-            if reading.statements.isEmpty || !passed.trimmingCharacters(in: separators).isEmpty { throw refusal }
+        try CaretStatements(script, driver: driver).statement(at: utf16Cursor)
+    }
+
+    /// The statements of a script that a cursor can stand in, for a cursor
+    /// that moves while the script stays the same.
+    public struct CaretStatements: Sendable {
+        private let script: String
+        private let reading: Reading
+
+        public init(_ script: String, driver: DriverID?) {
+            self.script = script
+            reading = Reading(script, driver: driver, isForCaret: true, listsRounds: false)
         }
-        return statement(at: utf16Cursor, among: reading.statements)
+
+        /// See `StatementSplitter.statement(at:in:driver:)`.
+        public func statement(at utf16Cursor: Int) throws -> Statement? {
+            if let refusal = reading.refusal {
+                let end = min(reading.statements.last?.range.upperBound ?? 0, utf16Cursor)
+                let passed = (script as NSString).substring(with: NSRange(location: end, length: utf16Cursor - end))
+                let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";"))
+                if reading.statements.isEmpty || !passed.trimmingCharacters(in: separators).isEmpty { throw refusal }
+            }
+            let found = StatementSplitter.statement(at: utf16Cursor, among: reading.statements)
+            return found.map { Statement(sql: $0.sql, range: $0.range) }
+        }
     }
 
     /// The statement being typed at the cursor, for completion: inside the
@@ -105,14 +131,14 @@ public enum StatementSplitter {
         private(set) var hasReadOtherDelimiter: Bool
 
         init(
-            _ script: String, driver: DriverID?, isForCaret: Bool = false, firstLine: Int = 1,
-            delimiter: [UInt8] = [UInt8(ascii: ";")]
+            _ script: String, driver: DriverID?, isForCaret: Bool = false, listsRounds: Bool = true,
+            firstLine: Int = 1, delimiter: [UInt8] = [UInt8(ascii: ";")]
         ) {
             let bytes = Data(script.utf8)
             func read(backslashEscapes: Bool) -> (Reading, endsInsideString: Bool) {
                 var splitter = SQLScriptSplitter(
-                    editorText: syntax(for: driver), isForCaret: isForCaret, backslashEscapes: backslashEscapes,
-                    delimiter: delimiter, firstLine: firstLine
+                    editorText: syntax(for: driver), isForCaret: isForCaret, listsRounds: listsRounds,
+                    backslashEscapes: backslashEscapes, delimiter: delimiter, firstLine: firstLine
                 )
                 var found: [SQLStreamStatement] = []
                 var refusal: SQLStreamError?
@@ -189,7 +215,13 @@ public enum StatementSplitter {
                 position = end
                 return utf16Position
             }
+            // The rounds of a batch stand in the same place.
+            var repeated: [Int: Statement] = [:]
             for statement in read {
+                if let known = repeated[statement.byteOffset] {
+                    statements.append(known)
+                    continue
+                }
                 var range = sourceRange(of: statement)
                 var sql = statement.commentOffset == nil ? statement.sql : String(decoding: bytes[range], as: UTF8.self)
                 if let last = bytes[range].last, last >= 0x80 {
@@ -199,7 +231,9 @@ public enum StatementSplitter {
                 }
                 let start = advance(to: range.lowerBound)
                 let end = advance(to: range.upperBound)
-                statements.append(Statement(sql: sql, range: NSRange(location: start, length: end - start)))
+                let found = Statement(sql: sql, range: NSRange(location: start, length: end - start), repeats: statement.repeats)
+                if statement.repeats > 1 { repeated[statement.byteOffset] = found }
+                statements.append(found)
             }
             return statements
         }

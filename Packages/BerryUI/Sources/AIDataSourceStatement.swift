@@ -55,6 +55,16 @@ enum AIDataSourceStatement {
         }
     }
 
+    /// Whether the read-only mode of `session` refuses `sql`.
+    static func isRefused(_ sql: String, on session: DataSourceSession) -> Bool {
+        guard session.protection.isReadOnly else { return false }
+        return switch try? resolve(sql, kind: session.kind) {
+        case .write?: true
+        case .read(let query)?: ReadOnlyMode.refusal(of: DataSourceWriteGate.operations(for: query, on: session)) != nil
+        case .empty?, nil: false
+        }
+    }
+
     /// Runs `sql`. `card` is the answer of the approval card the statement
     /// got, which the gate is asked through; a write the gate does not
     /// approve fails with `notApprovedMessage` and nothing is written.
@@ -118,7 +128,64 @@ enum AIDataSourceStatement {
         return .write(changeSets, collection: collection, reportsAsBatch: changeSets.count != 1)
     }
 
-    /// Streams the result and keeps the first ten documents as the sample.
+    /// What the model is told about the answer to a read.
+    struct ReadSummary {
+        private static let sampleLimit = 10
+
+        /// Whether the answer has points, and those came without vectors.
+        private let hasPoints: Bool
+        private let leavesOutVectors: Bool
+        private var sample: [BerryDocument] = []
+        private var count = 0
+        private var stats: DataSourceStats?
+
+        init(of query: DataSourceQuery) {
+            switch query {
+            case .qdrantSearch(_, let vector, _, _, _): (hasPoints, leavesOutVectors) = (true, !vector.loadsVectors)
+            case .qdrantScroll(_, _, _, let withVectors): (hasPoints, leavesOutVectors) = (true, !withVectors)
+            default: (hasPoints, leavesOutVectors) = (false, false)
+            }
+        }
+
+        mutating func add(_ event: DataSourceEvent) {
+            switch event {
+            case .items(let documents):
+                count += documents.count
+                let shown = documents.prefix(Self.sampleLimit - sample.count)
+                sample += hasPoints ? shown.map(AIDataSourceStatement.withReadableID) : Array(shown)
+            case .complete(let complete):
+                stats = complete
+            }
+        }
+
+        var payload: [String: Any] {
+            var payload: [String: Any] = [
+                "executed": true, "result_count": count, "sample": sample.map { ["document": "\($0)"] },
+            ]
+            if let aggregations = stats?.aggregations { payload["aggregations"] = aggregations }
+            if stats?.isCutShort == true { payload["more_available"] = true }
+            if let missing = stats?.missing { payload["incomplete"] = missing.localizedDescription }
+            // A point without `vector` would look like one that has none.
+            if leavesOutVectors, count > 0 {
+                payload["note"] = "The vectors of these points were left out. Add \"with_vector\": true to the script to read them."
+            }
+            return payload
+        }
+    }
+
+    /// `point` with a number in the upper half of the ids as text. As the
+    /// document has it, it is negative and the id of no point; a script takes
+    /// the text.
+    private static func withReadableID(_ point: BerryDocument) -> BerryDocument {
+        guard case .object(let fields) = point else { return point }
+        return .object(fields.map { name, value in (name, name == "id" ? readableID(value) : value) })
+    }
+
+    private static func readableID(_ id: BerryDocument) -> BerryDocument {
+        guard case .int(let number) = id, number < 0, let point = PointID(id) else { return id }
+        return .string(point.text)
+    }
+
     @MainActor
     private static func read(
         _ query: DataSourceQuery, on session: DataSourceSession, lease: AIExecutionLease, card: AIApprovalCardPrompter
@@ -127,15 +194,13 @@ enum AIDataSourceStatement {
         guard let stream = await DataSourceWriteGate.stream(query, on: session, presenter: card) else {
             return .failed(notApprovedMessage)
         }
-        var count = 0
-        var docs: [[String: String]] = []
-        for try await doc in stream {
+        var summary = ReadSummary(of: query)
+        for try await event in stream {
             guard lease.isValid else { return .denied }
-            if count < 10 { docs.append(["document": "\(doc)"]) }
-            count += 1
+            summary.add(event)
         }
         guard lease.isValid else { return .denied }
-        return .payload(["executed": true, "result_count": count, "sample": docs])
+        return .payload(summary.payload)
     }
 
     /// One approval for every change of the statement, so `insertMany`
@@ -161,7 +226,12 @@ enum AIDataSourceStatement {
         }
         guard lease.isValid else { return .denied }
         onRefreshSchema()
-        if !reportsAsBatch, let lastResult {
+        if !reportsAsBatch, var lastResult {
+            if session.kind == .vector {
+                lastResult = DataSourceWriteResult(
+                    affectedCount: lastResult.affectedCount, insertedID: lastResult.insertedID.map(readableID)
+                )
+            }
             return .payload(["executed": true, "type": "write", "collection": collection, "result": "\(lastResult)"])
         }
         return .payload(["executed": true, "type": "writeMany", "count": count])

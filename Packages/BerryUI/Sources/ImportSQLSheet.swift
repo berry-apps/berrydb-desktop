@@ -72,6 +72,7 @@ public struct ImportSQLSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Label(L("Import SQL File"), systemImage: "arrow.down.doc").font(.headline)
+                if let label = session.protection.label { EnvironmentBadge(label: label) }
                 Spacer()
             }
             .padding(12)
@@ -136,6 +137,7 @@ public struct ImportSQLSheet: View {
                 Button(isFinished ? L("Done") : L("Import"), action: isFinished ? onDismiss : startImport)
                     .buttonStyle(.borderedProminent)
                     .disabled(selectedFileURL == nil || isRunning)
+                    .startsWrite()
             }
             .padding(12)
         }
@@ -256,7 +258,7 @@ public struct ImportSQLSheet: View {
 
     private func pickFile() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "sql")].compactMap(\.self)
+        panel.allowedContentTypes = [UTType(filenameExtension: "sql"), .gzip].compactMap(\.self)
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -375,6 +377,11 @@ public struct ImportSQLSheet: View {
                 localized: "This backup is not complete: its last line is missing. It may have been cut off. Nothing was run.",
                 bundle: bundle
             )
+        case .damaged:
+            String(
+                localized: "This backup is not as it was written: it was damaged, cut off or edited. An edited one runs as a plain script once the lines that start with “-- BerryDB” are removed. Nothing was run.",
+                bundle: bundle
+            )
         }
     }
 
@@ -389,7 +396,7 @@ public struct ImportSQLSheet: View {
             )
         case .batchCount(let count, let line):
             String(
-                localized: "Line \(line): GO \(count) runs a batch \(count) times, which this app does not do. Repeat the batch in the file, or run it with sqlcmd.",
+                localized: "Line \(line): GO \(count) cannot be run. A batch can be repeated up to 10,000 times if it is shorter than 1 MB, and all its rounds together can have at most 1,000,000 statements.",
                 bundle: bundle
             )
         case .batchSeparatorLine(let line):
@@ -473,6 +480,9 @@ public struct ImportSQLSheet: View {
     ) async throws {
         do {
             try BackupFileHeader.check(fileURL, for: session.config.driver)
+            try await BackupCheck.beforeRestore(fileURL)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let refusal as BackupFileError {
             throw refusal
         } catch {
@@ -520,15 +530,6 @@ public struct ImportSQLSheet: View {
 
         let file = fileURL.lastPathComponent
         running.start(.runningImport(of: file, isUndone: importOptions.wrapInTransaction && session.undoesAll)) { work in
-            if let inspection = try? DumpInspector.inspect(url: fileURL), inspection.format == .gzippedSQL {
-                await MainActor.run {
-                    errorMessage = L("Gzip-compressed SQL files (.sql.gz) must be decompressed before importing.")
-                    isRunning = false
-                    isFinished = true
-                }
-                return
-            }
-
             if importOptions.useCLIIfAvailable, let (cliExe, exeURL) = cliClient,
                !BackupFileHeader.isUnsafeForClient(fileURL, of: session.config.driver) {
                 work.item = .runningClient(cliExe.binaryName, file: file)

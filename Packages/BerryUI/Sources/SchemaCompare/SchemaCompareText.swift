@@ -192,11 +192,11 @@ enum SchemaCompareText {
         ]
         switch engine {
         case .postgres:
-            limits.append(L("On PostgreSQL also not compared: the policies of row security, MATCH FULL of foreign keys, and NULLS NOT DISTINCT of a unique index that belongs to no constraint."))
+            limits.append(L("On PostgreSQL also not compared: the policies of row security, and MATCH FULL of foreign keys."))
         case .mysql, .mariadb:
             limits.append(L("On \(Self.engine(engine)) also not compared: the definer and the algorithm of a view, and columns left out of system versioning."))
         case .sqlserver:
-            limits.append(L("On SQL Server also not compared: masked, encrypted and sparse columns, the period of a temporal table, NOT FOR REPLICATION, IGNORE_DUP_KEY, the names of default constraints, and synonyms."))
+            limits.append(L("On SQL Server also not compared: masked, encrypted and sparse columns, the period of a temporal table, NOT FOR REPLICATION, the names of default constraints, and synonyms."))
         case .sqlite: break
         }
         switch engine {
@@ -263,7 +263,7 @@ enum SchemaCompareText {
             switch part {
             case .primaryKey: L("Primary key")
             case .unique: L("Unique constraint")
-            case .check: L("Check")
+            case .check: L("Check constraint")
             default: L("Constraint")
             }
         }
@@ -323,6 +323,7 @@ enum SchemaCompareText {
             if let method = index.method { text += " USING \(method)" }
             if let included = index.included, !included.isEmpty { text += " INCLUDE (\(included.joined(separator: ", ")))" }
             if let filter = index.filter { text += " WHERE \(filter)" }
+            if let properties = index.properties { text += " \(properties.joined(separator: ", "))" }
             // Disabled, invisible, ignored or never finished.
             if index.isValid == false { text += " NOT USED" }
             return text

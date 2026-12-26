@@ -179,6 +179,27 @@ struct QdrantHTTPClientTests {
         try await client.setPayload(collection: "docs", id: "p1", payload: ["city": "Saigon"])
     }
 
+    /// Set and removed in one request, which names no vector.
+    @Test func changePayloadBuildsExpectedBody() async throws {
+        let host = "qdrant-\(UUID().uuidString)".lowercased()
+        let client = try makeClient(host: host) { request in
+            #expect(request.url?.path == "/collections/docs/points/batch")
+            let body = try! JSONSerialization.jsonObject(with: QdrantStubURLProtocol.bodies(for: request.url!.host!).last!) as! [String: Any]
+            let operations = body["operations"] as! [[String: Any]]
+            #expect(operations.count == 2)
+            let set = operations.first?["set_payload"] as? [String: Any]
+            #expect((set?["payload"] as? [String: Any])?["city"] as? String == "Saigon")
+            #expect(set?["points"] as? [String] == ["p1"])
+            let removed = operations.last?["delete_payload"] as? [String: Any]
+            #expect(removed?["keys"] as? [String] == ["tag", "\"a b\""])
+            #expect(removed?["points"] as? [String] == ["p1"])
+            return (stubResponse(request.url!, status: 200), stubJSONData(["result": [], "status": "ok"]))
+        }
+        try await client.changePoint(
+            collection: "docs", id: "p1", vector: nil, removedVectors: [], payload: ["city": "Saigon"], removedPayload: ["tag", "a b"]
+        )
+    }
+
     @Test func deleteByIDsBuildsPointsArray() async throws {
         let host = "qdrant-\(UUID().uuidString)".lowercased()
         let client = try makeClient(host: host) { request in

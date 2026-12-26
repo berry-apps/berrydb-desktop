@@ -144,9 +144,14 @@ struct DesignEditDiffTests {
 
     @Test(arguments: sqlEngines)
     func typeChangeIsBlockedNotWarned(driver: DriverID) {
-        #expect(blockedReasons(driver) { $0.columns[2].type = "varchar(9)" } == [.typeChanged])
-        #expect(blockedReasons(driver) { $0.columns[2].isNullable = false } == [.nullabilityChanged])
-        #expect(blockedReasons(driver) { $0.columns[2].defaultValue = "'x'" } == [.defaultChanged])
+        // The other engines have statements for these, and need the whole
+        // definition of the column, which `original` does not hold.
+        let hasNoStatement = driver == .sqlite || driver == .libsql
+        #expect(blockedReasons(driver) { $0.columns[2].type = "varchar(9)" } == [hasNoStatement ? .typeChanged : .columnUnreadable])
+        #expect(blockedReasons(driver) { $0.columns[2].isNullable = false }
+            == [hasNoStatement ? .nullabilityChanged : .columnUnreadable])
+        #expect(blockedReasons(driver) { $0.columns[2].defaultValue = "'x'" }
+            == [hasNoStatement ? .defaultChanged : .columnUnreadable])
         #expect(blockedReasons(driver) { $0.columns[2].isPrimaryKey = true } == [.primaryKeyChanged])
         #expect(plan(driver) { $0.columns[2].defaultValue = " " } == SchemaChangePlan())
     }
@@ -177,16 +182,18 @@ struct DesignEditDiffTests {
     @Test(arguments: sqlEngines)
     func schemaChangeOnExistingTableIsBlocked(driver: DriverID) {
         #expect(blockedReasons(driver) { $0.database = "archive" } == [.tableMoved])
-        #expect(blockedReasons(driver) { $0.name = "orders2" } == [.tableMoved])
+        #expect(blockedReasons(driver) { $0.name = " " } == [.tableMoved])
     }
 
     @Test(arguments: sqlEngines)
     func foreignKeyRedefinitionIsBlocked(driver: DriverID) {
-        #expect(blockedReasons(driver) { $0.foreignKeys[0].referencedTable = "people" } == [.foreignKeyChanged])
-        #expect(blockedReasons(driver) { $0.foreignKeys[0].referencedColumn = "code" } == [.foreignKeyChanged])
-        #expect(blockedReasons(driver) { $0.foreignKeys[0].column = "code" } == [.foreignKeyChanged])
-        #expect(blockedReasons(driver) { $0.foreignKeys[0].onDelete = .cascade } == [.foreignKeyChanged])
-        #expect(blockedReasons(driver) { $0.foreignKeys[0].onUpdate = .setNull } == [.foreignKeyChanged])
+        // The other engines need the name of the key, which this one lacks.
+        let reason: BlockedEdit.Reason = driver == .sqlite || driver == .libsql ? .foreignKeyChanged : .foreignKeyUnread
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].referencedTable = "people" } == [reason])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].referencedColumn = "code" } == [reason])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].column = "code" } == [reason])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].onDelete = .cascade } == [reason])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].onUpdate = .setNull } == [reason])
     }
 
     /// A key read with the name of its own schema and one that leaves it out
@@ -202,7 +209,8 @@ struct DesignEditDiffTests {
 
     @Test(arguments: sqlEngines)
     func droppedForeignKeyIsBlocked(driver: DriverID) {
-        #expect(blockedReasons(driver) { $0.foreignKeys = [] } == [.foreignKeyRemoved])
+        let reason: BlockedEdit.Reason = driver == .sqlite || driver == .libsql ? .foreignKeyRemoved : .foreignKeyUnread
+        #expect(blockedReasons(driver) { $0.foreignKeys = [] } == [reason])
     }
 
     @Test(arguments: [DriverID.sqlite, .libsql])
@@ -216,6 +224,39 @@ struct DesignEditDiffTests {
     @Test(arguments: [DriverID.sqlite, .libsql])
     func sqliteIndexRenameIsBlocked(driver: DriverID) {
         #expect(blockedReasons(driver) { $0.indexes[0].name = "idx_b" } == [.indexRenamed])
+    }
+
+    /// A partial index, for example. Its name and its removal are safe.
+    @Test(arguments: sqlEngines)
+    func anIndexWithMoreThanItsColumnsIsNotBuiltAgain(driver: DriverID) {
+        var table = original
+        table.indexes[0].extras = ["WHERE (a > 1)"]
+        func plan(_ edit: (inout TableDesign) -> Void) -> SchemaChangePlan {
+            var edited = table
+            edit(&edited)
+            return DesignEditDiff.plan(original: table, edited: edited, driver: driver)
+        }
+        #expect(plan { $0.indexes[0].isUnique = true } == SchemaChangePlan(blocked: [
+            BlockedEdit(subject: .index(table.indexes[0].id), name: "idx_a", reason: .indexHas(["WHERE (a > 1)"])),
+        ]))
+        #expect(plan { $0.indexes = [] }.blocked.isEmpty)
+        #expect(plan { $0.columns[1].name = "client_id" }.blocked.isEmpty)
+        table.indexes[0].extras = nil
+        #expect(plan { $0.indexes[0].isUnique = true }.blocked.map(\.reason) == [.indexHas([])])
+    }
+
+    @Test func onlyAnOrdinaryIndexIsPlain() {
+        let plain = TableRules.Index(name: "i", method: "btree", isUnique: true, parts: [.init("a"), .init("b")])
+        #expect(plain.extras() == [])
+        var others = [plain, plain, plain, plain, plain, plain]
+        others[0].method = "gin"
+        others[1].filter = "(a > 1)"
+        others[2].included = ["c"]
+        others[3].parts[1].options = "DESC"
+        others[4].properties = ["NULLS NOT DISTINCT"]
+        others[5].unknown = ["filter"]
+        #expect(others.map { $0.extras() } == [["gin"], ["WHERE (a > 1)"], ["INCLUDE (c)"], ["DESC"], ["NULLS NOT DISTINCT"], nil])
+        #expect(plain.extras(and: ["COMMENT 'x'"]) == ["COMMENT 'x'"])
     }
 
     /// Rows added to the form and not filled in used to be left out of the
@@ -283,32 +324,149 @@ struct DesignEditDiffTests {
         ])
     }
 
-    /// PostgreSQL drops both with the column; the other engines need the
-    /// constraint's name first.
-    @Test func removingAColumnWithItsKeyAndIndex() {
-        func remove(_ design: inout TableDesign) {
-            design.columns.remove(at: 1)
-            design.foreignKeys = []
-            design.indexes = []
-        }
-        #expect(plan(.postgres, remove) == SchemaChangePlan(
-            changes: [.dropColumn(Self.table, ColumnSpec(name: "customer_id", type: "int"))]
-        ))
-        #expect(plan(.sqlserver, remove).blocked.map(\.reason) == [.foreignKeyRemoved])
-    }
-
-    /// Both pairs could be one constraint, which would go as a whole.
-    @Test func aKeyThatMayHaveMoreColumnsStaysBlocked() {
+    /// The key goes first, by its name. PostgreSQL drops the index with the
+    /// column.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])
+    func removingAColumnWithItsKeyAndIndex(driver: DriverID) {
         var table = original
-        table.indexes = []
-        table.foreignKeys.append(ForeignKeyDesign(
-            column: "code", referencedSchema: "crm", referencedTable: "customers", referencedColumn: "code"
-        ))
+        table.foreignKeys[0].constraintName = "fk"
         var edited = table
         edited.columns.remove(at: 1)
-        edited.foreignKeys.remove(at: 0)
-        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .postgres).blocked.map(\.reason)
-            == [.foreignKeyRemoved])
+        edited.foreignKeys = []
+        edited.indexes = []
+        var changes: [SchemaChange] = [.dropForeignKey(Self.table, ForeignKeySpec(table.foreignKeys[0]))]
+        if driver != .postgres {
+            changes.append(.dropIndex(Self.table, IndexSpec(name: "idx_a", columns: ["customer_id", "code"])))
+        }
+        changes.append(.dropColumn(Self.table, ColumnSpec(name: "customer_id", type: "int")))
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: driver) == SchemaChangePlan(changes: changes))
+    }
+
+    /// `code` is only in the condition of an index and in a check.
+    @Test(arguments: sqlEngines)
+    func whatGoesWithARemovedColumnIsNamed(driver: DriverID) throws {
+        var table = original
+        table.indexes = [IndexDesign(name: "one_active", columns: ["customer_id"], isUnique: true)]
+        table.dependents = [
+            ColumnDependent(column: "code", kind: .uniqueIndex, name: "one_active", isCertain: false),
+            ColumnDependent(column: "code", kind: .constraint, name: "short", isCertain: false, columns: ["code"]),
+            ColumnDependent(column: "code", kind: .constraint, name: "pair", isCertain: false, columns: ["customer_id", "code"]),
+            ColumnDependent(column: "customer_id", kind: .constraint, name: "pair", isCertain: false, columns: ["customer_id", "code"]),
+        ]
+        var edited = table
+        edited.columns.remove(at: 2)
+        let plan = DesignEditDiff.plan(original: table, edited: edited, driver: driver)
+        #expect(plan.blocked.isEmpty)
+        let uses = try #require(plan.columnUses.first)
+        #expect(plan.columnUses.count == 1 && uses.table == Self.table && uses.column == "code")
+        #expect(uses.dependents?.map(\.name) == ["one_active", "short", "pair"])
+        let removed = uses.dependents?.filter { $0.outcome == .removed }.map(\.name)
+        let expected: [String] = switch driver {
+        case .postgres: ["one_active", "short", "pair"]
+        case .mysql: ["short"]
+        default: []
+        }
+        #expect(removed == expected)
+        #expect(uses.dependents?.allSatisfy { $0.outcome != nil } == true)
+        let change = try #require(plan.changes.first)
+        #expect(plan.risks(of: change) == [.dataLoss(column: "code"), .columnUsed(uses)])
+        // Another edit says nothing about it.
+        edited = table
+        edited.columns[2].name = "sku"
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: driver).columnUses.isEmpty)
+    }
+
+    /// MariaDB drops a check with the last of its columns, which one ALTER
+    /// TABLE can do, and one that is written at a column with that column.
+    @Test func aCheckOnMariaDBGoesWithTheLastOfItsColumns() throws {
+        var table = original
+        table.foreignKeys = []
+        table.indexes = []
+        let all = ["customer_id", "code"]
+        table.dependents = [
+            ColumnDependent(column: "customer_id", kind: .constraint, name: "pair", isCertain: false, columns: all),
+            ColumnDependent(column: "code", kind: .constraint, name: "pair", isCertain: false, columns: all),
+            ColumnDependent(column: "customer_id", kind: .constraint, name: "code", isCertain: false, columns: all, owners: ["code"]),
+            ColumnDependent(column: "code", kind: .constraint, name: "code", outcome: .removed, columns: all, owners: ["code"]),
+            ColumnDependent(column: "code", kind: .constraint, name: "hidden", isCertain: false),
+        ]
+        func uses(removing names: [String]) -> [String: [String]] {
+            var edited = table
+            edited.columns.removeAll { names.contains($0.name) }
+            let plan = DesignEditDiff.plan(original: table, edited: edited, driver: .mysql)
+            #expect(plan.blocked.isEmpty)
+            var said: [String: [String]] = [:]
+            for use in plan.columnUses {
+                said[use.column] = (use.dependents ?? []).map { found in
+                    let outcome = found.outcome.map { "\($0)" } ?? "open"
+                    return "\(found.name) \(outcome)\(found.losesRule ? "" : ", no loss")"
+                }
+            }
+            return said
+        }
+        #expect(uses(removing: ["customer_id"]) == ["customer_id": ["pair refused", "code refused"]])
+        #expect(uses(removing: ["code"]) == ["code": ["pair refused", "code removed", "hidden unsettled"]])
+        #expect(uses(removing: all) == [
+            "customer_id": ["pair removed, no loss", "code removed, no loss"],
+            "code": ["pair removed, no loss", "code removed, no loss", "hidden unsettled"],
+        ])
+    }
+
+    /// What a statement or a refusal of the plan names is not named again.
+    @Test func whatThePlanRemovesItselfIsNotNamedAgain() {
+        var table = original
+        var twice = ColumnDesign(name: "twice", type: "int")
+        twice.definition = ColumnDefinition(name: "twice", type: "int", isNullable: true)
+        twice.definition?.obstacle = .generated
+        table.columns.append(twice)
+        table.dependents = [
+            ColumnDependent(column: "code", kind: .index, name: "idx_a", outcome: .removed),
+            ColumnDependent(column: "code", kind: .generatedColumn, name: "twice", outcome: .refused),
+        ]
+        var edited = table
+        edited.columns.remove(at: 2)
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .postgres).columnUses.first?.dependents?.map(\.name) == ["twice"])
+        edited.columns.removeAll { $0.name == "twice" }
+        edited.indexes = []
+        let postgres = DesignEditDiff.plan(original: table, edited: edited, driver: .postgres)
+        #expect(postgres.columnUses.first?.dependents?.map(\.name) == ["idx_a"])
+        let dropped = postgres.changes.compactMap { change -> String? in
+            if case .dropColumn(_, let column) = change { column.name } else { nil }
+        }
+        #expect(dropped == ["twice", "code"])
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .sqlserver).columnUses.isEmpty)
+    }
+
+    /// Its index has the name of the one that the edit removes.
+    @Test func theIndexOfAPartitionIsNamedBesideThatOfTheTable() {
+        var table = original
+        var local = ColumnDependent(column: "code", kind: .index, name: "idx_a", outcome: .removed)
+        local.table = "sales.orders_2026"
+        table.dependents = [ColumnDependent(column: "code", kind: .index, name: "idx_a", outcome: .removed), local]
+        var edited = table
+        edited.columns.remove(at: 2)
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .postgres).columnUses.first?.dependents == [local])
+    }
+
+    @Test func dependentsThatWereNotReadAreSaidToBeUnknown() {
+        var table = original
+        table.dependents = nil
+        table.indexes = []
+        var edited = table
+        edited.columns.remove(at: 2)
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .postgres).columnUses
+            == [RemovedColumnUses(table: Self.table, column: "code", dependents: nil)])
+    }
+
+    /// A check added since would go unnamed. A view does not go at all.
+    @Test func aCheckAddedMeanwhileIsAChangedTable() {
+        var before = original, after = original
+        after.dependents = [ColumnDependent(column: "code", kind: .other, name: "view v", outcome: .refused)]
+        #expect(before.hasSameDefinition(as: after))
+        after.dependents?.append(ColumnDependent(column: "code", kind: .constraint, name: "short", outcome: .removed))
+        #expect(!before.hasSameDefinition(as: after))
+        before.dependents = after.dependents
+        #expect(before.hasSameDefinition(as: after))
     }
 
     // MARK: Inverses
@@ -319,6 +477,7 @@ struct DesignEditDiffTests {
         .addColumn(table, ColumnSpec(name: "a", type: "int")),
         .dropColumn(table, ColumnSpec(name: "a", type: "int")),
         .renameColumn(table, from: "a", to: "b"),
+        .renameTable(table, to: "b"),
         .createIndex(table, IndexSpec(name: "i", columns: ["a"])),
         .dropIndex(table, IndexSpec(name: "i", columns: ["a"])),
         .renameIndex(table, from: "i", to: "j"),
@@ -328,7 +487,9 @@ struct DesignEditDiffTests {
     func everySchemaChangeHasInverse(change: SchemaChange) {
         #expect(change.inverse != change)
         #expect(change.inverse.inverse == change)
-        #expect(change.inverse.table == change.table)
+        // A renamed table is found by the name it has by then.
+        let isRenamed = if case .renameTable = change { true } else { false }
+        #expect((change.inverse.table == change.table) == !isRenamed)
     }
 
     // MARK: On a real SQLite database

@@ -27,6 +27,7 @@ public struct PlanSummary: Sendable, Equatable {
         /// Of a plan with numbers, which tell more than the kinds of its
         /// steps.
         case standsOut(PlanStandout)
+        case readsDocuments(DocumentReads)
     }
 
     /// A whole read that starts over for each row of another one, which costs
@@ -79,12 +80,6 @@ public struct PlanSummary: Sendable, Equatable {
         public var column: String
     }
 
-    /// An index that the server suggests, with its columns in order.
-    public struct SuggestedIndex: Sendable, Equatable {
-        public var table: String
-        public var columns: [String]
-    }
-
     /// What the server warns about, or what its numbers leave out.
     public enum Caution: Sendable, Equatable {
         case convertsValues
@@ -108,13 +103,7 @@ public struct PlanSummary: Sendable, Equatable {
     /// Whether the cost is without the work of writing the rows.
     public var leavesOutWrites = false
     public var advice: Advice?
-    public var suggestedIndex: SuggestedIndex?
     public var cautions: [Caution] = []
-
-    /// False for a plan that is cheap as a whole.
-    var isWorthALook: Bool {
-        if case .standsOut(let standout) = finding { standout.finding != .small } else { false }
-    }
 
     /// Whether the heaviest step is worth pointing at.
     public var marksHeaviest: Bool {

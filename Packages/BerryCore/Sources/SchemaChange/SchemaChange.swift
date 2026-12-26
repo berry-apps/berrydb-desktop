@@ -8,15 +8,20 @@ public struct ColumnSpec: Sendable, Hashable {
     /// Raw SQL default fragment, or nil.
     public var defaultValue: String?
     public var isPrimaryKey: Bool
+    /// What the server said about the column when it was read; nil for a new
+    /// one.
+    public var definition: ColumnDefinition?
 
     public init(
-        name: String, type: String, isNullable: Bool = true, defaultValue: String? = nil, isPrimaryKey: Bool = false
+        name: String, type: String, isNullable: Bool = true, defaultValue: String? = nil, isPrimaryKey: Bool = false,
+        definition: ColumnDefinition? = nil
     ) {
         self.name = name
         self.type = type
         self.isNullable = isNullable
         self.defaultValue = defaultValue
         self.isPrimaryKey = isPrimaryKey
+        self.definition = definition
     }
 }
 
@@ -33,31 +38,43 @@ public struct IndexSpec: Sendable, Hashable {
     }
 }
 
-/// A foreign key of one column as a schema change describes it.
+/// A foreign key as a schema change describes it.
 public struct ForeignKeySpec: Sendable, Hashable {
-    /// Nil when the name is not known, as for a key read by an introspector,
-    /// or when the server is to choose one.
+    /// Nil when the name is not known or when the server is to choose one.
     public var constraintName: String?
-    public var column: String
+    /// In the key's own order.
+    public var pairs: [ForeignKeyDesign.Pair]
     /// Nil means the schema of the table that holds the key.
     public var referencedSchema: String?
     public var referencedTable: String
-    public var referencedColumn: String
     /// Nil when the key was read from a table and its action was not.
     public var onDelete: ForeignKeyAction?
     public var onUpdate: ForeignKeyAction?
+    /// As in `ForeignKeyConstraint`.
+    public var match: String?
+    public var attributes: String?
 
+    /// A key of one column.
     public init(
         constraintName: String? = nil, column: String, referencedSchema: String? = nil, referencedTable: String,
         referencedColumn: String, onDelete: ForeignKeyAction? = .noAction, onUpdate: ForeignKeyAction? = .noAction
     ) {
         self.constraintName = constraintName
-        self.column = column
+        pairs = [.init(column: column, referencedColumn: referencedColumn)]
         self.referencedSchema = referencedSchema
         self.referencedTable = referencedTable
-        self.referencedColumn = referencedColumn
         self.onDelete = onDelete
         self.onUpdate = onUpdate
+    }
+
+    init(_ key: ForeignKeyDesign) {
+        self.init(
+            constraintName: key.constraintName, column: "", referencedSchema: key.referencedSchema,
+            referencedTable: key.referencedTable, referencedColumn: "", onDelete: key.onDelete, onUpdate: key.onUpdate
+        )
+        pairs = key.pairs
+        match = key.match
+        attributes = key.attributes
     }
 }
 
@@ -82,9 +99,14 @@ public enum SchemaChange: Sendable, Hashable {
     /// The inverse of `createTable`, for undoing it in a design that has not
     /// been applied. The table designers never plan it.
     case dropTable(TableRef, TableSpec)
+    case renameTable(TableRef, to: String)
     case addColumn(TableRef, ColumnSpec)
     case dropColumn(TableRef, ColumnSpec)
     case renameColumn(TableRef, from: String, to: String)
+    /// Another type, NULL rule or default, and on MySQL and MariaDB another
+    /// name with it, since one ALTER TABLE cannot rename a column and change
+    /// it under the new name.
+    case alterColumn(TableRef, from: ColumnSpec, to: ColumnSpec)
     case createIndex(TableRef, IndexSpec)
     case dropIndex(TableRef, IndexSpec)
     case renameIndex(TableRef, from: String, to: String)
@@ -93,8 +115,9 @@ public enum SchemaChange: Sendable, Hashable {
 
     public var table: TableRef {
         switch self {
-        case .createTable(let table, _), .dropTable(let table, _),
+        case .createTable(let table, _), .dropTable(let table, _), .renameTable(let table, _),
              .addColumn(let table, _), .dropColumn(let table, _), .renameColumn(let table, _, _),
+             .alterColumn(let table, _, _),
              .createIndex(let table, _), .dropIndex(let table, _), .renameIndex(let table, _, _),
              .addForeignKey(let table, _), .dropForeignKey(let table, _):
             table
@@ -108,9 +131,11 @@ public enum SchemaChange: Sendable, Hashable {
         switch self {
         case .createTable(let table, let spec): .dropTable(table, spec)
         case .dropTable(let table, let spec): .createTable(table, spec)
+        case .renameTable(let table, let name): .renameTable(TableRef(database: table.database, name: name), to: table.name)
         case .addColumn(let table, let column): .dropColumn(table, column)
         case .dropColumn(let table, let column): .addColumn(table, column)
         case .renameColumn(let table, let from, let to): .renameColumn(table, from: to, to: from)
+        case .alterColumn(let table, let from, let to): .alterColumn(table, from: to, to: from)
         case .createIndex(let table, let index): .dropIndex(table, index)
         case .dropIndex(let table, let index): .createIndex(table, index)
         case .renameIndex(let table, let from, let to): .renameIndex(table, from: to, to: from)
@@ -120,10 +145,60 @@ public enum SchemaChange: Sendable, Hashable {
     }
 }
 
+extension SchemaChange {
+    /// A key to add, by the names its tables and columns have after a
+    /// statement that makes `changes`; any other change as it is. MySQL swaps
+    /// two names in one statement, so the columns are looked up by the names
+    /// they have before it.
+    func renamed(by changes: [SchemaChange]) -> SchemaChange {
+        guard case .addForeignKey(var table, var key) = self else { return self }
+        let pairs = key.pairs
+        for change in changes {
+            let isParent = change.table == TableRef(database: key.referencedSchema ?? table.database, name: key.referencedTable)
+            let isOwn = change.table == table
+            let names: (from: String, to: String)
+            switch change {
+            case .renameTable(_, let name):
+                if isParent { key.referencedTable = name }
+                if isOwn { table = TableRef(database: table.database, name: name) }
+                continue
+            case .renameColumn(_, let from, let to): names = (from, to)
+            case .alterColumn(_, let from, let to): names = (from.name, to.name)
+            default: continue
+            }
+            for (place, pair) in pairs.enumerated() {
+                if isOwn, pair.column == names.from { key.pairs[place].column = names.to }
+                if isParent, pair.referencedColumn == names.from { key.pairs[place].referencedColumn = names.to }
+            }
+        }
+        return .addForeignKey(table, key)
+    }
+}
+
 /// What a statement can cost beyond the change it makes.
 public enum ChangeRisk: Sendable, Hashable {
     /// The values of the column are deleted with it.
     case dataLoss(column: String)
+    /// Other objects use the removed column: some go with it, and some keep
+    /// the server from removing it.
+    case columnUsed(RemovedColumnUses)
+    /// The values of the column are converted to another type, or to one
+    /// that is not NULL.
+    case valuesConverted(column: String)
+    /// The server stores another value for one that the column cannot hold,
+    /// instead of refusing it.
+    case valuesReplaced(column: String)
+    /// Every value is kept, and the server writes the whole table again.
+    case tableRewritten
+    /// PostgreSQL: the sequence that numbers a widened column is not widened
+    /// with it, and can end where the old type did
+    /// (https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-SERIAL).
+    case sequenceKept(column: String)
+    /// Views, routines and applications can still use the old name.
+    case tableRenamed
+    /// The old key is gone before the new one is there, and stays gone when
+    /// the server refuses the new one.
+    case foreignKeyGap
     /// An existing index is dropped and built again.
     case indexRebuild
     /// The statement is one of several that the engine does not undo

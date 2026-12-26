@@ -75,6 +75,18 @@ struct SchemaComparisonServerTests {
         return "ALTER TABLE \(schema).orders ALTER INDEX orders_total \(word == "IGNORED" ? "IGNORED" : "INVISIBLE")"
     }
 
+    /// What a unique index can say of the rows it takes, where the server has
+    /// something: NULLS NOT DISTINCT came with PostgreSQL 15.
+    private func uniqueness(_ driver: DriverID, on session: Session) async throws -> (clause: String, property: String)? {
+        if driver == .sqlserver { return (" WITH (IGNORE_DUP_KEY = ON)", "IGNORE_DUP_KEY = ON") }
+        guard driver == .postgres else { return nil }
+        var version = 0
+        for try await event in session.connection.execute("SELECT current_setting('server_version_num')") {
+            if case .rows(let rows) = event, case .text(let text)? = rows.first?.first { version = Int(text) ?? 0 }
+        }
+        return version >= 150_000 ? (" NULLS NOT DISTINCT", "NULLS NOT DISTINCT") : nil
+    }
+
     @Test(arguments: comparisonServers)
     func twoSchemasFromOneScriptAreEqualUntilOneChanges(server: TestServer) async throws {
         DriverRegistry.register(PostgresDriver.self)
@@ -135,6 +147,19 @@ struct SchemaComparisonServerTests {
             #expect(names == ["big", "buyer", "orders"], "\(names)")
             #expect(changed.entries.first { $0.id.name == "buyer" }?.definition?.columnsAdded == ["note"])
             #expect(changed.entries.first { $0.id.name == "orders" }?.rules.flatMap(\.facts).map(\.name) == ["unique"])
+
+            if let unique = try await uniqueness(driver, on: session) {
+                func remake(_ schema: String, _ clause: String) -> [String] {
+                    [
+                        isPostgres ? "DROP INDEX \(schema).orders_total" : "DROP INDEX orders_total ON \(schema).orders",
+                        "CREATE UNIQUE INDEX orders_total ON \(schema).orders (total)\(clause)",
+                    ]
+                }
+                try await exec(remake(Self.schemas[0], "") + remake(other, unique.clause))
+                let remade = try await compare()
+                let facts = remade.entries.first { $0.id.name == "orders" }?.rules.flatMap(\.facts) ?? []
+                #expect(facts.map(\.name) == ["properties"] && facts.first?.after == unique.property, "\(facts)")
+            }
         } catch {
             Issue.record(error)
         }

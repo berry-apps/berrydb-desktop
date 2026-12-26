@@ -61,6 +61,59 @@ struct SQLServerFilterTests {
         }
     }
 
+    /// The server has no time zone of a session: a `datetimeoffset` brings
+    /// its own. The date order of the session is not that of the texts.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func timesAreShownCopiedAndFilteredAsTheyAre(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        let manager = ConnectionManager()
+        let session = try await manager.open(GridFilterCheck.config(.sqlserver, server))
+        let table = TableRef(name: "berry_times_\(String(UUID().uuidString.prefix(8)).lowercased())")
+        let types = ["at": "datetimeoffset", "wall": "datetime2", "old": "datetime"]
+        let shown = ["at": "2024-03-04T00:30:00.1234567+07:00", "wall": "2024-03-04T10:00:00.1234567", "old": "2024-03-04T10:00:00.123"]
+        var failure: (any Error)?
+        do {
+            try await GridFilterCheck.run("SET DATEFORMAT dmy", on: session)
+            try await GridFilterCheck.run(
+                "CREATE TABLE \(table.name) (id int PRIMARY KEY, at datetimeoffset(7), wall datetime2(7), old datetime)", on: session
+            )
+            try await GridFilterCheck.run(
+                "INSERT INTO \(table.name) VALUES (1, '\(shown["at"]!)', '\(shown["wall"]!)', '\(shown["old"]!)')", on: session
+            )
+            let names = ["at", "wall", "old"]
+            let read = try await SQLServerAppTransaction.rows("SELECT at, wall, old FROM \(table.name)", on: session)
+            let row = try #require(read.first)
+            #expect(row.map(\.displayString) == names.map { shown[$0] })
+
+            var copy = ChangeSet(table: table, pkColumns: ["id"], catalogTypes: types)
+            copy.stageInsert(values: ["id": .int(2), "at": row[0], "wall": row[1], "old": row[2]])
+            try await copy.apply(on: session)
+            for name in names {
+                let input = ColumnInput(catalogType: types[name]!, driver: .sqlserver, isNullable: true)
+                let filter = FilterBuilder.whereClause(
+                    [FilterBuilder.Condition(column: name, value: shown[name]!)], dialect: session.dialect, inputs: [name: input]
+                )
+                let found = try await SQLServerAppTransaction.rows(
+                    "SELECT id FROM \(table.name) WHERE \(filter) ORDER BY id", on: session
+                )
+                #expect(found == [[.int(1)], [.int(2)]], "\(server.label): \(filter)")
+            }
+            // The same moment with the offset of another zone.
+            let input = ColumnInput(catalogType: "datetimeoffset", driver: .sqlserver, isNullable: true)
+            let inUTC = FilterBuilder.whereClause(
+                [FilterBuilder.Condition(column: "at", value: "2024-03-03 17:30:00.1234567")],
+                dialect: session.dialect, inputs: ["at": input]
+            )
+            let same = try await SQLServerAppTransaction.rows("SELECT id FROM \(table.name) WHERE \(inUTC)", on: session)
+            #expect(same.count == 2, "\(server.label): \(inUTC)")
+        } catch {
+            failure = error
+        }
+        try? await GridFilterCheck.run("DROP TABLE IF EXISTS \(table.name)", on: session)
+        await manager.close(session.id)
+        if let failure { throw failure }
+    }
+
     @Test(arguments: TestServer.sqlServerFamily)
     func likeFiltersMatchTheTypedText(server: TestServer) async throws {
         DriverRegistry.register(SQLServerDriver.self)

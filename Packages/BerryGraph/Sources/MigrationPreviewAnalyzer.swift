@@ -19,12 +19,16 @@ public enum MigrationPreviewAnalyzer {
     /// unchanged — so the reviewer sees only what THIS migration adds, not
     /// pre-existing schema debt. `design.name` identifies the table being
     /// edited; a design whose name doesn't match any table in `current` is
-    /// treated as a new table.
+    /// treated as a new table. `oldName` is the name of the table in
+    /// `current` when the design gives it another one. A finding is known by
+    /// the name of its table, so without it a rename would bring back every
+    /// old finding of the table as a new one.
     public static func preview(
-        current: SchemaGraph, editing design: TableDesign, dialect: DriverID
+        current: SchemaGraph, editing design: TableDesign, renamedFrom oldName: String? = nil, dialect: DriverID
     ) -> [Insight] {
-        let baseline = Set(InsightEngine.analyze(current, dialect: dialect).map(\.id))
-        let hypothetical = applying(design, to: current)
+        let before = oldName.map { renaming($0, to: design.name, in: design.database, of: current) } ?? current
+        let baseline = Set(InsightEngine.analyze(before, dialect: dialect).map(\.id))
+        let hypothetical = applying(design, to: before)
         return InsightEngine.analyze(hypothetical, dialect: dialect)
             .filter { !baseline.contains($0.id) }
     }
@@ -33,6 +37,31 @@ public enum MigrationPreviewAnalyzer {
         if insights.contains(where: { $0.severity == .critical }) { return .high }
         if insights.contains(where: { $0.severity == .warning }) { return .medium }
         return .low
+    }
+
+    /// `graph` with a table under another name, together with its columns and
+    /// indexes, whose ids hold that of the table. Unchanged when there is no
+    /// such table or the new name is taken.
+    static func renaming(_ old: String, to new: String, in database: String?, of graph: SchemaGraph) -> SchemaGraph {
+        let oldID = GraphID.node(.table, database: database, name: old)
+        let newID = GraphID.node(.table, database: database, name: new)
+        guard let table = graph.nodes[oldID], graph.nodes[newID] == nil else { return graph }
+        var renamed = [oldID: GraphNode(id: newID, kind: table.kind, name: new, database: table.database, attrs: table.attrs)]
+        for id in graph.neighbors(of: oldID, direction: .outgoing, kinds: [.hasColumn, .hasIndex]) {
+            guard let part = graph.nodes[id] else { continue }
+            let partID = GraphID.node(part.kind, database: database, name: part.name, in: new)
+            renamed[id] = GraphNode(id: partID, kind: part.kind, name: part.name, database: part.database, attrs: part.attrs)
+        }
+        var result = SchemaGraph()
+        result.reserveCapacity(nodes: graph.nodeCount, edges: graph.edgeCount)
+        for (id, node) in graph.nodes { result.addNode(renamed[id] ?? node) }
+        for edge in graph.edges {
+            result.addEdge(GraphEdge(
+                src: renamed[edge.src]?.id ?? edge.src, dst: renamed[edge.dst]?.id ?? edge.dst, kind: edge.kind,
+                weight: edge.weight, attrs: edge.attrs
+            ))
+        }
+        return result
     }
 
     /// Replaces `design.name`'s columns/indexes/foreign keys in `graph` with
@@ -82,7 +111,7 @@ public enum MigrationPreviewAnalyzer {
             }
             result.addEdge(GraphEdge(
                 src: tableID, dst: parentID, kind: .references,
-                pairs: [ColumnPair(column: fk.column, referencedColumn: fk.referencedColumn)]
+                pairs: fk.pairs.map { ColumnPair(column: $0.column, referencedColumn: $0.referencedColumn) }
             ))
         }
 

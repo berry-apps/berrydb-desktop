@@ -555,6 +555,8 @@ final class OpenStreamTransport: AITransport, @unchecked Sendable {
     struct Request {
         let threadID: String
         let text: String
+        let tools: [AIToolSpec]
+        let capabilities: AICapabilityAdvertisement?
         let context: AITurnContext?
         let resume: AIInteractionResume?
     }
@@ -599,7 +601,9 @@ final class OpenStreamTransport: AITransport, @unchecked Sendable {
         AsyncThrowingStream { continuation in
             continuation.onTermination = { [weak self] _ in self?.lock.withLock { self?.ended += 1 } }
             let script = lock.withLock { () -> [AIEvent] in
-                _requests.append(Request(threadID: threadID, text: text, context: context, resume: resume))
+                _requests.append(Request(
+                    threadID: threadID, text: text, tools: tools, capabilities: capabilities, context: context, resume: resume
+                ))
                 streams.append(continuation)
                 return scripts.isEmpty ? [] : scripts.removeFirst()
             }

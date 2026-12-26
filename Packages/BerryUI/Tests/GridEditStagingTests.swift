@@ -222,8 +222,10 @@ struct GridEditStagingTests {
         return (session, connection)
     }
 
+    /// A discard can be undone, so it reads the rows only when they do not
+    /// show what a rollback did.
     @Test(arguments: [true, false])
-    func discardReadsTheRowsOnce(afterRollback: Bool) async throws {
+    func discardReadsOnlyRowsThatAreOutOfDate(afterRollback: Bool) async throws {
         let (session, connection) = recorded()
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         let table = await openTable(on: session)
@@ -238,11 +240,24 @@ struct GridEditStagingTests {
         #expect(table.pendingCount == 1)
         let before = connection.statements.count { $0 == everyRow }
 
-        table.discardAndReload(session: session)
+        table.discard()
         await table.buffer.waitUntilFinished()
 
         #expect(table.pendingCount == 0)
-        #expect(connection.statements.count { $0 == everyRow } == before + 1)
+        #expect(connection.statements.count { $0 == everyRow } == before + (afterRollback ? 1 : 0))
+        #expect((table.staging.undoName != nil) == !afterRollback)
+    }
+
+    @Test func undoAndRedoSendNothing() async {
+        let (session, connection) = recorded()
+        let table = await openTable(on: session)
+        table.stageEdit(row: 0, column: 1, text: "two")
+        table.stageDeleteRows([0])
+        table.discard()
+        let before = connection.statements.count
+        for _ in 0..<3 { table.staging.undo() }
+        for _ in 0..<3 { table.staging.redo() }
+        #expect(connection.statements.count == before)
     }
 
     /// A ROLLBACK that waited for a save ends the transaction before the

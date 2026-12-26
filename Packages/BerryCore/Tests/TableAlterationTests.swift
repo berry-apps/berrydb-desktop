@@ -2,6 +2,7 @@ import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverSQLServer
+import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -33,16 +34,7 @@ struct TableAlterationTests {
         var edited = original
         edit(&edited)
         return try TableAlteration(original: original, edited: edited, driver: driver)
-            .statements(dialect: dialect ?? Self.dialect(of: driver))
-    }
-
-    private static func dialect(of driver: DriverID) -> any SQLDialect {
-        switch driver {
-        case .postgres: PostgresDialect()
-        case .mysql: MySQLDialect()
-        case .sqlserver: SQLServerDialect()
-        default: SQLiteDialect()
-        }
+            .statements(dialect: dialect ?? driver.testDialect)
     }
 
     @Test func addAndDropColumn() throws {
@@ -100,7 +92,9 @@ struct TableAlterationTests {
     func renameColumnEmitsNativeRenamePerEngine(driver: DriverID, expected: String) throws {
         var original = base()
         if driver != .sqlite, driver != .libsql { original.database = "sales" }
-        #expect(try statements(original, driver: driver) { $0.columns[1].name = "contact" } == [expected])
+        // SQLite looks at views and triggers only with this setting off.
+        let first = driver == .sqlite ? ["PRAGMA legacy_alter_table = OFF"] : []
+        #expect(try statements(original, driver: driver) { $0.columns[1].name = "contact" } == first + [expected])
     }
 
     @Test(arguments: [
@@ -189,7 +183,8 @@ struct TableAlterationTests {
             design.columns.remove(at: 1)
             design.indexes = []
         }
-        #expect(sqls.count == 2)
+        #expect(sqls.count == (driver == .sqlite ? 3 : 2))
+        #expect(driver != .sqlite || sqls[1] == "PRAGMA legacy_alter_table = OFF")
         #expect(sqls.first?.hasPrefix("DROP INDEX") == true)
         #expect(sqls.last?.contains("DROP COLUMN") == true)
     }
@@ -239,7 +234,7 @@ struct TableAlterationTests {
             .dropForeignKey(table, ForeignKeySpec(column: "a", referencedTable: "u", referencedColumn: "id")),
         ] {
             #expect(throws: SchemaChangeNotExpressible(change: change)) {
-                try emitter.statements(for: SchemaChangePlan(changes: [change]), dialect: Self.dialect(of: driver))
+                try emitter.statements(for: SchemaChangePlan(changes: [change]), dialect: driver.testDialect)
             }
         }
     }
@@ -252,10 +247,27 @@ struct TableAlterationTests {
         edited.columns[1].name = "contact"
 
         let sqls = try TableAlteration(original: original, edited: edited, driver: driver)
-            .statements(dialect: Self.dialect(of: driver))
+            .statements(dialect: driver.testDialect)
 
         #expect(!sqls.isEmpty)
         #expect(!sqls.contains { $0.contains("DROP") || $0.contains("ADD") })
+    }
+
+    /// Built again from its columns, the index would lose the filter.
+    @Test func aFilterAddedMeanwhileIsNoticed() async throws {
+        let connection = try await SQLiteDriver().connect(.sqlite(path: ":memory:"))
+        func run(_ sql: String) async throws { for try await _ in connection.execute(sql) {} }
+        try await run("CREATE TABLE t (a INT, b INT)")
+        try await run("CREATE INDEX i ON t (a)")
+        let before = try await TableDesign.load(TableRef(name: "t"), from: connection.introspector)
+        try await run("DROP INDEX i")
+        try await run("CREATE INDEX i ON t (a) WHERE b IS NOT NULL")
+        let after = try await TableDesign.load(TableRef(name: "t"), from: connection.introspector)
+        await connection.close()
+        #expect(!before.hasSameDefinition(as: after))
+        var edited = after
+        edited.indexes[0].columns.append("b")
+        #expect(DesignEditDiff.plan(original: after, edited: edited, driver: .sqlite).blocked.count == 1)
     }
 
     // MARK: Apply
@@ -276,7 +288,7 @@ struct TableAlterationTests {
     ) async throws {
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "recorded"),
-            connection: connection, capabilities: Capabilities(transactions: true), dialect: Self.dialect(of: driver),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: driver.testDialect,
             driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
         )
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
@@ -303,6 +315,34 @@ struct TableAlterationTests {
 
         #expect(connection.statementsWithoutProbe.count == 1)
         #expect(connection.statementsWithoutProbe.first?.hasPrefix("ALTER TABLE") == true)
+    }
+
+    /// A server that does not look at views and triggers would leave broken
+    /// ones behind without a word. The setting cannot be changed there.
+    @Test(arguments: [1, 0, nil] as [Int64?])
+    func libSQLChangesNoColumnWhileOthersAreUnchecked(legacyAlter: Int64?) async throws {
+        var replies: [RecordedConnection.Reply] = [
+            .rows("SELECT type || ' ' || name", columns: ["object"], rows: [[.text("view v")], [.text("trigger tr")]]),
+        ]
+        if let legacyAlter {
+            replies.append(.rows("PRAGMA legacy_alter_table", columns: ["legacy_alter_table"], rows: [[.int(legacyAlter)]]))
+        }
+        let connection = RecordedConnection(matching: .contains, replies: replies, tableDetail: Self.users)
+        var refused: UncheckedObjectsError?
+        do {
+            try await apply(driver: .libsql, connection: connection) { $0.columns[1].name = "contact" }
+        } catch let error as UncheckedObjectsError {
+            refused = error
+        }
+        #expect(refused == (legacyAlter == 0 ? nil : UncheckedObjectsError(objects: ["view v", "trigger tr"])))
+        let statements = connection.statementsWithoutProbe
+        #expect(statements.contains { $0.hasPrefix("ALTER TABLE") } == (legacyAlter == 0))
+        #expect(!statements.contains { $0.contains("legacy_alter_table =") })
+
+        // A new column takes nothing away.
+        let other = RecordedConnection(matching: .contains, replies: replies, tableDetail: Self.users)
+        try await apply(driver: .libsql, connection: other, addTwoColumns)
+        #expect(!other.statementsWithoutProbe.contains { $0.contains("legacy_alter_table") })
     }
 
     /// PostgreSQL undoes both, so the server's own error is enough.
@@ -345,7 +385,7 @@ struct TableAlterationTests {
             }
         }
 
-        #expect(error.edits.map(\.reason) == [.typeChanged])
+        #expect(error.edits.map(\.reason) == [.columnUnreadable])
         #expect(connection.statements.isEmpty)
     }
 }

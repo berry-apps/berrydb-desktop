@@ -5,6 +5,19 @@ import Testing
 
 @testable import BerryDriverSQLServer
 
+@Suite("Rules of a SQL Server index from its catalog row")
+struct SQLServerIndexRulesTests {
+    @Test func theOptionsOfAnIndexAreKept() {
+        var index = SQLServerCatalog.Index(object: 1, name: "i", type: 2, isUnique: true)
+        index.columns = [.init(name: "a", isDescending: false, isIncluded: false)]
+        #expect(SQLServerIntrospector.index(index).properties == nil)
+        index.options = ["IGNORE_DUP_KEY = ON"]
+        index.hasFilter = true
+        let rules = SQLServerIntrospector.index(index)
+        #expect(rules.properties == ["IGNORE_DUP_KEY = ON"] && rules.unknown == ["filter"])
+    }
+}
+
 /// Serialized and named for the same reason as `SQLServerForeignKeyConstraintTests`.
 @Suite("Rules of a table on SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
 struct SQLServerTableRulesTests {

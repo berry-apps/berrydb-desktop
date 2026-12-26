@@ -38,6 +38,26 @@ public enum PlanWeighing: Sendable, Equatable {
     }
 }
 
+extension PlanGraph {
+    /// Shares out measured times, each of which includes the steps below. The
+    /// steps in `apart` are not part of the one above, and a step without a
+    /// time has that of the steps below.
+    static func weigh(timesOf steps: [PlanStep], apart: Set<Int> = []) -> PlanWeighing {
+        var values = steps.map { $0.measured?.time ?? 0 }
+        var below = Array(repeating: 0.0, count: steps.count)
+        for step in steps.reversed() {
+            // What the clock counts is rounded.
+            values[step.id] = max(values[step.id], below[step.id])
+            if let parent = step.parent, !apart.contains(step.id) { below[parent] += values[step.id] }
+        }
+        let charges = steps.map { step -> [PlanCharge] in
+            guard let parent = step.parent, !apart.contains(step.id) else { return [] }
+            return [PlanCharge(payer: parent, amount: values[step.id])]
+        }
+        return PlanWeights(basis: .time, values: values, charges: charges).map(PlanWeighing.weighed) ?? .noNumbers
+    }
+}
+
 /// That the value of a step, which includes the steps below it, contains the
 /// value of another.
 struct PlanCharge {

@@ -19,8 +19,28 @@ struct EditorRoutineTests {
         func present(_ prompt: WritePrompt) async -> WritePromptAnswer { .approved(typed: prompt.expectedTypedName) }
     }
 
+    /// Approves, and keeps what it was asked.
+    private final class Asked: WritePrompter, @unchecked Sendable {
+        private let lock = NSLock()
+        private var kept: [WritePrompt] = []
+        var prompts: [WritePrompt] { lock.withLock { kept } }
+
+        private var refused: [ReadOnlyRefusal] = []
+        var refusals: [ReadOnlyRefusal] { lock.withLock { refused } }
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            lock.withLock { kept.append(prompt) }
+            return .approved(typed: prompt.expectedTypedName)
+        }
+
+        func explain(_ refusal: ReadOnlyRefusal, on target: WriteTarget) async {
+            lock.withLock { refused.append(refusal) }
+        }
+    }
+
     private static func session(
-        _ driver: DriverID, on connection: any DriverConnection, isProduction: Bool = false
+        _ driver: DriverID, on connection: any DriverConnection, isProduction: Bool = false, recordHistory: Bool = false,
+        protection: ConnectionProtection? = nil
     ) -> Session {
         let dialect: any SQLDialect = switch driver {
         case .mysql: MySQLDialect()
@@ -28,9 +48,10 @@ struct EditorRoutineTests {
         default: PostgresDialect()
         }
         return Session(
-            id: UUID(), profileID: nil, isProduction: isProduction, config: ConnectionConfig(driver: driver, name: "recorded"),
+            id: UUID(), profileID: recordHistory ? UUID() : nil, isProduction: isProduction, protection: protection,
+            config: ConnectionConfig(driver: driver, name: "recorded"),
             connection: connection, capabilities: Capabilities(transactions: true, explain: true), dialect: dialect,
-            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: recordHistory
         )
     }
 
@@ -53,6 +74,188 @@ struct EditorRoutineTests {
         let procedure = "CREATE PROCEDURE p AS SELECT 1; DELETE FROM t WHERE id = 1;"
         #expect(try await run(procedure, .sqlserver).sent == [procedure])
         #expect(try await run("\(procedure)\nGO\nEXEC p\ngo", .sqlserver).sent == [procedure, "EXEC p"])
+    }
+
+    /// The whole batch runs that often, and the question before says so.
+    @Test func aCountAfterGoRunsTheBatchThatOften() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Self.session(.sqlserver, on: connection, isProduction: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Script", text: "INSERT INTO t VALUES (1); INSERT INTO u VALUES (2)\nGO 3\nSELECT 1")
+        let prompter = Asked()
+        document.autoLimit = nil
+        document.run(.all, on: session, presenter: prompter)
+        try await until { await !document.isRunning }
+
+        let round = ["INSERT INTO t VALUES (1)", "INSERT INTO u VALUES (2)"]
+        #expect(connection.statements == round + round + round + ["SELECT 1"])
+        #expect(document.results.map(\.sql) == round + ["SELECT 1"])
+        #expect(document.statementCount == 7)
+        #expect(prompter.prompts.count == 1)
+        let prompt = try #require(prompter.prompts.first)
+        #expect(AlertWritePrompter.objectLines(prompt) == ["GO 3 runs its batch 3 times."])
+    }
+
+    /// One that only reads runs like any other read.
+    @Test func aRepeatedBatchThatWritesIsAskedAboutAsAScriptIs() async throws {
+        let write = "INSERT INTO t VALUES", readOnly = ConnectionProtection(confirmation: .never, isReadOnly: true)
+        let asking = ConnectionProtection(confirmation: .destructive)
+        let runs: [(ConnectionProtection, statement: String, asked: Int, refused: [ReadOnlyRefusal], sent: Int)] = [
+            (ConnectionProtection(confirmation: .never), write, 0, [], 3),
+            (asking, write, 1, [], 3), (readOnly, write, 0, [.change], 0),
+            (asking, "SELECT", 0, [], 3), (readOnly, "SELECT", 0, [], 3),
+        ]
+        for (protection, statement, asked, refused, sent) in runs {
+            // The one with values asks through another presenter.
+            for text in ["\(statement) (1)\nGO 3", "\(statement) (:a)\nGO 3"] {
+                let connection = RecordedConnection(matching: .contains), prompter = Asked()
+                let session = Self.session(.sqlserver, on: connection, protection: protection)
+                defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+                let document = EditorDocument(title: "Script", text: text)
+                document.parameters.inputs[":a"] = ParameterInput(text: "x")
+                document.autoLimit = nil
+                document.run(.all, on: session, presenter: prompter)
+                try await until { await !document.isRunning }
+                #expect(prompter.prompts.count == asked, "\(text)")
+                #expect(prompter.prompts.allSatisfy { $0.batchRepeats == [3] }, "\(text)")
+                #expect(prompter.refusals == refused, "\(text)")
+                #expect(connection.statements.count == sent, "\(text)")
+            }
+        }
+    }
+
+    /// The assistant asks for each statement on its own.
+    @Test func theAssistantDoesNotRunARepeatedBatchThatWrites() throws {
+        let write = "INSERT INTO t VALUES (1)", document = EditorDocument(title: "Script", text: "\(write)\nGO 3")
+        #expect(throws: RepeatedBatchForUser.self) { try document.statements(for: .all, driver: .sqlserver) }
+        #expect(RepeatedBatchForUser(counts: [3]).localizedDescription.contains("GO 3"))
+        #expect(try document.statements(for: .current(selection: nil), driver: .sqlserver) == [write])
+        document.text = "SELECT 1\nGO 3"
+        #expect(try document.statements(for: .all, driver: .sqlserver) == ["SELECT 1", "SELECT 1", "SELECT 1"])
+    }
+
+    /// The history keeps the newest 10,000 entries of a connection, so each
+    /// round as one of its own could push out all others.
+    @Test func aRepeatedStatementIsOneEntryOfTheHistory() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("missing")])
+        let session = Self.session(.sqlserver, on: connection, recordHistory: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let recorded = try await HistoryRecorder.statements(of: session, control: "SELECT 'control'") {
+            for text in ["INSERT INTO t VALUES (1); INSERT INTO u VALUES (2)\nGO 3\nSELECT 1", "SELECT 2; DELETE FROM missing WHERE id = 1\nGO 5"] {
+                let document = EditorDocument(title: "Script", text: text)
+                document.autoLimit = nil
+                document.run(.all, on: session, presenter: Approving())
+                try await until { await !document.isRunning }
+            }
+        }
+        #expect(recorded.filter { !$0.contains("control") } == [
+            "INSERT INTO t VALUES (1)\nGO 3", "INSERT INTO u VALUES (2)\nGO 3", "SELECT 1",
+            "DELETE FROM missing WHERE id = 1", "SELECT 2",
+        ])
+    }
+
+    /// Each round puts a new result in the place of the last one. The tab that
+    /// is open stays open, also before the round has any rows, and the summary
+    /// counts what every round returned.
+    @Test func theOpenResultStaysWhileRoundsRun() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .rows("SELECT 1", columns: ["a"], rows: [[.int(1)]]),
+            .rows("SELECT 2", columns: ["b"], rows: [[.int(1)], [.int(2)]]),
+        ])
+        let session = Self.session(.sqlserver, on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Script", text: "SELECT 1; SELECT 2\nGO 3")
+        document.autoLimit = nil
+        document.run(.all, on: session, presenter: Approving())
+        try await until { await !document.isRunning }
+        #expect(document.startedCount == 6)
+        #expect(document.returnedRowCount == 9)
+
+        let last = try #require(document.results.last)
+        let time = document.totalTime
+        document.pane.selected = .result(last.id)
+        let next = EditorResult(
+            sql: last.sql, buffer: ResultBuffer(), origin: .run, sessionID: session.id, rowLimit: nil
+        )
+        document.showNextRound(next, at: 1)
+        #expect(document.shownTab == .result(next.id))
+        #expect(document.resultSets.map(\.result.sql) == ["SELECT 1", "SELECT 2"])
+        #expect(document.returnedRowCount == 9)
+        #expect(document.totalTime == time)
+    }
+
+    /// The statement at the caret runs once, whatever its batch does.
+    @Test func theStatementAtTheCaretIsNotRepeated() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Self.session(.sqlserver, on: connection, isProduction: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Script", text: "INSERT INTO t VALUES (1)\nGO 3")
+        let prompter = Asked()
+        document.run(.current(selection: nil), on: session, presenter: prompter)
+        try await until { await !document.isRunning }
+        #expect(connection.statements == ["INSERT INTO t VALUES (1)"])
+        #expect(prompter.prompts.map(\.batchRepeats) == [[]])
+    }
+
+    /// The third insert breaks the primary key.
+    @Test func aFailureSaysWhichStatementsRan() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let path = NSTemporaryDirectory() + "berry-editor-failure-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let manager = ConnectionManager()
+        let session = try await manager.open(.sqlite(path: path, name: "Failure"), isProduction: false)
+        let document = EditorDocument(title: "Script", text: """
+            CREATE TABLE a (x INTEGER PRIMARY KEY);
+            INSERT INTO a VALUES (1);
+            INSERT INTO a VALUES (1);
+            INSERT INTO a VALUES (2);
+            """)
+        document.run(.all, on: session, presenter: Approving())
+        try await until { await !document.isRunning }
+        #expect(document.failureNotes(driver: .sqlite)
+            == ["Statement 3 of 4: INSERT INTO a VALUES (1)", "The 2 statements before it ran.", "1 statement was not run."])
+        await manager.close(session.id)
+    }
+
+    /// A selected routine and the one at the caret are sent like the whole
+    /// text, and no limit is added to a body.
+    @Test(arguments: [
+        ("CREATE PROCEDURE p AS SELECT * FROM t; SELECT * FROM u;", DriverID.sqlserver, "", "\nGO"),
+        ("CREATE PROCEDURE p() BEGIN SELECT * FROM t; SELECT * FROM u; END", .mysql, "DELIMITER //\n", " //\nDELIMITER ;"),
+        ("CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1; SELECT 2 $$", .postgres, "", ";"),
+    ])
+    func aRoutineIsOneStatementHoweverItIsRun(routine: String, driver: DriverID, before: String, after: String) async throws {
+        let text = "SELECT 0;\n" + (driver == .sqlserver ? "GO\n" : "") + before + routine + after
+        let place = (text as NSString).range(of: routine)
+        for mode in [EditorDocument.RunMode.all, .current(selection: place), .current(selection: nil)] {
+            let connection = RecordedConnection(matching: .contains)
+            let session = Self.session(driver, on: connection)
+            defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+            let document = EditorDocument(title: "Script", text: text)
+            document.cursorLocation = place.location + 30
+            document.run(mode, on: session, presenter: Approving())
+            try await until { await !document.isRunning }
+            #expect(connection.statements.last == routine, "\(mode)")
+            #expect(connection.statements.count <= 2)
+        }
+    }
+
+    @Test func theConfirmationNamesWhatIsCreated() async throws {
+        let prompter = Asked()
+        let session = Self.session(.postgres, on: RecordedConnection(matching: .contains), isProduction: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Script", text: """
+            -- why
+            CREATE OR REPLACE FUNCTION sales.total(a int) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
+            CREATE VIEW "My view" AS SELECT 1;
+            ALTER TABLE t ADD c int;
+            """)
+        document.run(.all, on: session, presenter: prompter)
+        try await until { await !document.isRunning }
+        let prompt = try #require(prompter.prompts.first)
+        #expect(AlertWritePrompter.objectLines(prompt)
+            == ["Creates or replaces FUNCTION sales.total", "Creates VIEW \"My view\"", "Changes TABLE t"])
     }
 
     @Test func aRoutineOfMySQLIsOneStatement() async throws {
@@ -105,8 +308,6 @@ struct EditorRoutineTests {
     /// Explain and the assistant take the statement at the caret.
     @Test func theCaretInABodyMeansTheWholeRoutine() throws {
         let trigger = "CREATE TRIGGER t AFTER INSERT ON a BEGIN DELETE FROM b; DELETE FROM c; END"
-        let connection = RecordedConnection(matching: .contains)
-        let session = Self.session(.sqlite, on: connection)
         let document = EditorDocument(title: "Script", text: "SELECT 1;\n\(trigger);\nSELECT 2")
         document.cursorLocation = (document.text as NSString).range(of: "FROM c").location
         #expect(try document.statements(for: .current(selection: nil), driver: .sqlite) == [trigger])
@@ -214,7 +415,7 @@ struct EditorRoutineTests {
             Issue.record("No editor")
             return
         }
-        document.text = "DELETE FROM t;\nGO 5"
+        document.text = "DELETE FROM t;\nGO 0"
         workspace.transaction.autoCommit = false
         workspace.runFocusedEditor()
         try await until { await !document.results.isEmpty }

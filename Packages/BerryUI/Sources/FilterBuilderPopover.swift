@@ -7,14 +7,20 @@ import SwiftUI
 /// source of truth so power users can still hand-edit it.
 struct FilterBuilderPopover: View {
     let columns: [String]
+    let inputs: [String: ColumnInput]
     let dialect: any SQLDialect
     let onApply: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var conditions: [FilterBuilder.Condition]
+    /// The condition whose value is being typed.
+    @FocusState private var typing: FilterBuilder.Condition.ID?
 
-    init(columns: [String], dialect: any SQLDialect, onApply: @escaping (String) -> Void) {
+    init(
+        columns: [String], inputs: [String: ColumnInput], dialect: any SQLDialect, onApply: @escaping (String) -> Void
+    ) {
         self.columns = columns
+        self.inputs = inputs
         self.dialect = dialect
         self.onApply = onApply
         _conditions = State(initialValue: [
@@ -28,6 +34,7 @@ struct FilterBuilderPopover: View {
 
             ForEach($conditions) { $condition in
                 conditionRow($condition)
+                remarks(on: condition)
             }
 
             Button {
@@ -46,14 +53,39 @@ struct FilterBuilderPopover: View {
                 }
                 Spacer()
                 Button(L("Apply Filter")) {
-                    onApply(FilterBuilder.whereClause(conditions, dialect: dialect))
+                    onApply(FilterBuilder.whereClause(conditions, dialect: dialect, inputs: inputs))
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
+                .disabled(conditions.contains { refusal(of: $0) != nil })
             }
         }
         .padding(14)
         .frame(width: 440)
+    }
+
+    private func refusal(of condition: FilterBuilder.Condition) -> CellInput.Refusal? {
+        FilterBuilder.refusal(of: condition, input: inputs[condition.column])
+    }
+
+    /// The zone a time is read in, and why the typed one cannot be used. Each
+    /// time starts as a text that cannot, so that waits for the end of it.
+    @ViewBuilder
+    private func remarks(on condition: FilterBuilder.Condition) -> some View {
+        if condition.op.needsValue, case .temporal(let column)? = inputs[condition.column]?.input {
+            Text(verbatim: column.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        if typing != condition.id, let problem = refusal(of: condition) {
+            Label { Text(verbatim: message(for: problem, of: condition)) } icon: { StatusSymbol(mark: .failed) }
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func message(for problem: CellInput.Refusal, of condition: FilterBuilder.Condition) -> String {
+        let message = problem.message(for: condition.value)
+        guard FilterBuilder.isWordForDay(condition, input: inputs[condition.column]) else { return message }
+        return message + " " + L("The WHERE field takes this word, which the server reads in the time zone of the connection.")
     }
 
     @ViewBuilder
@@ -64,9 +96,13 @@ struct FilterBuilderPopover: View {
             }
             .labelsHidden()
             .frame(width: 140)
+            .onChange(of: condition.wrappedValue.column) { _, column in
+                let operators = FilterBuilder.Operator.offered(for: inputs[column])
+                if !operators.contains(condition.wrappedValue.op) { condition.wrappedValue.op = .equals }
+            }
 
             Picker("", selection: condition.op) {
-                ForEach(FilterBuilder.Operator.allCases, id: \.self) { op in
+                ForEach(FilterBuilder.Operator.offered(for: inputs[condition.wrappedValue.column]), id: \.self) { op in
                     Text(label(for: op)).tag(op)
                 }
             }
@@ -76,6 +112,8 @@ struct FilterBuilderPopover: View {
             if condition.wrappedValue.op.needsValue {
                 TextField(L("value"), text: condition.value)
                     .textFieldStyle(.roundedBorder)
+                    .focused($typing, equals: condition.wrappedValue.id)
+                    .onSubmit { typing = nil }
             } else {
                 Spacer(minLength: 0)
             }
@@ -87,6 +125,7 @@ struct FilterBuilderPopover: View {
                 Image(systemName: "minus.circle")
             }
             .buttonStyle(.borderless)
+            .iconName(L("Remove"), spoken: L("Remove condition on \(condition.wrappedValue.column)"))
             .disabled(conditions.count <= 1)
         }
     }

@@ -210,6 +210,27 @@ public struct TransactionDialect: Sendable, Equatable {
         }
     }
 
+    package enum Boundary { case opens, closes }
+
+    /// What `statement` does to the open transaction once it succeeded, for
+    /// a driver that has to know without asking the server. COMMIT AND CHAIN
+    /// opens the next one (https://www.postgresql.org/docs/current/sql-commit.html,
+    /// https://dev.mysql.com/doc/refman/8.4/en/commit.html). Nil for
+    /// everything else, savepoints included.
+    package func boundary(_ statement: String) -> Boundary? {
+        let words = leadingTokens(of: statement, limit: 5)
+        guard isTransactionControl(words), let first = words.first else { return nil }
+        switch first {
+        case "BEGIN", "START": return .opens
+        case "PREPARE": return .closes
+        case "COMMIT", "END", "ROLLBACK", "ABORT":
+            if words.contains("TO") || words.contains("PREPARED") { return nil }
+            guard let chain = words.firstIndex(of: "CHAIN") else { return .closes }
+            return words[chain - 1] == "NO" ? .closes : .opens
+        default: return nil
+        }
+    }
+
     /// Whether `statement` can commit the open transaction although it is
     /// not transaction control. False only for statements that never do, so
     /// a statement this list does not know counts as one that may: the
@@ -327,6 +348,14 @@ public struct TransactionDialect: Sendable, Equatable {
             guard index > 0, tokens[index - 1] == "@" else { return true }
             return index > 1 && tokens[index - 2] == "@"
         }
+    }
+
+    /// The first word of `statement` behind comments and opening brackets.
+    /// Nil when there is none, and when a comment near it holds code that only
+    /// some servers run.
+    public func firstWord(of statement: String) -> String? {
+        let start = leadingTokens(of: statement, limit: 16, skipping: { _ in false })
+        return start.comments.isEmpty ? start.tokens.first { $0 != "(" } : nil
     }
 
     private func leadingTokens(of statement: String, limit: Int) -> [String] {

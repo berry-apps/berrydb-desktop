@@ -176,6 +176,112 @@ struct WorkspaceCSVImportTests {
         #expect(entry(.failure(DriverError.connectionFailed(Self.value))) == "connection lost, rows imported: unknown")
     }
 
+    /// The mode and the counts, and no value of the key.
+    @Test func logEntryTellsWhatHappenedToTheRowsThatWereThere() {
+        func entry(_ mode: CSVImporter.Mode, _ changes: CSVImporter.Changes?, isUncommitted: Bool = false) -> String {
+            let failure = changes == nil
+                ? CSVImporter.Failure(line: 2, lastLine: 5, message: Self.value, kind: .duplicateKey) : nil
+            let text = WorkspaceViewModel.importLogEntry(
+                file: .init(name: "p.csv"), table: TableRef(name: "t"), rowCount: 9, mode: mode,
+                outcome: .success(.init(insertedRows: changes == nil ? 0 : 3, failure: failure, changes: changes)),
+                isUncommitted: isUncommitted
+            )
+            #expect(!text.contains(Self.value))
+            return String(text.dropFirst(#"CSV import of 9 rows from "p.csv" into "t", "#.count))
+        }
+        #expect(entry(.update(key: ["id"]), .init(updated: 6), isUncommitted: true)
+            == "updating by id: rows added: 3, updated: 6 (not committed yet)")
+        #expect(entry(.skip(key: ["a", "b"]), .init(skipped: 6)) == "skipping by a, b: rows added: 3, skipped: 6")
+        #expect(entry(.replace, .init(removed: 4)) == "replacing its rows: rows added: 3, deleted before: 4")
+        #expect(entry(.replace, .init(isCounted: false)) == "replacing its rows: done, rows changed: unknown")
+        #expect(entry(.update(key: ["id"]), nil) == "updating by id: failed between lines 2 and 5, rows imported: 0")
+    }
+
+    /// Stopped, refused or failed: that the rows are still there is said.
+    @Test func aReplacementThatDoesNotHappenSaysTheRowsAreThere() async throws {
+        for (answer, reply) in [
+            (WritePromptAnswer.declined, RecordedConnection.Reply.noTransactionIsOpen(.postgres)),
+            (.approved(typed: "shop"), .fails("DELETE FROM", with: Self.duplicate)),
+        ] {
+            let count = RecordedConnection.Reply.rows("SELECT COUNT(*)", columns: ["n"], rows: [[.int(4)]])
+            let (vm, session) = try workspace([.noTransactionIsOpen(.postgres), count, reply], isProduction: false)
+            defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+            let outcome = await vm.runImport(
+                records: [CSVParser.Record(line: 2, fields: ["x"])], from: .init(name: "people.csv"),
+                into: SchemaObject(kind: .table, name: "people", database: "public"),
+                mapping: [.init(csvIndex: 0, tableColumn: "email")], mode: .replace,
+                presenter: RecordingToolPrompter(answer)
+            )
+            #expect(outcome.kind != .done)
+            #expect(outcome.text.hasSuffix(L("The rows that were in the table before are unchanged.")))
+            let sent = try #require(session.connection as? RecordedConnection).statements
+            #expect(!sent.contains { $0.hasPrefix("INSERT") })
+        }
+    }
+
+    /// What the transaction had done to the rows before is gone as well.
+    @Test func aLostTransactionDoesNotLeaveTheRowsUnchanged() async throws {
+        let (vm, session) = try workspace([
+            .fails("CREATE TEMPORARY TABLE", with: Self.duplicate), .fails("ROLLBACK TO", with: Self.duplicate),
+        ])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        #expect(await vm.transaction.begin(session: session))
+        let outcome = await vm.runImport(
+            records: [CSVParser.Record(line: 2, fields: ["x"])], from: .init(name: "people.csv"),
+            into: SchemaObject(kind: .table, name: "people", database: "public"),
+            mapping: [.init(csvIndex: 0, tableColumn: "email")], mode: .update(key: ["email"]),
+            presenter: RecordingToolPrompter(.approved(typed: nil))
+        )
+        #expect(outcome.kind == .failed)
+        #expect(outcome.text == writeFailureMessage(OpenTransactionLost(cause: Self.duplicate)))
+    }
+
+    @Test func theConfirmationNamesTheModeAndWhatIsDeleted() throws {
+        func lines(_ mode: CSVImporter.Mode, _ removal: RowImportEstimate.Removal?) throws -> [String] {
+            var prompt = WritePrompt(
+                level: .safe, operations: [], scriptName: nil, byteCount: nil,
+                target: WriteTarget(sessionID: UUID(), connectionName: "", databaseName: "", driver: .postgres),
+                protection: ConnectionProtection(isProduction: true)
+            )
+            prompt.estimate = .rowImport(
+                RowImportEstimate(table: "t", rowCount: 5, tableContents: .holdsRows, mode: mode, removal: removal)
+            )
+            return Array(try WriteEstimateText.lines(for: prompt, bundle: ExternalToolFixture.english()).dropFirst())
+        }
+        #expect(try lines(.update(key: ["a", "b"]), nil) == [
+            "Update by key (a, b): rows with the same key are changed, the others are added.", "The table already holds rows.",
+        ])
+        #expect(try lines(.skip(key: ["a"]), nil).first
+            == "Skip by key (a): rows whose key is in the table are left out, the others are added.")
+        let dependents = [
+            DependentTable(table: TableRef(database: "public", name: "orders"), effect: .deletesRows),
+            DependentTable(table: TableRef(name: "log"), effect: .clearsReference),
+        ]
+        #expect(try lines(.replace, .init(rowCount: 12, dependents: dependents)) == [
+            "Replace the content: every row of the table is deleted, then the rows of the file are added.",
+            "Rows that will be deleted: 12", "Rows that refer to them are deleted too, in: public.orders",
+            "Rows that refer to them lose the reference, in: log",
+        ])
+        #expect(try lines(.replace, .init(rowCount: nil, dependents: nil)).suffix(2) == [
+            "The rows that will be deleted could not be counted.",
+            "The foreign keys could not be read. Rows in other tables may be deleted or changed too.",
+        ])
+    }
+
+    @Test func theButtonSaysWhatIsApproved() {
+        func title(_ mode: CSVImporter.Mode) -> String {
+            var prompt = WritePrompt(
+                level: .safe, operations: [], scriptName: nil, byteCount: nil,
+                target: WriteTarget(sessionID: UUID(), connectionName: "", databaseName: "", driver: .postgres),
+                protection: ConnectionProtection(isProduction: true)
+            )
+            prompt.estimate = .rowImport(RowImportEstimate(table: "t", rowCount: 5, tableContents: .holdsRows, mode: mode))
+            return AlertWritePrompter.approvalTitle(for: prompt)
+        }
+        #expect(title(.replace) == L("Replace Rows"))
+        #expect(title(.update(key: ["a"])) == L("Import"))
+    }
+
     /// A refused file is answered in the user's words, and the log names
     /// none of its values.
     @Test func aShortenedBinaryValueIsRefusedByLine() async throws {

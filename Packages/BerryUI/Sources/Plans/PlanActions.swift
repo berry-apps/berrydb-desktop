@@ -9,9 +9,24 @@ struct PlanActions: View {
     let plan: PlanResult
     let buffer: ResultBuffer
     @Binding var showsOriginal: Bool
+    /// Where the plan can be saved and compared; nil for one that was saved.
+    var library: PlanLibrary?
+    var resultID: EditorResult.ID?
+    /// Whether the plan has a `?` for each value in its conditions.
+    var leavesOutValues = false
 
     var body: some View {
         if case .plan(let summary, let outline) = plan.reading {
+            if let library, let kept = plan.kept {
+                PlanCompareMenu(shown: ComparedPlan(plan: kept, place: .shown), library: library, shownID: resultID)
+                ReplaySaveButton(help: L("Save this plan for later comparison")) { note in
+                    library.save(
+                        kept, isMeasured: outline.isMeasured, milliseconds: outline.executionTime, note: note,
+                        holdsParameterValues: plan.holdsParameterValues
+                    )
+                }
+                .id(resultID)
+            }
             Picker(L("Show the plan as"), selection: $showsOriginal) {
                 Text(L("Steps")).tag(false)
                 Text(L("Original")).tag(true)
@@ -29,7 +44,9 @@ struct PlanActions: View {
         if plan.reading != nil, buffer.rowCount > 0 {
             action(
                 L("Save Original…"), systemImage: "square.and.arrow.down",
-                help: L("Save the plan as the server sent it. It contains the values from the statement's conditions.")
+                help: leavesOutValues
+                    ? L("Save the plan of the server with “?” in place of values.")
+                    : L("Save the plan as the server sent it. It contains the values from the statement's conditions.")
             ) { save() }
             Divider().frame(height: 14)
         }
@@ -59,8 +76,9 @@ extension ResultBuffer {
         guard columns.count == 1 else { return nil }
         switch rows.first?.first {
         case .json(let text): return text
-        // MySQL and MariaDB send it as text, SQL Server as XML.
-        case .text(let text) where text.first == "{" || text.hasPrefix("<ShowPlanXML"): return text
+        // MySQL and MariaDB send it as text, SQL Server as XML, and a saved
+        // plan of PostgreSQL is text as well.
+        case .text(let text) where ["{", "["].contains(text.first) || text.hasPrefix("<ShowPlanXML"): return text
         default: return nil
         }
     }
@@ -83,21 +101,35 @@ extension PlanOutline {
 }
 
 extension PlanResult {
-    /// The plan is for every row, and Run asks for fewer.
-    var rowLimitText: String? { missingRowLimit.map { L("Run returns at most \($0) rows") } }
+    /// What Run does in another way: the plan is for every row, and can be
+    /// for any value of the parameters.
+    var differencesFromRun: [String] {
+        var differences: [String] = []
+        if let missingRowLimit { differences.append(L("Run returns at most \(missingRowLimit) rows")) }
+        if isForAnyValue { differences.append(L("Planned for any parameter values")) }
+        return differences
+    }
 
     /// What the tab says about the plan and all of its steps, to paste where
     /// others read it. So the connection is not named.
     func markdown(_ summary: PlanSummary, _ outline: PlanOutline) -> String {
         let words = PlanSummaryText(summary, engine: engineName)
-        let source = [outline.kind, outline.costText, engineName, rowLimitText].compactMap(\.self).joined(separator: " · ")
+        let origin = [kind ?? outline.kind, outline.costText, engineName].compactMap(\.self)
+        let source = (origin + differencesFromRun).joined(separator: " · ")
         let columns = PlanOutlineView.Column.shown(for: outline)
         let table = ClipboardFormatter.markdown(
             columns: columns.map { ColumnMeta(name: $0.title(in: outline, engineName: engineName), declaredType: "") },
             rows: outline.items.map { item in columns.map { .text(Self.cell($0, item)) } }
         )
-        let paragraphs = [words.headline, words.notes.joined(separator: " "), words.advice ?? "", source, table]
+        let paragraphs = [words.headline, words.notes.joined(separator: " "), words.advice ?? "", source, Self.findings(outline, engine: engineName), table]
         return paragraphs.filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n"
+    }
+
+    private static func findings(_ outline: PlanOutline, engine: String) -> String {
+        outline.findings.list.map { finding in
+            let text = PlanFindingText(finding, in: outline, engine: engine)
+            return "- " + [text.subject.map { "\($0):" }, text.observation, text.direction].compactMap(\.self).joined(separator: " ")
+        }.joined(separator: "\n")
     }
 
     private static func cell(_ column: PlanOutlineView.Column, _ item: PlanOutline.Item) -> String {

@@ -514,7 +514,7 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         switch attribute.name {
         case .type:
             guard let written = change.type else { return change.open.contains(.type) ? .possible : nil }
-            guard case .text(let after) = attribute.after, ColumnText.isSameType(written, after) else { return .possible }
+            guard case .text(let after) = attribute.after, DefinitionText.isSameType(written, after) else { return .possible }
             return .exact
         case .nullable:
             if let isNullable = change.isNullable { return attribute.after == .flag(isNullable) ? .exact : nil }
@@ -526,9 +526,9 @@ struct SchemaChangeOrigins: Equatable, Sendable {
                 guard change.open.contains(.defaultValue) else { return nil }
                 return place.driver == .mysql && attribute.after == SchemaChangeRow.Attribute.Value.none ? .exact : .possible
             }
-            guard case .text(let after) = attribute.after else { return ColumnText.isNoValue(written) ? .exact : nil }
-            if ColumnText.isNoValue(written) { return nil }
-            return ColumnText.isSameValue(written, after) ? .exact : .possible
+            guard case .text(let after) = attribute.after else { return DefinitionText.isNoValue(written) ? .exact : nil }
+            if DefinitionText.isNoValue(written) { return nil }
+            return DefinitionText.isSameValue(written, after) ? .exact : .possible
         case .rule: return change.open.contains(.rules) ? .possible : nil
         case .primaryKey, .columns, .unique: return nil
         }

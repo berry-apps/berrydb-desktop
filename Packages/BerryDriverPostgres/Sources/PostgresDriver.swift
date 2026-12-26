@@ -29,6 +29,10 @@ public struct PostgresDriver: DatabaseDriver {
 }
 
 public struct PostgresDialect: SQLDialect, BitLiteralWriting {
+    /// Asks for the plan of a statement whose placeholders have no values
+    /// (https://www.postgresql.org/docs/16/sql-explain.html).
+    static let genericPlan = "EXPLAIN (GENERIC_PLAN, VERBOSE, FORMAT JSON)"
+
     public init() {}
 
     public var transactions: TransactionDialect { .postgres }
@@ -52,6 +56,8 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
         let (prefix, format): (String, PlanFormat) = switch (request.detail, request.kind) {
         case (.text, .estimated): ("EXPLAIN", .postgresText)
         case (.text, .actual): ("EXPLAIN (ANALYZE, BUFFERS)", .postgresText)
+        // `PostgresDriverConnection.streamGenericPlan` answers it.
+        case (.structured, .estimated) where request.lacksValues: (Self.genericPlan, .postgresJSON)
         case (.structured, .estimated): ("EXPLAIN (VERBOSE, FORMAT JSON)", .postgresJSON)
         case (.structured, .actual): ("EXPLAIN (ANALYZE, VERBOSE, BUFFERS, SETTINGS, FORMAT JSON)", .postgresJSON)
         }
@@ -103,8 +109,9 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
     /// and `double precision`, whose "comparing two floating-point values for
     /// equality might not always work as expected"
     /// (https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-FLOAT),
-    /// `bytea`, and every type the driver hands on undecoded, such as arrays,
-    /// enums and domains. `text` follows the column's collation, which
+    /// `bytea`, enumerated types, whose names are not known here, and every
+    /// type the driver hands on undecoded, such as arrays. `text` follows the
+    /// column's collation, which
     /// compares by byte unless it was created nondeterministic
     /// (https://www.postgresql.org/docs/current/collation.html#COLLATION-NONDETERMINISTIC).
     public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
@@ -112,7 +119,8 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
         if value.isNull { return "\(name) IS NULL" }
         let isComparable = switch (value, catalogType.map(ReadValueExactness.typeName)) {
         case (.int, "smallint"), (.int, "integer"), (.int, "bigint"), (.decimal, "numeric"), (.bool, "boolean"),
-             (.uuid, "uuid"), (.date, "date"), (.text, "date"):
+             (.uuid, "uuid"), (.date, "date"), (.text, "date"), (.text, "timestamp without time zone"),
+             (.text, "timestamp with time zone"), (.text, "time without time zone"):
             true
         case (.text(let text), "text"), (.text(let text), "character varying"), (.text(let text), "character"),
              (.json(let text), "jsonb"):
@@ -153,15 +161,6 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
     // a login-capable role is what this app calls a "user". `host` is
     // ignored: Postgres roles have no host-scoping concept.
 
-    public func listUsersSQL() -> String? {
-        """
-        SELECT rolname AS user, NULL AS host, rolsuper AS superuser, rolcanlogin AS can_login
-        FROM pg_roles
-        WHERE rolname NOT LIKE 'pg\\_%'
-        ORDER BY rolname
-        """
-    }
-
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
         "CREATE ROLE \(quoteIdentifier(username)) WITH LOGIN PASSWORD \(plainQuotedString(password))"
     }
@@ -197,5 +196,13 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
         WHERE pg_roles.rolname = \(stringLiteral(username))
         ORDER BY datname, privilege_type
         """
+    }
+}
+
+extension PostgresDialect: GeneratedKeyReading {
+    /// NULL for a column whose default is not a sequence of its own
+    /// (https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-INFO-CATALOG).
+    public func generatedKeySQL(of column: String, in table: TableRef) -> String {
+        "SELECT currval(pg_get_serial_sequence(\(stringLiteral(qualifiedName(of: table))), \(stringLiteral(column))))"
     }
 }

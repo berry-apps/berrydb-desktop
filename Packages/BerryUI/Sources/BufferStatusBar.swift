@@ -1,12 +1,12 @@
 import AppKit
 import BerryCore
+import BerryDriverKit
 import SwiftUI
 
 /// Status line under a result grid — shared by table tabs and editor results.
 /// It merges status, readonly reason, errors, and pending changes actions into a single compact line.
 struct BufferStatusBar: View {
     let buffer: ResultBuffer
-    var showsProductionBadge = false
 
     // Optional parameters for inline pending-changes management
     var pendingCount: Int = 0
@@ -29,14 +29,16 @@ struct BufferStatusBar: View {
     var savesOneByOne: Bool = false
     /// How far such a save got, while it runs.
     var applyProgress: ApplyProgress? = nil
+    /// Opens the statements that take the last save back; nil without one.
+    var onUndoSave: (() -> Void)? = nil
+    /// The rows are being read for that.
+    var isPreparingUndo: Bool = false
     /// Which rows do not show what the server holds after a save.
     var savedRowsNote: String? = nil
 
     var body: some View {
         HStack(spacing: 12) {
-            if showsProductionBadge {
-                ProductionBadge()
-            }
+            WindowEnvironmentBadge()
 
             // 1. Buffer State (rowCount, duration, loading indicator, etc.)
             HStack(spacing: 8) {
@@ -49,8 +51,15 @@ struct BufferStatusBar: View {
                     Text(L("\(buffer.rowCount) rows"))
                     if buffer.isCutShort {
                         Label(L("More rows left out"), systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(StatusMark.uncertain.color)
                             .help(L("The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file."))
+                    }
+                    if let notices = buffer.stats?.notices, !notices.isEmpty {
+                        let texts = notices.map(\.text)
+                        Label(texts.joined(separator: " "), systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(StatusMark.uncertain.color)
+                            .lineLimit(1)
+                            .help(texts.joined(separator: "\n"))
                     }
                     if let stats = buffer.stats {
                         if let affected = stats.rowsAffected {
@@ -69,8 +78,8 @@ struct BufferStatusBar: View {
                 case .cancelled:
                     Text(stopText(of: buffer) ?? "").lineLimit(1).help(stopText(of: buffer) ?? "")
                 case .failed(let message):
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
+                        .foregroundStyle(StatusMark.failed.color)
                     Text(message)
                         .lineLimit(1)
                         .textSelection(.enabled)
@@ -90,7 +99,7 @@ struct BufferStatusBar: View {
             // 2. Read-only reason
             if let reason = readOnlyReason, !canEdit {
                 HStack(spacing: 4) {
-                    Image(systemName: "lock.fill").font(.caption2)
+                    Image(systemName: "lock.fill").accessibilityHidden(true).font(.caption2)
                     Text(reason)
                 }
                 .foregroundStyle(.secondary)
@@ -99,13 +108,13 @@ struct BufferStatusBar: View {
             // 3. Apply Error (Inline)
             if let error = applyError {
                 HStack(spacing: 4) {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.caption2)
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true).font(.caption2)
                     Text(error)
                         .lineLimit(1)
                         .textSelection(.enabled)
                         .help(error)
                 }
-                .foregroundStyle(.red)
+                .foregroundStyle(StatusMark.failed.color)
             }
 
             if let savedRowsNote {
@@ -126,6 +135,16 @@ struct BufferStatusBar: View {
                 .help(L("Row Details"))
                 .accessibilityLabel(L("Row Details"))
                 .accessibilityValue(rowInspectorOpen.wrappedValue ? L("Shown") : L("Hidden"))
+            }
+
+            if let onUndoSave {
+                Button(isPreparingUndo ? L("Reading the saved rows…") : L("Undo Last Save…"), action: onUndoSave)
+                    .buttonStyle(.link)
+                    .disabled(pendingCount > 0 || isApplying || isPreparingUndo)
+                    .help(pendingCount > 0
+                        ? L("Save or discard the pending changes first")
+                        : L("Shows the SQL that puts the earlier values back. Nothing runs before you commit it."))
+                    .startsWrite()
             }
 
             // 4. Compact Actions for Pending Changes (Discard / Review as icons)
@@ -198,7 +217,7 @@ struct BufferStatusBar: View {
         }
         if let error = buffer.appendError {
             Label(error, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
+                .foregroundStyle(StatusMark.failed.color)
                 .lineLimit(1)
                 .textSelection(.enabled)
                 .help(error)
@@ -241,15 +260,17 @@ struct BufferStatusBar: View {
     }
 }
 
-/// Persistent visual warning for production connections.
-struct ProductionBadge: View {
-    var body: some View {
-        Text(verbatim: "PROD")
-            .font(.system(size: 9, weight: .bold))
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .background(.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
-            .foregroundStyle(.white)
+extension ResultNotice {
+    var text: String {
+        switch self {
+        case .partial(let reason?): L("Results are incomplete: \(reason)")
+        case .partial(nil): L("Results are incomplete: part of the data did not answer.")
+        case .limitOfServer(let count): L("The query has no LIMIT, so the server returned only the first \(count) rows.")
+        case .maximumOfServer(let count): L("The server returns at most \(count) rows, whatever LIMIT says.")
+        case .unreadable(let columns):
+            L("The server cannot read these columns, so they are empty: \(columns.joined(separator: ", "))")
+        case .warning(let text): text
+        }
     }
 }
 

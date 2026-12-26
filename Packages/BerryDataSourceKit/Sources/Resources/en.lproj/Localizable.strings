@@ -22,3 +22,46 @@
 /* A search answered by only a part of the server */
 "Results are missing: %lld of %lld shards did not answer." = "Results are missing: %lld of %lld shards did not answer.";
 "Results are missing: the search reached the server's time limit." = "Results are missing: the search reached the server's time limit.";
+"This server is %@, which has no ES|QL. Write the search as JSON instead." = "This server is %@, which has no ES|QL. Write the search as JSON instead.";
+"ES|QL needs Elasticsearch 8.11 or later, and this server has %@. Write the search as JSON instead." = "ES|QL needs Elasticsearch 8.11 or later, and this server has %@. Write the search as JSON instead.";
+"This server does not offer ES|QL. An administrator can have switched it off (xpack.esql.enabled). Write the search as JSON instead." = "This server does not offer ES|QL. An administrator can have switched it off (xpack.esql.enabled). Write the search as JSON instead.";
+"The name of an index cannot have a slash: %@. Nothing was sent." = "The name of an index cannot have a slash: %@. Nothing was sent.";
+"No index can have the name %@. Nothing was sent." = "No index can have the name %@. Nothing was sent.";
+"A document with the id %@ cannot be written: a proxy on the way could read the id as the path of something else, even of the whole index. Nothing was sent." = "A document with the id %@ cannot be written: a proxy on the way could read the id as the path of something else, even of the whole index. Nothing was sent.";
+"The points of this collection have no vectors, so there is nothing to compare. Nothing was sent." = "The points of this collection have no vectors, so there is nothing to compare. Nothing was sent.";
+"The server did not say which vectors this collection has, so the search could not be checked. Nothing was sent." = "The server did not say which vectors this collection has, so the search could not be checked. Nothing was sent.";
+"The vectors of this collection have names. Choose the one to search by, in JSON with \"using\": %@. Nothing was sent." = "The vectors of this collection have names. Choose the one to search by, in JSON with \"using\": %@. Nothing was sent.";
+"This collection has no vector named %@: its only vector has no name. Leave out \"using\". Nothing was sent." = "This collection has no vector named %@: its only vector has no name. Leave out \"using\". Nothing was sent.";
+"This collection has no vector named %@. It has: %@. Nothing was sent." = "This collection has no vector named %@. It has: %@. Nothing was sent.";
+"This vector is a list of numbers. Write the query like [0.1, 0.2]. Nothing was sent." = "This vector is a list of numbers. Write the query like [0.1, 0.2]. Nothing was sent.";
+"This vector is sparse. Write the query like {\"indices\": [1, 5], \"values\": [0.3, 0.8]}. Nothing was sent." = "This vector is sparse. Write the query like {\"indices\": [1, 5], \"values\": [0.3, 0.8]}. Nothing was sent.";
+"This vector is made of several lists. Write the query like [[0.1, 0.2], [0.3, 0.4]]. Nothing was sent." = "This vector is made of several lists. Write the query like [[0.1, 0.2], [0.3, 0.4]]. Nothing was sent.";
+"The collection takes %lld numbers for this vector, and the query has %lld. Nothing was sent." = "The collection takes %lld numbers for this vector, and the query has %lld. Nothing was sent.";
+"A sparse vector needs one value for each index, and each index only once. Nothing was sent." = "A sparse vector needs one value for each index, and each index only once. Nothing was sent.";
+"The collection stores this vector as uint8, which takes whole numbers from 0 to 255. Nothing was sent." = "The collection stores this vector as uint8, which takes whole numbers from 0 to 255. Nothing was sent.";
+"A number of the vector is too large for %@. Nothing was sent." = "A number of the vector is too large for %@. Nothing was sent.";
+"A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server has %@. Nothing was sent." = "A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server has %@. Nothing was sent.";
+"A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server does not have it." = "A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server does not have it.";
+
+/* What a copy of a collection lacks */
+"“%@” has this alias." = "“%@” has this alias.";
+"The index does not keep these fields (_source leaves them out)." = "The index does not keep these fields (_source leaves them out).";
+"all fields except %@" = "all fields except %@";
+"shard keys" = "shard keys";
+"The points are copied, but not on which shard they are." = "The points are copied, but not on which shard they are.";
+"shard key" = "shard key";
+"The restored collection is not sharded." = "The restored collection is not sharded.";
+
+/* A filter */
+"“%@” runs code on the server, which this filter does not do. Compare fields with values instead." = "“%@” runs code on the server, which this filter does not do. Compare fields with values instead.";
+
+/* An edit of a document */
+"Qdrant cannot remove “%@”, because its name holds a quote or a backslash. Keep the field, or give it an empty value." = "Qdrant cannot remove “%@”, because its name holds a quote or a backslash. Keep the field, or give it an empty value.";
+"Two fields have the same name. Rename or remove one of them." = "Two fields have the same name. Rename or remove one of them.";
+"“%@” holds a number that is too large to be read exactly. This change would write it back rounded, so it cannot be saved. Take it back, and change only fields outside of that list or object." = "“%@” holds a number that is too large to be read exactly. This change would write it back rounded, so it cannot be saved. Take it back, and change only fields outside of that list or object.";
+"“%@” holds the fields, so it is an object. Write it like {\"name\": \"value\"}." = "“%@” holds the fields, so it is an object. Write it like {\"name\": \"value\"}.";
+"The id of a point cannot change. Put it back, or insert a new point." = "The id of a point cannot change. Put it back, or insert a new point.";
+"The _id of a document is a text, such as \"42\". Without one the server makes it." = "The _id of a document is a text, such as \"42\". Without one the server makes it.";
+"“%@” stands beside %@, where nothing can change. Put new fields into %@, and leave the rest as it was." = "“%@” stands beside %@, where nothing can change. Put new fields into %@, and leave the rest as it was.";
+"The vector of this point is missing or cannot be read. Write a list of numbers, a list of such lists, or an object with the named vectors." = "The vector of this point is missing or cannot be read. Write a list of numbers, a list of such lists, or an object with the named vectors.";
+"The server keeps the place up to which documents were read only for a few minutes, and that time is over. Try again to read them from the start." = "The server keeps the place up to which documents were read only for a few minutes, and that time is over. Try again to read them from the start.";

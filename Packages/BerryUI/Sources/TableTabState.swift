@@ -35,17 +35,30 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
 
     public var id: String { object.id }
  /// Editing EXISTING rows requires a discovered primary key (06 safety).
-    public var canEdit: Bool { detailLoaded && !pkColumns.isEmpty }
+    public var canEdit: Bool { detailLoaded && !pkColumns.isEmpty && !isReadOnlyConnection }
     /// Inserting needs no primary key — an INSERT has no row identity to match —
     /// so an empty table is always insertable, enabling quick data entry on
  /// fresh tables (D4b).
     public var canInsert: Bool {
-        detailLoaded && !buffer.columns.isEmpty && (canEdit || buffer.rowCount == 0)
+        detailLoaded && !buffer.columns.isEmpty && !isReadOnlyConnection && (canEdit || buffer.rowCount == 0)
     }
+
+    private var session: Session?
+    var isReadOnlyConnection: Bool { session?.protection.isReadOnly == true }
 
     public init(object: SchemaObject) {
         self.object = object
         staging.open(ChangeSet(table: object.ref, pkColumns: []), pkColumns: [], buffer: buffer)
+    }
+
+    /// The tab of `state` for a table that has another name now, with the same
+    /// filter and order. `sortColumn` is what the column it is ordered by is
+    /// called now, nil when that is gone.
+    convenience init(following state: TableTabState, as object: SchemaObject, sortColumn: String?) {
+        self.init(object: object)
+        filterClause = state.filterClause
+        self.sortColumn = sortColumn
+        sortAscending = state.sortAscending
     }
 
     // MARK: - Loading
@@ -55,6 +68,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
 
     public func load(session: Session, catalog: SchemaCatalog?) {
         self.catalog = catalog
+        self.session = session
         reload(session: session)
     }
 
@@ -68,8 +82,11 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
             await self.buffer.waitUntilFinished()
             let ref = object.ref
             let read: Result<TableDetail, any Error>
+            var inputs: (byName: [String: ColumnInput], isComplete: Bool) = ([:], true)
             do {
-                read = .success(try await catalog.tableDetail(ref))
+                let detail = try await catalog.tableDetail(ref)
+                inputs = try await catalog.columnInputs(of: detail)
+                read = .success(detail)
             } catch DriverError.databaseChanged {
                 // The next reload may find the connection back in the
                 // table's database, and then reads the columns too.
@@ -87,7 +104,8 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
                 self.foreignKeys = detail.foreignKeys
                 self.detail = detail
                 let changeSet = ChangeSet(table: ref, columns: detail.columns)
-                self.staging.open(changeSet, pkColumns: changeSet.pkColumns, buffer: self.buffer)
+                self.staging.open(changeSet, pkColumns: changeSet.pkColumns, inputs: inputs.byName, buffer: self.buffer)
+                if !inputs.isComplete { self.staging.editError = GridEditStaging.unreadTypes }
                 self.detailLoaded = true
             } else {
                 self.detailLoaded = true   // stays read-only (pkColumns empty)
@@ -106,7 +124,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
             // the table being empty, and the blank row would hold back
             // loading more.
             if self.canInsert, self.buffer.rowCount == 0, self.insertedRows.isEmpty, self.buffer.stats?.resume == nil {
-                self.addInsertRow()
+                self.staging.openWithBlankRow()
             }
         }
     }
@@ -124,7 +142,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// allows it.
     private func readAgain(session: Session, check: (@Sendable () async throws -> Void)? = nil) {
         readOwedOn = nil
-        staging.discard()
+        staging.reset()
         let run = StatementRun()
         buffer.consume(QueryService.selectAll(
             table: object.ref,
@@ -173,18 +191,11 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
         }
     }
 
+    /// Reads nothing unless a read was waiting for it, so that the discarded
+    /// edits can be brought back.
     public func discard() {
         staging.discard()
         payOwedRead()
-    }
-
-    /// Reads the rows once: a read that is owed after a rollback does not
-    /// fail for a table or column that the rollback removed, while a reload
-    /// would, and on PostgreSQL that aborts the user's transaction.
-    func discardAndReload(session: Session) {
-        let isReadOwed = readOwedOn != nil
-        discard()
-        if !isReadOwed { reload(session: session) }
     }
 
     // MARK: - Review and save
@@ -200,6 +211,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// and an extra read does no harm.
     func transactionRolledBack(session: Session) {
         guard awaitsCommit || isApplying else { return }
+        staging.forgetLastSave()
         awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
         readOnceNothingIsStaged(session: session)
     }
@@ -273,9 +285,31 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// Opens the SQL of the staged edits for review. Nothing runs before the
     /// sheet's Commit.
     func openReview(session: Session) {
-        staging.openReview(on: session, readAgain: { [weak self] in self?.everyRow(session: session, run: $0) }, onSaved: { [weak self] in
-            self?.awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
-        }, onEnded: { [weak self] in self?.payOwedRead() })
+        guard canReview else { return }
+        staging.openReview(
+            on: session, facts: undoFacts(),
+            readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
+            onSaved: { [weak self] in self?.noteOpenTransaction(session) }, onEnded: { [weak self] in self?.payOwedRead() }
+        )
+    }
+
+    /// Opens the statements that take the last save back.
+    @discardableResult
+    func openUndo(session: Session) -> Task<Void, Never>? {
+        guard staging.canUndoSave else { return nil }
+        return staging.openUndo(
+            on: session, facts: undoFacts, readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
+            onSaved: { [weak self] in self?.noteOpenTransaction(session) }, onEnded: { [weak self] in self?.payOwedRead() }
+        )
+    }
+
+    /// Reads them each time it is called.
+    private var undoFacts: @MainActor () -> Task<UndoFacts?, Never> {
+        return { [catalog, table = object.ref] in Task { await catalog?.undoFacts(of: table) } }
+    }
+
+    private func noteOpenTransaction(_ session: Session) {
+        awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
     }
 
     /// The table read again as it was loaded, at least as many rows as are

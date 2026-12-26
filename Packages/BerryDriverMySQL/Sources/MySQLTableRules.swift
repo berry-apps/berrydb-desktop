@@ -66,6 +66,85 @@ extension MySQLIntrospector: TableRulesReading {
         return result
     }
 
+    /// From SHOW CREATE TABLE: `information_schema` has the comment of an
+    /// index and not its KEY_BLOCK_SIZE or ENGINE_ATTRIBUTE.
+    public func indexProperties(of table: TableRef) async throws -> [String: [String]]? {
+        let object = SchemaObject(kind: .table, name: table.name, database: table.database ?? defaultDatabase)
+        return CreateTableText(try await ddl(of: object), quotesNames: true).map(Self.indexProperties)
+    }
+
+    public func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
+        guard let rules else { return nil }
+        let shape = try await catalogShape()
+        // MariaDB 10.2 and 10.3 had checks before they had this view, and
+        // then nothing here says that there is one.
+        if !shape.contains("CHECK_CONSTRAINTS.CHECK_CLAUSE") {
+            let version = try await connection.queryAll("SELECT VERSION()").first?.text(0) ?? ""
+            if version.contains("MariaDB") { return nil }
+        }
+        let found = rules.dependents(of: columns, quotesNames: true)
+        let namesLevel = shape.contains("CHECK_CONSTRAINTS.LEVEL")
+        return Self.settled(found, of: columns, isMariaDB: shape.isMariaDB, namesLevel: namesLevel)
+    }
+
+    /// Whether a check goes with a column.
+    ///
+    /// MySQL drops the check of one column with it, and refuses the column of
+    /// any other, also when a statement removes all its columns
+    /// (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html, and
+    /// `prepare_check_constraints_for_alter` in `sql/sql_table.cc` of 8.0.16,
+    /// the first version with checks, to 9.7).
+    ///
+    /// MariaDB drops the check that is written at a column with it, and one of
+    /// the table with the last of its columns, which one statement can do
+    /// (`mysql_prepare_alter_table` in `sql/sql_table.cc` from 10.2.8 on,
+    /// https://jira.mariadb.org/browse/MDEV-11114). That depends on what else
+    /// is removed, so `outcome` stays open there. Every version with
+    /// CHECK_CONSTRAINTS is newer than 10.2.8.
+    static func settled(
+        _ dependents: [ColumnDependent], of tableColumns: [String], isMariaDB: Bool, namesLevel: Bool
+    ) -> [ColumnDependent] {
+        dependents.map { found in
+            guard found.kind == .constraint, found.outcome == nil else { return found }
+            var dependent = found
+            guard let columns = found.columns else {
+                dependent.outcome = .unsettled
+                return dependent
+            }
+            if !isMariaDB {
+                dependent.outcome = columns.count == 1 ? .removed : .refused
+            } else if !namesLevel, tableColumns.contains(found.name), columns != [found.name] {
+                // Without a level, the name is all there is: a check written
+                // at a column has that of the column, and one of the table
+                // can have it too.
+                dependent.outcome = .unsettled
+            }
+            return dependent
+        }
+    }
+
+    /// What follows the columns of each index, but for the usual USING BTREE.
+    static func indexProperties(in table: CreateTableText) -> [String: [String]] {
+        var properties: [String: [String]] = [:]
+        for case .other(_, let keyword, let text) in table.items where ["KEY", "UNIQUE", "PRIMARY"].contains(keyword) {
+            let tokens = CatalogToken.all(in: text, readsBackslashes: true)
+            guard let open = tokens.firstIndex(where: { $0.text == "(" }) else { continue }
+            var depth = 0
+            let close = tokens[open...].firstIndex { token in
+                if token.text == "(" { depth += 1 }
+                if token.text == ")" { depth -= 1 }
+                return depth == 0
+            }
+            var rest = tokens[((close ?? open) + 1)...]
+            if rest.first?.isWord("USING") == true, rest.dropFirst().first?.isWord("BTREE") == true { rest = rest.dropFirst(2) }
+            guard !rest.isEmpty else { continue }
+            // MySQL writes `/*!80000 INVISIBLE */`.
+            let words = rest.sourceText.replacingOccurrences(of: #"/\*!\d* ?| ?\*/"#, with: "", options: .regularExpression)
+            properties[tokens[..<open].last { $0.kind == .quotedName }?.name ?? "PRIMARY"] = [words]
+        }
+        return properties
+    }
+
     private static func table(_ row: [BerryValue]) -> String? {
         guard let schema = row.text(0), let name = row.text(1) else { return nil }
         return TableRef(database: schema, name: name).spelledOut
@@ -151,28 +230,78 @@ extension MySQLIntrospector: TableRulesReading {
 
     /// A server before MySQL 8.0.16 reads a check and forgets it
     /// (https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html).
+    ///
+    /// Two statements put together here: joined by the server, MySQL 8.4
+    /// compared every check with every other, 6 s for 500 of 2,000 tables.
     private func checks(_ tables: [TableRef], shape: CatalogShape) async throws -> [(table: String, check: TableRules.Constraint)] {
         guard shape.contains("CHECK_CONSTRAINTS.CHECK_CLAUSE") else { return [] }
-        let condition = Self.condition(tables, "t.TABLE_SCHEMA", "t.TABLE_NAME")
-        let isEnforced = shape.contains("TABLE_CONSTRAINTS.ENFORCED") ? "t.ENFORCED" : "NULL"
+        let isEnforced = shape.contains("TABLE_CONSTRAINTS.ENFORCED") ? "ENFORCED" : "NULL"
         let rows = try await connection.queryAll(
             """
-            SELECT t.TABLE_SCHEMA, t.TABLE_NAME, c.CONSTRAINT_NAME, c.CHECK_CLAUSE, \(isEnforced)
-            FROM information_schema.TABLE_CONSTRAINTS t
-            JOIN information_schema.CHECK_CONSTRAINTS c
-              ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME
-             \(shape.isMariaDB ? "AND c.TABLE_NAME = t.TABLE_NAME" : "")
-            WHERE t.CONSTRAINT_TYPE = 'CHECK' AND \(condition)
-            ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME, c.CONSTRAINT_NAME
+            SELECT TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, \(isEnforced), CONSTRAINT_SCHEMA
+            FROM information_schema.TABLE_CONSTRAINTS
+            WHERE CONSTRAINT_TYPE = 'CHECK' AND \(Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME"))
+            ORDER BY TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME
             """
         )
+        guard !rows.isEmpty else { return [] }
+        let owner = shape.isMariaDB ? "TABLE_NAME" : "NULL"
+        // MariaDB: `Column` for a check written at a column, whose name it has.
+        let level = shape.contains("CHECK_CONSTRAINTS.LEVEL") ? "`LEVEL`" : "NULL"
+        let names = Set(rows.compactMap { $0.text(2) }).sorted().map { MySQLStringLiteral.render($0) }
+        let schemas = Set(rows.compactMap { $0.text(4) }).sorted().map { MySQLStringLiteral.render($0) }
+        var clauses: [[String?]: String] = [:]
+        var ofColumns: Set<[String?]> = []
+        for row in try await connection.queryAll(
+            """
+            SELECT CONSTRAINT_SCHEMA, \(owner), CONSTRAINT_NAME, CHECK_CLAUSE, \(level) FROM information_schema.CHECK_CONSTRAINTS
+            WHERE CONSTRAINT_SCHEMA IN (\(schemas.joined(separator: ", "))) AND CONSTRAINT_NAME IN (\(names.joined(separator: ", ")))
+            """
+        ) {
+            let key = [row.text(0), row.text(1), row.text(2)]
+            clauses[key] = row.text(3)
+            if row.text(4)?.uppercased() == "COLUMN" { ofColumns.insert(key) }
+        }
         return rows.compactMap { row in
             guard let table = Self.table(row) else { return nil }
-            let text = row.text(3).map { Self.unescaped($0, isMariaDB: shape.isMariaDB) }
+            let key = [row.text(4), shape.isMariaDB ? row.text(1) : nil, row.text(2)]
+            let text = clauses[key].map { Self.unescaped($0, isMariaDB: shape.isMariaDB) }
             var check = TableRules.Constraint(name: row.text(2), kind: .check, definition: text)
-            check.isEnforced = row.text(4).map { $0.uppercased() == "YES" }
+            if ofColumns.contains(key), let column = row.text(2) { check.columns = [column] }
+            check.isEnforced = row.text(3).map { $0.uppercased() == "YES" }
             check.unknown = text == nil ? ["definition"] : nil
             return (table, check)
+        }
+    }
+}
+
+extension MySQLIntrospector: ColumnDefinitionReading {
+    public func columnDefinitions(of table: TableRef) async throws -> [ColumnDefinition] {
+        let sql = try await ddl(of: SchemaObject(kind: .table, name: table.name, database: table.database ?? defaultDatabase))
+        let settings = try await connection.queryAll("SELECT @@SESSION.sql_mode, @@SESSION.explicit_defaults_for_timestamp").first
+        return Self.columnDefinitions(in: sql, mode: settings?.text(0) ?? "", timestampsAreImplicit: settings?.integer(1) == 0)
+    }
+
+    /// SHOW CREATE TABLE doubles a backslash in a text also for a session that
+    /// would then read it as two (observed with MariaDB 13.1), so such a
+    /// column cannot be given back there. `mode` is the session's `sql_mode`.
+    static func columnDefinitions(in sql: String, mode: String, timestampsAreImplicit: Bool) -> [ColumnDefinition] {
+        let modes = Set(mode.uppercased().split(separator: ",").map(String.init))
+        let readsBackslashes = !modes.contains("NO_BACKSLASH_ESCAPES")
+        let replacesValues = modes.isDisjoint(with: ["STRICT_TRANS_TABLES", "STRICT_ALL_TABLES"])
+        return (CreateTableText(sql, quotesNames: true)?.columns ?? []).map { column in
+            var definition = ColumnDefinition(
+                name: column.name, type: column.type, isNullable: column.isNullable, defaultValue: column.defaultValue
+            )
+            definition.text = column
+            definition.timestampsAreImplicit = timestampsAreImplicit
+            definition.replacesValues = replacesValues
+            if column.has(.generated) {
+                definition.obstacle = .generated
+            } else if !readsBackslashes, column.definition.contains("\\") {
+                definition.obstacle = .attribute("NO_BACKSLASH_ESCAPES")
+            }
+            return definition
         }
     }
 }

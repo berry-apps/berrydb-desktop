@@ -5,7 +5,7 @@ import Foundation
 /// For SQL Server, `SchemaObject`'s `database`
 /// field means SCHEMA (namespace, e.g. `dbo`) — same convention
 /// `PostgresIntrospector` uses for Postgres schemas.
-public struct SQLServerIntrospector: Introspector {
+public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
     let connection: SQLServerConnection
     /// The database to read; nil reads the current one, whichever it is.
     var database: String?
@@ -87,6 +87,86 @@ public struct SQLServerIntrospector: Introspector {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/object-id-transact-sql).
     func objectName(schema: String, name: String) -> String {
         dialect.stringLiteral("\(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(name))")
+    }
+
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] {
+        TableTrigger.reading(try await queryAll(
+            """
+            SELECT t.name, e.type_desc
+            FROM sys.triggers t
+            JOIN sys.trigger_events e ON e.object_id = t.object_id
+            WHERE t.parent_id = OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name))) AND t.is_disabled = 0
+            """
+        ))
+    }
+
+    /// The catalog leaves out what a login has no permission on
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration).
+    ///
+    /// The rest came with SQL Server 2016. A period column takes no value
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/tables/temporal-tables),
+    /// and an account without UNMASK reads a masked one in another form
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/dynamic-data-masking).
+    /// The filter of a security policy applies to every account
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/row-level-security).
+    public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
+        var limits = RowLimits()
+        let sight = try await queryAll("SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION')")
+        guard sight.first?.integer(0) == 1 else {
+            limits.missingPermission = "VIEW DEFINITION"
+            return limits
+        }
+        guard try await queryAll("SELECT OBJECT_ID('sys.masked_columns')").first?.first?.isNull == false else { return limits }
+        let id = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
+        let rows = try await queryAll(
+            """
+            SELECT 'period', c.name FROM sys.columns c WHERE c.object_id = \(id) AND c.generated_always_type <> 0
+            UNION ALL
+            SELECT 'mask', c.name FROM sys.masked_columns c
+            WHERE c.object_id = \(id) AND c.is_masked = 1 AND COALESCE(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'UNMASK'), 0) = 0
+            """
+        )
+        for row in rows {
+            guard let kind = row.text(0), let name = row.text(1) else { continue }
+            if kind == "period" { limits.refusedColumns.insert(name) } else { limits.maskedColumns.insert(name) }
+        }
+        let tables = [table] + others
+        let ids = tables.enumerated().map { index, table in
+            "(\(index), OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name))))"
+        }
+        let filtered = try await queryAll(
+            """
+            SELECT v.place FROM (VALUES \(ids.joined(separator: ", "))) AS v(place, id)
+            WHERE EXISTS (
+                SELECT 1 FROM sys.security_predicates p JOIN sys.security_policies s ON s.object_id = p.object_id
+                WHERE p.target_object_id = v.id AND p.predicate_type_desc = 'FILTER' AND s.is_enabled = 1
+            )
+            """
+        )
+        limits.filteredTables = Set(filtered.compactMap { row in row.integer(0).map { tables[Int($0)] } })
+        return limits
+    }
+
+    /// The base type of an alias type, and the digits a type keeps, which
+    /// `tableDetail` does not name. A column whose base type has no name is
+    /// left out.
+    public func valueTypes(in table: TableRef) async throws -> [String: ColumnValueType] {
+        let rows = try await queryAll(
+            """
+            SELECT c.name, TYPE_NAME(c.system_type_id) + CASE
+                       WHEN TYPE_NAME(c.system_type_id) IN ('decimal', 'numeric') THEN CONCAT('(', c.precision, ',', c.scale, ')')
+                       WHEN TYPE_NAME(c.system_type_id) IN ('time', 'datetime2', 'datetimeoffset') THEN CONCAT('(', c.scale, ')')
+                       ELSE '' END
+            FROM sys.columns c
+            WHERE c.object_id = OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))
+            """
+        )
+        var types: [String: ColumnValueType] = [:]
+        for row in rows {
+            guard case .text(let column) = row[0], case .text(let type) = row[1] else { continue }
+            types[column] = ColumnValueType(name: type)
+        }
+        return types
     }
 
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {
@@ -464,7 +544,7 @@ public struct SQLServerIntrospector: Introspector {
             """
             SELECT fk.object_id, fk.name, ss.name, so.name, sc.name, rs.name, ro.name, rc.name,
                    CAST(fk.delete_referential_action AS INT), CAST(fk.update_referential_action AS INT),
-                   fk.is_disabled, fk.is_not_trusted
+                   fk.is_disabled, fk.is_not_trusted, CASE WHEN fk.is_not_for_replication = 1 THEN 'NOT FOR REPLICATION' END
             FROM \(source)
             JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
             JOIN sys.objects so ON so.object_id = fk.parent_object_id
@@ -489,7 +569,7 @@ public struct SQLServerIntrospector: Introspector {
                 target: row.text(6).map { TableRef(database: row.text(5), name: $0) } ?? ForeignKeyConstraint.unknownTarget,
                 name: name, ordinal: 0, pairs: pairs,
                 onDelete: Self.foreignKeyAction(row[8]), onUpdate: Self.foreignKeyAction(row[9]),
-                isEnforced: !row.flag(10), isValidated: !row.flag(11)
+                isEnforced: !row.flag(10), isValidated: !row.flag(11), attributes: row.text(12)
             ))
             pairs = []
         }

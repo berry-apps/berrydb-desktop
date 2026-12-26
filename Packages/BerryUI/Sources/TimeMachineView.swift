@@ -334,7 +334,9 @@ struct TimeMachineView: View {
                                 if row.kind == .changed || attribute.before != .none {
                                     Text(SchemaChangeText.value(attribute.before)).strikethrough().monospaced().textSelection(.enabled)
                                 }
-                                if row.kind == .changed { Image(systemName: "arrow.right").foregroundStyle(.secondary) }
+                                if row.kind == .changed {
+                                    Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityLabel(L("changed to"))
+                                }
                                 if row.kind != .removed {
                                     Text(SchemaChangeText.value(attribute.after)).monospaced().textSelection(.enabled)
                                 }

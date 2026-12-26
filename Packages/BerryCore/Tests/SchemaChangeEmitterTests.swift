@@ -30,18 +30,9 @@ struct SchemaChangeEmitterTests {
         try #require(driver.schemaChangeEmitter).statements(for: SchemaChangePlan(changes: changes), dialect: dialect)
     }
 
-    private func dialect(of driver: DriverID) -> any SQLDialect {
-        switch driver {
-        case .postgres: PostgresDialect()
-        case .mysql: MySQLDialect()
-        case .sqlserver: SQLServerDialect()
-        default: SQLiteDialect()
-        }
-    }
-
     @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])
     func createTableEmitsQualifiedNames(driver: DriverID) throws {
-        let dialect = dialect(of: driver)
+        let dialect = driver.testDialect
         func name(_ parts: String...) -> String { parts.map(dialect.quoteIdentifier).joined(separator: ".") }
 
         let planned = try statements(
@@ -84,7 +75,7 @@ struct SchemaChangeEmitterTests {
 
     @Test(arguments: [DriverID.postgres, .mysql, .sqlserver, .sqlite])
     func dropTableSaysWhatItDeletes(driver: DriverID) throws {
-        let dialect = dialect(of: driver)
+        let dialect = driver.testDialect
         #expect(try statements([.dropTable(Self.table, Self.spec)], driver: driver, dialect: dialect) == [PlannedStatement(
             sql: "DROP TABLE \(dialect.qualifiedName(of: Self.table))",
             risks: [.dataLoss(column: "id"), .dataLoss(column: "customer_id")]

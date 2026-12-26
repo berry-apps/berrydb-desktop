@@ -201,9 +201,9 @@ public struct PlanRouter: Sendable {
     /// Measuring runs the statement again. It is done only for a text proven
     /// to be a read, on the connection the server itself keeps read-only,
     /// since a function the text calls can still write; off production; and
-    /// when `mayMeasure` says the run may be repeated. A failed measurement,
-    /// as on MariaDB, which has no `EXPLAIN ANALYZE`, is followed by one
-    /// request for the forecast.
+    /// when `mayMeasure` says the run may be repeated. A failed measurement is
+    /// followed by one request for the forecast. MySQL measures in this way
+    /// only as text, which cannot be compared, so its plan is a forecast.
     ///
     /// MySQL and MariaDB plan a write only on a connection that can write,
     /// and MySQL can call a stored function while it plans
@@ -219,7 +219,7 @@ public struct PlanRouter: Sendable {
         let text = QueryService.applyAutoLimitIfNeeded(
             statement, dialect: session.dialect, driver: session.config.driver, limit: rowLimit
         )
-        let estimate = try QueryService.planSteps(for: text, on: session)
+        let estimate = try QueryService.planSteps(for: text, detail: .structured, on: session)
         do {
             let place = try sidePlace(for: estimate, on: session, mindingSettings: true)
             if session.config.driver == .mysql, place != .readOnly { throw SidePlanRefused.statement }
@@ -236,13 +236,52 @@ public struct PlanRouter: Sendable {
         }
     }
 
+    /// The plan of a statement that another client's session runs in
+    /// `database`, made on the read-only connection to that database or not
+    /// at all. What the user's own session holds does not matter here: the
+    /// statement is not one of its own.
+    ///
+    /// Throws as `captureInBackground` does, and nobody is asked to approve
+    /// anything here either.
+    func capture(_ steps: PlanSteps, inDatabase database: String, on session: Session) async throws -> RawPlan {
+        guard !steps.switchesSession, !Self.mayRunStatement(steps.plan, driver: session.config.driver) else {
+            throw SidePlanRefused.statement
+        }
+        // As in `sidePlace`: there is no other connection to turn to here.
+        if session.config.driver == .mysql, ExecutableComment.mayOccur(in: steps.plan) || Self.plansWrite(steps.plan) {
+            throw SidePlanRefused.statement
+        }
+        do {
+            return try await captureReadOnly(
+                steps, on: session, in: Surroundings(database: database), timeout: Self.asideTimeout,
+                authorization: nil, isBackground: true
+            )
+        } catch {
+            throw Self.asRefusal(error)
+        }
+    }
+
+    /// The first cell of what `sql` answers on the connection that
+    /// `capture(_:inDatabase:on:)` plans on, for what a plan depends on there.
+    func text(from sql: String, inDatabase database: String, on session: Session) async -> String? {
+        try? await onReadOnlyConnection(of: session, in: Surroundings(database: database)) { connection in
+            var text: String?
+            for try await event in connection.executeReadOnly(sql, timeout: Self.asideTimeout) {
+                if case .rows(let rows) = event, text == nil { text = rows.first?.first?.displayString }
+            }
+            return text
+        }
+    }
+
     /// The request that has the server run `text` and measure it. Nil where
     /// the statement must not run a second time.
     private static func measuredSteps(for text: String, on session: Session) -> PlanSteps? {
         guard !session.isProduction, session.dialect.planSupport.actualForReads else { return nil }
         let driver = session.config.driver
         guard SQLReadProof.isPortablyReadOnly(text, driver: driver) else { return nil }
-        guard let steps = try? QueryService.planSteps(for: text, kind: .actual, on: session) else { return nil }
+        guard let steps = try? QueryService.planSteps(for: text, kind: .actual, detail: .structured, on: session),
+              steps.format == PlanReader.format(of: driver)
+        else { return nil }
         guard DangerGuard.classify(steps.plan, driver: driver).allSatisfy({ $0.effect == .read }) else { return nil }
         return steps
     }
@@ -308,18 +347,30 @@ public struct PlanRouter: Sendable {
         _ steps: PlanSteps, on session: Session, in surroundings: Surroundings, timeout: Duration,
         authorization: WriteAuthorization?, isBackground: Bool
     ) async throws -> RawPlan {
+        try await onReadOnlyConnection(of: session, in: surroundings) { connection in
+            try await QueryService.capturePlan(
+                steps, on: session,
+                via: {
+                    StatementParameters.stream($0, binding: steps.binding, driver: session.config.driver) {
+                        connection.executeReadOnly($0, parameters: $1.map(\.value), timeout: timeout)
+                    }
+                },
+                authorization: authorization, isBackground: isBackground
+            )
+        }
+    }
+
+    private func onReadOnlyConnection<Answer: Sendable>(
+        of session: Session, in surroundings: Surroundings, _ work: (any ReadOnlyExecuting) async throws -> Answer
+    ) async throws -> Answer {
         var surroundings = surroundings
         if surroundings.database == session.config.database { surroundings.database = nil }
         let lease = try await readOnly.lease(for: session, in: surroundings)
         do {
             try Task.checkCancellation()
-            let plan = try await QueryService.capturePlan(
-                steps, on: session,
-                via: { lease.connection.executeReadOnly($0, timeout: timeout) }, authorization: authorization,
-                isBackground: isBackground
-            )
+            let answer = try await work(lease.connection)
             await lease.finish(failed: false)
-            return plan
+            return answer
         } catch {
             await lease.finish(failed: !error.isCancellation)
             throw error
@@ -431,15 +482,19 @@ public struct PlanRouter: Sendable {
     /// refuse in a read-only transaction. MariaDB refuses `SELECT … FOR
     /// UPDATE` there as well (observed on 11.8), also in a subquery. `plan`
     /// runs nothing. Taking a read for a write only sends it to the other
-    /// connection.
+    /// connection, or has a listed statement opened in a tab for its plan.
     static func plansWrite(_ plan: String) -> Bool {
         guard let tokens = SQLLexer.lex(plan, driver: .mysql).statements.first?.tokens else { return false }
-        return tokens.contains { token in
+        return tokens.indices.contains { index in
+            let token = tokens[index]
             guard token.kind == .word else { return false }
             switch token.text(in: plan).uppercased() {
             case "UPDATE": return true
+            case "DELETE": return token.depth == 0
             // INSERT() and REPLACE() are also functions of a read.
-            case "INSERT", "REPLACE", "DELETE": return token.depth == 0
+            case "INSERT", "REPLACE":
+                let isCall = index + 1 < tokens.count && tokens[index + 1].kind == .punctuation("(")
+                return token.depth == 0 && !isCall
             default: return false
             }
         }
@@ -464,3 +519,91 @@ public enum SidePlanRefused: Error, Sendable, Equatable {
 struct PlanConnectionUnavailable: Error {
     let reason: any Error
 }
+
+extension Session {
+    /// Whether no other connection can see what this one works on: a SQLite
+    /// database in memory, or a temporary one.
+    public var hasPrivateDatabase: Bool {
+        config.driver == .sqlite && PlanRouter.isPrivateDatabase(config.filePath)
+    }
+}
+
+// MARK: - Reads of the app
+
+extension PlanRouter {
+    /// How long a search that the user waits for may take.
+    public static let searchTimeout: Duration = .seconds(10)
+
+    /// The rows of each of `queries`, which the app wrote itself, read on the
+    /// connections of the plans: they see what is committed, and neither wait
+    /// for the user's statements nor touch the user's transaction.
+    ///
+    /// Throws `SidePlanRefused.noConnection` where no other connection to the
+    /// session's database is to be had, `SideReadTimedOut` after `timeout`,
+    /// and `CancellationError` when the caller was cancelled, which also stops
+    /// the statement on the server.
+    func rows(of queries: [String], on session: Session, timeout: Duration) async throws -> [[[BerryValue]]] {
+        let place = try readPlace(on: session)
+        do {
+            return try await withThrowingTaskGroup(of: [[[BerryValue]]].self) { group in
+                group.addTask { try await self.read(queries, on: session, at: place, timeout: timeout) }
+                group.addTask {
+                    try await Task.sleep(for: timeout)
+                    throw SideReadTimedOut()
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? []
+            }
+        } catch {
+            // A statement that was stopped can end with an error of the server.
+            try Task.checkCancellation()
+            throw Self.asRefusal(error)
+        }
+    }
+
+    private func readPlace(on session: Session) throws -> SidePlace {
+        if session.hasPrivateDatabase { throw SidePlanRefused.noConnection }
+        let home = session.requiredDatabase ?? session.config.database
+        if ReadOnlyConnections.supports(session) {
+            guard home == session.config.database else { throw SidePlanRefused.noConnection }
+            return .readOnly
+        }
+        let announced = (session.connection as? any CurrentDatabaseAnnouncing)?.announcedDatabase
+        return .plain(database: session.requiredDatabase ?? announced)
+    }
+
+    private func read(
+        _ queries: [String], on session: Session, at place: SidePlace, timeout: Duration
+    ) async throws -> [[[BerryValue]]] {
+        switch place {
+        case .readOnly:
+            return try await onReadOnlyConnection(of: session, in: Surroundings()) { connection in
+                try await Self.rows(of: queries) { connection.executeReadOnly($0, timeout: timeout) }
+            }
+        case .plain(let database):
+            return try await plain.withLease(for: session) { connection in
+                try await Self.bring(connection, to: Surroundings(database: database))
+                return try await Self.rows(of: queries) { connection.execute($0) }
+            }
+        }
+    }
+
+    private static func rows(
+        of queries: [String], _ run: (String) -> AsyncThrowingStream<ResultEvent, Error>
+    ) async throws -> [[[BerryValue]]] {
+        var results: [[[BerryValue]]] = []
+        for query in queries {
+            var rows: [[BerryValue]] = []
+            for try await event in run(query) {
+                if case .rows(let batch) = event { rows += batch }
+            }
+            // A cancelled consumer ends a stream without an error.
+            try Task.checkCancellation()
+            results.append(rows)
+        }
+        return results
+    }
+}
+
+/// A read of `PlanRouter.rows` took longer than it may.
+public struct SideReadTimedOut: Error, Sendable {}

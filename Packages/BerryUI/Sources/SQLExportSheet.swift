@@ -11,7 +11,8 @@ struct SQLExportSheet: View {
         var ddl: String?
         var rules = TableInsertRules()
 
-        static func read(of object: SchemaObject, on session: Session?) async -> Definition {
+        /// `zones` are those of the rows that are loaded.
+        static func read(of object: SchemaObject, rowsIn zones: Set<String> = [], on session: Session?) async -> Definition {
             guard let session else { return .init() }
             let catalog = SchemaCatalog(session: session)
             var definition = Definition()
@@ -19,7 +20,7 @@ struct SQLExportSheet: View {
             if session.config.driver.schemaChangeEmitter != nil, let ddl = try? await createTable(object, on: session, catalog) {
                 definition.ddl = ddl.hasSuffix(";") ? ddl : ddl + ";"
             }
-            if let rules = try? await catalog.insertRules(for: object.ref) { definition.rules = rules }
+            if let rules = try? await catalog.insertRules(for: object.ref, rowsIn: zones) { definition.rules = rules }
             return definition
         }
 
@@ -38,6 +39,18 @@ struct SQLExportSheet: View {
         func target(for table: TableRef, driver: DriverID) -> TableRef {
             guard driver == .mysql, ddl != nil else { return table }
             return TableRef(name: table.name)
+        }
+
+        /// `source` as it is to be read, and the definition that fits to it
+        /// when the table is read again.
+        @MainActor
+        func forWholeTable(_ source: ExportSource) -> (source: ExportSource, definition: Definition) {
+            guard let whole = rules.wholeTable, let table = source.reading(whole.columns) else { return (source, self) }
+            var definition = self
+            definition.rules.opening = whole.opening
+            definition.rules.closing = whole.closing
+            if ddl != nil, let createTable = whole.createTable { definition.ddl = createTable + ";" }
+            return (table, definition)
         }
     }
 
@@ -64,10 +77,11 @@ struct SQLExportSheet: View {
     }
 
     private func sheet(_ definition: Definition) -> some View {
-        ExportSheet(
-            title: L("Export SQL"), systemImage: "curlybraces.square", source: source,
-            chooseDestination: {
-                var chosen = definition
+        let whole = definition.forWholeTable(source)
+        return ExportSheet(
+            title: L("Export SQL"), systemImage: "curlybraces.square", source: whole.source,
+            chooseDestination: { everyRow in
+                var chosen = everyRow ? whole.definition : definition
                 if !includeDDL { chosen.ddl = nil }
                 return chooseDestination(batchSize, chosen)
             }

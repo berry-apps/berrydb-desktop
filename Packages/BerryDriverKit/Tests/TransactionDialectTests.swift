@@ -97,6 +97,18 @@ struct TransactionDialectTests {
         #expect(error.localizedDescription.contains("DynamoDB"))
     }
 
+    /// A driver that opens a transaction for each statement has to know
+    /// whether the user has one open.
+    @Test(arguments: [
+        ("BEGIN", .opens), ("/* a */ start transaction read only", .opens), ("COMMIT", .closes), ("ROLLBACK WORK", .closes),
+        ("COMMIT AND CHAIN", .opens), ("ROLLBACK AND NO CHAIN", .closes), ("ROLLBACK TO SAVEPOINT a", nil), ("SAVEPOINT a", nil),
+        ("SELECT 1", nil),
+    ] as [(String, TransactionDialect.Boundary?)])
+    func aStatementOpensOrClosesATransaction(sql: String, boundary: TransactionDialect.Boundary?) {
+        #expect(TransactionDialect.postgres.boundary(sql) == boundary)
+        #expect(TransactionDialect.mysql.boundary(sql) == boundary)
+    }
+
     /// What is said when the app did not run or save something, so both
     /// languages have it. The text read back is in the language the tests run
     /// in.
@@ -107,6 +119,13 @@ struct TransactionDialectTests {
         ),
         (.changeRunning, "Changes are still being applied on this connection. Commit or roll back once that is done."),
         (.transactionUndone, "This was not run. An error undid the open transaction while it was waiting for its turn."),
+        (.refusedReadOnly(.change), "This connection is read-only. This would change something, so it was not sent."),
+        (.refusedReadOnly(.unrecognized), "This connection is read-only. This is not known to only read, so it was not sent."),
+        (
+            .refusedReadOnly(.endsMode),
+            "This connection is read-only. This would end the read-only mode, so it was not sent. Turn the mode off in the settings of the connection, then connect again."
+        ),
+        (.refusedReadOnly(.file), "This connection is read-only. Scripts, backups and files of rows cannot be brought in."),
     ])
     func whatWasNotDoneIsTranslated(error: DriverError, key: String) throws {
         let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

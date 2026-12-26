@@ -73,12 +73,15 @@ public protocol SQLDialect: Sendable {
     /// `IS NULL` or an equality, without an operator that differs by engine.
     /// The default is nil: a dialect names the types it compares.
     func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String?
+    /// An infinite floating-point number. The default is the text that a
+    /// server with a type for it converts.
+    func infinityLiteral(isNegative: Bool) -> String
     /// A calendar date, without a time or an offset.
     func dateLiteral(_ components: DateComponents) -> String
-    /// An instant as a literal. `hasTimezone` is the flag the driver decoded
-    /// the value with: true for a column that stores an instant, such as
-    /// PostgreSQL's `timestamptz`, false for a wall-clock time decoded as
-    /// UTC.
+    /// A time as a literal. `hasTimezone` is the flag the driver decoded the
+    /// value with: true for a moment, such as one of PostgreSQL's
+    /// `timestamptz`, false for a wall-clock time decoded as UTC. A moment is
+    /// written so that it stays the same in a session of any time zone.
     func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String
     /// A query whose first value tells `adjustedForQuotingSettings(_:)` how
     /// the session reads a quoted string now, or nil when
@@ -117,6 +120,9 @@ public protocol SQLDialect: Sendable {
     /// What the sessions view asks and sends beyond that list. The default
     /// is nil: the view then lists sessions and can end them.
     var activity: ActivitySQL? { get }
+    /// Where the server records what its statements cost. The default is nil:
+    /// the engine keeps no such record.
+    var statementStatistics: StatementStatisticsSQL? { get }
  /// Statement that terminates a server session by id — nil when
     /// unsupported. `id` must be a server-provided numeric process id.
     func killSessionSQL(id: String) -> String?
@@ -125,12 +131,9 @@ public protocol SQLDialect: Sendable {
     //
     // All nil-when-unsupported, same shape as processListSQL/killSessionSQL —
     // SQLite (no user concept) overrides none of these and gets nil for
-    // every one via the default implementations below.
+    // every one via the default implementations below. The accounts are read
+    // through `AccountReading`.
 
-    /// Lists this DBMS's users/roles — nil when unsupported. Columns
-    /// normalized to: user, host, superuser, can_login. `host` is NULL for a
-    /// DBMS without host-scoped users (Postgres); MySQL populates it.
-    func listUsersSQL() -> String?
     /// Creates a new login-capable user — nil when unsupported. `host` is
     /// ignored where the DBMS has no host-scoped users (Postgres); MySQL
     /// defaults to `%` when nil.
@@ -233,9 +236,10 @@ extension SQLDialect {
 
     public var activity: ActivitySQL? { nil }
 
+    public var statementStatistics: StatementStatisticsSQL? { nil }
+
     public func killSessionSQL(id: String) -> String? { nil }
 
-    public func listUsersSQL() -> String? { nil }
     public func createUserSQL(username: String, password: String, host: String?) -> String? { nil }
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? { nil }
     public func passwordRejection(_ password: String) -> String? { nil }
@@ -285,8 +289,7 @@ extension SQLDialect {
                 // Quoted in the spelling PostgreSQL documents for float and
                 // numeric input
                 // (https://www.postgresql.org/docs/current/datatype-numeric.html).
-                if d.isNaN { return stringLiteral("NaN") }
-                return stringLiteral(d < 0 ? "-Infinity" : "Infinity")
+                return d.isNaN ? stringLiteral("NaN") : infinityLiteral(isNegative: d < 0)
             }
             return String(d)
         case .decimal(let s):
@@ -308,6 +311,10 @@ extension SQLDialect {
         case .unknown(let raw, _):
             return blobLiteral(raw)
         }
+    }
+
+    public func infinityLiteral(isNegative: Bool) -> String {
+        stringLiteral(isNegative ? "-Infinity" : "Infinity")
     }
 
     public func literal(_ value: BerryValue, catalogType: String?) -> String {
@@ -449,6 +456,14 @@ public protocol InsertStatementWriting: SQLDialect {
     func insertStatement(into table: TableRef, values: [(column: String, value: BerryValue)]) -> String
 }
 
+/// A dialect whose session knows the key the server made for the row that was
+/// inserted last.
+public protocol GeneratedKeyReading: SQLDialect {
+    /// A query for the value that `column` of `table` got, NULL where the
+    /// server did not count it up.
+    func generatedKeySQL(of column: String, in table: TableRef) -> String
+}
+
 /// A dialect whose UPDATE does not set several columns as `SET a = 1, b = 2`.
 public protocol UpdateStatementWriting: SQLDialect {
     /// The part of an UPDATE between the table and WHERE, for at least one
@@ -464,12 +479,47 @@ public protocol BitLiteralWriting: SQLDialect {
     func bitLiteral(_ value: BerryValue) -> String
 }
 
+/// A dialect whose server does not read the zone of a time that is written to
+/// a `timestamp` column, which stores moments.
+public protocol MomentLiteralWriting: SQLDialect {
+    /// `text`, a time with `Z` or an offset, as the same moment; nil for any
+    /// other text.
+    func momentLiteral(_ text: String) -> String?
+    /// As `momentLiteral`, to compare a column with. It takes a moment that no
+    /// column stores, too.
+    func comparedMomentLiteral(_ text: String) -> String?
+    /// An expression for how many other moments the clock of the session shows
+    /// as it shows `literal`: 0, and 1 for an hour that comes twice.
+    func countOfSameTime(as literal: String) -> String
+    /// An expression for the time zone of the session, as in
+    /// `QueryStats.timestampZones`.
+    var sessionTimeZone: String { get }
+    /// An expression for the time zone of the server, which a session can
+    /// name as its own without saying which one that is.
+    var systemTimeZone: String { get }
+    /// Whether the clock of a session with these two answers shows no time
+    /// twice, as in UTC and at an offset.
+    func hasOneOffset(zone: String, system: String?) -> Bool
+}
+
+extension MomentLiteralWriting {
+    /// Whether a column of `catalogType` stores moments that are written in
+    /// the time zone of the session.
+    public func isMomentType(_ catalogType: String) -> Bool { ReadValueExactness.typeName(catalogType) == "timestamp" }
+}
+
 extension SQLDialect {
     /// Writes a value as the literal to store it with in a column whose type
     /// the catalog names `catalogType`, nil when it is not known. A function
     /// for the whole column, since an import writes many values to each.
     public func literalWriter(to catalogType: String?) -> (BerryValue) -> String {
         if ColumnText.isBit(catalogType), let dialect = self as? any BitLiteralWriting { return dialect.bitLiteral }
+        if let catalogType, let dialect = self as? any MomentLiteralWriting, dialect.isMomentType(catalogType) {
+            return { value in
+                guard case .text(let text) = value, let moment = dialect.momentLiteral(text) else { return dialect.literal(value) }
+                return moment
+            }
+        }
         return { self.literal($0) }
     }
 }
@@ -495,13 +545,31 @@ public struct SQLiteDialect: SQLDialect {
     /// `'…'` with `'` doubled: inside a string literal SQLite reads only a
     /// doubled quote as special, and a backslash as itself
     /// (https://www.sqlite.org/lang_expr.html#literal_values_constants_).
+    ///
+    /// A statement ends at its first NUL, while a value can hold one
+    /// (https://www.sqlite.org/nulinstr.html). There another character stands
+    /// in for it, one that the text does not have, and SQLite puts the NUL
+    /// back. A cast from a blob would read the bytes in the encoding of the
+    /// database, which can be UTF-16
+    /// (https://www.sqlite.org/lang_expr.html#castexpr).
     public func stringLiteral(_ s: String) -> String {
-        SQLQuoting.quoted(s, open: "'", close: "'")
+        guard s.utf8.contains(0) else { return plainQuotedString(s) }
+        let used = Set(s.unicodeScalars.map(\.value))
+        let free = (UInt32(0xE000)...UInt32(0x10FFFF)).first { !used.contains($0) }
+        guard let free, let mark = Unicode.Scalar(free) else { return plainQuotedString(s) }
+        var marked = String.UnicodeScalarView()
+        for scalar in s.unicodeScalars { marked.append(scalar.value == 0 ? mark : scalar) }
+        return "replace(\(plainQuotedString(String(marked))), char(\(free)), char(0))"
     }
 
     public func plainQuotedString(_ s: String) -> String {
-        stringLiteral(s)
+        SQLQuoting.quoted(s, open: "'", close: "'")
     }
+
+    /// SQLite has no name for infinity and keeps `'Infinity'` as text. A
+    /// number above the largest one becomes infinite
+    /// (https://www.sqlite.org/floatingpoint.html).
+    public func infinityLiteral(isNegative: Bool) -> String { isNegative ? "-9e999" : "9e999" }
 
     public func likePattern(_ value: String, match: LikeMatch) -> String? {
         likePatternWithEscapeClause(value, match: match)
@@ -553,5 +621,13 @@ public struct SQLiteDialect: SQLDialect {
             dropStatement(kind: kind, ref: TableRef(database: ref.database ?? "main", name: ref.name))
         case .function, .procedure: nil
         }
+    }
+}
+
+extension SQLiteDialect: GeneratedKeyReading {
+    /// A trigger's own inserts do not count
+    /// (https://www.sqlite.org/c3ref/last_insert_rowid.html).
+    public func generatedKeySQL(of column: String, in table: TableRef) -> String {
+        "SELECT \(quoteIdentifier(column)) FROM \(qualifiedName(of: table)) WHERE rowid = last_insert_rowid()"
     }
 }

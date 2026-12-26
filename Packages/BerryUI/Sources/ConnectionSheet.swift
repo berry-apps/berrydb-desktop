@@ -41,7 +41,12 @@ public struct ConnectionSheet: View {
     @State private var driverID: DriverID
     @State private var name: String
     @State private var groupName: String
-    @State private var isProduction: Bool
+    @State private var environment: EnvironmentDraft
+    @State private var confirmation: WriteConfirmation?
+    @State private var isReadOnly: Bool
+    @State private var question: ProtectionQuestion?
+    /// The last test was the one the Production label offers.
+    @State private var testedCertificate = false
     @State private var historyEnabled: Bool
     @State private var filePath: String
     @State private var host: String
@@ -60,6 +65,7 @@ public struct ConnectionSheet: View {
     /// A `MongoAuthMechanism` name, or empty to negotiate one.
     @State private var mongoAuthMechanism: String
     @State private var mongoAppName: String
+    @State private var mongoAuthDatabase: String
     @State private var elasticsearchAuthMode: ElasticsearchAuthMode
     @State private var elasticsearchAPIKey: String
     @State private var sshEnabled: Bool
@@ -85,7 +91,7 @@ public struct ConnectionSheet: View {
     /// Bookmarks made when a file was picked, with the path each was made for.
     @State private var pickedBookmarks: [ProfileFileField: (path: String, bookmark: Data?)] = [:]
     @State private var step: SheetStep
-    @State private var configTab: ConfigTab = .general
+    @State private var configTab: ConfigTab
  /// Mongo-only "paste a URI" convenience (task 3, ``)
     /// — unidirectional: parsing fills Host/Port/Username/Password/Database/TLS
     /// once, it doesn't keep syncing with them afterwards.
@@ -97,12 +103,15 @@ public struct ConnectionSheet: View {
     private let onTest: (ConnectionConfig) async -> ConnectionTestReport
     private let onSave: (ConnectionProfile, ConnectionSecrets) -> Void
 
-    public init(
+    /// - Parameter tab: the tab to begin on.
+    init(
         profile: ConnectionProfile? = nil,
         availableDrivers: [DriverID],
         onTest: @escaping (ConnectionConfig) async -> ConnectionTestReport,
-        onSave: @escaping (ConnectionProfile, ConnectionSecrets) -> Void
+        onSave: @escaping (ConnectionProfile, ConnectionSecrets) -> Void,
+        tab: ConfigTab = .general
     ) {
+        _configTab = State(initialValue: tab)
         self.existing = profile
         let preferredOrder: [DriverID] = [.mysql, .postgres]
         let sorted = availableDrivers.sorted { a, b in
@@ -117,7 +126,9 @@ public struct ConnectionSheet: View {
         _driverID = State(initialValue: profile?.driver ?? sorted.first ?? .mysql)
         _name = State(initialValue: profile?.name ?? "")
         _groupName = State(initialValue: profile?.groupName ?? "")
-        _isProduction = State(initialValue: profile?.envColor == "production")
+        _confirmation = State(initialValue: profile?.protection.chosenConfirmation)
+        _isReadOnly = State(initialValue: profile?.isReadOnly ?? false)
+        _environment = State(initialValue: EnvironmentDraft(profile?.environment))
         _historyEnabled = State(initialValue: profile?.historyEnabled ?? true)
         _filePath = State(initialValue: profile?.filePath ?? "")
         _host = State(initialValue: profile?.host ?? "localhost")
@@ -133,6 +144,7 @@ public struct ConnectionSheet: View {
         _mongoReplicaSetName = State(initialValue: profile?.mongoReplicaSet ?? "")
         _mongoAuthMechanism = State(initialValue: profile?.mongoAuthMechanism ?? "")
         _mongoAppName = State(initialValue: profile?.mongoAppName ?? "")
+        _mongoAuthDatabase = State(initialValue: profile?.mongoAuthDatabase ?? "")
         // Never pre-filled (like `password` above) — "empty means keep
         // stored". The MODE, unlike the secret, is a real persisted profile
         // field (`elasticsearchAPIKeyEnabled`, same pattern as `sshEnabled`),
@@ -152,7 +164,7 @@ public struct ConnectionSheet: View {
 
     private var isFileBased: Bool { driverID == .sqlite }
 
-    private enum ConfigTab: Hashable, CaseIterable {
+    enum ConfigTab: Hashable, CaseIterable {
         case general, advanced, tls, sshTunnel
 
         var title: String {
@@ -250,7 +262,7 @@ public struct ConnectionSheet: View {
                         step = .configure
                     } label: {
                         VStack(spacing: 8) {
-                            Image(systemName: systemImage(for: id))
+                            Image(systemName: systemImage(for: id)).accessibilityHidden(true)
                                 .font(.title2)
                                 .frame(height: 26)
                             Text(displayName(for: id))
@@ -298,9 +310,9 @@ public struct ConnectionSheet: View {
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
-                .help(L("Change connection type"))
+                .iconName(L("Change connection type"))
             }
-            Image(systemName: systemImage(for: driverID))
+            Image(systemName: systemImage(for: driverID)).accessibilityHidden(true)
                 .foregroundStyle(.secondary)
             Text(displayName(for: driverID)).fontWeight(.medium)
             Spacer()
@@ -461,6 +473,13 @@ public struct ConnectionSheet: View {
                                 // 2+. All reads/writes still go to the primary the
                                 // driver finds at connect time — no secondary routing.
                                 if driverID == .mongodb {
+                                    TextField(L("Authentication database (optional)"), text: $mongoAuthDatabase)
+                                    Label(
+                                        L("The database that holds the user, often “admin”. Leave empty to use the database above."),
+                                        systemImage: "info.circle"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                     Picker(L("Authentication mechanism"), selection: $mongoAuthMechanism) {
                                         Text(L("Automatic")).tag("")
                                         ForEach(Self.mongoAuthMechanismNames(including: mongoAuthMechanism), id: \.self) { name in
@@ -484,6 +503,7 @@ public struct ConnectionSheet: View {
                                     Button(L("Test Connection")) {
                                         guard testState != .testing else { return }
                                         testState = .testing
+                                        testedCertificate = false
                                         Task { await runTest() }
                                     }
                                     .disabled(testState == .testing)
@@ -501,8 +521,10 @@ public struct ConnectionSheet: View {
                     .formStyle(.grouped)
                 case .advanced:
                     Form {
+                        ConnectionProtectionSection(
+                            environment: $environment, confirmation: $confirmation, isReadOnly: $isReadOnly, driver: driverID
+                        ) { certificateCheck }
                         Section(L("Behavior")) {
-                            Toggle(L("Production environment (warn on writes)"), isOn: $isProduction)
                             Toggle(L("Log queries to history"), isOn: $historyEnabled)
                         }
                     }
@@ -615,13 +637,33 @@ public struct ConnectionSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button(existing == nil ? L("Save Connection") : L("Update")) {
                     let profile = builtProfile()
-                    onSave(profile, typedSecrets(for: profile))
-                    dismiss()
+                    question = ProtectionQuestion(saved: existing, changed: profile)
+                    if question == nil { save(profile) }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(!isValid)
             }
             .padding(12)
+        }
+        .alert(
+            question?.title ?? "",
+            isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
+            presenting: question
+        ) { question in
+            switch question {
+            case .loosens:
+                Button(L("Make Less Strict"), role: .destructive) { save(builtProfile()) }
+            case .offersProduction:
+                Button(L("Label as Production")) {
+                    var profile = builtProfile()
+                    profile.environment = .production
+                    save(profile)
+                }
+                Button(L("Save Without Label")) { save(builtProfile()) }
+            }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: { question in
+            Text(question.message)
         }
  // Fixed size on the outer `body` (sheets never scroll) — even
         // after splitting TLS into its own tab, General's tallest driver
@@ -793,6 +835,7 @@ public struct ConnectionSheet: View {
     }
 
     private var isValid: Bool {
+        guard environment.isComplete else { return false }
         if isFileBased { return !filePath.isEmpty }
         if driverID == .libsql {
             let explicitPort = Int(port.trimmingCharacters(in: .whitespaces))
@@ -897,6 +940,9 @@ public struct ConnectionSheet: View {
             if let parsedUsername = fields.username { username = parsedUsername }
             if let parsedPassword = fields.password { password = parsedPassword }
             if let parsedDatabase = fields.database { database = parsedDatabase }
+            // A URI with a user also says where the user is kept, if only by
+            // leaving `authSource` out.
+            if fields.username != nil || fields.authDatabase != nil { mongoAuthDatabase = fields.authDatabase ?? "" }
             if let parsedTLSMode = fields.tlsMode { tlsMode = parsedTLSMode }
             if !fields.additionalHosts.isEmpty { mongoAdditionalHosts = fields.additionalHosts.joined(separator: ", ") }
             if let parsedReplicaSet = fields.replicaSet { mongoReplicaSetName = parsedReplicaSet }
@@ -922,7 +968,9 @@ public struct ConnectionSheet: View {
         profile.name = name.isEmpty ? placeholderName : name
         profile.groupName = groupName.trimmingCharacters(in: .whitespaces).isEmpty
             ? nil : groupName.trimmingCharacters(in: .whitespaces)
-        profile.envColor = isProduction ? "production" : nil
+        profile.environment = environment.label
+        profile.writeConfirmation = confirmation?.rawValue
+        profile.isReadOnly = isReadOnly
         profile.historyEnabled = historyEnabled
         profile.filePath = isFileBased ? filePath : nil
         // A combined "host:port" pasted into Host (e.g. copied from a
@@ -971,8 +1019,10 @@ public struct ConnectionSheet: View {
         profile.mongoAdditionalHosts = (driverID == .mongodb && !trimmedAdditionalHosts.isEmpty) ? trimmedAdditionalHosts : nil
         profile.mongoReplicaSet = (driverID == .mongodb && !trimmedReplicaSet.isEmpty) ? trimmedReplicaSet : nil
         let trimmedAppName = mongoAppName.trimmingCharacters(in: .whitespaces)
+        let trimmedAuthDatabase = mongoAuthDatabase.trimmingCharacters(in: .whitespaces)
         profile.mongoAuthMechanism = (driverID == .mongodb && !mongoAuthMechanism.isEmpty) ? mongoAuthMechanism : nil
         profile.mongoAppName = (driverID == .mongodb && !trimmedAppName.isEmpty) ? trimmedAppName : nil
+        profile.mongoAuthDatabase = (driverID == .mongodb && !trimmedAuthDatabase.isEmpty) ? trimmedAuthDatabase : nil
         profile.elasticsearchAPIKeyEnabled = driverID == .elasticsearch && elasticsearchAuthMode == .apiKey
         let allowsSSH = !isFileBased && driverID != .libsql && sshEnabled
         profile.sshEnabled = allowsSSH
@@ -998,6 +1048,44 @@ public struct ConnectionSheet: View {
             }
         }
         return profile
+    }
+
+    private func save(_ profile: ConnectionProfile) {
+        onSave(profile, typedSecrets(for: profile))
+        dismiss()
+    }
+
+    /// A production server should prove who it is. The offer changes the TLS
+    /// setting only when a connection with it works, so accepting it cannot
+    /// leave a connection that no longer opens.
+    @ViewBuilder
+    private var certificateCheck: some View {
+        if availableConfigTabs.contains(.tls) {
+            if !tlsMode.verifiesCertificate {
+                Label(L("The server's certificate is not checked."), systemImage: "exclamationmark.shield")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button(L("Verify Certificate and Test")) { Task { await verifyCertificate() } }
+                    .disabled(testState == .testing)
+            }
+            if testedCertificate, case .done(let report) = testState {
+                testBreakdown(report)
+                if report.errorMessage != nil {
+                    Text(L("The TLS setting was not changed. With a private certificate authority, choose its file in the TLS tab."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func verifyCertificate() async {
+        let before = tlsMode
+        tlsMode = .verifyFull
+        testedCertificate = true
+        testState = .testing
+        await runTest()
+        if case .done(let report) = testState, report.errorMessage != nil, tlsMode == .verifyFull { tlsMode = before }
     }
 
     private var effectivePassword: String {
@@ -1073,6 +1161,7 @@ public struct ConnectionSheet: View {
                 HStack(spacing: 6) {
                     Image(systemName: result.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
                         .foregroundStyle(result.passed ? .green : .red)
+                    .accessibilityLabel(result.passed ? L("Passed") : L("Failed"))
                     Text(stepLabel(result.step))
                     Spacer()
                     Text(verbatim: String(format: "%.0f ms", result.seconds * 1000))

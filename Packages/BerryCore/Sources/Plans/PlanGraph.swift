@@ -22,6 +22,11 @@ public struct PlanGraph: Sendable, Equatable {
     /// statement. It is part of the time of the steps that waited for it
     /// (observed on PostgreSQL 16 and 19).
     public var compileTime: Double?
+    /// Milliseconds the server took to make a plan that was measured; nil
+    /// where it does not tell.
+    public var planningTime: Double?
+    /// What the server itself would add, without a promise that it helps.
+    public var suggestedIndexes: [PlanSuggestedIndex] = []
     /// Below it no step is worth a look, in the server's own unit.
     var smallCost = PlanStandout.smallCost
 
@@ -37,6 +42,16 @@ public struct PlanGraph: Sendable, Equatable {
         self.triggers = triggers
         self.compileTime = compileTime
     }
+}
+
+/// An index that the server suggests, with its columns in order.
+public struct PlanSuggestedIndex: Sendable, Equatable {
+    /// By how many percent the server expects the cost to fall.
+    public var impact: Double
+    public var table: String
+    public var columns: [String] = []
+    /// Columns that the index would hold but not be searched by.
+    public var included: [String] = []
 }
 
 /// All runs of one trigger, also of one that checks a foreign key.
@@ -146,6 +161,9 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
     public var role: PlanStepRole
     public var estimate: PlanEstimate?
     public var measured: PlanMeasurement?
+    /// Nil for a step that was not measured, and on servers that tell only the
+    /// rows a step gave.
+    public var examined: PlanExamined?
     /// Everything the server told about the step, in its order.
     public var attributes: [PlanAttribute]
 

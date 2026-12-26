@@ -11,21 +11,60 @@ public struct SchemaChangePlan: Sendable, Equatable {
     /// The indexes that `changes` drops and creates again with another
     /// definition, by the name they had.
     public var rebuiltIndexes: Set<String>
+    /// The columns whose values the server converts, by the name they get. A
+    /// change known to keep every value is not among them.
+    public var convertedColumns: Set<String>
+    /// What removing a column does to other objects, which its statement does
+    /// not say.
+    public var columnUses: [RemovedColumnUses]
 
-    public init(changes: [SchemaChange] = [], blocked: [BlockedEdit] = [], rebuiltIndexes: Set<String> = []) {
+    public init(
+        changes: [SchemaChange] = [], blocked: [BlockedEdit] = [], rebuiltIndexes: Set<String> = [],
+        convertedColumns: Set<String> = [], columnUses: [RemovedColumnUses] = []
+    ) {
         self.changes = changes
         self.blocked = blocked
         self.rebuiltIndexes = rebuiltIndexes
+        self.convertedColumns = convertedColumns
+        self.columnUses = columnUses
     }
 
     /// The risks of one change of this plan by itself.
     func risks(of change: SchemaChange) -> Set<ChangeRisk> {
         switch change {
-        case .dropColumn(_, let column): [.dataLoss(column: column.name)]
+        case .dropColumn(let table, let column):
+            Set(columnUses.filter { $0.table == table && $0.column == column.name }.map { ChangeRisk.columnUsed($0) })
+                .union([.dataLoss(column: column.name)])
+        case .alterColumn(_, let old, let column) where convertedColumns.contains(column.name):
+            old.definition?.replacesValues == true
+                ? [.valuesConverted(column: column.name), .valuesReplaced(column: column.name)]
+                : [.valuesConverted(column: column.name)]
+        case .alterColumn(_, let old, let new) where ColumnTypeRules.isWiderInteger(new.type, than: old.type):
+            new.defaultValue?.contains("nextval(") == true
+                ? [.tableRewritten, .sequenceKept(column: new.name)]
+                : [.tableRewritten]
+        case .renameTable: [.tableRenamed]
         case .dropTable(_, let table): Set(table.columns.map { .dataLoss(column: $0.name) })
         case .dropIndex(_, let index) where rebuiltIndexes.contains(index.name): [.indexRebuild]
         default: []
         }
+    }
+}
+
+/// The objects that use a column which a plan removes, by the names they have
+/// before it. Those that the plan itself removes or refuses are not among
+/// them.
+public struct RemovedColumnUses: Sendable, Hashable {
+    public let table: TableRef
+    public let column: String
+    /// Each with its `outcome`. Nil when the server did not say what uses the
+    /// column.
+    public var dependents: [ColumnDependent]?
+
+    public init(table: TableRef, column: String, dependents: [ColumnDependent]?) {
+        self.table = table
+        self.column = column
+        self.dependents = dependents
     }
 }
 
@@ -46,25 +85,47 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
         case unsupportedEngine
         /// The table's name or schema differs.
         case tableMoved
+        /// It is not shown that the engine keeps the keys and views that use
+        /// the table.
+        case tableRenamed
         /// A name or another required field is empty.
         case incomplete
+        /// The engine changes a column only by building its table again.
         case typeChanged
         case nullabilityChanged
         case defaultChanged
+        case typeMissing
+        case columnIsGenerated
+        /// The definition the statement has to repeat was not read.
+        case columnUnreadable
+        /// The column has an attribute, or the session a setting, with which
+        /// the statement would change more than was asked for.
+        case columnHas(String)
+        /// Its own check names the column by the name it is losing.
+        case checkNamesColumn
+        /// The server does not remove the column while it has this, and no
+        /// statement here takes it off.
+        case columnKept(by: String)
         case primaryKeyChanged
         /// Columns or indexes that take each other's names, listed by the
         /// names they had.
         case renameCycle([String])
+        /// The index would lose this, which the designer does not write.
+        /// Empty when its definition was not read whole.
+        case indexHas([String])
         /// The engine cannot rename an index.
         case indexRenamed
         /// The index or foreign key uses a column that the edit removes.
         case usesRemovedColumn(String)
         /// The engine cannot add a foreign key to an existing table.
         case foreignKeyAdded
-        /// Changing or removing a foreign key takes its constraint name,
-        /// which introspection does not read.
+        /// The engine changes a key only by building its table again.
         case foreignKeyChanged
         case foreignKeyRemoved
+        /// The name, the target or a rule of the key was not read.
+        case foreignKeyUnread
+        /// The key has something that no statement of this app gives back.
+        case foreignKeyHas(String)
     }
 
     public let subject: Subject
@@ -96,6 +157,8 @@ extension BlockedEdit {
         case (.table, _):
             design.name = original.name
             design.database = original.database
+        case (.column(let id), .columnKept):
+            Self.restore(id, in: &design.columns, from: original.columns)
         case (.column, .renameCycle(let names)):
             for column in original.columns where names.contains(column.name) {
                 Self.update(column.id, in: &design.columns) { $0.name = column.name }
@@ -105,8 +168,12 @@ extension BlockedEdit {
                 Self.update(index.id, in: &design.indexes) { $0.name = index.name }
             }
         case (_, .usesRemovedColumn(let name)):
-            if let column = original.columns.first(where: { $0.name == name }) {
+            // A foreign key can also use a column that another table loses.
+            let column = original.columns.first { $0.name == name }
+            if let column, !edited.columns.contains(where: { $0.id == column.id }) {
                 Self.restore(column.id, in: &design.columns, from: original.columns)
+            } else if case .foreignKey(let id) = subject {
+                Self.restore(id, in: &design.foreignKeys, from: original.foreignKeys)
             }
         case (.column(let id), _):
             revertColumn(id, in: &design, original: original)
@@ -133,6 +200,10 @@ extension BlockedEdit {
             case .nullabilityChanged: column.isNullable = before.isNullable
             case .defaultChanged: column.defaultValue = before.defaultValue
             case .primaryKeyChanged: column.isPrimaryKey = before.isPrimaryKey
+            case .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas, .checkNamesColumn:
+                column.type = before.type
+                column.isNullable = before.isNullable
+                column.defaultValue = before.defaultValue
             default: column.name = before.name
             }
         }
@@ -170,6 +241,20 @@ public struct BlockedEditsError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         "The design has \(edits.count) edits that can't be applied, so nothing was changed."
+    }
+}
+
+/// The server does not check whether these views and triggers still work
+/// after the change, so nothing was sent.
+public struct UncheckedObjectsError: LocalizedError, Sendable, Equatable {
+    /// In the words of the catalog, such as `view v`.
+    public let objects: [String]
+
+    public init(objects: [String]) { self.objects = objects }
+
+    public var errorDescription: String? {
+        "The server does not check whether these still work after a column is removed or renamed, so nothing was applied: "
+            + objects.joined(separator: ", ")
     }
 }
 

@@ -10,39 +10,62 @@ struct PlanResultView: View {
     private let failurePlace: ErrorExcerpt?
     private let goToFailure: (() -> Void)?
     private let failureNotes: [String]
+    private let failedQuery: FailedQuery?
     /// Shows the rows as the server sent them instead of the steps.
     let showsOriginal: Bool
     let onStop: () -> Void
+    /// Asks for the time limit and measures again; nil where there is nothing
+    /// to measure again.
+    let onChangeLimit: (() -> Void)?
     /// What the user chose; nil leaves it to the width.
     @State private var showsDetails: Bool?
     @State private var selected: PlanOutline.Item?
+    @State private var target: PlanOutlineView.Target?
 
     init(
         plan: PlanResult, buffer: ResultBuffer, failurePlace: ErrorExcerpt? = nil, goToFailure: (() -> Void)? = nil,
-        failureNotes: [String] = [], showsOriginal: Bool, showsDetails: Bool? = nil, onStop: @escaping () -> Void = {}
+        failureNotes: [String] = [], failedQuery: FailedQuery? = nil, showsOriginal: Bool, showsDetails: Bool? = nil,
+        onStop: @escaping () -> Void = {}, onChangeLimit: (() -> Void)? = nil
     ) {
         self.plan = plan
         self.buffer = buffer
         self.failurePlace = failurePlace
         self.goToFailure = goToFailure
         self.failureNotes = failureNotes
+        self.failedQuery = failedQuery
         self.showsOriginal = showsOriginal
         self.onStop = onStop
+        self.onChangeLimit = onChangeLimit
         _showsDetails = State(initialValue: showsDetails)
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Whatever became of the plan.
+            if let warning = plan.warning {
+                MeasurementWarning(notice: warning)
+                Divider()
+            }
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch buffer.state {
-        case .running: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
+        case .running: PlanWaitingView(since: plan.requestedAt, work: plan.work, onStop: onStop)
         case .cancelled: stopped
         case .failed(let message):
             QueryErrorView(
                 failure: buffer.failure ?? QueryFailure(message: message), place: failurePlace, goToPlace: goToFailure,
-                title: plan.failureTitle(for: message), notes: failureNotes
+                title: plan.failureTitle(for: message),
+                notes: failureNotes + (plan.isRolledBack ? [L("Its changes to rows were rolled back.")] : []),
+                query: failedQuery
             )
         case .complete:
             switch plan.reading {
-            case nil: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
+            case nil: PlanWaitingView(since: plan.requestedAt, work: plan.work, onStop: onStop)
+            case .notMeasured(let notice): MeasurementNoticeView(notice: notice, onChangeLimit: onChangeLimit)
             case .plan(let summary, let outline):
                 GeometryReader { geometry in
                     // The table comes first; with less room its words are cut.
@@ -53,6 +76,16 @@ struct PlanResultView: View {
                         if showsOriginal {
                             original
                         } else {
+                            if outline.findings.hasNumbers {
+                                PlanFindingsView(
+                                    outline: outline, engine: plan.engineName, canBeMeasured: plan.canBeMeasured,
+                                    limit: geometry.size.height * 0.4
+                                ) { step in
+                                    target = .init(step: step, request: (target?.request ?? 0) + 1)
+                                }
+                                .id(ObjectIdentifier(outline))
+                                Divider()
+                            }
                             // Another plan has other columns and selects a
                             // step of its own.
                             steps(outline, showsDetails: showsDetails, width: geometry.size.width)
@@ -74,11 +107,12 @@ struct PlanResultView: View {
 
     @ViewBuilder
     private func steps(_ outline: PlanOutline, showsDetails: Bool, width: CGFloat) -> some View {
-        if let basis = outline.basis {
+        if outline.hasDetails {
+            let basis = outline.basis ?? .cost
             let isNarrow = RowInspectorState.usesOverlay(width: width)
             let details = PlanStepDetails(item: selected, basis: basis, planAttributes: outline.attributes) { self.showsDetails = false }
             HSplitView {
-                PlanOutlineView(outline: outline, engineName: plan.engineName) { selected = $0 }
+                PlanOutlineView(outline: outline, engineName: plan.engineName, onSelect: { selected = $0 }, target: target)
                     .frame(minWidth: 160, maxWidth: .infinity, maxHeight: .infinity)
                 if showsDetails && !isNarrow {
                     // A split view gives a new pane as much as it takes, so
@@ -106,7 +140,7 @@ struct PlanResultView: View {
                     .font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: BerryTheme.Space.sm)
-                if outline.basis != nil, !showsOriginal, !showsDetails {
+                if outline.hasDetails, !showsOriginal, !showsDetails {
                     Button(L("Show Details"), systemImage: "sidebar.trailing") { self.showsDetails = true }
                         .controlSize(.small)
                 }
@@ -120,7 +154,7 @@ struct PlanResultView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            source(mark: outline.isMeasured ? .measured : .estimated, outline.kind, cost: outline.costText)
+            source(mark: outline.isMeasured ? .measured : .estimated, plan.kind ?? outline.kind, cost: outline.costText)
         }
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
@@ -145,8 +179,8 @@ struct PlanResultView: View {
             EvidenceLabel(mark: mark, text: kind)
             if let cost { Text(verbatim: " · " + cost) }
             Text(verbatim: " · \(plan.engineName) · \(plan.connectionName)").lineLimit(1).truncationMode(.middle)
-            if let rowLimit = plan.rowLimitText {
-                Text(verbatim: " · " + rowLimit).lineLimit(1).layoutPriority(1)
+            ForEach(plan.differencesFromRun, id: \.self) {
+                Text(verbatim: " · " + $0).lineLimit(1).layoutPriority(1)
             }
         }
         .font(.caption)
@@ -206,8 +240,9 @@ private struct PlanHeaderPadding: ViewModifier {
 
 /// Shown from the second on, so that a plan that comes at once does not
 /// flash a message first.
-private struct PlanWaitingView: View {
+struct PlanWaitingView: View {
     let since: Date
+    let work: PlanResult.Work
     let onStop: () -> Void
 
     var body: some View {
@@ -216,15 +251,32 @@ private struct PlanWaitingView: View {
             if seconds >= 1 {
                 VStack(spacing: BerryTheme.Space.md) {
                     ProgressView().controlSize(.small)
-                    Text(L("Waiting for the plan… \(Self.text(seconds))"))
+                    Text(verbatim: text(Self.text(seconds)))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                    Button(L("Stop"), action: onStop)
+                    if work == .undoing(isWrite: true) {
+                        Text(L("This can take as long as the statement itself ran. The rows stay locked until then."))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    Button(isUndoing ? L("Stop Waiting") : L("Stop"), action: onStop)
                 }
+                .padding(.horizontal, BerryTheme.Space.md)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var isUndoing: Bool { if case .undoing = work { true } else { false } }
+
+    private func text(_ time: String) -> String {
+        switch work {
+        case .planning: L("Waiting for the plan… \(time)")
+        case .measuring: L("Running and measuring… \(time)")
+        case .undoing(let isWrite): isWrite ? L("Undoing the changes… \(time)") : L("Ending the statement… \(time)")
+        }
     }
 
     private static func text(_ seconds: Int) -> String {
@@ -239,13 +291,18 @@ extension PlanResult {
     var help: String {
         let limit = 600
         let shown = statement.count > limit ? statement.prefix(limit) + "…" : statement
-        return "\(shown)\n" + L("Requested at \(requestedAt.formatted(date: .omitted, time: .standard))")
+        // A plan of an earlier day is shown as well.
+        let isToday = Calendar.current.isDateInToday(requestedAt)
+        let time = requestedAt.formatted(date: isToday ? .omitted : .abbreviated, time: .standard)
+        let place = [kept?.database, kept?.serverVersion].compactMap(\.self).joined(separator: " · ")
+        return "\(shown)\n" + L("Requested at \(time)") + (place.isEmpty ? "" : "\n" + place)
     }
 }
 
 /// A document of the server as it came, to read, search and copy.
 struct PlanDocumentView: NSViewRepresentable {
     let text: String
+    var label = L("Original")
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSTextView.scrollableTextView()
@@ -256,7 +313,7 @@ struct PlanDocumentView: NSViewRepresentable {
         view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         view.textContainerInset = NSSize(width: 8, height: 8)
         view.layoutManager?.allowsNonContiguousLayout = true
-        view.setAccessibilityLabel(L("Original"))
+        view.setAccessibilityLabel(label)
         return scrollView
     }
 

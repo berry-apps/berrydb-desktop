@@ -9,16 +9,16 @@ struct CreateTableTextTests {
     }
 
     @Test func aColumnOfMySQLIsCutIntoClauses() throws {
-        let column = try column(
+        let read = try column(
             "`a,b` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL DEFAULT 'x,)''y' COMMENT 'it''s NOT NULL, (or)' /*!80023 INVISIBLE */"
         )
-        #expect(column.name == "a,b" && column.quotedName == "`a,b`" && column.type == "varchar(20)")
-        #expect(column.clauses.map(\.text) == [
+        #expect(read.name == "a,b" && read.quotedName == "`a,b`" && read.type == "varchar(20)")
+        #expect(read.clauses.map(\.text) == [
             "CHARACTER SET latin1", "COLLATE latin1_bin", "NOT NULL", "DEFAULT 'x,)''y'", "COMMENT 'it''s NOT NULL, (or)'",
             "/*!80023 INVISIBLE */",
         ])
-        #expect(column.value(of: .collation) == "latin1_bin" && column.defaultValue == "'x,)''y'" && !column.isNullable)
-        #expect(column.definition == "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL DEFAULT 'x,)''y' "
+        #expect(read.value(of: .collation) == "latin1_bin" && read.defaultValue == "'x,)''y'" && !read.isNullable)
+        #expect(read.definition == "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL DEFAULT 'x,)''y' "
             + "COMMENT 'it''s NOT NULL, (or)' /*!80023 INVISIBLE */")
     }
 
@@ -37,12 +37,26 @@ struct CreateTableTextTests {
         ("`a` longtext DEFAULT NULL CHECK (json_valid(`a`))", "longtext", ["DEFAULT NULL", "CHECK (json_valid(`a`))"]),
         ("`a` int DEFAULT (1 + 2)", "int", ["DEFAULT (1 + 2)"]),
         ("`a` bit(3) DEFAULT b'101'", "bit(3)", ["DEFAULT b'101'"]),
+        (
+            #"`a` varchar(9) DEFAULT (concat(_utf8mb4'it\'s','\\')) COMMENT 'it''s'"#, "varchar(9)",
+            [#"DEFAULT (concat(_utf8mb4'it\'s','\\'))"#, "COMMENT 'it''s'"]
+        ),
         ("`a` point NOT NULL /*!80003 SRID 4326 */", "point", ["NOT NULL", "/*!80003 SRID 4326 */"]),
     ])
     func typesAndClauses(definition: String, type: String, clauses: [String]) throws {
-        let column = try column(definition)
-        #expect(column.type == type)
-        #expect(column.clauses.map(\.text) == clauses)
+        let read = try column(definition)
+        #expect(read.type == type)
+        #expect(read.clauses.map(\.text) == clauses)
+    }
+
+    /// As MySQL and MariaDB write a quote in a check. SQLite keeps what was
+    /// typed, and a backslash means nothing there.
+    @Test func aQuoteBehindABackslashDoesNotEndAString() {
+        let sql = #"CREATE TABLE `t` (`a` int DEFAULT NULL, CONSTRAINT `c` CHECK (`a` <> 'it\'s, ('), `b` int DEFAULT NULL)"#
+        #expect(CreateTableText(sql, quotesNames: true)?.columns.map(\.name) == ["a", "b"])
+        #expect(CreateTableText(sql, quotesNames: false) == nil)
+        let typed = #"CREATE TABLE t (a TEXT DEFAULT '\', b TEXT)"#
+        #expect(CreateTableText(typed, quotesNames: false)?.columns.map(\.name) == ["a", "b"])
     }
 
     @Test func aGeneratedColumnTellsItsExpression() throws {
@@ -54,24 +68,24 @@ struct CreateTableTextTests {
     }
 
     @Test func oneChangedPartLeavesTheRest() throws {
-        var column = try column("`a` varchar(20) COLLATE utf8mb4_bin NOT NULL DEFAULT 'x' COMMENT 'c'")
-        column.setNullable(true)
-        #expect(column.definition == "varchar(20) COLLATE utf8mb4_bin NULL DEFAULT 'x' COMMENT 'c'")
-        column.setDefault(nil)
-        #expect(column.definition == "varchar(20) COLLATE utf8mb4_bin NULL COMMENT 'c'")
-        column.setDefault("'y'")
-        column.type = "text"
-        column.setNullable(false)
-        #expect(column.definition == "text COLLATE utf8mb4_bin NOT NULL DEFAULT 'y' COMMENT 'c'")
-        column.removeCharacterSet()
-        #expect(column.definition == "text NOT NULL DEFAULT 'y' COMMENT 'c'")
+        var read = try column("`a` varchar(20) COLLATE utf8mb4_bin NOT NULL DEFAULT 'x' COMMENT 'c'")
+        read.setNullable(true)
+        #expect(read.definition == "varchar(20) COLLATE utf8mb4_bin NULL DEFAULT 'x' COMMENT 'c'")
+        read.setDefault(nil)
+        #expect(read.definition == "varchar(20) COLLATE utf8mb4_bin NULL COMMENT 'c'")
+        read.setDefault("'y'")
+        read.type = "text"
+        read.setNullable(false)
+        #expect(read.definition == "text COLLATE utf8mb4_bin NOT NULL DEFAULT 'y' COMMENT 'c'")
+        read.removeCharacterSet()
+        #expect(read.definition == "text NOT NULL DEFAULT 'y' COMMENT 'c'")
     }
 
     /// `DEFAULT NULL` and NOT NULL exclude each other.
     @Test func notNullTakesDefaultNullAway() throws {
-        var column = try column("`a` int DEFAULT NULL COMMENT 'c'")
-        column.setNullable(false)
-        #expect(column.definition == "int NOT NULL COMMENT 'c'")
+        var read = try column("`a` int DEFAULT NULL COMMENT 'c'")
+        read.setNullable(false)
+        #expect(read.definition == "int NOT NULL COMMENT 'c'")
     }
 
     @Test func constraintsAndIndexesAreNoColumns() throws {

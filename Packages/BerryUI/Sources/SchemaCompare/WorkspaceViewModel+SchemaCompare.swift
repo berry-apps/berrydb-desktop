@@ -53,7 +53,7 @@ extension WorkspaceViewModel {
         case let .success(access):
             return SchemaSidesReader.Side(
                 config: secrets.config(for: access.effective), profileID: profile.id,
-                isProduction: profile.envColor == "production", schemas: side.schemas, tokens: access.tokens
+                isProduction: profile.isProduction, schemas: side.schemas, tokens: access.tokens
             )
         case let .failure(needed):
             let reason = L("BerryDB needs permission to open \(needed.lastPath). Open this connection once and choose the file again.")

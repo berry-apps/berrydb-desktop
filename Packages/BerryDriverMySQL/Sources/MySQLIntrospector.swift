@@ -3,7 +3,7 @@ import Foundation
 
 /// Introspection via information_schema + SHOW CREATE TABLE
 /// In MySQL, database and schema are the same thing.
-public struct MySQLIntrospector: Introspector {
+public struct MySQLIntrospector: TableTriggerReading {
     let connection: MySQLDriverConnection
     /// Read when a call names none; nil reads the current database.
     var defaultDatabase: String?
@@ -70,6 +70,54 @@ public struct MySQLIntrospector: Introspector {
         }
 
         return result
+    }
+
+    /// The server lists a trigger only to an account that may create one
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-triggers-table.html).
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] {
+        let schema = (table.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        return TableTrigger.reading(try await connection.queryAll(
+            """
+            SELECT TRIGGER_NAME, CAST(EVENT_MANIPULATION AS CHAR)
+            FROM information_schema.TRIGGERS
+            WHERE EVENT_OBJECT_SCHEMA = \(schema) AND EVENT_OBJECT_TABLE = \(MySQLStringLiteral.render(table.name))
+            """
+        ))
+    }
+
+    /// A rollback leaves the rows of MyISAM, MEMORY and Aria as they are
+    /// (https://dev.mysql.com/doc/refman/8.4/en/nontransactional-tables.html).
+    ///
+    /// Triggers are listed to an account with the TRIGGER privilege on their
+    /// table, and foreign keys to one with any privilege on theirs, which can
+    /// lie in every database. So only TRIGGER on all of them shows everything
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-user-privileges-table.html).
+    /// A right that comes from a role is not in this view, and then more is
+    /// said to be hidden than is.
+    ///
+    /// `EXTRA` says which columns have `ON UPDATE CURRENT_TIMESTAMP`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html).
+    public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
+        var limits = RowLimits()
+        limits.followsRollback = try await tableStats(table).engineSupportsTransactions == true
+        let rights = try await connection.queryAll(
+            """
+            SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES
+            WHERE PRIVILEGE_TYPE = 'TRIGGER' AND REPLACE(GRANTEE, '''', '') = CURRENT_USER()
+            """
+        )
+        limits.mayOmitEffects = (rights.first?.integer(0) ?? 0) == 0
+        let schema = (table.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        let moving = try await connection.queryAll(
+            """
+            SELECT COLUMN_NAME FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = \(schema) AND TABLE_NAME = \(MySQLStringLiteral.render(table.name))
+              AND LOWER(EXTRA) LIKE '%on update current_timestamp%'
+            ORDER BY ORDINAL_POSITION
+            """
+        )
+        limits.columnsSetOnUpdate = moving.compactMap { $0.text(0) }
+        return limits
     }
 
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {

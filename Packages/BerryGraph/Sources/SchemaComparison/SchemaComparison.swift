@@ -379,7 +379,8 @@ private struct Matching {
         if let oldRules, let newRules {
             let all = TableRuleChange.all(
                 from: oldRules, to: newRules, names: !settings.ignored.contains(.names), comments: !settings.ignored.contains(.comments),
-                validity: true, options: true, made: (source.serverNames(of: one), target.serverNames(of: other))
+                validity: true, options: true, made: (source.serverNames(of: one), target.serverNames(of: other)),
+                readsBackslashes: source.engine.readsBackslashes
             )
             let oneSided = Set((definition?.columnsAdded ?? []) + (definition?.columnsRemoved ?? []))
             // A column that is on one side only is reported as such.
@@ -405,7 +406,9 @@ private struct Matching {
                 return change
             }
             guard change.kind == .changed else { return nil }
-            let known = Set(key.facts.map(\.name)).union(["unique"])
+            var known = Set(key.facts.map(\.name)).union(["unique"])
+            // PostgreSQL writes NULLS NOT DISTINCT into the constraint too.
+            if known.contains("definition") { known.insert("properties") }
             let facts = change.facts.filter { !known.contains($0.name) }
             guard !facts.isEmpty else { return nil }
             return TableRuleChange(part: .index, kind: .changed, name: change.name, relation: nil, facts: facts)

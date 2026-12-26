@@ -27,7 +27,10 @@ public struct QueryFailure: Sendable, Equatable {
     /// that ran out; no other engine has a code 1205.
     private static let conflicts: Set = ["25P02", "40P01", "40001", "1205"]
 
-    public init(message: String) { self.message = message }
+    public init(message: String, isConnectionLost: Bool = false) {
+        self.message = message
+        self.isConnectionLost = isConnectionLost
+    }
 
     /// Without the passwords of `statement`, and without those in statements
     /// a function of the server ran for it, which any part can quote.
@@ -43,6 +46,18 @@ public struct QueryFailure: Sendable, Equatable {
         masked.message = mask(message)
         for field in parts {
             masked.fields?[keyPath: field] = fields?[keyPath: field].map(mask)
+        }
+        return masked
+    }
+
+    /// Without the values the statement was sent with, for a reader who is
+    /// not to see them.
+    package func masked(_ values: [TypedParameter]) -> QueryFailure {
+        guard !values.isEmpty else { return self }
+        var masked = self
+        masked.message = StatementParameters.masked(message, values: values)
+        for field in [\ServerErrorFields.detail, \.hint, \.context, \.internalQuery] {
+            masked.fields?[keyPath: field] = fields?[keyPath: field].map { StatementParameters.masked($0, values: values) }
         }
         return masked
     }

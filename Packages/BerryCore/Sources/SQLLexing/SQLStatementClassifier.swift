@@ -145,6 +145,13 @@ struct SQLStatementClassifier {
             let index = leadIndex + offset
             return index < tokens.count ? tokens[index].word : nil
         }
+        // SERVER alone names the source of foreign tables.
+        let isOfAccount = Self.accountWords.contains(word(1) ?? "") || (word(1) == "SERVER" && word(2) == "ROLE")
+
+        // SQL Server runs any other word that opens a batch as a call of the
+        // procedure of that name
+        // (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql).
+        if driver == .sqlserver, !Self.transactSQLLeads.contains(lead) { return [operation(.unknown)] }
 
         switch lead {
         case "SELECT", "VALUES", "WITH":
@@ -153,10 +160,7 @@ struct SQLStatementClassifier {
             guard driver == .postgres || driver == .mysql else { return [operation(.unknown)] }
             return readOrExtras(tokens, from: leadIndex, operation: operation)
         case "SHOW":
-            // SQL Server has no SHOW statement and runs an unknown word that
-            // opens a batch as a procedure call
-            // (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql).
-            return driver == .sqlserver ? [operation(.unknown)] : [operation(.read)]
+            return [operation(.read)]
         case "DESCRIBE", "DESC":
             // MySQL reads both as EXPLAIN, ANALYZE form included
             // (https://dev.mysql.com/doc/refman/8.4/en/explain.html).
@@ -216,17 +220,18 @@ struct SQLStatementClassifier {
             }
             return result + extras(tokens, from: leadIndex, readLike: false, operation: operation)
         case "CREATE":
-            let effect: WriteEffect = Self.accountWords.contains(word(1) ?? "") ? .privilege : .schemaChange
+            let effect: WriteEffect = isOfAccount ? .privilege : .schemaChange
             return [operation(effect)] + extras(tokens, from: leadIndex, readLike: false, operation: operation)
         case "ALTER":
-            if Self.accountWords.contains(word(1) ?? "") { return [operation(.privilege)] }
+            // The privileges it names, TRUNCATE for one, are not carried out.
+            if isOfAccount || (word(1) == "DEFAULT" && word(2) == "PRIVILEGES") { return [operation(.privilege)] }
             if word(1) == "SYSTEM" { return [operation(.serverSideEffect)] }
             if dropsData(tokens, leadIndex: leadIndex) {
                 return [operation(.dataLossDDL, objectName(tokens, from: leadIndex + 1, single: false))]
             }
             return [operation(.schemaChange)] + extras(tokens, from: leadIndex, readLike: false, operation: operation)
         case "DROP":
-            if Self.accountWords.contains(word(1) ?? "") {
+            if isOfAccount {
                 return [operation(.accountDrop, objectName(tokens, from: leadIndex + 1, single: true))]
             }
             // `DROP OWNED BY role` names a role, not the objects it drops.
@@ -394,7 +399,6 @@ struct SQLStatementClassifier {
         _ tokens: [Token], leadIndex: Int, display: String,
         operation: (WriteEffect, String?) -> ClassifiedOperation
     ) -> [ClassifiedOperation] {
-        guard driver != .sqlserver else { return [operation(.unknown, nil)] }
         let prefix = SQLExplainPrefix(tokens, after: leadIndex, in: source)
         steps += prefix.steps
         let variable = prefix.setsVariable ? [operation(.sessionState, nil)] : []
@@ -785,6 +789,16 @@ struct SQLStatementClassifier {
     private static let analyzeTargets: Set<String> = ["SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "WITH"]
 
     private static let serverScopes: Set<String> = ["GLOBAL", "PERSIST", "PERSIST_ONLY"]
+
+    /// The words that begin a T-SQL statement this type tells apart. All of
+    /// them are reserved, so none can be a procedure's bare name
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/reserved-keywords-transact-sql).
+    private static let transactSQLLeads: Set<String> = [
+        "SELECT", "WITH", "BEGIN", "COMMIT", "ROLLBACK", "SAVE", "END", "SET", "USE", "DECLARE", "OPEN", "FETCH",
+        "CLOSE", "DEALLOCATE", "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER", "DROP", "TRUNCATE", "GRANT",
+        "REVOKE", "DENY", "KILL", "EXEC", "EXECUTE", "IF", "WHILE", "GOTO", "RETURN", "PRINT", "RAISERROR",
+        "CHECKPOINT", "DBCC", "BACKUP", "RESTORE", "SHUTDOWN", "RECONFIGURE", "BULK", "WAITFOR",
+    ]
 
     private static let serverSideLeads: Set<String> = [
         "COPY", "LOAD", "VACUUM", "REINDEX", "CLUSTER", "REFRESH", "LOCK", "UNLOCK", "CHECKPOINT", "DBCC",

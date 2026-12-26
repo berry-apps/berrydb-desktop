@@ -114,7 +114,7 @@ struct SQLServerAppTransactionTests {
         let table = TableRef(name: fixture.table)
         var thrown: (any Error)?
         do {
-            let original = TableDesign(detail: try await introspector.tableDetail(table))
+            let original = try await TableDesign.load(table, from: introspector)
             var added = original
             added.columns.append(ColumnDesign(name: "added", type: "INT"))
             try await TableAlteration(original: original, edited: added, driver: .sqlserver).apply(on: fixture.session)
@@ -122,7 +122,7 @@ struct SQLServerAppTransactionTests {
 
             // The second column's type does not exist, so the alteration
             // fails after its first statement ran.
-            let before = TableDesign(detail: try await introspector.tableDetail(table))
+            let before = try await TableDesign.load(table, from: introspector)
             var failing = before
             failing.columns.append(ColumnDesign(name: "kept", type: "INT"))
             failing.columns.append(ColumnDesign(name: "broken", type: "berry_no_such_type"))

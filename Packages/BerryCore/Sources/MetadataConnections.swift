@@ -17,10 +17,16 @@ public actor MetadataConnections {
         let timeoutApplied: Bool
     }
 
+    private struct Opening {
+        let task: Task<Opened, any Error>
+        /// Known once a caller got the connection.
+        var connectionID: UUID?
+    }
+
     /// The open, or still opening, connection of each session. Callers await
     /// the one task, so a close that arrives mid-connect can wait for the
     /// connection to exist and close it, instead of leaving it open.
-    private var opening: [UUID: Task<Opened, any Error>] = [:]
+    private var opening: [UUID: Opening] = [:]
     /// Sessions closed most recently, oldest first. A pass or a statistics
     /// refresh can still ask for a session's connection after the session
     /// closed; opening one then would hold a connection nothing closes until
@@ -51,29 +57,42 @@ public actor MetadataConnections {
     /// The session's metadata connection, opened on first use and kept until
     /// `close(sessionID:)` or `closeAll()`. Throws `CancellationError` when
     /// the session was closed, before or while the connection was opening.
-    public func connection(for session: Session) async throws -> any DriverConnection {
+    ///
+    /// An opening that takes longer than `bound` is given up: the next call
+    /// opens another connection, and this one is closed if it still comes.
+    /// A tunnel or a pooler can accept a connection and never answer on it.
+    public func connection(for session: Session, within bound: Duration? = nil) async throws -> any DriverConnection {
         guard !closed.contains(session.id) else { throw CancellationError() }
         let task: Task<Opened, any Error>
         if let existing = opening[session.id] {
-            task = existing
+            task = existing.task
         } else {
             task = Task { try await self.open(session) }
-            opening[session.id] = task
+            opening[session.id] = Opening(task: task)
         }
         let opened: Opened
         do {
-            opened = try await task.value
+            if let bound {
+                guard let answer = try await boundedResult(within: bound, of: { try await task.value }) else {
+                    if opening[session.id]?.task == task { abandon(sessionID: session.id) }
+                    throw ServerActivityMonitor.noAnswer(within: bound)
+                }
+                opened = answer
+            } else {
+                opened = try await task.value
+            }
         } catch {
-            if opening[session.id] == task { opening[session.id] = nil }
+            if opening[session.id]?.task == task { opening[session.id] = nil }
             throw error
         }
-        guard opening[session.id] == task else { throw CancellationError() }
+        guard opening[session.id]?.task == task else { throw CancellationError() }
+        opening[session.id]?.connectionID = opened.connection.id
         return opened.connection
     }
 
     public func close(sessionID: UUID) async {
         remember(closed: sessionID)
-        guard let task = opening.removeValue(forKey: sessionID) else { return }
+        guard let task = opening.removeValue(forKey: sessionID)?.task else { return }
         await Self.closeWhenOpened(task)
     }
 
@@ -82,8 +101,15 @@ public actor MetadataConnections {
     /// connection a pass found dead: unlike `close(sessionID:)`, the session
     /// stays open. A session already closed has nothing left to discard.
     public func discard(sessionID: UUID) async {
-        guard let task = opening.removeValue(forKey: sessionID) else { return }
+        guard let task = opening.removeValue(forKey: sessionID)?.task else { return }
         await Self.closeWhenOpened(task)
+    }
+
+    /// The same for `connection` alone. A read that was given up can find out
+    /// late that its connection is dead, when the session has another one.
+    func discard(_ connection: any DriverConnection, sessionID: UUID) async {
+        guard opening[sessionID]?.connectionID == connection.id else { return }
+        await discard(sessionID: sessionID)
     }
 
     /// Forgets the session's connection before it returns and closes it in the
@@ -92,13 +118,19 @@ public actor MetadataConnections {
     /// statement on a driver that cannot cancel it, as SQL Server's cannot
     /// for a catalog read.
     public func abandon(sessionID: UUID) {
-        guard let task = opening.removeValue(forKey: sessionID) else { return }
+        guard let task = opening.removeValue(forKey: sessionID)?.task else { return }
         Task { await Self.closeWhenOpened(task) }
+    }
+
+    /// The same for `connection` alone.
+    func abandon(_ connection: any DriverConnection, sessionID: UUID) {
+        guard opening[sessionID]?.connectionID == connection.id else { return }
+        abandon(sessionID: sessionID)
     }
 
     public func closeAll() async {
         for sessionID in opening.keys { remember(closed: sessionID) }
-        let tasks = opening.values
+        let tasks = opening.values.map(\.task)
         opening.removeAll()
         for task in tasks {
             await Self.closeWhenOpened(task)
@@ -116,7 +148,7 @@ public actor MetadataConnections {
     /// on its own or through a session setting. Waits for a connection that is
     /// still opening.
     func timeoutApplied(sessionID: UUID) async -> Bool {
-        guard let task = opening[sessionID], let opened = try? await task.value else { return false }
+        guard let task = opening[sessionID]?.task, let opened = try? await task.value else { return false }
         return opened.timeoutApplied
     }
 

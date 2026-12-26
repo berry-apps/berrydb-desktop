@@ -97,6 +97,7 @@ struct TableRuleChangeTests {
         func names(_ old: TableRules, _ new: TableRules) -> [String] { changes(old, new).flatMap(\.facts).map(\.name) }
         #expect(names(index { _ in }, index { $0.filter = "deleted_at IS NULL" }) == ["filter"])
         #expect(names(index { _ in }, index { $0.parts = [.init("lower(email)", isExpression: true)] }) == ["columns"])
+        #expect(names(index { _ in }, index { $0.properties = ["NULLS NOT DISTINCT"] }) == ["properties"])
         // An index that is being built, or a comment.
         #expect(names(index { _ in }, index { $0.isValid = false }).isEmpty)
         // Two databases are asked for it.
@@ -118,5 +119,24 @@ struct TableRuleChangeTests {
         let generated = column { $0.generation = .stored; $0.expression = "price * count" }
         #expect(names(column { _ in }, generated) == ["generation", "expression"])
         #expect(names(generated, generated).isEmpty)
+    }
+
+    /// The columns of an index are names, unless one of its parts is an
+    /// expression.
+    @Test func theColumnsOfAnIndexAreGivenWithoutItsExpressions() {
+        func index(_ parts: [TableRules.Index.Part]) -> TableRules {
+            TableRules(indexes: [TableRules.Index(name: "i", method: "btree", isUnique: false, parts: parts)])
+        }
+        func columns(_ old: TableRules, _ new: TableRules) -> [String?] {
+            let facts = changes(old, new).map(\.withoutTexts).flatMap(\.facts).filter { $0.name == "columns" }
+            return facts.flatMap { [$0.before, $0.after] }
+        }
+        let plain = index([.init("email")]), longer = index([.init("email"), .init("name")])
+        let onExpression = index([.init("left(email, 3)", isExpression: true)])
+        #expect(columns(plain, longer) == ["email", "email, name"])
+        #expect(columns(plain, onExpression) == [nil, nil])
+        #expect(columns(onExpression, plain) == [nil, nil])
+        #expect(columns(TableRules(), onExpression) == [nil, nil])
+        #expect(columns(onExpression, TableRules()) == [nil, nil])
     }
 }

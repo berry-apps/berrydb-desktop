@@ -12,7 +12,7 @@ final class PostgresCancelBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _backendPID: Int32?
     private var _transactionPID: Int32?
-    private var running: [UUID: String] = [:]
+    private var running: [UUID: [String]] = [:]
     /// The statements of `running` that were asked to stop.
     private var cancelAsked: Set<UUID> = []
     /// Those a cancel is being sent for.
@@ -61,10 +61,21 @@ final class PostgresCancelBox: @unchecked Sendable {
     func started(_ sql: String, as id: UUID = UUID()) async -> UUID {
         while !update({
             guard mayStart else { return false }
-            running[id] = sql
+            running[id] = [sql]
             return true
         }) { await cancelsAreOver(starts: true) }
         return id
+    }
+
+    /// Records that the running statement `id` is now sent as `sql`, the text
+    /// the server shows. False when it was asked to stop, and `sql` must not
+    /// be sent.
+    func goesOn(as sql: String, _ id: UUID) -> Bool {
+        update {
+            guard !cancelAsked.contains(id) else { return false }
+            running[id]?.append(sql)
+            return true
+        }
     }
 
     /// Returns whether the statement was asked to stop, and only once no
@@ -99,7 +110,7 @@ final class PostgresCancelBox: @unchecked Sendable {
     /// until `cancelAnswered(_:)` is called with the `id`.
     func sendCancel(for statements: Set<UUID>) -> (id: UUID, texts: [String])? {
         update {
-            let texts = running.filter { statements.contains($0.key) }.map(\.value)
+            let texts = running.filter { statements.contains($0.key) }.flatMap(\.value)
             guard !texts.isEmpty else { return nil }
             let id = UUID()
             unanswered.insert(id)
@@ -162,7 +173,7 @@ struct UntypedText: PostgresDynamicTypeEncodable {
 }
 
 public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadScoping, ServerSessionIdentifying,
-    AffectedRowCounting {
+    AffectedRowCounting, ParameterBinding {
     public nonisolated let id = UUID()
 
     private var connection: PostgresConnection
@@ -173,6 +184,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     private var statementTimeout: Duration?
     /// The catalog read scope whose transaction is open.
     private var openScope: CatalogReadScope?
+    /// The user has a transaction open. Known only in read-only mode.
+    private var holdsTransaction = false
     /// A scope, or a statement made outside every scope, holds the
     /// connection's turn until it ends: a statement sent
     /// while another scope's transaction is open would run inside it, and a
@@ -195,6 +208,13 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         self.cancelBox = PostgresCancelBox(config: config)
         self.connection = try await Self.makeRawConnection(config)
         await refreshBackendPID()
+        guard config.isReadOnly else { return }
+        do {
+            try await prepareReadOnly()
+        } catch {
+            await close()
+            throw error
+        }
     }
 
  /// Client TLS config for the verifying modes. A custom CA replaces
@@ -293,26 +313,98 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     }
 
     private static func makeRawConnection(_ config: ConnectionConfig) async throws -> PostgresConnection {
-        let pgConfig = try connectionConfiguration(for: config)
+        var pgConfig = try connectionConfiguration(for: config)
+        let forms = passwordForms(config.password)
+        for (index, password) in forms.enumerated() {
+            pgConfig.password = password
+            do {
+                return try await PostgresConnection.connect(configuration: pgConfig, id: 1, logger: logger)
+            } catch {
+                guard index < forms.count - 1, isRefusedSignIn(error) else {
+                    throw DriverError.connectionFailed(Self.describe(error))
+                }
+            }
+        }
+        throw DriverError.connectionFailed("Missing password")
+    }
+
+    /// The password in the forms to try, in order. SCRAM-SHA-256 takes it
+    /// after SASLprep, which libpq applies and PostgresNIO 1.33.0 leaves out
+    /// (a TODO in
+    /// https://github.com/vapor/postgres-nio/blob/main/Sources/PostgresNIO/Utilities/SASLAuthentication%2BSCRAM-SHA256.swift).
+    /// Every other method takes it as it was typed, and the method is not
+    /// known before. Nearly every password has one form. Goes once PostgresNIO
+    /// prepares it.
+    static func passwordForms(_ password: String?) -> [String?] {
+        // Compared as bytes: `==` takes a letter and its decomposed form for
+        // the same text.
+        guard let password, let prepared = try? SASLprep.prepare(password), !prepared.isEmpty,
+              !prepared.utf8.elementsEqual(password.utf8)
+        else { return [password] }
+        return [prepared, password]
+    }
+
+    /// `invalid_password` or `invalid_authorization_specification`, which
+    /// methods such as LDAP answer with (`auth_failed` in PostgreSQL's
+    /// `src/backend/libpq/auth.c`).
+    private static func isRefusedSignIn(_ error: any Error) -> Bool {
+        guard let state = (error as? PSQLError)?.serverInfo?[.sqlState] else { return false }
+        return state == "28P01" || state == "28000"
+    }
+
+    /// Reads the types of the database along with the backend, which saves the
+    /// connection a round trip. A server that only speaks the protocol of
+    /// PostgreSQL may not have those catalogs.
+    private func refreshBackendPID() async {
         do {
-            return try await PostgresConnection.connect(
-                configuration: pgConfig,
-                id: 1,
-                logger: logger
-            )
+            let rows = try await send(PostgresQuery(unsafeSQL: "SELECT pg_backend_pid(), \(Self.textTypesSQL)"))
+            for try await (pid, types) in rows.decode((Int32, String).self) {
+                cancelBox.backendPID = pid
+                takeTextTypes(types)
+            }
         } catch {
-            throw DriverError.connectionFailed(Self.describe(error))
+            do {
+                for try await pid in try await send("SELECT pg_backend_pid()").decode(Int32.self) { cancelBox.backendPID = pid }
+            } catch {
+                cancelBox.backendPID = nil
+            }
         }
     }
 
-    private func refreshBackendPID() async {
+    /// The types made in the database whose binary form is their text:
+    /// `enum_send` and `citextsend` write the characters and nothing else
+    /// (PostgreSQL's `src/backend/utils/adt/enum.c`,
+    /// `contrib/citext/citext--1.4.sql`).
+    private var textTypes: Set<UInt32> = []
+    /// Whether the server has the catalogs of the types. A query it refuses
+    /// would end the user's open transaction.
+    private var hasTypeCatalogs = false
+    /// Types that were looked up and are not among them.
+    private var otherTypes: Set<UInt32> = []
+    /// The first number of a type that is not built in (`FirstNormalObjectId`
+    /// in PostgreSQL's `src/include/access/transam.h`).
+    private static let firstOwnType: UInt32 = 16384
+
+    private static let textTypesSQL = """
+        array_to_string(ARRAY(SELECT enumtypid::int8 FROM pg_catalog.pg_enum \
+        UNION SELECT oid::int8 FROM pg_catalog.pg_type WHERE typname = 'citext' AND typtype = 'b'), ',')
+        """
+
+    private func takeTextTypes(_ list: String) {
+        textTypes = Set(list.split(separator: ",").compactMap { UInt32($0) })
+        hasTypeCatalogs = true
+    }
+
+    /// Reads the types again once a result has one that was made after the
+    /// connection was opened. The next result shows its values.
+    private func lookUp(_ types: Set<UInt32>) async {
+        let new = types.filter { $0 >= Self.firstOwnType }.subtracting(textTypes).subtracting(otherTypes)
+        guard hasTypeCatalogs, !new.isEmpty, let rows = try? await send(PostgresQuery(unsafeSQL: "SELECT \(Self.textTypesSQL)")) else { return }
         do {
-            let rows = try await send("SELECT pg_backend_pid()")
-            for try await pid in rows.decode(Int32.self) {
-                cancelBox.backendPID = pid
-            }
+            for try await list in rows.decode(String.self) { takeTextTypes(list) }
+            otherTypes.formUnion(new.subtracting(textTypes))
         } catch {
-            cancelBox.backendPID = nil
+            // The transaction can have failed. The next result asks again.
         }
     }
 
@@ -345,6 +437,14 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
+    public nonisolated func execute(
+        _ sql: String, binding: [TypedParameter], in database: String?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        StatementTurn.stream(stop: { self.cancel($0.id) }) { statement, continuation in
+            await self.run(sql: sql, parameters: binding.map(\.value), statement: statement, continuation: continuation)
+        }
+    }
+
     /// `database` is not compared: a PostgreSQL connection stays in the
     /// database it was opened on.
     public nonisolated func executeCountingRows(
@@ -366,7 +466,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let started = clock.now
         do {
             let affected = try await inTurn {
-                try await recorded(sql, of: statement) { try await rowsAffected(by: sql) }
+                try await inReadOnlyMode(sql) { try await recorded(sql, of: statement) { try await rowsAffected(by: sql) } }
             }
             continuation.yield(.complete(QueryStats(rowsAffected: affected, duration: clock.now - started)))
             continuation.finish()
@@ -375,7 +475,10 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
-    private func run(sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
+    private func run(
+        sql: String, parameters: [SQLParameter] = [], statement: StatementTurn,
+        continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    ) async {
         guard !isClosed else {
             continuation.finish(throwing: DriverError.notConnected)
             return
@@ -384,11 +487,15 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let started = clock.now
         do {
             try await inTurn {
-                try await recorded(sql, of: statement) {
-                    if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
-                        try await commit(sql)
-                    } else {
-                        try await streamRows(sql, into: continuation)
+                if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
+                    try await inReadOnlyMode(sql) { try await recorded(sql, of: statement) { try await commit(sql) } }
+                } else {
+                    let read = StatementRead(sql: sql, parameters: parameters, statement: statement, continuation: continuation)
+                    // A refusal ends the read-only transaction around the
+                    // statement, so each attempt has one of its own.
+                    if let refusal = try await inReadOnlyMode(sql, { try await stream(read) }),
+                       let again = try await inReadOnlyMode(sql, { try await stream(read, askingFirst: true, after: refusal) }) {
+                        throw again
                     }
                 }
             }
@@ -435,14 +542,101 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         return try result.mapError { Self.mapError($0, isOwnStop: isAsked || isPastLimit) }.get()
     }
 
+    /// A statement on its way to the reader of `continuation`.
+    private struct StatementRead {
+        let sql: String
+        var parameters: [SQLParameter] = []
+        let statement: StatementTurn
+        /// See `recorded`.
+        var limit: Duration?
+        let continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    }
+
+    /// Streams the rows of `read`, with the columns cast that only have a text
+    /// form. Returns the server's refusal of such a column when no row was
+    /// handed on, so that the statement can be sent once more with
+    /// `askingFirst`; outside a transaction the server has undone whatever it
+    /// did.
+    ///
+    /// `refusal` is that of the first attempt. It is thrown when the columns
+    /// cannot be told, for example because the refusal ended the user's
+    /// transaction.
+    private func stream(
+        _ read: StatementRead, askingFirst: Bool = false, after refusal: DriverError? = nil
+    ) async throws -> DriverError? {
+        var cast: PostgresTextColumns?
+        if askingFirst || PostgresTextColumns.mayBeNeeded(by: read.sql) { cast = try await textColumns(of: read) }
+        if cast == nil, let refusal { throw refusal }
+        let sent = cast?.sql ?? read.sql
+        var hasHandedOnRows = false
+        do {
+            let types = try await recorded(sent, of: read.statement, limit: read.limit) {
+                try await streamRows(
+                    sent, parameters: read.parameters, columns: cast?.columns, into: read.continuation,
+                    hasHandedOnRows: &hasHandedOnRows
+                )
+            }
+            await lookUp(types)
+            return nil
+        } catch DriverError.queryFailed(let message, let code, var fields?) {
+            // A place in the text that was sent is none in the user's.
+            if cast != nil { fields.place = nil }
+            let error = DriverError.queryFailed(message: message, code: code, fields: fields)
+            guard fields.needsTextCast, cast == nil, !hasHandedOnRows else { throw error }
+            return error
+        }
+    }
+
+    /// `read` with its columns cast that have no binary form; nil when there
+    /// is none, or the statement is no query or fails, which it then says
+    /// itself. A savepoint keeps a failure here from ending an open
+    /// transaction.
+    private func textColumns(of read: StatementRead) async throws -> PostgresTextColumns? {
+        var isInTransaction = true
+        do {
+            try await command("SAVEPOINT berrydb_columns")
+        } catch {
+            guard Self.transactionState(savepointRefusedWith: (error as? PSQLError)?.serverInfo?[.sqlState]) == .none
+            else { return nil }
+            isInTransaction = false
+        }
+        do {
+            let question = PostgresTextColumns.question(about: read.sql)
+            let columns = try await recorded(question, of: read.statement, limit: read.limit) {
+                let rows = try await send(PostgresQuery(unsafeSQL: question, binds: Self.bindings(for: read.parameters)))
+                for try await _ in rows {}
+                return rows.columns.map { (name: $0.name, type: $0.dataType) }
+            }
+            var types: Set<UInt32> = []
+            if !columns.isEmpty {
+                let query = PostgresTextColumns.typesWithoutBinaryForm(among: Set(columns.map(\.type.rawValue)))
+                for try await type in try await send(PostgresQuery(unsafeSQL: query)).decode(Int64.self) {
+                    types.insert(UInt32(type))
+                }
+            }
+            if isInTransaction { try await command("RELEASE SAVEPOINT berrydb_columns") }
+            return types.isEmpty ? nil : PostgresTextColumns(of: read.sql, columns: columns, asText: types)
+        } catch {
+            if isInTransaction {
+                try? await command("ROLLBACK TO SAVEPOINT berrydb_columns")
+                try? await command("RELEASE SAVEPOINT berrydb_columns")
+            }
+            if case DriverError.cancelled = error { throw error }
+            return nil
+        }
+    }
+
     /// Streams the rows of `sql` into `continuation` in batches, leaving the
-    /// stream open for the caller to complete.
+    /// stream open for the caller to complete. `columns` are those to name
+    /// when they are not the ones of `sql`. Returns the types of the columns.
     private func streamRows(
-        _ sql: String, parameters: [SQLParameter] = [],
-        into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
-    ) async throws {
+        _ sql: String, parameters: [SQLParameter], columns: [ColumnMeta]?,
+        into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation, hasHandedOnRows: inout Bool
+    ) async throws -> Set<UInt32> {
         let rows = try await send(PostgresQuery(unsafeSQL: sql, binds: Self.bindings(for: parameters)))
         var sentColumns = false
+        var types: Set<UInt32> = []
+        let textTypes = textTypes
         var batch: [[BerryValue]] = []
         batch.reserveCapacity(Self.batchSize)
 
@@ -450,18 +644,21 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             let cells = Array(row)
             if !sentColumns {
                 sentColumns = true
-                continuation.yield(.columns(cells.map {
+                types = Set(cells.map(\.dataType.rawValue))
+                continuation.yield(.columns(columns ?? cells.map {
                     ColumnMeta(name: $0.columnName, declaredType: String(describing: $0.dataType))
                 }))
             }
-            batch.append(cells.map(Self.berryValue(from:)))
+            batch.append(cells.map { Self.berryValue(from: $0, textTypes: textTypes) })
             if batch.count >= Self.batchSize {
                 continuation.yield(.rows(batch))
+                hasHandedOnRows = true
                 batch.removeAll(keepingCapacity: true)
                 await Task.yield()
             }
         }
         if !batch.isEmpty { continuation.yield(.rows(batch)) }
+        return types
     }
 
     /// The command tag of a statement that returns no rows. PostgresNIO
@@ -552,7 +749,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
 
  // MARK: - Value mapping (no information loss)
 
-    static func berryValue(from cell: PostgresCell) -> BerryValue {
+    static func berryValue(from cell: PostgresCell, textTypes: Set<UInt32> = []) -> BerryValue {
         guard cell.bytes != nil else { return .null }
         do {
             switch cell.dataType {
@@ -569,7 +766,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             case .float8:
                 return .double(try cell.decode(Double.self))
             case .numeric:
-                return try numericValue(from: cell)
+                return numericValue(from: cell)
             case .text, .varchar, .bpchar, .name:
                 return .text(try cell.decode(String.self))
             case .bytea:
@@ -579,14 +776,17 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             case .date:
                 return dateValue(from: cell)
             case .timestamp:
-                return .timestamp(try cell.decode(Date.self), hasTimezone: false)
+                return try timestampText(from: cell).map(BerryValue.text) ?? .timestamp(cell.decode(Date.self), hasTimezone: false)
             case .timestamptz:
-                return .timestamp(try cell.decode(Date.self), hasTimezone: true)
+                return try timestampText(from: cell).map(BerryValue.text) ?? .timestamp(cell.decode(Date.self), hasTimezone: true)
+            case .time, .timetz:
+                return timeText(from: cell).map(BerryValue.text) ?? unknownValue(from: cell)
             case .json, .jsonb:
                 return .json(try cell.decode(String.self))
             case .bit, .varbit:
                 return bitDigits(from: cell).map(BerryValue.text) ?? unknownValue(from: cell)
             default:
+                if textTypes.contains(cell.dataType.rawValue) { return .text(try cell.decode(String.self)) }
                 return unknownValue(from: cell)
             }
         } catch {
@@ -610,28 +810,28 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         return String(digits.prefix(count))
     }
 
-    /// A `numeric`, exact. `Decimal` keeps 38 digits and exponents down to
-    /// -128 (https://developer.apple.com/documentation/foundation/decimal).
-    /// Beyond that PostgresNIO 1.33.0 rounds or, for `1e1000`, ends the
-    /// process (https://github.com/vapor/postgres-nio/pull/729), and it reads
-    /// `NaN` and the infinities as 0. Such a value is written out here. A
-    /// release with that pull request throws for `1e1000`, which cannot show
-    /// the value either, so this stays as long as `Decimal` is what the
-    /// library decodes to.
-    private static func numericValue(from cell: PostgresCell) throws -> BerryValue {
-        if cell.format == .binary, let bytes = cell.bytes, let text = numericBeyondDecimal(bytes) {
-            return .decimal(text)
-        }
-        return .decimal(String(describing: try cell.decode(Decimal.self)))
+    /// A `numeric` as the server prints it, `1.50` with its last zero.
+    /// PostgresNIO decodes one to a `Decimal`, which drops that zero and keeps
+    /// 38 digits and exponents down to -128
+    /// (https://developer.apple.com/documentation/foundation/decimal). Beyond
+    /// that version 1.33.0 rounds or, for `1e1000`, ends the process
+    /// (https://github.com/vapor/postgres-nio/pull/729), and it reads `NaN`
+    /// and the infinities as 0. A release with that pull request throws for
+    /// `1e1000`, which cannot show the value either, so this stays as long as
+    /// `Decimal` is what the library decodes to.
+    private static func numericValue(from cell: PostgresCell) -> BerryValue {
+        guard let bytes = cell.bytes else { return .null }
+        let text = cell.format == .binary
+            ? numericText(bytes) : bytes.getString(at: bytes.readerIndex, length: bytes.readableBytes)
+        return text.map(BerryValue.decimal) ?? unknownValue(from: cell)
     }
 
-    /// The text of a `numeric` as the server prints it, or nil for one that
-    /// `Decimal` holds exactly. The wire has the number of digit groups, the
-    /// position of the first one, the sign and the digits after the point,
-    /// each in 16 bits, then the groups of four decimal digits (`numeric_send`
-    /// and `NUMERIC_NAN`, `NUMERIC_PINF`, `NUMERIC_NINF` in PostgreSQL's
+    /// The wire has the number of digit groups, the position of the first
+    /// one, the sign and the digits after the point, each in 16 bits, then
+    /// the groups of four decimal digits (`numeric_send` and `NUMERIC_NAN`,
+    /// `NUMERIC_PINF`, `NUMERIC_NINF` in PostgreSQL's
     /// `src/backend/utils/adt/numeric.c`).
-    private static func numericBeyondDecimal(_ bytes: ByteBuffer) -> String? {
+    private static func numericText(_ bytes: ByteBuffer) -> String? {
         var bytes = bytes
         guard let count = bytes.readInteger(as: UInt16.self), let first = bytes.readInteger(as: Int16.self),
               let sign = bytes.readInteger(as: UInt16.self), let scale = bytes.readInteger(as: UInt16.self)
@@ -642,9 +842,6 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         case 0xF000: return "-Infinity"
         default: break
         }
-        // Nine groups are at most 36 digits, and 20 groups from the point at
-        // most 116 places, both within `Decimal`.
-        if count <= 9, (-20...20).contains(first) { return nil }
         let groups = (0..<Int(count)).map { _ in bytes.readInteger(as: UInt16.self) ?? 0 }
         func digits(at position: Int) -> String {
             let group = groups.indices.contains(position) ? String(groups[position]) : ""
@@ -664,13 +861,9 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// `src/include/utils/date.h`); those two are kept as the words the
     /// server reads back. The day is computed on the proleptic Gregorian
     /// calendar the server uses for every date
-    /// (https://www.postgresql.org/docs/current/datetime-units-history.html),
-    /// with the days-to-civil algorithm from
-    /// https://howardhinnant.github.io/date_algorithms.html#civil_from_days,
-    /// since Foundation's Gregorian calendar switches to the Julian calendar
-    /// before 1582. The algorithm counts 1 BC as year 0, which PostgreSQL
-    /// does not accept as input, so a date before year 1 is kept as the
-    /// text PostgreSQL writes for it, such as `0044-03-15 BC`
+    /// (https://www.postgresql.org/docs/current/datetime-units-history.html).
+    /// It does not accept the year 0 as input, so a date before year 1 is kept
+    /// as the text PostgreSQL writes for it, such as `0044-03-15 BC`
     /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-OUTPUT).
     static func dateValue(from cell: PostgresCell) -> BerryValue {
         guard cell.format == .binary, var buffer = cell.bytes, buffer.readableBytes == 4,
@@ -679,18 +872,58 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
         if days == .max { return .text("infinity") }
         if days == .min { return .text("-infinity") }
-        // Days from 0000-03-01, where the algorithm's 400-year eras start.
-        let z = Int64(days) + 730_425
-        let era = (z >= 0 ? z : z - 146_096) / 146_097
-        let dayOfEra = z - era * 146_097
-        let yearOfEra = (dayOfEra - dayOfEra / 1_460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365
-        let dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
-        let shiftedMonth = (5 * dayOfYear + 2) / 153
-        let day = dayOfYear - (153 * shiftedMonth + 2) / 5 + 1
-        let month = shiftedMonth < 10 ? shiftedMonth + 3 : shiftedMonth - 9
-        let year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0)
-        if year < 1 { return .text(String(format: "%04lld-%02lld-%02lld BC", 1 - year, month, day)) }
-        return .date(DateComponents(year: Int(year), month: Int(month), day: Int(day)))
+        let (year, month, day) = BerryValue.day(since1970: Int(days) + daysTo2000)
+        if year < 1 { return .text(String(format: "%04d-%02d-%02d BC", 1 - year, month, day)) }
+        return .date(DateComponents(year: year, month: month, day: day))
+    }
+
+    /// From 1970-01-01 to 2000-01-01, where the server counts from.
+    private static let daysTo2000 = 10_957
+
+    /// The text of a timestamp that a `Date` does not hold: the infinities,
+    /// which are the largest and the smallest count (`DT_NOEND` and
+    /// `DT_NOBEGIN` in PostgreSQL's `src/include/datatype/timestamp.h`), and a
+    /// time so far from 1970 that a `Double` of its seconds loses the
+    /// microseconds. Written as `BerryValue.displayString` writes the others.
+    /// The wire has the microseconds from 2000-01-01, for `timestamptz` in UTC
+    /// (`timestamp_send` in `src/backend/utils/adt/timestamp.c`).
+    private static func timestampText(from cell: PostgresCell) -> String? {
+        guard cell.format == .binary, var bytes = cell.bytes, bytes.readableBytes == 8, let count = bytes.readInteger(as: Int64.self)
+        else { return nil }
+        if count == .max { return "infinity" }
+        if count == .min { return "-infinity" }
+        let second: Int64 = 1_000_000, dayLength = 86_400 * second
+        // 2^32 seconds from 1970, where `displayString` begins to round.
+        let distance = abs(count / second + 946_684_800)
+        guard distance >= 4_294_967_296 else { return nil }
+        let days = count / dayLength - (count % dayLength < 0 ? 1 : 0), rest = count - days * dayLength
+        let (year, month, day) = BerryValue.day(since1970: Int(days) + daysTo2000)
+        let date = String(format: "%04d-%02d-%02d", year < 1 ? 1 - year : year, month, day)
+        let clock = clockText(rest)
+        let isMoment = cell.dataType == .timestamptz
+        return year < 1 ? "\(date) \(clock)\(isMoment ? "+00" : "") BC" : "\(date)T\(clock)\(isMoment ? "Z" : "")"
+    }
+
+    /// `HH:MM:SS`, with a fraction when there is one.
+    private static func clockText(_ microseconds: Int64) -> String {
+        let seconds = microseconds / 1_000_000, fraction = microseconds % 1_000_000
+        let text = String(format: "%02lld:%02lld:%02lld", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        guard fraction > 0 else { return text }
+        return text + (fraction % 1000 == 0 ? String(format: ".%03lld", fraction / 1000) : String(format: ".%06lld", fraction))
+    }
+
+    /// A `time` is sent as the microseconds of the day, and a `timetz` as that
+    /// and the seconds its zone is west of UTC (`time_send` and `timetz_send`
+    /// in PostgreSQL's `src/backend/utils/adt/date.c`).
+    private static func timeText(from cell: PostgresCell) -> String? {
+        guard cell.format == .binary, var bytes = cell.bytes, let count = bytes.readInteger(as: Int64.self) else { return nil }
+        let text = clockText(count)
+        guard cell.dataType == .timetz else { return text }
+        guard let west = bytes.readInteger(as: Int32.self) else { return nil }
+        let east = abs(west)
+        var zone = String(format: "%@%02d:%02d", west > 0 ? "-" : "+", east / 3600, east / 60 % 60)
+        if east % 60 != 0 { zone += String(format: ":%02d", east % 60) }
+        return text + zone
     }
 
     private static func unknownValue(from cell: PostgresCell) -> BerryValue {
@@ -749,17 +982,12 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
 
     /// The functions of the server that refuse a type without a binary form,
     /// such as `aclitem` in `pg_class.relacl`: the first for a column of the
-    /// type, the second for an array of it. The code alone is also that of a
-    /// function that does not exist, and the message can be translated.
-    /// Verified against PostgreSQL 16.16 and 19.0.
-    ///
-    /// PostgresNIO 1.33.0 asks for every column in binary form and has no way
-    /// to ask for text (`PostgresFrontendMessageEncoder.bind`,
-    /// https://github.com/vapor/postgres-nio/blob/1.33.0/Sources/PostgresNIO/New/PostgresFrontendMessageEncoder.swift).
-    /// Remove this with `ServerErrorFields.needsTextCast` once a release lets
-    /// the caller choose the form of each column and such types are read as
-    /// text.
-    private static let textOnlyRoutines: Set = ["getTypeBinaryOutputInfo", "array_send"]
+    /// type or one inside a row, the second for an array, the third for a range.
+    /// The code alone is also that of a function that does not exist, and the
+    /// message can be translated. Verified against PostgreSQL 16.16 and 19.0.
+    /// Only an error in the user's open transaction, which the refusal ended,
+    /// still comes through; see `PostgresTextColumns`.
+    private static let textOnlyRoutines: Set = ["getTypeBinaryOutputInfo", "array_send", "get_range_io_data"]
 
     /// A `PSQLError` without server information is PostgresNIO's own, and
     /// `String(reflecting:)` of it is its `debugDescription`, which carries
@@ -870,6 +1098,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         try? await connection.close()
         connection = newConnection
         config = newConfig
+        holdsTransaction = false
         await refreshBackendPID()
     }
 
@@ -915,7 +1144,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
                     let rows = try await send(PostgresQuery(unsafeSQL: sql))
                     var result: [[BerryValue]] = []
                     for try await row in rows {
-                        result.append(Array(row).map(Self.berryValue(from:)))
+                        result.append(Array(row).map { Self.berryValue(from: $0) })
                     }
                     return result
                 }
@@ -1064,6 +1293,66 @@ extension PostgresDriverConnection: TransactionStateProbing {
     }
 }
 
+// MARK: - Read-only mode of the whole connection
+
+extension PostgresDriverConnection {
+    /// `body`, which sends `sql`, inside a read-only transaction when the
+    /// connection is in read-only mode: the user's own while one is open, and
+    /// otherwise one around this statement alone. The mode is never set for
+    /// the session, because a pooler in transaction mode would hand such a
+    /// session on to other clients (https://www.pgbouncer.org/features.html).
+    ///
+    /// Inside a read-only transaction the server refuses writes to tables,
+    /// also from a function
+    /// (https://www.postgresql.org/docs/current/sql-set-transaction.html).
+    private func inReadOnlyMode<T: Sendable>(_ sql: String, _ body: () async throws -> T) async throws -> T {
+        // The transaction of a catalog read scope is read-only already.
+        guard config.isReadOnly, openScope == nil else { return try await body() }
+        if let boundary = TransactionDialect.postgres.boundary(sql) {
+            holdsTransaction = false
+            let result = try await body()
+            guard boundary == .opens else { return result }
+            try await makeTransactionReadOnly()
+            holdsTransaction = true
+            return result
+        }
+        guard !holdsTransaction, !TransactionDialect.postgres.isTransactionControl(sql) else { return try await body() }
+        do {
+            try await command("BEGIN READ ONLY")
+        } catch {
+            throw DriverError.readOnlySetupFailure(Self.mapError(error))
+        }
+        do {
+            let result = try await body()
+            // A setting changed by the statement lasts only once this went
+            // through.
+            try await command("COMMIT")
+            return result
+        } catch {
+            await finishTransaction(commit: false)
+            throw error
+        }
+    }
+
+    /// Makes the transaction the user has just opened read-only. Sent as a
+    /// query, not as SET, it also fixes the mode: after the first query the
+    /// server refuses to go back to read-write
+    /// (https://www.postgresql.org/docs/current/sql-set-transaction.html).
+    /// It refuses a change of the isolation level from then on as well, so
+    /// the level has to be part of the BEGIN.
+    private func makeTransactionReadOnly() async throws {
+        do {
+            let mode = try await firstText("SELECT set_config('transaction_read_only', 'on', true)")
+            guard mode == "on" else {
+                throw DriverError.readOnlyUnavailable("transaction_read_only reads \(mode ?? "nothing") after it was set")
+            }
+        } catch {
+            await finishTransaction(commit: false)
+            throw DriverError.readOnlySetupFailure(Self.mapError(error))
+        }
+    }
+}
+
 // MARK: - Read-only statements
 
 extension PostgresDriverConnection: ReadOnlyExecuting {
@@ -1162,9 +1451,7 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
         defer { statement.end() }
         defer { cancelBox.transactionPID = nil }
         do {
-            let preamble = Self.readOnlyPreamble(timeout: timeout)
-            try await command(preamble[0])
-            cancelBox.transactionPID = try await lastInt32(preamble[1])
+            try await beginReadOnly(timeout: timeout)
         } catch {
             await finishTransaction(commit: false)
             continuation.finish(throwing: DriverError.readOnlySetupFailure(Self.mapError(error)))
@@ -1181,8 +1468,22 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
             return
         }
         do {
-            try await recorded(sql, of: statement, limit: timeout) {
-                try await streamRows(sql, parameters: parameters, into: continuation)
+            if parameters.isEmpty, sql.hasPrefix(PostgresDialect.genericPlan) {
+                try await recorded(sql, of: statement, limit: timeout) {
+                    try await streamGenericPlan(
+                        of: String(sql.dropFirst(PostgresDialect.genericPlan.count)), as: statement.id, into: continuation
+                    )
+                }
+            } else {
+                let read = StatementRead(
+                    sql: sql, parameters: parameters, statement: statement, limit: timeout, continuation: continuation
+                )
+                if let refusal = try await stream(read) {
+                    // The refusal ended the transaction.
+                    await finishTransaction(commit: false)
+                    try await beginReadOnly(timeout: timeout)
+                    if let again = try await stream(read, askingFirst: true, after: refusal) { throw again }
+                }
             }
             await finishTransaction(commit: true)
             continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: clock.now - started)))
@@ -1191,6 +1492,73 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
             await finishTransaction(commit: false)
             continuation.finish(throwing: Self.mapError(error))
         }
+    }
+
+    private func beginReadOnly(timeout: Duration) async throws {
+        let preamble = Self.readOnlyPreamble(timeout: timeout)
+        try await command(preamble[0])
+        cancelBox.transactionPID = try await lastInt32(preamble[1])
+    }
+
+    /// The plan of `statement`, whose placeholders have no values.
+    ///
+    /// Not with `EXPLAIN (GENERIC_PLAN)`: PostgresNIO sends every text with
+    /// the extended protocol, where the server wants a value for each
+    /// placeholder of it, and then plans with that value in place of the
+    /// placeholder (verified against PostgreSQL 16.15). The plan of a prepared
+    /// statement under `force_generic_plan` does without
+    /// (https://www.postgresql.org/docs/current/runtime-config-query.html#GUC-PLAN-CACHE-MODE).
+    /// EXPLAIN without ANALYZE does not run the statement. The planner works
+    /// out functions marked immutable or stable, as with every EXPLAIN, which
+    /// the read-only transaction and its time limit cover.
+    private func streamGenericPlan(
+        of statement: String, as id: UUID, into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    ) async throws {
+        // A cancel finds a statement by the text the server runs.
+        func noted(_ sql: String) throws -> String {
+            guard cancelBox.goesOn(as: sql, id) else { throw DriverError.cancelled }
+            return sql
+        }
+        // Of one use. It outlives the transaction, also one that is rolled
+        // back, so each way out removes it.
+        let name = "berrydb_plan_" + UUID().uuidString.prefix(8).lowercased()
+        try await command("SET LOCAL plan_cache_mode = force_generic_plan")
+        try await command("SAVEPOINT \(name)")
+        do {
+            try await command(noted("PREPARE \(name) AS \(statement)"))
+            let count = try await lastInt32("SELECT cardinality(parameter_types) FROM pg_prepared_statements WHERE name = '\(name)'") ?? 0
+            let values = count > 0 ? "(\(Array(repeating: "NULL", count: Int(count)).joined(separator: ", ")))" : ""
+            var hasRows = false
+            _ = try await streamRows(
+                noted("EXPLAIN (VERBOSE, FORMAT JSON) EXECUTE \(name)\(values)"), parameters: [], columns: nil,
+                into: continuation, hasHandedOnRows: &hasRows
+            )
+        } catch {
+            try? await deallocate(name)
+            throw error
+        }
+        try await deallocate(name)
+    }
+
+    /// Removes the prepared statement `name`, made after a savepoint of the
+    /// same name. Within the transaction, as a pooler can give the next one
+    /// another backend. A cancel meant for the statement can hit this in its
+    /// place, once. The connection is closed when the statement cannot be
+    /// removed, and the error tells its pool not to hand it out again.
+    private func deallocate(_ name: String) async throws {
+        for _ in 0..<2 {
+            do {
+                // The server takes nothing else in a transaction that failed.
+                try await command("ROLLBACK TO SAVEPOINT \(name)")
+                try await command("DEALLOCATE \(name)")
+                return
+            } catch let error as PSQLError where error.serverInfo?[.sqlState] == "26000" {
+                // PREPARE was refused, so there is none.
+                return
+            } catch {}
+        }
+        await close()
+        throw DriverError.connectionLost("PostgreSQL connection closed")
     }
 
     func holdAfterReadOnlyPreamble(_ hold: @escaping @Sendable () async -> Void) {
@@ -1211,7 +1579,7 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
     private func firstText(_ sql: String) async throws -> String? {
         var first: String?
         for try await row in try await send(PostgresQuery(unsafeSQL: sql)) {
-            if first == nil, case .text(let text)? = Array(row).first.map(Self.berryValue(from:)) {
+            if first == nil, case .text(let text)? = Array(row).first.map({ Self.berryValue(from: $0) }) {
                 first = text
             }
         }

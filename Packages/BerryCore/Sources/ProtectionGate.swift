@@ -10,29 +10,55 @@ public struct ProtectionPolicy: Equatable, Sendable {
         case unlabelled
     }
 
-    enum WriteGate: Equatable, Sendable {
-        /// Ask before statements that lose data, end sessions or drop
-        /// accounts.
-        case confirmDestructive
-        /// Ask before every statement not proven to be a read.
-        case confirmEveryWrite
-    }
-
-    public let environment: Environment
+    public let protection: ConnectionProtection
     /// The user's switch for the soft deletion confirms. It lowers only
-    /// those, and only off production.
+    /// those, and only where no level was chosen for the connection.
     public let softDeletionConfirms: Bool
 
     public init(isProduction: Bool, softDeletionConfirms: Bool) {
-        environment = isProduction ? .production : .unlabelled
-        self.softDeletionConfirms = softDeletionConfirms
+        self.init(ConnectionProtection(isProduction: isProduction), softDeletionConfirms: softDeletionConfirms)
     }
 
-    var writeGate: WriteGate {
-        environment == .production ? .confirmEveryWrite : .confirmDestructive
+    public init(_ protection: ConnectionProtection, softDeletionConfirms: Bool) {
+        self.protection = protection
+        self.softDeletionConfirms = softDeletionConfirms || protection.chosenConfirmation != nil
     }
+
+    /// The policy of a card that names the risk of a statement which somebody
+    /// has to approve whatever the connection asks.
+    public static func namingRisks(of protection: ConnectionProtection) -> ProtectionPolicy {
+        var protection = protection
+        if protection.chosenConfirmation == .never { protection.chosenConfirmation = nil }
+        return ProtectionPolicy(protection, softDeletionConfirms: true)
+    }
+
+    public var environment: Environment { protection.isProduction ? .production : .unlabelled }
 
     var isProduction: Bool { environment == .production }
+
+    /// A script is asked about once, as a whole, before it starts. Where no
+    /// level was chosen it is not, and its statements meet the rules one by
+    /// one, without the soft deletion confirms.
+    package var asksBeforeScripts: Bool {
+        protection.confirmation == .everyWrite || protection.chosenConfirmation == .destructive
+    }
+
+    private var asksBeforeSoftDeletions: Bool {
+        switch protection.confirmation {
+        case .never: false
+        case .destructive: softDeletionConfirms
+        case .everyWrite: true
+        }
+    }
+
+    /// Whether what was approved under `earlier` is still enough: nothing
+    /// asks for more now. The default level and `destructive` are the same
+    /// `confirmation` and differ in the other two.
+    func isMet(by earlier: ProtectionPolicy) -> Bool {
+        environment == earlier.environment && protection.confirmation <= earlier.protection.confirmation
+            && (earlier.asksBeforeSoftDeletions || !asksBeforeSoftDeletions)
+            && (earlier.asksBeforeScripts || !asksBeforeScripts)
+    }
 }
 
 /// The connection a write request runs on.
@@ -91,13 +117,18 @@ public enum ProtectionGate {
             }
             let typed = asking.filter(\.isTyped)
             if typed.count == 1 { return typed[0].level(target: target) }
-            if let first = typed.first {
-                return .typedConfirm(objectName: target.confirmationName, reason: first.reason)
+            if !typed.isEmpty {
+                return .typedConfirm(objectName: target.confirmationName, reason: mostSevere(typed).reason)
+            }
+            let worst = mostSevere(asking).reason
+            // The number says less than the sharpest warnings do.
+            if policy.protection.confirmation == .everyWrite, severity(worst) < severity(.terminateSession) {
+                return .confirm(.batch(count: asking.count))
             }
             if asking.allSatisfy(\.reason.isSoftDataDeletion) {
                 return .confirm(.deleteBatch(count: asking.count))
             }
-            return .confirm(mostSevere(asking).reason)
+            return .confirm(worst)
         }
     }
 
@@ -109,6 +140,10 @@ public enum ProtectionGate {
         /// The name to type; nil asks for the database name.
         let typedName: String?
 
+        /// Reaches beyond the user's own data or empties a whole database, so
+        /// no question about a whole file stands in for it.
+        var isAskedByItself: Bool { [.dropAccount, .terminateSession, .stopServer, .emptyDatabase, .emptyServer].contains(reason) }
+
         func level(target: WriteTarget) -> DangerLevel {
             guard isTyped else { return .confirm(reason) }
             if let typedName, !typedName.isEmpty { return .typedConfirm(objectName: typedName, reason: reason) }
@@ -119,32 +154,59 @@ public enum ProtectionGate {
     static func ask(for operation: ClassifiedOperation, policy: ProtectionPolicy) -> Ask? {
         func confirm(_ reason: DangerReason) -> Ask { Ask(reason: reason, isTyped: false, typedName: nil) }
         func typed(_ reason: DangerReason) -> Ask { Ask(reason: reason, isTyped: true, typedName: operation.typedName) }
+        /// Typing a name is what production adds to the strictest level.
+        func strict(_ production: DangerReason, elsewhere: DangerReason) -> Ask {
+            policy.isProduction ? typed(production) : confirm(elsewhere)
+        }
 
-        switch policy.writeGate {
-        case .confirmEveryWrite:
+        // Asked on every connection, whatever its level says, so this stands
+        // before the levels.
+        let fixed: Ask? = switch operation.effect {
+        case .schemaDrop(.database): typed(.emptyDatabase)
+        case .schemaDrop(.server): typed(.emptyServer)
+        case .schemaDrop(.records): confirm(.clearRecords)
+        default: nil
+        }
+        if let fixed { return fixed }
+
+        switch policy.protection.confirmation {
+        case .never:
+            switch operation.effect {
+            case .sessionControl: return confirm(.terminateSession)
+            case .serverWide(.stop): return confirm(.stopServer)
+            case .accountDrop: return typed(.dropAccount)
+            default: return nil
+            }
+        case .everyWrite:
             switch operation.effect {
             case .read, .statistics, .transactionControl, .sessionState:
                 return nil
             case .schemaDrop(.drop):
-                return typed(.dropOnProduction)
+                return strict(.dropOnProduction, elsewhere: .dropObject)
             case .schemaDrop(.truncate):
-                return typed(.truncateOnProduction)
+                return strict(.truncateOnProduction, elsewhere: .truncateTable)
+            case .schemaDrop(.database), .schemaDrop(.server), .schemaDrop(.records):
+                return fixed
             case .dataLossDDL:
-                return typed(.dropColumn)
+                return strict(.dropColumn, elsewhere: .dropColumn)
             case .sessionControl:
-                return typed(.terminateSession)
+                return strict(.terminateSession, elsewhere: .terminateSession)
+            case .serverWide(.stop):
+                return strict(.stopServer, elsewhere: .stopServer)
             case .accountDrop:
                 return typed(.dropAccount)
+            case .serverWide(.swapDatabases):
+                return confirm(.swapDatabases)
             case .dataWrite(.update, hasTopLevelWhere: false):
                 return confirm(.updateWithoutWhere)
             case .dataWrite(.delete, hasTopLevelWhere: false):
                 return confirm(.deleteWithoutWhere)
             case .unknown:
-                return confirm(.unrecognizedOnProduction)
+                return confirm(policy.isProduction ? .unrecognizedOnProduction : .unrecognized)
             case .lockingRead, .dataWrite, .schemaChange, .privilege, .serverSideEffect, .procedural:
-                return confirm(.writeOnProduction)
+                return confirm(policy.isProduction ? .writeOnProduction : .write)
             }
-        case .confirmDestructive:
+        case .destructive:
             let ask: Ask
             switch operation.effect {
             case .dataWrite(.update, hasTopLevelWhere: false):
@@ -161,6 +223,10 @@ public enum ProtectionGate {
                 ask = confirm(.dropColumn)
             case .sessionControl:
                 ask = confirm(.terminateSession)
+            case .serverWide(.stop):
+                ask = confirm(.stopServer)
+            case .serverWide(.swapDatabases):
+                ask = confirm(.swapDatabases)
             case .accountDrop:
                 // Typed on every connection, like dropping a MongoDB user,
                 // and not lowered by the soft deletion switch.
@@ -183,7 +249,7 @@ public enum ProtectionGate {
         guard !asks.isEmpty else { return nil }
         let typed = asks.filter(\.isTyped)
         if typed.count == 1 { return typed[0] }
-        if let first = typed.first { return Ask(reason: first.reason, isTyped: true, typedName: nil) }
+        if !typed.isEmpty { return Ask(reason: mostSevere(typed).reason, isTyped: true, typedName: nil) }
         return mostSevere(asks)
     }
 
@@ -195,10 +261,12 @@ public enum ProtectionGate {
     /// Ties keep the first statement's reason.
     private static func severity(_ reason: DangerReason) -> Int {
         switch reason {
-        case .updateWithoutWhere, .deleteWithoutWhere: 6
+        case .emptyServer: 8
+        case .emptyDatabase: 7
+        case .updateWithoutWhere, .deleteWithoutWhere, .swapDatabases, .stopServer: 6
         case .terminateSession: 5
-        case .unrecognizedOnProduction: 4
-        case .writeOnProduction: 3
+        case .unrecognizedOnProduction, .unrecognized: 4
+        case .writeOnProduction, .write: 3
         case .dropObject, .truncateTable, .dropColumn: 2
         default: 1
         }
@@ -211,6 +279,12 @@ public enum ProtectionGate {
 public enum WriteRequest: Sendable {
     /// Statements known up front, such as an editor run or a designer's DDL.
     case sqlStatements([String], target: WriteTarget)
+    /// Statements known up front, of which some stand in a batch that runs
+    /// several times, as SQL Server's `GO 5` asks for. Each is listed as
+    /// often as it runs, and `counts` has the numbers after `GO`. When one
+    /// that is repeated writes, or is not recognized, the run is asked about
+    /// once wherever a script is. A batch that only reads is a read.
+    case repeatedBatch([String], counts: [Int], target: WriteTarget)
     /// The statements that create an account and make its grants.
     /// `highPrivileges` names the grants that give control over the server,
     /// which the dialect knows and the statement text does not say.
@@ -225,6 +299,14 @@ public enum WriteRequest: Sendable {
     case externalTool(ExternalToolRun, target: WriteTarget)
     /// Operations a non-SQL classifier produced.
     case classified([ClassifiedOperation], target: WriteTarget)
+
+    var target: WriteTarget {
+        switch self {
+        case .sqlStatements(_, let target), .accountCreation(_, _, let target), .sqlStream(_, _, _, let target),
+             .externalTool(_, let target), .classified(_, let target), .repeatedBatch(_, _, let target):
+            target
+        }
+    }
 }
 
 /// One dialog for a whole request.
@@ -241,11 +323,22 @@ public struct WritePrompt: Sendable {
     public let scriptName: String?
     public let byteCount: Int64?
     public let target: WriteTarget
-    public let isProduction: Bool
+    public let protection: ConnectionProtection
+    public var isProduction: Bool { protection.isProduction }
     /// The tool and its flags, when a client tool runs the file.
     public internal(set) var externalTool: ExternalToolRun?
     /// What reading ahead in the file found; nil when nothing was counted.
     public internal(set) var estimate: WriteEstimate?
+    /// The values the statements run with, which their text does not show.
+    public private(set) var parameters: [TypedParameter] = []
+    /// The counts after `GO`, each once.
+    public internal(set) var batchRepeats: [Int] = []
+
+    public func showing(_ parameters: [TypedParameter]) -> WritePrompt {
+        var prompt = self
+        prompt.parameters = parameters
+        return prompt
+    }
 
     /// The text a typed confirmation must match, when the level needs one.
     public var expectedTypedName: String? {
@@ -265,6 +358,13 @@ public enum WritePromptAnswer: Equatable, Sendable {
 /// level, and whether a typed answer matches, come from `ProtectionGate`.
 public protocol WritePrompter: Sendable {
     func present(_ prompt: WritePrompt) async -> WritePromptAnswer
+    /// Says why a request on a connection in read-only mode was refused
+    /// without a question.
+    func explain(_ refusal: ReadOnlyRefusal, on target: WriteTarget) async
+}
+
+extension WritePrompter {
+    public func explain(_ refusal: ReadOnlyRefusal, on target: WriteTarget) async {}
 }
 
 /// Proof that a write was approved, for the session it was approved on.
@@ -291,18 +391,30 @@ public struct WriteAuthorization: Sendable {
         allowance.finish()
     }
 
-    /// Whether `sql`, about to run on `sessionID` and needing `level`
-    /// under `currentPolicy`, was approved. An approved statement covers as
-    /// many runs as it appeared in the request; each use is consumed. A
-    /// script approved off production covers only the soft deletion
-    /// confirms, as a run of the file did before, so an UPDATE without WHERE
-    /// inside it still asks.
-    func covers(_ sql: String, sessionID: UUID, policy currentPolicy: ProtectionPolicy, level: DangerLevel) -> Bool {
-        guard sessionID == self.sessionID, currentPolicy.environment == policy.environment else { return false }
-        if allowance.isStream, !policy.isProduction {
-            guard case .confirm(let reason) = level, reason.isSoftDataDeletion else { return false }
+    /// Whether `text`, which does `operations` and is about to run on
+    /// `sessionID` under `currentPolicy`, was approved. An approved text
+    /// covers as many runs as it appeared in the request; each use is
+    /// consumed.
+    ///
+    /// A script that was asked about covers its statements until it
+    /// finishes, except the end of a session and an account drop, which every
+    /// level asks about. One that nobody was asked about covers only the soft
+    /// deletion confirms, so an UPDATE without WHERE inside it still asks.
+    /// Statements that the app writes itself are covered until then either
+    /// way: what the policy asks was asked about all of them together.
+    func covers(
+        _ text: String, operations: [ClassifiedOperation], sessionID: UUID, policy currentPolicy: ProtectionPolicy
+    ) -> Bool {
+        guard sessionID == self.sessionID, currentPolicy.isMet(by: policy) else { return false }
+        // The mode may have been turned on after the approval.
+        if currentPolicy.protection.isReadOnly, ReadOnlyMode.refusal(of: operations) != nil { return false }
+        if case .script(let wasAsked) = allowance.kind {
+            let isCovered = ProtectionGate.asks(in: operations, policy: currentPolicy).allSatisfy { ask in
+                !ask.isAskedByItself && (wasAsked || ask.reason.isSoftDataDeletion)
+            }
+            guard isCovered else { return false }
         }
-        return allowance.consume(sql)
+        return allowance.consume(text)
     }
 
     /// Whether this is the approval of the client tool run `run` on
@@ -319,22 +431,38 @@ public struct WriteAuthorization: Sendable {
         private let lock = NSLock()
         private var remaining: [String: Int]
         private var finished = false
-        let isStream: Bool
+        let kind: Kind
+
+        enum Kind {
+            case statements
+            case script(wasAsked: Bool)
+            /// Written by the app one after another, and approved by what
+            /// they do together.
+            case ownStatements
+        }
 
         init(statements: [String]) {
             remaining = statements.reduce(into: [:]) { $0[$1, default: 0] += 1 }
-            isStream = false
+            kind = .statements
         }
 
-        init(stream: Void) {
+        init(scriptAskedWith level: DangerLevel) {
             remaining = [:]
-            isStream = true
+            kind = .script(wasAsked: level != .safe)
+        }
+
+        init(ownStatements: Void) {
+            remaining = [:]
+            kind = .ownStatements
         }
 
         func consume(_ sql: String) -> Bool {
             lock.withLock {
                 guard !finished else { return false }
-                if isStream { return true }
+                switch kind {
+                case .script, .ownStatements: return true
+                case .statements: break
+                }
                 guard let count = remaining[sql], count > 0 else { return false }
                 remaining[sql] = count - 1
                 return true
@@ -353,13 +481,18 @@ public struct WriteAuthorization: Sendable {
 
 extension ProtectionGate {
     /// Classifies the request, applies `policy`, and asks `presenter` once
-    /// when the request needs it. Nil means refused: declined, typed wrong,
-    /// a typed confirmation with no name to ask for, or no presenter on
-    /// production. Off production a request with no presenter runs, as
-    /// before, so tests and work in the background are unchanged.
+    /// when the request needs it. Nil means refused: a write in read-only
+    /// mode, which `presenter` explains instead, declined, typed wrong,
+    /// a typed confirmation with no name to ask for, or no presenter where
+    /// every write asks. Elsewhere a request with no presenter runs, as work
+    /// in the background and tests do.
     public static func authorize(
         _ request: WriteRequest, policy: ProtectionPolicy, presenter: (any WritePrompter)?
     ) async -> WriteAuthorization? {
+        if policy.protection.isReadOnly, let refusal = ReadOnlyMode.refusal(of: request) {
+            await presenter?.explain(refusal, on: request.target)
+            return nil
+        }
         let target: WriteTarget
         let level: DangerLevel
         let operations: [ClassifiedOperation]
@@ -368,11 +501,28 @@ extension ProtectionGate {
         var byteCount: Int64?
         var externalTool: ExternalToolRun?
         var estimate: WriteEstimate?
+        var batchRepeats: [Int] = []
         switch request {
-        case .sqlStatements(let statements, let requestTarget):
+        case .sqlStatements(let statements, let requestTarget), .repeatedBatch(let statements, _, let requestTarget):
             target = requestTarget
-            let classified = statements.map { DangerGuard.classify($0, driver: requestTarget.driver) }
-            level = self.level(for: classified, policy: policy, target: requestTarget)
+            // A repeated batch has each statement once for each round.
+            var known: [String: [ClassifiedOperation]] = [:]
+            let classified = statements.map { sql -> [ClassifiedOperation] in
+                if let operations = known[sql] { return operations }
+                let operations = DangerGuard.classify(sql, driver: requestTarget.driver)
+                known[sql] = operations
+                return operations
+            }
+            let asked = self.level(for: classified, policy: policy, target: requestTarget)
+            if case .repeatedBatch(_, let counts, _) = request {
+                batchRepeats = counts
+                let writing = zip(statements, classified).filter { ReadOnlyMode.refusal(of: $0.1) != nil }.map(\.0)
+                let isWriteRepeated = Set(writing).count < writing.count
+                let asksAsScript = asked == .safe && isWriteRepeated && policy.asksBeforeScripts
+                level = asksAsScript ? .confirm(.batch(count: writing.count)) : asked
+            } else {
+                level = asked
+            }
             operations = classified.flatMap { $0 }
             allowance = .init(statements: statements)
         case .accountCreation(let statements, let highPrivileges, let requestTarget):
@@ -387,14 +537,9 @@ extension ProtectionGate {
             allowance = .init(statements: statements)
         case .sqlStream(let name, let size, let found, let requestTarget):
             target = requestTarget
-            // Approved as a whole on production. Off production nothing is
-            // asked up front; its statements meet the per-statement rules as
-            // they run.
-            level = policy.isProduction
-                ? productionLevel(forStreamNamed: name, estimate: found, target: requestTarget)
-                : .safe
+            level = self.level(forStreamNamed: name, estimate: found, policy: policy, target: requestTarget)
             operations = []
-            allowance = .init(stream: ())
+            allowance = .init(scriptAskedWith: level)
             scriptName = name
             byteCount = size
             estimate = found
@@ -417,22 +562,29 @@ extension ProtectionGate {
         }
         var prompt = WritePrompt(
             level: level, operations: operations, scriptName: scriptName, byteCount: byteCount,
-            target: target, isProduction: policy.isProduction
+            target: target, protection: policy.protection
         )
         prompt.externalTool = externalTool
         prompt.estimate = estimate
+        prompt.batchRepeats = batchRepeats
         guard await approves(prompt, policy: policy, presenter: presenter) else { return nil }
         return WriteAuthorization(
             sessionID: target.sessionID, policy: policy, allowance: allowance, externalTool: externalTool
         )
     }
 
-    /// A script is approved by typing the database name. Rows going into a
-    /// table known to be empty overwrite and mix with nothing, and emptying
-    /// it again undoes them, so there a click is enough.
-    private static func productionLevel(
-        forStreamNamed name: String, estimate: WriteEstimate?, target: WriteTarget
+    /// On production a script is approved by typing the database name. Rows
+    /// going into a table known to be empty overwrite and mix with nothing,
+    /// and emptying it again undoes them, so there a click is enough, as it
+    /// is for everything off production.
+    private static func level(
+        forStreamNamed name: String, estimate: WriteEstimate?, policy: ProtectionPolicy, target: WriteTarget
     ) -> DangerLevel {
+        guard policy.asksBeforeScripts else { return .safe }
+        guard policy.isProduction else {
+            guard case .rowImport(let rows)? = estimate else { return .confirm(.script(name: name)) }
+            return policy.protection.confirmation == .everyWrite ? .confirm(.importRows(table: rows.table)) : .safe
+        }
         guard case .rowImport(let rows)? = estimate else {
             return .typedConfirm(objectName: target.confirmationName, reason: .scriptOnProduction(name: name))
         }
@@ -444,7 +596,11 @@ extension ProtectionGate {
     static func approves(_ prompt: WritePrompt, policy: ProtectionPolicy, presenter: (any WritePrompter)?) async -> Bool {
         if prompt.level == .safe { return true }
         if let name = prompt.expectedTypedName, name.isEmpty { return false }
-        guard let presenter else { return !policy.isProduction }
+        guard let presenter else {
+            // A database is never emptied unasked.
+            let emptiesDatabase = prompt.operations.contains { [.schemaDrop(.database), .schemaDrop(.server)].contains($0.effect) }
+            return policy.protection.confirmation != .everyWrite && !emptiesDatabase
+        }
         switch await presenter.present(prompt) {
         case .declined:
             return false
@@ -456,6 +612,37 @@ extension ProtectionGate {
 }
 
 extension ProtectionGate {
+    /// Approval of a data file's import that does more than add rows. Built
+    /// apart from a script's, which off production can leave each statement to
+    /// be asked about on its own: here the app writes them, and one question
+    /// names what they do. Replacing the rows of a table is asked about on
+    /// every connection that asks before something is deleted, whatever the
+    /// switch for soft deletions says.
+    static func authorize(
+        _ rows: RowImportEstimate, from file: CSVImporter.SourceFile?, policy: ProtectionPolicy, target: WriteTarget,
+        presenter: (any WritePrompter)?
+    ) async -> WriteAuthorization? {
+        guard !policy.protection.isReadOnly else {
+            await presenter?.explain(.file, on: target)
+            return nil
+        }
+        let name = file?.name ?? rows.table
+        let estimate = WriteEstimate.rowImport(rows)
+        let level: DangerLevel
+        if estimate.isDestructive, !policy.isProduction, policy.protection.confirmation != .never {
+            level = .confirm(.replaceRows(table: rows.table))
+        } else {
+            level = self.level(forStreamNamed: name, estimate: estimate, policy: policy, target: target)
+        }
+        var prompt = WritePrompt(
+            level: level, operations: [], scriptName: name, byteCount: file?.byteCount, target: target,
+            protection: policy.protection
+        )
+        prompt.estimate = estimate
+        guard await approves(prompt, policy: policy, presenter: presenter) else { return nil }
+        return WriteAuthorization(sessionID: target.sessionID, policy: policy, allowance: .init(ownStatements: ()))
+    }
+
     /// Approval to act on `session` by running `sql` once. Built apart from
     /// the classifier: the request says what it does, so it asks whatever
     /// the engine's statement looks like, and it names the session's own
@@ -466,12 +653,16 @@ extension ProtectionGate {
         _ action: SessionAction, on session: SessionSnapshot, sql: String, policy: ProtectionPolicy,
         target: WriteTarget, presenter: (any WritePrompter)?
     ) async -> WriteAuthorization? {
+        guard !policy.protection.isReadOnly else {
+            await presenter?.explain(.change, on: target)
+            return nil
+        }
         let approved = WriteAuthorization(sessionID: target.sessionID, policy: policy, allowance: .init(statements: [sql]))
         let operation = ClassifiedOperation(effect: .sessionControl, display: sql, typedName: session.key.id.text)
         guard let presenter, let ask = ask(for: operation, policy: policy) else { return nil }
         var prompt = WritePrompt(
             level: ask.level(target: target), operations: [operation], scriptName: nil, byteCount: nil,
-            target: target, isProduction: policy.isProduction
+            target: target, protection: policy.protection
         )
         prompt.session = session
         prompt.sessionAction = action

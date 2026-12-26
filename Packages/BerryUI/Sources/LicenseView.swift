@@ -210,7 +210,7 @@ struct LicenseView: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: LicenseWording.sheetSystemImage())
+            Image(systemName: LicenseWording.sheetSystemImage()).accessibilityHidden(true)
             Text(LicenseWording.sheetTitle()).font(.headline)
             Spacer()
             if isAppleIntelligenceActive {
@@ -552,7 +552,7 @@ struct LicenseView: View {
             HStack {
                 Text(L("Total budget used")).font(.caption).fontWeight(.medium)
                 Spacer()
-                Text(L("\(percent.formatted(.number.precision(.fractionLength(1))))%"))
+                Text(verbatim: "\(percent.formatted(.number.precision(.fractionLength(1))))%")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             ProgressView(value: percent, total: 100)

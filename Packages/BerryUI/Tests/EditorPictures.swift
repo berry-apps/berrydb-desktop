@@ -70,6 +70,25 @@ struct EditorPictures {
         try await write("editor-large", FindQuery(text: "id"), style: EditorStyle(size: 26), error: true)
     }
 
+    @Test func theStatementAtTheCaret() async throws {
+        let statement = (Self.script as NSString).range(of: "SELECT nmae, id FROM customers WHERE id = 7;")
+        let whole = NSRange(location: 0, length: statement.location - 2)
+        for (name, range) in [("first", whole), ("last", statement)] {
+            let view = SQLEditorTextView(
+                text: .constant(Self.script), onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {},
+                statementAtCaret: range, settings: try settings()
+            )
+            try await ViewSnapshot.write("editor-caret-" + name, size: CGSize(width: 720, height: 200), view)
+        }
+    }
+
+    @Test func theNoticeOfFormat() async throws {
+        for width in [720.0, 340.0] {
+            let notice = FormatRefusalNotice(notice: FormatNotice(reason: .routine, othersFormatted: true), driver: .mysql) {}
+            try await ViewSnapshot.write("format-notice-\(Int(width))", size: CGSize(width: width, height: 70), notice)
+        }
+    }
+
     @Test func theSettings() async throws {
         for (name, style) in [("settings", EditorStyle()), ("settings-missing", EditorStyle(family: "Fira Code Berry", size: 16, tabWidth: 8, wrapsLines: false))] {
             try await ViewSnapshot.write(

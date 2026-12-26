@@ -1,3 +1,5 @@
+import BerryDataSourceKit
+
 /// Renders user administration on a document store as the mongosh command
 /// it maps to. The text is shown before the command runs and in the write
 /// confirmation, and is not what goes on the wire: `MongoConnection` builds
@@ -8,12 +10,24 @@ enum DataSourceUserCommandPreview {
     /// receives the password itself.
     static let maskedPassword = "********"
 
-    static func render(username: String, roles: [String]) -> String {
-        let rolesText = roles.map { "\"\($0)\"" }.joined(separator: ", ")
-        return "db.createUser({user: \"\(username)\", pwd: \"\(maskedPassword)\", roles: [\(rolesText)]})"
+    static func render(username: String, roles: [String], scope: DataSourceAccountScope? = nil) -> String {
+        let texts = roles.map { role -> String in
+            guard let scope else { return "\"\(role)\"" }
+            return "{role: \"\(role)\", db: \"\(scope.roles)\"}"
+        }
+        let rolesText = texts.joined(separator: ", ")
+        return "\(database(scope)).createUser({user: \"\(username)\", pwd: \"\(maskedPassword)\", roles: [\(rolesText)]})"
     }
 
-    static func renderDrop(username: String) -> String {
-        "db.dropUser(\"\(username)\")"
+    static func renderDrop(username: String, scope: DataSourceAccountScope? = nil) -> String {
+        "\(database(scope)).dropUser(\"\(username)\")"
+    }
+
+    static func renderPasswordChange(username: String, scope: DataSourceAccountScope? = nil) -> String {
+        "\(database(scope)).updateUser(\"\(username)\", {pwd: \"\(maskedPassword)\"})"
+    }
+
+    private static func database(_ scope: DataSourceAccountScope?) -> String {
+        scope.map { "db.getSiblingDB(\"\($0.accounts)\")" } ?? "db"
     }
 }

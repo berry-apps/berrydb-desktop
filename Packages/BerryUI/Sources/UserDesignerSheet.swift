@@ -20,6 +20,10 @@ struct UserDesignerSheet: View {
     /// The preview is empty then, so the reason is shown in the footer and
     /// Create stays disabled.
     let rejection: (UserDesign) -> String?
+    /// The databases the new account is to open, nil on an engine whose
+    /// accounts are no logins. It then makes the account in place of
+    /// `onApply`.
+    let databases: LoginDatabasesModel?
     let onApply: (UserDesign) async -> String?
     let onClose: () -> Void
 
@@ -27,11 +31,27 @@ struct UserDesignerSheet: View {
     @State private var applyError: String?
     @State private var isApplying = false
 
-    private var grantsServerRoles: Bool { grantOptions.first?.scope == .serverRole }
-    private var highPrivileges: [String] { design.highPrivileges(in: grantOptions) }
-    private var statements: [String] { preview(design) }
+    /// An account that is made in one database gets no role of the server.
+    private var offered: [GrantOption] { databases?.makesUsersWithoutLogin == true ? [] : grantOptions }
+    private var grantsServerRoles: Bool { offered.first?.scope == .serverRole }
+    private var highPrivileges: [String] { design.highPrivileges(in: offered) }
+    private var statements: [String] { databases?.plan(for: design).statements ?? preview(design) }
+
+    private func label(of privilege: String) -> String {
+        offered.first { $0.id == privilege }?.label ?? privilege
+    }
 
     var body: some View {
+        // The login is there and a database is missing: what is left is the
+        // same as for any other login.
+        if let databases, databases.login != nil, !databases.makesUsersWithoutLogin {
+            LoginDatabasesSheet(session: session, model: databases, onClose: onClose)
+        } else {
+            designer
+        }
+    }
+
+    private var designer: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
@@ -46,12 +66,13 @@ struct UserDesignerSheet: View {
             footer
         }
         .connectionWaitBanner(session)
-        .frame(width: 480, height: 560)
+        .frame(width: 480, height: databases == nil ? 560 : 680)
+        .task { await databases?.read() }
     }
 
     private var header: some View {
         HStack {
-            Image(systemName: "person.badge.plus")
+            Image(systemName: "person.badge.plus").accessibilityHidden(true)
             Text(L("New User")).font(.headline)
         }
         .padding(10)
@@ -67,7 +88,24 @@ struct UserDesignerSheet: View {
                 TextField(L("Host (optional, default %)"), text: $design.host)
                     .textFieldStyle(.roundedBorder)
             }
-            if !grantOptions.isEmpty { grantsSection }
+            if !offered.isEmpty { grantsSection }
+            if let databases { databasesSection(databases) }
+        }
+    }
+
+    private func databasesSection(_ databases: LoginDatabasesModel) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(databases.makesUsersWithoutLogin ? L("Database roles (optional)") : L("Databases it can open"))
+                .font(.subheadline).fontWeight(.semibold)
+            if databases.makesUsersWithoutLogin {
+                Text(L("This server makes accounts in one database. The new one can open only this one:"))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            LoginDatabaseChoices(model: databases)
+            if !databases.makesUsersWithoutLogin, !databases.rows.contains(where: { $0.choice != nil }) {
+                Text(L("With no database chosen the login can sign in, but open only those that are open to every login."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -82,19 +120,19 @@ struct UserDesignerSheet: View {
                     Image(systemName: "plus.circle")
                 }
                 .buttonStyle(.borderless)
-                .help(L("Add grant"))
+                .iconName(L("Add grant"))
             }
             ForEach($design.grants) { $grant in
                 HStack {
                     Picker(grantsServerRoles ? L("Server role") : L("Privilege"), selection: $grant.privilege) {
                         Text(L("Select…")).tag("")
-                        ForEach(grantOptions) { option in
+                        ForEach(offered) { option in
                             Text(option.label).tag(option.id)
                         }
                     }
                     .labelsHidden()
                     .frame(width: 160)
-                    if grant.takesDatabase(in: grantOptions) {
+                    if grant.takesDatabase(in: offered) {
                         TextField(L("Database"), text: $grant.database)
                             .textFieldStyle(.roundedBorder)
                     } else {
@@ -106,6 +144,7 @@ struct UserDesignerSheet: View {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.borderless)
+                    .iconName(L("Remove"), spoken: L("Remove grant \(label(of: grant.privilege))"))
                 }
             }
             if !highPrivileges.isEmpty {
@@ -147,16 +186,26 @@ struct UserDesignerSheet: View {
                 guard !isApplying else { return }
                 isApplying = true
                 Task {
-                    applyError = await onApply(design)
+                    let isDone: Bool
+                    if let databases {
+                        isDone = await databases.create(design)
+                        // Not needed for the databases that are missing.
+                        if databases.login != nil { design.password = "" }
+                        applyError = databases.report.first { $0.weight == .stop }?.text
+                    } else {
+                        applyError = await onApply(design)
+                        isDone = applyError == nil
+                    }
                     isApplying = false
-                    if applyError == nil { onClose() }
+                    if isDone { onClose() }
                 }
             } label: {
                 if isApplying { ProgressView().controlSize(.small) } else { Text(L("Create")) }
             }
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
-            .disabled(!design.isValid(grantOptions: grantOptions) || rejection(design) != nil || isApplying)
+            .disabled(!design.isValid(grantOptions: offered) || rejection(design) != nil || isApplying)
+            .startsWrite()
         }
         .padding(10)
     }

@@ -9,6 +9,7 @@ import SwiftUI
 struct DataSourceUserManagementView: View {
     let onLoad: () async throws -> [DataSourceUserInfo]
     let onDrop: (_ username: String) async -> String?
+    let passwordChange: (_ username: String) -> PasswordChangeModel?
     let preview: (_ username: String, _ roles: [String]) -> String
     let onCreate: (_ username: String, _ password: String, _ roles: [String]) async -> String?
     let onClose: () -> Void
@@ -19,6 +20,7 @@ struct DataSourceUserManagementView: View {
     @State private var dropError: String?
     @State private var droppingUser: String?
     @State private var showCreateSheet = false
+    @State private var changingPassword: PasswordChangeModel?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -47,11 +49,14 @@ struct DataSourceUserManagementView: View {
                 onClose: { showCreateSheet = false }
             )
         }
+        .sheet(item: $changingPassword) { change in
+            PasswordChangeSheet(session: nil, model: change) { changingPassword = nil }
+        }
     }
 
     private var header: some View {
         HStack {
-            Image(systemName: "person.2")
+            Image(systemName: "person.2").accessibilityHidden(true)
             Text(L("Users")).font(.headline)
             Spacer()
             Button {
@@ -59,6 +64,7 @@ struct DataSourceUserManagementView: View {
             } label: {
                 Label(L("New User…"), systemImage: "plus")
             }
+            .startsWrite()
             ReloadButton { Task { await reload() } }
         }
         .padding(10)
@@ -97,7 +103,7 @@ struct DataSourceUserManagementView: View {
         HStack(spacing: 8) {
             Text(L("User")).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading)
             Text(L("Roles")).fontWeight(.semibold).frame(width: 220, alignment: .leading)
-            Text(verbatim: "").frame(width: 56)
+            Text(verbatim: "").frame(width: 84)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -110,6 +116,15 @@ struct DataSourceUserManagementView: View {
             Text(user.roles.isEmpty ? "—" : user.roles.joined(separator: ", "))
                 .lineLimit(1)
                 .frame(width: 220, alignment: .leading)
+            Button {
+                changingPassword = passwordChange(user.username)
+            } label: {
+                Image(systemName: "key")
+            }
+            .buttonStyle(.borderless)
+            .frame(width: 20)
+            .iconName(L("Change Password…"), spoken: L("Change the Password of “\(user.username)”"))
+            .startsWrite()
             Button(role: .destructive) {
                 guard droppingUser == nil else { return }
                 droppingUser = user.username
@@ -129,6 +144,7 @@ struct DataSourceUserManagementView: View {
             .foregroundStyle(.red)
             .frame(width: 56)
             .disabled(droppingUser != nil)
+            .startsWrite()
         }
         .font(.callout)
         .padding(.vertical, 3)

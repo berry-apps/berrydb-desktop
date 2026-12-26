@@ -31,12 +31,16 @@ struct DiagramPictures {
     }
 
     private func write(
-        _ state: DiagramTabState, _ name: String, size: CGSize = narrow, isProduction: Bool = false, isConnectionLost: Bool = false,
-        looks: [ViewSnapshot.Look] = ViewSnapshot.Look.allCases, prepare: (NSView) async throws -> Void = { _ in }
+        _ state: DiagramTabState, _ name: String, size: CGSize = narrow, objects: [SchemaObject] = [], isProduction: Bool = false,
+        isConnectionLost: Bool = false, looks: [ViewSnapshot.Look] = ViewSnapshot.Look.allCases, prepare: (NSView) async throws -> Void = { _ in },
+        onKeep: ((String) -> Void)? = nil
     ) async throws {
         try await ViewSnapshot.write(
             name, size: size, looks: looks, settle: .milliseconds(400), prepare: prepare,
-            DiagramTabView(state: state, isProduction: isProduction, isConnectionLost: isConnectionLost, onTable: { _, _ in })
+            DiagramTabView(
+                state: state, objects: objects, isConnectionLost: isConnectionLost, onKeep: onKeep, onTable: { _, _ in }
+            )
+            .environment(\.connectionEnvironment, isProduction ? .production : nil)
         )
     }
 
@@ -56,6 +60,151 @@ struct DiagramPictures {
         guard case .diagram(let state)? = vm.activeTab else { throw DriverError.notConnected }
         try await finish(state)
         return state
+    }
+
+    /// The list beside the diagram, what a search marks, a path and the map.
+    @Test func finding() async throws {
+        try await withSample { vm in
+            func write(_ state: DiagramTabState, _ name: String, size: CGSize = CGSize(width: 1000, height: 560)) async throws {
+                try await ViewSnapshot.write(
+                    name, size: size, settle: .milliseconds(700),
+                    DiagramTabView(state: state, objects: vm.objects, isConnectionLost: false, onTable: { _, _ in })
+                )
+            }
+            let state = try await diagram(of: "orders", in: vm)
+            let orders = DiagramNodeID(TableRef(name: "orders"))
+            state.finder.open()
+            state.finder.expanded = [orders]
+            state.finder.showsAbsent = true
+            state.selection = .table(orders)
+            try await write(state, "find-list")
+            state.selection = nil
+            state.finder.typed = "city"
+            try await write(state, "find-search")
+            try await write(state, "find-search-narrow", size: CGSize(width: 560, height: 420))
+            state.finder.choosePathEnd(from: orders)
+            try await write(state, "find-path-end")
+            state.finder.close()
+            state.showPath(from: orders, to: TableRef(name: "categories"))
+            try await Server.wait { state.path != nil && state.canChange }
+            try await write(state, "find-path")
+            state.load(state.subject, without: ["nowhere", "product_revenue"])
+            try await Server.wait { state.canChange }
+            try await write(state, "find-names", size: Self.narrow)
+        }
+        let large = DiagramTabState(
+            loader: DiagramLoader(
+                .schema("public", name: "public", catalog: nil), session: Server.large(tables: 150).session(),
+                reader: DiagramReader(connections: Server.connections())
+            ),
+            database: "shop", driver: .postgres, pasteboard: .withUniqueName()
+        )
+        large.load()
+        try await finish(large)
+        try await write(large, "find-overview", size: CGSize(width: 1000, height: 560))
+    }
+
+    /// The shop without a key: what is likely, one line selected, far away,
+    /// nothing found, and the pictures that leave the app.
+    @Test func likely() async throws {
+        let joins = [DiagramJoin(
+            .init(table: TableRef(database: "public", name: "order_items"), column: "order_id"),
+            .init(table: TableRef(database: "public", name: "orders"), column: "id")
+        ): 14]
+        func tab(_ tables: [TableDetail], _ keys: [ForeignKeyConstraint], logs: Bool = true) async throws -> DiagramTabState {
+            let loader = DiagramLoader(
+                .schema("public", name: "public", catalog: nil), session: Server(tables: tables, keys: keys).session(),
+                reader: DiagramReader(connections: Server.connections())
+            )
+            let state = DiagramTabState(
+                loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName(), joinReader: { Server.joinReader(logs ? joins : nil) }
+            )
+            state.load()
+            try await Server.wait { state.canChange }
+            state.toggleLikely()
+            try await Server.wait { state.showsLikely && state.canChange }
+            return state
+        }
+        try await ViewSnapshot.write("legend", size: CGSize(width: 340, height: 330), DiagramLegend())
+        let state = try await tab(Server.shopTables, Array(Server.shopKeys.prefix(2)))
+        try await write(state, "likely", size: CGSize(width: 1000, height: 460))
+        try await write(state, "likely-narrow", size: CGSize(width: 480, height: 420))
+        let guess = try #require(state.reading?.model.guesses.first)
+        try await write(state, "likely-selected") { view in
+            @MainActor func find(_ view: NSView) -> DiagramCanvasView? {
+                if let canvas = view as? DiagramCanvasView { return canvas }
+                for inner in view.subviews { if let canvas = find(inner) { return canvas } }
+                return nil
+            }
+            find(view)?.go(to: .keys([guess.id]))
+        }
+        state.viewport = DiagramViewport(zoom: 0.25, center: CGPoint(x: 300, y: 150))
+        try await write(state, "likely-far")
+        try await write(try await tab(Server.shopTables, [], logs: false), "likely-without-history")
+        try await write(try await tab([Server.table("a", columns: ["id"]), Server.table("b", columns: ["id"])], []), "likely-none")
+        let picture = try #require(state.drawing?.picture)
+        if let folder = ViewSnapshot.folder {
+            try picture.copy().png?.write(to: folder.appendingPathComponent("likely-file.png"))
+            try picture.copy().pdf?.write(to: folder.appendingPathComponent("likely-file.pdf"))
+            try Data((picture.svg() ?? "").utf8).write(to: folder.appendingPathComponent("likely-file.svg"))
+        }
+    }
+
+    /// A diagram that is kept, with areas and notes, and what is said of it.
+    @Test func kept() async throws {
+        try await withSample { vm in
+            let opened = try await diagram(of: "orders", in: vm)
+            try await Server.wait { opened.canKeep }
+            try await write(opened, "keep", size: CGSize(width: 1000, height: 460), onKeep: { _ in })
+            opened.keepingHint = true
+            try await write(opened, "keep-hint", size: Self.narrow, onKeep: { _ in })
+            try await write(opened, "keep-hint-narrow", size: CGSize(width: 480, height: 420), onKeep: { _ in })
+            vm.keepDiagram(opened, named: "Orders and shipping")
+            guard case .diagram(let state)? = vm.activeTab else { throw DriverError.notConnected }
+            try await Server.wait { state.canEdit }
+            @MainActor func change(_ body: () -> Void) async throws {
+                body()
+                try await Server.wait { state.unshown == nil }
+            }
+            func id(_ name: String) -> DiagramNodeID { DiagramNodeID(TableRef(name: name)) }
+            let names = state.reading?.model.tables.map(\.ref.name) ?? []
+            let (orders, other) = (id("orders"), id(try #require(names.first { $0 != "orders" })))
+            try await change { state.edit { board in
+                board.add(.init(title: "Sales", color: 0, tables: [orders]))
+                board.add(.init(title: "People", color: 4, tables: [other]))
+            } }
+            try await change { state.put(.init(
+                text: "**Closed** orders are archived *yearly*, see [runbook](https://example.com/archive).\n- `status` = 9\n- kept 10 years",
+                table: orders, place: CGPoint(x: 0, y: -150)
+            )) }
+            try await write(state, "kept", size: CGSize(width: 1000, height: 600))
+            try await write(state, "kept-narrow", size: CGSize(width: 480, height: 420))
+            state.viewport = DiagramViewport(zoom: 0.25, center: CGPoint(x: 400, y: 300))
+            try await write(state, "kept-far")
+            state.viewport = nil
+            state.compare(with: vm.objects.filter { !$0.name.hasPrefix("product") && $0.name != "categories" })
+            try await write(state, "kept-new-tables", objects: vm.objects)
+            state.document.isDeleted = true
+            try await write(state, "kept-deleted", size: CGSize(width: 1000, height: 460), onKeep: { _ in })
+            try await write(state, "kept-deleted-narrow", size: CGSize(width: 480, height: 420), onKeep: { _ in })
+            state.document.isDeleted = false
+            if let folder = ViewSnapshot.folder, let picture = state.drawing?.picture {
+                try picture.copy().png?.write(to: folder.appendingPathComponent("kept-file.png"))
+                try Data((picture.svg() ?? "").utf8).write(to: folder.appendingPathComponent("kept-file.svg"))
+            }
+            let note = try #require(state.board?.notes.first), area = try #require(state.board?.areas.first)
+            try await ViewSnapshot.write("kept-note", size: CGSize(width: 360, height: 290), DiagramDraftSheet(state: state, draft: .note(note)))
+            try await ViewSnapshot.write("kept-group", size: CGSize(width: 360, height: 190), DiagramDraftSheet(state: state, draft: .area(area)))
+            vm.duplicateDiagram(try #require(vm.savedDiagrams.first))
+            try await ViewSnapshot.write("kept-sidebar", size: CGSize(width: 260, height: 80), VStack(spacing: 1) { SavedDiagramRows(viewModel: vm) }.padding(8))
+            let left = try #require(state.kept())
+            let subject = DiagramSubject.saved(UUID(), left.refs, name: "Orders and shipping", catalog: nil)
+            let elsewhere = DiagramTabState(loader: try #require(vm.makeDiagramLoader(for: subject)), database: left.database, driver: .sqlite)
+            elsewhere.open(DiagramDocument(id: UUID(), name: "Orders and shipping", kept: left) { _ in true }, connectedTo: "archive.sqlite")
+            elsewhere.load()
+            try await finish(elsewhere)
+            try await write(elsewhere, "kept-other-database")
+        }
     }
 
     /// The choices below the save panel, for each thing they can say.
@@ -124,7 +273,7 @@ struct DiagramPictures {
             for width in [700.0, 1_000] {
                 try await ViewSnapshot.write(
                     "table-tab-\(Int(width))", size: CGSize(width: width, height: 300), settle: .milliseconds(400),
-                    TableTabView(state: table, session: vm.session, isProduction: false, confirmReread: { $0() })
+                    TableTabView(state: table, session: vm.session, confirmReread: { $0() })
                 )
             }
         }
@@ -229,7 +378,6 @@ struct DiagramPictures {
         try await finish(shop)
         try await write(shop, "point-line-postgres", prepare: point(at: "order_id", of: "order_items", on: shop))
         try await write(shop, "point-not-enforced", prepare: point(at: "customer_id", of: "addresses", on: shop))
-        try await ViewSnapshot.write("legend", size: CGSize(width: 340, height: 290), DiagramLegend())
     }
 
     /// A person opens a whole schema: the sample database, and larger ones.
@@ -378,7 +526,9 @@ struct DiagramPictures {
     }
 
     private static func scrollView(in view: NSView) -> DiagramScrollView? {
-        (view as? DiagramScrollView) ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+        if let scroll = view as? DiagramScrollView { return scroll }
+        for inner in view.subviews { if let scroll = scrollView(in: inner) { return scroll } }
+        return nil
     }
 
     @Test func unusualTables() async throws {

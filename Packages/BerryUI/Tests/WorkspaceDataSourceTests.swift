@@ -95,20 +95,23 @@ struct WorkspaceMongoDataSourceTests {
         let state = CollectionTabState(
             ref: CollectionRef(name: name), kind: .document, connection: session.connection
         )
-        func save(_ newName: String) async throws -> String? {
+        func save(_ newName: String) async throws -> CollectionTabState.SaveResult? {
             let text = DocumentCellViewerSheet.text(of: opened, kind: .document)
                 .replacingOccurrences(of: "ann", with: newName)
             let edited = try DocumentCellViewerSheet.parse(text, kind: .document, replacing: opened)
-            return await state.save(edited, opened: opened) { await vm.applyCollectionWrites($0, presenter: nil) }
+            return try await state.save(edited, opened: opened) { await vm.applyCollectionWrites($0, presenter: nil) }
         }
-        #expect(try await save("bob") == nil)
+        let bob = try ExtendedJSON.parse(#"{"_id": 1, "name": "bob", "at": {"$date": "2026-01-31T09:30:00Z"}}"#)
+        #expect(try await save("bob") == .saved)
         await state.buffer.waitUntilFinished()
-        #expect(state.buffer.items == [try ExtendedJSON.parse(
-            #"{"_id": 1, "name": "bob", "at": {"$date": "2026-01-31T09:30:00Z"}}"#
-        )])
-        #expect(try await save("eve")?.contains("changed or deleted on the server") == true)
+        #expect(state.buffer.items == [bob])
+        #expect(try await save("eve") == .changedMeanwhile(bob))
         await state.buffer.waitUntilFinished()
         #expect(state.buffer.items.first?["name"] == .string("bob"))
+        #expect(await vm.applyDataSourceWrite(.delete(collection: name, id: .int(1)), presenter: nil) == nil)
+        #expect(try await save("eve") == .deletedMeanwhile)
+        await state.buffer.waitUntilFinished()
+        #expect(state.buffer.itemCount == 0)
 
         #expect(await vm.applyDataSourceWrite(.dropCollection(collection: name), presenter: nil) == nil)
         vm.disconnect()
@@ -132,18 +135,22 @@ struct WorkspaceMongoDataSourceTests {
         let state = CollectionTabState(
             ref: CollectionRef(name: name), kind: .document, connection: session.connection
         )
-        func save() async -> String? {
-            await state.save(.object([("name", .string("ann"))]), opened: nil) {
+        func save() async throws -> CollectionTabState.SaveResult? {
+            try await state.save(.object([("name", .string("ann"))]), opened: nil) {
                 await vm.applyCollectionWrites($0, presenter: nil)
             }
         }
-        #expect(await save() == nil)
-        #expect(await save()?.contains("has already saved this document") == true)
+        #expect(try await save() == .saved)
+        guard case .refused(let reason)? = try await save() else {
+            Issue.record("the document was inserted twice")
+            return
+        }
+        #expect(reason.contains("has already saved this document"))
         state.run()
         await state.buffer.waitUntilFinished()
         #expect(state.buffer.itemCount == 1)
         state.documentSheetClosed()
-        #expect(await save() == nil)
+        #expect(try await save() == .saved)
 
         #expect(await vm.applyDataSourceWrite(.dropCollection(collection: name), presenter: nil) == nil)
         vm.disconnect()
@@ -316,6 +323,57 @@ struct WorkspaceMongoDataSourceTests {
         #expect(try await vm.loadDataSourceUsers().contains { $0.username == username } == false)
 
         vm.disconnect()
+    }
+
+    /// The way through the app: the Processes tab lists the find of another
+    /// client, a declined question leaves it running, and an approved one
+    /// ends it.
+    @Test func theProcessesTabStopsAnOperationOfAnotherClient() async throws {
+        DataSourceRegistry.register(MongoDriver.self)
+        let vm = try WorkspaceViewModel(storePath: tempStorePath())
+        let profile = ConnectionProfile(
+            driverID: "mongodb", name: "test-mongo", host: server.host, port: server.port,
+            username: server.username, database: server.database, tlsMode: TLSMode.disable.rawValue
+        )
+        KeychainService.savePassword(server.password, kind: .database, profileID: profile.id)
+        defer { KeychainService.deleteSecrets(profileID: profile.id) }
+        await vm.connectDataSource(profile: profile)
+        #expect(vm.processListSupported)
+        let name = "berry_ui_operations_\(UUID().uuidString.prefix(8))"
+        let other = try #require(await vm.dataSourceSession?.openAnother?())
+        for _ in 0..<2 { _ = try await other.write(.insert(collection: name, document: .object([("seed", .bool(true))]))) }
+        // Longer than the test may take, and over once it is stopped.
+        let find = Task {
+            let code = "function() { for (var i = 0; i < 6000; i++) sleep(100); return false }"
+            let filter = BerryDocument.object([("$where", .string(code))])
+            for try await _ in other.query(.mongoFind(collection: name, filter: filter, projection: nil, limit: nil)) {}
+        }
+
+        vm.openTool(.processes)
+        let model = try #require(vm.processes)
+        model.appear()
+        var found: SessionSnapshot?
+        for _ in 0..<2_000 where found == nil {
+            await model.waitForLoad()
+            if case .failed(let message) = model.state { throw ConformanceFailure(message) }
+            found = model.sessions.first { $0.operation?.collection == name }
+            if found == nil {
+                try await Task.sleep(for: .milliseconds(50))
+                model.reload()
+            }
+        }
+        let listed = try #require(found), listing = try #require(model.listing)
+        #expect(model.canSend(.cancelStatement, to: listed))
+        let declined = GateTestPrompter(.decline)
+        #expect(try await vm.stopOperation(listed, listedIn: listing, presenter: declined) == .declined)
+        #expect(declined.levels.count == 1)
+        #expect(try await vm.stopOperation(listed, listedIn: listing, presenter: GateTestPrompter(.approve)) == .sent)
+        await #expect(throws: DataSourceError.self) { try await within(hangLimit) { try await find.value } }
+
+        #expect(await vm.applyDataSourceWrite(.dropCollection(collection: name), presenter: nil) == nil)
+        await other.close()
+        vm.disconnect()
+        #expect(vm.processes == nil && !vm.processListSupported)
     }
 
     /// On a profile labelled production an insert is confirmed first: a
@@ -589,7 +647,7 @@ struct WorkspaceQdrantDataSourceTests {
         // Same query, threshold cleared, payload filter narrowing instead —
         // exercises the other new param down the same `.qdrantSearch` path.
         state.scoreThresholdText = ""
-        state.payloadFilterText = "{\"must\": [{\"key\": \"category\", \"match\": {\"value\": \"docs\"}}]}"
+        state.filterText = "{\"must\": [{\"key\": \"category\", \"match\": {\"value\": \"docs\"}}]}"
         state.run()
         await state.buffer.waitUntilFinished()
         #expect(state.buffer.itemCount == 1)

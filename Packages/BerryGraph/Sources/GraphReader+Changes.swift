@@ -184,6 +184,39 @@ extension GraphReader {
         try store.recordedSchemaObjects(profileID: profileID)
     }
 
+    /// What was recorded about `tables` after `from` and up to `through`, in
+    /// the order it was written. A table without a namespace stands for every
+    /// one of its name. The first pass over a database records what was there
+    /// already, so its entries are left out. `isWhole` is false when
+    /// `most` entries of any table were read before the end.
+    public func changes(
+        profileID: UUID, of tables: [(database: String?, name: String)], from: Date, through: Date, reading most: Int = 20_000
+    ) throws -> (entries: [ChangeEntry], isWhole: Bool) {
+        let all = try changeMarks(profileID: profileID)
+        guard !tables.isEmpty, let first = all.last?.id else { return ([], true) }
+        let names = Dictionary(grouping: tables) { $0.name.lowercased() }
+        func isAsked(_ entry: ChangeEntry) -> Bool {
+            names[entry.name.lowercased()]?.contains { table in
+                guard let wanted = table.database, let database = entry.database else { return true }
+                return wanted.lowercased() == database.lowercased()
+            } ?? false
+        }
+        var found: [ChangeEntry] = [], left = most
+        let marks = all.reversed().filter { $0.at > from && $0.at <= through && $0.id != first }
+        for mark in marks {
+            guard let id = mark.id else { continue }
+            var cursor: String?
+            repeat {
+                let page = try changes(profileID: profileID, of: id, from: cursor, limit: Self.maximumPageSize)
+                found += page.entries.filter(isAsked)
+                left -= page.entries.count
+                cursor = page.nextSince
+                if left <= 0 { return (found, cursor == nil && id == marks.last?.id) }
+            } while cursor != nil
+        }
+        return (found, true)
+    }
+
     /// An entry before its diff is read, with the cursor of a page that would
     /// start at it: a `changed` one carries the ids of its two versions.
     private struct Slot {

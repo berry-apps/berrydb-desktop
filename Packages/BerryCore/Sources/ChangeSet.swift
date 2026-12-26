@@ -49,6 +49,16 @@ public struct ChangeSet: Sendable {
     /// has an unknown type, which a dialect must take as such.
     public let catalogTypes: [String: String]
     public private(set) var changes: [Change] = []
+    /// How a row is written with the values of its generated columns, for one
+    /// that is put back.
+    var insertRules = TableInsertRules()
+    /// What the rows with these keys have to hold. Written into the UPDATE
+    /// of an engine without transactions; elsewhere the rows are read first
+    /// (`SaveObserver`).
+    var expected: [RowKey: [Cell]] = [:]
+    /// `QueryStats.timestampZones` of the rows. A save in another zone is
+    /// refused when it has a time without one. Empty compares nothing.
+    public var timestampZones: Set<String> = []
 
     public init(table: TableRef, pkColumns: [String], catalogTypes: [String: String] = [:]) {
         self.table = table
@@ -125,14 +135,29 @@ public struct ChangeSet: Sendable {
         changes.append(.delete(pk: pk))
     }
 
+    /// Takes back every change of the rows with these keys.
+    public mutating func unstage(_ keys: Set<RowKey>) {
+        changes.removeAll { $0.key.map(keys.contains) ?? false }
+    }
+
     public mutating func clear() {
         changes.removeAll()
     }
 
-    /// Drops the first `count` changes in staging order, the order `apply`
-    /// runs them in: those a save that stopped part-way has saved.
-    public mutating func removeFirst(_ count: Int) {
-        changes.removeFirst(min(count, changes.count))
+    /// The same table without a change.
+    var emptied: ChangeSet {
+        var other = self
+        other.clear()
+        return other
+    }
+
+    /// The key a row has once `cells` are saved.
+    func key(_ key: RowKey, after cells: [Cell]) -> RowKey {
+        var key = key
+        for column in key.keys {
+            if let cell = cells.first(where: { $0.column.caseInsensitiveCompare(column) == .orderedSame }) { key[column] = cell.value }
+        }
+        return key
     }
 
     // MARK: - SQL generation (SQL preview + apply)
@@ -144,6 +169,7 @@ public struct ChangeSet: Sendable {
             switch change {
             case .update(let pk, let cells):
                 let conditions = [whereClause(pk: pk, dialect: dialect)] + originalConditions(cells, dialect: dialect)
+                    + expectedConditions(pk, dialect: dialect)
                 return "UPDATE \(dialect.qualifiedName(of: table)) \(setClause(cells, dialect: dialect))"
                     + " WHERE " + conditions.joined(separator: " AND ")
             case .insert(let values):
@@ -153,10 +179,15 @@ public struct ChangeSet: Sendable {
                 }
                 let names = columns.map(dialect.quoteIdentifier).joined(separator: ", ")
                 let rendered = columns.map { written(values[$0]!, to: $0, dialect: dialect) }.joined(separator: ", ")
-                return "INSERT INTO \(dialect.qualifiedName(of: table)) (\(names)) VALUES (\(rendered))"
+                let target = dialect.qualifiedName(of: table)
+                let givesIdentity = insertRules.identityColumn.map(columns.contains) ?? false
+                let rule = givesIdentity ? insertRules.identity : .ordinary
+                let overriding = rule == .overridingSystemValue ? " OVERRIDING SYSTEM VALUE" : ""
+                let insert = "INSERT INTO \(target) (\(names))\(overriding) VALUES (\(rendered))"
+                guard rule == .identityInsert else { return insert }
+                return "SET IDENTITY_INSERT \(target) ON; \(insert); SET IDENTITY_INSERT \(target) OFF"
             case .delete(let pk):
-                return "DELETE FROM \(dialect.qualifiedName(of: table))"
-                    + " WHERE " + whereClause(pk: pk, dialect: dialect)
+                return "DELETE FROM \(dialect.qualifiedName(of: table)) WHERE \(whereClause(pk: pk, dialect: dialect))"
             }
         }
     }
@@ -181,6 +212,21 @@ public struct ChangeSet: Sendable {
         return cells.compactMap { originalCondition($0, dialect: dialect) }
     }
 
+    /// Nil where no statement of the change set turns it on.
+    func identityInsertOff(dialect: any SQLDialect) -> String? {
+        guard insertRules.identity == .identityInsert, let column = insertRules.identityColumn else { return nil }
+        let givesIdentity = changes.contains { change in
+            guard case .insert(let values) = change else { return false }
+            return values[column] != nil
+        }
+        return givesIdentity ? "SET IDENTITY_INSERT \(dialect.qualifiedName(of: table)) OFF" : nil
+    }
+
+    private func expectedConditions(_ key: RowKey, dialect: any SQLDialect) -> [String] {
+        guard dialect.transactions.support != .sql, let cells = expected[key] else { return [] }
+        return cells.compactMap { originalCondition(Cell(column: $0.column, value: .null, original: $0.value), dialect: dialect) }
+    }
+
     /// Nil for a key column, which the WHERE holds already.
     private func originalCondition(_ cell: Cell, dialect: any SQLDialect) -> String? {
         guard !isKey(cell.column), let original = cell.original else { return nil }
@@ -194,7 +240,14 @@ public struct ChangeSet: Sendable {
             ?? catalogTypes.first { $0.key.caseInsensitiveCompare(column) == .orderedSame }?.value
     }
 
-    private func isKey(_ column: String) -> Bool {
+    /// Whether the catalog names the type `timestamp`, whose values MySQL
+    /// stores as moments and shows in the time zone of the session
+    /// (https://dev.mysql.com/doc/refman/8.4/en/datetime.html).
+    func isTimestamp(_ column: String) -> Bool {
+        catalogType(of: column).map(ReadValueExactness.typeName) == "timestamp"
+    }
+
+    func isKey(_ column: String) -> Bool {
         pkColumns.contains { $0.caseInsensitiveCompare(column) == .orderedSame }
     }
 
@@ -240,7 +293,9 @@ public struct ChangeSet: Sendable {
     /// back and rethrows. Each statement has to change the one row it is
     /// for: `RowConflictError` says which one did not, and nothing is saved.
     /// Inside a transaction that was already open only the statements of this
-    /// change set are undone, and it stays open.
+    /// change set are undone, and it stays open. `RepeatedHourError` refuses a
+    /// time that the server could take for another moment, and
+    /// `TimeZoneChangedError` one that was read in another time zone.
     ///
     /// On an engine without transactions the rows are not counted, and a
     /// failure after the first statement is a `PartialApplyError`, which says
@@ -252,7 +307,15 @@ public struct ChangeSet: Sendable {
     /// as one request; throws `DriverError.cancelled` when refused.
     @discardableResult
     public func apply(
-        on session: Session, authorization: WriteAuthorization? = nil, onSaved: (@Sendable (Int) async -> Void)? = nil
+        on session: Session, authorization: WriteAuthorization? = nil, onSaved: (@Sendable (Int) async -> Void)? = nil,
+        recorder: SaveRecorder? = nil
+    ) async throws -> Applied {
+        try await apply(on: session, authorization: authorization, onSaved: onSaved, observer: recorder)
+    }
+
+    func apply(
+        on session: Session, authorization: WriteAuthorization?, onSaved: (@Sendable (Int) async -> Void)?,
+        observer: (any SaveObserver)?
     ) async throws -> Applied {
         guard !isEmpty else { return Applied(statements: 0, alreadyDeleted: 0) }
         let session = session.requiring(database: table.catalog)
@@ -260,6 +323,7 @@ public struct ChangeSet: Sendable {
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         defer { if authorization == nil { approval.finish() } }
         guard session.supportsTransactions else {
+            try await observer?.willSave(self, on: session, approval: approval)
             let ran = try await TransactionScope.run(sqls, on: session, authorization: approval, onSaved: onSaved)
             return Applied(statements: ran, alreadyDeleted: 0)
         }
@@ -268,10 +332,14 @@ public struct ChangeSet: Sendable {
         let check = RowCheck(changes: self, session: session, authorization: approval)
         let alreadyDeleted = try await TransactionScope.run(on: session, options: options) { runner in
             var alreadyDeleted = 0
-            for (change, sql) in zip(changes, sqls) {
+            try await requireSingleMoments(on: session, authorization: approval)
+            try await observer?.willSave(self, on: session, approval: approval)
+            for (index, (change, sql)) in zip(changes, sqls).enumerated() {
                 let rows = try await runner.runCounting(sql)
                 if try await check.confirm(change, changedRows: rows) == .wasDeletedBefore { alreadyDeleted += 1 }
+                try await observer?.didRun(index)
             }
+            try await observer?.willCommit(self, on: session)
             return (alreadyDeleted, .commit)
         }.value
         return Applied(statements: sqls.count, alreadyDeleted: alreadyDeleted)
@@ -279,6 +347,14 @@ public struct ChangeSet: Sendable {
 }
 
 extension ChangeSet.Change {
+    /// The key of the stored row this changes; nil for a new row.
+    public var key: ChangeSet.RowKey? {
+        switch self {
+        case .update(let key, _), .delete(let key): key
+        case .insert: nil
+        }
+    }
+
     /// Whether this holds the edits of the row with the key `pk`.
     func updates(_ pk: ChangeSet.RowKey) -> Bool {
         if case .update(pk, _) = self { true } else { false }

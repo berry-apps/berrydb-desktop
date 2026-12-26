@@ -66,8 +66,8 @@ struct TableRulesText: Equatable {
         if constraint.kind == .check, let definition = constraint.definition, !definition.uppercased().hasPrefix("CHECK") {
             text = "CHECK " + (definition.hasPrefix("(") ? definition : "(\(definition))")
         }
-        let notes = state(isEnforced: constraint.isEnforced, isValidated: constraint.isValidated)
-        return (constraint.name ?? "", text, notes + unknown(constraint.unknown))
+        let condition = state(isEnforced: constraint.isEnforced, isValidated: constraint.isValidated)
+        return (constraint.name ?? "", text, condition + unknown(constraint.unknown))
     }
 
     private static func entry(_ key: TableRules.ForeignKey) -> (String, String, [String]) {
@@ -90,6 +90,7 @@ struct TableRulesText: Equatable {
         var text = [index.isUnique ? "UNIQUE" : nil, index.method, list(parts)].compactMap { $0 }.joined(separator: " ")
         if let included = index.included { text += " INCLUDE \(list(included))" }
         if let filter = index.filter { text += " WHERE \(filter)" }
+        if let properties = index.properties { text += " " + properties.joined(separator: ", ") }
         return (index.name, text, (index.isValid == false ? [L("Not used by the server")] : []) + unknown(index.unknown))
     }
 

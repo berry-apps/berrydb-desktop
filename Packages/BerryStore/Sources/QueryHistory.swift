@@ -124,10 +124,13 @@ public struct EditorSessionRecord: Identifiable, Codable, Sendable {
     /// focusing the restored one.
     public var savedQueryID: UUID?
     public var artifactID: UUID?
+    /// The automatic row limit of the tab, 0 for none. Nil in a record from
+    /// before v70.
+    public var rowLimit: Int?
 
     public init(
         id: UUID, profileID: UUID?, title: String, text: String, updatedAt: Date = Date(),
-        savedQueryID: UUID? = nil, artifactID: UUID? = nil
+        savedQueryID: UUID? = nil, artifactID: UUID? = nil, rowLimit: Int? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -136,6 +139,7 @@ public struct EditorSessionRecord: Identifiable, Codable, Sendable {
         self.updatedAt = updatedAt
         self.savedQueryID = savedQueryID
         self.artifactID = artifactID
+        self.rowLimit = rowLimit
     }
 }
 

@@ -506,4 +506,31 @@ struct QueryToolExecutorReadOnlyRoutingTests {
         #expect(healthy.handedBack == [false])
         #expect(refusing.handedBack == [true])
     }
+
+    /// An approval could not make a write run there, so nobody is asked and
+    /// the model is told why.
+    @Test func aWriteOnAReadOnlyConnectionGetsNoCard() async {
+        let main = RecordingConnection()
+        let session = Session(
+            id: UUID(), profileID: nil, protection: ConnectionProtection(isReadOnly: true),
+            config: ConnectionConfig(driver: .sqlite, name: "scripted"), connection: main,
+            capabilities: Capabilities(), dialect: SQLiteDialect(),
+            driverDisplayName: "Scripted", tunnel: nil, recordHistory: false
+        )
+        let gate = RoutingGate(approves: true)
+        let executor = executor(session, gate: gate, routing: nil, tab: ["SELECT 1", "DROP TABLE t", "SELECT 2"])
+
+        let refused = await runSQL(executor, "DELETE FROM t WHERE id = 1")
+        #expect(refused.status == "error")
+        #expect(refused.resultJSON?.contains("read-only mode") == true)
+        #expect(gate.cards.isEmpty)
+
+        let script = await executor.execute(AIToolCall(id: "c", name: "run_tab_statements", args: ["which": "all"]))
+        #expect(script.status == "ok")
+        #expect(script.resultJSON?.contains("read-only mode") == true)
+        #expect(gate.cards == ["SELECT 1"])
+        #expect(await main.onSessionPath.contains { $0.contains("DROP") } == false)
+        let proposed = await executor.execute(AIToolCall(id: "c", name: "propose_sql", args: ["sql": "SELECT 1"]))
+        #expect(proposed.resultJSON?.contains("read-only mode") == true)
+    }
 }

@@ -16,7 +16,7 @@ final class PaneHost {
 
     private struct Pane: View {
         let shown: Shown
-        var body: some View { EditorTabView(document: shown.document, session: nil, isProduction: false, confirmReread: { $0() }) }
+        var body: some View { EditorTabView(document: shown.document, session: nil, confirmReread: { $0() }) }
     }
 
     let shown: Shown
@@ -108,7 +108,7 @@ struct EditorTabSwitchTests {
         textView.insertText("y", replacementRange: NSRange(location: 1, length: 0))
         #expect(two.text == "xy")
         // The way of the Undo command in the menu.
-        #expect(host.window.tryToPerform(Selector(("undo:")), with: nil))
+        #expect(host.window.tryToPerform(NSSelectorFromString("undo:"), with: nil))
         #expect(two.text == "x")
         #expect(one.text == "select 1; -- a note")
     }
@@ -144,7 +144,7 @@ struct EditorTabSwitchTests {
     @Test func theMenuOffersUndoAfterTyping() throws {
         let host = try PaneHost(EditorDocument(title: "One", text: ""))
         host.window.makeFirstResponder(host.editor.textView)
-        let item = NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let item = NSMenuItem(title: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
         #expect(!host.window.validateMenuItem(item))
         host.editor.textView.insertText("x", replacementRange: NSRange(location: 0, length: 0))
         #expect(host.window.validateMenuItem(item))

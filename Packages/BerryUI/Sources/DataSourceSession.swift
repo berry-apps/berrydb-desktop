@@ -1,4 +1,6 @@
+import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import BerryTunnel
 import Foundation
 
@@ -6,12 +8,11 @@ import Foundation
 /// `DataSourceDriver` connection per workspace, mutually exclusive with the
 /// SQL `session` on `WorkspaceViewModel`:
 /// connecting to one tears down the other.
-public struct DataSourceSession: Sendable, Identifiable {
+public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
     public let id: UUID
     /// Saved profile this session was opened from — mirrors `Session.profileID`.
     public let profileID: UUID?
- /// Production label — read from the profile at connect time.
-    public let isProduction: Bool
+    package let liveProtection: LiveProtection
     public let connection: any DataSourceConnection
     public let kind: DataSourceKind
     public let capabilities: DataSourceCapabilities
@@ -23,26 +24,55 @@ public struct DataSourceSession: Sendable, Identifiable {
  /// Non-nil when the connection runs through an SSH tunnel
     /// closed together with the session, mirroring `Session.tunnel`.
     public let tunnel: SSHTunnel?
+    /// What an editor on this connection completes.
+    let searchNames = SearchNames()
+    /// Opens another connection like `connection`, through the same tunnel.
+    /// The caller closes it.
+    let openAnother: OpenAnother?
+
+    public typealias OpenAnother = @Sendable () async throws -> any DataSourceConnection
 
     public init(
         id: UUID = UUID(),
         profileID: UUID?,
-        isProduction: Bool,
+        isProduction: Bool = false,
+        protection: ConnectionProtection? = nil,
         connection: any DataSourceConnection,
         kind: DataSourceKind,
         capabilities: DataSourceCapabilities,
         driverDisplayName: String,
         displayName: String,
-        tunnel: SSHTunnel? = nil
+        tunnel: SSHTunnel? = nil,
+        openAnother: OpenAnother? = nil
     ) {
         self.id = id
         self.profileID = profileID
-        self.isProduction = isProduction
+        liveProtection = LiveProtection(protection ?? ConnectionProtection(isProduction: isProduction))
         self.connection = connection
         self.kind = kind
         self.capabilities = capabilities
         self.driverDisplayName = driverDisplayName
         self.displayName = displayName
         self.tunnel = tunnel
+        self.openAnother = openAnother
+    }
+}
+
+extension DataSourceSession {
+    /// Ends the read of this session that was sent with `tag`. MongoDB
+    /// answers one command of a connection after the other, so without this
+    /// the next read would wait for the one that nobody wants any more, and
+    /// the request to stop it has to come over another connection. Only the
+    /// login's own operations are looked at.
+    func stopRead(tagged tag: String) async {
+        guard let openAnother, connection is any OperationMonitoring, let another = try? await openAnother() else { return }
+        if let monitoring = another as? any OperationMonitoring {
+            let ownOnly = ActivityAccess(leavesOutSessions: true)
+            let running = try? await monitoring.operations(ownConnections: [:], knownAccess: ownOnly)
+            for operation in running?.sessions ?? [] where operation.query.contains(tag) {
+                try? await monitoring.stopOperation(operation.key.id)
+            }
+        }
+        await another.close()
     }
 }

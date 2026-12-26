@@ -386,6 +386,7 @@ enum SchemaChangeText {
         case "method": L("Index type")
         case "included": L("Included columns")
         case "filter": L("Condition")
+        case "properties": L("Options")
         case "collation": L("Collation")
         case "generation": L("Generated")
         case "expression": L("Expression")

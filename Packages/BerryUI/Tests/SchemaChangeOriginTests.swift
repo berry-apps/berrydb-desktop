@@ -383,6 +383,13 @@ struct SchemaChangeOriginTests {
         let clustered = "CREATE CLUSTERED INDEX i ON dbo.orders (a)"
         #expect(found(built(by: "CLUSTERED"), clustered, .sqlserver, "dbo") == "made 1")
         #expect(found(built(by: "NONCLUSTERED"), clustered, .sqlserver, "dbo") == "possibly 1")
+        let onHash = row(.added, .index("i"), [(.columns, .text("hash")), (.rule("method"), .text("btree"))])
+        #expect(found(onHash, "CREATE INDEX i ON public.orders (hash)") == "made 1")
+        let bare = "CREATE INDEX i ON dbo.orders (a)", columnstore = "CREATE NONCLUSTERED COLUMNSTORE INDEX i ON dbo.orders (a)"
+        #expect(found(built(by: "NONCLUSTERED"), bare, .sqlserver, "dbo") == "made 1")
+        #expect(found(built(by: "CLUSTERED"), bare, .sqlserver, "dbo") == "possibly 1")
+        #expect(found(built(by: "NONCLUSTERED COLUMNSTORE"), columnstore, .sqlserver, "dbo") == "made 1")
+        #expect(found(built(by: "NONCLUSTERED"), columnstore, .sqlserver, "dbo") == "possibly 1")
 
         let check = "ALTER TABLE public.orders ADD CONSTRAINT positive CHECK (total > 0)"
         let positive = SchemaChangeRow.Subject.constraint(.check, "positive")
@@ -408,6 +415,26 @@ struct SchemaChangeOriginTests {
         #expect(found(row(.changed, positive, enforced), "ALTER TABLE orders ALTER CHECK positive NOT ENFORCED", .mysql, "shop") == "possibly 1")
         // A new name leaves the columns as they were.
         #expect(found(row(.added, .index("j"), [(.columns, .text("a"))]), "ALTER TABLE orders RENAME INDEX i TO j", .mysql, "shop") == "made 1")
+    }
+
+    /// Its options are recorded, too. A statement that gives an index a mark
+    /// takes it from another one.
+    @Test func whatSetsAnOptionOfAnIndexIsLinkedToIt() {
+        let row = SchemaChangeRow(kind: .changed, subject: .index("i"), attributes: [.init(name: .rule("properties"), before: .none, after: .text("x"))])
+        func found(_ sql: String, _ driver: DriverID, _ schema: String) -> String {
+            origin(row, schema: schema, in: history(driver, [(sql, "shop", .saved)]))
+        }
+        for sql in [
+            "ALTER INDEX public.i SET (fillfactor = 50)", "COMMENT ON INDEX i IS 'x'", "CLUSTER public.orders USING i", "CLUSTER orders USING j",
+            "ALTER TABLE orders REPLICA IDENTITY USING INDEX j", "ALTER TABLE orders REPLICA IDENTITY DEFAULT",
+        ] {
+            #expect(found(sql, .postgres, "public") == "possibly 1", "\(sql)")
+        }
+        for sql in ["ALTER INDEX j SET (fillfactor = 50)", "COMMENT ON INDEX j IS 'x'", "CLUSTER people USING i", "CLUSTER orders"] {
+            #expect(found(sql, .postgres, "public") == "not found", "\(sql)")
+        }
+        #expect(found("ALTER INDEX i ON dbo.orders REBUILD WITH (FILLFACTOR = 80)", .sqlserver, "dbo") == "possibly 1")
+        #expect(found("ALTER INDEX j ON dbo.orders REBUILD WITH (FILLFACTOR = 80)", .sqlserver, "dbo") == "not found")
     }
 
     /// PostgreSQL checks a foreign key with triggers on both of its tables.
@@ -710,6 +737,18 @@ struct StatementOriginStoreTests {
         let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50)).entries
         #expect(found.map(\.sql) == ["saved", "undone in part", "open"])
         #expect(found.map(\.transactionState) == [.saved, nil, .open])
+    }
+
+    /// The rounds of `GO n` are recorded once the last one has run, after
+    /// the COMMIT between them.
+    @Test func aStatementThatIsRecordedAfterItsCommitCountsUntilThen() throws {
+        StoreHistorySink(store: store).record(ExecutedStatement(
+            profileID: profileID, sql: "EXEC p\nGO 3", startedAt: start.addingTimeInterval(-50), duration: .seconds(1),
+            status: .success, rowCount: nil, errorMessage: nil, sessionID: UUID(), transaction: .saved,
+            settledAt: start.addingTimeInterval(1)
+        ))
+        let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50)).entries
+        #expect(found.map(\.sql) == ["EXEC p\nGO 3"])
     }
 
     /// The reading of rules can have failed while the rest was read, so a

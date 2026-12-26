@@ -64,6 +64,26 @@ package struct SQLiteSchemaDump: Sendable {
         try await rows(of: table.name)?.rules ?? TableInsertRules()
     }
 
+    package func triggers(of table: TableRef) async throws -> [TableTrigger] {
+        let name = dialect.stringLiteral(table.name)
+        let rows = try await query("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = \(name) COLLATE NOCASE")
+        return TableTrigger.reading(rows.map { row in [row[0], .text(Self.event(ofTrigger: row.text(1) ?? ""))] })
+    }
+
+    /// The word before the table's name
+    /// (https://www.sqlite.org/lang_createtrigger.html); empty when the
+    /// statement reads in another way.
+    static func event(ofTrigger sql: String) -> String {
+        let quoted = #""(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'"#
+        let comment = #"--[^\n]*|/\*[\s\S]*?\*/"#
+        let plain = sql.replacingOccurrences(of: quoted, with: "x", options: .regularExpression)
+            .replacingOccurrences(of: comment, with: " ", options: .regularExpression).uppercased()
+        let name = #"TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\S+\s*\.\s*)?[^\s.]+\s+"#
+        let start = #"^\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?"# + name + #"(?:BEFORE\s+|AFTER\s+|INSTEAD\s+OF\s+)?"#
+        guard let head = plain.range(of: start, options: .regularExpression) else { return "" }
+        return String(plain[head.upperBound...].prefix { $0.isLetter })
+    }
+
     /// `PRAGMA table_xinfo` lists a generated column with 2 or 3 in `hidden`,
     /// and a hidden one of a virtual table with 1
     /// (https://www.sqlite.org/pragma.html#pragma_table_xinfo).

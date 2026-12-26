@@ -12,6 +12,9 @@ public struct PlanSchema: Sendable {
         public var notIndexable: Set<String> = []
         /// The columns whose index does not find a number, in lower case.
         public var texts: Set<String> = []
+        public var indexes: [IndexInfo] = []
+        /// As the server last counted or estimated them.
+        public var rows: Double?
 
         public init(columns: Set<String>, indexedFirst: Set<String> = []) {
             self.columns = columns
@@ -20,6 +23,7 @@ public struct PlanSchema: Sendable {
 
         init(_ detail: TableDetail, driver: DriverID) {
             columns = Set(detail.columns.map { $0.name.lowercased() })
+            indexes = detail.indexes
             indexedFirst = Set(detail.indexes.compactMap { $0.columns.first?.lowercased() })
             // `INTEGER PRIMARY KEY` is the table itself and has no index.
             let key = detail.columns.filter(\.isPrimaryKey)
@@ -37,6 +41,13 @@ public struct PlanSchema: Sendable {
                 }
                 notIndexable = columns(of: "TEXT", "BLOB", "JSON")
                 texts = columns(of: "CHAR", "BINARY")
+            } else if driver == .postgres {
+                // Types without an order
+                // (https://www.postgresql.org/docs/current/indexes-types.html).
+                let unordered: Set<String> = ["json", "xml", "point", "line", "lseg", "box", "path", "polygon", "circle"]
+                notIndexable = Set(detail.columns.filter { unordered.contains($0.declaredType.lowercased()) }.map {
+                    $0.name.lowercased()
+                })
             }
         }
     }
@@ -78,6 +89,8 @@ public enum PlanReader {
             MySQLPlanReader.read(plan, statement: statement, objects: objects, schema: schema, driver: driver)
         case .sqlServerShowplanXML:
             SQLServerPlanReader.read(plan)
+        case .mongoJSON:
+            MongoPlanReader.read(plan)
         case .postgresText, .mysqlTable, .mysqlTree:
             nil
         }
@@ -138,6 +151,30 @@ public enum PlanReader {
         return schema
     }
 
+    /// What `PlanFindings` needs to know about the tables that `graph` reads
+    /// whole, by step. What cannot be had is left out, and then less is said.
+    public static func tablesReadWhole(in graph: PlanGraph, schema: PlanSchema, on session: Session) async -> [Int: PlanSchema.Table] {
+        let catalog = SchemaCatalog(session: session)
+        var tables: [Int: PlanSchema.Table] = [:]
+        for id in PlanFindings.tablesToKnow(in: graph) {
+            guard !Task.isCancelled, let object = graph.steps[id].object else { break }
+            if let known = schema.tables[object.name.lowercased()] {
+                tables[id] = known
+                continue
+            }
+            let ref = TableRef(database: object.schema, name: object.name)
+            guard let detail = try? await catalog.tableDetail(ref, quietly: true) else { continue }
+            var table = PlanSchema.Table(detail, driver: session.config.driver)
+            // An estimate of PostgreSQL has the rows that are left and not
+            // those that were read.
+            if session.config.driver == .postgres, graph.kind == .estimated {
+                table.rows = (try? await catalog.tableStats(ref, quietly: true))?.estimatedRowCount.map(Double.init)
+            }
+            tables[id] = table
+        }
+        return tables
+    }
+
     /// Nil when they cannot be had.
     private static func temporaryNames(on session: Session) async -> Set<String>? {
         let query = "SELECT name FROM sqlite_temp_master WHERE type IN ('table', 'view')"
@@ -165,16 +202,15 @@ public enum PlanReader {
         case .postgresJSON:
             guard columns.map(\.name) == ["QUERY PLAN"], case .json? = rows.first?.first else { return false }
         case .mysqlJSON:
-            // A measured plan has times, which are not read, and says nothing
-            // about them otherwise.
             guard columns.map(\.name) == ["EXPLAIN"], rows.first?.first?.displayString?.first == "{",
-                  !MySQLPlanReader.holdsNoPlan(RawPlan(format: .mysqlJSON, columns: columns, rows: rows)),
-                  !PlanRouter.mayRunStatement(statement, driver: driver) else { return false }
+                  !MySQLPlanReader.holdsNoPlan(RawPlan(format: .mysqlJSON, columns: columns, rows: rows))
+            else { return false }
         case .sqlServerShowplanXML:
             // Any statement is answered so after `SET SHOWPLAN_XML ON`. The
-            // column tells it from a plan that a statement reads from a table,
-            // and the measured plan has numbers that are not read.
-            guard columns.map(\.name) == ["Microsoft SQL Server 2005 XML Showplan"], rows.count == 1,
+            // column tells it from a plan that a statement reads from a table.
+            // A measured one comes behind the rows of the statement and is
+            // left as it came.
+            guard isShowplan(columns), rows.count == 1,
                   let document = rows[0].first?.displayString else { return false }
             return document.hasPrefix("<ShowPlanXML") && document.range(of: "<RunTimeInformation>", options: .literal) == nil
         default: return false
@@ -185,6 +221,11 @@ public enum PlanReader {
     public static func isExplain(_ statement: String, driver: DriverID) -> Bool {
         guard let first = SQLLexer.lex(statement, driver: driver).statements.first?.tokens.first else { return false }
         return first.text(in: statement).uppercased() == "EXPLAIN"
+    }
+
+    /// The one column in which SQL Server sends a plan, whatever its version.
+    static func isShowplan(_ columns: [ColumnMeta]) -> Bool {
+        columns.map(\.name) == ["Microsoft SQL Server 2005 XML Showplan"]
     }
 
     /// The first `$1` or the like in a statement for PostgreSQL. A statement

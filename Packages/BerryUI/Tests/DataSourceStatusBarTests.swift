@@ -33,6 +33,33 @@ struct DataSourceStatusBarTests {
         try await ViewSnapshot.write("data-source-cut-short", size: size, cut)
     }
 
+    @Test func aTabThatRanNothingDoesNotSayThatItRuns() throws {
+        func showsProgress(_ view: some View) -> Bool {
+            let host = NSHostingView(rootView: view)
+            host.frame = CGRect(x: 0, y: 0, width: 700, height: 500)
+            let window = NSWindow(contentRect: host.frame, styleMask: [], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil }
+            host.layoutSubtreeIfNeeded()
+            var views: [NSView] = [host]
+            while let view = views.popLast() {
+                if view is NSProgressIndicator { return true }
+                views += view.subviews
+            }
+            return false
+        }
+        #expect(showsProgress(DataSourceStatusBar(buffer: DataSourceResultBuffer())))
+        #expect(!showsProgress(QdrantQueryTabView(
+            state: QdrantQueryTabState(title: "Query"), session: nil, collections: [],
+            onApplyWrites: { _ in DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled) }
+        )))
+        #expect(!showsProgress(ElasticsearchQueryTabView(
+            state: ElasticsearchQueryTabState(title: "Query"), session: nil, collections: [],
+            onApplyWrites: { _ in DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled) }
+        )))
+    }
+
     @Test func theTextsAreTranslated() throws {
         let vietnamese = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
         let label = "More items left out"
@@ -44,10 +71,10 @@ struct DataSourceStatusBarTests {
         let page = DataSourceStats(itemsReturned: 500, duration: .zero, nextPageToken: "next")
         let search = DataSourceStats(itemsReturned: 10, duration: .zero, isCutShort: true)
         let vietnamese = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
-        for (stats, isBrowsing, advice) in [(page, true, "query tab"), (page, false, "Narrow"), (search, false, "\"size\"")] {
-            let text = DataSourceStatusBar.wayToTheOthers(stats, isBrowsing: isBrowsing, bundle: try ExternalToolFixture.english())
+        for (stats, advice) in [(page, "Narrow"), (search, "\"size\"")] {
+            let text = DataSourceStatusBar.wayToTheOthers(stats, bundle: try ExternalToolFixture.english())
             #expect(text.contains(advice))
-            #expect(DataSourceStatusBar.wayToTheOthers(stats, isBrowsing: isBrowsing, bundle: vietnamese) != text)
+            #expect(DataSourceStatusBar.wayToTheOthers(stats, bundle: vietnamese) != text)
         }
     }
 }

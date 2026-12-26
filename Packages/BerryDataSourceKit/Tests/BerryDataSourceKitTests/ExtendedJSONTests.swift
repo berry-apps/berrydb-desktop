@@ -105,7 +105,7 @@ struct ExtendedJSONTests {
         (#"{"$oid": "56E1FC72E0C917E9C4714161"}"#, .objectID("56e1fc72e0c917e9c4714161")),
         (#"{"$regularExpression": {"pattern": "a", "options": "mix"}}"#,
          .bson(.regularExpression(pattern: "a", options: "imx"))),
-        ("123456789012345678901", .double(123_456_789_012_345_678_901)),
+        ("123456789012345678901", .double(123_456_789_012_345_683_968)),
         (#""\ud83d\ude00\/""#, .string("😀/")),
         (" [ 1 , 2 ] \n", .array([.int(1), .int(2)])),
     ]) func otherSpellingsAreReadToo(text: String, value: BerryDocument) throws {

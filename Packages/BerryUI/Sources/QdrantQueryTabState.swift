@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDataSourceKit
 import Foundation
@@ -24,15 +25,43 @@ public final class QdrantQueryTabState: Identifiable {
 
     // Form fields (read queries only — writes live in JSON mode).
     public var collection: String = ""
+    /// The name of the vector to compare; nil for the one without.
+    public var vectorName: String?
     public var vectorText: String = ""
+    /// Whether the points are compared with the vector of a point instead of
+    /// with `vectorText`.
+    public var comparesWithPoint = false
+    public var pointText: String = ""
+    public var loadsVectors = false
     public var topK: Int = 10
     public var scoreThresholdText: String = ""
     public var payloadFilterText: String = ""
 
+    /// The vectors of `collection`, empty until they are read and when they
+    /// cannot be.
+    private(set) var vectorFields: [VectorField] = []
+    var vectorField: VectorField? { vectorFields.first { $0.name == vectorName } }
+    /// The collection that `vectorFields` belongs to.
+    private var fieldsCollection = ""
+
+    /// The collection of the points on screen; empty when there are none.
+    private(set) var resultCollection = ""
+    private(set) var resultFields: [VectorField] = []
+    /// Why a vector of the result could not be copied.
+    private(set) var copyError: String?
+
     public private(set) var isRunning = false
     /// Parse/apply error to surface without running (e.g. malformed JSON).
     public private(set) var lastError: String?
+    /// The text the last run read, which an error is about.
+    private(set) var ranText = ""
+    /// Another one for each run, also of the same text.
+    private(set) var runID = UUID()
+    /// Why the last run failed, whether or not it was sent.
+    var failure: QueryFailure? { lastError.map { QueryFailure(message: $0) } ?? buffer.failure }
     public var pendingFocus = false
+    /// See `EditorDocument.pendingEdit`.
+    var pendingEdit: PendingEdit?
     /// Linked saved query (mirrors `EditorDocument.savedQueryID`).
     public var savedQueryID: UUID?
  /// Linked artifact, mirrors `EditorDocument.artifactID`.
@@ -80,18 +109,22 @@ public final class QdrantQueryTabState: Identifiable {
     /// edits the form so switching to JSON shows the equivalent query.
     public func syncFormToJSON() { rawJSON = formJSON }
 
-    private var formJSON: String {
-        let filter = QdrantQueryScript.parseFilter(payloadFilterText)
-        let query: QdrantQuery
-        if let vector = QdrantQueryScript.parseVector(vectorText), !vector.isEmpty {
-            query = .search(
-                collection: collection, vector: vector, filter: filter,
-                topK: topK, scoreThreshold: Double(scoreThresholdText.trimmingCharacters(in: .whitespaces))
-            )
+    var formJSON: String {
+        var script: [String: Any] = ["collection": collection]
+        if let filter = QdrantQueryScript.fieldValue(payloadFilterText) { script["filter"] = filter }
+        if loadsVectors { script["with_vector"] = true }
+        if comparesWithPoint {
+            script["similar_to"] = pointText
+            if let id = PointID(pointText) { script["similar_to"] = id.jsonObject }
+        } else if let vector = QdrantQueryScript.fieldValue(vectorText) {
+            script["vector"] = vector
         } else {
-            query = .scroll(collection: collection, filter: filter)
+            return QdrantQueryScript.json(of: script)
         }
-        return QdrantQueryScript.json(for: query)
+        if let vectorName { script["using"] = vectorName }
+        script["top"] = topK
+        if let threshold = QdrantQueryScript.fieldValue(scoreThresholdText) { script["score_threshold"] = threshold }
+        return QdrantQueryScript.json(of: script)
     }
 
     /// Populate the form from `rawJSON` (JSON → Form) when it is a read query.
@@ -100,18 +133,79 @@ public final class QdrantQueryTabState: Identifiable {
         guard let query = try? QdrantQueryScript.parse(rawJSON) else { return }
         switch query {
         case let .search(collection, vector, filter, topK, threshold):
-            self.collection = collection
-            self.vectorText = QdrantQueryScript.json(forVector: vector)
+            choose(collection: collection)
+            self.vectorName = vector.using
+            self.vectorText = QdrantQueryScript.text(of: vector.target)
+            self.loadsVectors = vector.loadsVectors
+            if case .point(let id) = vector.target {
+                self.comparesWithPoint = true
+                self.pointText = id.text
+            } else {
+                self.comparesWithPoint = false
+            }
             self.topK = topK
             self.scoreThresholdText = threshold.map { String($0) } ?? ""
             self.payloadFilterText = filter.map(QdrantQueryScript.jsonText(for:)) ?? ""
-        case let .scroll(collection, filter):
-            self.collection = collection
+        case let .scroll(collection, filter, withVectors):
+            choose(collection: collection)
+            self.comparesWithPoint = false
             self.vectorText = ""
+            self.loadsVectors = withVectors
             self.payloadFilterText = filter.map(QdrantQueryScript.jsonText(for:)) ?? ""
         case .upsert, .delete:
             break // write query — keep form as-is; JSON mode owns it
         }
+        chooseFirstVector()
+    }
+
+    /// Another collection has other vectors.
+    func choose(collection name: String) {
+        guard name != collection else { return }
+        collection = name
+        vectorName = nil
+        // The JSON editor may have read those of this collection already.
+        guard fieldsCollection != name else { return }
+        vectorFields = []
+        fieldsCollection = ""
+    }
+
+    /// The collection that the form or the text of the JSON editor names.
+    var editedCollection: String {
+        guard mode == .json else { return collection }
+        let pattern = "\"collection\"\\s*:\\s*\"([^\"]+)\""
+        guard let match = rawJSON.range(of: pattern, options: .regularExpression) else { return "" }
+        return String(rawJSON[match].dropLast().split(separator: "\"").last ?? "")
+    }
+
+    /// Reads the vectors of the collection for the form and for the
+    /// completion. Without them the query still runs, and the driver says
+    /// what is wrong with it.
+    func readVectorFields(on session: DataSourceSession?) async {
+        let asked = editedCollection
+        guard !asked.isEmpty, let store = session?.connection as? any VectorSearching else {
+            vectorFields = []
+            fieldsCollection = ""
+            return
+        }
+        let fields = try? await store.vectorFields(of: asked)
+        guard asked == editedCollection, !Task.isCancelled else { return }
+        vectorFields = fields ?? []
+        fieldsCollection = asked
+        if asked == resultCollection { resultFields = vectorFields }
+        chooseFirstVector()
+    }
+
+    /// The form needs a name where the vectors have one. That is no change
+    /// of the user's.
+    private func chooseFirstVector() {
+        guard mode == .form, fieldsCollection == collection, vectorName == nil, vectorField == nil else { return }
+        guard let first = vectorFields.first else { return }
+        let wasDirty = isDirty
+        let isWrittenByForm = rawJSON == saved.form && rawJSON != saved.text
+        vectorName = first.name
+        guard !wasDirty else { return }
+        saved.form = formJSON
+        if isWrittenByForm { rawJSON = saved.form }
     }
 
     // MARK: - Run
@@ -124,16 +218,21 @@ public final class QdrantQueryTabState: Identifiable {
         guard !isRunning else { return }
         if mode == .form { syncFormToJSON() }
         lastError = nil
+        copyError = nil
+        ranText = rawJSON
+        runID = UUID()
         lastSession = session
 
         let query: QdrantQuery
         do {
             query = try QdrantQueryScript.parse(rawJSON)
         } catch {
-            lastError = (error as? QdrantQueryError)?.errorDescription ?? error.localizedDescription
+            lastError = Self.message(of: error)
             return
         }
 
+        resultCollection = query.isWrite ? "" : query.collection
+        resultFields = fieldsCollection == resultCollection ? vectorFields : []
         isRunning = true
         let startedAt = Date()
         let clock = ContinuousClock()
@@ -162,6 +261,19 @@ public final class QdrantQueryTabState: Identifiable {
         }
     }
 
+    private static func message(of error: any Error) -> String {
+        if case .queryFailed(let message)? = error as? DataSourceError { return message }
+        return error.localizedDescription
+    }
+
+    func copyVector(
+        _ field: VectorField, of document: BerryDocument, on session: DataSourceSession, to pasteboard: NSPasteboard = .general
+    ) async {
+        copyError = await PointGrid.copy(
+            field, of: document, in: resultCollection, on: session.connection, to: pasteboard
+        )
+    }
+
     public func cancel() {
         writeTask?.cancel()
         lastSession?.connection.cancelCurrentQuery()
@@ -177,9 +289,10 @@ public final class QdrantQueryTabState: Identifiable {
         case .failed(let message): status = .failed; errorMessage = message
         case .running: return
         }
-        // Record the canonical JSON verbatim so history/replay runs the exact query.
+        // The text that ran, so that history/replay runs the exact query: the
+        // editor can hold another one by now.
         QueryService.historySink?.record(ExecutedStatement(
-            profileID: session.profileID, sql: rawJSON, startedAt: startedAt, duration: duration,
+            profileID: session.profileID, sql: ranText, startedAt: startedAt, duration: duration,
             status: status, rowCount: buffer.itemCount, errorMessage: errorMessage
         ))
     }

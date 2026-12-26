@@ -16,6 +16,7 @@ final class ReviewChangesSheetModel: Identifiable {
     /// with it; until then the statements can be committed again.
     typealias Run = @MainActor (WriteAuthorization) async -> String?
 
+    let title: String
     /// Exactly what runs, in this order.
     let statements: [PlannedStatement]
     /// What a statement does not say plainly, by its position.
@@ -24,8 +25,12 @@ final class ReviewChangesSheetModel: Identifiable {
     let summary: String?
     /// What happens around the statements that they do not show.
     let explanation: String?
+    /// What Cancel leaves behind.
+    let cancelHint: String
     /// What the statements cost beyond what they say.
     let warnings: [String]
+    /// The rows of an undone save that stay as they are.
+    let leftOut: [RowLeftOut]
     let session: Session
     let target: WriteTarget
 
@@ -34,28 +39,39 @@ final class ReviewChangesSheetModel: Identifiable {
     /// The name typed to confirm, when the gate asks for one.
     var typedName = ""
     private(set) var isCommitting = false
-    /// Why the last Commit saved nothing.
+    /// Why the last Commit saved nothing, or not all.
     private(set) var error: String?
+    /// Some of the statements stay applied after the last Commit, so the same
+    /// ones cannot run again.
+    private(set) var isPartlyApplied = false
 
     @ObservationIgnored private let savedSoFar: @MainActor () -> ApplyProgress?
+    @ObservationIgnored private let keepsPart: @MainActor () -> Bool
     @ObservationIgnored private let run: Run
 
     init(
-        statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, explanation: String? = nil,
+        title: String = L("Review Changes"), statements: [PlannedStatement], notes: [Int: String] = [:],
+        summary: String? = nil, explanation: String? = nil, cancelHint: String = L("Runs nothing and keeps the changes."),
+        notices: [String] = [], leftOut: [RowLeftOut] = [],
         changesSchema: Bool = false, session: Session,
-        progress: @escaping @MainActor () -> ApplyProgress? = { nil }, run: @escaping Run
+        progress: @escaping @MainActor () -> ApplyProgress? = { nil },
+        keepsPart: @escaping @MainActor () -> Bool = { false }, run: @escaping Run
     ) {
+        self.title = title
+        self.leftOut = leftOut
         self.statements = statements
         self.notes = notes
         self.summary = summary
         self.explanation = explanation
+        self.cancelHint = cancelHint
         self.session = session
         target = WriteTarget(session: session)
         level = QueryService.level(of: statements.map(\.sql), on: session)
         savedSoFar = progress
+        self.keepsPart = keepsPart
         self.run = run
 
-        var warnings = alterationWarnings(for: statements)
+        var warnings = notices + alterationWarnings(for: statements, driver: session.config.driver)
         if SessionStateTracker.shared.state(for: session.id).hasOpenTransaction {
             let transactions = session.dialect.transactions
             // The banner's words for a transaction that stays open would read
@@ -73,24 +89,16 @@ final class ReviewChangesSheetModel: Identifiable {
     }
 
     /// The question of the gate, in the words its own dialog uses.
-    var question: String? {
-        switch level {
-        case .safe: nil
-        case .confirm(let reason), .typedConfirm(_, let reason): AlertWritePrompter.message(for: reason)
-        }
-    }
+    var question: String? { level.question }
 
     /// What has to be typed, when a click is not enough.
-    var expectedName: String? {
-        if case .typedConfirm(let name, _) = level { return name }
-        return nil
-    }
+    var expectedName: String? { level.expectedName }
 
     /// How far a save without a transaction got.
     var progress: ApplyProgress? { isCommitting ? savedSoFar() : nil }
 
     var canCommit: Bool {
-        guard !isCommitting, !statements.isEmpty else { return false }
+        guard !isCommitting, !isPartlyApplied, !statements.isEmpty else { return false }
         guard let expectedName else { return true }
         return typedName == expectedName
     }
@@ -110,6 +118,7 @@ final class ReviewChangesSheetModel: Identifiable {
         return Task {
             if let authorization = await authorize() {
                 error = await run(authorization)
+                isPartlyApplied = keepsPart()
                 authorization.finish()
             } else {
                 error = L("Not approved. Check what is asked and commit again.")
@@ -127,6 +136,21 @@ final class ReviewChangesSheetModel: Identifiable {
         // warning before deletions was switched on meanwhile.
         if authorization == nil { level = QueryService.level(of: sql, on: session) }
         return authorization
+    }
+}
+
+extension DangerLevel {
+    /// The question of the gate, in the words its own dialog uses.
+    var question: String? {
+        switch self {
+        case .safe: nil
+        case .confirm(let reason), .typedConfirm(_, let reason): AlertWritePrompter.message(for: reason)
+        }
+    }
+
+    var expectedName: String? {
+        if case .typedConfirm(let name, _) = self { return name }
+        return nil
     }
 }
 

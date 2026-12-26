@@ -416,4 +416,14 @@ struct ExportEngineTests {
         #expect(try await exportedLines(times) == texts)
         #expect(times.map { JSONValueEncoding.scalar($0) } == texts.map { "\"\($0)\"" })
     }
+
+    /// `Z` would say that it is a time in UTC.
+    @Test func aTimeWithoutAZoneIsWrittenWithoutOne() async throws {
+        let time = BerryValue.timestamp(Date(timeIntervalSince1970: 1_710_113_400.5), hasTimezone: false)
+        let text = "2024-03-10T23:30:00.500"
+        #expect(try await exportedLines([time]) == [text])
+        #expect(JSONValueEncoding.scalar(time) == "\"\(text)\"")
+        let copied = ClipboardFormatter.markdown(columns: textColumn, rows: [[time]])
+        #expect(copied.contains(text) && !copied.contains(text + "Z"))
+    }
 }

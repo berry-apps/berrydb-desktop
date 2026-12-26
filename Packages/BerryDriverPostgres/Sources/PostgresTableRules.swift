@@ -4,14 +4,14 @@ extension PostgresIntrospector: TableRulesReading {
     /// The catalog of a backup for these relations, and what a backup takes
     /// from `pg_get_indexdef` whole: the parts of each index.
     public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
-        let relations = try await self.relations(refs)
-        guard !relations.isEmpty else { return [:] }
+        let asked = try await self.relations(refs)
+        guard !asked.isEmpty else { return [:] }
         // The server leaves out the schema of a name that the path finds, so
         // another path would read as another query or check. The setting ends
         // with the transaction of the scope; without one there is none.
         if CatalogReadScope.current != nil { _ = try await connection.queryAll("SET LOCAL search_path = ''") }
-        let reader = try await PostgresCatalogReader(connection: connection, relations: relations.map(\.oid))
-        var rules = Dictionary(relations.map { ($0.oid, TableRules()) }, uniquingKeysWith: { first, _ in first })
+        let reader = try await PostgresCatalogReader(connection: connection, relations: asked.map(\.oid))
+        var rules = Dictionary(asked.map { ($0.oid, TableRules()) }, uniquingKeysWith: { first, _ in first })
         for relation in try await reader.relations() {
             let options = Self.options(of: relation)
             rules[relation.oid]?.options = options.isEmpty ? nil : options
@@ -56,8 +56,117 @@ extension PostgresIntrospector: TableRulesReading {
         }
         for (relation, index) in try await reader.indexRules() { rules[relation]?.indexes.append(index) }
         var result: [TableRef: TableRules] = [:]
-        for relation in relations { result[relation.ref] = rules[relation.oid] }
+        for relation in asked { result[relation.ref] = rules[relation.oid] }
         return result
+    }
+
+    public func foreignKeyProperties(of table: TableRef) async throws -> [String: [String]]? {
+        guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [:] }
+        let rows = try await connection.queryAll(
+            """
+            SELECT k.conname::text FROM pg_constraint k
+            JOIN pg_description d ON d.classoid = 'pg_constraint'::regclass AND d.objoid = k.oid AND d.objsubid = 0
+            WHERE k.conrelid = \(oid) AND k.contype = 'f'
+            """
+        )
+        return Dictionary(rows.compactMap { $0.text(0) }.map { ($0, ["COMMENT"]) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// From `pg_depend`, by which the server itself decides: a column is not
+    /// dropped while a normal dependent is there, and every other one goes
+    /// with it, without a word
+    /// (https://www.postgresql.org/docs/current/catalog-pg-depend.html).
+    /// A generated column is such a one before PostgreSQL 15 and a normal one
+    /// since. The keys of the table itself are left out, since the designer
+    /// shows them, and so is a sequence, which is a part of its column.
+    ///
+    /// The column also goes from every partition and child that has it from
+    /// here alone, with what they have of their own
+    /// (https://www.postgresql.org/docs/current/sql-altertable.html, and
+    /// `ATExecDropColumn` in `tablecmds.c`): one with several parents loses it
+    /// when all of them do, and one that keeps it keeps it for those below.
+    /// What a partition has only because its parent has it is named at the
+    /// parent: a trigger there depends on that of the parent. A function that
+    /// depends on another one is not such a copy.
+    public func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
+        guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [] }
+        let rows = try await connection.queryAll(
+            """
+            WITH RECURSIVE tree(oid, attnum, root) AS (
+                SELECT a.attrelid, a.attnum, a.attnum FROM pg_attribute a
+                WHERE a.attrelid = \(oid) AND a.attnum > 0 AND NOT a.attisdropped
+                UNION
+                SELECT c.attrelid, c.attnum, t.root
+                FROM tree t
+                JOIN pg_attribute p ON p.attrelid = t.oid AND p.attnum = t.attnum
+                JOIN pg_inherits h ON h.inhparent = t.oid
+                JOIN pg_attribute c ON c.attrelid = h.inhrelid AND c.attname = p.attname AND NOT c.attisdropped AND NOT c.attislocal
+            ), kept(oid, root) AS (
+                SELECT t.oid, t.root FROM tree t
+                JOIN pg_attribute c ON c.attrelid = t.oid AND c.attnum = t.attnum
+                WHERE t.oid <> \(oid) AND c.attinhcount > 1 AND c.attinhcount > (
+                    SELECT count(*) FROM pg_inherits h
+                    WHERE h.inhrelid = t.oid AND h.inhparent IN (SELECT o.oid FROM tree o WHERE o.root = t.root))
+                UNION
+                SELECT t.oid, t.root
+                FROM kept k
+                JOIN pg_inherits h ON h.inhparent = k.oid
+                JOIN tree t ON t.oid = h.inhrelid AND t.root = k.root
+            ), lost AS (
+                SELECT t.oid, t.attnum, t.root FROM tree t
+                WHERE NOT EXISTS (SELECT 1 FROM kept k WHERE k.oid = t.oid AND k.root = t.root)
+            )
+            SELECT a.attname, o.kind, o.name, bool_or(d.deptype <> 'n'), bool_and(o.is_alone),
+                   CASE WHEN l.oid <> \(oid) THEN l.oid::regclass::text END
+            FROM lost l
+            JOIN pg_attribute a ON a.attrelid = \(oid) AND a.attnum = l.root
+            JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = l.oid AND d.refobjsubid = l.attnum
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN i.indisexclusion THEN 'constraint' WHEN i.indisunique THEN 'uniqueIndex' ELSE 'index' END,
+                       c.relname::text, false, EXISTS (SELECT 1 FROM pg_inherits h WHERE h.inhrelid = i.indexrelid)
+                FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE d.classid = 'pg_class'::regclass AND i.indexrelid = d.objid
+                UNION ALL
+                SELECT CASE WHEN k.contype IN ('p', 'u') THEN 'uniqueIndex' ELSE 'constraint' END, k.conname::text,
+                       k.contype = 'c' AND cardinality(k.conkey) = 1, k.coninhcount > 0
+                FROM pg_constraint k
+                WHERE d.classid = 'pg_constraint'::regclass AND k.oid = d.objid
+                  AND (k.contype IN ('p', 'u', 'x', 'c') OR k.contype = 'f' AND k.conrelid = d.refobjid AND k.conrelid <> \(oid))
+                UNION ALL
+                SELECT 'other', pg_describe_object(d.classid, d.objid, 0), false, k.coninhcount > 0
+                FROM pg_constraint k
+                WHERE d.classid = 'pg_constraint'::regclass AND k.oid = d.objid AND k.contype = 'f' AND k.conrelid <> d.refobjid
+                UNION ALL
+                SELECT 'statistics', s.stxname::text, false, false FROM pg_statistic_ext s
+                WHERE d.classid = 'pg_statistic_ext'::regclass AND s.oid = d.objid
+                UNION ALL
+                SELECT 'generatedColumn', g.attname::text, false, g.attinhcount > 0
+                FROM pg_attribute g LEFT JOIN pg_attrdef e ON e.adrelid = g.attrelid AND e.adnum = g.attnum
+                WHERE g.attrelid = d.refobjid AND g.attnum > 0 AND g.attnum <> d.refobjsubid
+                  AND (d.classid = 'pg_class'::regclass AND d.objid = g.attrelid AND d.objsubid = g.attnum
+                       OR d.classid = 'pg_attrdef'::regclass AND d.objid = e.oid)
+                UNION ALL
+                SELECT 'other', CASE WHEN r.rulename = '_RETURN' THEN pg_describe_object('pg_class'::regclass, r.ev_class, 0)
+                                     ELSE pg_describe_object(d.classid, d.objid, 0) END, false, false
+                FROM pg_rewrite r WHERE d.classid = 'pg_rewrite'::regclass AND r.oid = d.objid
+                UNION ALL
+                SELECT 'other', pg_describe_object(d.classid, d.objid, 0), false, d.classid = 'pg_trigger'::regclass AND EXISTS (
+                    SELECT 1 FROM pg_depend u WHERE u.classid = d.classid AND u.objid = d.objid AND u.refclassid = d.classid)
+                WHERE d.classid IN ('pg_policy'::regclass, 'pg_trigger'::regclass, 'pg_proc'::regclass)
+            ) o(kind, name, is_alone, is_inherited)
+            WHERE d.deptype IN ('n', 'a', 'i') AND NOT o.is_inherited
+            GROUP BY l.oid, a.attnum, a.attname, o.kind, o.name
+            ORDER BY a.attnum, l.oid <> \(oid), l.oid::regclass::text, o.kind, o.name
+            """
+        )
+        return rows.compactMap { row -> ColumnDependent? in
+            guard let column = row.text(0), let kind = row.text(1).flatMap({ ColumnDependent.Kind(rawValue: $0) }),
+                  let name = row.text(2) else { return nil }
+            var found = ColumnDependent(column: column, kind: kind, name: name, outcome: row.flag(3) ? .removed : .refused)
+            if row.flag(4) { found.columns = [column] }
+            found.table = row.text(5)
+            return found
+        }
     }
 
     private func relations(_ refs: [TableRef]) async throws -> [(ref: TableRef, oid: Int64)] {
@@ -93,6 +202,32 @@ extension PostgresCatalogReader {
         let number: Int64
     }
 
+    /// How the values of a column are stored, where it is not the way of its
+    /// type, by the number of the column. Compression can be chosen since
+    /// PostgreSQL 14
+    /// (https://www.postgresql.org/docs/current/catalog-pg-attribute.html).
+    func columnSettings(of table: Int64) async throws -> [Int64: [String]] {
+        let method = "a.attcompression::text"
+        let compression = version >= 140_000
+            ? "'SET COMPRESSION ' || CASE \(method) WHEN '' THEN NULL WHEN 'p' THEN 'pglz' WHEN 'l' THEN 'lz4' ELSE \(method) END"
+            : "NULL::text"
+        let rows = try await connection.queryAll(
+            """
+            SELECT a.attnum::bigint,
+                   CASE WHEN a.attstorage <> t.typstorage THEN 'SET STORAGE ' ||
+                        CASE a.attstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'm' THEN 'MAIN' ELSE 'EXTENDED' END END,
+                   \(compression)
+            FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+            WHERE a.attrelid = \(table) AND a.attnum > 0 AND NOT a.attisdropped
+            """
+        )
+        var settings: [Int64: [String]] = [:]
+        for row in rows {
+            if let number = row.integer(0) { settings[number] = [row.text(1), row.text(2)].compactMap { $0 } }
+        }
+        return settings
+    }
+
     func columnComments() async throws -> [ColumnID: String] {
         let rows = try await connection.queryAll(
             """
@@ -117,6 +252,8 @@ extension PostgresCatalogReader {
     func indexRules() async throws -> [(relation: Int64, index: TableRules.Index)] {
         // INCLUDE came with PostgreSQL 11.
         let keys = version >= 110_000 ? "i.indnkeyatts" : "i.indnatts"
+        // NULLS NOT DISTINCT came with PostgreSQL 15.
+        let equalNulls = version >= 150_000 ? "i.indnullsnotdistinct" : "false"
         let rows = try await connection.queryAll(
             """
             SELECT i.indrelid::bigint, i.indexrelid::bigint, c.relname, m.amname, i.indisunique, i.indisvalid OR c.relkind = 'I',
@@ -125,7 +262,12 @@ extension PostgresCatalogReader {
                    CASE WHEN p.n <= \(keys) THEN i.indoption[p.n - 1]::bigint ELSE 0 END,
                    CASE WHEN p.n <= \(keys) THEN (SELECT o.opcname::text FROM pg_opclass o WHERE o.oid = i.indclass[p.n - 1] AND NOT o.opcdefault) END,
                    CASE WHEN p.n <= \(keys) AND i.indcollation[p.n - 1] NOT IN (0, COALESCE(a.attcollation, 100))
-                        THEN \(collationName("i.indcollation[p.n - 1]")) END
+                        THEN \(collationName("i.indcollation[p.n - 1]")) END,
+                   concat_ws(chr(1), CASE WHEN \(equalNulls) THEN 'NULLS NOT DISTINCT' END,
+                             CASE WHEN i.indisreplident THEN 'REPLICA IDENTITY' END, CASE WHEN i.indisclustered THEN 'CLUSTER' END,
+                             'WITH (' || array_to_string(c.reloptions, ', ') || ')',
+                             (SELECT 'TABLESPACE ' || quote_ident(s.spcname) FROM pg_tablespace s WHERE s.oid = c.reltablespace),
+                             CASE WHEN obj_description(i.indexrelid, 'pg_class') IS NOT NULL THEN 'COMMENT' END)
             FROM pg_index i
             JOIN pg_class c ON c.oid = i.indexrelid
             JOIN pg_am m ON m.oid = c.relam
@@ -143,6 +285,8 @@ extension PostgresCatalogReader {
                 var index = TableRules.Index(name: name, method: row.text(3), isUnique: row.flag(4))
                 index.isValid = row.flag(5) ? nil : false
                 index.filter = row.text(6)
+                let properties = row.text(13)?.split(separator: "\u{1}").map(String.init) ?? []
+                index.properties = properties.isEmpty ? nil : properties
                 indexes.append((relation, index))
                 last = oid
             }
@@ -166,5 +310,24 @@ extension PostgresCatalogReader {
             )
         }
         return indexes
+    }
+}
+
+extension PostgresIntrospector: ColumnDefinitionReading {
+    public func columnDefinitions(of table: TableRef) async throws -> [ColumnDefinition] {
+        guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [] }
+        let reader = try await PostgresCatalogReader(connection: connection, relations: [oid])
+        let settings = try await reader.columnSettings(of: oid)
+        return try await reader.columns().map { column in
+            let isGenerated = !column.generated.isEmpty
+            var definition = ColumnDefinition(
+                name: column.name, type: column.type, isNullable: !column.isNotNull,
+                defaultValue: isGenerated ? nil : column.expression
+            )
+            definition.collation = column.collation
+            definition.settings = settings[column.number] ?? []
+            definition.obstacle = isGenerated ? .generated : nil
+            return definition
+        }
     }
 }

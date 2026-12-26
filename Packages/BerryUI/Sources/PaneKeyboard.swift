@@ -13,13 +13,21 @@ struct PaneKeyboard: NSViewRepresentable {
     let pane: String
     @Binding var focusedPane: String
 
-    /// The query editor of the focused pane, or of a window without panes.
-    /// Not the sample in Settings, which is only looked at.
+    /// The query editor of the focused pane, or of a window without panes,
+    /// also one whose text can only be read. Not the sample in Settings, in
+    /// which nothing can be selected.
     static func editor(in window: NSWindow) -> NumberedEditorView? {
+        view(in: window) { ($0 as? NumberedEditorView)?.textView.isSelectable == true } as? NumberedEditorView
+    }
+
+    /// The diagram of the focused pane.
+    static func diagram(in window: NSWindow) -> DiagramCanvasView? {
+        view(in: window) { $0 is DiagramCanvasView } as? DiagramCanvasView
+    }
+
+    private static func view(in window: NSWindow, where isWanted: (NSView) -> Bool) -> NSView? {
         let pane = window.contentView?.firstView { ($0 as? PaneView)?.isFocused == true } as? PaneView
-        return window.contentView?.firstView {
-            ($0 as? NumberedEditorView)?.textView.isEditable == true && pane?.contains($0) != false
-        } as? NumberedEditorView
+        return window.contentView?.firstView { isWanted($0) && pane?.contains($0) != false }
     }
 
     func makeNSView(context: Context) -> PaneView { PaneView() }

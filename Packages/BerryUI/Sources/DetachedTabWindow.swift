@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import SwiftUI
@@ -21,6 +22,7 @@ public struct DetachedTabWindow: View {
     static let minimumSize = CGSize(width: 640, height: 420)
 
     public let tabID: String
+    @Environment(\.openWindow) private var openWindow
 
     public init(tabID: String) {
         self.tabID = tabID
@@ -30,12 +32,25 @@ public struct DetachedTabWindow: View {
         if let viewModel = DetachedWorkspace.shared.viewModel,
            let tab = viewModel.tab(for: tabID) {
             content(tab, viewModel: viewModel)
+                .environment(viewModel)
                 .connectionWaitBanner(viewModel.session)
+                .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
+                .safeAreaInset(edge: .top, spacing: 0) { ConnectionStrip(name: viewModel.connectionTitle) }
+                .environment(\.connectionEnvironment, viewModel.openProtection?.label)
+                .environment(\.isReadOnlyConnection, viewModel.isReadOnlySession)
                 .navigationTitle(tab.title)
+                .navigationSubtitle(viewModel.protectionSubtitle)
                 .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
-                .background(WindowCloseObserver(mayClose: { window, close in
-                    viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs, window: window, then: close)
-                }))
+                .background(WindowCloseObserver(
+                    mayClose: { window, close in
+                        viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs, window: window, then: close)
+                    },
+                    onOpen: { viewModel.detachedWindows.add($0, of: tabID) }
+                ))
+                // The one of the main window may be gone with it.
+                .onAppear {
+                    if viewModel.isClosed { viewModel.showDetachedTab = { openWindow(id: "detached-tab", value: $0) } }
+                }
                 .onDisappear {
                     viewModel.closeDetachedTab(tabID)
                 }
@@ -55,7 +70,6 @@ public struct DetachedTabWindow: View {
             EditorTabView(
                 document: document,
                 session: viewModel.session,
-                isProduction: viewModel.isProductionSession,
                 objects: viewModel.objects,
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
@@ -68,20 +82,24 @@ public struct DetachedTabWindow: View {
                 onAttachProfile: { profile in
                     viewModel.confirmingConnect { await viewModel.connect(profile: profile, alreadyBegun: true) }
                 },
-                onSaveQueryReplay: { sql, durationMS, origin, rowLimit, database in
+                onSaveQueryReplay: { sql, durationMS, origin, rowLimit, database, note in
                     await viewModel.saveQueryReplay(
-                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database
+                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note
                     )
-                }
+                },
+                onVisualize: { result in viewModel.open(from: tabID) { viewModel.openChart(of: result, in: document) } },
+                planLibrary: viewModel.planLibrary
             )
         case .table(let state):
             TableTabView(
                 state: state,
                 session: viewModel.session,
-                isProduction: viewModel.isProductionSession,
-                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                onOpenReference: { fk, value in
+                    viewModel.open(from: tabID) { viewModel.jumpToReference(fk, value: value, from: state.object) }
+                },
+                references: { viewModel.referenceSource(of: $0, in: state.object) },
                 confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
-                onOpenDiagram: { viewModel.openDiagram(of: state.object) },
+                onOpenDiagram: { viewModel.open(from: tabID) { viewModel.openDiagram(of: state.object) } },
                 reviewsWithShortcut: true
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
@@ -97,14 +115,18 @@ public struct DetachedTabWindow: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
-                onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
+                onWrite: { changes, prompter in await viewModel.applyCollectionWrites(changes, presenter: prompter) },
+                onFindSimilar: { point, vector, name in
+                    viewModel.open(from: tabID) { viewModel.findSimilar(to: point, by: vector, in: name) }
+                },
+                onOpenQuery: { text in
+                    viewModel.open(from: tabID) { viewModel.newQueryTab(text: text, title: state.ref.name) }
+                }
             )
         case .mongoShell(let state):
             MongoShellTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
@@ -112,22 +134,74 @@ public struct DetachedTabWindow: View {
             QdrantQueryTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
+                onFindSimilar: { point, vector, name in
+                    viewModel.open(from: tabID) { viewModel.findSimilar(to: point, by: vector, in: name) }
+                }
             )
         case .elasticsearchQuery(let state):
             ElasticsearchQueryTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
         case .diagram(let state):
             WorkspaceDiagramTab(viewModel: viewModel, state: state)
+        case .object(let state):
+            WorkspaceObjectTab(viewModel: viewModel, state: state)
+        case .chart(let state):
+            ChartTabView(state: state)
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source, title: state.title)
+        }
+    }
+}
+
+/// The windows of the tabs that have one of their own.
+@MainActor
+final class DetachedWindows {
+    private struct Entry {
+        weak var window: NSWindow?
+    }
+
+    private var windows: [String: Entry] = [:]
+    /// The tab in whose window another one is to open, by the other's ID.
+    private var hosts: [String: String] = [:]
+
+    func open(_ tabID: String, beside host: String) { hosts[tabID] = host }
+
+    /// Called when the window of a tab is there. It joins the window it was
+    /// opened from as one of its tabs.
+    func add(_ window: NSWindow, of tabID: String) {
+        windows = windows.filter { $0.value.window != nil }
+        windows[tabID] = Entry(window: window)
+        guard let host = hosts.removeValue(forKey: tabID).flatMap({ windows[$0]?.window }), host !== window else { return }
+        host.addTabbedWindow(window, ordered: .above)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func window(of tabID: String) -> NSWindow? { windows[tabID]?.window }
+}
+
+/// Names the connection of a window that has no sidebar, once the connection
+/// has a label or is read-only.
+struct ConnectionStrip: View {
+    let name: String
+    @Environment(\.connectionEnvironment) private var label
+    @Environment(\.isReadOnlyConnection) private var isReadOnly
+
+    var body: some View {
+        if label != nil || isReadOnly {
+            HStack(spacing: 6) {
+                Text(verbatim: name).font(.caption).lineLimit(1).truncationMode(.middle).help(name)
+                WindowEnvironmentBadge()
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(.bar)
         }
     }
 }

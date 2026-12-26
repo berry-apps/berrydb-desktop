@@ -7,7 +7,7 @@ struct ExportSheet<Options: View>: View {
     private let title: String
     private let systemImage: String
     private let source: ExportSource
-    private let chooseDestination: @MainActor () -> ExportDestination?
+    private let chooseDestination: @MainActor (_ everyRow: Bool) -> ExportDestination?
     private let options: Options
 
     @Environment(\.dismiss) private var dismiss
@@ -15,10 +15,11 @@ struct ExportSheet<Options: View>: View {
     @State private var everyRow: Bool
 
     /// `chooseDestination` shows the save panel and returns nil when the user
-    /// cancels it, which keeps the dialog open.
+    /// cancels it, which keeps the dialog open. It is told whether the rows
+    /// are read again.
     init(
         title: String, systemImage: String, source: ExportSource, run: ExportRun = ExportRun(),
-        chooseDestination: @escaping @MainActor () -> ExportDestination?,
+        chooseDestination: @escaping @MainActor (_ everyRow: Bool) -> ExportDestination?,
         @ViewBuilder options: () -> Options
     ) {
         _run = State(initialValue: run)
@@ -33,7 +34,7 @@ struct ExportSheet<Options: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Image(systemName: systemImage)
+                Image(systemName: systemImage).accessibilityHidden(true)
                 Text(title).font(.headline)
             }
 
@@ -126,7 +127,7 @@ struct ExportSheet<Options: View>: View {
             }
             .keyboardShortcut(.cancelAction)
             Button(L("Export…")) {
-                guard let destination = chooseDestination() else { return }
+                guard let destination = chooseDestination(everyRow && source.query != nil) else { return }
                 run.start(source.rows(everyRow: everyRow), to: destination)
             }
             .keyboardShortcut(.defaultAction)
@@ -146,7 +147,7 @@ extension ExportSheet where Options == EmptyView {
     init(source: ExportSource, run: ExportRun = ExportRun()) {
         self.init(
             title: L("Export Rows"), systemImage: "square.and.arrow.up", source: source, run: run,
-            chooseDestination: { ExportPanel.chooseDestination(sheetName: source.sheetName) }, options: { EmptyView() }
+            chooseDestination: { _ in ExportPanel.chooseDestination(sheetName: source.sheetName) }, options: { EmptyView() }
         )
     }
 }

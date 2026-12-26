@@ -22,12 +22,10 @@ public struct QueryReplaySnapshotRecord: Codable, Sendable, Equatable, Fetchable
     public var sql: String
     public var ts: Date
     public var durationMS: Double
-    /// The plan as JSON, in the shape of `PlanNode.jsonString(of:)`: a tree
-    /// where the engine's answer reads as one, otherwise one node per row or
-    /// line of it, and one node with the whole XML document for SQL Server.
-    /// Nil when the save got no plan.
+    /// The plan of a save from before `keptPlan`: nodes of text as JSON, which
+    /// cannot be read back into steps.
     public var planJSON: String?
-    /// Which kind of plan `planJSON` is, set whenever a save stores one. Nil
+    /// Which kind of plan the snapshot has, set whenever a save stores one. Nil
     /// beside a plan is a snapshot from before the kind was recorded: a
     /// measured plan on PostgreSQL and MySQL, a forecast on SQLite and
     /// libSQL. The snapshot does not name its engine, so the kind stays
@@ -38,13 +36,24 @@ public struct QueryReplaySnapshotRecord: Codable, Sendable, Equatable, Fetchable
     /// Whether it was known at the time what database the run had. Nil in a
     /// snapshot of an earlier version, which did not record it.
     public var isDatabaseKnown: Bool?
+    /// The plan as the server sent it, with where it comes from (`KeptPlan`,
+    /// module BerryCore). Nil when the save got none.
+    public var keptPlan: String?
+    /// The user's own words.
+    public var note: String?
+    /// Whether a plan was saved and no run of the statement, so that
+    /// `durationMS` is not the time of one.
+    public var isPlanOnly: Bool
+
+    public var hasPlan: Bool { keptPlan != nil || planJSON != nil }
 
     public static let databaseTableName = "query_replay"
 
     public init(
         id: UUID = UUID(), profileID: UUID, queryHash: String, sql: String, ts: Date,
         durationMS: Double, planJSON: String? = nil,
-        planKind: ReplayPlanKind? = nil, databaseName: String? = nil, isDatabaseKnown: Bool? = nil
+        planKind: ReplayPlanKind? = nil, databaseName: String? = nil, isDatabaseKnown: Bool? = nil,
+        keptPlan: String? = nil, note: String? = nil, isPlanOnly: Bool = false
     ) {
         self.id = id
         self.profileID = profileID
@@ -56,7 +65,23 @@ public struct QueryReplaySnapshotRecord: Codable, Sendable, Equatable, Fetchable
         self.planKind = planKind
         self.databaseName = databaseName
         self.isDatabaseKnown = isDatabaseKnown
+        self.keptPlan = keptPlan
+        self.note = note
+        self.isPlanOnly = isPlanOnly
     }
+}
+
+/// A save with a plan, for a list. The plan itself can take a megabyte and is
+/// read for the one that is opened (`BerryStore.keptPlan(id:)`).
+public struct SavedPlanRecord: Codable, Sendable, Equatable, FetchableRecord, Identifiable {
+    public var id: UUID
+    public var profileID: UUID
+    public var sql: String
+    public var ts: Date
+    public var durationMS: Double
+    public var planKind: ReplayPlanKind?
+    public var isPlanOnly: Bool
+    public var note: String?
 }
 
 public enum QueryReplayRecord {

@@ -445,6 +445,9 @@ struct SchemaCompareModelTests {
         index.isValid = false
         let unused = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(indexes: [index]))
         #expect(SchemaCompareText.definition(of: unused, showsNames: true).hasSuffix("WHERE (total > 0) NOT USED"))
+        index.properties = ["NULLS NOT DISTINCT"]
+        let distinct = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(indexes: [index]))
+        #expect(SchemaCompareText.definition(of: distinct, showsNames: true).hasSuffix("WHERE (total > 0) NULLS NOT DISTINCT NOT USED"))
         // One the server chose is left out of the comparison.
         index.name = ""
         let unnamed = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(indexes: [index]))
@@ -458,8 +461,10 @@ struct SchemaCompareModelTests {
     /// What is never looked at is said for each engine.
     @Test func theLimitsNameWhatEachEngineLeavesOut() {
         func text(_ engine: SchemaSnapshot.Engine) -> String { SchemaCompareText.limits(of: engine).joined(separator: "\n") }
-        #expect(text(.postgres).contains("NULLS NOT DISTINCT") && text(.mariadb).contains("system versioning"))
-        #expect(text(.sqlserver).contains("IGNORE_DUP_KEY"))
+        #expect(text(.postgres).contains("MATCH FULL") && text(.mariadb).contains("system versioning"))
+        #expect(text(.sqlserver).contains("NOT FOR REPLICATION"))
+        // These two are compared.
+        #expect(!text(.postgres).contains("NULLS NOT DISTINCT") && !text(.sqlserver).contains("IGNORE_DUP_KEY"))
         let guessed = L("Names of constraints and indexes that the server chose are not compared. Names that look numbered by the server are taken for such.")
         #expect(text(.mysql).contains(guessed) && !text(.sqlserver).contains(guessed) && !text(.postgres).contains(guessed))
     }

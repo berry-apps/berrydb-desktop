@@ -30,7 +30,7 @@ struct HistoryView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Image(systemName: "clock.arrow.circlepath")
+                Image(systemName: "clock.arrow.circlepath").accessibilityHidden(true)
                 Text(L("History")).font(.headline)
                 Spacer()
                 TextField(L("Search history"), text: $search)
@@ -112,7 +112,7 @@ struct HistoryView: View {
 
     private func row(_ entry: QueryHistoryEntry) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            statusDot(entry.status)
+            StatusSymbol(mark: StatusMark(ExecutedStatement.Status(rawValue: entry.status)))
                 .padding(.top, 5)
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.sql)
@@ -131,10 +131,10 @@ struct HistoryView: View {
                         Text(Self.rows(rowCount))
                     }
                     if let error = entry.errorMessage {
-                        Text(error).foregroundStyle(.red).lineLimit(1)
+                        Text(error).foregroundStyle(StatusMark.failed.color).lineLimit(1)
                     }
                     if let note = ExecutedStatement.Status(rawValue: entry.status).flatMap({ stopNote($0) }) {
-                        Text(note).foregroundStyle(.orange).lineLimit(1).help(note)
+                        Text(note).foregroundStyle(StatusMark.uncertain.color).lineLimit(1).help(note)
                     }
                 }
                 .font(.caption)
@@ -164,17 +164,8 @@ struct HistoryView: View {
                 Image(systemName: "arrow.down.doc")
             }
             .buttonStyle(.borderless)
-            .help(L("Insert into new SQL tab"))
+            .iconName(L("Insert into new SQL tab"), spoken: L("Insert into new SQL tab: \(entry.sql)"))
         }
         .padding(.vertical, 2)
-    }
-
-    private func statusDot(_ status: String) -> some View {
-        let color: Color = switch ExecutedStatement.Status(rawValue: status) {
-        case .success: .green
-        case .cancelled, .notCarriedOut, .unconfirmed: .orange
-        case .failed, nil: .red
-        }
-        return Circle().fill(color).frame(width: 7, height: 7)
     }
 }

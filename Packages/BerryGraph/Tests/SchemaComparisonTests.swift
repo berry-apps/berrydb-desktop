@@ -579,6 +579,36 @@ struct SchemaComparisonTests {
         }
     }
 
+    /// Of the properties of an index only those that decide which rows the
+    /// table takes.
+    @Test(arguments: [(SchemaSnapshot.Engine.postgres, "NULLS NOT DISTINCT"), (.sqlserver, "IGNORE_DUP_KEY = ON")])
+    func whatAUniqueIndexTakesIsCompared(engine: SchemaSnapshot.Engine, property: String) throws {
+        func table(_ properties: [String]?, constraint: String? = nil) -> [SchemaSnapshot.Object] {
+            var index = TableRules.Index(name: "k", method: "btree", isUnique: true, parts: [.init("a")])
+            index.properties = properties
+            let key = constraint.map { TableRules.Constraint(name: "k", kind: .unique, columns: ["a"], definition: $0) }
+            return [Compared.table("t", [Compared.column("a")], rules: TableRules(constraints: key.map { [$0] } ?? [], indexes: [index]))]
+        }
+        let result = try compare(engine, table(["WITH (fillfactor=70)", property]), table(["TABLESPACE fast"]))
+        let change = try #require(result.entries.first?.rules.first)
+        #expect(facts(change) == ["properties"] && change.facts.first?.before == property && change.facts.first?.after == nil)
+        #expect(try compare(engine, table(["COMMENT"]), table(nil)).isClean)
+        // PostgreSQL says it in the constraint of that index as well.
+        let keys = try compare(
+            engine, table([property], constraint: "UNIQUE NULLS NOT DISTINCT (a)"), table(nil, constraint: "UNIQUE (a)")
+        )
+        #expect(keys.entries.first?.rules.map(\.part) == [.unique])
+    }
+
+    /// The space is in the text and not between two words.
+    @Test(arguments: [SchemaSnapshot.Engine.mysql, .mariadb])
+    func aQuoteBehindABackslashDoesNotEndAText(engine: SchemaSnapshot.Engine) throws {
+        let one = [Compared.view("v", in: "shop", #"SELECT 'it\'s  here' AS a"#)]
+        let other = [Compared.view("v", in: "shop", #"SELECT 'it\'s here' AS a"#)]
+        #expect(try compare(engine, one, other).entries.first?.rules.map(\.part) == [.viewQuery])
+        #expect(try compare(engine, one, one).isClean)
+    }
+
     @Test func aDifferentQueryOfAViewIsReported() throws {
         let result = try compare([Compared.view("v", "SELECT 1")], [Compared.view("v", "SELECT 2")])
         #expect(result.entries.first?.rules.first?.part == .viewQuery && result.differences == 1)

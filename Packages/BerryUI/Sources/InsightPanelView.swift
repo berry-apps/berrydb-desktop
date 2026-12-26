@@ -119,6 +119,7 @@ struct InsightPanelView: View {
         Label("\(count)", systemImage: icon(severity))
             .font(.callout.weight(.medium))
             .foregroundStyle(color(severity))
+            .accessibilityLabel(sectionTitle(severity, count: count))
     }
 
     /// What is said before the findings. It scrolls with them, since a low
@@ -164,7 +165,7 @@ struct InsightPanelView: View {
     private func row(_ insight: Insight) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Image(systemName: icon(insight.severity)).foregroundStyle(color(insight.severity))
+                Image(systemName: icon(insight.severity)).accessibilityHidden(true).foregroundStyle(color(insight.severity))
                 Text(insight.title).font(.body.weight(.semibold))
             }
             Text(insight.detail)

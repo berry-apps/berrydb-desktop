@@ -58,17 +58,16 @@ struct MongoValueTypesTests {
         return found
     }
 
-    /// Replaces `text` in the sheet of `opened` and saves; what the sheet
-    /// says when it was not saved.
+    /// Replaces `text` in the sheet of `opened` and saves.
     private func edit(
         _ opened: BerryDocument, _ text: String, _ new: String, in name: String, on connection: any DataSourceConnection
-    ) async throws -> String? {
+    ) async throws -> CollectionTabState.SaveResult? {
         let shown = DocumentCellViewerSheet.text(of: opened, kind: .document)
         #expect(shown.contains(text))
         let typed = shown.replacingOccurrences(of: text, with: new)
         let edited = try DocumentCellViewerSheet.parse(typed, kind: .document, replacing: opened)
         let state = CollectionTabState(ref: CollectionRef(name: name), kind: .document, connection: connection)
-        return await state.save(edited, opened: opened) { changes in
+        return try await state.save(edited, opened: opened) { changes in
             do {
                 var affected = 0
                 for change in changes { affected += try await connection.write(change).affectedCount }
@@ -87,7 +86,7 @@ struct MongoValueTypesTests {
             let opened = try #require(try await documents(connection, name).first)
             #expect(opened == .object(fields))
 
-            #expect(try await edit(opened, "\"ann\"", "\"bob\"", in: name, on: connection) == nil)
+            #expect(try await edit(opened, "\"ann\"", "\"bob\"", in: name, on: connection) == .saved)
             var expected = fields
             expected[1].1 = .string("bob")
             #expect(try await documents(connection, name) == [.object(expected)])
@@ -106,10 +105,10 @@ struct MongoValueTypesTests {
                     let opened = BerryDocument.object([id, (field, before)])
                     _ = try await connection.write(.insert(collection: name, document: opened))
                     let new = "  \"\(field)\": \"new\""
-                    let problem = try await edit(
+                    let result = try await edit(
                         opened, before == value ? shown : new, before == value ? new : shown, in: name, on: connection
                     )
-                    #expect(problem == nil, "\(field)")
+                    #expect(result == .saved, "\(field)")
                     #expect(try await documents(connection, name) == [.object([id, (field, after)])], "\(field)")
                     _ = try await connection.write(.delete(collection: name, id: id.1))
                 }
@@ -137,7 +136,7 @@ struct MongoValueTypesTests {
                 _ = try await connection.write(.insert(collection: name, document: opened))
                 let shown = DocumentCellViewerSheet.text(of: opened, kind: .document)
                 let expected = try ExtendedJSON.parse(shown.replacingOccurrences(of: old, with: new))
-                #expect(try await edit(opened, old, new, in: name, on: connection) == nil, "\(json)")
+                #expect(try await edit(opened, old, new, in: name, on: connection) == .saved, "\(json)")
                 #expect(try await documents(connection, name) == [expected], "\(json)")
                 _ = try await connection.write(.delete(collection: name, id: .int(1)))
             }
@@ -155,18 +154,20 @@ struct MongoValueTypesTests {
 
             // An unrelated field may change; the edit goes through beside it.
             try await change(.object([("count", .int(2))]))
-            #expect(try await edit(opened, "ann", "bob", in: name, on: connection) == nil)
+            #expect(try await edit(opened, "ann", "bob", in: name, on: connection) == .saved)
             let saved = try #require(try await documents(connection, name).first)
             #expect(saved["name"] == .string("bob"))
             #expect(saved["count"] == .int(2))
 
             // `opened` still says ann.
-            let conflict = try await edit(opened, "ann", "eve", in: name, on: connection)
-            #expect(conflict?.contains("changed or deleted on the server") == true)
+            #expect(try await edit(opened, "ann", "eve", in: name, on: connection) == .changedMeanwhile(saved))
             // The array that now holds the old value as an element is not
             // the old value.
             try await change(.object([("tags", .array([.array([.string("a")]), .string("b")]))]))
-            #expect(try await edit(saved, "\"a\"", "\"c\"", in: name, on: connection) != nil)
+            guard case .changedMeanwhile? = try await edit(saved, "\"a\"", "\"c\"", in: name, on: connection) else {
+                Issue.record("a list with the old value in it was taken for the old value")
+                return
+            }
             let after = try #require(try await documents(connection, name).first)
             #expect(after["name"] == .string("bob"))
             #expect(after["tags"] == .array([.array([.string("a")]), .string("b")]))

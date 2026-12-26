@@ -59,9 +59,10 @@ struct PostgresSaveForReplayTests {
             #expect(outcome == .saved(comparison: nil, plan: .actual))
             let stored = try Self.snapshots(of: read, session: session, store: store)
             #expect(stored.map(\.planKind) == [.actual])
-            let plan = try #require(stored.first?.planJSON)
-            #expect(plan.contains("Limit"))
-            #expect(plan.contains("actual"))
+            let plan = try KeptPlan(stored: #require(stored.first?.keptPlan))
+            let graph = try plan.read().graph
+            #expect(graph.kind == .actual && graph.steps.map(\.nativeName) == ["Limit", "Seq Scan"])
+            #expect(plan.serverVersion?.isEmpty == false && plan.database != nil)
 
             let function = "\(table)_hit"
             try await Self.exec(

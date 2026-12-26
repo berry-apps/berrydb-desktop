@@ -99,6 +99,7 @@ enum DiagramText {
             return localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.", bundle)
         }
         if reading.root == nil, reading.choice.removed.isEmpty, reading.model.tables.isEmpty { return localized("\(table) has no tables.", bundle) }
+        if let likely = reading.likely { return self.likely(reading.model.guesses.count, likely, bundle) }
         guard hasNoKeys(reading) else { return nil }
         if reading.root == nil {
             let reason = isGroup

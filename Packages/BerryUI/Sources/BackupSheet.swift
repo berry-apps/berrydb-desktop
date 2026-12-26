@@ -8,7 +8,8 @@ import SwiftUI
 struct BackupSheet: View {
     let session: Session
     let objects: [SchemaObject]
-    let directory: URL
+    /// Nil when the folder is fixed.
+    let locations: BackupLocations?
     let running: RunningWorkList
     var onCreated: () -> Void
     var onCancel: () -> Void
@@ -21,62 +22,36 @@ struct BackupSheet: View {
     @State private var work: RunningWorkList.Work?
     @State private var status: String?
     @State private var progress = BackupProgress()
-    /// What the finished backup does not hold; empty until there is one.
-    @State private var leftOut: [SchemaDump.LeftOut] = []
+    /// Nil until there is one that something has to be said about.
+    @State private var finished: FinishedBackup?
+    @State private var reading: BackupReadingModel
+    @State private var isCompressed = false
+    @State private var location: BackupLocation
 
-    init(session: Session, objects: [SchemaObject], directory: URL, running: RunningWorkList, onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
+    init(
+        session: Session, objects: [SchemaObject], location: BackupLocation, locations: BackupLocations? = nil,
+        running: RunningWorkList, reading: BackupReadingModel = BackupReadingModel(),
+        onCreated: @escaping () -> Void, onCancel: @escaping () -> Void
+    ) {
         self.session = session
         self.objects = objects
-        self.directory = directory
+        self.locations = locations
+        _location = State(initialValue: location)
         self.running = running
         self.onCreated = onCreated
         self.onCancel = onCancel
-        _name = State(initialValue: BackupsFolder.freeName(session.displayName, isBundle: false, in: directory))
+        _name = State(initialValue: BackupsFolder.freeName(
+            BackupsFolder.proposedName(session.databaseTitle(), connection: session.displayName), isBundle: false, in: location.url
+        ))
         _selected = State(initialValue: Set(objects.map(\.id)))
+        _reading = State(initialValue: reading)
     }
 
     var body: some View {
-        if leftOut.isEmpty { form } else { report }
-    }
-
-    /// Shown instead of closing, so that a backup with a hole in it does not
-    /// look like a whole one.
-    private var report: some View {
-        VStack(spacing: 0) {
-            Label(L("The backup is saved, but it is not complete"), systemImage: "exclamationmark.triangle")
-                .font(.headline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-            Divider()
-            List(leftOut, id: \.self) { item in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: "\(item.kind) \(item.name)").textSelection(.enabled)
-                    Text(Self.reason(item)).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxHeight: .infinity)
-            Divider()
-            HStack {
-                Text(L("The backup file names these, too.")).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(L("Done"), action: onCreated)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-            }
-            .padding(12)
-        }
-        .frame(width: 500, height: 480)
-    }
-
-    static func reason(_ item: SchemaDump.LeftOut) -> String {
-        switch item.reason {
-        case .notSupported: L("This app cannot write it.")
-        case .otherDatabase: L("It is in another database, and the file is for one.")
-        case .mayHoldSecret: L("Its definition can hold a password or a key.")
-        case .notFound: L("It was not found, or its definition cannot be read.")
-        case .needs(let object): L("It was not chosen, and \(object) needs it.")
-        case .hiddenRows: L("A row security policy may hide rows of it from this user.")
-        case .unknownPosition: L("This user may not read it, so the sequence starts again after a restore.")
+        if let finished {
+            IncompleteBackupView(missing: finished.missing, otherName: finished.otherName, onDone: onCreated)
+        } else {
+            form
         }
     }
 
@@ -90,13 +65,18 @@ struct BackupSheet: View {
             Divider()
 
             Form {
-                TextField(L("Name"), text: $name)
+                BackupDestinationFields(name: $name, isCompressed: $isCompressed, location: $location, locations: locations)
                 HStack(spacing: 16) {
                     Toggle(L("Structure"), isOn: $includeStructure)
                     Toggle(L("Data"), isOn: $includeData)
                 }
             }
+            .disabled(isRunning)
             .padding(.horizontal, 12).padding(.top, 8)
+
+            BackupReadingView(model: reading)
+                .disabled(isRunning)
+                .padding(.horizontal, 12).padding(.top, 8)
 
             HStack {
                 Text(L("Objects")).font(.caption).foregroundStyle(.secondary)
@@ -110,7 +90,7 @@ struct BackupSheet: View {
                 ForEach(objects) { object in
                     Toggle(isOn: binding(for: object.id)) {
                         HStack(spacing: 6) {
-                            Image(systemName: icon(object.kind)).foregroundStyle(.secondary).frame(width: 16)
+                            Image(systemName: icon(object.kind)).accessibilityHidden(true).foregroundStyle(.secondary).frame(width: 16)
                             Text(object.name)
                             Text(object.kind.rawValue).font(.caption2).foregroundStyle(.secondary)
                         }
@@ -124,7 +104,7 @@ struct BackupSheet: View {
                 if isRunning {
                     progressIndicator
                 } else if let status {
-                    Text(status).font(.caption).foregroundStyle(.red).lineLimit(2)
+                    Text(status).font(.caption).foregroundStyle(.red).lineLimit(3)
                 }
                 Spacer()
                 Button(L("Cancel")) {
@@ -134,14 +114,15 @@ struct BackupSheet: View {
                 .keyboardShortcut(.cancelAction)
                 Button(L("Create"), action: create)
                     .buttonStyle(.borderedProminent)
-                    .disabled(isRunning || name.trimmingCharacters(in: .whitespaces).isEmpty
+                    .disabled(isRunning || reading.way == nil || name.trimmingCharacters(in: .whitespaces).isEmpty
                         || selected.isEmpty || (!includeStructure && !includeData))
             }
             .padding(12)
         }
         .connectionWaitBanner(session)
         .quittingAsks(while: isRunning)
-        .frame(width: 500, height: 480)
+        .frame(width: 500, height: 600)
+        .task { if reading.state == .checking { await reading.check(session) } }
     }
 
     @ViewBuilder
@@ -177,28 +158,39 @@ struct BackupSheet: View {
         // All of them stand for the whole database, with what the list does
         // not show, such as types and other schemas.
         let chosen = objects.allSatisfy { selected.contains($0.id) } ? nil : objects.filter { selected.contains($0.id) }
-        let url = BackupsFolder.url(for: name, isBundle: false, in: directory)
+        let url = BackupsFolder.url(for: name, isBundle: false, isCompressed: isCompressed, in: location.url)
+        let location = location
+        let way = reading.way ?? .ownConnection(promised: nil)
         isRunning = true
         status = nil
         progress.reset()
         let progress = progress
         work = running.start(.runningBackup(of: url.lastPathComponent)) { _ in
-            guard await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
+            // Keeps the folder open for the app.
+            defer { withExtendedLifetime(location) {} }
             do {
-                let result = try await BackupService.backupSQL(
-                    session: session,
+                let place = BackupPlace(url)
+                guard try await ReplaceBackupAlert.mayWrite(to: url, progress: progress) else { return isRunning = false }
+                let result = try await BackupService.backUp(
+                    session,
                     objects: chosen,
-                    options: .init(includeStructure: includeStructure, includeData: includeData),
+                    options: .init(includeStructure: includeStructure, includeData: includeData, isCompressed: isCompressed),
+                    way: way,
                     to: url,
+                    makingRoom: { place.makeRoom(at: $0) },
                     progress: { done, total, label in
                         Task { @MainActor in progress.update(done: done, total: total, label: label) }
                     }
                 )
-                if result.leftOut.isEmpty { onCreated() } else { leftOut = result.leftOut }
+                let missing = result.leftOut.map { BackupDetails.Missing(name: "\($0.kind) \($0.name)", reason: leftOutReason($0)) }
+                finished = FinishedBackup(missing: missing, otherName: place.savedInstead?.lastPathComponent)
+                if finished == nil { onCreated() }
             } catch is PartialFile.AlreadyBeingWritten {
                 status = L("Another backup is being written under this name. Choose another name.")
+            } catch let error as PartialFile.FolderNotWritable {
+                status = L("BerryDB is not allowed to save in “\(error.folder)”. Choose another folder, or change its permissions in the Finder.")
             } catch {
-                status = error.localizedDescription
+                if !reading.take(error) { status = BackupReadingModel.message(for: error) }
             }
             isRunning = false
         }

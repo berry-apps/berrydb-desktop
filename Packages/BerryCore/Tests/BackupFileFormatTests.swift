@@ -55,7 +55,7 @@ struct BackupHeaderTests {
 
     @Test func recordsConsistencyMode() {
         let header = BackupFileHeader.Format2(engine: .sqlserver, server: "16.0; x\n1", consistency: .none)
-        #expect(header.line == "-- BerryDB backup; format=2; engine=sqlserver; server=16.0  x 1; consistency=none\n")
+        #expect(header.line == "-- BerryDB backup; format=2; engine=sqlserver; server=16.0  x 1; consistency=none; checksum=sha256\n")
         #expect(BackupFileHeader(firstLine: header.line.dropLast()) == .format2(.init(engine: .sqlserver, server: "16.0  x 1", consistency: .none)))
     }
 
@@ -65,6 +65,56 @@ struct BackupHeaderTests {
         for line in ["-- BerryDB backup; format=3; engine=mysql", "-- BerryDB backup; format=2; engine=db2", "-- BerryDB backup;"] {
             #expect(BackupFileHeader(firstLine: line) == .unknownFormat)
         }
+    }
+
+    private func lacksTimeZone(_ text: String, for driver: DriverID = .mysql, isStopped: () -> Bool = { false }) throws -> Bool {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-zone-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data(text.utf8).write(to: file)
+        return try BackupFileHeader.lacksTimeZone(file, for: driver, isStopped: isStopped)
+    }
+
+    /// The versions up to 1.3.0 wrote the values of TIMESTAMP columns in the
+    /// time zone of the server and did not name it.
+    @Test(arguments: [
+        ("-- BerryDB backup; format=2; engine=mysql; server=8.4.13; consistency=none", "`at` timestamp(3) NULL", true),
+        ("-- BerryDB backup — shop", "`a``b` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP", true),
+        ("-- BerryDB backup — shop", "`at` datetime NULL", false), ("-- BerryDB backup — shop", "`timestamp` int NULL", false),
+        ("-- BerryDB backup; format=2; engine=mysql; server=9; consistency=none\nSET SESSION time_zone = '+00:00';", "`at` timestamp NULL", false),
+        ("-- MySQL dump 10.13", "`at` timestamp NULL", false),
+    ])
+    func timesOfAnUnnamedZoneAreFound(header: String, column: String, expected: Bool) throws {
+        let table = header + "\n\n-- TABLE: t\nCREATE TABLE `t` (\n  `id` int NOT NULL,\n  \(column)\n) ENGINE=InnoDB;\n"
+        let whole = table + "\n-- Data: t\nINSERT INTO `t` VALUES\n  (1, NULL);\n"
+        #expect(try lacksTimeZone(whole) == expected)
+        #expect(try !lacksTimeZone(whole, for: .postgres))
+        // Without rows and without a time as a default nothing is shifted.
+        #expect(try !lacksTimeZone(table))
+    }
+
+    /// A file with the structure only has times, too.
+    @Test(arguments: [
+        ("`at` timestamp NOT NULL DEFAULT '2020-07-01 10:00:00'", true), ("`at` timestamp NULL DEFAULT '0000-00-00 00:00:00'", false),
+        ("`at` timestamp NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'is DEFAULT ''2020'''", false),
+        ("`at` datetime DEFAULT '2020-07-01 10:00:00'", false),
+    ])
+    func aDefaultOfAnUnnamedZoneIsFound(column: String, expected: Bool) throws {
+        let table = "\n-- TABLE: t\nCREATE TABLE `t` (\n  \(column)\n) ENGINE=InnoDB;\n"
+        let format2 = "-- BerryDB backup; format=2; engine=mysql; server=8.4; consistency=none\n"
+        #expect(try lacksTimeZone("-- BerryDB backup — shop\n" + table) == expected)
+        #expect(try lacksTimeZone(format2 + table) == expected)
+        #expect(try !lacksTimeZone(format2 + "SET SESSION time_zone = '+00:00';\n" + table))
+    }
+
+    /// The first format has each table followed by its rows, the second one
+    /// all tables first, so that the rows need not be read.
+    @Test func theRowsAreReadOnlyWhereTablesCanFollow() throws {
+        let first = "\n-- TABLE: a\nCREATE TABLE `a` (\n  `id` int NOT NULL\n);\n\n-- Data: a\nINSERT INTO `a` VALUES\n  (1);\n"
+        let second = "\n-- TABLE: b\nCREATE TABLE `b` (\n  `at` timestamp NULL\n);\n\n-- Data: b\nINSERT INTO `b` VALUES\n  (NULL);\n"
+        #expect(try lacksTimeZone("-- BerryDB backup — shop\n" + first + second))
+        let header = "-- BerryDB backup; format=2; engine=mysql; server=8.4; consistency=none\n"
+        #expect(try !lacksTimeZone(header + first + second))
+        #expect(throws: CancellationError.self) { try lacksTimeZone(header + first, isStopped: { true }) }
     }
 
     @Test func aFileThatCannotBeRestoredIsRefused() throws {

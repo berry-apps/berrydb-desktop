@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -100,8 +101,8 @@ struct SQLServerPlanWordingTests {
         #expect(both.advice == nil)
         #expect(try await words(of: "converted").notes
             == ["A value is converted before it is compared, which can keep the server from searching an index."])
-        #expect(try await words(of: "scan-filter").advice
-            == "SQL Server suggests an index on orders (product_id). Each index makes writing a little slower.")
+        // The index that the server suggests is a finding.
+        #expect(try await words(of: "scan-filter").advice == nil)
     }
 
     private func words(of name: String) async throws -> PlanSummaryText {
@@ -147,6 +148,21 @@ struct SQLServerPlanWordingTests {
         ])
     }
 
+    /// The server plans no statement with values apart from its text.
+    @Test func aPlanWithParametersSaysThatItIsForAnyValue() {
+        func differences(_ statement: String, _ driver: DriverID) -> [String] {
+            let session = Session(
+                id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "Shop"),
+                connection: RecordedConnection(matching: .contains), capabilities: Capabilities(explain: true),
+                dialect: TestSQLDialect(), driverDisplayName: "Engine", tunnel: nil, recordHistory: false
+            )
+            return PlanResult(statement: statement, session: session).differencesFromRun
+        }
+        #expect(differences("SELECT * FROM t WHERE id = :id", .sqlserver) == ["Planned for any parameter values"])
+        #expect(differences("SELECT * FROM t WHERE id = :id", .postgres).isEmpty)
+        #expect(differences("SELECT * FROM t WHERE id = 1", .sqlserver).isEmpty)
+    }
+
     /// The tools of SQL Server open the file by its name.
     @Test func theDocumentIsSavedAsAShowplan() async throws {
         let document = try await read(step("Constant Scan")).document
@@ -159,7 +175,7 @@ struct SQLServerPlanWordingTests {
         for (name, statement) in [
             ("join-of-three-tables", "SELECT c.name, o.id, p.name FROM orders o JOIN customers c ON c.id = o.customer_id"),
             ("apply-top", "SELECT c.name, o.id FROM customers c CROSS APPLY …"), ("procedure", "EXEC late_report 5"),
-            ("converted", "SELECT * FROM visits WHERE page = 7"),
+            ("converted", "SELECT * FROM visits WHERE page = :page"),
         ] {
             let document = try PlanPicture.document(name, in: "mssql2022")
             try await PlanPicture.write(

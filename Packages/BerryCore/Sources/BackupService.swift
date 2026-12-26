@@ -3,17 +3,20 @@ import Foundation
 
 /// Writes a `.sql` backup of a SQL connection from the introspector's
 /// `SchemaDump` and the rows, which are streamed. `SQLScriptRunner` restores
-/// it, and `BackupFileHeader` describes the file.
+/// it, and `BackupFileHeader` and `BackupContents` describe the file.
 public enum BackupService {
     public struct SQLBackupOptions: Sendable {
         public var includeStructure: Bool
         public var includeData: Bool
         public var batchSize: Int
+        /// Whether the file is compressed with gzip.
+        public var isCompressed: Bool
 
-        public init(includeStructure: Bool = true, includeData: Bool = true, batchSize: Int = 100) {
+        public init(includeStructure: Bool = true, includeData: Bool = true, batchSize: Int = 100, isCompressed: Bool = false) {
             self.includeStructure = includeStructure
             self.includeData = includeData
             self.batchSize = batchSize
+            self.isCompressed = isCompressed
         }
     }
 
@@ -23,19 +26,84 @@ public enum BackupService {
         public let leftOut: [SchemaDump.LeftOut]
     }
 
+    /// The connection a backup reads on.
+    public enum Way: Sendable {
+        /// One of its own, with all tables from the same moment where the
+        /// server gives that. When it no longer gives what `promised` says,
+        /// nothing is written.
+        case ownConnection(promised: BackupReading?)
+        /// The one of the user, for a server that refuses a second one. No
+        /// transaction may be open there: its changes would get into the file
+        /// and could still be undone.
+        case openConnection
+    }
+
+    /// How a backup of the database of `session` would read it. Opens a
+    /// connection as the backup does and closes it again.
+    public static func reading(of session: Session) async throws -> BackupReading {
+        let own = try await BackupConnection.open(for: session, locksTables: false)
+        await BackupConnection.end(own.session).value
+        return own.reading
+    }
+
+    /// Writes a backup as `backupSQL` does, on the connection `way` names.
+    /// See `PartialFile.write` for `makingRoom`.
+    @discardableResult
+    public static func backUp(
+        _ session: Session,
+        objects: [SchemaObject]? = nil,
+        options: SQLBackupOptions = .init(),
+        way: Way = .ownConnection(promised: nil),
+        to url: URL,
+        makingRoom: (@Sendable (URL) throws -> URL)? = nil,
+        progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
+    ) async throws -> BackupResult {
+        guard case .ownConnection(let promised) = way else {
+            guard await !session.hasOpenTransaction() else { throw OpenTransactionRefusal.openedElsewhere }
+            return try await backupSQL(
+                session: session, objects: objects, options: options, to: url, makingRoom: makingRoom,
+                refusesOpenTransaction: true, progress: progress
+            )
+        }
+        let own = try await BackupConnection.open(for: session, objects: objects)
+        do {
+            if let promised, promised.oneByOne == nil, own.reading.oneByOne != nil { throw BackupConnectionError.changed(own.reading) }
+            let result = try await backupSQL(
+                session: own.session, objects: objects, options: options, to: url, makingRoom: makingRoom, reading: own.reading,
+                progress: progress
+            )
+            await BackupConnection.end(own.session).value
+            return result
+        } catch {
+            // Not waited for: a server that no longer answers would hold back
+            // the reason.
+            BackupConnection.end(own.session)
+            throw error
+        }
+    }
+
     /// Dump `objects`, or the whole database when nil, to a `.sql` file. An
     /// introspector that describes its database for a backup says what comes
     /// before and after the rows; for another, each object's DDL is followed
     /// by its rows. The whole database is the one `session` is bound to, or
-    /// an error when the connection has moved to another.
+    /// an error when the connection has moved to another. `reading` is what
+    /// the file says about the moment its tables are from.
     @discardableResult
     public static func backupSQL(
         session: Session,
         objects: [SchemaObject]? = nil,
         options: SQLBackupOptions = .init(),
         to url: URL,
+        makingRoom: (@Sendable (URL) throws -> URL)? = nil,
+        reading: BackupReading = BackupReading(oneByOne: .openConnection),
+        refusesOpenTransaction: Bool = false,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> BackupResult {
+        // The user goes on working on the connection meanwhile.
+        @Sendable func checkTransaction() throws {
+            guard refusesOpenTransaction, SessionStateTracker.shared.openTransactionOrigin(for: session.id) != nil else { return }
+            throw OpenTransactionRefusal.openedElsewhere
+        }
         let catalog = SchemaCatalog(session: session)
         let all: [SchemaObject]
         if let objects { all = objects } else { all = try await catalog.objects() }
@@ -45,25 +113,37 @@ public enum BackupService {
         // A connection that moved to another database is refused here.
         let version = try await serverVersion(of: session.requiring(database: database))
 
-        return try await PartialFile.write(to: url) { partial in
+        return try await PartialFile.write(to: url, makingRoom: makingRoom) { partial in
             FileManager.default.createFile(atPath: partial.path, contents: nil)
             let handle = try FileHandle(forWritingTo: partial)
             defer { try? handle.close() }
-            let header = BackupFileHeader.Format2(engine: session.config.driver, server: version, consistency: .none)
+            let header = BackupFileHeader.Format2(engine: session.config.driver, server: version, consistency: reading.consistency)
             try write(handle, header.line + "-- Connection: \(commentText(session.displayName))\n")
+            for table in reading.withoutTransactions {
+                try write(handle, "-- Not from the same moment: table \(commentText(table)) (its storage engine has no transactions)\n")
+            }
 
             progress?(0, all.count, "")
-            guard let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, forBackup: true, in: database) else {
-                let leftOut = try await writeEach(
-                    all, of: session, catalog: catalog, options: options, to: handle, progress: progress
+            let leftOut: [SchemaDump.LeftOut]
+            if let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, forBackup: true, in: database) {
+                leftOut = try await write(
+                    dump, of: session.requiring(database: database), options: options, to: handle, progress: progress,
+                    afterTable: checkTransaction
+                ) { try await catalog.positions(of: dump, emptyTables: $0, in: database) }
+            } else {
+                leftOut = try await writeEach(
+                    all, of: session, catalog: catalog, options: options, to: handle, progress: progress, afterTable: checkTransaction
                 )
-                try write(handle, BackupFileHeader.endLine + "\n")
-                return BackupResult(objectCount: all.count, leftOut: leftOut)
             }
-            let leftOut = try await write(
-                dump, of: session.requiring(database: database), options: options, to: handle, progress: progress
-            ) { try await catalog.positions(of: dump, emptyTables: $0, in: database) }
-            try write(handle, BackupFileHeader.endLine + "\n")
+            try handle.close()
+            // A stream that is read in a cancelled task ends early without an
+            // error.
+            try Task.checkCancellation()
+            let contents = BackupContents(
+                database: session.databaseTitle(listed: database), hasStructure: options.includeStructure, hasData: options.includeData,
+                objects: all.count, leftOut: leftOut, withoutTransactions: reading.withoutTransactions
+            )
+            try BackupFileEnd.write(contents, to: partial, isCompressed: options.isCompressed)
             return BackupResult(objectCount: all.count, leftOut: leftOut)
         }
     }
@@ -73,6 +153,7 @@ public enum BackupService {
     static func write(
         _ dump: SchemaDump, of session: Session, options: SQLBackupOptions, to handle: FileHandle,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil,
+        afterTable: () throws -> Void = {},
         positions: (_ emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry]
     ) async throws -> [SchemaDump.LeftOut] {
         var leftOut = missing(from: dump, options: options)
@@ -97,6 +178,7 @@ public enum BackupService {
                         table: rows.table, dialect: session.dialect, batchSize: options.batchSize, rules: rows.rules
                     )
                 )
+                try afterTable()
                 if count == 0 { empty.insert(rows.table) } else { try write(handle, texts.afterRows) }
             }
             // Read after the rows: a row added meanwhile may be missing, but
@@ -154,7 +236,7 @@ public enum BackupService {
 
     private static func writeEach(
         _ objects: [SchemaObject], of session: Session, catalog: SchemaCatalog, options: SQLBackupOptions, to handle: FileHandle,
-        progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)?
+        progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)?, afterTable: () throws -> Void
     ) async throws -> [SchemaDump.LeftOut] {
         let texts = BackupStatementText(driver: session.config.driver, opening: [])
         var leftOut: [SchemaDump.LeftOut] = []
@@ -177,6 +259,7 @@ public enum BackupService {
                     stream: QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false), to: handle,
                     format: .sqlInsert(table: object.ref, dialect: session.dialect, batchSize: options.batchSize)
                 )
+                try afterTable()
                 try write(handle, texts.afterRows + "\n")
             }
         }
@@ -186,18 +269,11 @@ public enum BackupService {
     /// What the server calls its version, for the header. Nothing depends on
     /// it, so a server that does not say is no reason to stop. Only a
     /// connection on another database than the one asked for is.
-    private static func serverVersion(of session: Session) async throws -> String {
-        let query: String
-        switch session.config.driver {
-        case .postgres: query = "SHOW server_version"
-        case .mysql: query = "SELECT VERSION()"
-        case .sqlite, .libsql: query = "SELECT sqlite_version()"
-        case .sqlserver: query = "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion'))"
-        case .redis, .dynamodb, .mongodb, .qdrant, .elasticsearch: return "unknown"
-        }
+    package static func serverVersion(of session: Session, isBackground: Bool = false) async throws -> String {
+        guard let query = ServerVersion.query(session.config.driver) else { return "unknown" }
         var version = "unknown"
         do {
-            for try await event in QueryService.execute(query, on: session, autoLimit: nil, recordHistory: false) {
+            for try await event in QueryService.execute(query, on: session, autoLimit: nil, recordHistory: false, isBackground: isBackground) {
                 if case .rows(let rows) = event, case .text(let text)? = rows.first?.first { version = text }
             }
         } catch {
@@ -263,5 +339,14 @@ public enum BackupService {
 
     private static func write(_ handle: FileHandle, _ text: String) throws {
         try handle.write(contentsOf: Data(text.utf8))
+    }
+}
+
+extension Session {
+    /// The database a backup is of, as a person knows it; for a file, its
+    /// name. `listed` is the one whose objects are listed.
+    public func databaseTitle(listed: String? = nil) -> String? {
+        if let path = config.filePath, config.driver == .sqlite { return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent }
+        return [listed, requiredDatabase, config.database].compactMap(\.self).first { !$0.isEmpty }
     }
 }

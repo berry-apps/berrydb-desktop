@@ -28,6 +28,10 @@ public struct SchemaSnapshot: Sendable, Equatable {
         /// A connection then has one schema when it names a database.
         var schemaIsDatabase: Bool { self == .mysql || self == .mariadb }
 
+        /// Whether a backslash in a string belongs to the character behind it,
+        /// as in the texts of these servers: `'it\'s'`.
+        var readsBackslashes: Bool { self == .mysql || self == .mariadb }
+
         /// Whether the catalog leaves out a table the account has no right
         /// to, instead of listing it
         /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-introduction.html,

@@ -37,12 +37,14 @@ public enum PlanFormat: Sendable, Equatable {
     case sqliteQueryPlan
     /// One row with one cell, the whole XML document.
     case sqlServerShowplanXML
+    /// The answer of MongoDB to `explain`, as Extended JSON.
+    case mongoJSON
 }
 
 /// How much of a plan is asked for.
 public enum PlanDetail: Sendable, Equatable {
-    /// The form people read, which stored plans, the assistant and the
-    /// background analyzer take apart as text.
+    /// The form people read, which the assistant and the background analyzer
+    /// take apart as text.
     case text
     /// The form made for programs, with everything the server tells about
     /// each step. An engine without one answers as for `text`; `PlanSteps`
@@ -54,11 +56,16 @@ public struct PlanRequest: Sendable, Equatable {
     public var statement: String
     public var kind: PlanKind
     public var detail: PlanDetail
+    /// Whether the statement has placeholders, `$1` or the like, whose
+    /// values are not known. Only PostgreSQL plans such a statement, from
+    /// version 12 on.
+    public var lacksValues: Bool
 
-    public init(statement: String, kind: PlanKind, detail: PlanDetail = .text) {
+    public init(statement: String, kind: PlanKind, detail: PlanDetail = .text, lacksValues: Bool = false) {
         self.statement = statement
         self.kind = kind
         self.detail = detail
+        self.lacksValues = lacksValues
     }
 }
 
@@ -77,6 +84,8 @@ public struct PlanSteps: Sendable, Equatable {
     public var format: PlanFormat
     /// `actual` when the server runs the statement to answer `plan`.
     public var kind: PlanKind
+    /// The values of the parameters in `plan` and `fallback`.
+    public var binding: [TypedParameter] = []
 
     public init(
         setup: [String] = [], plan: String, fallback: String? = nil, cleanup: [String] = [], format: PlanFormat,

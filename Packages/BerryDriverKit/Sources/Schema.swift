@@ -273,15 +273,20 @@ public struct TableStats: Sendable {
     /// it is not known, as for a view, or where every table does.
     public let engineSupportsTransactions: Bool?
     public let comment: String?
+    /// How many partitions hold the rows of a partitioned table, whose rows
+    /// and size are then those of the partitions together. Nil for a table
+    /// that holds its own, and where the driver does not tell them apart.
+    public let partitionCount: Int64?
 
     public init(
         estimatedRowCount: Int64?, sizeBytes: Int64?, engine: String?, engineSupportsTransactions: Bool? = nil,
-        comment: String?
+        comment: String?, partitionCount: Int64? = nil
     ) {
         self.estimatedRowCount = estimatedRowCount
         self.sizeBytes = sizeBytes
         self.engine = engine
         self.engineSupportsTransactions = engineSupportsTransactions
         self.comment = comment
+        self.partitionCount = partitionCount
     }
 }

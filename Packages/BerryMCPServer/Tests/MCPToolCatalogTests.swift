@@ -43,33 +43,11 @@ struct StoredSchema {
         self.rows[name] = rows
     }
 
-    /// One of everything rules can hold.
     static let rules: TableRules = {
-        var column = TableRules.Column(name: "total")
-        column.collation = "C"
-        column.comment = "c"
-        column.expression = "(a + 1)"
-        column.generation = .stored
-        column.identity = "AUTO_INCREMENT"
-        column.onUpdate = "CURRENT_TIMESTAMP"
-        column.isInvisible = true
-        column.unknown = ["default"]
-        var check = TableRules.Constraint(name: "positive", kind: .check, columns: ["total"], definition: "CHECK (total > 0)")
-        check.isEnforced = true
-        check.isValidated = false
-        check.unknown = ["definition"]
-        var index = TableRules.Index(name: "i", method: "btree", isUnique: false, parts: [.init("lower(a)", isExpression: true, options: "DESC")])
-        index.included = ["b"]
-        index.filter = "a > 1"
-        index.isValid = false
-        index.unknown = ["filter"]
-        let key = ForeignKeyConstraint(
-            source: TableRef(name: "t"), target: TableRef(database: "shop", name: "p"), name: "k", ordinal: 0,
-            pairs: [.init(column: "a", referencedColumn: "id")], onDelete: .cascade, onUpdate: .noAction,
-            isEnforced: true, isValidated: true
-        )
+        var column = TableRules.Column(name: "id")
+        column.comment = "secret comment"
         return TableRules(
-            columns: [column], constraints: [check], indexes: [index], foreignKeys: [.init(key)], viewText: "SELECT 1", unknown: ["columns"]
+            columns: [column], constraints: [.init(name: "c", kind: .check, definition: "secret check")], viewText: "secret query"
         )
     }()
 
@@ -976,6 +954,37 @@ struct MCPToolCatalogTests {
         #expect(violation(structured, against: schema) == nil, "\(violation(structured, against: schema) ?? "")")
     }
 
+    /// The same leave as for `getSchemaLeavesTheRulesOut`.
+    @Test func changedRulesAreNamedWithoutTheirTexts() throws {
+        let store = try BerryStore(path: ":memory:")
+        try store.save(shop)
+        try shopSchema().write(to: store, profileID: shop.id, at: Self.harvestTime, checkedAt: Self.harvestTime)
+        let later = Self.harvestTime.addingTimeInterval(120)
+        let index = TableRules.Index(name: "i", method: nil, isUnique: true, parts: [.init("id"), .init("left(code, secret)", isExpression: true)])
+        let rules = TableRules(
+            constraints: [.init(name: "c", kind: .check, definition: "secret second check")], indexes: [index], viewText: "secret second query"
+        )
+        try store.applySchemaRules(
+            profileID: shop.id, rules: [SchemaRulesRecord(database: nil, name: "orders", kind: "table", rules: try rules.json())],
+            scope: nil, history: .init(now: later, readAt: later) { _, _ in .rules }
+        )
+        try store.updateSchemaGraphState(profileID: shop.id) { $0.lastCheckedAt = later }
+
+        let result = try call(
+            .getSchemaChanges, ["connection_id": connectionID], router: MCPToolRouter(metadata: MCPMetadataService(store: store))
+        )
+        #expect(!text(result).contains("secret"))
+        let entry = try #require(object(result)["changes"]?.arrayValue?.last?.objectValue)
+        #expect(entry["kind"]?.stringValue == "rules_changed")
+        let changes = try #require(entry["rules"]?.arrayValue).compactMap(\.objectValue)
+        #expect(Set(changes.compactMap { $0["part"]?.stringValue }) == ["check", "index", "view_query"])
+        let unique = try #require(changes.first { $0["part"]?.stringValue == "index" }?["facts"]?.arrayValue).compactMap(\.objectValue)
+        #expect(unique.contains { $0["name"]?.stringValue == "unique" && $0["after"]?.stringValue == "true" })
+        let tool = try #require(MCPToolCatalog.tools(for: selected()).first { $0.name == "berrydb_get_schema_changes" })
+        let problem = violation(try #require(result.structuredContent), against: try #require(tool.outputSchema))
+        #expect(problem == nil, "\(problem ?? "")")
+    }
+
     @Test func aSinceCursorThatDoesNotParseIsAToolErrorNotEchoed() throws {
         let result = try call(.getSchemaChanges, ["connection_id": connectionID, "since": "last tuesday"])
         #expect(result.isError == true)
@@ -1194,6 +1203,17 @@ struct MCPToolCatalogTests {
         let created = try #require(columns.compactMap(\.objectValue).first { $0["name"]?.stringValue == "createdAt" })
         #expect(created["nullable"] == .bool(true))
         #expect(created["primary_key"] == .bool(false))
+    }
+
+    /// The store holds checks, comments and the text of views. Leave to read
+    /// the metadata was given for names and types.
+    @Test func getSchemaLeavesTheRulesOut() throws {
+        let full = try call(.getSchema, ["connection_id": connectionID, "detail": "full"])
+        #expect(!text(full).contains("secret") && !text(full).contains("rules"))
+        #expect(text(full).contains("createdAt"))
+        let tool = try #require(MCPToolCatalog.tools(for: selected()).first { $0.name == "berrydb_get_schema" })
+        let schema = String(decoding: try JSONEncoder().encode(tool.outputSchema), as: UTF8.self)
+        #expect(!schema.contains("rules") && tool.description?.contains("rules") == false)
     }
 
     @Test func searchSchemaReturnsMatches() throws {

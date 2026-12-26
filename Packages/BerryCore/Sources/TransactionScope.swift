@@ -233,7 +233,7 @@ public enum TransactionScope {
     /// a reader that stopped early too, so the caller waits for it before it
     /// sends the next statement.
     public static func stream(
-        _ sql: String, on session: Session, authorization: WriteAuthorization? = nil
+        _ sql: String, parameters: [TypedParameter] = [], on session: Session, authorization: WriteAuthorization? = nil
     ) -> (events: AsyncThrowingStream<ResultEvent, Error>, run: Task<Void, Never>) {
         let (events, continuation) = AsyncThrowingStream<ResultEvent, Error>.makeStream()
         var options = Options(recordHistory: false, authorization: authorization, work: .explain)
@@ -241,7 +241,7 @@ public enum TransactionScope {
         let work = Task { [options] in
             do {
                 _ = try await run(on: session, options: options) { runner -> (Bool, End) in
-                    try await runner.run(sql, line: nil) { continuation.yield($0) }
+                    try await runner.run(sql, line: nil, parameters: parameters) { continuation.yield($0) }
                     return (true, .commit)
                 }
                 continuation.finish()
@@ -324,21 +324,21 @@ public actor TransactionScopeRunner {
     /// As `run(_:line:)`, handing on each event of the statement's result.
     @discardableResult
     func run(
-        _ sql: String, line: Int?, onEvent: @Sendable (ResultEvent) -> Void
+        _ sql: String, line: Int?, parameters: [TypedParameter] = [], onEvent: @Sendable (ResultEvent) -> Void
     ) async throws -> StatementFailure? {
         let index = given
         given += 1
         switch phase {
         case .alone, .committedByServer:
             do {
-                try await send(sql, onEvent: onEvent)
+                try await send(sql, parameters: parameters, onEvent: onEvent)
             } catch {
                 return try report(StatementFailure(index: index, line: line, error: error))
             }
             succeeded += 1
             return nil
         case .open:
-            return try await runInTransaction(sql, index: index, line: line, onEvent: onEvent)
+            return try await runInTransaction(sql, parameters: parameters, index: index, line: line, onEvent: onEvent)
         case .rollbackOnly(let error):
             throw error
         case .ended:
@@ -627,10 +627,7 @@ public actor TransactionScopeRunner {
         guard let rollback = transactions.rollback else { return nil }
         let failed = if case .rollbackOnly = phase { true } else { false }
         phase = .ended(committed: false)
-        // SQL Server can have ended the transaction with the error, and then
-        // refuses ROLLBACK with error 3903
-        // (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-3000-to-3999).
-        if failed, await number(transactions.stateQuery) == 0 {
+        if failed, await transactions.hasEnded(asking: { execute($0, on: ownSession, recordHistory: false) }) {
             tracker.recordServerTransactionState(.none, sessionID: session.id)
             return nil
         }
@@ -649,7 +646,7 @@ public actor TransactionScopeRunner {
     // MARK: Statements inside the transaction
 
     private func runInTransaction(
-        _ sql: String, index: Int, line: Int?, onEvent: @Sendable (ResultEvent) -> Void
+        _ sql: String, parameters: [TypedParameter], index: Int, line: Int?, onEvent: @Sendable (ResultEvent) -> Void
     ) async throws -> StatementFailure? {
         let refusal: (any Error)? = if session.controlsTransaction(sql) {
             TransactionControlRefused(line: line)
@@ -671,7 +668,7 @@ public actor TransactionScopeRunner {
         let mayCommit = transactions.mayCommitImplicitly(sql)
         guard options.continueOnError || mayCommit else {
             do {
-                try await send(sql, onEvent: onEvent)
+                try await send(sql, parameters: parameters, onEvent: onEvent)
             } catch {
                 phase = .rollbackOnly(error)
                 return try report(StatementFailure(index: index, line: line, error: error))
@@ -684,7 +681,7 @@ public actor TransactionScopeRunner {
             try await sendInTransaction(savepoint)
         }
         do {
-            try await send(sql, onEvent: onEvent)
+            try await send(sql, parameters: parameters, onEvent: onEvent)
         } catch {
             return try await undo(StatementFailure(index: index, line: line, error: error), mayCommit: mayCommit)
         }
@@ -773,10 +770,10 @@ public actor TransactionScopeRunner {
 
     // MARK: Sending
 
-    private func send(_ sql: String, onEvent: @Sendable (ResultEvent) -> Void) async throws {
+    private func send(_ sql: String, parameters: [TypedParameter], onEvent: @Sendable (ResultEvent) -> Void) async throws {
         let events = execute(
             sql, on: session, recordHistory: options.recordHistory, authorization: options.authorization,
-            countingRows: options.countsRows
+            countingRows: options.countsRows, parameters: parameters
         )
         for try await event in events { onEvent(event) }
         // The stream of a cancelled task ends without an error, whether or
@@ -807,12 +804,12 @@ public actor TransactionScopeRunner {
     /// are not called from tasks that have it, unlike its body.
     private func execute(
         _ sql: String, on session: Session, recordHistory: Bool, authorization: WriteAuthorization? = nil,
-        countingRows: Bool = false
+        countingRows: Bool = false, parameters: [TypedParameter] = []
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         SessionGate.$held.withValue(held) {
             QueryService.execute(
                 sql, on: session, autoLimit: nil, recordHistory: recordHistory, authorization: authorization,
-                countingRows: countingRows
+                countingRows: countingRows, parameters: parameters
             )
         }
     }
@@ -821,19 +818,37 @@ public actor TransactionScopeRunner {
     /// no such query or it gave none.
     private func number(_ query: String?) async -> Int64? {
         guard let query else { return nil }
-        let events = execute(query, on: ownSession, recordHistory: false)
-        return await Task { () -> Int64? in
-            var number: Int64?
-            do {
-                for try await event in events {
-                    if case .rows(let rows) = event, case .int(let value)? = rows.first?.first { number = value }
-                }
-            } catch {
-                return nil
-            }
-            return number
-        }.value
+        return await firstNumber(of: execute(query, on: ownSession, recordHistory: false))
     }
+}
+
+extension TransactionDialect {
+    /// Whether the server ended the transaction by itself. SQL Server can do
+    /// that with an error, and then refuses ROLLBACK with error 3903
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-3000-to-3999).
+    /// False on an engine that has no question for it, and without an answer.
+    func hasEnded(
+        isolation: isolated (any Actor)? = #isolation, asking ask: (String) -> AsyncThrowingStream<ResultEvent, any Error>
+    ) async -> Bool {
+        guard let stateQuery else { return false }
+        return await firstNumber(of: ask(stateQuery)) == 0
+    }
+}
+
+/// The number that `events` begin with. Nil when they hold none or fail. Read
+/// in a task that the caller's cancellation does not reach.
+func firstNumber(of events: AsyncThrowingStream<ResultEvent, any Error>) async -> Int64? {
+    await Task { () -> Int64? in
+        var number: Int64?
+        do {
+            for try await event in events {
+                if number == nil, case .rows(let rows) = event, case .int(let value)? = rows.first?.first { number = value }
+            }
+        } catch {
+            return nil
+        }
+        return number
+    }.value
 }
 
 extension Error {
@@ -845,7 +860,7 @@ extension Error {
     }
 
     /// The connection is gone, and with it any transaction it held.
-    var isLostConnection: Bool {
+    package var isLostConnection: Bool {
         switch self as? DriverError {
         case .connectionLost, .notConnected: true
         default: false

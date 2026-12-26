@@ -130,19 +130,19 @@ struct ZipWriter {
     }
 }
 
-/// One raw deflate stream of the system's zlib. The stream is allocated and
+/// One deflate stream of the system's zlib. The stream is allocated and
 /// not a stored property: zlib keeps a pointer back to it and refuses a call
 /// on a copy at another address (`deflateStateCheck` in deflate.c).
-private final class Deflater {
+final class Deflater {
     private let stream = UnsafeMutablePointer<z_stream>.allocate(capacity: 1)
     private var buffer = [UInt8](repeating: 0, count: 64 * 1024)
 
-    init() throws {
+    /// Negative window bits: no zlib header or trailer, as a zip entry holds
+    /// the bare stream. 16 more than the window size writes a gzip member.
+    init(windowBits: Int32 = -MAX_WBITS) throws {
         stream.initialize(to: z_stream())
-        // Negative window bits: no zlib header or trailer, as a zip entry
-        // holds the bare stream.
         let status = deflateInit2_(
-            stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION,
+            stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, windowBits, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION,
             Int32(MemoryLayout<z_stream>.size)
         )
         guard status == Z_OK else {
@@ -180,7 +180,7 @@ private final class Deflater {
     }
 }
 
-private extension Data {
+extension Data {
     mutating func append<Value: FixedWidthInteger>(littleEndian value: Value) {
         Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
     }

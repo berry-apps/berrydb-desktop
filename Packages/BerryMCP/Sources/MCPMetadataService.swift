@@ -309,7 +309,7 @@ public struct MCPMetadataService: Sendable {
                 id: profile.id,
                 name: profile.name,
                 driver: profile.driverID,
-                environment: profile.envColor == "production" || project.productionSealedProfileIDs.contains(profile.id)
+                environment: profile.isProduction || project.productionSealedProfileIDs.contains(profile.id)
                     ? "production" : "unlabeled",
                 capabilities: ["schema", "graph"] + (live.contains(profile.id) ? ["execute_read_query"] : [])
                     + (partition.contains(profile.id) ? ["dynamodb_query"] : []),
@@ -497,7 +497,8 @@ public struct MCPMetadataService: Sendable {
     /// `limit` entries, clamped to 1...200. `since` is nil for every change,
     /// an ISO 8601 time, or the `nextSince` of an earlier page. A connection
     /// whose schema was never checked has no changes yet, which is an empty
-    /// page rather than an error.
+    /// page rather than an error. Leave to read the metadata was given for
+    /// names and types, so the texts of changed rules are left out.
     ///
     /// A `since` that is neither is an argument error whose text does not
     /// repeat it.
@@ -511,8 +512,13 @@ public struct MCPMetadataService: Sendable {
         } catch is GraphReader.InvalidChangeCursor {
             throw MCPMetadataError.invalidArgument("Invalid since cursor")
         }
+        let changes = page.entries.map { entry in
+            var named = entry.withoutPasswords()
+            named.rules = entry.rules?.map(\.withoutTexts)
+            return named
+        }
         return MCPSchemaChanges(
-            changes: page.entries.map { $0.withoutPasswords() }, nextSince: page.nextSince, checkedAt: page.checkedAt,
+            changes: changes, nextSince: page.nextSince, checkedAt: page.checkedAt,
             stale: GraphReader.isStale(checkedAt: page.checkedAt, now: Date())
         )
     }

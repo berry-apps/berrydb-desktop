@@ -161,13 +161,25 @@ struct WorkbookExportTests {
         #expect(workbook.cells["C2"] == .init(value: "0.25"))
         #expect(workbook.cells["D2"] == .init(type: "b", value: "1"))
         #expect(workbook.cells["E2"] == .init(style: "1", value: "45292"))
-        #expect(workbook.cells["F2"] == .init(style: "2", value: "45292.4375"))
+        #expect(workbook.cells["F2"] == .init(style: "6", value: "45292.4375"))
         // Text that reads as a number stays text, so a code keeps its zeros.
         #expect(workbook.cells["G2"] == .init(type: "inlineStr", value: "0012"))
         #expect(workbook.cells["H2"] == nil)
         #expect(workbook.cells["I2"] == .init(type: "inlineStr", value: #"{"a":1}"#))
         #expect(workbook.cells["J2"] == .init(type: "inlineStr", value: key.uuidString.lowercased()))
         #expect(workbook.cells["K2"] == .init(type: "inlineStr", value: BerryValue.bytes(Data([0xCA, 0xFE])).fullText ?? ""))
+    }
+
+    /// As in a CSV file, a time in UTC has its `Z` and another one has none.
+    @Test func aMomentIsToldFromATimeWithoutAZone() async throws {
+        let seen = Date(timeIntervalSince1970: 1_704_105_000)
+        let (workbook, _) = try await exported(["at"], [[.timestamp(seen, hasTimezone: true)], [.timestamp(seen, hasTimezone: false)]])
+        #expect(["A2", "A3"].map { workbook.cells[$0]?.style } == ["6", "2"])
+        let styles = try part("xl/styles.xml", of: workbook)
+        let formats = try #require(styles.elements(forName: "cellXfs").first).elements(forName: "xf")
+        let codes = try #require(styles.elements(forName: "numFmts").first).elements(forName: "numFmt").map(attributes)
+        let shown = [6, 2].map { index in codes.first { $0["numFmtId"] == attributes(formats[index])["numFmtId"] }?["formatCode"] }
+        #expect(shown == [#"yyyy-mm-dd hh:mm:ss"Z""#, "yyyy-mm-dd hh:mm:ss"])
     }
 
     @Test func theHeaderRowStaysInViewAndDatesHaveAFormat() async throws {
@@ -297,9 +309,9 @@ struct WorkbookExportTests {
         #expect(workbook.cells["A2"]?.value == "1704110400000")
         let styles = try part("xl/styles.xml", of: workbook)
         let formats = try #require(styles.elements(forName: "cellXfs").first).elements(forName: "xf")
-        #expect(formats.count == 6)
-        #expect(formats.last?.attribute(forName: "numFmtId")?.stringValue == "1")
-        #expect(formats.last?.attribute(forName: "applyNumberFormat")?.stringValue == "1")
+        #expect(formats.count == 7)
+        #expect(attributes(formats[5])["numFmtId"] == "1")
+        #expect(attributes(formats[5])["applyNumberFormat"] == "1")
     }
 
     @Test func aResultTooLargeForOneSheetStopsBeforeWriting() async throws {
@@ -390,7 +402,7 @@ struct WorkbookExportTests {
         #expect(["A1", "B1", "C1", "D1", "E1"].map { workbook.cells[$0]?.style } == ["4", "3", "4", "3", "3"])
         let styles = try part("xl/styles.xml", of: workbook)
         let formats = try #require(styles.elements(forName: "cellXfs").first).elements(forName: "xf")
-        #expect(formats.count == 6)
+        #expect(formats.count == 7)
         for (index, side) in [(3, "left"), (4, "right")] {
             let format = attributes(formats[index])
             #expect(format["fontId"] == "1")

@@ -40,6 +40,21 @@ struct ErrorMark: Equatable {
             ? next.upperBound : all.first { $0.range.location >= statement.upperBound }?.range.location
     }
 
+    /// The word at `offset` in a text that has no statements, such as JSON.
+    /// Nil when there is no text.
+    init?(at offset: Int, in text: String, message: String) {
+        let whole = text as NSString
+        guard whole.length > 0 else { return nil }
+        let start = min(max(offset, 0), whole.length - 1)
+        let rest = NSRange(location: start, length: min(40, whole.length - start))
+        let wordEnds = CharacterSet(charactersIn: ",:{}[]").union(.whitespacesAndNewlines)
+        let end = whole.rangeOfCharacter(from: wordEnds, range: rest).location
+        let length = end == NSNotFound ? rest.length : max(1, end - start)
+        statement = NSRange(location: start, length: length)
+        place = statement
+        self.message = message
+    }
+
     /// The mark in `new`, which was `old` before an edit.
     func moved(from old: String, to new: String) -> ErrorMark? {
         let (old, new) = (old as NSString, new as NSString)

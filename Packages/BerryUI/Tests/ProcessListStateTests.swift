@@ -39,6 +39,7 @@ private final class Server {
     var outcome: Result<SessionActionOutcome, any Error> = .success(.sent)
     var access = ActivityAccess(login: "alice")
     var waits: LockWaits?
+    var readAt: Date?
     var pauses = 0
     /// How long the model waited before each of its reads after the first.
     var waitsBeforeReads: [Int: Duration] = [:]
@@ -54,13 +55,15 @@ private final class Server {
         if Task.isCancelled { cancelledLoads += 1 }
         if let loadFailure { throw loadFailure }
         if !next.isEmpty { sessions = next.removeFirst() }
-        return ServerActivityListing(sessions: sessions, access: access, lockWaits: waits, connectionID: UUID())
+        return ServerActivityListing(
+            sessions: sessions, access: access, lockWaits: waits, readAt: readAt ?? Date(), connectionID: UUID()
+        )
     }
 
-    func model() -> ProcessListModel {
+    func model(interval: RefreshInterval = .off) -> ProcessListModel {
         ProcessListModel(
-            activity: activity,
-            load: { try await self.load() },
+            activity: activity, interval: interval,
+            load: { _ in try await self.load() },
             send: { action, _, _ in
                 self.sent.append(action)
                 return try self.outcome.get()
@@ -516,13 +519,18 @@ struct ProcessListStateTests {
 
         for access in [ActivityAccess(missingViewPrivilege: "PROCESS"), ActivityAccess(listFailure: "Unknown column")] {
             let blocked = ProcessListText.nobodyBlocked(access: access, waiting: 0, cleared: Date())
-            #expect(blocked.title == L("None of the listed sessions is blocked") && blocked.symbol == "eye.slash")
+            #expect(blocked.title == L("Blocked sessions may be hidden") && blocked.symbol == "eye.slash")
             let attention = ProcessListText.nothingNeedsAttention(access: access)
             #expect(attention.title == L("None of the listed sessions needs attention") && attention.symbol == "eye.slash")
-            #expect(blocked.description == attention.description && !blocked.description.isEmpty)
+            #expect(!attention.description.isEmpty)
+            if let privilege = access.missingViewPrivilege {
+                #expect(blocked.description == L("Without \(privilege) the server hides sessions that wait for a lock, and who blocks them."))
+            } else {
+                #expect(blocked.description == attention.description)
+            }
             // Nor that nobody else is connected.
             let alone = ProcessListText.noOtherSessions(access: access)
-            #expect(alone.title == L("No other session is listed") && alone.description == blocked.description)
+            #expect(alone.title == L("No other session is listed") && alone.description == attention.description)
         }
         #expect(ProcessListText.noOtherSessions(access: whole).title == L("No other sessions"))
 
@@ -581,13 +589,13 @@ struct ProcessListStateTests {
     /// stay on for one known only by the name it gave the server.
     @Test func ownSessionsAreLabelledAndOnlyThisProcessesAreProtected() {
         #expect(ProcessListText.canAct(on: Self.session(1)))
-        for role in [OwnSessionRole.main, .metadata, .monitor, .plan, .diagram, .aiReadOnly, .privilegeCheck, .mcpRelay] {
+        for role in [OwnSessionRole.main, .metadata, .monitor, .plan, .diagram, .aiReadOnly, .privilegeCheck, .backup, .mcpRelay] {
             #expect(!ProcessListText.canAct(on: Self.session(1, role: role)), "\(role)")
             #expect(ProcessListText.label(for: role).hasPrefix("BerryDB"))
         }
         #expect(ProcessListText.canAct(on: Self.session(1, role: .mcpHelper)))
-        #expect(Set([OwnSessionRole.main, .metadata, .monitor, .plan, .diagram, .aiReadOnly, .privilegeCheck, .mcpRelay, .mcpHelper]
-            .map(ProcessListText.label(for:))).count == 9)
+        #expect(Set([OwnSessionRole.main, .metadata, .monitor, .plan, .diagram, .aiReadOnly, .privilegeCheck, .backup, .mcpRelay, .mcpHelper]
+            .map(ProcessListText.label(for:))).count == 10)
     }
 
     /// The check opens by profile, so a workspace on the same profile lists
@@ -699,6 +707,23 @@ struct ProcessListStateTests {
             "No session runs a statement, waits for a lock or sits idle in an open transaction.",
             "Show All",
             "Read at %@",
+            "Refresh",
+            "Off",
+            "Every %lld seconds",
+            "%lld s",
+            "Refresh: off",
+            "How often the list is read again. A server that takes long to answer is asked less often.",
+            "Pause Refreshing",
+            "Go On Refreshing",
+            "Sessions over the last minutes",
+            "Click a moment to see its list.",
+            "%@: %lld running, %lld waiting, %lld idle in transaction",
+            "This is the list of %@. Nothing can be done with it.",
+            "Back to Now",
+            "Refreshing stopped after %lld failed reads. This list is from %@, so nothing can be done with it: %@",
+            "Resume",
+            "Only the numbers of this moment are left",
+            "The oldest lists are let go when they take too much memory.",
             "Show",
             "Copy",
             "Blocking",
@@ -731,7 +756,9 @@ struct ProcessListStateTests {
             "The server did not say who blocks whom. Reload to ask again.",
             "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.",
             "No session is blocked",
-            "None of the listed sessions is blocked",
+            "Blocked sessions may be hidden",
+            "Without %@ the server hides sessions that wait for a lock, and who blocks them.",
+            "Your login may not see who this session belongs to or what it does.",
             "No other session is listed",
             "None of the listed sessions needs attention",
             "The server leaves out sessions or what they do, so this is not the whole picture.",
@@ -956,6 +983,57 @@ struct ProcessListPictures {
         await model.waitForLoad()
         server.loadFailure = DriverError.connectionLost("reset by peer")
         try await write("lost", model, height: 640)
+    }
+
+    /// Ten minutes of a server on which a jam grew and cleared, with a gap
+    /// while nobody looked, and one moment of it.
+    @Test func overTime() async throws {
+        let server = Server()
+        let model = server.model()
+        let start = Date(timeIntervalSince1970: 1_766_400_000)
+        for step in 0..<120 where !(70..<86).contains(step) {
+            let waiting = max(0, 12 - abs(step - 45) / 2)
+            let running = 6 + (step * 7) % 5
+            let open = step > 30 && step < 60 ? 3 : 1
+            var sessions: [SessionSnapshot] = []
+            for id in 0..<running { sessions.append(Self.session(Int64(100 + id), .active, running: 2)) }
+            for id in 0..<waiting {
+                sessions.append(Self.session(Int64(200 + id), .waiting, running: 9, wait: "Lock: tuple", waits: true))
+            }
+            for id in 0..<open { sessions.append(Self.session(Int64(300 + id), .idleInTransaction, open: 80)) }
+            server.sessions = sessions
+            server.readAt = start.addingTimeInterval(Double(step) * 5)
+            if step == 86 { model.close() }
+            model.reload()
+            await model.waitForLoad()
+        }
+        model.refresh(every: .fiveSeconds)
+        model.pauseRefreshing(true)
+        try await write("live", model)
+        for width in [320, 480] as [CGFloat] {
+            try await ViewSnapshot.write(
+                "processes-live-\(Int(width))", size: CGSize(width: width, height: 560), settle: .milliseconds(400),
+                ProcessListView(model: model, onClose: {})
+            )
+        }
+        try await write("live-low", model, height: 400)
+        model.show(model.history.moments[45])
+        await model.waitForPast()
+        model.selection = model.sessions.last?.key
+        try await write("past", model, height: 640)
+        model.show(SessionHistory.Moment(id: -1, readAt: start, counts: .init(), followsGap: false))
+        await model.waitForPast()
+        try await write("past-numbers", model)
+
+        let failing = Server()
+        failing.sessions = Self.mixed
+        let stopped = failing.model(interval: .fiveSeconds)
+        stopped.appear()
+        await stopped.waitForLoad()
+        failing.loadFailure = DriverError.connectionLost("reset by peer")
+        for _ in 0..<20_000 where !stopped.hasStopped { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(stopped.hasStopped)
+        try await write("stopped", stopped)
     }
 
     @Test func manySessions() async throws {

@@ -88,4 +88,51 @@ struct MySQLRowMappingTests {
         #expect(try await connection.queryAll(sql) == expected)
         _ = try? await drain(connection.execute("DROP TEMPORARY TABLE \(table)"))
     }
+
+    /// A `TIME` is no time of day, and a date with a zero in it is no day: both
+    /// are shown as the server writes them.
+    @Test func timesAndZeroDatesAreShownAsTheyAre() async throws {
+        let connection = try await MySQLDriverConnection(config: Self.config())
+        defer { Task { await connection.close() } }
+        _ = try await drain(connection.execute("SET SESSION sql_mode = ''"))
+        let table = "row_mapping_" + UUID().uuidString.prefix(8).lowercased()
+        _ = try await drain(connection.execute("CREATE TEMPORARY TABLE \(table) (id INT, t TIME(3), at DATETIME(6), day DATE, e ENUM('b','a'))"))
+        _ = try await drain(connection.execute(
+            "INSERT INTO \(table) VALUES (1, '-100:02:03.25', 0, 0, 'a'), (2, 0, '2024-00-10 01:02:03.5', '2024-00-10', 'b'), "
+                + "(3, '838:59:59', '2024-01-02 03:04:05.123456', '2024-01-02', NULL)"
+        ))
+        let sql = "SELECT t, at, day, e FROM \(table) ORDER BY id"
+        let shown = try await drain(connection.execute(sql)).map { $0.map(\.displayString) }
+        #expect(shown == [
+            ["-100:02:03.250", "0000-00-00 00:00:00", "0000-00-00", "a"],
+            ["00:00:00", "2024-00-10 01:02:03.500000", "2024-00-10", "b"],
+            ["838:59:59", "2024-01-02T03:04:05.123456", "2024-01-02", nil],
+        ])
+        let sentAsText = try await connection.queryAll(sql).map { $0.map(\.displayString) }
+        #expect(sentAsText == [
+            ["-100:02:03.250", "0000-00-00 00:00:00.000000", "0000-00-00", "a"],
+            ["00:00:00.000", "2024-00-10 01:02:03.500000", "2024-00-10", "b"],
+            ["838:59:59.000", "2024-01-02T03:04:05.123456", "2024-01-02", nil],
+        ])
+    }
+
+    /// As the server writes them, in both protocols: a `Date` rounds the first
+    /// to the year 10000, and a formatter takes the third for a day in the
+    /// Julian calendar.
+    @Test func timesFarFromTodayAreShownAsTheyAre() async throws {
+        let connection = try await MySQLDriverConnection(config: Self.config())
+        defer { Task { await connection.close() } }
+        let table = "row_mapping_" + UUID().uuidString.prefix(8).lowercased()
+        let stored = [
+            "9999-12-31 23:59:59.999999", "2200-01-01 00:00:00.123457", "1500-01-01 00:00:00.000001", "0001-01-01 00:00:00.500000",
+        ]
+        _ = try await drain(connection.execute("CREATE TEMPORARY TABLE \(table) (at DATETIME(6) PRIMARY KEY)"))
+        for text in stored { _ = try await drain(connection.execute("INSERT INTO \(table) VALUES ('\(text)')")) }
+        for text in stored {
+            let value = BerryValue.text(text)
+            let sql = "SELECT at FROM \(table) WHERE at = \(MySQLDialect().literal(value))"
+            #expect(try await drain(connection.execute(sql)) == [[value]])
+            #expect(try await connection.queryAll(sql) == [[value]])
+        }
+    }
 }

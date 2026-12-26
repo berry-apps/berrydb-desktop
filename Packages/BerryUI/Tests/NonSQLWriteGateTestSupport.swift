@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import BerryKeyValueKit
 import Foundation
 
@@ -67,6 +68,10 @@ actor GateTestDataSourceConnection: DataSourceConnection {
 
     private(set) var createdUsers: [CreatedUser] = []
     private(set) var droppedUsers: [String] = []
+    private(set) var newPasswords: [String: String] = [:]
+    private let passwordFailure: (any Error)?
+
+    init(passwordFailure: (any Error)? = nil) { self.passwordFailure = passwordFailure }
 
     /// The writes as the commands a confirmation shows for them; a change
     /// set is not `Equatable`.
@@ -101,6 +106,11 @@ actor GateTestDataSourceConnection: DataSourceConnection {
         droppedUsers.append(username)
     }
 
+    func changePassword(of username: String, to password: String) async throws {
+        if let passwordFailure { throw passwordFailure }
+        newPasswords[username] = password
+    }
+
     nonisolated func cancelCurrentQuery() {}
     nonisolated var introspector: any DataSourceIntrospector { NoCollectionsIntrospector() }
     func ping() async -> Bool { true }
@@ -112,9 +122,12 @@ actor GateTestKeyValueConnection: KeyValueConnection {
     nonisolated let id = UUID()
     private(set) var writes: [KeyValueChangeSet] = []
     private let failure: KeyValueWriteError?
+    /// How the connection ends before the answer to a write.
+    private let loss: KeyValueConnectionError?
 
-    init(failure: KeyValueWriteError? = nil) {
+    init(failure: KeyValueWriteError? = nil, loss: KeyValueConnectionError? = nil) {
         self.failure = failure
+        self.loss = loss
     }
 
     func selectDatabase(_ index: Int) async throws {}
@@ -123,15 +136,18 @@ actor GateTestKeyValueConnection: KeyValueConnection {
         return KeyValueScanPage(entries: [], nextCursor: nil)
     }
 
-    func get(_ key: String) async throws -> KeyValueValue {
-        return .none
+    func page(_ key: KeyValueBytes, after next: String?) async throws -> KeyValuePage {
+        KeyValuePage(value: .none)
     }
 
-    func ttl(_ key: String) async throws -> TimeInterval? { nil }
+    func ttl(_ key: KeyValueBytes) async throws -> TimeInterval? { nil }
+    func memoryUsage(of keys: [KeyValueBytes]) async throws -> [Int?] { keys.map { _ in nil } }
+    func openChannel(database: Int, timeLimit: Duration?) async throws -> any KeyValueChannel { throw KeyValueConnectionError.lost }
 
     func write(_ change: KeyValueChangeSet) async throws {
         if let failure { throw failure }
         writes.append(change)
+        if let loss { throw loss }
     }
 
     nonisolated func cancelCurrentQuery() {}
@@ -143,18 +159,21 @@ enum GateTestSessions {
     static let connectionName = "orders-db"
 
     static func dataSource(
-        _ connection: any DataSourceConnection, isProduction: Bool, kind: DataSourceKind = .document
+        _ connection: any DataSourceConnection, isProduction: Bool = false, protection: ConnectionProtection? = nil,
+        kind: DataSourceKind = .document
     ) -> DataSourceSession {
         DataSourceSession(
-            profileID: nil, isProduction: isProduction, connection: connection, kind: kind,
+            profileID: nil, isProduction: isProduction, protection: protection, connection: connection, kind: kind,
             capabilities: DataSourceCapabilities(write: true, userManagement: true),
             driverDisplayName: "MongoDB", displayName: connectionName
         )
     }
 
-    static func keyValue(_ connection: GateTestKeyValueConnection, isProduction: Bool) -> KeyValueSession {
+    static func keyValue(
+        _ connection: GateTestKeyValueConnection, isProduction: Bool = false, protection: ConnectionProtection? = nil
+    ) -> KeyValueSession {
         KeyValueSession(
-            profileID: nil, isProduction: isProduction, connection: connection,
+            profileID: nil, isProduction: isProduction, protection: protection, connection: connection,
             capabilities: KeyValueCapabilities(write: true, ttl: true),
             driverDisplayName: "Redis", displayName: connectionName, database: 0
         )

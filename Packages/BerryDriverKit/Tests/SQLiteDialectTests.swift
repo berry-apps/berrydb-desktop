@@ -28,6 +28,16 @@ struct SQLiteDialectTests {
         #expect(dialect.literal(.text(#"x\"#)) == #"'x\'"#)
     }
 
+    /// The mark is a character that the text does not have.
+    @Test func aStatementHoldsNoNUL() {
+        #expect(dialect.stringLiteral("a\0'b") == "replace('a\u{E000}''b', char(57344), char(0))")
+        #expect(dialect.stringLiteral("\u{E000}\0") == "replace('\u{E000}\u{E001}', char(57345), char(0))")
+    }
+
+    @Test func infinityIsANumber() {
+        #expect(dialect.literal(.double(.infinity)) == "9e999" && dialect.literal(.double(-.infinity)) == "-9e999")
+    }
+
     @Test func timestampLiteralKeepsMicroseconds() {
         let date = Date(timeIntervalSince1970: 1_700_000_000.123456)
         #expect(dialect.literal(.timestamp(date, hasTimezone: true)) == "'2023-11-14 22:13:20.123456'")

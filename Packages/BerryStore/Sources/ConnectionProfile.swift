@@ -9,8 +9,16 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var driverID: String
     public var name: String
     public var groupName: String?
- /// Environment label: "production" triggers a stricter DangerGuard.
+    /// The environment label, read and written through `environment`:
+    /// "production", "staging", "development", or the colour of the custom
+    /// label `environmentName` names. Only "production" was ever written
+    /// before the other labels existed.
     public var envColor: String?
+    public var environmentName: String?
+    /// A `WriteConfirmation`, or nil while none was chosen.
+    public var writeConfirmation: String?
+    /// See `ConnectionProtection.isReadOnly`.
+    public var isReadOnly = false
     public var sortOrder: Int
 
     // SQLite
@@ -50,6 +58,9 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     /// The application name sent to MongoDB, `appName` in a connection
     /// string.
     public var mongoAppName: String?
+    /// The database that holds the MongoDB account, `authSource` in a
+    /// connection string. Nil takes `database`, else "admin".
+    public var mongoAuthDatabase: String?
 
  /// Elasticsearch auth mode: `true` = API key
     /// (Keychain `.elasticsearchAPIKey`), `false` = Basic (`username`/the
@@ -97,6 +108,7 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         mongoReplicaSet: String? = nil,
         mongoAuthMechanism: String? = nil,
         mongoAppName: String? = nil,
+        mongoAuthDatabase: String? = nil,
         elasticsearchAPIKeyEnabled: Bool = false,
         sshEnabled: Bool = false,
         sshHost: String? = nil,
@@ -126,6 +138,7 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         self.mongoReplicaSet = mongoReplicaSet
         self.mongoAuthMechanism = mongoAuthMechanism
         self.mongoAppName = mongoAppName
+        self.mongoAuthDatabase = mongoAuthDatabase
         self.elasticsearchAPIKeyEnabled = elasticsearchAPIKeyEnabled
         self.sshEnabled = sshEnabled
         self.sshHost = sshHost
@@ -138,6 +151,43 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     }
 
     public var driver: DriverID? { DriverID(rawValue: driverID) }
+
+    /// Nil also for a stored value that is none of the known ones.
+    public var environment: EnvironmentLabel? {
+        get {
+            switch envColor {
+            case "production": return .production
+            case "staging": return .staging
+            case "development": return .development
+            default:
+                guard let color = envColor.flatMap(EnvironmentLabel.Color.init(rawValue:)),
+                      let name = environmentName.flatMap(EnvironmentLabel.customName) else { return nil }
+                return .custom(name: name, color: color)
+            }
+        }
+        set {
+            environmentName = nil
+            switch newValue {
+            case .production: envColor = "production"
+            case .staging: envColor = "staging"
+            case .development: envColor = "development"
+            case .custom(let name, let color):
+                envColor = color.rawValue
+                environmentName = name
+            case nil: envColor = nil
+            }
+        }
+    }
+
+    /// A stored level this build does not know counts as the strictest one.
+    public var protection: ConnectionProtection {
+        ConnectionProtection(
+            label: environment, confirmation: writeConfirmation.map { WriteConfirmation(rawValue: $0) ?? .everyWrite },
+            isReadOnly: isReadOnly
+        )
+    }
+
+    public var isProduction: Bool { protection.isProduction }
 
     /// Assemble the runtime config — secrets are passed separately from the
  /// Keychain, in RAM.
@@ -201,7 +251,9 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
             mongoReplicaSet: driver == .mongodb ? mongoReplicaSet : nil,
             mongoAuthMechanism: driver == .mongodb ? mongoAuthMechanism : nil,
             mongoAppName: driver == .mongodb ? mongoAppName : nil,
-            elasticsearchAPIKey: (driver == .elasticsearch && elasticsearchAPIKeyEnabled) ? elasticsearchAPIKey : nil
+            mongoAuthDatabase: driver == .mongodb ? mongoAuthDatabase : nil,
+            elasticsearchAPIKey: (driver == .elasticsearch && elasticsearchAPIKeyEnabled) ? elasticsearchAPIKey : nil,
+            isReadOnly: isReadOnly
         )
     }
 }

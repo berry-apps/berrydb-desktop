@@ -55,18 +55,7 @@ struct BerryDBApp: App {
             WorkspaceCommands(checkForUpdates: appStoreAwareCheckForUpdates)
         }
 
-        // Settings (⌘,): keyboard shortcuts, the query editors, and the MCP projects coding
-        // agents reach through the berrydb-mcp helper.
-        Settings {
-            TabView {
-                ShortcutSettingsView()
-                    .tabItem { Label(L("Shortcuts"), systemImage: "keyboard") }
-                EditorSettingsView()
-                    .tabItem { Label(L("Editor"), systemImage: "curlybraces") }
-                MCPProjectsSettingsView()
-                    .tabItem { Label(L("AI Agents"), systemImage: "terminal") }
-            }
-        }
+        Settings { SettingsWindowView() }
 
         // Opens from the Help menu, the Window menu and the About sheet, never
         // by itself: not in place of the workspace window that a launch for
@@ -76,6 +65,14 @@ struct BerryDBApp: App {
         }
         // Wide enough for the 80 columns license texts are set in.
         .defaultSize(width: 900, height: 600)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+
+        // Opens from the Query menu, never by itself.
+        Window(L("Saved Plans"), id: SavedPlansView.windowID) {
+            SavedPlansView()
+        }
+        .defaultSize(width: 1_100, height: 640)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
 
@@ -146,6 +143,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // applicationWillTerminate.
             ClientPasswordFile.removeFilesLeftByEarlierRuns()
         }
+
+        // macOS hands over what it recorded about a crash only to a listener
+        // that is running. Nothing leaves the app.
+        CrashReports.shared.start()
 
         // Binding the socket blocks, so it runs off the main thread. A
         // failure, such as another instance of the app already serving the
@@ -232,17 +233,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = String(localized: "Move BerryDB to Applications")
+        alert.messageText = L("Move BerryDB to Applications")
         alert.informativeText = switch location {
         case .diskImage:
-            String(localized: """
+            L("""
                 BerryDB is running from the disk image it was downloaded in. \
                 Ejecting that image quits the app immediately, without saving.
 
                 Quit BerryDB, drag it into Applications in the Finder, and open it from there.
                 """)
         case .translocated:
-            String(localized: """
+            L("""
                 macOS is running BerryDB from a temporary read-only copy, which \
                 happens the first time a downloaded app is opened outside \
                 Applications. That copy can disappear at any time.
@@ -250,15 +251,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Quit BerryDB, drag it into Applications in the Finder, and open it from there.
                 """)
         default:
-            String(localized: """
+            L("""
                 BerryDB is running from a volume that can be detached while it \
                 is open. If that happens the app quits immediately, without saving.
 
                 Quit BerryDB, drag it into Applications in the Finder, and open it from there.
                 """)
         }
-        alert.addButton(withTitle: String(localized: "Show in Finder"))
-        alert.addButton(withTitle: String(localized: "Continue Anyway"))
+        alert.addButton(withTitle: L("Show in Finder"))
+        alert.addButton(withTitle: L("Continue Anyway"))
 
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         openInstalledCopyOrShowInFinder(bundleURL)
@@ -362,6 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // on its way to the store. Outside the bound above: it is a local
             // write of a few rows, and giving up on it would lose them.
             await AIPanelController.waitForTurnSaves()
+            await AppRestart.openIfRequested()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
