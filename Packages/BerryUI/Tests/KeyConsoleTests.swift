@@ -301,6 +301,27 @@ struct KeyConsoleTests {
         #expect(server.sent == sent, "not even MULTI was sent")
     }
 
+    /// After an answer that does not say where the connection is.
+    @Test func whatWasApprovedDoesNotRunWhereTheDatabaseIsNotKnown() async {
+        let console = makeConsole(GateTestPrompter(.approve))
+        server.answer("SELECT 3", .status("SOON"))
+        await run("SELECT 3\nFLUSHDB", in: console)
+        #expect(server.sent == ["SELECT 3"])
+        #expect(console.state.prompt == "DB ?>")
+        #expect(console.entries.last?.outcome == .failed(
+            L("Not run: the line was meant for \("DB 3>") and the console is at \("DB ?>").")
+        ))
+    }
+
+    /// No answer of the server was needed to know it.
+    @Test(arguments: ["abc", "-1", "1.5"])
+    func selectOfNoNumberIsSaidBeforeAnythingRuns(_ name: String) async {
+        let console = makeConsole()
+        await run("GET k\nSELECT \(name)\nSET k v", in: console)
+        #expect(console.problem == L("SELECT takes the number of a database, and “\(name)” is none. Nothing was run."))
+        #expect(server.sent.isEmpty)
+    }
+
     /// The server can close the connection while nobody types.
     @Test func afterALostConnectionTheNextOneIsOnTheNamedDatabase() async {
         let prompter = GateTestPrompter(.approve)
@@ -339,7 +360,7 @@ struct KeyConsoleTests {
         server.keepDatabases(2)
         server.fail("GET k", KeyValueConnectionError.lost)
         await run("GET k", in: console)
-        for line in ["GET k", "SELECT 7", "SELECT abc"] {
+        for line in ["GET k", "SELECT 7"] {
             await run(line, in: console)
             #expect(server.opened == [0], "\(line)")
             #expect(console.state.prompt == "DB 3>", "\(line)")
@@ -647,7 +668,7 @@ struct KeyConsoleStateTests {
         let state = waiting("SET k v", "SELECT 99")
         #expect(state.obstacle(to: command(line)) != nil)
         #expect(throws: KeyConsoleModel.Refusal.self) { _ = try state.steps(for: [command(line)]) }
-        for other in ["GET k", "SELECT 3", "DISCARD", "EXEC"] {
+        for other in ["GET k", "SELECT 3", "DISCARD", "EXEC", "AUTH ann x", "WATCH k", "UNWATCH", "CLIENT SETNAME me"] {
             #expect(state.obstacle(to: command(other)) == nil, "\(other)")
         }
         #expect(waiting("SET k v").obstacle(to: command(line)) == nil)

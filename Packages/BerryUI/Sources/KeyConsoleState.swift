@@ -57,7 +57,8 @@ struct KeyConsoleState: Equatable {
         let name = command.info?.name ?? ""
         guard name != "SELECT", name != "DISCARD", command.operation.effect != .read else { return nil }
         if let unknown { return unknown }
-        guard queuedDatabase != nil, name != "EXEC" else { return nil }
+        // AUTH, WATCH and their like do the same on every database.
+        guard queuedDatabase != nil, command.changesData else { return nil }
         return L("SELECT waits for EXEC, and only then the server says whether it takes the number. If it does not, the commands behind it run on database \(database). Choose the database before MULTI.")
     }
 
@@ -195,6 +196,10 @@ extension KeyConsoleState {
         var planned = self
         var steps: [KeyCommandStep] = []
         for command in commands {
+            if command.info?.name == "SELECT", command.arguments.count == 2, command.selectedDatabase == nil {
+                let name = command.arguments[1].display
+                throw KeyConsoleModel.Refusal(message: L("SELECT takes the number of a database, and “\(name)” is none. Nothing was run."))
+            }
             if let obstacle = planned.obstacle(to: command) { throw KeyConsoleModel.Refusal(message: obstacle) }
             let waiting: [KeyValueCommand]? = planned.isTransactionKnown ? planned.queued ?? [] : nil
             steps.append(KeyCommandStep(command: command, prompt: planned.prompt, waiting: waiting))
