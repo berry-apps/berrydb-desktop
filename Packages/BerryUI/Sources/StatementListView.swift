@@ -42,7 +42,7 @@ struct StatementListView: View {
                 footer
             }
         }
-        .onAppear { if model.reading == nil { model.reload() } }
+        .onAppear { model.loadIfNeeded() }
     }
 
     // MARK: Around the list

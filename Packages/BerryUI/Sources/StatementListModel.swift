@@ -105,6 +105,11 @@ final class StatementListModel {
         }
     }
 
+    /// For a tab that comes to the front, also while its first read runs.
+    func loadIfNeeded() {
+        if reading == nil, loading == nil { reload() }
+    }
+
     @ObservationIgnored private var isOutdated = false
 
     /// The server sorts, since the first statements by another column can be

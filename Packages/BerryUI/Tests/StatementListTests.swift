@@ -136,6 +136,17 @@ struct StatementListTests {
         #expect(model.listing?.request.order == .average)
     }
 
+    @Test func aTabShownAgainDuringItsFirstReadReadsOnce() async {
+        let record = Record()
+        let model = record.model()
+        model.loadIfNeeded()
+        record.onLoad = { model.loadIfNeeded() }
+        await model.waitForLoad()
+        model.loadIfNeeded()
+        await model.waitForLoad()
+        #expect(record.asked == ["total down 100"])
+    }
+
     @Test func aFailedReadKeepsTheListAndSaysWhy() async {
         let record = Record()
         let model = await loaded(record)
