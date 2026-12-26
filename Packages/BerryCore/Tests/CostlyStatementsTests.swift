@@ -164,7 +164,8 @@ struct CostlyStatementsTests {
     @Test(arguments: [(true, ["4", "1", "3", "2"]), (false, ["2", "1", "3", "4"])])
     func aListThatChangedWhileItWasSortedIsPutInOrder(isAscending: Bool, expected: [String]) async throws {
         let runs = [("1", 8), ("2", 9), ("3", 8), ("4", 7)]
-        let script = ScriptedRecord(.success([["state": .text("recording")]]), .success(runs.map { id, count in
+        let isRecording: [[String: BerryValue]] = [["state": .text("recording")]]
+        let script = ScriptedRecord(.success(isRecording), .success(isRecording), .success(runs.map { id, count in
             ["id": .text(id), "statement": .text("SELECT \(id)"), "runs": .int(Int64(count))]
         }))
         guard case .listing(let listing) = try await Self.read(.mysql, script, order: .runs, isAscending: isAscending) else {
