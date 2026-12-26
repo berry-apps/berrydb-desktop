@@ -17,7 +17,10 @@ struct PlannedServer: Equatable {
 
     /// `known` is the database of the plan's key.
     init(_ config: ConnectionConfig, known: String?) {
-        (driver, file, host, port) = (config.driver, config.filePath, config.host, config.port)
+        (driver, host, port) = (config.driver, config.host, config.port)
+        // The bookmark that is kept from the first connection on can spell
+        // the path of the same file in another way, as /private/var for /var.
+        file = config.filePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
         let named = config.database.flatMap { $0.isEmpty ? nil : $0 }
         // PostgreSQL takes the name of the user where none is given
         // (https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-DBNAME).

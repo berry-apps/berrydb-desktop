@@ -454,6 +454,21 @@ struct DiagramSchemaTests {
         #expect(through(22) != server(.postgres, database: "shop"))
     }
 
+    /// The path of a file can be spelled in two ways.
+    @Test func aPlanKnowsItsFileByEveryPath() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-plan-file-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (file, link) = (folder.appendingPathComponent("shop.sqlite"), folder.appendingPathComponent("link.sqlite"))
+        for url in [file, folder.appendingPathComponent("other.sqlite")] {
+            #expect(FileManager.default.createFile(atPath: url.path, contents: nil))
+        }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        func server(_ path: String) -> PlannedServer { PlannedServer(.sqlite(path: path), known: nil) }
+        #expect(server(file.path) == server(link.path))
+        #expect(server(file.path) != server(folder.appendingPathComponent("other.sqlite").path))
+    }
+
     /// The plan goes on after a lost connection, and what it removes is looked
     /// at once more.
     @Test func whatIsRemovedIsConfirmedAgainAfterConnecting() async throws {
