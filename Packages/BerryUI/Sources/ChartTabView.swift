@@ -428,7 +428,8 @@ struct ResultChartCard: View {
     /// (seen on macOS 27.3).
     static func lineStyles(of chart: ResultChart) -> [StrokeStyle] {
         dashes.prefix(max(1, chart.series.count)).enumerated().map { series, dash in
-            StrokeStyle(lineWidth: series == chart.unjoinedSeries ? 0 : 2, dash: dash)
+            let width: CGFloat = series == chart.unjoinedSeries ? 0 : 2
+            return StrokeStyle(lineWidth: width, dash: dash)
         }
     }
 

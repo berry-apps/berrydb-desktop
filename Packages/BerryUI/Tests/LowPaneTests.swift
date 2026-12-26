@@ -24,11 +24,11 @@ struct LowPaneTests {
     func theDesignerNeedsNoMoreThanTheLowestPane(isBlocked: Bool) async throws {
         let draft = TableDesignerPictures.draft(isBlocked: isBlocked)
         let size = CGSize(width: 320, height: 190)
-        let designer = VStack(spacing: 0) {
+        let pane = VStack(spacing: 0) {
             TableDesignerPictures().designer(draft)
             ViewSnapshot.Marker().frame(height: 1)
         }
-        let below = try await markedFrame(in: designer, size: size)
+        let below = try await markedFrame(in: pane, size: size)
         #expect(below.minY >= -0.5, "what follows the designer is at \(below)")
     }
 
