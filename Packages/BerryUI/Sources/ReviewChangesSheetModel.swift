@@ -61,7 +61,7 @@ final class ReviewChangesSheetModel: Identifiable {
         self.keepsPart = keepsPart
         self.run = run
 
-        var warnings = alterationWarnings(for: statements)
+        var warnings = alterationWarnings(for: statements, driver: session.config.driver)
         if SessionStateTracker.shared.state(for: session.id).hasOpenTransaction {
             let transactions = session.dialect.transactions
             // The banner's words for a transaction that stays open would read

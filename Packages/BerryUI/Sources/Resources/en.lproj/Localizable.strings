@@ -2251,6 +2251,7 @@
 "Moving a table to another schema isn't supported here." = "Moving a table to another schema isn't supported here.";
 "Renaming a table isn't offered on libSQL: it isn't certain that the foreign keys and views of other tables would follow." = "Renaming a table isn't offered on libSQL: it isn't certain that the foreign keys and views of other tables would follow.";
 "Views, routines and applications may still use the old name of the table. They are not changed here." = "Views, routines and applications may still use the old name of the table. They are not changed here.";
+"Rights that were granted on the table itself stay with its old name. Grant them again under the new name, or users lose access that they have now." = "Rights that were granted on the table itself stay with its old name. Grant them again under the new name, or users lose access that they have now.";
 "The open tab of table \"%@\" has unsaved changes. Save or discard them before the table gets another name." = "The open tab of table \"%@\" has unsaved changes. Save or discard them before the table gets another name.";
 "Design another new table, to create both together" = "Design another new table, to create both together";
 "Together with: %@" = "Together with: %@";

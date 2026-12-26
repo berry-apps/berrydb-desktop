@@ -86,6 +86,17 @@ struct AlterationReviewTests {
         #expect(alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.dataLoss(column: "a")])]).isEmpty)
     }
 
+    @Test func rightsStayWithTheOldNameOnMySQL() throws {
+        let renamed = [PlannedStatement(sql: "x", risks: [.tableRenamed])]
+        let vietnamese = alterationWarnings(for: renamed, driver: .mysql, bundle: try bundle("vi"))
+        #expect(vietnamese.count == 2)
+        #expect(Set(vietnamese).isDisjoint(with: alterationWarnings(for: renamed, driver: .mysql, bundle: try bundle("en"))))
+        for driver in [DriverID.postgres, .sqlserver, .sqlite] {
+            #expect(alterationWarnings(for: renamed, driver: driver).count == 1)
+        }
+        #expect(alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.indexRebuild])], driver: .mysql).count == 1)
+    }
+
     /// A unique index that goes with the column is named beside the tick and
     /// in the review, with what the table accepts without it.
     @Test func whatGoesWithAColumnIsSaid() throws {

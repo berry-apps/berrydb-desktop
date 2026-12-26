@@ -177,7 +177,10 @@ func unsavedGridMessage(_ table: String, bundle: Bundle = berryModuleBundle) -> 
 
 /// The warnings that do not hold back a schema change, each once however many
 /// statements it applies to. What a removed column takes with it comes first.
-func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = berryModuleBundle) -> [String] {
+/// `driver` is the engine they run on, for what only some of them do.
+func alterationWarnings(
+    for statements: [PlannedStatement], driver: DriverID? = nil, bundle: Bundle = berryModuleBundle
+) -> [String] {
     let risks = statements.reduce(into: Set<ChangeRisk>()) { $0.formUnion($1.risks) }
     let uses = risks.compactMap { risk -> RemovedColumnUses? in
         if case .columnUsed(let found) = risk { found } else { nil }
@@ -209,6 +212,15 @@ func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = ber
             localized: "Views, routines and applications may still use the old name of the table. They are not changed here.",
             bundle: bundle
         ))
+        // MySQL and MariaDB keep them by the name of the table
+        // (https://dev.mysql.com/doc/refman/8.4/en/rename-table.html,
+        // https://mariadb.com/kb/en/rename-table/).
+        if driver == .mysql {
+            warnings.append(String(
+                localized: "Rights that were granted on the table itself stay with its old name. Grant them again under the new name, or users lose access that they have now.",
+                bundle: bundle
+            ))
+        }
     }
     if risks.contains(.foreignKeyGap) {
         warnings.append(String(
