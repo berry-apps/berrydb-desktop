@@ -156,7 +156,7 @@ struct GraphExplorerView: View {
                 systemImage: "sidebar.left",
                 description: Text(L("Pick a table to see its dependencies."))
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsWhereLow()
         }
     }
 
