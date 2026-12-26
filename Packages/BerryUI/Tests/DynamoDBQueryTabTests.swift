@@ -157,9 +157,11 @@ struct DynamoDBQueryTabTests {
             filter.attribute = "a"
             filter.text = "b"
             state.form.filters = [filter]
+            state.form.isScan = true
             state.run(on: fixture.session)
             #expect(state.pendingScan != nil)
-            state.form.limit = state.form.limit
+            let same = state.form
+            state.form = same
             #expect(state.pendingScan != nil, "nothing changed")
             change(state)
             #expect(state.pendingScan == nil)
@@ -414,15 +416,44 @@ struct DynamoDBItemEditorTests {
         #expect(await fixture.requests().count == 2)
     }
 
-    @Test func anItemThatIsGoneSaysSo() async throws {
-        let (fixture, editor) = try await opened(Fixture.item(1), then: [])
+    /// The row can come from an index that holds only the keys, and a
+    /// deletion compared with those would take whatever else is there.
+    @Test func anItemThatWasNotReadWholeIsNotDeleted() async throws {
+        let row = Fixture.item(1)
+        let stored = Fixture.item(1, ["note": .string("old")])
+        let (fixture, editor) = try await opened(row, then: [
+            Fixture.refusal("AccessDeniedException"), Fixture.page([], read: 0), Fixture.page([stored], read: 1),
+        ])
+        #expect(await editor.delete(on: fixture.session) == nil)
+        for problem in [DynamoDBItemEditor.Problem.server("refused"), .gone] {
+            await editor.reread(on: fixture.session)
+            #expect(editor.problem == problem)
+            #expect(!editor.isReading && !editor.isWhole)
+            #expect(await editor.delete(on: fixture.session) == nil)
+        }
+        #expect(await fixture.requests().allSatisfy { !$0.operation.writes })
+
         await editor.reread(on: fixture.session)
-        #expect(editor.problem == .gone)
-        #expect(!editor.isReading)
+        #expect(editor.isWhole)
+        #expect(await editor.delete(on: fixture.session) == .deleted)
+        let sent = try #require(await fixture.requests().last)
+        #expect(Set((sent.body["ExpressionAttributeNames"] as? [String: String] ?? [:]).values) == ["customer", "note"])
+    }
+
+    /// A save compares what it changes, also with a row that lacks it.
+    @Test func anItemThatWasNotReadWholeIsSavedUnderACondition() async throws {
+        let (fixture, editor) = try await opened(Fixture.item(1), then: [Fixture.refusal("AccessDeniedException")])
+        await editor.reread(on: fixture.session)
+        editor.text = DynamoDBJSON.text(of: Fixture.item(1, ["note": .string("new")]))
+        #expect(await editor.save(on: fixture.session) != nil)
+        let sent = try #require(await fixture.requests().last)
+        #expect((sent.body["ConditionExpression"] as? String)?.contains("attribute_not_exists") == true)
     }
 
     @Test func aDeletedItemLeavesItsRow() async throws {
-        let (fixture, editor) = try await opened(Fixture.item(1, ["note": .string("old")]), then: [])
+        let item = Fixture.item(1, ["note": .string("old")])
+        let (fixture, editor) = try await opened(item, then: [Fixture.page([item], read: 1)])
+        await editor.reread(on: fixture.session)
         let change = try #require(await editor.delete(on: fixture.session))
         #expect(change == .deleted)
         let sent = try #require(await fixture.requests().last)

@@ -78,7 +78,7 @@ struct DynamoDBItemSheet: View {
                     if !editor.isNew {
                         Button(L("Delete Item…"), role: .destructive) { finish { await editor.delete(on: session) } }
                             .startsWrite()
-                            .disabled(editor.isBusy || editor.isDirty)
+                            .disabled(editor.isBusy || editor.isDirty || !editor.isWhole)
                         Button(L("Read Again")) { if editor.isDirty { asksToReread = true } else { reread() } }
                             .disabled(editor.isBusy)
                     }

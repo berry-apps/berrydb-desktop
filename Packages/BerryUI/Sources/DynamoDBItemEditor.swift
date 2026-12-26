@@ -40,6 +40,9 @@ final class DynamoDBItemEditor: Identifiable {
     var text: String { didSet { if text != oldValue { size = nil } } }
     /// The item as it was last read. A write is compared with it.
     private(set) var original: DynamoDBItem?
+    /// Whether `original` is the whole item and not only what the row held. A
+    /// deletion compared with less could take attributes nobody saw.
+    private(set) var isWhole = false
     private(set) var isBusy = false
     /// While the item is read, which replaces the text, and before the first
     /// time.
@@ -103,6 +106,7 @@ final class DynamoDBItemEditor: Identifiable {
                 return nil
             }
             self.original = item
+            self.isWhole = true
             self.text = DynamoDBJSON.text(of: item, first: self.keys.keyAttributeNames(index: nil))
             self.initialText = self.text
             return nil
@@ -130,7 +134,7 @@ final class DynamoDBItemEditor: Identifiable {
     }
 
     func delete(on session: Session) async -> Change? {
-        guard let original, !isBusy else { return nil }
+        guard let original, isWhole, !isBusy else { return nil }
         return await work {
             let request = try DynamoDBItemChange.delete(original, keys: self.keys)
             return try await self.write(request, on: session) ? .deleted : nil
