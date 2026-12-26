@@ -236,7 +236,8 @@ struct SandboxedWebRendererTests {
 
     @Test func watchdogRecyclesWebViewAndQueueContinues() async throws {
         let page = try Page(Self.probePage)
-        let renderer = renderer(page, timeout: .seconds(2))
+        // Long enough for a web view to start on a busy computer, twice.
+        let renderer = renderer(page, timeout: .seconds(10))
         _ = try await evaluate("return 'loaded'", in: renderer)
         weak var stuck: WKWebView?
         stuck = renderer.webView

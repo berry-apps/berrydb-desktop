@@ -51,7 +51,9 @@ struct HTTPRequestEffectTests {
 
     @Test("Both requests share one time limit")
     func timeLimitIsShared() async throws {
-        let request = self.request(timeLimit: 60)
+        // Longer than a task ever waits for its turn on a busy computer: no
+        // second request is sent once the time is used up.
+        let request = self.request(timeLimit: 3_600)
         let limits = OSAllocatedUnfairLock<[TimeInterval]>(initialState: [])
 
         await #expect(throws: DriverError.self) {
@@ -63,9 +65,9 @@ struct HTTPRequestEffectTests {
         }
 
         let sent = limits.withLock { $0 }
-        #expect(sent.count == 2)
-        #expect(sent[0] == 60)
-        #expect(sent[1] <= 59.95)
+        try #require(sent.count == 2)
+        #expect(sent[0] == 3_600)
+        #expect(sent[1] <= 3_599.95)
     }
 
     @Test("A request whose time is used up is not sent again")

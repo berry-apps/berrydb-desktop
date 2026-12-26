@@ -19,15 +19,16 @@
 # skip.
 # shellcheck disable=SC2034
 ui_tests='BerryUITests\.'
+# The call whose tests print too little for its output to show their progress.
+window_tests='BerryUITests\.WindowFitTests'
 
 # Calls the function $1 once for each part, with the options that choose it.
 each_ui_part() {
     local first='BerryUITests\.[A-C]' second='BerryUITests\.[DE]' third='BerryUITests\.[F-L]' fourth='BerryUITests\.[M-R]'
-    local windows='BerryUITests\.WindowFitTests'
     "$1" --filter "$first"
     "$1" --filter "$second"
     "$1" --filter "$third"
     "$1" --filter "$fourth"
-    "$1" --filter "$ui_tests" --skip "$first" --skip "$second" --skip "$third" --skip "$fourth" --skip "$windows"
-    "$1" --filter "$windows"
+    "$1" --filter "$ui_tests" --skip "$first" --skip "$second" --skip "$third" --skip "$fourth" --skip "$window_tests"
+    "$1" --filter "$window_tests"
 }
