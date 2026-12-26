@@ -355,6 +355,17 @@ struct StatementTransactionTests {
         #expect(recorded.allSatisfy { $0.sessionID == session.id })
     }
 
+    /// What stands behind a ROLLBACK in one text is not undone by it.
+    @Test func aTextThatUndoesAndChangesSaysNeither() async throws {
+        let session = makeSession(RecordedConnection(matching: .contains), .postgres)
+        let recorded = try await RecordedHistory.statements(of: session) {
+            for sql in ["BEGIN", "ROLLBACK; ALTER TABLE t ADD a int", "BEGIN", "ROLLBACK; SELECT 2"] {
+                for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+            }
+        }
+        #expect(recorded.map(\.transaction) == [.open, nil, .open, .undone])
+    }
+
     /// The server can go on with a statement whose connection is gone, which
     /// one that it refused cannot.
     @Test func aStatementThatLostItsConnectionHasNoKnownEnd() async throws {

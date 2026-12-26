@@ -19,8 +19,8 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
     public var databaseName: String?
     /// The session it ran in.
     public var sessionID: UUID?
-    /// Whether what the statement did was saved. Nil when that was not
-    /// recorded, as in an entry of an earlier version.
+    /// Whether what the statement did was saved. Nil when that is not known,
+    /// as in an entry of an earlier version.
     public var transactionState: TransactionState?
 
     /// Whether nothing says how the statement ended: it was stopped, or its

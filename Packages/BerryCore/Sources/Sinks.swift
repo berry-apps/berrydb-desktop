@@ -36,7 +36,8 @@ public struct ExecutedStatement: Sendable {
     public let rowCount: Int?
     public let errorMessage: String?
     /// As it was when the statement had ended. Nil for one that did not run
-    /// to its end on the session's own connection. Beside a failure it is
+    /// to its end on the session's own connection, and for a text that undid
+    /// something and also changes the schema. Beside a failure it is
     /// `open` when the connection was lost, so that nothing says whether the
     /// server went on.
     public let transaction: Transaction?
@@ -65,8 +66,9 @@ public struct ExecutedStatement: Sendable {
 public protocol QueryHistorySink: Sendable {
     func record(_ statement: ExecutedStatement)
     /// The transaction left open by statements of the session was saved, or
-    /// something in it was undone. What a ROLLBACK TO undid is not told
-    /// apart, so all of it counts as undone then.
+    /// something in it was undone. After a ROLLBACK TO it is still open
+    /// (`SessionStateTracker.state(for:)`), and which of its statements that
+    /// undid is not told.
     func transactionEnded(sessionID: UUID, isSaved: Bool)
 }
 

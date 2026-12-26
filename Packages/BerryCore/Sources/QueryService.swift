@@ -367,7 +367,8 @@ public enum QueryService {
                     if isUndone || before.isOpen && (!isOpen || isSavedByServer) {
                         historySink?.transactionEnded(sessionID: sessionID, isSaved: !isUndone)
                     }
-                    if isUndone { return .undone }
+                    // A change behind the ROLLBACK is not undone by it.
+                    if isUndone { return SchemaStatement.changes(in: sql, driver: driver).isEmpty ? .undone : nil }
                     return isOpen && !isSavedByServer ? .open : .saved
                 }
 

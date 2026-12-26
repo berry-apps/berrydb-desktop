@@ -2115,6 +2115,18 @@ public final class BerryStore: Sendable {
         }
     }
 
+    /// Records that a part of the open transaction of a session was undone.
+    /// Which of its statements that were is not known, also once the rest of
+    /// it is saved.
+    public func leaveTransactionUnsettled(sessionID: UUID) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE query_history INDEXED BY query_history_open SET transactionState = NULL
+                WHERE sessionID = ? AND transactionState = 'open' AND status != 'failed'
+                """, arguments: [sessionID])
+        }
+    }
+
     /// How long before a period a statement is looked for whose end is not
     /// known (`QueryHistoryEntry.hasUnknownEnd`). The server goes on with it
     /// until it notices that nobody waits, and an index of a large table can

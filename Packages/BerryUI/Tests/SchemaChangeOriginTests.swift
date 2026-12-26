@@ -532,6 +532,29 @@ struct StatementOriginStoreTests {
         #expect(try store.history(for: .profile(profileID)).reversed().map(\.transactionState) == [.undone, .saved, .saved])
     }
 
+    /// What ran before the savepoint is still in the transaction after a
+    /// ROLLBACK TO, and is saved with it.
+    @Test func aRollbackToASavepointLeavesTheStatementsBeforeItOpen() throws {
+        let session = UUID()
+        let sink = StoreHistorySink(store: store)
+        let tracker = SessionStateTracker.shared
+        defer { tracker.forget(sessionID: session) }
+        func run(_ sql: String, endsSaved isSaved: Bool? = nil) {
+            tracker.recordSucceeded(sql, sessionID: session, driver: .postgres)
+            if let isSaved { sink.transactionEnded(sessionID: session, isSaved: isSaved) }
+        }
+        run("BEGIN")
+        try record("before", at: 1, session: session, .open)
+        run("ROLLBACK TO s", endsSaved: false)
+        try record("after", at: 2, session: session, .open)
+        run("COMMIT", endsSaved: true)
+        run("BEGIN")
+        try record("undone", at: 3, session: session, .open)
+        run("ROLLBACK", endsSaved: false)
+        let states = try store.history(for: .profile(profileID)).reversed().map(\.transactionState)
+        #expect(states == [nil, .saved, .undone])
+    }
+
     /// The transaction that ends is another one: that of a statement whose
     /// connection was lost is gone with it.
     @Test func aLostStatementKeepsItsUnknownEnd() throws {

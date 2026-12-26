@@ -30,7 +30,13 @@ struct StoreHistorySink: QueryHistorySink {
     }
 
     func transactionEnded(sessionID: UUID, isSaved: Bool) {
-        try? store.endTransaction(sessionID: sessionID, isSaved: isSaved)
+        // After a ROLLBACK TO the transaction goes on with what ran before
+        // the savepoint.
+        if !isSaved, SessionStateTracker.shared.state(for: sessionID).hasOpenTransaction {
+            try? store.leaveTransactionUnsettled(sessionID: sessionID)
+        } else {
+            try? store.endTransaction(sessionID: sessionID, isSaved: isSaved)
+        }
     }
 }
 
