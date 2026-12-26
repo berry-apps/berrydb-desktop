@@ -32,11 +32,27 @@ public struct AccessChangePlanner: Sendable {
         let request = AccessRequest(account: account, place: place, preset: preset, includesLater: includesLater)
         let proposal = dialect.proposal(for: request, basis: basis, scope: scope)
         let after = proposal.edits.reduce(basis) { $0.applying($1) }
-        let result = resolver(after).access(to: place, of: account, grants: after.grants)
+        let resolved = resolver(after)
+        let result = resolved.access(to: place, of: account, grants: after.grants)
+        // The database user of a login is the login itself.
+        let users = resolved.roles(of: account.name).filter { AccessEntry.shownRoles($0.path).isEmpty }.map(\.name)
+        let own = after.grants.filter { grant in
+            guard grant.kind == .granted, grant.holder == account.name || users.contains(grant.holder) else { return false }
+            if grant.object.isInside(place) || grant.object == place { return true }
+            // MySQL keeps a grant with its wildcards or with them escaped.
+            guard place.level == .database, grant.object.level == .database else { return false }
+            return scope.covers(grant.object.database ?? "", database: place.database ?? "")
+        }
         return AccessChange(
             request: request, proposal: proposal, before: access(to: place), after: result,
-            lacking: hasTables(in: place) ? result.lacking(AccessChange.wanted(preset)) : []
+            lacking: hasTables(in: place) ? result.lacking(AccessChange.wanted(preset)) : [], own: own, members: members
         )
+    }
+
+    /// Who has the rights of the account too, because it is a role for them.
+    /// The login of a database user is not one of them.
+    private var members: [AccountName] {
+        resolver(basis).members(of: account.name).map(\.name).filter { account.name.database == nil || $0.database != nil }
     }
 
     /// Whether there is a table to have access to, as far as it is known:
@@ -63,6 +79,10 @@ public struct AccessChange: Sendable {
     public let after: PlaceAccess
     /// What the account was to be able to do and cannot do to any table here.
     public let lacking: Set<AccessVerb>
+    /// What the account holds itself here afterwards, on routines too.
+    public let own: [AccessGrant]
+    /// The accounts the change reaches with this one.
+    public let members: [AccountName]
 
     public var statements: [String] { proposal.edits.map(\.sql) }
 
@@ -70,7 +90,8 @@ public struct AccessChange: Sendable {
 
     /// Something of the account's own is taken away, or may be.
     public var takesAccess: Bool {
-        !proposal.doubtful.isEmpty || !proposal.replaced.isEmpty || proposal.edits.contains { !$0.takes.isEmpty || !$0.leaves.isEmpty }
+        if !proposal.doubtful.isEmpty || !proposal.replaced.isEmpty || !proposal.takenLater.isEmpty { return true }
+        return proposal.edits.contains { !$0.takes.isEmpty || !$0.leaves.isEmpty }
     }
 
     /// The ways to more than is wanted that are there afterwards, and those

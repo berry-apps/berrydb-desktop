@@ -230,6 +230,26 @@ struct AccessChangeTests {
         ))
     }
 
+    /// Default privileges are taken from the account as well.
+    @Test func takingLaterTablesTakesAccess() {
+        var facts = Self.salesFacts
+        facts.later = [LaterGrant(maker: Self.boss, schema: "sales", holder: Self.app.name, privileges: ["INSERT", "SELECT"])]
+        let change = Self.postgres([], facts: facts).change(.readOnly, in: Self.sales)
+        #expect(change.takesAccess)
+        #expect(change.proposal.takenLater.map(\.privileges) == [["INSERT"]])
+        #expect(change.proposal.keptLater.map(\.privileges) == [["SELECT"]])
+    }
+
+    /// The change of an account that is a role for others is theirs too.
+    @Test func membersOfTheAccountAreNamed() {
+        let member = AccountName("report"), further = AccountName("night")
+        let planner = Self.postgres([AccessGrant(Self.app.name, ["INSERT"], on: Self.orders)], memberships: [
+            RoleMembership(member, in: Self.app.name), RoleMembership(further, in: member),
+        ])
+        #expect(planner.change(.readOnly, in: Self.sales).members == [member, further])
+        #expect(Self.sqlServer(memberships: [Self.appIsUser]).change(.readOnly, in: Self.sales).members.isEmpty)
+    }
+
     // MARK: Who granted it
 
     /// A REVOKE as the owner leaves what another role granted
@@ -425,6 +445,13 @@ struct AccessChangeTests {
         let beside = Self.mysql([writing, narrow]).change(.readWrite, in: place)
         #expect(beside.statements == [#"GRANT SELECT, SHOW VIEW, INSERT, UPDATE, DELETE ON `my\_shop`.* TO \#(Self.annText)"#])
         #expect(beside.proposal.replaced.isEmpty)
+    }
+
+    /// The text of a grant is another one than the name of its database.
+    @Test func mysqlGrantsOfTheDatabaseAreItsOwn() {
+        let grant = AccessGrant(Self.ann.name, ["SELECT"], on: Self.on(#"my\_shop"#), isGrantable: true)
+        let elsewhere = AccessGrant(Self.ann.name, ["SELECT"], on: Self.on(#"my\_other"#), isGrantable: true)
+        #expect(Self.mysql([grant, elsewhere]).change(.readOnly, in: Self.on("my_shop")).own.first == grant)
     }
 
     @Test func anAccountWithAnEmptyHostIsRefused() {

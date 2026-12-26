@@ -366,6 +366,8 @@ private struct PostgresAccessPlan {
             let words = taken.joined(separator: ", "), kind = grant.isForSequences ? "SEQUENCES" : "TABLES"
             proposal.edits.append(AccessEdit("\(defaults(of: grant.maker, in: grant.schema.map { [$0] })) REVOKE \(words) ON \(kind) FROM \(holder)"))
             var rest = grant
+            rest.privileges = taken
+            proposal.takenLater.append(rest)
             rest.privileges = grant.privileges.filter { !taken.contains($0) }
             if !rest.privileges.isEmpty { kept.append(rest) }
         }

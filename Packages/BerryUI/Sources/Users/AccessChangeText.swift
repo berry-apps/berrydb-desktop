@@ -79,8 +79,12 @@ enum AccessChangeText {
             lines.append(Line(ownLoss, .warning))
         }
         lines += administrator(change.after)
+        if change.canApply, !change.members.isEmpty {
+            lines.append(Line(L("It is also a role for others, and the change reaches them: \(shortened(change.members.map(\.text)))"), .warning))
+        }
         lines += changes(change)
         lines += afterwards(change)
+        lines += beside(change)
         lines += later(change, scope: scope)
         if [AccessScope.Product.mariadb, .mysql(matchesWildcards: true), .mysql(matchesWildcards: false)].contains(scope.product),
            change.statements.count > 1 {
@@ -165,6 +169,31 @@ enum AccessChangeText {
         return lines
     }
 
+    /// What the account keeps that is no access to rows by itself and can
+    /// lead to it.
+    private static func beside(_ change: AccessChange) -> [Line] {
+        guard change.request.preset != .readWrite else { return [] }
+        var lines: [Line] = []
+        let routines = change.own.filter { $0.object.level == .routine && $0.privileges.contains("EXECUTE") }.compactMap(\.object.name)
+        if !routines.isEmpty {
+            lines.append(Line(L("It may still run these routines. One that runs with the rights of its owner can reach the rows: \(shortened(routines))"), .warning))
+        }
+        guard change.request.preset == .readOnly else { return lines }
+        let passable = Set(change.own.filter { $0.isGrantable && $0.object.level <= .column }.flatMap(\.privileges)).sorted()
+        if !passable.isEmpty {
+            lines.append(Line(L("It may still give others what it keeps here: \(passable.joined(separator: ", "))"), .warning))
+        }
+        if change.own.contains(where: { $0.object.level == .database && $0.privileges.contains("CREATE") }) {
+            lines.append(Line(L("It may still make schemas in this database, with tables of its own."), .warning))
+        }
+        return lines
+    }
+
+    private static func shortened(_ names: [String]) -> String {
+        let names = Set(names).sorted()
+        return names.prefix(5).joined(separator: ", ") + (names.count > 5 ? ", …" : "")
+    }
+
     /// The accounts that can take back what the reader cannot, or perhaps
     /// cannot. Without a grantor it is the owner's grant.
     private static func whoCanTake(_ kept: [PlaceAccess.Source], _ doubtful: [PlaceAccess.Source] = []) -> [Line] {
@@ -217,6 +246,9 @@ enum AccessChangeText {
             lines.append(Line(L("Not included are the tables that \(names(proposal.uncoveredMakers)) will make, because you may not set the default privileges of that role."), .warning))
         }
         guard change.request.preset != .readWrite else { return lines }
+        for grant in proposal.takenLater {
+            lines.append(Line(L("New tables of “\(grant.maker.text)” no longer come with \(grant.privileges.joined(separator: ", "))")))
+        }
         for grant in proposal.keptLater {
             let words = grant.privileges.filter { word in
                 !gives ? true : grant.isForSequences ? word != "SELECT" : !AccessVerb.verbs(of: word).isSubset(of: change.wanted)

@@ -1523,6 +1523,11 @@
 "Schemas that are made later are not included." = "Không bao gồm schema được tạo sau này.";
 "Not included are the tables that %@ will make, because you may not set the default privileges of that role." = "Không bao gồm các bảng mà %@ sẽ tạo, vì tài khoản đang dùng không được đặt quyền mặc định của vai trò đó.";
 "New tables of “%@” still come with %@" = "Bảng mới của “%@” vẫn kèm theo quyền %@";
+"New tables of “%@” no longer come with %@" = "Bảng mới của “%@” không còn kèm theo quyền %@";
+"It is also a role for others, and the change reaches them: %@" = "Tài khoản này cũng là vai trò của tài khoản khác, nên thay đổi có hiệu lực với cả: %@";
+"It may still run these routines. One that runs with the rights of its owner can reach the rows: %@" = "Tài khoản vẫn có thể chạy các routine sau. Routine chạy bằng quyền của chủ sở hữu có thể truy cập các dòng dữ liệu: %@";
+"It may still give others what it keeps here: %@" = "Tài khoản vẫn có thể cấp cho tài khoản khác những quyền được giữ lại: %@";
+"It may still make schemas in this database, with tables of its own." = "Tài khoản vẫn có thể tạo schema trong cơ sở dữ liệu này, với bảng của riêng nó.";
 "%lld tables or columns" = "%lld bảng hoặc cột";
 "%@ on %@" = "%@ trên %@";
 "What a role may do reaches everybody in it. Only users are changed here." = "Quyền của vai trò áp dụng cho mọi thành viên. Ở đây chỉ đổi quyền của người dùng.";

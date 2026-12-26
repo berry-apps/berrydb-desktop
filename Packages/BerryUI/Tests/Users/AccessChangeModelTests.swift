@@ -35,7 +35,7 @@ struct AccessChangeModelTests {
     /// role.
     private static func planner(
         reader: String = "admin", isGrantable: Bool = true, own: [String] = ["INSERT", "SELECT"], ownGrantor: AccountName? = nil,
-        extra: [AccessGrant] = [], later: [LaterGrant] = [], isOwner: Bool = true
+        extra: [AccessGrant] = [], later: [LaterGrant] = [], isOwner: Bool = true, members: [AccountName] = []
     ) -> AccessChangePlanner {
         let scope = AccessScope(reader: AccountName(reader), database: "shop", everyone: [everyone], product: .postgres(version: 170_000))
         let usage = [schema("public"), schema("sales")].map { AccessGrant(scope.reader, ["USAGE"], on: $0, isGrantable: true) }
@@ -56,8 +56,9 @@ struct AccessChangeModelTests {
             AccessGrant(everyone, ["CONNECT", "TEMPORARY"], on: shop), AccessGrant(app.name, own, on: table("sales", "orders"), grantor: ownGrantor),
             AccessGrant(staff, ["USAGE"], on: schema("sales")), AccessGrant(staff, ["SELECT"], on: table("sales", "customers")),
         ]
+        let memberships = [RoleMembership(app.name, in: staff)] + members.map { RoleMembership($0, in: app.name) }
         let basis = AccessChangeBasis(
-            accounts: [app], memberships: [RoleMembership(app.name, in: staff)], grants: grants + extra,
+            accounts: [app], memberships: memberships, grants: grants + extra,
             active: [app.name, staff, everyone], facts: facts
         )
         return AccessChangePlanner(account: app, scope: scope, basis: basis, dialect: PostgresDialect())
@@ -176,6 +177,29 @@ struct AccessChangeModelTests {
         #expect(said.contains(L("It keeps access, because this stays:")))
         #expect(said.contains { $0.contains(kept) && $0.contains(L("Through the role \("staff")")) })
         #expect(!said.contains(L("Afterwards nothing gives it access to these rows.")))
+    }
+
+    /// What stays and is no access by itself is said, and so is who else the
+    /// change reaches.
+    @Test func whatLeadsToTheRowsIsNamed() async throws {
+        let routine = AccessObject(.routine, database: "shop", schema: "sales", name: "pay_all")
+        let planner = Self.planner(extra: [
+            AccessGrant(Self.app.name, ["EXECUTE"], on: routine), AccessGrant(Self.app.name, ["CREATE"], on: Self.shop),
+            AccessGrant(Self.app.name, ["SELECT"], on: Self.table("sales", "customers"), isGrantable: true),
+        ], members: [AccountName("report")])
+        let model = await prepared(Record(), planner)
+        let runs = L("It may still run these routines. One that runs with the rights of its owner can reach the rows: \("pay_all")")
+        let passesOn = L("It may still give others what it keeps here: \("SELECT")")
+        let makes = L("It may still make schemas in this database, with tables of its own.")
+        model.choose(Self.schema("sales"))
+        let inSchema = try texts(model)
+        #expect(inSchema.contains(runs) && inSchema.contains(passesOn) && !inSchema.contains(makes))
+        #expect(inSchema.contains(L("It is also a role for others, and the change reaches them: \("report")")))
+        model.choose(Self.shop)
+        #expect(try texts(model).contains(makes))
+        model.choose(.noAccess)
+        let none = try texts(model)
+        #expect(none.contains(runs) && !none.contains(passesOn) && !none.contains(makes))
     }
 
     /// Nothing is said to be gone that another role granted, and that role

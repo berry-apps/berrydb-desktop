@@ -134,7 +134,7 @@ public struct LoginPlan: Sendable, Equatable {
             guard case .database(let database) = step.subject else {
                 do {
                     try await TransactionScope.runAccountChange(step.statements.map(\.sql), on: session, authorization: authorization)
-                } catch where session.mayHaveApplied(error) {
+                } catch let error where session.mayHaveApplied(error) {
                     throw Unanswered(error: error)
                 }
                 outcome.done.append(step.subject)

@@ -1523,6 +1523,11 @@
 "Schemas that are made later are not included." = "Schemas that are made later are not included.";
 "Not included are the tables that %@ will make, because you may not set the default privileges of that role." = "Not included are the tables that %@ will make, because you may not set the default privileges of that role.";
 "New tables of “%@” still come with %@" = "New tables of “%@” still come with %@";
+"New tables of “%@” no longer come with %@" = "New tables of “%@” no longer come with %@";
+"It is also a role for others, and the change reaches them: %@" = "It is also a role for others, and the change reaches them: %@";
+"It may still run these routines. One that runs with the rights of its owner can reach the rows: %@" = "It may still run these routines. One that runs with the rights of its owner can reach the rows: %@";
+"It may still give others what it keeps here: %@" = "It may still give others what it keeps here: %@";
+"It may still make schemas in this database, with tables of its own." = "It may still make schemas in this database, with tables of its own.";
 "%lld tables or columns" = "%lld tables or columns";
 "%@ on %@" = "%@ on %@";
 "What a role may do reaches everybody in it. Only users are changed here." = "What a role may do reaches everybody in it. Only users are changed here.";

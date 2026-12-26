@@ -183,6 +183,8 @@ public struct AccessProposal: Sendable {
     public var uncoveredMakers: [AccountName] = []
     /// What the account, its roles or everybody still gets on later tables.
     public var keptLater: [LaterGrant] = []
+    /// What the account itself does not get on later tables any more.
+    public var takenLater: [LaterGrant] = []
 
     public init() {}
 }
