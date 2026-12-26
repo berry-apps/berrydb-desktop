@@ -188,12 +188,13 @@ struct CostlyStatementsTests {
         // SQL Server keeps each text as it was sent.
         (DriverID.sqlserver, "SELECT * FROM o WHERE mail = N'ann@example.com' AND n > 42", "SELECT * FROM o WHERE mail = ? AND n > ?"),
         (.sqlserver, "(@1 int,@2 varchar(8000))SELECT a FROM o WHERE b=@1 AND c=@2", "SELECT a FROM o WHERE b=@1 AND c=@2"),
-        // PostgreSQL takes the values only out of statements it plans.
+        // PostgreSQL does not take the values out of every statement.
+        (.postgres, "SELECT * FROM p WHERE card = 4111111111111111 AND mail = 'ann@example.com'", "SELECT * FROM p WHERE card = ? AND mail = ?"),
         (.postgres, "COMMENT ON TABLE n IS N'the orders'", "COMMENT ON TABLE n IS ?"),
         (.postgres, "ALTER ROLE app PASSWORD 'opensesame'", "ALTER ROLE app PASSWORD ?"),
         (.postgres, "DECLARE c CURSOR FOR SELECT a1 FROM o WHERE card = 4111 AND b > 1_000.5", "DECLARE c CURSOR FOR SELECT a1 FROM o WHERE card = ? AND b > ?"),
         (.postgres, "CALL pay($1, 42)", "CALL pay($1, ?)"),
-        (.postgres, "SELECT a::numeric(10,2) FROM o WHERE b = $1 LIMIT $2", "SELECT a::numeric(10,2) FROM o WHERE b = $1 LIMIT $2"),
+        (.postgres, "SELECT a::numeric(10,2) FROM o WHERE b = $1 LIMIT $2", "SELECT a::numeric(?,?) FROM o WHERE b = $1 LIMIT $2"),
         // MySQL puts a space on both sides of every token.
         (.mysql, "SELECT COUNT ( * ) , `a` . `b` FROM `s` . `a` WHERE `b` IN (...)", "SELECT COUNT(*), `a`.`b` FROM `s`.`a` WHERE `b` IN (...)"),
         (.mysql, "SELECT `a` FROM `t` WHERE `b` = ? ;", "SELECT `a` FROM `t` WHERE `b` = ?;"),

@@ -52,6 +52,42 @@ struct PlanValueMaskTests {
         #expect(PlanValueMask.mask(document(sent))?.rows == [[.text(clean)]])
     }
 
+    // MARK: PostgreSQL
+
+    @Test(arguments: PostgresPlanFixture.servers)
+    func aPlanOfPostgreSQLKeepsItsSteps(server: String) throws {
+        for statement in PostgresPlanWorkload.statements {
+            let fixture = try PostgresPlanFixture(statement.name, server)
+            for document in [fixture.estimated, fixture.measured] {
+                let plan = PostgresPlanFixture.raw(document)
+                let before = try PostgresPlanReader.graph(of: plan).steps
+                let after = try PostgresPlanReader.graph(of: try masked(plan)).steps
+                #expect(after.map(Self.withoutTexts) == before.map(Self.withoutTexts), "\(statement.name)")
+            }
+        }
+    }
+
+    private static func withoutTexts(_ step: PlanStep) -> PlanStep {
+        var step = step
+        (step.condition, step.attributes) = (nil, [])
+        return step
+    }
+
+    @Test(arguments: [
+        (#"{"Filter": "((p.card = '4111'::bigint) AND (p.mail = 'O''Hara'::text))"}"#, #"{"Filter": "((p.card = ?::bigint) AND (p.mail = ?::text))"}"#),
+        (#"{"Output": ["p.\"Full Name\"", "(p.price * 1.5)"], "Plan Rows": 5}"#, #"{"Output": ["p.\"Full Name\"", "(p.price * ?)"], "Plan Rows": 5}"#),
+        // What the server put for a value, and names of steps.
+        (#"{"Index Cond": "((o.id = $1) AND (o.a > (InitPlan 1).col1))"}"#, #"{"Index Cond": "((o.id = $1) AND (o.a > (InitPlan 1).col1))"}"#),
+        (#"{"Filter": "(NOT (ANY (o.id = (hashed SubPlan 2).col1)))"}"#, #"{"Filter": "(NOT (ANY (o.id = (hashed SubPlan 2).col1)))"}"#),
+        (#"{"Relation Name": "o'2024", "Subplan Name": "InitPlan 1 (returns $0)"}"#, #"{"Relation Name": "o'2024", "Subplan Name": "InitPlan 1 (returns $0)"}"#),
+        (#"{"Settings": {"work_mem": "256kB"}, "Filter": "(a = 1)"}"#, #"{"Settings": {"work_mem": "256kB"}, "Filter": "(a = ?)"}"#),
+        // A member that is not known.
+        (#"{"New Member": ["(a = E'x\\\\y')"]}"#, #"{"New Member": ["(a = ?)"]}"#),
+    ])
+    func aConditionOfPostgreSQLIsMasked(sent: String, clean: String) {
+        #expect(PlanValueMask.mask(PostgresPlanFixture.raw(sent))?.rows == [[.json(clean)]])
+    }
+
     // MARK: SQL Server
 
     @Test func aPlanOfSQLServerKeepsItsSteps() throws {
@@ -89,11 +125,5 @@ struct PlanValueMaskTests {
     @Test func whatIsNoDocumentIsNotTakenForMasked() {
         #expect(PlanValueMask.mask(document("-> Filter: (t.a = 5)")) == nil)
         #expect(PlanValueMask.mask(document(#"{"attached_condition": "(t.a = 5)""#)) == nil)
-    }
-
-    /// PostgreSQL plans the text with its placeholders.
-    @Test func aPlanOfPostgreSQLStaysAsItIs() {
-        let plan = RawPlan(format: .postgresJSON, columns: [ColumnMeta(name: "QUERY PLAN", declaredType: "")], rows: [[.json(#"[{"Plan": {}}]"#)]])
-        #expect(PlanValueMask.mask(plan) == plan)
     }
 }

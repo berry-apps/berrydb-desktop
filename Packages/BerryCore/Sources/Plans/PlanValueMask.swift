@@ -7,7 +7,7 @@ import Foundation
 /// number of a LIMIT or TOP goes too, and then nothing is said about whether a
 /// read stops early.
 ///
-/// MySQL and SQL Server write conditions as SQL, with names and values in one
+/// The servers write conditions as SQL, with names and values in one
 /// text, and that text is read by the lexer. What a member or an attribute
 /// means that is not known here is taken for such a text.
 enum PlanValueMask {
@@ -22,14 +22,15 @@ enum PlanValueMask {
                 guard let text = masked.rows[row][extra].displayString else { continue }
                 masked.rows[row][extra] = .text(ListedStatementText.planTextWithoutValues(text, driver: .mysql))
             }
-        case .mysqlJSON:
+        case .mysqlJSON, .postgresJSON:
+            let isPostgres = plan.format == .postgresJSON
             guard let text = document(of: plan), let json = try? OrderedJSON(plan) else { return nil }
-            guard let clean = mask(json, text) else { return nil }
-            masked.rows = [[.text(clean)]]
+            guard let clean = mask(json, text, driver: isPostgres ? .postgres : .mysql) else { return nil }
+            let cell: BerryValue = isPostgres ? .json(clean) : .text(clean)
+            masked.rows = [[cell]]
         case .sqlServerShowplanXML:
             guard let text = document(of: plan), let clean = maskShowplan(text) else { return nil }
             masked.rows = [[.text(clean)]]
-        case .postgresJSON: break
         default: return nil
         }
         return masked
@@ -40,17 +41,20 @@ enum PlanValueMask {
         return plan.rows[0][0].displayString
     }
 
-    // MARK: MySQL
+    // MARK: JSON
 
-    /// Members whose text is a name, a number or a heading of the server.
+    /// Members whose text is a name, a number or a heading of the server, on
+    /// MySQL and behind them on PostgreSQL.
     private static let plainMembers: Set<String> = [
         "table_name", "alias", "schema_name", "index_name", "key", "possible_keys", "used_key_parts", "used_columns", "key_columns",
         "partitions", "key_length", "filtered", "data_read_per_join", "json_schema_version", "heading",
+        "Relation Name", "Schema", "Alias", "Index Name", "CTE Name", "Subplan Name", "Tuplestore Name", "Function Name",
+        "Table Function Name", "Custom Plan Provider", "Conflict Arbiter Indexes",
     ]
-    /// Numbers that stand in the statement.
+    /// Numbers of MySQL that stand in the statement.
     private static let limits: Set<String> = ["limit", "limit_offset", "per_chunk_limit"]
 
-    private static func mask(_ json: OrderedJSON, _ text: String) -> String? {
+    private static func mask(_ json: OrderedJSON, _ text: String, driver: DriverID) -> String? {
         let bytes = Array(text.utf8)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
@@ -67,9 +71,11 @@ enum PlanValueMask {
                 open.append((name, part.next))
                 continue
             case .number where limits.contains(name): new = "?"
+            // PostgreSQL lists the changed settings of the connection that plans.
+            case .string where open.last?.name == "Settings": continue
             case .string where !plainMembers.contains(name) && !name.hasSuffix("cost"):
                 let old = json.text(of: index)
-                new = masked(old, inMember: name)
+                new = masked(old, inMember: name, driver: driver)
                 if new == old { continue }
             default: continue
             }
@@ -82,12 +88,12 @@ enum PlanValueMask {
         return String(decoding: clean, as: UTF8.self)
     }
 
-    private static func masked(_ text: String, inMember name: String) -> String {
-        // Nothing says how the server writes the bounds of a range that are
+    private static func masked(_ text: String, inMember name: String, driver: DriverID) -> String {
+        // Nothing says how MySQL writes the bounds of a range that are
         // texts, so they are not told from names.
         if name == "ranges" { return "?" }
         guard name == "operation", let range = text.range(of: " over (") else {
-            return ListedStatementText.planTextWithoutValues(text, driver: .mysql)
+            return ListedStatementText.planTextWithoutValues(text, driver: driver)
         }
         return ListedStatementText.planTextWithoutValues(String(text[..<range.lowerBound]), driver: .mysql) + " over (?)"
     }

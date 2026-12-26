@@ -235,11 +235,14 @@ public struct CostlyStatementReader: Sendable {
 
 /// The text of a statement as a server lists it.
 enum ListedStatementText {
-    /// `text` with a `?` for each value that is still in it. PostgreSQL and
-    /// MySQL put placeholders in themselves, except that PostgreSQL keeps
-    /// statements such as CREATE ROLE as they were sent. SQL Server keeps each
-    /// text as it was sent. `quotesAreNames` says what `"a"` is, where the
-    /// lexer takes it for a name.
+    /// `text` with a `?` for each value that is still in it. MySQL puts
+    /// placeholders in itself. PostgreSQL does so too, but keeps statements
+    /// such as CREATE ROLE as they were sent, and any other one whose entry it
+    /// dropped while it ran
+    /// (https://www.postgresql.org/docs/current/pgstatstatements.html), and
+    /// nothing in the text says so. SQL Server keeps each text as it was sent.
+    /// `quotesAreNames` says what `"a"` is, where the lexer takes it for a
+    /// name.
     static func withoutValues(_ text: String, driver: DriverID, quotesAreNames: Bool = true) -> String {
         let read = SQLLexer.lex(text, driver: driver)
         let tokens = read.statements.flatMap(\.tokens)
@@ -248,14 +251,8 @@ enum ListedStatementText {
             index = end + 1
             start = tokens[end].range.upperBound
         }
-        var hasNumbers = driver == .sqlserver
-        if driver == .postgres {
-            let first = tokens.first(where: { $0.kind != .punctuation("(") })
-            let lead = first?.text(in: text).uppercased() ?? ""
-            hasNumbers = !ServerActivityMonitor.plannedLeads.contains(lead)
-        }
         let clean = masked(
-            text, tokens, from: index, after: start, quotesAreNames: quotesAreNames, hasNumbers: hasNumbers,
+            text, tokens, from: index, after: start, quotesAreNames: quotesAreNames, hasNumbers: driver != .mysql,
             reference: driver == .postgres ? "$" : nil, isDigest: driver == .mysql
         )
         return SQLSecretRedactor.redact(clean.trimmingCharacters(in: .whitespacesAndNewlines), driver: driver)
@@ -277,9 +274,11 @@ enum ListedStatementText {
             return [.word, .number, .string].contains(tokens[index].kind)
         }
         guard !isInDoubt, !read.hazards.contains(.unterminated) else { return "?" }
+        var reference: Unicode.Scalar?
+        if driver == .postgres { reference = "$" } else if isNumbered { reference = "#" }
         return masked(
-            text, tokens, from: 0, after: text.startIndex, quotesAreNames: false, hasNumbers: true, reference: isNumbered ? "#" : nil,
-            isDigest: false
+            text, tokens, from: 0, after: text.startIndex, quotesAreNames: driver == .postgres, hasNumbers: true,
+            reference: reference, isDigest: false
         )
     }
 
@@ -297,7 +296,7 @@ enum ListedStatementText {
             var end: Int?
             if isText {
                 end = index
-            } else if !isReference(index, in: tokens, reference) {
+            } else if !isReference(index, in: tokens, of: text, reference) {
                 end = endOfValue(at: index, in: tokens, of: text, hasNumbers: hasNumbers)
             }
             if !isDigest || !isTight(token, after: clean, in: text) { clean += gap(start..<token.range.lowerBound, in: text) }
@@ -309,10 +308,15 @@ enum ListedStatementText {
         return clean + gap(start..<text.endIndex, in: text)
     }
 
-    /// Whether the token at `index` is the `1` of `$1`.
-    private static func isReference(_ index: Int, in tokens: [SQLToken], _ reference: Unicode.Scalar?) -> Bool {
-        guard let reference, isJoined(index, in: tokens) else { return false }
-        return tokens[index - 1].kind == .punctuation(reference)
+    /// Whether the token at `index` is the `1` of `$1`, or of `(InitPlan 1)`,
+    /// by which a plan of PostgreSQL names another step.
+    private static func isReference(
+        _ index: Int, in tokens: [SQLToken], of text: String, _ reference: Unicode.Scalar?
+    ) -> Bool {
+        guard let reference, index > 0 else { return false }
+        let last = tokens[index - 1]
+        if reference == "$", last.kind == .word { return ["InitPlan", "SubPlan"].contains(last.text(in: text)) }
+        return last.kind == .punctuation(reference) && isJoined(index, in: tokens)
     }
 
     /// What stands between two tokens, without comments: any word in one can be

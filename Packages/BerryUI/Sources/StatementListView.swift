@@ -290,13 +290,13 @@ struct StatementListView: View {
                 Button(L("Back to the Statements"), systemImage: "chevron.backward") { model.closePlan() }.controlSize(.small)
                 HStack(spacing: BerryTheme.Space.xs) {
                     PlanActions(
-                        plan: plan.result, buffer: plan.buffer, showsOriginal: $model.showsOriginalPlan, leavesOutValues: driver != .postgres
+                        plan: plan.result, buffer: plan.buffer, showsOriginal: $model.showsOriginalPlan, leavesOutValues: true
                     )
                 }
             }
             StatementLine(text: plan.statement.text)
             Text(note).font(.caption).foregroundStyle(.secondary)
-            if plan.result.reading != nil, driver != .postgres {
+            if plan.result.reading != nil {
                 Text(L("Such a plan can hold values from other people's statements. BerryDB shows “?” for those it finds."))
                     .font(.caption).foregroundStyle(.secondary)
             }
