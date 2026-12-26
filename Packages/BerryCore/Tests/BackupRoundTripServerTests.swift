@@ -388,6 +388,51 @@ struct BackupRoundTripServerTests {
         }
     }
 
+    /// The person who backs up and the one who restores work in other time
+    /// zones, and in autumn an hour comes twice.
+    @Test(arguments: TestServer.mysqlFamily, [true, false])
+    func mysqlTimestampsKeepTheirMoment(server: TestServer, onOwnConnection: Bool) async throws {
+        let columns = "id int NOT NULL PRIMARY KEY, at timestamp(3) NULL, since timestamp NOT NULL DEFAULT '2020-07-01 10:00:00', wall datetime"
+        let moments = [
+            "(1, '2026-01-15 10:00:00.250', '2026-07-15 10:00:00', '2026-07-15 10:00:00')",
+            "(2, '2026-10-25 00:30:00', '2026-10-25 01:30:00', '2026-10-25 02:30:00')",
+            "(3, '0000-00-00 00:00:00', '0000-00-00 00:00:00', NULL)", "(4, NULL, '1970-01-01 00:00:01', NULL)",
+        ]
+        try await BackupRoundTrip.run(
+            .mysql, server, setup: [
+                "SET SESSION sql_mode = '', time_zone = '+00:00'", "CREATE TABLE moments (\(columns))",
+                "INSERT INTO moments VALUES " + moments.joined(separator: ", "),
+            ],
+            copy: { source, target in
+                // Without its tables of time zones a server knows offsets only.
+                let isUnknown = try await BackupRoundTrip.rows("SELECT CONVERT_TZ('2026-07-01', 'UTC', 'Europe/Berlin') IS NULL", on: source)
+                let zone = isUnknown == [[.int(0)]] ? "Europe/Berlin" : "+07:00"
+                _ = try await BackupRoundTrip.rows("SET SESSION time_zone = '\(zone)'", on: source)
+                _ = try await BackupRoundTrip.rows("SET SESSION time_zone = '-05:00'", on: target)
+                guard onOwnConnection else { return try await BackupRoundTrip.backUpAndRestore(nil, from: source, into: target) }
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-zone-\(UUID().uuidString).sql")
+                defer { try? FileManager.default.removeItem(at: file) }
+                try await BackupService.backUp(source, to: file)
+                let report = try await SQLScriptRunner.run(file, on: target, options: .restore(on: target))
+                #expect(report.isComplete, "\(report)")
+                return try String(contentsOf: file, encoding: .utf8)
+            }
+        ) { trip in
+            // A row with the default of the column.
+            try await trip.source("INSERT INTO moments (id) VALUES (5)")
+            try await trip.target("INSERT INTO moments (id) VALUES (5)")
+            try await trip.expectSameRows([
+                "SELECT id, UNIX_TIMESTAMP(at), UNIX_TIMESTAMP(since), CAST(wall AS CHAR) FROM moments ORDER BY id",
+            ])
+            #expect(trip.text.contains("2026-10-25 00:30:00") && trip.text.contains("2026-10-25 01:30:00"))
+            // Each session is still in its own.
+            #expect(try await trip.target("SELECT @@SESSION.time_zone") == [[.text("-05:00")]])
+            #expect(try await trip.restoreUntilFailure() == 1)
+            #expect(try await trip.target("SELECT @@SESSION.time_zone") == [[.text("-05:00")]])
+            #expect(try await trip.source("SELECT @@SESSION.time_zone") != [[.text("+00:00")]])
+        }
+    }
+
     /// Read as version 1.2.2 wrote it, which marks no end of a body.
     @Test(arguments: TestServer.mysqlFamily)
     func aMySQLBackupOfAnEarlierVersionComesBack(server: TestServer) async throws {

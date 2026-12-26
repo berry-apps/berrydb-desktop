@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import BerryDriverMySQL
@@ -15,10 +16,51 @@ struct MySQLSchemaDumpTests {
         for ansiQuotes in [true, false] {
             let opening = MySQLIntrospector.opening(ansiQuotes: ansiQuotes)
             #expect(opening.first?.contains("@@SESSION") == true)
-            #expect(!opening.dropFirst().contains { $0.contains("@@SESSION") })
         }
-        #expect(MySQLIntrospector.opening(ansiQuotes: false, skipsKeyChecks: false, setsMode: false) == [])
-        #expect(MySQLIntrospector.opening(ansiQuotes: false, setsMode: false).last == "SET SESSION foreign_key_checks = 0")
+        #expect(MySQLIntrospector.opening(ansiQuotes: false, skipsKeyChecks: false, setsMode: false, setsZone: false) == [])
+        let keysOnly = MySQLIntrospector.opening(ansiQuotes: false, setsMode: false, setsZone: false)
+        #expect(keysOnly.last == "SET SESSION foreign_key_checks = 0")
+        #expect(!MySQLIntrospector.closing(of: keysOnly).contains { $0.contains("time_zone") })
+    }
+
+    /// The old value is kept before the new one is set, and is put back.
+    @Test func theTimeZoneIsKeptAndPutBack() throws {
+        let opening = MySQLIntrospector.opening(ansiQuotes: false)
+        let kept = try #require(opening.firstIndex(of: "SET @berry_time_zone = @@SESSION.time_zone"))
+        let set = try #require(opening.firstIndex(of: "SET SESSION time_zone = '+00:00'"))
+        #expect(kept < set)
+        let closing = MySQLIntrospector.closing(of: opening)
+        // Forgotten after that, or a later file without one would get it.
+        #expect(closing.prefix(2) == ["SET SESSION time_zone = @berry_time_zone", "SET @berry_time_zone = NULL"])
+        #expect(closing.last == MySQLIntrospector.closing(of: []).last)
+    }
+
+    @Test func anExportNamesTheTimeZoneOfItsValues() {
+        for (session, system, set) in [("+07:00", "UTC", "+07:00"), ("Europe/Berlin", "UTC", "Europe/Berlin"), ("SYSTEM", "UTC", "+00:00")] {
+            let lines = MySQLIntrospector.zoneLines(session: session, system: system)
+            #expect(lines.opening.last == "SET SESSION time_zone = '\(set)';")
+            #expect(lines.closing.first == "SET SESSION time_zone = @berry_time_zone;")
+            // What an import goes by when it stops.
+            #expect(lines.opening.first?.hasPrefix("SET @berry_foreign_key_checks = ") == true)
+            #expect(lines.closing.last == "SET SESSION foreign_key_checks = @berry_foreign_key_checks;")
+        }
+        let unknown = MySQLIntrospector.zoneLines(session: "SYSTEM", system: "CST")
+        #expect(unknown.opening.allSatisfy { $0.hasPrefix("-- ") && $0.contains("CST") } && unknown.closing.isEmpty)
+    }
+
+    /// A zero date is no time, and what is in a comment is no default.
+    @Test(arguments: [
+        ("`at` timestamp NOT NULL DEFAULT '2020-01-01 10:00:00'", "2020-01-01 10:00:00"),
+        ("`a``b` timestamp(3) NULL DEFAULT '2020-01-01 10:00:00.250' ON UPDATE CURRENT_TIMESTAMP(3)", "2020-01-01 10:00:00.250"),
+        ("\"at\" timestamp NOT NULL DEFAULT '1970-01-01 00:00:01' COMMENT 'since'", "1970-01-01 00:00:01"),
+        ("`at` timestamp NOT NULL DEFAULT '0000-00-00 00:00:00'", nil), ("`at` timestamp NULL DEFAULT CURRENT_TIMESTAMP", nil),
+        ("`at` datetime DEFAULT '2020-01-01 10:00:00'", nil), ("`at` timestamp NULL COMMENT 'was DEFAULT ''2020-01-01'''", nil),
+        ("`timestamp` varchar(20) DEFAULT '2020-01-01 10:00:00'", nil),
+    ] as [(String, String?)])
+    func theDefaultsThatDependOnTheTimeZone(column: String, expected: String?) {
+        let sql = "CREATE TABLE `t` (\n  `id` int NOT NULL,\n  \(column)\n) ENGINE=InnoDB"
+        let found = MySQLIntrospector.zonedDefaults(in: sql).map { (sql as NSString).substring(with: $0) }
+        #expect(found == [expected].compactMap { $0 })
     }
 
     @Test(arguments: [

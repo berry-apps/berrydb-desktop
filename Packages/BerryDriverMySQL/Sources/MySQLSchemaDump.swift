@@ -23,6 +23,7 @@ extension MySQLIntrospector: SchemaDumping {
         let parents = try await foreignKeyParents(of: chosen, in: schema)
         let needs = Dictionary(grouping: parents.filter { $0.schema == schema }, by: \.table.spelledOut)
             .mapValues { Set($0.map(\.parent.spelledOut)) }
+        let isUTC = try await sessionZone() == Self.utc
         var dump = SchemaDump()
 
         var views: [(name: String, sql: String)] = []
@@ -38,7 +39,8 @@ extension MySQLIntrospector: SchemaDumping {
             case .table where !known.contains(object.name.spelledOut):
                 dump.leftOut.append(.init(kind: "table", name: object.name, reason: .notFound))
             case .table:
-                let sql = try await ddl(of: object)
+                let printed = try await ddl(of: object)
+                let sql = try await isUTC ? printed : withDefaultsInUTC(printed)
                 dump.beforeRows.append(.init(
                     kind: "TABLE", name: object.name, statements: [forBackup ? sql : Self.withoutNextNumber(sql)]
                 ))
@@ -50,7 +52,7 @@ extension MySQLIntrospector: SchemaDumping {
         // A sequence stays ahead of the table that takes its values from it.
         dump.beforeRows = dump.beforeRows.filter { $0.kind == "SEQUENCE" }
             + DependencyOrder.sorted(dump.beforeRows.filter { $0.kind == "TABLE" }, by: \.name.spelledOut, needs: needs)
-        dump.rows = try await rows(of: DependencyOrder.sorted(tables, by: \.spelledOut, needs: needs), in: schema)
+        dump.rows = try await rows(of: DependencyOrder.sorted(tables, by: \.spelledOut, needs: needs), in: schema, isUTC: isUTC)
         let missing = parents.filter { $0.schema != schema || !chosen.contains($0.parent.spelledOut) }
             .map { (name: $0.schema == schema ? $0.parent : "\($0.schema).\($0.parent)", table: $0.table) }
         dump.leftOut += missing.map { .init(kind: "table", name: $0.name, reason: .needs($0.table)) }
@@ -66,9 +68,10 @@ extension MySQLIntrospector: SchemaDumping {
         }
         dump.opening = Self.opening(
             ansiQuotes: ansiQuotes, skipsKeyChecks: forBackup || !isEachParentThere,
-            setsMode: forBackup || ansiQuotes || dump.beforeRows.contains { $0.statements.contains(where: Self.dependsOnMode) }
+            setsMode: forBackup || ansiQuotes || dump.beforeRows.contains { $0.statements.contains(where: Self.dependsOnMode) },
+            setsZone: forBackup || dump.beforeRows.contains { $0.statements.contains { !Self.zonedDefaults(in: $0).isEmpty } }
         )
-        dump.closing = dump.opening.isEmpty ? [] : Self.closing
+        dump.closing = dump.opening.isEmpty ? [] : Self.closing(of: dump.opening)
 
         // A view can call a function and read another view; a trigger comes
         // last, so that nothing the restore does fires it.
@@ -81,7 +84,33 @@ extension MySQLIntrospector: SchemaDumping {
 
     public func insertRules(for table: TableRef) async throws -> TableInsertRules {
         let schema = try await currentSchema(of: [SchemaObject(kind: .table, name: table.name, database: table.database)])
-        return try await rows(of: [table.name], in: schema).first?.rules ?? TableInsertRules()
+        var rules = try await rows(of: [table.name], in: schema, isUTC: true).first?.rules ?? TableInsertRules()
+        let timestamps = try await connection.queryAll(
+            """
+            SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = \(MySQLStringLiteral.render(schema))
+              AND TABLE_NAME = \(MySQLStringLiteral.render(table.name)) AND DATA_TYPE = 'timestamp'
+            """
+        ).first?.integer(0)
+        guard let timestamps, timestamps > 0 else { return rules }
+        let zones = try await connection.queryAll("SELECT @@SESSION.time_zone, @@system_time_zone").first
+        (rules.opening, rules.closing) = Self.zoneLines(session: zones?.text(0) ?? "", system: zones?.text(1) ?? "")
+        return rules
+    }
+
+    /// An export has the TIMESTAMP values of a table as the session that
+    /// reads them gets them, so it names the time zone of that session.
+    /// `system` is only an abbreviation such as `CST`, which no server takes
+    /// and which stands for several time zones, so there a comment has to do.
+    static func zoneLines(session: String, system: String) -> (opening: [String], closing: [String]) {
+        var zone: String? = session
+        if session == "SYSTEM" { zone = ["UTC", "GMT"].contains(system) ? utc : nil }
+        guard let zone, !zone.isEmpty else {
+            let name = system.isEmpty ? "unknown" : String(system.prefix(64).filter { !$0.isNewline })
+            return (["-- TIMESTAMP values are in the time zone of the server they come from: \(name)."], [])
+        }
+        // As in a backup, so that an import that stops puts them back, too.
+        let opening = [saving, savingZone, "SET SESSION time_zone = \(MySQLStringLiteral.render(zone))"]
+        return (opening.map { $0 + ";" }, closing(of: opening).map { $0 + ";" })
     }
 
     /// The number of an AUTO_INCREMENT column is part of the table's
@@ -108,11 +137,20 @@ extension MySQLIntrospector: SchemaDumping {
     /// and not changed, and without the modes that refuse a date such as
     /// '0000-00-00', which the source may hold.
     /// SHOW CREATE quotes names the way of the reading session's mode.
-    static func opening(ansiQuotes: Bool, skipsKeyChecks: Bool = true, setsMode: Bool = true) -> [String] {
+    ///
+    /// A TIMESTAMP is converted from the time zone of the session when it is
+    /// written and to it when it is read
+    /// (https://dev.mysql.com/doc/refman/8.4/en/datetime.html), so the file
+    /// has these values, and the defaults of such columns, in UTC. A server
+    /// needs no table of time zones for an offset.
+    static func opening(
+        ansiQuotes: Bool, skipsKeyChecks: Bool = true, setsMode: Bool = true, setsZone: Bool = true
+    ) -> [String] {
         let mode = "NO_AUTO_VALUE_ON_ZERO,STRICT_ALL_TABLES,ALLOW_INVALID_DATES" + (ansiQuotes ? ",ANSI_QUOTES" : "")
         var settings: [String] = []
         if skipsKeyChecks { settings.append("SET SESSION foreign_key_checks = 0") }
         if setsMode { settings.append("SET SESSION sql_mode = '\(mode)'") }
+        if setsZone { settings += [savingZone, "SET SESSION time_zone = '\(utc)'"] }
         return settings.isEmpty ? [] : [saving] + settings
     }
 
@@ -135,11 +173,62 @@ extension MySQLIntrospector: SchemaDumping {
     private static let saving =
         "SET @berry_foreign_key_checks = @@SESSION.foreign_key_checks, @berry_sql_mode = @@SESSION.sql_mode"
 
-    public var restoreSettings: SchemaDump.SessionSettings? { .init(saving: Self.saving, puttingBack: Self.closing) }
+    static let utc = "+00:00"
+    /// Apart from `saving`, by which a restore knows a file of an earlier
+    /// version, too.
+    private static let savingZone = "SET @berry_time_zone = @@SESSION.time_zone"
+    /// The variable outlives the file. One of an earlier version keeps no time
+    /// zone, and must not get that of the file before it when it is cut off.
+    private static let forgettingZone = "SET @berry_time_zone = NULL"
 
-    static let closing = [
-        "SET SESSION sql_mode = @berry_sql_mode", "SET SESSION foreign_key_checks = @berry_foreign_key_checks",
-    ]
+    public var restoreSettings: SchemaDump.SessionSettings? {
+        let zone = ["SET SESSION time_zone = COALESCE(@berry_time_zone, @@SESSION.time_zone)", Self.forgettingZone]
+        return .init(saving: Self.saving, puttingBack: zone + Self.closing(of: []))
+    }
+
+    /// The last one ends a file of an earlier version, too, see
+    /// `RestoredSettings`.
+    static func closing(of opening: [String]) -> [String] {
+        let zone = opening.contains(savingZone) ? ["SET SESSION time_zone = @berry_time_zone", forgettingZone] : []
+        return zone + ["SET SESSION sql_mode = @berry_sql_mode", "SET SESSION foreign_key_checks = @berry_foreign_key_checks"]
+    }
+
+    private func sessionZone() async throws -> String? {
+        try await connection.queryAll("SELECT @@SESSION.time_zone").first?.text(0)
+    }
+
+    /// The defaults of the TIMESTAMP columns in a CREATE TABLE that name a
+    /// time, which the server prints in the time zone of the session. A zero
+    /// date is the same in each.
+    static func zonedDefaults(in sql: String) -> [NSRange] {
+        zonedDefault.matches(in: sql, range: NSRange(sql.startIndex..., in: sql)).map { $0.range(at: 1) }
+    }
+
+    private static let zonedDefault = try! NSRegularExpression(
+        pattern: #"^ +(?:`(?:[^`]|``)+`|"(?:[^"]|"")+") timestamp\b[^'\n]* DEFAULT '([1-9][^']+)'"#, options: .anchorsMatchLines
+    )
+
+    /// A CREATE TABLE as a session in UTC prints it.
+    private func withDefaultsInUTC(_ sql: String) async throws -> String {
+        let text = NSMutableString(string: sql)
+        for range in Self.zonedDefaults(in: sql).reversed() {
+            let literal = text.substring(with: range)
+            let converted = try await connection.queryAll("SELECT \(Self.inUTC("'\(literal)'"))").first?.text(0)
+            // An offset has no part of a second, so the fraction is the same.
+            if let converted { text.replaceCharacters(in: range, with: String(converted.prefix(19) + literal.dropFirst(19))) }
+        }
+        return text as String
+    }
+
+    /// A TIMESTAMP as text in UTC, whatever the time zone of the session is.
+    /// `UNIX_TIMESTAMP` gives what a column stores without a conversion, so
+    /// the hour that comes twice in autumn stays two
+    /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_unix-timestamp).
+    /// It is 0 only for a zero date.
+    private static func inUTC(_ timestamp: String) -> String {
+        "IF(UNIX_TIMESTAMP(\(timestamp)) = 0, CAST(\(timestamp) AS CHAR), "
+            + "CAST('1970-01-01 00:00:00' + INTERVAL UNIX_TIMESTAMP(\(timestamp)) SECOND AS CHAR))"
+    }
 
     private func usesANSIQuotes() async throws -> Bool {
         try await connection.queryAll("SELECT @@SESSION.sql_mode").first?.text(0)?.contains("ANSI_QUOTES") ?? false
@@ -208,14 +297,16 @@ extension MySQLIntrospector: SchemaDumping {
     /// and a year as their bytes on the wire, and no `Date` holds the date
     /// '0000-00-00'
     /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-types.html).
-    private static func selected(_ column: String, type: String) -> String {
+    private static func selected(_ column: String, type: String, isUTC: Bool) -> String {
         switch type {
+        case "timestamp" where !isUTC: "\(inUTC(column)) AS \(column)"
         case "date", "datetime", "timestamp", "time", "year": "CAST(\(column) AS CHAR) AS \(column)"
         default: column
         }
     }
 
-    private func rows(of tables: [String], in schema: String) async throws -> [SchemaDump.Rows] {
+    /// `isUTC` is whether the session that runs the queries is in UTC.
+    private func rows(of tables: [String], in schema: String, isUTC: Bool) async throws -> [SchemaDump.Rows] {
         guard !tables.isEmpty else { return [] }
         let dialect = MySQLDialect()
         // `SELECT *` leaves out an invisible column
@@ -234,7 +325,9 @@ extension MySQLIntrospector: SchemaDumping {
             if row.integer(2) == 1 {
                 generated[table.spelledOut, default: []].insert(column)
             } else {
-                written[table.spelledOut, default: []].append(Self.selected(dialect.quoteIdentifier(column), type: row.text(3) ?? ""))
+                written[table.spelledOut, default: []].append(
+                    Self.selected(dialect.quoteIdentifier(column), type: row.text(3) ?? "", isUTC: isUTC)
+                )
             }
         }
         return tables.compactMap { table in

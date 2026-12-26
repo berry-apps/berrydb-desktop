@@ -54,13 +54,21 @@ public struct TableInsertRules: Sendable, Equatable {
     public var identity: Identity
     /// The column `identity` is about.
     public var identityColumn: String?
+    /// The lines around an export of the table alone: settings of the session
+    /// that the values depend on, and what puts them back. A backup has them
+    /// once for the whole file, in `SchemaDump`.
+    public var opening: [String]
+    public var closing: [String]
 
     public init(
-        generatedColumns: Set<String> = [], identity: Identity = .ordinary, identityColumn: String? = nil
+        generatedColumns: Set<String> = [], identity: Identity = .ordinary, identityColumn: String? = nil,
+        opening: [String] = [], closing: [String] = []
     ) {
         self.generatedColumns = generatedColumns
         self.identity = identity
         self.identityColumn = identityColumn
+        self.opening = opening
+        self.closing = closing
     }
 }
 

@@ -46,6 +46,8 @@ public struct RestoreDumpSheet: View {
     @State private var scriptOpensTransaction = false
     /// How much of the script has run, from 0 to 1.
     @State private var fraction: Double?
+    /// The backup has times of a zone it does not name.
+    @State private var lacksTimeZone = false
     /// What the bundle at `fileURL` holds, once that is read.
     @State private var bundle: BundleRestoreChoices?
 
@@ -120,6 +122,14 @@ public struct RestoreDumpSheet: View {
                     .disabled(isRestoring)
                 }
 
+                if lacksTimeZone {
+                    Text(L("This backup is from an earlier version. Its TIMESTAMP values are in the time zone of the server it came from, which the file does not name. If this connection is in another one, they are shifted. To keep them, first set it here with SET SESSION time_zone."))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+
                 if let session, runsScript { scriptToggles(session) }
 
                 if bundle == nil { confirmation(L("I understand this operation will overwrite existing database data")) }
@@ -179,11 +189,23 @@ public struct RestoreDumpSheet: View {
         }
         .connectionWaitBanner(session)
         .quittingAsks(while: isRestoring)
-        .frame(width: 540, height: bundle != nil ? 600 : restoreLog == nil ? 400 : 520)
+        .frame(width: 540, height: height)
         .task { if let fileURL { inspect(fileURL) } }
+        .task(id: fileURL) {
+            lacksTimeZone = false
+            guard let fileURL, let driver = session?.config.driver else { return }
+            let isUnnamed = (try? await BackupFileHeader.lacksTimeZone(fileURL, for: driver)) ?? false
+            // Another file was chosen meanwhile.
+            if !Task.isCancelled { lacksTimeZone = isUnnamed }
+        }
         // Agreed to what the box said before. It names only the first
         // collections, so its text can stay the same.
         .onChange(of: bundle?.choices) { confirmDanger = false }
+    }
+
+    private var height: CGFloat {
+        if bundle != nil { return 600 }
+        return (restoreLog == nil ? 400 : 520) + (lacksTimeZone ? 72 : 0)
     }
 
     private func confirmation(_ text: String) -> some View {

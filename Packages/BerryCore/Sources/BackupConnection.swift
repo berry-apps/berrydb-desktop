@@ -165,6 +165,11 @@ struct BackupConnection: Sendable {
             // over it with a warning
             // (https://dev.mysql.com/doc/refman/8.4/en/commit.html).
             begin = ["SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ", "START TRANSACTION WITH CONSISTENT SNAPSHOT"]
+            // The server converts a TIMESTAMP to the time zone of the session,
+            // and the file has it in UTC, as one of mysqldump does
+            // (https://dev.mysql.com/doc/refman/8.4/en/mysqldump.html#option_mysqldump_tz-utc).
+            // Where this is refused the dump converts each value itself.
+            _ = try? await rows("SET SESSION time_zone = '+00:00'", on: connection)
             reading.withoutTransactions = try await rows(
                 """
                 SELECT t.TABLE_NAME FROM information_schema.TABLES t LEFT JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE

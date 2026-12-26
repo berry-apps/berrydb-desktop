@@ -2292,6 +2292,7 @@
 "pg_restore executable not found. Please install PostgreSQL client tools." = "pg_restore executable not found. Please install PostgreSQL client tools.";
 "pg_restore failed. See the log below." = "pg_restore failed. See the log below.";
 "Restore from File…" = "Restore from File…";
+"This backup is from an earlier version. Its TIMESTAMP values are in the time zone of the server it came from, which the file does not name. If this connection is in another one, they are shifted. To keep them, first set it here with SET SESSION time_zone." = "This backup is from an earlier version. Its TIMESTAMP values are in the time zone of the server it came from, which the file does not name. If this connection is in another one, they are shifted. To keep them, first set it here with SET SESSION time_zone.";
 "“%@” is already there and is not a backup of BerryDB, so it stays. Choose another name." = "“%@” is already there and is not a backup of BerryDB, so it stays. Choose another name.";
 "The earlier backup stays until the new one is complete, and is then moved to the Trash. On a disk without a Trash it is deleted." = "The earlier backup stays until the new one is complete, and is then moved to the Trash. On a disk without a Trash it is deleted.";
 "Another session has locked a table, as while it changes it. Nothing was written. Try again when it is done." = "Another session has locked a table, as while it changes it. Nothing was written. Try again when it is done.";

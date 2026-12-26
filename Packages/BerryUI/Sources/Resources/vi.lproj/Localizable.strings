@@ -2292,6 +2292,7 @@
 "pg_restore executable not found. Please install PostgreSQL client tools." = "Không tìm thấy pg_restore. Hãy cài bộ công cụ client của PostgreSQL.";
 "pg_restore failed. See the log below." = "pg_restore thất bại. Xem log bên dưới.";
 "Restore from File…" = "Khôi phục từ file…";
+"This backup is from an earlier version. Its TIMESTAMP values are in the time zone of the server it came from, which the file does not name. If this connection is in another one, they are shifted. To keep them, first set it here with SET SESSION time_zone." = "Backup này từ phiên bản cũ. Các giá trị TIMESTAMP theo múi giờ của máy chủ nguồn, và file không ghi múi giờ đó. Nếu kết nối này dùng múi giờ khác, các giá trị sẽ bị lệch. Để giữ đúng, trước tiên hãy đặt múi giờ đó tại đây bằng SET SESSION time_zone.";
 "“%@” is already there and is not a backup of BerryDB, so it stays. Choose another name." = "“%@” đã có sẵn và không phải backup của BerryDB, nên được giữ nguyên. Hãy chọn tên khác.";
 "The earlier backup stays until the new one is complete, and is then moved to the Trash. On a disk without a Trash it is deleted." = "Backup cũ được giữ đến khi backup mới hoàn tất, sau đó chuyển vào Thùng rác. Trên ổ đĩa không có Thùng rác, backup cũ bị xoá.";
 "Another session has locked a table, as while it changes it. Nothing was written. Try again when it is done." = "Một phiên khác đang khoá một bảng, ví dụ khi đang sửa bảng đó. Chưa ghi gì. Hãy thử lại khi phiên đó xong.";
