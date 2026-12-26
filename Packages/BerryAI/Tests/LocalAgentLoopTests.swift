@@ -67,6 +67,31 @@ struct LocalAgentLoopTests {
         func execute(_ call: AIToolCall) async -> ToolOutcome { .ok(#"{"ran":true}"#) }
     }
 
+    /// Cancels its own task, as a stop does while a tool runs.
+    private struct CancellingExecutor: AIToolExecutor {
+        func execute(_ call: AIToolCall) async -> ToolOutcome {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return .ok("{}")
+        }
+    }
+
+    @MainActor
+    @Test func aCancelledLoopAsksTheModelNothingMore() async {
+        let provider = ScriptedLocal([#"{"tool":"get_schema","args":{}}"#, "You have one table: t."])
+        let loop = LocalAgentLoop(provider: provider, executor: CancellingExecutor())
+
+        let answer = await Task {
+            await loop.run(
+                userText: "what tables?",
+                tools: [AIToolSpec(name: "get_schema", description: "schema", parametersJSON: "{}")],
+                onDelta: { _ in }
+            )
+        }.value
+
+        #expect(answer.isEmpty)
+        #expect(provider.index == 1)
+    }
+
     @MainActor
     @Test func runsAToolRoundThenReturnsTheAnswer() async {
         let provider = ScriptedLocal([

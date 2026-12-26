@@ -26,11 +26,19 @@ public struct MCPProfileAccess: Codable, Equatable, Sendable {
     /// seconds because the sealed payload carries whole seconds, so the stored,
     /// sealed and reported values must agree.
     public var liveReadUntil: Date?
+    /// Whether agents get the texts of the stored schema and of its recorded
+    /// changes: defaults, comments, checks, exclusion constraints, the
+    /// conditions and expressions of indexes, the expressions of generated
+    /// columns, the arguments of virtual tables and the queries of views.
+    /// They can hold values, so they stay off until a person allows them. The
+    /// labels of an ENUM are a part of the type and are given either way.
+    public var sharesTexts: Bool
 
     public init(
         profileID: UUID, liveRead: Bool = false, redactedColumns: [String] = [],
-        liveReadUntil: Date? = nil
+        liveReadUntil: Date? = nil, sharesTexts: Bool = false
     ) {
+        self.sharesTexts = sharesTexts
         self.profileID = profileID
         self.liveRead = liveRead
         self.redactedColumns = Self.normalizedColumns(redactedColumns)
@@ -97,6 +105,9 @@ public struct MCPVerifiedProject: Equatable, Sendable {
     /// `productionSealedProfileIDs` either, so a caller renewing one of
     /// these rows must not read its production limits from that set.
     public let expiredLiveReadProfileIDs: Set<UUID>
+    /// Profiles whose tag-verified row shares the texts of the stored schema,
+    /// in an enabled, verified project, whatever their live reads are.
+    public let sharedTextProfileIDs: Set<UUID>
 
     public init(
         project: MCPProject,
@@ -104,7 +115,8 @@ public struct MCPVerifiedProject: Equatable, Sendable {
         projectTagValid: Bool = true,
         rejectedLiveReadProfileIDs: Set<UUID> = [],
         productionSealedProfileIDs: Set<UUID> = [],
-        expiredLiveReadProfileIDs: Set<UUID> = []
+        expiredLiveReadProfileIDs: Set<UUID> = [],
+        sharedTextProfileIDs: Set<UUID> = []
     ) {
         self.project = project
         self.liveReadProfileIDs = liveReadProfileIDs
@@ -112,6 +124,7 @@ public struct MCPVerifiedProject: Equatable, Sendable {
         self.rejectedLiveReadProfileIDs = rejectedLiveReadProfileIDs
         self.productionSealedProfileIDs = productionSealedProfileIDs
         self.expiredLiveReadProfileIDs = expiredLiveReadProfileIDs
+        self.sharedTextProfileIDs = sharedTextProfileIDs
     }
 }
 
@@ -134,6 +147,7 @@ struct MCPProjectProfileRecord: Codable, FetchableRecord, PersistableRecord {
     var redactedColumnsJSON: String
     var integrityTag: Data?
     var liveReadUntil: Date?
+    var sharesTexts: Bool
 }
 
 extension MCPProjectProfileRecord {
@@ -152,7 +166,9 @@ extension MCPProjectProfileRecord {
             liveRead: try row.decode(forColumn: "liveRead"),
             redactedColumnsJSON: try row.decode(forColumn: "redactedColumnsJSON"),
             integrityTag: try row.decode(forColumn: "integrityTag"),
-            liveReadUntil: Date.fromDatabaseValue(row["liveReadUntil"] as DatabaseValue)
+            liveReadUntil: Date.fromDatabaseValue(row["liveReadUntil"] as DatabaseValue),
+            // A value that is no boolean counts as off, for the same reason.
+            sharesTexts: Bool.fromDatabaseValue(row["sharesTexts"] as DatabaseValue) ?? false
         )
     }
 }

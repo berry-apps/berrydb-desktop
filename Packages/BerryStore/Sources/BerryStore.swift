@@ -1,11 +1,11 @@
+import BerryAppGroup
 import BerryDriverKit
 import CryptoKit
 import Foundation
 import GRDB
 import Synchronization
 
-/// Local persistence:
-/// `~/Library/Application Support/BerryDB/store.sqlite`.
+/// Local persistence: `store.sqlite` in `DataDirectory.current()`.
 /// Versioned migrations; backup logic added at the first schema change.
 public final class BerryStore: Sendable {
     /// The app's connection, the only one that writes: the writer of a pool
@@ -67,21 +67,16 @@ public final class BerryStore: Sendable {
         return try await writer.write(body)
     }
 
-    /// `~/Library/Application Support/BerryDB/store.sqlite` — exposed so
-    /// callers that need the file itself (e.g. a "reset local data" action)
-    /// don't have to duplicate this path logic.
+    /// `store.sqlite` in `DataDirectory.current()` — exposed so callers that
+    /// need the file itself (e.g. a "reset local data" action) don't have to
+    /// duplicate this path logic.
     public static func defaultStoreURL() throws -> URL {
-        let dir = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        ).appendingPathComponent("BerryDB", isDirectory: true)
+        let dir = DataDirectory.current()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("store.sqlite")
     }
 
-    /// Default store in Application Support.
+    /// The default store, in `DataDirectory.current()`.
     public static func open() throws -> BerryStore {
         try BerryStore(path: defaultStoreURL().path)
     }
@@ -119,6 +114,7 @@ public final class BerryStore: Sendable {
         let writer = try Self.openWriter(path: path, configuration: configuration)
         self.writer = writer
         reader = writer
+        let isNew = try writer.writeWithoutTransaction { try !$0.tableExists("grdb_migrations") }
         try Self.retireSupersededMigrations(in: writer)
         let migrator = Self.migrator
         do {
@@ -126,6 +122,47 @@ public final class BerryStore: Sendable {
         } catch {
             throw Self.openError(afterFailedMigration: error, migrator: migrator, in: writer)
         }
+        // What is left when this fails is deleted at the next opening.
+        try? writer.writeWithoutTransaction { try Self.deleteOrphanedSchemaRows($0) }
+        Self.eraseMaskedPasswords(in: writer, isNew: isNew)
+    }
+
+    /// Rewrites the store file once after `v40-mask-history-passwords`, so
+    /// that the file and its WAL keep no copy of a password the migration
+    /// masked, or of one in a row deleted earlier: SQLite leaves the old
+    /// content in free pages and in the WAL
+    /// (https://www.sqlite.org/pragma.html#pragma_secure_delete). `VACUUM`
+    /// cannot run inside a transaction
+    /// (https://www.sqlite.org/lang_vacuum.html), so the migration cannot do
+    /// it and leaves a row in `store_maintenance` instead. The row goes only
+    /// once both steps worked. A failure, such as a full disk or the MCP
+    /// helper reading the WAL past the busy timeout, never fails the open:
+    /// the store is usable, and the next open tries again.
+    ///
+    /// `VACUUM` may renumber the rows of a table without an `INTEGER PRIMARY
+    /// KEY`, and sqlite-vec finds a vector chunk by such a number. SQLite
+    /// keeps the numbers of a table that has an index, as each chunk table
+    /// has for its `rowid PRIMARY KEY` column (`xferOptimization` in
+    /// https://sqlite.org/src/file/src/insert.c); a test reads the vectors
+    /// back after the rewrite.
+    private static func eraseMaskedPasswords(in writer: any DatabaseWriter, isNew: Bool) {
+        let task = "erase-masked-passwords"
+        do {
+            try writer.writeWithoutTransaction { db in
+                guard try Bool.fetchOne(
+                    db, sql: "SELECT EXISTS (SELECT 1 FROM store_maintenance WHERE task = ?)", arguments: [task]
+                ) == true else { return }
+                // A file created by this open never held a password.
+                if !isNew {
+                    try db.execute(sql: "VACUUM")
+                    // The first column is 1 when a reader kept the
+                    // checkpoint from finishing
+                    // (https://www.sqlite.org/pragma.html#pragma_wal_checkpoint).
+                    guard try Int.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") == 0 else { return }
+                }
+                try db.execute(sql: "DELETE FROM store_maintenance WHERE task = ?", arguments: [task])
+            }
+        } catch {}
     }
 
     /// A pool for a store file, which puts the file in WAL mode and reads
@@ -598,9 +635,8 @@ public final class BerryStore: Sendable {
             }
         }
         migrator.registerMigration("v17-ai-thread-message") { db in
- // Client-authoritative chat history (Q17,
- // — replaces the old backend-side berry_ai_threads/
- // berry_ai_messages. Schema matches exactly.
+            // Client-authoritative chat history: replaces the old backend-side
+            // berry_ai_threads/berry_ai_messages. Schema matches exactly.
             try db.create(table: "ai_thread") { t in
                 t.primaryKey("id", .blob)
                 t.column("dialect", .text).notNull()
@@ -633,7 +669,7 @@ public final class BerryStore: Sendable {
                 """)
         }
         migrator.registerMigration("v18-ai-thread-summary-cursor") { db in
- // Incremental client-side rolling summaries (Q17). Nil on
+            // Incremental client-side rolling summaries. Nil on
             // existing rows means their old summary coverage is unknown; the
             // client rebuilds it once, then advances this cursor atomically
             // with each successful fold.
@@ -780,11 +816,11 @@ public final class BerryStore: Sendable {
             }
         }
         migrator.registerMigration("v28-ai-thread-connection-key") { db in
- // Threads were scoped by dialect alone (Q17), so switching
+            // Threads were scoped by dialect alone, so switching
             // between two connections sharing a dialect (e.g. two Postgres
             // servers) could surface one connection's chat history under the
             // other's. Nil on existing rows: pre-v28 threads have no known
- // connection and stay dialect-scoped only.
+            // connection and stay dialect-scoped only.
             try db.alter(table: "ai_thread") { t in
                 t.add(column: "connectionKey", .text)
             }
@@ -1091,6 +1127,305 @@ public final class BerryStore: Sendable {
                 t.add(column: "liveReadUntil", .datetime)
             }
         }
+        migrator.registerMigration("v38-file-bookmarks") { db in
+            // Security-scoped bookmarks for the files a profile points at.
+            // NULL means no bookmark has been made yet; the path columns stay
+            // the displayed and sealed value, so existing rows read back
+            // unchanged and gain a bookmark the first time they connect.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "fileBookmark", .blob)
+                t.add(column: "tlsCACertBookmark", .blob)
+                t.add(column: "tlsClientCertBookmark", .blob)
+                t.add(column: "tlsClientKeyBookmark", .blob)
+                t.add(column: "sshKeyBookmark", .blob)
+            }
+        }
+        migrator.registerMigration("v39-ssh-jump-hosts") { db in
+            // The jump hosts of a profile's SSH tunnel, as the JSON array
+            // GRDB writes for `ConnectionProfile.sshJumpHosts`. Existing
+            // rows get an empty list and connect as before.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshJumpHosts", .text).notNull().defaults(to: "[]")
+            }
+        }
+        migrator.registerMigration("v40-mask-history-passwords") { db in
+            // Creating or changing a user recorded the new password in the
+            // clear, in the statement and in a syntax error quoting it.
+            try HistoryPasswordMigration.maskPasswords(db)
+            // Work an open store still has to do outside any transaction;
+            // `eraseMaskedPasswords(in:isNew:)` does this one.
+            try db.create(table: "store_maintenance") { t in
+                t.primaryKey("task", .text)
+            }
+            try db.execute(sql: "INSERT INTO store_maintenance (task) VALUES ('erase-masked-passwords')")
+        }
+        migrator.registerMigration("v41-mongo-sign-in") { db in
+            // NULL negotiates the mechanism and sends no name of the
+            // user's own. The seal of a profile leaves both out while they
+            // are NULL, so rows sealed before this migration still verify.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "mongoAuthMechanism", .text)
+                t.add(column: "mongoAppName", .text)
+            }
+        }
+        migrator.registerMigration("v42-query-replay-plan-kind") { db in
+            // `ReplayPlanKind` of `planJSON`. Existing plans keep NULL: some
+            // were measured and some are forecasts, depending on the engine,
+            // and the profile that would tell may have been changed or
+            // deleted since.
+            try db.alter(table: "query_replay") { t in
+                t.add(column: "planKind", .text)
+            }
+        }
+        migrator.registerMigration("v43-environment-name") { db in
+            // The name of a custom environment label. Existing rows keep
+            // `envColor`, so a production connection stays one.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "environmentName", .text)
+            }
+        }
+        migrator.registerMigration("v44-write-confirmation") { db in
+            // Nil is the default of the label, so no connection asks more or
+            // less than before.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "writeConfirmation", .text)
+            }
+        }
+        migrator.registerMigration("v45-read-only-connection") { db in
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "isReadOnly", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v46-mongo-auth-database") { db in
+            // NULL signs in as before, through the connection's database,
+            // else "admin". The seal of a profile leaves it out while it is
+            // NULL, so rows sealed before this migration still verify.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "mongoAuthDatabase", .text)
+            }
+        }
+        migrator.registerMigration("v47-saved-diagrams") { db in
+            try db.create(table: "saved_diagram") { t in
+                t.primaryKey("id", .blob)
+                t.column("profileID", .blob).notNull().indexed()
+                    .references("connection_profile", onDelete: .cascade)
+                t.column("name", .text).notNull()
+                t.column("database", .text).notNull()
+                t.column("content", .blob).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+        }
+        migrator.registerMigration("v50-schema-object-rules") { db in
+            // Beside `schema_object` rather than in it, see
+            // `BerryStore+SchemaRules.swift`. The key is that of a current
+            // object.
+            try db.create(table: "schema_object_rules") { t in
+                t.column("profileID", .blob).notNull()
+                t.column("database", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("rules", .blob).notNull()
+                t.primaryKey(["profileID", "database", "name", "kind"])
+            }
+        }
+        migrator.registerMigration("v53-query-replay-kept-plan") { db in
+            // The plan as the server sent it, which `planJSON` is not, so
+            // that it can be read again and compared. Older saves have none.
+            try db.alter(table: "query_replay") { t in
+                t.add(column: "keptPlan", .text)
+                t.add(column: "note", .text)
+                t.add(column: "isPlanOnly", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v60-schema-keys-and-view-sources") { db in
+            // A relation row is one column pair. `keyID` tells which pairs
+            // form one foreign key and `position` their order in it. Rows
+            // written before are grouped by constraint name until the next
+            // pass reads their keys; see `SchemaRelationRecord.keyID`.
+            try db.alter(table: "schema_relation") { t in
+                t.add(column: "keyID", .text).notNull().defaults(to: "")
+                t.add(column: "position", .integer).notNull().defaults(to: 0)
+            }
+            try db.execute(sql: "UPDATE schema_relation SET keyID = 'name:' || constraintName WHERE constraintName IS NOT NULL")
+            // Two keys can share a pair, as `tenant_id` does in a schema
+            // where every key starts with it, so the key is part of what makes
+            // a current row unique. `position` is there only so that the graph
+            // of the tables is read from this index alone.
+            try db.execute(sql: "DROP INDEX schema_relation_current")
+            try db.execute(sql: """
+                CREATE UNIQUE INDEX schema_relation_current ON schema_relation
+                    (profileID, srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn, keyID, position)
+                    WHERE removedAt IS NULL
+                """)
+            // What each view reads, as the last pass found it. A view without
+            // a row is one whose sources are not known, which is not the same
+            // as a view that reads nothing.
+            try db.create(table: "schema_view_sources", options: .withoutRowID) { t in
+                t.column("profileID", .blob).notNull()
+                t.column("database", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("sources", .text).notNull()
+                t.primaryKey(["profileID", "database", "name"])
+            }
+            // An unchanged catalog would otherwise end the next pass at its
+            // version token, before it reads the keys and the sources.
+            try db.execute(sql: "UPDATE schema_graph_state SET versionToken = NULL")
+        }
+        migrator.registerMigration("v61-statement-database") { db in
+            try db.alter(table: "query_history") { t in t.add(column: "databaseName", .text) }
+            try db.alter(table: "query_replay") { t in
+                t.add(column: "databaseName", .text)
+                t.add(column: "isDatabaseKnown", .boolean)
+            }
+        }
+        migrator.registerMigration("v62-schema-rules-history") { db in
+            // The rules of one object before and after a change, whole and
+            // compressed. An object whose rules were read for the first time
+            // has no row: they may have been there for years.
+            try db.create(table: "schema_rules_change") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("profileID", .blob).notNull()
+                t.column("changeID", .integer).notNull()
+                t.column("database", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("before", .blob).notNull()
+                t.column("after", .blob).notNull()
+                // False when the change counts the same thing already, as a
+                // new version of the object or as a foreign key.
+                t.column("isCounted", .boolean).notNull()
+            }
+            try db.execute(sql: "CREATE INDEX schema_rules_change_entries ON schema_rules_change (profileID, changeID)")
+            try db.execute(sql: """
+                CREATE INDEX schema_rules_change_object ON schema_rules_change (profileID, database, name, kind, changeID)
+                """)
+            try db.alter(table: "schema_change") { t in t.add(column: "rulesChanged", .integer).notNull().defaults(to: 0) }
+            // Set while the rules are those of the version before, kept to be
+            // compared with the ones that are read next.
+            try db.alter(table: "schema_object_rules") { t in
+                t.add(column: "isOutdated", .boolean).notNull().defaults(to: false)
+            }
+            try db.alter(table: "schema_graph_state") { t in t.add(column: "rulesFrom", .datetime) }
+        }
+        migrator.registerMigration("v63-schema-change-origins") { db in
+            try db.alter(table: "query_history") { t in
+                t.add(column: "sessionID", .blob)
+                t.add(column: "transactionState", .text)
+                t.add(column: "settledAt", .datetime)
+            }
+            // The statements of one connection in a period. The duration is
+            // there to find those that began before it and ran into it.
+            try db.execute(sql: """
+                CREATE INDEX query_history_period ON query_history (profileID, startedAt, durationMS)
+                """)
+            // Holds only the statements of transactions that have not ended.
+            try db.execute(sql: """
+                CREATE INDEX query_history_open ON query_history (sessionID) WHERE transactionState = 'open'
+                """)
+            try db.alter(table: "schema_change") { t in
+                t.add(column: "previousCheckAt", .datetime)
+                t.add(column: "finishedAt", .datetime)
+            }
+            try db.alter(table: "schema_graph_state") { t in
+                t.add(column: "historyFrom", .datetime)
+                t.add(column: "rulesCheckedAt", .datetime)
+            }
+            // An entry of an earlier version does not say whether it was
+            // saved, or where it ran.
+            try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ?", arguments: [Date()])
+        }
+        migrator.registerMigration("v70-editor-session-row-limit") { db in
+            // A restored tab keeps the row limit it had. Without it, a tab
+            // with a limit of its own would take the default of new tabs.
+            try db.alter(table: "editor_session") { t in
+                t.add(column: "rowLimit", .integer)
+            }
+        }
+        migrator.registerMigration("v90-ssh-accepts-new-host-keys") { db in
+            // Off for existing rows: their servers are trusted already, and
+            // a new one is asked about.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshAcceptsNewHostKeys", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v100-reference-columns", migrate: createReferenceColumns)
+        migrator.registerMigration("v130-connection-asks-for-owner") { db in
+            // Off, so no connection asks more than before.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "asksForOwner", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v140-ssh-config-host") { db in
+            // NULL for existing rows: their SSH values are typed by hand. The
+            // seal of a profile leaves it out while it is NULL, so rows sealed
+            // before still verify.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshConfigHost", .text)
+            }
+        }
+        migrator.registerMigration("v141-ssh-agent-key") { db in
+            // NULL for existing rows, and left out of the seal while NULL.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshAgentKey", .text)
+            }
+        }
+        migrator.registerMigration("v142-ssh-ask-for-secrets") { db in
+            // Off for existing rows: what was saved stays in use.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshAsksForSecrets", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v143-ssh-certificate") { db in
+            // NULL for existing rows, and left out of the seal while NULL.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshCertificatePath", .text)
+                t.add(column: "sshCertificateBookmark", .blob)
+            }
+        }
+        migrator.registerMigration("v144-ssh-password-server") { db in
+            // NULL for existing rows, and left out of the seal while NULL. A
+            // linked row then does not say which server its password is for,
+            // and BerryDB asks for it.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshPasswordServer", .text)
+            }
+        }
+        migrator.registerMigration("v150-mcp-shared-texts") { db in
+            // Off for existing rows: agents get no more than before until a
+            // person allows it.
+            try db.alter(table: "mcp_project_profile") { t in
+                t.add(column: "sharesTexts", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v220-editor-session-database") { db in
+            // NULL for existing rows, which belong to the connection's own
+            // database: before this version no window was on another one.
+            try db.alter(table: "editor_session") { t in
+                t.add(column: "databaseName", .text)
+            }
+        }
+        migrator.registerMigration("v230-schema-comparison") { db in
+            try db.create(table: "schema_comparison") { t in
+                t.primaryKey("id", .blob)
+                t.column("name", .text).notNull()
+                t.column("sourceProfileID", .blob).notNull().indexed().references("connection_profile", onDelete: .cascade)
+                t.column("targetProfileID", .blob).notNull().indexed().references("connection_profile", onDelete: .cascade)
+                t.column("settingsJSON", .text).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+        }
+        migrator.registerMigration("v240-recorded-schema", migrate: createRecordedSchema)
+        migrator.registerMigration("v241-sqlserver-column-types") { db in
+            // The rules of SQL Server now hold the lengths of types. The next
+            // pass reads those of every table, which it would else do only
+            // once the catalog changed: a type that is widened before that
+            // would have no earlier length to be compared with.
+            try db.execute(sql: """
+                UPDATE schema_graph_state SET versionToken = NULL
+                WHERE profileID IN (SELECT id FROM connection_profile WHERE driverID = 'sqlserver')
+                """)
+        }
+        migrator.registerMigration("v242-schema-baseline", migrate: createSchemaBaseline)
         return migrator
     }
 
@@ -1460,7 +1795,8 @@ public final class BerryStore: Sendable {
                     profileID: access.profileID,
                     liveRead: access.liveRead,
                     redactedColumns: access.redactedColumns,
-                    liveReadUntil: access.liveReadUntil
+                    liveReadUntil: access.liveReadUntil,
+                    sharesTexts: access.sharesTexts
                 )
                 // The tag binds the row to the profile's endpoint and
                 // production label as stored right now; a missing profile
@@ -1469,7 +1805,7 @@ public final class BerryStore: Sendable {
                     MCPAccessIntegrity.tag(
                         try MCPAccessIntegrity.profilePayload(
                             projectID: project.id, access: normalizedAccess, profile: profile,
-                            production: Self.isProductionLabeled(profile)
+                            production: profile.isProduction
                         ),
                         key: sealingKey
                     )
@@ -1483,7 +1819,8 @@ public final class BerryStore: Sendable {
                         as: UTF8.self
                     ),
                     integrityTag: integrityTag,
-                    liveReadUntil: normalizedAccess.liveReadUntil
+                    liveReadUntil: normalizedAccess.liveReadUntil,
+                    sharesTexts: access.sharesTexts
                 ).insert(db)
             }
             try Self.reseal(
@@ -1576,7 +1913,7 @@ public final class BerryStore: Sendable {
         guard let profile = try? ConnectionProfile.fetchOne(db, key: row.profileID) else { return nil }
         let access = MCPProfileAccess(
             profileID: row.profileID, liveRead: row.liveRead, redactedColumns: redactedColumns,
-            liveReadUntil: row.liveReadUntil
+            liveReadUntil: row.liveReadUntil, sharesTexts: row.sharesTexts
         )
         guard let verified = try? MCPAccessIntegrity.verifiedProfilePayload(
             tag: row.integrityTag, projectID: projectID, access: access, profile: profile, key: previousKey
@@ -1609,17 +1946,18 @@ public final class BerryStore: Sendable {
     }
 
     /// Loads a project and verifies its integrity tags. A missing key, a bad
-    /// project tag, or a bad row tag never throws; it removes live reads,
-    /// while schema/graph metadata (already readable from this file) stays
-    /// available. Each profile row is verified from its own decoded fields,
+    /// project tag, or a bad row tag never throws; it removes live reads and
+    /// the texts of the schema, while other schema/graph metadata (already
+    /// readable from this file) stays available. Each profile row is
+    /// verified from its own decoded fields,
     /// never from a same-profile-ID lookup elsewhere, so a duplicated or
     /// cross-wired row cannot borrow another row's payload: any profile ID
     /// that appears on more than one row is treated as tampered and rejected
     /// outright. A verified but disabled project always yields an empty
-    /// `liveReadProfileIDs`, and empty `productionSealedProfileIDs` and
-    /// `expiredLiveReadProfileIDs` with it. A verified row whose live-read
-    /// expiry is before `now` is reported in `expiredLiveReadProfileIDs`
-    /// instead of `liveReadProfileIDs`.
+    /// `liveReadProfileIDs`, and empty `productionSealedProfileIDs`,
+    /// `expiredLiveReadProfileIDs` and `sharedTextProfileIDs` with it. A
+    /// verified row whose live-read expiry is before `now` is reported in
+    /// `expiredLiveReadProfileIDs` instead of `liveReadProfileIDs`.
     public func verifiedMCPProject(id: UUID, key: SymmetricKey?, now: Date = Date()) throws -> MCPVerifiedProject? {
         try read { db in
             guard let record = try MCPProjectRecord.fetchOne(db, key: id) else { return nil }
@@ -1642,7 +1980,8 @@ public final class BerryStore: Sendable {
                 liveReadProfileIDs: project.isEnabled ? verified.live : [],
                 rejectedLiveReadProfileIDs: verified.rejected,
                 productionSealedProfileIDs: project.isEnabled ? verified.production : [],
-                expiredLiveReadProfileIDs: project.isEnabled ? verified.expired : []
+                expiredLiveReadProfileIDs: project.isEnabled ? verified.expired : [],
+                sharedTextProfileIDs: project.isEnabled ? verified.sharingTexts : []
             )
         }
     }
@@ -1652,7 +1991,8 @@ public final class BerryStore: Sendable {
     /// on every profile that is not in
     /// `verifiedMCPProject(id:key:).liveReadProfileIDs`, and
     /// `isEnabled` is forced false when the project's own tag does not
-    /// verify. One case is handled independently of `liveReadProfileIDs`:
+    /// verify. `sharesTexts` is forced false unless the row verifies, with
+    /// live reads on or off. One case is handled independently of `liveReadProfileIDs`:
     /// when the project tag verifies but the project is disabled,
     /// `verifiedMCPProject` reports an empty `liveReadProfileIDs` purely
     /// because it gates on `isEnabled` — using that set here would strip
@@ -1688,6 +2028,7 @@ public final class BerryStore: Sendable {
                 for index in project.profiles.indices {
                     project.profiles[index].liveRead = false
                     project.profiles[index].liveReadUntil = nil
+                    project.profiles[index].sharesTexts = false
                 }
                 return project
             }
@@ -1702,6 +2043,9 @@ public final class BerryStore: Sendable {
                 project.profiles[index].liveRead = false
                 project.profiles[index].liveReadUntil = nil
             }
+            for index in project.profiles.indices {
+                project.profiles[index].sharesTexts = verified.sharingTexts.contains(project.profiles[index].profileID)
+            }
             return project
         }
     }
@@ -1713,8 +2057,10 @@ public final class BerryStore: Sendable {
     /// production label, or before the label was covered (see
     /// `MCPAccessIntegrity.verifiedProfilePayload`). A verified row whose
     /// live-read expiry is before `now` goes to `expired` instead of `live`,
-    /// and so never into `production`. Deliberately does not
-    /// apply the project's own `isEnabled` gate — `verifiedMCPProject`
+    /// and so never into `production`. `sharingTexts` holds the verified rows
+    /// that share the texts of the schema, with live reads on, expired or
+    /// off. Deliberately does not apply the project's own `isEnabled` gate —
+    /// `verifiedMCPProject`
     /// applies it afterward for its public `liveReadProfileIDs`, while
     /// `mcpProjectForEditing` needs the ungated result so editing a
     /// currently-disabled project does not discard a row's tag-verified
@@ -1724,7 +2070,7 @@ public final class BerryStore: Sendable {
     /// rejected.
     private static func verifiedProfileRows(
         projectID: UUID, rows: [MCPProjectProfileRecord], key: SymmetricKey, now: Date, db: Database
-    ) throws -> (live: Set<UUID>, rejected: Set<UUID>, production: Set<UUID>, expired: Set<UUID>) {
+    ) throws -> (live: Set<UUID>, rejected: Set<UUID>, production: Set<UUID>, expired: Set<UUID>, sharingTexts: Set<UUID>) {
         var occurrences: [UUID: Int] = [:]
         for row in rows { occurrences[row.profileID, default: 0] += 1 }
 
@@ -1733,15 +2079,18 @@ public final class BerryStore: Sendable {
         var rejected = Set<UUID>()
         var production = Set<UUID>()
         var expired = Set<UUID>()
-        for row in rows where row.liveRead {
+        var sharingTexts = Set<UUID>()
+        for row in rows where row.liveRead || row.sharesTexts {
             let verified = try profileRowVerification(
                 row, isDuplicated: occurrences[row.profileID] != 1, projectID: projectID,
                 key: key, decoder: decoder, db: db
             )
             guard let verified else {
-                rejected.insert(row.profileID)
+                if row.liveRead { rejected.insert(row.profileID) }
                 continue
             }
+            if row.sharesTexts { sharingTexts.insert(row.profileID) }
+            guard row.liveRead else { continue }
             if let until = verified.liveReadUntil, until < now {
                 expired.insert(row.profileID)
                 continue
@@ -1749,7 +2098,7 @@ public final class BerryStore: Sendable {
             live.insert(row.profileID)
             if verified.production { production.insert(row.profileID) }
         }
-        return (live, rejected, production, expired)
+        return (live, rejected, production, expired, sharingTexts)
     }
 
     /// Profiles of project `projectID` whose access row does not verify
@@ -1796,18 +2145,12 @@ public final class BerryStore: Sendable {
         guard let profile = try? ConnectionProfile.fetchOne(db, key: row.profileID) else { return nil }
         let access = MCPProfileAccess(
             profileID: row.profileID, liveRead: row.liveRead, redactedColumns: redactedColumns,
-            liveReadUntil: row.liveReadUntil
+            liveReadUntil: row.liveReadUntil, sharesTexts: row.sharesTexts
         )
         guard let verified = try MCPAccessIntegrity.verifiedProfilePayload(
             tag: row.integrityTag, projectID: projectID, access: access, profile: profile, key: key
         ) else { return nil }
         return (verified.payload, verified.production, access.liveReadUntil)
-    }
-
-    /// The label the connection editor writes for a production connection;
-    /// any other value, or none, is not production.
-    private static func isProductionLabeled(_ profile: ConnectionProfile) -> Bool {
-        profile.envColor == "production"
     }
 
     private static func makeMCPProject(record: MCPProjectRecord, db: Database) throws -> MCPProject {
@@ -1824,7 +2167,8 @@ public final class BerryStore: Sendable {
                 profileID: row.profileID,
                 liveRead: row.liveRead,
                 redactedColumns: try decoder.decode([String].self, from: Data(row.redactedColumnsJSON.utf8)),
-                liveReadUntil: row.liveReadUntil
+                liveReadUntil: row.liveReadUntil,
+                sharesTexts: row.sharesTexts
             )
         }
         return MCPProject(
@@ -1860,18 +2204,17 @@ public final class BerryStore: Sendable {
     /// Query history, newest first. DB-side search (`sql LIKE`) and keyset
     /// pagination on `(startedAt, id)` so the UI can page a large history and
  /// search the whole table, not just a client-side slice.
+    /// `database` leaves out what ran in the other databases of the server.
     public func history(
-        profileID: UUID?,
+        for scope: HistoryScope,
         search: String? = nil,
+        in database: HistoryDatabase? = nil,
         beforeStartedAt: Date? = nil,
         beforeID: UUID? = nil,
         limit: Int = 200
     ) throws -> [QueryHistoryEntry] {
         try read { db in
-            var request = QueryHistoryEntry.all()
-            if let profileID {
-                request = request.filter(Column("profileID") == profileID)
-            }
+            var request = Self.historyEntries(for: scope, in: database)
             if let search, !search.isEmpty {
                 // Escape LIKE wildcards so a literal % / _ in the search matches itself.
                 let escaped = search
@@ -1893,9 +2236,136 @@ public final class BerryStore: Sendable {
         }
     }
 
-    public func clearHistory() throws {
-        _ = try write { db in
-            try QueryHistoryEntry.deleteAll(db)
+    private static func historyEntries(
+        for scope: HistoryScope, in database: HistoryDatabase?
+    ) -> QueryInterfaceRequest<QueryHistoryEntry> {
+        var request = QueryHistoryEntry.all()
+        switch scope {
+        case .profile(let profileID): request = request.filter(Column("profileID") == profileID)
+        case .unprofiled: request = request.filter(Column("profileID") == nil)
+        case .all: break
+        }
+        guard let database else { return request }
+        let column = Column("databaseName")
+        return database.includesUnknown
+            ? request.filter(column == database.name || column == nil) : request.filter(column == database.name)
+    }
+
+    /// Deletes what `history(for:in:)` lists. Which statement changed the
+    /// schema of a connection is then not looked up before now, also when
+    /// only one of its databases was cleared: a statement can reach another.
+    public func clearHistory(for scope: HistoryScope = .all, in database: HistoryDatabase? = nil) throws {
+        try write { db in
+            _ = try Self.historyEntries(for: scope, in: database).deleteAll(db)
+            switch scope {
+            case .all: try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ?", arguments: [Date()])
+            case .profile(let id):
+                try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ? WHERE profileID = ?", arguments: [Date(), id])
+            case .unprofiled: break
+            }
+        }
+    }
+
+    /// Records that statements of the profile ran up to now that are not in
+    /// its history. With `goesOn` more of them can follow without the app,
+    /// which then counts them for a day, or until this is called again.
+    public func noteHistoryGap(profileID: UUID, goesOn: Bool = false) throws {
+        let end = goesOn ? Date().addingTimeInterval(Self.unknownEndReach) : Date()
+        try write { db in
+            try db.execute(
+                sql: "UPDATE schema_graph_state SET historyFrom = ? WHERE profileID = ?", arguments: [end, profileID]
+            )
+        }
+    }
+
+    /// Records how the open transaction of a session ended for the
+    /// statements that ran in it. One that lost its connection ran in none
+    /// that the session can still end.
+    public func endTransaction(sessionID: UUID, isSaved: Bool, at end: Date = Date()) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE query_history INDEXED BY query_history_open SET transactionState = ?, settledAt = ?
+                WHERE sessionID = ? AND transactionState = 'open' AND status != 'failed'
+                """, arguments: [isSaved ? "saved" : "undone", end, sessionID])
+        }
+    }
+
+    /// Records that a part of the open transaction of a session was undone, or
+    /// that all of it was saved or undone and nothing tells which. What became
+    /// of its statements is not known, also once the rest of it is saved.
+    public func leaveTransactionUnsettled(sessionID: UUID, at rollback: Date = Date()) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE query_history INDEXED BY query_history_open SET transactionState = NULL, settledAt = ?
+                WHERE sessionID = ? AND transactionState = 'open' AND status != 'failed'
+                """, arguments: [rollback, sessionID])
+        }
+    }
+
+    /// How long before a period a statement is looked for whose end is not
+    /// known (`QueryHistoryEntry.hasUnknownEnd`), or whose transaction ended
+    /// later than it did. The server goes on with the first until it notices
+    /// that nobody waits, and an index of a large table can take hours.
+    static let unknownEndReach: TimeInterval = 86_400
+
+    /// The columns of the index come first in each condition, so that the row
+    /// of an old entry is not read.
+    static let statementsSQL = """
+        SELECT * FROM query_history INDEXED BY query_history_period
+        WHERE profileID = ?1 AND startedAt <= ?2
+          AND (startedAt >= ?3 OR durationMS >= (julianday(?3) - julianday(startedAt)) * 86400000 - 1
+            OR startedAt >= ?4 AND (status = 'unconfirmed' OR transactionState = 'open'
+              OR settledAt >= ?3 OR transactionState IS NULL AND settledAt IS NOT NULL))
+          AND status IN ('success', 'unconfirmed', 'failed') AND transactionState IS NOT 'undone'
+        ORDER BY startedAt, id
+        """
+
+    /// The statements that were sent and had not ended before `start` nor
+    /// began after `end`, oldest first, without those that were undone. One
+    /// that failed is among them, since it can have done a part. One that
+    /// began up to a day before is also given when its end is not known, or
+    /// when its transaction had not ended before `start`.
+    /// `isComplete` says whether the history holds all that was logged since
+    /// `start`: it is cleared by the user, and it keeps a limited number.
+    public func statements(
+        profileID: UUID, from start: Date?, through end: Date
+    ) throws -> (entries: [QueryHistoryEntry], isComplete: Bool) {
+        try read { db in
+            let first = start ?? .distantPast
+            let entries = try QueryHistoryEntry.fetchAll(
+                db, sql: Self.statementsSQL, arguments: [profileID, end, first, first.addingTimeInterval(-Self.unknownEndReach)]
+            )
+            let kept = try Row.fetchOne(db, sql: """
+                SELECT COUNT(*) AS count, MIN(startedAt) AS oldest FROM query_history INDEXED BY query_history_period
+                WHERE profileID = ?
+                """, arguments: [profileID])
+            let count: Int = kept?["count"] ?? 0
+            let oldest: Date? = count >= Self.historyCapPerProfile ? kept?["oldest"] : nil
+            let from = try Date.fetchOne(
+                db, sql: "SELECT historyFrom FROM schema_graph_state WHERE profileID = ?", arguments: [profileID]
+            )
+            guard let start else { return (entries, false) }
+            let limits = [from, oldest].compactMap { $0 }
+            return (
+                entries.filter { $0.canShow(since: start) },
+                limits.allSatisfy { $0 <= start }
+            )
+        }
+    }
+
+    /// A page of the history, newest first, that holds the entry `id` with
+    /// up to `newer` entries after it. Nil once the entry is gone.
+    public func history(around id: UUID, newer: Int = 10, limit: Int = 200) throws -> [QueryHistoryEntry]? {
+        try read { db in
+            guard let entry = try QueryHistoryEntry.fetchOne(db, key: id) else { return nil }
+            let ofProfile = "SELECT * FROM query_history INDEXED BY query_history_period WHERE profileID IS ?"
+            let last = try QueryHistoryEntry.fetchAll(
+                db, sql: ofProfile + " AND startedAt > ? ORDER BY startedAt LIMIT ?", arguments: [entry.profileID, entry.startedAt, newer]
+            ).last ?? entry
+            return try QueryHistoryEntry.fetchAll(
+                db, sql: ofProfile + " AND startedAt <= ? ORDER BY startedAt DESC, id DESC LIMIT ?",
+                arguments: [entry.profileID, last.startedAt, limit]
+            )
         }
     }
 
@@ -2127,6 +2597,33 @@ public final class BerryStore: Sendable {
         }
     }
 
+    /// The saves that hold a plan which can be shown and compared, newest
+    /// first: all of them, or those of one query of a connection.
+    public func savedPlans(of query: (profileID: UUID, hash: String)? = nil) throws -> [SavedPlanRecord] {
+        try read { db in
+            let isOfQuery = query == nil ? "" : "AND profileID = ? AND queryHash = ?"
+            return try SavedPlanRecord.fetchAll(db, sql: """
+                SELECT id, profileID, sql, ts, durationMS, planKind, isPlanOnly, note, databaseName, isDatabaseKnown FROM query_replay
+                WHERE keptPlan IS NOT NULL \(isOfQuery) ORDER BY ts DESC
+                """, arguments: query.map { [$0.profileID, $0.hash] } ?? [])
+        }
+    }
+
+    /// Nil when the save is gone.
+    public func keptPlan(id: UUID) throws -> String? {
+        try read { db in
+            try String.fetchOne(db, sql: "SELECT keptPlan FROM query_replay WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func setNote(_ note: String?, ofQueryReplay id: UUID) throws {
+        try write { db in try db.execute(sql: "UPDATE query_replay SET note = ? WHERE id = ?", arguments: [note, id]) }
+    }
+
+    public func deleteQueryReplaySnapshots(ids: Set<UUID>) throws {
+        _ = try write { db in try QueryReplaySnapshotRecord.deleteAll(db, keys: ids) }
+    }
+
  // MARK: - Daily review digest
 
  /// Saves a generated daily review digest.
@@ -2194,7 +2691,7 @@ public final class BerryStore: Sendable {
         }
     }
 
- // MARK: - AI chat history (Q17)
+    // MARK: - AI chat history
 
     public func saveAIThread(_ thread: AIThreadRecord) throws {
         try write { db in try thread.save(db) }
@@ -2252,9 +2749,8 @@ public final class BerryStore: Sendable {
     }
 
     // Async counterparts of the four methods above, used on `AISession`'s
- // `@MainActor` send path (perf plan, item A2) so a turn's
-    // SQLite reads/writes run off the main thread instead of blocking UI
-    // during every send. New methods rather than overloads — GRDB's own
+    // `@MainActor` send path so a turn's SQLite reads/writes run off the
+    // main thread instead of blocking UI during every send. New methods rather than overloads — GRDB's own
     // sync/async overload pair needed `@_disfavoredOverload` to disambiguate,
     // which isn't available to this module's simpler call sites.
 
@@ -2268,6 +2764,52 @@ public final class BerryStore: Sendable {
 
     public func appendAIMessageAsync(_ message: AIMessageRecord) async throws {
         try await write { db in try message.insert(db) }
+    }
+
+    /// Appends the messages of one finished turn to the end of the thread's
+    /// active path and returns them as stored, or nothing when the thread is
+    /// gone. `seq` and `parentID` are set here. One transaction, so an app
+    /// that quits halfway leaves the whole turn or none of it, and a turn
+    /// can never fork the path by reading the tip another one is replacing.
+    public func appendAITurnAsync(
+        threadID: UUID, messages: [AIMessageRecord], titleIfUntitled: String?, updatedAt: Date
+    ) async throws -> [AIMessageRecord] {
+        try await write { db in
+            guard var thread = try AIThreadRecord.fetchOne(db, key: threadID) else { return [] }
+            var seq = try AIMessageRecord.filter(Column("threadID") == threadID).fetchCount(db)
+            var stored: [AIMessageRecord] = []
+            for message in messages {
+                var next = message
+                next.seq = seq
+                next.parentID = thread.activeLeafMessageID
+                try next.insert(db)
+                stored.append(next)
+                thread.activeLeafMessageID = next.id
+                seq += 1
+            }
+            thread.title = thread.title ?? titleIfUntitled
+            thread.updatedAt = updatedAt
+            try thread.save(db)
+            return stored
+        }
+    }
+
+    /// Stores a rolling summary that covers the thread through `seq`, unless
+    /// a newer one is already there. Only the summary columns are written: a
+    /// summary arrives while a later turn may be saving, and writing back a
+    /// whole thread row read before that would undo the turn's new tip.
+    public func saveAISummaryAsync(
+        _ summary: String, throughSeq seq: Int, threadID: UUID, updatedAt: Date
+    ) async throws {
+        try await write { db in
+            guard let thread = try AIThreadRecord.fetchOne(db, key: threadID),
+                  thread.summaryThroughSeq.map({ $0 < seq }) ?? true
+            else { return }
+            try AIThreadRecord.filter(key: threadID).updateAll(
+                db, Column("summary").set(to: summary), Column("summaryThroughSeq").set(to: seq),
+                Column("updatedAt").set(to: updatedAt)
+            )
+        }
     }
 
     public func aiMessagesAsync(threadID: UUID) async throws -> [AIMessageRecord] {
@@ -2330,8 +2872,8 @@ public final class BerryStore: Sendable {
     /// write) and was measurably slow enough on a 200-message thread to
     /// blow through a test's fixed retry budget — every point-lookup is a
     /// full GRDB/SQLite round trip, and `buildContext` calls into this on
- /// every single turn (perf plan — the same "O(n) work
-    /// that compounds" class of bug that plan already fixed once here).
+    /// every single turn, so its cost is O(n) work that compounds per
+    /// message.
     private func walkActivePath(db: Database, threadID: UUID, leafID: UUID?) throws -> [AIMessageRecord] {
         guard leafID != nil else { return [] }
         let all = try AIMessageRecord.filter(Column("threadID") == threadID).fetchAll(db)
@@ -2422,17 +2964,23 @@ public final class BerryStore: Sendable {
     /// `parentID` against this map and shows nav only when the group has
     /// more than one entry.
     public func siblingGroups(threadID: UUID) throws -> [UUID?: [UUID]] {
-        try read { db in
-            let rows = try AIMessageRecord
-                .filter(Column("threadID") == threadID && Column("role") == "user")
-                .order(Column("createdAt").asc)
-                .fetchAll(db)
-            var groups: [UUID?: [UUID]] = [:]
-            for row in rows {
-                groups[row.parentID, default: []].append(row.id)
-            }
-            return groups
+        try read { db in try Self.siblingGroups(in: db, threadID: threadID) }
+    }
+
+    public func siblingGroupsAsync(threadID: UUID) async throws -> [UUID?: [UUID]] {
+        try await read { db in try Self.siblingGroups(in: db, threadID: threadID) }
+    }
+
+    private static func siblingGroups(in db: Database, threadID: UUID) throws -> [UUID?: [UUID]] {
+        let rows = try AIMessageRecord
+            .filter(Column("threadID") == threadID && Column("role") == "user")
+            .order(Column("createdAt").asc)
+            .fetchAll(db)
+        var groups: [UUID?: [UUID]] = [:]
+        for row in rows {
+            groups[row.parentID, default: []].append(row.id)
         }
+        return groups
     }
 
     // MARK: - Pending AI control interactions
@@ -2720,8 +3268,13 @@ public final class BerryStore: Sendable {
     /// (search_schema), nearest first. The KNN query is constrained to the
     /// profile's partition, so another connection's vectors cannot crowd this
     /// one's out of the first `limit` results.
+    ///
+    /// - Parameter names: the only ones to look for. The partition also has
+    ///   those of the connection's other databases, and of tables that are
+    ///   gone. They are taken out here rather than in the query, so among more
+    ///   than 4096 vectors a name can be missed.
     public func nearestSchemaObjects(
-        profileID: UUID, to queryVector: [Float], limit: Int = 8
+        profileID: UUID, to queryVector: [Float], limit: Int = 8, among names: Set<String>? = nil
     ) throws -> [(name: String, distance: Double)] {
         guard queryVector.count == Self.schemaObjectEmbeddingDimension, limit > 0 else { return [] }
         let blob = queryVector.withUnsafeBufferPointer { Data(buffer: $0) }
@@ -2729,17 +3282,60 @@ public final class BerryStore: Sendable {
         // vec0 fails a query whose `k` exceeds 4096 (SQLITE_VEC_VEC0_K_MAX in the
         // vendored sqlite-vec 0.1.9); `k` itself is documented at
         // https://alexgarcia.xyz/sqlite-vec/features/knn.html.
-        let k = min(limit, 4096)
+        let k = names == nil ? min(limit, 4096) : 4096
         return try read { db in
             let rows = try Row.fetchAll(
                 db,
                 sql: "SELECT objectKey, distance FROM schema_object_embedding WHERE embedding MATCH ? AND k = ? AND profileID = ? ORDER BY distance",
                 arguments: [blob, k, profileID.uuidString]
             )
-            return rows.map { row in
+            let nearest = rows.map { row in
                 let key: String = row["objectKey"]
-                return (name: String(key.dropFirst(prefix.count)), distance: row["distance"])
+                return (name: String(key.dropFirst(prefix.count)), distance: row["distance"] as Double)
             }
+            guard let names else { return nearest }
+            return Array(nearest.filter { names.contains($0.name) }.prefix(limit))
+        }
+    }
+}
+
+extension BerryStore {
+    /// Copies the store file at `source` to a new file at `destination`
+    /// through SQLite's online backup, for the data folder migration.
+    ///
+    /// Copying `store.sqlite` with its `-wal` and `-shm` files could pair a
+    /// main file and a log from different moments. The backup reads one
+    /// consistent snapshot, rows still in the write-ahead log included
+    /// (https://www.sqlite.org/backup.html), and writes a single file: the
+    /// destination connection uses the default rollback journal, which
+    /// SQLite deletes when the copy commits, so no sidecar is left to be
+    /// separated from the file when it is renamed into place.
+    ///
+    /// The source is opened without this build's migrator and with
+    /// `query_only`, so its rows and schema stay exactly as an older version
+    /// wrote them. It is not opened read-only: the system SQLite refuses a
+    /// read-only open of a WAL-mode file that has no `-shm` file beside it,
+    /// failing with "unable to open database file" (observed on macOS 27.2),
+    /// and a store the app closed cleanly has none. Closing the connection
+    /// may checkpoint the log into the main file, which changes its bytes but
+    /// not its contents.
+    public static func copyStore(from source: URL, to destination: URL) throws {
+        var queryOnly = Configuration()
+        // An older version still running on the legacy store can hold its
+        // lock for a moment; wait as the app's own connections do.
+        queryOnly.busyMode = .timeout(busyTimeout)
+        queryOnly.prepareDatabase { db in
+            try db.execute(sql: "PRAGMA query_only = 1")
+        }
+        let sourceQueue = try DatabaseQueue(path: source.path, configuration: queryOnly)
+        defer { try? sourceQueue.close() }
+        let destinationQueue = try DatabaseQueue(path: destination.path)
+        do {
+            try sourceQueue.backup(to: destinationQueue)
+            try destinationQueue.close()
+        } catch {
+            try? destinationQueue.close()
+            throw error
         }
     }
 }

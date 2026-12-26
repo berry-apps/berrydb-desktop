@@ -1,0 +1,168 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryDriverLibSQL
+
+@Suite("libSQL requests on a connection the server closes")
+struct LibSQLLostConnectionTests {
+    private static let done = #"{"type":"ok","response":{"type":"execute","result":{"cols":[],"rows":[],"affected_row_count":0}}}"#
+    private static let closed = #"{"baton":null,"results":[\#(done),{"type":"ok","response":{"type":"close"}}]}"#
+    private static let open =
+        #"{"baton":"b1","results":[\#(done),{"type":"ok","response":{"type":"get_autocommit","is_autocommit":false}}]}"#
+
+    /// Answers until a request holds `lost`, then drops the connection for it
+    /// unless it comes on a new one.
+    private func server(losing lost: String) throws -> LoopbackHTTPStub {
+        try LoopbackHTTPStub { request in
+            let body = String(decoding: request.body, as: UTF8.self)
+            if body.contains(lost), request.turn > 1 { return .close }
+            return .answer(body.contains("BEGIN") || body.contains("SAVEPOINT") ? Self.open : Self.closed)
+        }
+    }
+
+    private func connection(to server: LoopbackHTTPStub) async throws -> LibSQLConnection {
+        try await within { try await LibSQLDriver.connect(.libsql(host: "http://127.0.0.1:\(server.port)")) }
+    }
+
+    private func run(_ sql: String, on connection: LibSQLConnection) async throws {
+        try await within { for try await _ in connection.execute(sql) {} }
+    }
+
+    private func requests(_ sql: String, _ server: LoopbackHTTPStub) -> [LoopbackHTTPStub.Request] {
+        server.requests.filter { String(decoding: $0.body, as: UTF8.self).contains(sql) }
+    }
+
+    /// A BEGIN alone saves nothing, and the first edit after a pause starts
+    /// with one.
+    @Test("What saves nothing is sent once more, on a new connection", arguments: ["SELECT 2", "BEGIN"])
+    func readIsSentOnceMore(sql: String) async throws {
+        let server = try server(losing: sql)
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+
+        try await run(sql, on: connection)
+
+        let sent = requests(sql, server)
+        #expect(sent.count == 2)
+        #expect(sent.last?.turn == 1)
+    }
+
+    @Test("Stop ends the second request")
+    func stopDuringTheSecondRequest() async throws {
+        let server = try LoopbackHTTPStub { request in
+            guard String(decoding: request.body, as: UTF8.self).contains("SELECT 2") else { return .answer(Self.closed) }
+            return request.turn == 1 ? .hold : .close
+        }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+
+        let read = Task { try await run("SELECT 2", on: connection) }
+        try await within { while requests("SELECT 2", server).count < 2 { try await Task.sleep(nanoseconds: 10_000_000) } }
+        connection.cancelCurrentQuery()
+
+        do {
+            try await read.value
+            Issue.record("expected the read to be cancelled")
+        } catch DriverError.cancelled {}
+        #expect(requests("SELECT 2", server).count == 2)
+    }
+
+    @Test("The sidebar's reads are sent once more")
+    func introspectionIsSentOnceMore() async throws {
+        let server = try server(losing: "SELECT 3")
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+
+        _ = try await within { try await connection.queryAll("SELECT 3") }
+
+        #expect(requests("SELECT 3", server).count == 2)
+    }
+
+    @Test("A write is sent once and says that its outcome is unknown", arguments: [
+        "INSERT INTO t VALUES (1)", "SELECT 1; DELETE FROM t",
+    ])
+    func writeIsSentOnce(sql: String) async throws {
+        let word = sql.contains("INSERT") ? "INSERT" : "DELETE"
+        let server = try server(losing: word)
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+
+        do {
+            try await run(sql, on: connection)
+            Issue.record("expected an error")
+        } catch DriverError.connectionLost(let detail) {
+            #expect(detail.contains("not known whether"))
+        }
+        #expect(requests(word, server).count == 1)
+    }
+
+    /// The server may have saved before the connection went, so the error
+    /// must not say that the transaction was rolled back. RELEASE saves when
+    /// its savepoint opened the transaction
+    /// (https://www.sqlite.org/lang_savepoint.html), and a statement after a
+    /// ROLLBACK is saved on its own. Where a transaction would be open now,
+    /// what follows is refused until a ROLLBACK.
+    @Test("The end of a transaction without an answer says that its outcome is unknown", arguments: [
+        ("BEGIN", "COMMIT", ServerTransactionState.none),
+        ("BEGIN", "COMMIT; BEGIN", .open),
+        ("BEGIN", "ROLLBACK; INSERT INTO t VALUES (1)", .none),
+        ("SAVEPOINT s", "RELEASE s", .open),
+    ])
+    func endWithoutAnswer(start: String, end: String, state: ServerTransactionState) async throws {
+        let word = String(end.prefix { $0.isLetter })
+        let server = try server(losing: word)
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        try await run(start, on: connection)
+
+        await expectUnknownOutcome { try await run(end, on: connection) }
+
+        #expect(requests(word, server).count == 1)
+        #expect(await connection.serverTransactionState() == state)
+    }
+
+    @Test("Stop during a COMMIT does not say that the transaction was rolled back")
+    func stopDuringCommit() async throws {
+        let server = try LoopbackHTTPStub { request in
+            let body = String(decoding: request.body, as: UTF8.self)
+            return body.contains("COMMIT") ? .hold : .answer(body.contains("BEGIN") ? Self.open : Self.closed)
+        }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        try await run("BEGIN", on: connection)
+
+        let commit = Task { try await run("COMMIT", on: connection) }
+        try await within { while requests("COMMIT", server).isEmpty { try await Task.sleep(nanoseconds: 10_000_000) } }
+        connection.cancelCurrentQuery()
+
+        await expectUnknownOutcome { try await commit.value }
+        #expect(await connection.serverTransactionState() == .none)
+    }
+
+    private func expectUnknownOutcome(_ body: () async throws -> Void) async {
+        do {
+            try await body()
+            Issue.record("expected an error")
+        } catch {
+            #expect((error as? DriverError)?.isWriteOutcomeUnknown == true, "\(error)")
+        }
+    }
+
+    @Test("A statement of an open transaction is not sent again")
+    func statementInATransaction() async throws {
+        let server = try server(losing: "SELECT 2")
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        try await run("BEGIN", on: connection)
+
+        do {
+            try await run("SELECT 2", on: connection)
+            Issue.record("expected an error")
+        } catch DriverError.connectionFailed(let detail) {
+            #expect(detail.contains("rolled back"))
+        }
+        #expect(requests("SELECT 2", server).count == 1)
+    }
+}

@@ -1,17 +1,24 @@
 #!/bin/bash
 # BerryDB release: build → package → codesign (hardened runtime) → notarize →
 # staple → zip → Sparkle-sign. Produces dist/BerryDB-<version>.zip and
-# deploy/last-release.json (consumed by upload-release.py).
+# deploy/last-release.json (consumed by upload-release.py), and the debug
+# symbols of that build (deploy/symbols.sh).
 # (hardening) + (distribution).
 #
 # Secrets come from deploy/.env (gitignored) — never hardcode. Nothing here
-# uploads; run deploy/upload-release.py after this to publish.
+# uploads; run `make upload` after this to publish.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 # shellcheck source=deploy/staple.sh
 . "$ROOT/deploy/staple.sh"
+# shellcheck source=deploy/dmg.sh
+. "$ROOT/deploy/dmg.sh"
+# shellcheck source=deploy/sign.sh
+. "$ROOT/deploy/sign.sh"
+# shellcheck source=deploy/symbols.sh
+. "$ROOT/deploy/symbols.sh"
 
 # ---- Config (env / deploy/.env) ---------------------------------------------
 [ -f deploy/.env ] && set -a && . ./deploy/.env && set +a
@@ -20,9 +27,9 @@ VERSION="${1:-${BERRYDB_VERSION:-0.1.0}}"
 BUILD="${BERRYDB_BUILD:-$(date +%Y%m%d%H%M)}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
 APPLE_TEAM_ID="${APPLE_TEAM_ID:-}"
-ENTITLEMENTS="deploy/BerryDB.entitlements"
 APP="dist/BerryDB.app"
 ZIP="dist/BerryDB-${VERSION}.zip"
+SYMBOLS="dist/BerryDB-${VERSION}-${BUILD}-direct.dSYM"
 # Sparkle's sign_update — from a Sparkle checkout / release. Override if needed.
 SPARKLE_BIN="${SPARKLE_BIN:-}"
 
@@ -31,12 +38,32 @@ need APPLE_ID
 need APP_SPEC_PASSWORD
 need SIGNING_IDENTITY
 need APPLE_TEAM_ID
+# The provisioning profile (a path) that allows the app's access group.
+need BERRYDB_PROVISION_PROFILE
 # BerryDB must ship with its own feed and public EdDSA key for Sparkle updates.
 need SU_FEED_URL
 need SU_PUBLIC_ED_KEY
 
+# berrydb-mcp reports the version embedded in its own Info.plist, so the
+# stamped copy must exist before the helper is linked (Package.swift).
+BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ROOT/.build/helper-info")"
+export BERRYDB_HELPER_INFO_PLIST
+
+echo "▸ Checking the third-party notices…"
+# Fails unless the notices this build packages are complete and are those of
+# the committed pins. scripts/check-size.sh checks the packaged copies.
+python3 -I scripts/third-party/generate-notices.py --check
+
+echo "▸ Checking the package pins…"
+# Fails unless resolving keeps every pin committed in Package.resolved, so the
+# build compiles only the versions the repository pins.
+bash scripts/check-resolved-pins.sh
+
 echo "▸ Building release binary…"
 swift build -c release
+
+echo "▸ Collecting the debug symbols…"
+make_symbols .build/release/BerryApp "$SYMBOLS"
 
 echo "▸ Packaging ${APP} (v${VERSION})…"
 BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" \
@@ -44,51 +71,41 @@ BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" \
   SU_PUBLIC_ED_KEY="$SU_PUBLIC_ED_KEY" \
   scripts/make_app.sh release
 
-# Embed + sign Sparkle from the inside out (deploy/README.md): XPC services,
-# then the framework; the outer --deep sign below re-signs everything with our
-# Developer ID so library validation passes.
+verify_helper_version "$APP" "$VERSION"
+
+# Embed Sparkle; deploy/sign.sh signs it with the rest of the bundle.
 FW="$(swift build -c release --show-bin-path)/Sparkle.framework"
 if [ -d "$FW" ]; then
   echo "▸ Embedding Sparkle.framework…"
   mkdir -p "$APP/Contents/Frameworks"
   rm -rf "$APP/Contents/Frameworks/Sparkle.framework"
   ditto "$FW" "$APP/Contents/Frameworks/Sparkle.framework"
-  codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
-    "$APP"/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/*.xpc
-  codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
-    "$APP/Contents/Frameworks/Sparkle.framework"
 else
   echo "⚠ Sparkle.framework not found in release bin path — updater will be a no-op." >&2
 fi
 
-echo "▸ Codesigning (hardened runtime, deep)…"
-# Sign nested code first (frameworks/dylibs), then the app — deep + runtime.
-# --deep applies every option here, the entitlements included, to nested code
-# such as the berrydb-mcp helper (`man codesign`); the file is an empty dict.
-codesign --force --deep --options runtime --timestamp \
-  --entitlements "$ENTITLEMENTS" \
-  --sign "$SIGNING_IDENTITY" "$APP"
-codesign --verify --strict --verbose=2 "$APP"
+echo "▸ Embedding the provisioning profile…"
+embed_profile "$APP" "$BERRYDB_PROVISION_PROFILE"
 
-# The berrydb-mcp helper in Contents/Helpers is signed by the --deep sign above
-# and nowhere else: `man codesign` (macOS 26.6) lists Contents/Helpers among
-# the places --deep signs, and --force --deep replaces every signature in the
-# bundle, which was observed: a helper signed first with its own identifier
-# came out with the derived one. Signed by this command with a throwaway
-# self-signed code-signing certificate, it carried the hardened runtime flag,
-# a secure timestamp, that certificate as authority and the identifier
-# "berrydb-mcp". A self-signed certificate has no team, so that experiment
-# never ran the TeamIdentifier check below against a signature that should
-# pass. Checked here so a change to the sign step fails the release, naming
-# the helper, before a notarization round-trip.
-HELPER_SIGNATURE="$(codesign -dvv "$APP/Contents/Helpers/berrydb-mcp" 2>&1)" \
-  || { echo "✗ cannot read the signature of Contents/Helpers/berrydb-mcp" >&2; exit 1; }
-grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$HELPER_SIGNATURE" \
-  || { echo "✗ Contents/Helpers/berrydb-mcp is not signed with the hardened runtime" >&2; exit 1; }
-grep -q '^Timestamp=' <<<"$HELPER_SIGNATURE" \
-  || { echo "✗ Contents/Helpers/berrydb-mcp carries no secure timestamp" >&2; exit 1; }
-grep -qxF "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$HELPER_SIGNATURE" \
-  || { echo "✗ Contents/Helpers/berrydb-mcp is not signed by APPLE_TEAM_ID" >&2; exit 1; }
+echo "▸ Codesigning (hardened runtime, inside-out)…"
+sign_app "$APP" "$SIGNING_IDENTITY"
+
+# verify_app checks every Mach-O it finds, so a helper missing from the
+# bundle would pass it unnoticed; each one the release ships is required here.
+for helper in berrydb-mcp berrydb-ssh-supervisor psql pg_restore; do
+  [ -f "$APP/Contents/Helpers/$helper" ] \
+    || { echo "✗ Contents/Helpers/$helper is missing from the bundle" >&2; exit 1; }
+done
+
+# Every Mach-O must carry the team's signature, the hardened runtime and a
+# timestamp, the helper its identifier, and the app, the helper and the tools
+# exactly their sandbox entitlements, before the bundle goes to the notary
+# service (deploy/sign.sh).
+verify_app "$APP" "$APPLE_TEAM_ID"
+# The embedded profile must be unexpired, for this team and app, and allow
+# the entitlements, or the signed app is killed at launch.
+verify_profile "$APP" "$APPLE_TEAM_ID"
+keep_symbols "$SYMBOLS" "$APP/Contents/MacOS/BerryDB"
 
 echo "▸ Zipping app for notarization…"
 rm -f "$ZIP"
@@ -112,8 +129,7 @@ echo "▸ Building DMG…"
 rm -rf "$STAGING"; mkdir -p "$STAGING"
 cp -R "$APP" "$STAGING/"
 ln -s /Applications "$STAGING/Applications"   # drag target
-rm -f "$DMG"
-hdiutil create -volname "BerryDB" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null
+create_dmg "$STAGING" "$DMG"
 rm -rf "$STAGING"
 codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$DMG"
 
@@ -146,4 +162,4 @@ cat > deploy/last-release.json <<JSON
 JSON
 
 echo "✓ Release ready: ${DMG}"
-echo "  Next: python3 deploy/upload-release.py   (uploads + updates the appcast)"
+echo "  Next: make upload   (signs the appcast, uploads, updates the feed)"

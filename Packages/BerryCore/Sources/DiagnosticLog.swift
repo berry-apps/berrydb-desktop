@@ -16,7 +16,10 @@ import Foundation
 /// same count is precisely how a client falling behind its producer shows up.
 ///
 /// Writes are serialized on an internal queue and appended, so a caller on the
-/// MainActor never blocks on file I/O.
+/// MainActor never blocks on file I/O. Only `flush` waits for that queue; code
+/// on the MainActor calls `scheduleFlush` instead. Each entry is stamped when
+/// the caller logs it, not when the queue gets to it: on a loaded machine the
+/// two are seconds apart, which would hide the very delay the log is read for.
 public final class DiagnosticLog: @unchecked Sendable {
     /// Default sink. Fixed path (not per-launch) so a user can be pointed at
     /// one file without first asking which run it was.
@@ -53,8 +56,14 @@ public final class DiagnosticLog: @unchecked Sendable {
 
     public let fileURL: URL
 
-    private let queue = DispatchQueue(label: "com.berrydb.diagnostic-log")
+    /// Internal so that a test can suspend it and see what a caller leaves
+    /// for later.
+    let queue = DispatchQueue(label: "com.berrydb.diagnostic-log")
     private let formatter: DateFormatter
+    private let now: @Sendable () -> Date
+    /// Kept open between lines, since opening and closing the file for each
+    /// line cost more than the write. Used on `queue` only.
+    private var handle: FileHandle?
     /// Open run PER KIND, in first-seen order. Not a single "current run": the
     /// real stream interleaves kinds (producer and consumer tick the same event
     /// alternately, token by token), so closing on every switch produced
@@ -63,8 +72,13 @@ public final class DiagnosticLog: @unchecked Sendable {
     /// marks a boundary, or `flush`.
     private var pending: [(kind: String, count: Int, started: Date, last: Date)] = []
 
-    public init(fileURL: URL) {
+    public convenience init(fileURL: URL) {
+        self.init(fileURL: fileURL, now: { Date() })
+    }
+
+    init(fileURL: URL, now: @escaping @Sendable () -> Date) {
         self.fileURL = fileURL
+        self.now = now
         formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss.SSS"
     }
@@ -72,31 +86,40 @@ public final class DiagnosticLog: @unchecked Sendable {
     /// A one-off boundary worth its own line. Closes any pending tick run first
     /// so the file's ordering matches the order things actually happened.
     public func event(_ name: String, detail: String? = nil) {
+        let time = now()
         queue.async {
             self.closePendingRun()
             let suffix = detail.map { " \($0)" } ?? ""
-            self.append("\(self.stamp()) \(name)\(suffix)")
+            self.append("\(self.formatter.string(from: time)) \(name)\(suffix)")
         }
     }
 
     /// One occurrence of a high-frequency repeated event. Accumulates; nothing
     /// is written until the run ends.
     public func tick(_ kind: String) {
+        let time = now()
         queue.async {
-            let now = Date()
             if let i = self.pending.firstIndex(where: { $0.kind == kind }) {
                 self.pending[i].count += 1
-                self.pending[i].last = now
+                // Two threads can stamp in one order and enqueue in the
+                // other; a run never ends before its latest occurrence.
+                self.pending[i].last = max(self.pending[i].last, time)
                 return
             }
-            self.pending.append((kind: kind, count: 1, started: now, last: now))
+            self.pending.append((kind: kind, count: 1, started: time, last: time))
         }
     }
 
-    /// Writes out any pending run. Call at a turn boundary, or before reading
-    /// the file.
+    /// Writes out any pending run and waits until it is in the file. For a
+    /// caller about to read the file; the MainActor uses `scheduleFlush`.
     public func flush() {
         queue.sync { self.closePendingRun() }
+    }
+
+    /// Writes out any pending run without waiting for it. Call at a turn
+    /// boundary.
+    public func scheduleFlush() {
+        queue.async { self.closePendingRun() }
     }
 
     /// Above this, `trimIfLarge` drops the oldest half. Sized to hold many
@@ -113,10 +136,11 @@ public final class DiagnosticLog: @unchecked Sendable {
     /// matters on its own, since slowdowns accumulate over a conversation.
     /// Trimming by size keeps recent turns and only ever discards the oldest.
     public func startSection(_ label: String) {
-        queue.sync {
+        let time = now()
+        queue.async {
             self.closePendingRun()
             self.trimIfLarge()
-            self.append("──── \(self.stamp()) \(label) ────")
+            self.append("──── \(self.formatter.string(from: time)) \(label) ────")
         }
     }
 
@@ -129,7 +153,9 @@ public final class DiagnosticLog: @unchecked Sendable {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         let kept = lines.suffix(lines.count / 2)
         let rebuilt = "…older entries trimmed…\n" + kept.joined(separator: "\n")
-        try? rebuilt.data(using: .utf8)?.write(to: fileURL)
+        try? Data(rebuilt.utf8).write(to: fileURL)
+        // The rewrite may have replaced the file the handle has open.
+        handle = nil
     }
 
     // MARK: - Internals (all on `queue`)
@@ -147,18 +173,21 @@ public final class DiagnosticLog: @unchecked Sendable {
         }
     }
 
-    private func stamp() -> String {
-        formatter.string(from: Date())
+    private func append(_ line: String) {
+        try? openHandle()?.write(contentsOf: Data((line + "\n").utf8))
     }
 
-    private func append(_ line: String) {
-        guard let data = (line + "\n").data(using: .utf8) else { return }
-        if let handle = try? FileHandle(forWritingTo: fileURL) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-        } else {
-            try? data.write(to: fileURL)
+    /// The kept handle, or a new one when there is none yet or its file was
+    /// deleted from under it (macOS clears old temporary files), since writes
+    /// to a deleted file succeed and are lost. `O_APPEND` puts each line at
+    /// the end even while another process writes the same log.
+    private func openHandle() -> FileHandle? {
+        if let handle {
+            var info = stat()
+            if fstat(handle.fileDescriptor, &info) == 0, info.st_nlink > 0 { return handle }
         }
+        let descriptor = open(fileURL.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+        handle = descriptor < 0 ? nil : FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        return handle
     }
 }

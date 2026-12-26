@@ -18,6 +18,8 @@ struct CommandPaletteView: View {
     @State private var query = ""
     @State private var selectedID: String?
     @State private var isAsking = false
+    /// The question being asked. Cancelling it stops its turn.
+    @State private var asking: Task<Void, Never>?
     @State private var aiMessage: String?
     @FocusState private var searchFocused: Bool
 
@@ -28,7 +30,7 @@ struct CommandPaletteView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").accessibilityHidden(true).foregroundStyle(.secondary)
                 TextField(L("Type a command…"), text: $query)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
@@ -75,6 +77,7 @@ struct CommandPaletteView: View {
             selectedID = filtered.first?.id
             aiMessage = nil
         }
+        .onDisappear { asking?.cancel() }
         .onKeyPress(.escape) { onCancel(); return .handled }
         .onKeyPress(.downArrow) { moveSelection(by: 1); return .handled }
         .onKeyPress(.upArrow) { moveSelection(by: -1); return .handled }
@@ -125,8 +128,9 @@ struct CommandPaletteView: View {
         isAsking = true
         aiMessage = nil
         let text = query
-        Task {
+        asking = Task {
             let outcome = await onAskAI(text)
+            guard !Task.isCancelled else { return }
             isAsking = false
             switch outcome {
             case .performed:

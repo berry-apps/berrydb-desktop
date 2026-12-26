@@ -1,0 +1,17 @@
+{
+ "id": "GHSA-87f9-hvmw-gh4p",
+ "aliases": [
+  "CVE-2026-41159"
+ ],
+ "summary": "Mermaid: Improper sanitization of configuration leads to CSS injection",
+ "modified": "2026-09-10T03:51:04.895749263Z",
+ "database_specific": {
+  "github_reviewed": true,
+  "github_reviewed_at": "2026-05-11T19:37:00Z",
+  "nvd_published_at": "2026-05-29T15:16:22Z",
+  "cwe_ids": [
+   "CWE-94"
+  ],
+  "severity": "MODERATE"
+ }
+}

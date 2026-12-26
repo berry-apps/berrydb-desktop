@@ -1,23 +1,27 @@
 import Dispatch
 import Foundation
-import MCP
 import Synchronization
 
-/// Turns SIGINT and SIGTERM into a stop of the server, at any point of the
-/// helper's life: a signal that arrives before the server is serving is
-/// remembered and applied as soon as it is.
+/// Turns SIGINT and SIGTERM into a stop of whatever the helper is serving,
+/// at any point of its life: a signal that arrives before anything is being
+/// served is remembered and applied as soon as something is.
 ///
-/// Invariant: `server.stop()` is called once a signal has been received and
-/// a server is being served, at whichever of the two happens later. Calling
-/// it more than once is harmless, since a stopped server has no task or
-/// connection left to stop.
+/// Invariant: the registered stop runs once a signal has been received and
+/// a stop is registered, at whichever of the two happens later. Running it
+/// more than once is harmless: shutting down a socket or stopping a server
+/// twice does nothing the first time did not.
 final class HelperShutdown: Sendable {
     private struct State {
         var requested = false
-        var server: Server?
+        var stop: (@Sendable () -> Void)?
     }
 
     private let state = Mutex(State())
+
+    /// Whether a signal has arrived.
+    var isRequested: Bool {
+        state.withLock { $0.requested }
+    }
 
     /// Installs a handler for each of `signals` and returns the dispatch
     /// sources, which must stay alive for the life of the process.
@@ -47,27 +51,23 @@ final class HelperShutdown: Sendable {
         }
     }
 
-    /// Records the server once it is serving, and stops it at once if a
-    /// signal arrived before. Call after the server has started: stopping a
-    /// server that has not started does nothing, and its start would then
-    /// serve regardless.
-    func serving(_ server: Server) async {
+    /// Records how to stop what is now being served, replacing any earlier
+    /// stop, and runs it at once if a signal arrived before.
+    func serving(stop: @escaping @Sendable () -> Void) {
         let requested = state.withLock { state in
-            state.server = server
+            state.stop = stop
             return state.requested
         }
         if requested {
-            await server.stop()
+            stop()
         }
     }
 
     private func request() {
-        let server = state.withLock { state in
+        let stop = state.withLock { state in
             state.requested = true
-            return state.server
+            return state.stop
         }
-        if let server {
-            Task { await server.stop() }
-        }
+        stop?()
     }
 }

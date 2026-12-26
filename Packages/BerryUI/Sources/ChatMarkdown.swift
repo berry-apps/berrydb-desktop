@@ -44,9 +44,14 @@ public enum ChatMarkdown {
                     code.append(lines[index])
                     index += 1
                 }
+                let isClosed = index < lines.count
                 index += 1 // consume the closing fence (harmless if absent)
                 let body = code.joined(separator: "\n")
-                blocks.append(language.lowercased() == "mermaid"
+                // An open mermaid fence is a reply still streaming (or one cut
+                // off). Each reparse of it would reload the diagram page, the
+                // bundled mermaid.min.js included, and render a half-written
+                // diagram, so the source shows as code until the fence closes.
+                blocks.append(language.lowercased() == "mermaid" && isClosed
                     ? .mermaid(body)
                     : .code(language: language.isEmpty ? nil : language, code: body))
                 continue

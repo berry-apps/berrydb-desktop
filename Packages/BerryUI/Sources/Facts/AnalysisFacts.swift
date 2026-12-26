@@ -1,0 +1,230 @@
+import BerryAI
+import BerryDriverKit
+import BerryGraph
+import BerryStore
+import Foundation
+
+extension TabFacts {
+    // MARK: Insights
+
+    /// The words of a finding are the app's own and name tables, columns and
+    /// indexes, and no value.
+    init(_ insights: ToolScreens.Insights?, _ reader: TabReader) {
+        var lines = ["The insights: what the app finds in the stored schema and in recent queries, without asking the database."]
+        guard let insights, !(insights.isLoading && insights.list.isEmpty) else {
+            self.init(lines + ["Nothing is loaded yet."])
+            return
+        }
+        if insights.list.isEmpty { lines.append("Nothing was found.") }
+        let counts = [Insight.Severity.critical, .warning, .info].map { severity in
+            (severity.label, insights.list.count { $0.severity == severity })
+        }
+        lines.append("Findings: " + counts.map { "\($0.1) \($0.0)" }.joined(separator: ", ") + ".")
+        if let reason = insights.workloadSkipped { lines.append("Recent queries were not looked at: \(Self.words(reason)).") }
+        if let selected = insights.selected { lines.append("Selected: \(selected.title).") }
+        let ordered = insights.ordered
+        self.init(lines, (ordered.near + ordered.others).map { insight in
+            Entry(.finding, [insight.targetName, insight.title].compactMap(\.self).joined(separator: " ")) {
+                var text = "Finding (\(insight.severity.label), \(insight.category.rawValue)): \(insight.title). \(insight.reason)"
+                if let table = insight.target { text += "\n  about the table \(Self.name(table.database, table.name))" }
+                if let example = insight.exampleSQL { text += "\n  one of those statements: \(reader.own(example, limit: 1_000))" }
+                // The app wrote it, of names alone.
+                if let fix = insight.suggestedSQL { text += "\n  suggested statement, not run: \(fix)" }
+                return text
+            }
+        })
+        near = ordered.near.isEmpty ? nil : ordered.near.count
+    }
+
+    private static func words(_ reason: ProbeSkipReason) -> String {
+        switch reason {
+        case .noProfile: "the connection is not a saved one"
+        case .production: "the connection is marked as production"
+        case .planUnsupported: "the server gives no plans"
+        case .engineDeferred: "the app does not read the plans of this server yet"
+        case .sessionHoldsHiddenState: "a transaction or a setting is open on the connection"
+        case .sideConnectionUnavailable: "no separate connection is there for plans"
+        }
+    }
+
+    // MARK: Graph Explorer
+
+    /// The constraints and index options the explorer also shows are those that
+    /// `graph_query` and `get_schema` give.
+    init(_ graph: ToolScreens.GraphExplorer?, _ reader: TabReader) {
+        let title = "The graph explorer: what depends on a table or view, by the foreign keys and views of the stored schema."
+        guard let graph, let objects = graph.objects else {
+            self.init([title, "Nothing is loaded yet."])
+            return
+        }
+        let views = objects.count(where: \.isView)
+        var lines = [title, "It lists \(Kind.table.count(objects.count - views)) and \(Kind.view.count(views))."]
+        if let id = graph.selected, let selected = objects.first(where: { $0.id == id }) ?? graph.shown?.object {
+            lines.append("Selected: the \(Self.words(for: selected)).")
+        } else if graph.selected == nil {
+            lines.append("Nothing is selected.")
+        }
+        var entries: [Entry] = []
+        if let overview = graph.shown {
+            entries.append(Self.entry(overview))
+            lines.append("Its constraints and index options are on the screen too and are not given here.")
+            if let impact = graph.impact {
+                lines.append("Of the recent queries on this connection, \(impact.affectedQueries.count) different ones use it or a table affected by it, run \(impact.totalCallCount) times.")
+                let statements = impact.affectedQueries.filter { !StoredRequest.isOne($0.sql) }
+                let leftOut = impact.affectedQueries.count - statements.count
+                if leftOut > 0 { lines.append(StoredRequest.note(leftOut)) }
+                entries += statements.map { query in
+                    Entry(.query, nil) { "Run \(query.frequency) times: \(reader.own(query.sql, limit: 2_000))" }
+                }
+            }
+        } else if graph.selected != nil {
+            lines.append("What depends on it is still being read.")
+        }
+        let own = entries.count, shownID = graph.shown?.object.id
+        entries += objects.filter { $0.id != shownID }.map { object in
+            Entry(object.isView ? .view : .table, Self.name(object.key)) { Self.words(for: object, capitalized: true) }
+        }
+        self.init(lines, entries)
+        near = own == 0 ? nil : own
+    }
+
+    private static func words(for object: GraphObject, capitalized: Bool = false) -> String {
+        let kind = object.isView ? "view" : "table"
+        return "\(capitalized ? kind.capitalized : kind) \(name(object.key))"
+    }
+
+    private static func entry(_ overview: TableGraphOverview) -> Entry {
+        let object = overview.object
+        func list(_ objects: [GraphObject]) -> String {
+            objects.isEmpty ? "none" : "\(objects.count): " + objects.map { name($0.key) }.joined(separator: ", ")
+        }
+        return Entry(object.isView ? .view : .table, name(object.key)) {
+            var lines = [
+                words(for: object, capitalized: true),
+                "  refers to or reads \(list(overview.dependsOn.map(\.object)))",
+                "  referred to or read by \(list(overview.dependents.map(\.object)))",
+                "  affected by a change of it, directly or through others \(list(overview.blastRadius))",
+            ]
+            if !overview.sourcesKnown { lines.append("  What this view reads is not known.") }
+            if overview.viewsNotKnown > 0 {
+                lines.append("  Views of which it is not known what they read: \(overview.viewsNotKnown). Any of them can depend on it too.")
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
+
+    // MARK: Schema history
+
+    init(_ history: ToolScreens.SchemaHistory?, _ reader: TabReader) {
+        var lines = ["The schema history: the changes the app recorded each time it read the schema."]
+        guard let history else {
+            self.init(lines + ["Nothing is loaded yet."])
+            return
+        }
+        switch history.marks {
+        case .loading:
+            self.init(lines + ["Nothing is loaded yet: the changes are being read."])
+            return
+        case .failed(let reason):
+            self.init(lines + ["The changes could not be read: \(reader.error(reason))"])
+            return
+        case .loaded(let all):
+            if all.isEmpty { lines.append("No change is recorded yet.") }
+            if let oldest = all.last { lines.append("It begins \(Self.time(oldest.at)).") }
+        }
+        if let object = history.object { lines.append("Only the changes of \(Self.name(object)) are shown.") }
+
+        var entries: [Entry] = []
+        if let detail = history.detail, let mark = history.shown.first(where: { $0.id == detail.markID }) {
+            lines.append("Selected: the change of \(Self.time(mark.at)), \(Self.counts(of: mark)).")
+            if detail.isFirstRecord { lines.append("It is the first record: what was there when the app looked for the first time, not a change.") }
+            if detail.isLoading { lines.append("What it did is still being read.") }
+            if let failure = detail.failure { lines.append("What it did could not be read: \(reader.error(failure))") }
+            entries = detail.groups.groups.map { group in Entry(.object, Self.name(group.id)) { Self.text(of: group, reader) } }
+        }
+        let own = entries.count
+        entries += history.shown.filter { $0.id != history.detail?.markID }.map { mark in
+            Entry(.change, Self.time(mark.at)) { "Another change, of \(Self.time(mark.at)): \(Self.counts(of: mark))" }
+        }
+        self.init(lines, entries)
+        near = own == 0 ? nil : own
+    }
+
+    private static func name(_ key: SchemaObjectKey) -> String { name(key.database, key.name) }
+
+    private static func counts(of mark: SchemaChangeRecord) -> String {
+        let counts = [
+            (mark.added, "added"), (mark.changed, "changed"), (mark.removed, "removed"), (mark.relationsAdded, "foreign keys added"),
+            (mark.relationsRemoved, "foreign keys removed"), (mark.rulesChanged, "with other constraints or index options"),
+        ]
+        let words = counts.filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        return words.isEmpty ? "nothing counted" : words.joined(separator: ", ")
+    }
+
+    private static func text(of group: SchemaChangeGroup, _ reader: TabReader) -> String {
+        let change = group.change.map { ", \($0)" } ?? ""
+        var lines = ["\(name(group.id))\(change)"]
+        for row in group.rows {
+            let attributes = row.attributes.map { text(of: $0, reader) }.joined(separator: "; ")
+            lines.append("  \(row.kind) \(text(of: row.subject, reader))" + (attributes.isEmpty ? "" : ": \(attributes)"))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func text(of subject: SchemaChangeRow.Subject, _ reader: TabReader) -> String {
+        switch subject {
+        case .column(let column): "column \(name(column))"
+        case .index(let index): "index \(name(index))"
+        case .foreignKey(let key): "foreign key \(name(key))"
+        // Without a name it is called by its columns or its condition.
+        case .constraint(let part, let text): "\(part.rawValue.replacingOccurrences(of: "_", with: " ")) constraint \(plain(text, reader))"
+        case .viewQuery: "query of the view"
+        case .options: "options of the table or view"
+        case .columnOrder: "order of the columns"
+        case .earlierDefinitionGone: "definition, whose earlier version is not kept"
+        case .unspecified: "definition, in a way the app does not record"
+        }
+    }
+
+    private static func text(of attribute: SchemaChangeRow.Attribute, _ reader: TabReader) -> String {
+        func text(_ value: SchemaChangeRow.Attribute.Value) -> String {
+            switch value {
+            case .text(let text):
+                switch attribute.name {
+                case .type: typeName(text)
+                // Each can hold a value of the data.
+                case .defaultValue, .rule("definition"), .rule("expression"), .rule("filter"), .rule("identity"): reader.own(text)
+                case .nullable, .primaryKey, .columns, .unique, .rule: plain(text, reader)
+                }
+            case .flag(let isOn): isOn ? "yes" : "no"
+            case .none where attribute.name == .rule("validated") || attribute.name == .rule("enforced"): "not known"
+            case .none: "none"
+            case .unreadable: "not readable for this account"
+            }
+        }
+        let title = switch attribute.name {
+        case .type: "type"
+        case .nullable: "nullable"
+        case .defaultValue: "default"
+        case .primaryKey: "primary key"
+        case .columns: "columns"
+        case .unique: "unique"
+        case .rule(let fact): fact.replacingOccurrences(of: "_", with: " ")
+        }
+        return "\(title) from \(text(attribute.before)) to \(text(attribute.after))"
+    }
+
+    /// The columns of an index and what a constraint is called by are names,
+    /// or an expression, in which a value can stand.
+    private static func plain(_ text: String, _ reader: TabReader) -> String {
+        let isNames = text.unicodeScalars.allSatisfy { $0.properties.isAlphabetic || $0.properties.numericType != nil || "_$., ".unicodeScalars.contains($0) }
+        return isNames ? name(text) : reader.own(text)
+    }
+}
+
+extension TabFacts.Kind {
+    static let query = Self("query", "queries")
+    static let object = Self("object")
+    static let change = Self("recorded change")
+    static let view = Self("view")
+}

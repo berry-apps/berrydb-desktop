@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements of the command-line tools in Contents/Helpers that the app
+  runs as child processes, psql, pg_restore and berrydb-ssh-supervisor,
+  signed by deploy/sign.sh. The ssh the supervisor starts from /usr/bin,
+  the ssh it starts in turn for each jump host, and the stopped /bin/sleep
+  that leads their process group, inherit the same sandbox. A
+  tool embedded in a sandboxed app runs in the sandbox of the app that
+  launched it and carries exactly these two keys; Apple notes that any other
+  entitlement can make the tool crash with a code signing error when the app
+  runs it
+  (https://developer.apple.com/documentation/xcode/embedding-a-helper-tool-in-a-sandboxed-app).
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.inherit</key>
+	<true/>
+</dict>
+</plist>

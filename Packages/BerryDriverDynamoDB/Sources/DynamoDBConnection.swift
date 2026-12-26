@@ -14,10 +14,35 @@ private final class DynamoDBCancelBox: @unchecked Sendable {
     }
 }
 
+/// Where a read bounded by a row budget stopped, carried by its
+/// `PageCursor`. `@unchecked Sendable` for the same reason as
+/// `DynamoDBHTTPClient.DynamoDBPage`: immutable JSON.
+struct DynamoDBReadPosition: @unchecked Sendable {
+    /// The API that read the last page, with what it needs for the next one.
+    enum Next: @unchecked Sendable {
+        /// `NextToken` of ExecuteStatement.
+        case token(String)
+        /// `LastEvaluatedKey` of Query or Scan.
+        case key([String: Any])
+    }
+
+    /// The connection that read so far. A position is only valid there: the
+    /// same table name on another connection can be another account's table.
+    let connectionID: UUID
+    /// Nil when the table was read to its end and only `unread` is left.
+    let next: Next?
+    /// The columns the read reported; nil while no item has turned up.
+    let columns: [ColumnMeta]?
+    /// Items of the last page past the row budget. The next read delivers
+    /// them first: they are paid for, and no request can start in the middle
+    /// of a page.
+    let unread: [[String: Any]]
+}
+
 public actor DynamoDBConnection: DriverConnection {
     public nonisolated let id = UUID()
 
-    private let client: DynamoDBHTTPClient
+    let client: DynamoDBHTTPClient
     private nonisolated let cancelBox = DynamoDBCancelBox()
     private var isClosed = false
 
@@ -49,16 +74,25 @@ public actor DynamoDBConnection: DriverConnection {
     private var keySchemas: [String: DynamoDBKeySchema] = [:]
 
     /// Page-size hint for `ExecuteStatement`'s request-level `Limit` field —
-    /// also bounds each `.rows` batch to N3's 500–1000 range. Verified
+    /// also bounds each `.rows` batch to the 500–1000 rows per batch that
+    /// `ResultEvent.rows` specifies. Verified
     /// against dynamodb-local: a page's `Items` count can never exceed this,
     /// since DynamoDB stops evaluating once it hits `Limit`.
     static let batchSize = 1000
 
-    init(config: ConnectionConfig, session: URLSession = URLSession(configuration: .ephemeral)) async throws {
-        self.client = try DynamoDBHTTPClient(config: config, session: session)
- // Fail fast ("Test connection" expectation, same reasoning as
-        // QdrantDriver.connect()) — an HTTP client has no TCP-handshake-time
-        // failure the way Postgres/MySQL do.
+    /// The most requests one `executePage` sends. `Limit` counts the items
+    /// evaluated, not those that match, so a page can be empty and still
+    /// have a `NextToken`
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_ExecuteStatement.html).
+    /// The read goes on past such pages; without a cap, a filter that matches
+    /// nothing would evaluate, and bill, the whole table.
+    static let maxRequestsPerPagedRead = 50
+
+    /// `session` is a test's stub; without one the client makes its own.
+    init(config: ConnectionConfig, session: URLSession? = nil) async throws {
+        self.client = try DynamoDBHTTPClient(config: config, session: session.map(HTTPDriverSession.init(session:)))
+        // Fail fast, as QdrantDriver.connect() does: an HTTP client has no
+        // TCP-handshake-time failure the way Postgres/MySQL do.
         guard await client.ping() else {
             throw DriverError.connectionFailed("Could not reach DynamoDB (check host/region/credentials)")
         }
@@ -66,35 +100,53 @@ public actor DynamoDBConnection: DriverConnection {
 
  // MARK: - Execute
 
+    /// How far a SELECT reads and where it starts.
+    private struct ReadBounds {
+        /// Nil reads to the end, however many pages that takes.
+        let rowBudget: Int?
+        let resume: DynamoDBReadPosition?
+
+        /// `Limit` of every request. It stays the same while the rows still
+        /// missing shrink, because it counts evaluated items: with a filter
+        /// that matches one item in ten, asking only for what is missing
+        /// brings in a tenth of it each time, and the request cap would end
+        /// the read before its budget is filled. What a page returns past
+        /// the budget is kept in `DynamoDBReadPosition.unread`.
+        var pageLimit: Int { min(DynamoDBConnection.batchSize, rowBudget ?? .max) }
+        var requestCap: Int { rowBudget == nil ? .max : DynamoDBConnection.maxRequestsPerPagedRead }
+    }
+
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        stream(sql, bounds: ReadBounds(rowBudget: nil, resume: nil))
+    }
+
+    private nonisolated func stream(_ sql: String, bounds: ReadBounds) -> AsyncThrowingStream<ResultEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                await self.run(sql: sql, continuation: continuation)
+                await self.run(sql: sql, bounds: bounds, continuation: continuation)
             }
             cancelBox.current = task
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    private func run(sql: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
+    private func run(
+        sql: String, bounds: ReadBounds, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    ) async {
         guard !isClosed else {
             continuation.finish(throwing: DriverError.notConnected)
             return
         }
         switch Self.classify(sql) {
         case .transactionControl:
-            // TransactWriteItems (≤25 items) is DynamoDB's real atomic
-            // mechanism — PartiQL has no BEGIN/COMMIT/ROLLBACK statement at
-            // all. `ChangeSet.apply` (BerryCore, untouched) still wraps every
-            // run in that text because `capabilities.transactions == true`
- // (required to match's table exactly).
-            // Treated as a client-side no-op: no network call, no real
-            // atomicity or rollback — a documented gap, not a silent lie.
- // See
-            continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
-            continuation.finish()
+            // The app's own writes send none, since
+            // `PartiQLDialect.transactions` is `.none`. One typed in the
+            // editor or held by a script is refused here, because DynamoDB's
+            // own syntax error does not say that the statements around it
+            // are saved one by one.
+            continuation.finish(throwing: DriverError.transactionStatementUnsupported(by: DynamoDBDriver.displayName))
         case .select:
-            await runSelect(sql: sql, continuation: continuation)
+            await runSelect(sql: sql, bounds: bounds, continuation: continuation)
         case .write, .other:
             // DDL / anything this driver doesn't specially recognize runs
             // once, unpaginated — DynamoDB's own error surfaces if it isn't
@@ -103,37 +155,60 @@ public actor DynamoDBConnection: DriverConnection {
         }
     }
 
-    /// Streams every page of a SELECT as batches of ≤1000 rows —
-    /// sequential paging, no seek (`serverSideCursor`).
+    /// Streams the pages of a SELECT as batches of ≤1000 rows, one request
+    /// after another since DynamoDB cannot seek (`serverSideCursor`), up to
+    /// `bounds`.
     ///
-    /// PartiQL (`ExecuteStatement`, following every `NextToken`) is always
-    /// tried first. When IAM denies `dynamodb:PartiQLSelect` and the statement
-    /// is the grid's unfiltered `SELECT * FROM "T"`, the same rows come from
-    /// `Scan` instead. A PartiQL SELECT without a WHERE clause is itself a
-    /// full-table scan, so the result does not change
-    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.select.html). Filtered, sorted or projected SELECTs keep the
-    /// PartiQL error (see `PartiQLNativeTranslation` for why).
+    /// PartiQL (`ExecuteStatement`, following `NextToken`) is always tried
+    /// first. When IAM denies `dynamodb:PartiQLSelect` and the statement
+    /// is a page of the grid, the same rows come from `Query` or `Scan`
+    /// instead. A PartiQL SELECT without the partition key in its WHERE clause
+    /// is itself a full-table scan, so the result does not change
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.select.html).
+    /// What neither can answer keeps the PartiQL error (see
+    /// `NativeSelect.read`).
+    ///
+    /// A resumed read stays on the API it stopped in, since neither accepts
+    /// the other's position, and either without one would start over and
+    /// deliver the first rows again.
     private func runSelect(
-        sql: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+        sql: String, bounds: ReadBounds, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         let clock = ContinuousClock()
         let started = clock.now
-        let scanTable = PartiQLNativeTranslation.scanTable(sql)
+        let select = PartiQLNativeTranslation.select(sql)
         var yielded = false
         do {
-            if let scanTable, deniedPartiQL.contains(DeniedPartiQL(action: .select, table: scanTable)) {
-                try await streamScan(table: scanTable, continuation: continuation, yielded: &yielded)
+            var native: DynamoDBRead?
+            if let select {
+                if let resume = bounds.resume {
+                    if case .key = resume.next { native = try await nativeRead(select) }
+                } else if deniedPartiQL.contains(DeniedPartiQL(action: .select, table: select.table)) {
+                    native = try await nativeReadIfDescribed(select)
+                }
+            }
+            let end: ReadEnd
+            if let native {
+                end = try await streamNative(native, bounds: bounds, continuation: continuation, yielded: &yielded)
             } else {
                 do {
-                    try await streamPartiQL(sql: sql, continuation: continuation, yielded: &yielded)
+                    end = try await streamPartiQL(
+                        sql: sql, bounds: bounds, continuation: continuation, yielded: &yielded
+                    )
                 } catch {
-                    guard let scanTable, !yielded, Self.isPartiQLAccessDenied(error) else { throw error }
-                    try await streamScan(table: scanTable, continuation: continuation, yielded: &yielded)
-                    deniedPartiQL.insert(DeniedPartiQL(action: .select, table: scanTable))
+                    guard let select, bounds.resume == nil, !yielded, Self.isPartiQLAccessDenied(error),
+                          let native = try await nativeReadIfDescribed(select)
+                    else { throw error }
+                    end = try await streamNative(native, bounds: bounds, continuation: continuation, yielded: &yielded)
+                    deniedPartiQL.insert(DeniedPartiQL(action: .select, table: select.table))
                 }
             }
             // rowsAffected is a DML concept (matches SQLite/Postgres: nil for SELECT).
-            continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: clock.now - started)))
+            continuation.yield(.complete(QueryStats(
+                rowsAffected: nil, duration: clock.now - started,
+                resume: end.position.map { PageCursor(sql: sql, position: $0) },
+                consumedCapacity: end.consumedCapacity
+            )))
             continuation.finish()
         } catch {
             continuation.finish(throwing: Self.mapError(error))
@@ -141,71 +216,137 @@ public actor DynamoDBConnection: DriverConnection {
     }
 
     private func streamPartiQL(
-        sql: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation, yielded: inout Bool
-    ) async throws {
-        var nextToken: String?
-        var finished = false
-        try await streamPages(continuation: continuation, yielded: &yielded) {
-            guard !finished else { return nil }
-            let page = try await self.client.executeStatement(sql, nextToken: nextToken, limit: Self.batchSize)
-            nextToken = page.nextToken
-            finished = page.nextToken == nil
-            return ItemBatch(items: page.items)
+        sql: String, bounds: ReadBounds,
+        continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation, yielded: inout Bool
+    ) async throws -> ReadEnd {
+        try await streamPages(bounds: bounds, continuation: continuation, yielded: &yielded) { position in
+            var token: String?
+            if case .token(let value) = position { token = value }
+            let page = try await self.client.executeStatement(
+                sql, nextToken: token, limit: bounds.pageLimit, effect: .reads
+            )
+            return Page(
+                items: page.items, next: page.nextToken.map { .token($0) }, consumedCapacity: page.consumedCapacity
+            )
         }
     }
 
-    private func streamScan(
-        table: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation, yielded: inout Bool
-    ) async throws {
-        var previous: DynamoDBHTTPClient.ScanPage?
-        var finished = false
-        try await streamPages(continuation: continuation, yielded: &yielded) {
-            guard !finished else { return nil }
-            let page = try await self.client.scan(table: table, limit: Self.batchSize, after: previous)
-            previous = page
-            finished = page.lastEvaluatedKey == nil
-            return ItemBatch(items: page.items)
+    /// The keys decide between Query and Scan, so they are read for a filter
+    /// or an order.
+    private func nativeRead(_ select: NativeSelect) async throws -> DynamoDBRead? {
+        guard !select.isWholeTable else { return DynamoDBRead(table: select.table) }
+        // No key makes an order without a filter possible.
+        guard !select.filters.isEmpty else { return nil }
+        return select.read(keys: try await client.tableDetails(of: select.table).keys)
+    }
+
+    /// Nil also when the keys cannot be read: PartiQL's own error then says
+    /// more. Throws only when the read was stopped meanwhile.
+    private func nativeReadIfDescribed(_ select: NativeSelect) async throws -> DynamoDBRead? {
+        do {
+            return try await nativeRead(select)
+        } catch {
+            if Task.isCancelled { throw DriverError.cancelled }
+            return nil
         }
     }
 
-    /// One page of raw items handed from `streamPartiQL`/`streamScan` to
-    /// `streamPages`. `@unchecked Sendable` for the same reason as
-    /// `DynamoDBHTTPClient.DynamoDBPage`: an immutable JSON array. Swift 6.1
-    /// treats the `nextPage` closure's result as crossing an isolation
-    /// boundary and rejects a bare `[[String: Any]]`.
-    private struct ItemBatch: @unchecked Sendable {
+    private func streamNative(
+        _ read: DynamoDBRead, bounds: ReadBounds,
+        continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation, yielded: inout Bool
+    ) async throws -> ReadEnd {
+        try await streamPages(bounds: bounds, continuation: continuation, yielded: &yielded) { position in
+            // Only the key of the previous page is needed; a cursor that
+            // kept the page would keep its items in memory too.
+            var previous: DynamoDBHTTPClient.ScanPage?
+            if case .key(let key) = position {
+                previous = DynamoDBHTTPClient.ScanPage(items: [], lastEvaluatedKey: key, consumedCapacity: nil)
+            }
+            let page = try await self.client.page(of: read, limit: bounds.pageLimit, after: previous)
+            return Page(
+                items: page.items, next: page.lastEvaluatedKey.map { .key($0) }, consumedCapacity: page.consumedCapacity
+            )
+        }
+    }
+
+    /// One page handed from `streamPartiQL`/`streamNative` to `streamPages`.
+    /// `@unchecked Sendable` for the same reason as
+    /// `DynamoDBHTTPClient.DynamoDBPage`: immutable JSON. Swift 6.1 treats
+    /// the `fetch` closure's result as crossing an isolation boundary and
+    /// rejects a bare `[[String: Any]]`.
+    private struct Page: @unchecked Sendable {
         let items: [[String: Any]]
+        let next: DynamoDBReadPosition.Next?
+        let consumedCapacity: Double?
     }
 
-    /// The page loop shared by PartiQL and Scan. Columns come from the union of
+    /// How a read ended.
+    private struct ReadEnd {
+        /// Nil when nothing is left to read.
+        let position: DynamoDBReadPosition?
+        /// Nil when no response reported any.
+        let consumedCapacity: Double?
+    }
+
+    /// The page loop shared by PartiQL and the item API. Columns come from the union of
     /// attribute names in the FIRST non-empty page. A later page that
     /// introduces an attribute the first page never had is a known
     /// limitation: items are inherently schema-flexible in DynamoDB, and
     /// `ResultEvent` commits to one `.columns` event up front, so such extra
     /// attributes are dropped from the row rather than corrupting column
-    /// alignment. `nextPage` returns nil once exhausted; an empty page is
-    /// skipped. `yielded` turns true on the first event sent, after which a
-    /// fallback would duplicate rows.
+    /// alignment. A resumed read keeps the columns of the read it continues
+    /// for the same reason. An empty page is skipped. `yielded` turns true on
+    /// the first event sent, after which a fallback would duplicate rows.
+    ///
+    /// The loop ends at the end of the table, at the row budget or at the
+    /// request cap, whichever comes first.
     private func streamPages(
+        bounds: ReadBounds,
         continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation,
         yielded: inout Bool,
-        nextPage: () async throws -> ItemBatch?
-    ) async throws {
-        var columnOrder: [String]?
-        while let batch = try await nextPage() {
-            let items = batch.items
-            guard !items.isEmpty else { continue }
-            if columnOrder == nil {
-                let order = Set(items.flatMap(\.keys)).sorted()
-                columnOrder = order
-                continuation.yield(.columns(order.map {
-                    ColumnMeta(name: $0, declaredType: DynamoDBWire.declaredType(of: $0, firstBatch: items))
-                }))
+        fetch: (DynamoDBReadPosition.Next?) async throws -> Page
+    ) async throws -> ReadEnd {
+        var columns = bounds.resume?.columns
+        var items = bounds.resume?.unread ?? []
+        var next = bounds.resume?.next
+        var reachedEnd = bounds.resume != nil && next == nil
+        var missingRows = bounds.rowBudget ?? .max
+        var requests = 0
+        var consumedCapacity: Double?
+
+        while missingRows > 0 {
+            if items.isEmpty {
+                guard !reachedEnd, requests < bounds.requestCap else { break }
+                let page = try await fetch(next)
+                requests += 1
+                items = page.items
+                next = page.next
+                reachedEnd = page.next == nil
+                if let units = page.consumedCapacity { consumedCapacity = (consumedCapacity ?? 0) + units }
+                continue
+            }
+            let shown = columns ?? Set(items.flatMap(\.keys)).sorted().map {
+                ColumnMeta(name: $0, declaredType: DynamoDBWire.declaredType(of: $0, firstBatch: items))
+            }
+            columns = shown
+            if !yielded {
+                continuation.yield(.columns(shown))
                 yielded = true
             }
-            let order = columnOrder!
-            continuation.yield(.rows(items.map { DynamoDBWire.row(from: $0, columnOrder: order) }))
+            let order = shown.map(\.name)
+            let batch = items.prefix(missingRows)
+            continuation.yield(.rows(batch.map { DynamoDBWire.row(from: $0, columnOrder: order) }))
+            missingRows -= batch.count
+            items.removeFirst(batch.count)
         }
+
+        let isDone = reachedEnd && items.isEmpty
+        return ReadEnd(
+            position: isDone ? nil : DynamoDBReadPosition(
+                connectionID: id, next: next, columns: columns, unread: items
+            ),
+            consumedCapacity: consumedCapacity
+        )
     }
 
     /// Singleton INSERT/UPDATE/DELETE. DynamoDB PartiQL can only ever touch
@@ -230,7 +371,10 @@ public actor DynamoDBConnection: DriverConnection {
             } else {
                 do {
                     let rewritten = PartiQLInsertRewriter.rewrite(sql)
-                    _ = try await client.executeStatement(rewritten, nextToken: nil, limit: nil)
+                    // Never sent again: an UPDATE can add to a number, and
+                    // an INSERT that was carried out is refused as a
+                    // duplicate.
+                    _ = try await client.executeStatement(rewritten, nextToken: nil, limit: nil, effect: .writes)
                 } catch {
                     guard let native, Self.isPartiQLAccessDenied(error) else { throw error }
                     try await performNative(native)
@@ -273,7 +417,7 @@ public actor DynamoDBConnection: DriverConnection {
 
     private static func classify(_ sql: String) -> StatementKind {
         let trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
-        let firstWord = trimmed.prefix(while: { !$0.isWhitespace }).uppercased()
+        let firstWord = trimmed.prefix(while: { !$0.isWhitespace && $0 != ";" }).uppercased()
         switch firstWord {
         case "SELECT": return .select
         case "INSERT", "UPDATE", "DELETE": return .write
@@ -289,7 +433,7 @@ public actor DynamoDBConnection: DriverConnection {
     /// https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_access-denied.html.
     static func isPartiQLAccessDenied(_ error: Error) -> Bool {
         guard let driverError = error as? DriverError,
-              case .queryFailed(let message, _) = driverError
+              case .queryFailed(let message, _, _) = driverError
         else { return false }
         return message.hasPrefix("AccessDeniedException:") && message.contains("dynamodb:PartiQL")
     }
@@ -380,5 +524,45 @@ extension DynamoDBConnection: PartitionQuerying {
         } catch {
             throw Self.mapError(error)
         }
+    }
+}
+
+extension DynamoDBConnection: DynamoDBItemRequesting {
+    /// Read anew on each call: the counts change, and so does the list of
+    /// indexes.
+    public func tableDetails(of table: String) async throws -> DynamoDBTableDetails {
+        try await whileOpen { try await $0.tableDetails(of: table) }
+    }
+
+    public func send(_ request: DynamoDBItemRequest) async throws -> DynamoDBItemResponse {
+        try await whileOpen { try await $0.send(request) }
+    }
+
+    /// Runs in the calling task and stays out of `cancelBox`, which holds one
+    /// task for the whole connection: a Stop in one tab would end the request
+    /// of another.
+    private func whileOpen<T: Sendable>(_ work: @Sendable (DynamoDBHTTPClient) async throws -> T) async throws -> T {
+        guard !isClosed else { throw DriverError.notConnected }
+        do {
+            return try await work(client)
+        } catch {
+            throw Self.mapError(error)
+        }
+    }
+}
+
+extension DynamoDBConnection: PagedReading {
+    public nonisolated func executePage(
+        _ sql: String, rowBudget: Int, resume: PageCursor?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        guard let resume else { return stream(sql, bounds: ReadBounds(rowBudget: rowBudget, resume: nil)) }
+        guard let position = resume.position as? DynamoDBReadPosition, position.connectionID == id else {
+            return AsyncThrowingStream {
+                $0.finish(throwing: DriverError.unsupported(
+                    "These rows were read on another connection. Run the statement again to load more"
+                ))
+            }
+        }
+        return stream(sql, bounds: ReadBounds(rowBudget: rowBudget, resume: position))
     }
 }

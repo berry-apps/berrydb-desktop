@@ -111,6 +111,27 @@ struct SigV4SignerTests {
         #expect(authz.contains("x-amz-security-token"))
     }
 
+    /// A `Host` header already on the request is what gets signed, not the
+    /// URL's host: a request dialing a tunnel at 127.0.0.1 with the profile's
+    /// `Host` signs exactly like one sent to the profile's host directly.
+    @Test func signsAHostHeaderAlreadyOnTheRequestInsteadOfTheURLHost() {
+        var tunneled = URLRequest(url: URL(string: "https://127.0.0.1:6000/")!)
+        tunneled.httpMethod = "POST"
+        tunneled.setValue("db.example.test:8000", forHTTPHeaderField: "Host")
+        var direct = URLRequest(url: URL(string: "https://db.example.test:8000/")!)
+        direct.httpMethod = "POST"
+        var unchanged = URLRequest(url: URL(string: "https://127.0.0.1:6000/")!)
+        unchanged.httpMethod = "POST"
+
+        SigV4Signer.sign(&tunneled, body: Data(), credentials: Self.credentials, region: "us-east-1", service: "dynamodb", date: Self.testDate)
+        SigV4Signer.sign(&direct, body: Data(), credentials: Self.credentials, region: "us-east-1", service: "dynamodb", date: Self.testDate)
+        SigV4Signer.sign(&unchanged, body: Data(), credentials: Self.credentials, region: "us-east-1", service: "dynamodb", date: Self.testDate)
+        let tunneledAuthorization = tunneled.value(forHTTPHeaderField: "Authorization")
+        #expect(tunneledAuthorization != nil)
+        #expect(tunneledAuthorization == direct.value(forHTTPHeaderField: "Authorization"))
+        #expect(tunneledAuthorization != unchanged.value(forHTTPHeaderField: "Authorization"))
+    }
+
     /// Non-default port (dynamodb-local) — the signed `host` value must
     /// include the port, matching what URLSession puts on the wire.
     @Test func includesPortInHostHeaderForNonDefaultPort() {

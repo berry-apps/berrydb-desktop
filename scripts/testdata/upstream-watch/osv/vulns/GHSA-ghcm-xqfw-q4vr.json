@@ -1,0 +1,17 @@
+{
+ "id": "GHSA-ghcm-xqfw-q4vr",
+ "aliases": [
+  "CVE-2026-41149"
+ ],
+ "summary": "Mermaid: Improper sanitization of `classDef` in state diagrams leads to HTML injection",
+ "modified": "2026-09-10T03:51:05.683740817Z",
+ "database_specific": {
+  "github_reviewed": true,
+  "github_reviewed_at": "2026-05-11T19:36:46Z",
+  "nvd_published_at": "2026-05-22T23:16:53Z",
+  "cwe_ids": [
+   "CWE-94"
+  ],
+  "severity": "MODERATE"
+ }
+}

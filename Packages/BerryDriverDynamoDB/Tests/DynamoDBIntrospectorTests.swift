@@ -14,7 +14,7 @@ struct DynamoDBIntrospectorTests {
             driver: .dynamodb, name: "test", host: host, port: 8000, tlsMode: .disable,
             awsAccessKeyID: "fake", awsSecretAccessKey: "fake", awsRegion: "us-east-1"
         )
-        let client = try DynamoDBHTTPClient(config: config, session: session)
+        let client = try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: session))
         return DynamoDBIntrospector(client: client)
     }
 

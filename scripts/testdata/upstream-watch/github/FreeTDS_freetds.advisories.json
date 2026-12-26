@@ -1,0 +1,82 @@
+[
+ {
+  "ghsa_id": "GHSA-vw5f-647m-rgx5",
+  "cve_id": null,
+  "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-vw5f-647m-rgx5",
+  "summary": "FreeTDS 1.6: malicious TDS server overflows the client heap during login through a 32-bit row-size wrap in tds_alloc_row and executes arbitrary code on the client",
+  "severity": "high",
+  "published_at": "2026-12-09T21:10:32Z",
+  "updated_at": "2026-12-11T14:01:22Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "other",
+     "name": "freetds"
+    },
+    "vulnerable_version_range": "<= 1.6",
+    "patched_versions": "none"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-xf33-qhj9-w2pc",
+  "cve_id": null,
+  "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-xf33-qhj9-w2pc",
+  "summary": "FreeTDS ODBC bulk-copy (BCP IN): heap out-of-bounds write when a bound value exceeds 4 KiB",
+  "severity": "high",
+  "published_at": "2026-12-09T10:01:44Z",
+  "updated_at": "2026-12-09T10:01:44Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "other",
+     "name": "freetds"
+    },
+    "vulnerable_version_range": "1.7.dev (commit 012c42c)",
+    "patched_versions": null
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-ggxg-8qfh-jq86",
+  "cve_id": null,
+  "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-ggxg-8qfh-jq86",
+  "summary": "Out-of-bounds stack write in tds_numeric_change_prec_scale for DECIMAL/NUMERIC precision 75 to 77",
+  "severity": "medium",
+  "published_at": "2026-12-03T20:14:22Z",
+  "updated_at": "2026-12-03T20:14:22Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "freetds"
+    },
+    "vulnerable_version_range": "<= 1.5.x and master before the fix",
+    "patched_versions": "master, 1.5.22"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-p7hq-f8v8-57jp",
+  "cve_id": null,
+  "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-p7hq-f8v8-57jp",
+  "summary": "Out-of-bounds read and wild-pointer write in tds_process_compute_result (TDS 5.0 compute results)",
+  "severity": "high",
+  "published_at": "2026-12-03T20:14:38Z",
+  "updated_at": "2026-12-03T20:14:38Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "freetds"
+    },
+    "vulnerable_version_range": "<= 1.5.x and master before the fix",
+    "patched_versions": "master (commit 8c74f5e7) and 1.5.22"
+   }
+  ]
+ }
+]

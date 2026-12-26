@@ -27,7 +27,9 @@ enum MCPAccessIntegrity {
     /// stricter of that and the profile's current label. `liveReadUntil`
     /// seals the end of the live-read grant in whole seconds since 1970, so
     /// a process that can write the store cannot extend or remove it; the
-    /// key is absent from the bytes when the grant has no end.
+    /// key is absent from the bytes when the grant has no end. `sharesTexts`
+    /// is absent too while it is off, so rows sealed before it existed keep
+    /// their bytes.
     private struct ProfilePayload: Encodable {
         let domain = "berrydb.mcp.profile-access.v4"
         let projectID: String
@@ -37,6 +39,7 @@ enum MCPAccessIntegrity {
         let endpoint: EndpointFingerprint
         let production: Bool
         let liveReadUntil: Int?
+        let sharesTexts: Bool?
     }
 
     /// The payload of rows sealed after the label was covered and before
@@ -71,9 +74,25 @@ enum MCPAccessIntegrity {
     /// `username` and `database` (for DynamoDB these carry the endpoint
     /// override, the access key ID and the region); `tlsMode` and the three
     /// TLS certificate/key paths; `mongoAdditionalHosts` and
-    /// `mongoReplicaSet`; `elasticsearchAPIKeyEnabled`, which picks the
+    /// `mongoReplicaSet`; `mongoAuthMechanism`, since a weaker mechanism
+    /// makes the password easier to attack, `mongoAppName`, which is
+    /// sent to the server, and `mongoAuthDatabase`, which picks the account
+    /// signed in to; `elasticsearchAPIKeyEnabled`, which picks the
     /// secret sent; and `sshEnabled`, `sshHost`, `sshPort`, `sshUsername`
-    /// and `sshKeyPath` (key versus password authentication).
+    /// and `sshKeyPath` (key versus password authentication); and each of
+    /// `sshJumpHosts` but its bookmarks, in order, since the tunnel signs in
+    /// to every one of them. A profile without jump hosts leaves the field
+    /// out, so its bytes are those of rows sealed before jump hosts existed.
+    /// The three MongoDB sign-in fields are left out while nil for the same
+    /// reason: `JSONEncoder` writes no key for a nil optional. So are the
+    /// fingerprints of keys in the person's ssh-agent and the paths of SSH
+    /// certificates, and so is
+    /// `sshConfigHost`, the name in the person's OpenSSH configuration that
+    /// the SSH fields are taken from. What the file says of that name is not
+    /// sealed: the person edits it. `sshPasswordServer` is, also left out
+    /// while nil: a process that edits the file can lead a live read to
+    /// another server, but the saved SSH password goes only to the one named
+    /// there.
     ///
     /// A profile-access tag covers this fingerprint as it was when the app
     /// sealed the row, and verification recomputes it from the profile row
@@ -82,9 +101,13 @@ enum MCPAccessIntegrity {
     /// process that can write the store file cannot redirect a live-read
     /// profile to a server it controls and receive those credentials.
     /// Display-only fields (`name`, `groupName`, `sortOrder`, `createdAt`,
-    /// `historyEnabled`) are deliberately left out, as is `envColor`: the
-    /// production label it carries is sealed as `ProfilePayload.production`
-    /// instead.
+    /// `historyEnabled`), `writeConfirmation`, `isReadOnly` and `asksForOwner`
+    /// are deliberately left out, as are `envColor` and `environmentName`: of
+    /// the label they hold, whether it is production is sealed as
+    /// `ProfilePayload.production` instead. `sshAcceptsNewHostKeys` is left out
+    /// because a live read does not go by it: it signs in only to a server
+    /// whose host key is pinned or in the person's own `known_hosts`.
+    /// `sshAsksForSecrets` only keeps secrets from being used.
     private struct EndpointFingerprint: Encodable {
         let driverID: String
         let filePath: String?
@@ -98,12 +121,29 @@ enum MCPAccessIntegrity {
         let tlsClientKeyPath: String?
         let mongoAdditionalHosts: String?
         let mongoReplicaSet: String?
+        let mongoAuthMechanism: String?
+        let mongoAppName: String?
+        let mongoAuthDatabase: String?
         let elasticsearchAPIKeyEnabled: Bool
         let sshEnabled: Bool
         let sshHost: String?
         let sshPort: Int?
         let sshUsername: String?
         let sshKeyPath: String?
+        let sshJumpHosts: [JumpHost]?
+        let sshConfigHost: String?
+        let sshPasswordServer: String?
+        let sshAgentKey: String?
+        let sshCertificatePath: String?
+
+        struct JumpHost: Encodable {
+            let host: String
+            let port: Int
+            let username: String
+            let keyPath: String?
+            let agentKey: String?
+            let certificatePath: String?
+        }
 
         init(_ profile: ConnectionProfile) {
             driverID = profile.driverID
@@ -118,12 +158,24 @@ enum MCPAccessIntegrity {
             tlsClientKeyPath = profile.tlsClientKeyPath
             mongoAdditionalHosts = profile.mongoAdditionalHosts
             mongoReplicaSet = profile.mongoReplicaSet
+            mongoAuthMechanism = profile.mongoAuthMechanism
+            mongoAppName = profile.mongoAppName
+            mongoAuthDatabase = profile.mongoAuthDatabase
             elasticsearchAPIKeyEnabled = profile.elasticsearchAPIKeyEnabled
             sshEnabled = profile.sshEnabled
             sshHost = profile.sshHost
             sshPort = profile.sshPort
             sshUsername = profile.sshUsername
             sshKeyPath = profile.sshKeyPath
+            sshJumpHosts = profile.sshJumpHosts.isEmpty ? nil : profile.sshJumpHosts.map {
+                JumpHost(
+                    host: $0.host, port: $0.port, username: $0.username, keyPath: $0.keyPath, agentKey: $0.agentKey,
+                    certificatePath: $0.certificatePath)
+            }
+            sshConfigHost = profile.sshConfigHost
+            sshPasswordServer = profile.sshPasswordServer
+            sshAgentKey = profile.sshAgentKey
+            sshCertificatePath = profile.sshCertificatePath
         }
     }
 
@@ -139,8 +191,8 @@ enum MCPAccessIntegrity {
     /// Canonical bytes of one profile's access row within one project,
     /// bound to the endpoint of `profile` — the stored connection profile
     /// the row refers to (see `EndpointFingerprint`) — to `production`,
-    /// whether the profile carries the production label, and to the row's
-    /// live-read expiry.
+    /// whether the profile carries the production label, to the row's
+    /// live-read expiry and to whether it shares the texts of the schema.
     /// Throws `MCPProjectError.liveReadUntilOutOfRange` when the expiry
     /// cannot be sealed (see `sealedSeconds`).
     static func profilePayload(
@@ -158,7 +210,8 @@ enum MCPAccessIntegrity {
             redactedColumns: MCPProfileAccess.normalizedColumns(access.redactedColumns),
             endpoint: EndpointFingerprint(profile),
             production: production,
-            liveReadUntil: liveReadUntil
+            liveReadUntil: liveReadUntil,
+            sharesTexts: access.sharesTexts ? true : nil
         ))
     }
 
@@ -208,10 +261,10 @@ enum MCPAccessIntegrity {
     /// not matter for the answer, since one key never verifies two
     /// different payloads with one tag.
     ///
-    /// The older payloads do not cover the expiry, so a row that carries
-    /// one next to an older tag has an expiry BerryDB never sealed; it
-    /// fails closed instead of verifying with the expiry ignored. A row
-    /// without an expiry keeps verifying against the older payloads, since
+    /// The older payloads do not cover the expiry or shared texts, so a row
+    /// that carries one next to an older tag has a value BerryDB never
+    /// sealed; it fails closed instead of verifying with that ignored. A row
+    /// without either keeps verifying against the older payloads, since
     /// it grants exactly what it granted when it was sealed, and it moves
     /// to the current payload the next time its project is saved.
     static func verifiedProfilePayload(
@@ -227,7 +280,7 @@ enum MCPAccessIntegrity {
             )
             if isValid(tag, payload: payload, key: key) { return (payload, production) }
         }
-        guard access.liveReadUntil == nil else { return nil }
+        guard access.liveReadUntil == nil, !access.sharesTexts else { return nil }
         for production in [true, false] {
             let payload = try labelProfilePayload(
                 projectID: projectID, access: access, profile: profile, production: production

@@ -4,8 +4,15 @@ import Foundation
 /// Copy-as builders: selection → CSV / JSON / SQL INSERT / Markdown.
 /// Pure string builders so every format is unit-testable.
 public enum ClipboardFormatter {
-    public static func csv(columns: [ColumnMeta], rows: [[BerryValue]]) -> String {
-        var encoder = CSVRowEncoder(delimiter: ",", includeHeader: true)
+    /// Protected against formulas by default, like a CSV file: a copied
+    /// range pasted into a spreadsheet runs formulas the same way an opened
+    /// file does. The grid marks the clipboard (`GridCopy.write`), and
+    /// `TableTabState.pasteRows` removes the protection again when the
+    /// marked text is pasted back into a grid.
+    public static func csv(
+        columns: [ColumnMeta], rows: [[BerryValue]], formulaProtection: Bool = true
+    ) -> String {
+        var encoder = CSVRowEncoder(delimiter: ",", includeHeader: true, formulaProtection: formulaProtection)
         var out = Data()
         if let head = encoder.begin(columns: columns) { out.append(head) }
         for row in rows { out.append(encoder.encode(row: row)) }
@@ -36,16 +43,65 @@ public enum ClipboardFormatter {
             + values.joined(separator: ",\n") + ";"
     }
 
+    /// A table to read, in a note or a chat, with values as the grid shows
+    /// them: a long binary value ends after its first bytes and says so.
     public static func markdown(columns: [ColumnMeta], rows: [[BerryValue]]) -> String {
-        func cell(_ text: String) -> String {
-            text.replacingOccurrences(of: "|", with: "\\|")
-                .replacingOccurrences(of: "\n", with: " ")
-        }
-        let header = "| " + columns.map { cell($0.name) }.joined(separator: " | ") + " |"
+        let header = "| " + columns.map { markdownCell($0.name) }.joined(separator: " | ") + " |"
         let divider = "|" + columns.map { _ in "---" }.joined(separator: "|") + "|"
         let body = rows.map { row in
-            "| " + row.map { cell($0.displayString ?? "NULL") }.joined(separator: " | ") + " |"
+            "| " + row.map { markdownCell($0.displayString ?? "NULL") }.joined(separator: " | ") + " |"
         }
         return ([header, divider] + body).joined(separator: "\n")
+    }
+
+    /// `text` in one line, with a backslash before each sign that would not be
+    /// shown as itself. The others stay, since a chat that reads no Markdown
+    /// shows the backslash: `snake_case`, `count(*)` and `a < b` need none
+    /// (https://github.github.com/gfm/, sections 2.4, 4.10, 6.2 and 6.11).
+    private static func markdownCell(_ text: String) -> String {
+        let bytes = Array(text.replacingOccurrences(of: "\r\n", with: "\n").utf8)
+        func isWord(_ byte: UInt8) -> Bool {
+            switch byte {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                UInt8(ascii: "a")...UInt8(ascii: "z"), 128...: true
+            default: false
+            }
+        }
+        func isSpace(_ byte: UInt8) -> Bool { byte <= 32 }
+        var escaped: Set<Int> = []
+        // Signs that change what stands between two of them.
+        var paired: [UInt8: [(range: Range<Int>, opens: Bool, closes: Bool)]] = [:]
+        var position = 0
+        while position < bytes.count {
+            let byte = bytes[position], start = position
+            position += 1
+            let next = position < bytes.count ? bytes[position] : 32
+            switch byte {
+            case UInt8(ascii: "|"): escaped.insert(start)
+            case UInt8(ascii: "\\") where !isWord(next) && !isSpace(next): escaped.insert(start)
+            case UInt8(ascii: "<") where isWord(next) || "/!?".utf8.contains(next): escaped.insert(start)
+            case UInt8(ascii: "]") where next == UInt8(ascii: "("): escaped.insert(start)
+            case UInt8(ascii: "&"):
+                let end = bytes[position...].drop { isWord($0) || $0 == UInt8(ascii: "#") }.first
+                if end == UInt8(ascii: ";") { escaped.insert(start) }
+            case UInt8(ascii: "*"), UInt8(ascii: "_"), UInt8(ascii: "~"), UInt8(ascii: "`"):
+                while position < bytes.count, bytes[position] == byte { position += 1 }
+                let before = start > 0 ? bytes[start - 1] : 32, after = position < bytes.count ? bytes[position] : 32
+                if byte == UInt8(ascii: "_"), isWord(before), isWord(after) { break }
+                let isCode = byte == UInt8(ascii: "`")
+                paired[byte, default: []].append((start..<position, isCode || !isSpace(after), isCode || !isSpace(before)))
+            default: break
+            }
+        }
+        for runs in paired.values {
+            guard let first = runs.firstIndex(where: \.opens), runs[(first + 1)...].contains(where: \.closes) else { continue }
+            for run in runs { escaped.formUnion(run.range) }
+        }
+        var cell: [UInt8] = []
+        for (index, byte) in bytes.enumerated() {
+            if escaped.contains(index) { cell.append(UInt8(ascii: "\\")) }
+            cell.append(byte == 10 || byte == 13 ? 32 : byte)
+        }
+        return String(decoding: cell, as: UTF8.self)
     }
 }

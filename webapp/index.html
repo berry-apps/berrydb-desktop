@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BerryDB — Native macOS Database Client &amp; MCP Server Built with Swift 6</title>
-  <meta name="description" content="Native macOS database client built with Swift 6 and AppKit. 0.85s cold start, no Electron. Connect to PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant with macOS Keychain security, Citadel SSH tunnels, Apple Intelligence or Cloud AI SQL Copilot, and Model Context Protocol (MCP) schema and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
-  <meta name="keywords" content="BerryDB, macOS database client, MCP database server, Model Context Protocol, berrydb-mcp, Claude Code database, Codex MCP, Antigravity MCP, PostgreSQL Mac client, MySQL 8.4 client Mac, SQLite viewer macOS, SQL Server Mac client, Redis Valkey GUI Mac, MongoDB GUI macOS, DynamoDB PartiQL client Mac, Qdrant vector GUI, Elasticsearch client Mac, Citadel SSH tunnel, Apple Intelligence SQL Copilot, Swift 6 AppKit" />
+  <meta name="description" content="Native macOS database client built with Swift 6 and AppKit. 0.85s cold start, no Electron. Connect to PostgreSQL, MySQL 8.4, MariaDB, SQLite, libSQL, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant with macOS Keychain security, SSH tunnels, Apple Intelligence or Cloud AI SQL Copilot, and Model Context Protocol (MCP) schema and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
+  <meta name="keywords" content="BerryDB, macOS database client, MCP database server, Model Context Protocol, berrydb-mcp, Claude Code database, Codex MCP, Antigravity MCP, PostgreSQL Mac client, MySQL 8.4 client Mac, SQLite viewer macOS, libSQL client Mac, SQL Server Mac client, Redis Valkey GUI Mac, MongoDB GUI macOS, DynamoDB PartiQL client Mac, Qdrant vector GUI, Elasticsearch client Mac, SwiftNIO SSH tunnel, Apple Intelligence SQL Copilot, Swift 6 AppKit" />
   <meta name="author" content="Berry Apps" />
   <meta name="theme-color" content="#05070B" />
 
-  <link rel="icon" type="image/png" href="public/images/favicon.png" />
-  <link rel="apple-touch-icon" href="public/images/berrydb-logo.png" />
+  <link rel="icon" type="image/png" href="/public/images/favicon.png" />
+  <link rel="apple-touch-icon" href="/public/images/berrydb-logo.png" />
   <link rel="canonical" href="https://db.berryhub.app" />
 
   <!-- Restore saved Light/Dark theme before first paint (matches docs.html) -->
@@ -30,10 +30,10 @@
   <meta property="og:url" content="https://db.berryhub.app" />
   <meta property="og:site_name" content="BerryHub — Native macOS Apps" />
   <meta property="og:title" content="BerryDB — Native macOS Database Client &amp; MCP Server" />
-  <meta property="og:description" content="Swift 6 + AppKit native client for 9 SQL, NoSQL, key-value, and vector databases. Keychain secrets, Citadel SSH tunnels, Apple Intelligence SQL Copilot, and guarded MCP live reads." />
+  <meta property="og:description" content="Swift 6 + AppKit native client for 10 SQL, NoSQL, key-value, and vector databases. Keychain secrets, SSH tunnels, Apple Intelligence SQL Copilot, and guarded MCP live reads." />
   <meta property="og:image" content="https://db.berryhub.app/public/images/og-preview.png" />
   <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
+  <meta property="og:image:height" content="780" />
   <meta property="og:image:alt" content="BerryDB Native macOS Database Client Workspace" />
   <meta property="og:locale" content="en_US" />
 
@@ -41,7 +41,7 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:url" content="https://db.berryhub.app" />
   <meta name="twitter:title" content="BerryDB — Native macOS Database Client &amp; MCP Server" />
-  <meta name="twitter:description" content="Swift 6 + AppKit native database workspace for PostgreSQL, MySQL 8.4, SQLite, SQL Server, Redis/Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant." />
+  <meta name="twitter:description" content="Swift 6 + AppKit native database workspace for PostgreSQL, MySQL 8.4, SQLite, libSQL, SQL Server, Redis/Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant." />
   <meta name="twitter:image" content="https://db.berryhub.app/public/images/og-preview.png" />
 
   <!-- Schema.org JSON-LD -->
@@ -50,7 +50,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "BerryDB",
-    "softwareVersion": "1.1.0",
+    "softwareVersion": "{{BERRYDB_VERSION}}",
     "operatingSystem": "macOS 15.0+",
     "applicationCategory": "DeveloperApplication",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
@@ -71,29 +71,13 @@
   }
   </script>
 
-  <!-- Typography -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-
-  <!-- Tailwind CSS CDN & GSAP 3 Choreography -->
-  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
-            display: ['"Plus Jakarta Sans"', '-apple-system', 'sans-serif'],
-            mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-          }
-        }
-      }
-    };
-  </script>
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/ScrollTrigger.min.js"></script>
+  <!-- GSAP and ScrollTrigger from the npm package pinned in
+       webapp/deploy/package-lock.json. GSAP is not open source, so the files
+       are not in the repository: webapp/deploy/fetch-vendored.sh downloads
+       them for a deploy. Paths start at the site root because nginx answers
+       an unknown path with this page. -->
+  <script src="/public/vendor/gsap/3.12.5/gsap.min.js"></script>
+  <script src="/public/vendor/gsap/3.12.5/ScrollTrigger.min.js"></script>
 
   <style>
     /* Machined Titanium & Single-Hue Optical Cobalt Three-Layer Tokens */
@@ -367,6 +351,11 @@
 
     section[id] { scroll-margin-top: 5.5rem; }
   </style>
+  <!-- Fonts and Tailwind utilities, compiled ahead of time by
+       webapp/deploy/build-assets.mjs. Linked after the inline style so that
+       utilities win ties with it, as they did when Tailwind's in-browser
+       compiler appended its style element to the end of the head. -->
+  <link rel="stylesheet" href="/public/css/site.01d76bfdcb1cdcb0.css" />
 </head>
 <body class="antialiased selection:bg-blue-600 selection:text-white">
 
@@ -381,10 +370,10 @@
   <header class="sticky top-0 z-40 border-b b-subtle backdrop-blur-xl transition-colors" style="background-color: var(--bg-nav);">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
       <a href="#top" class="flex items-center gap-2.5">
-        <img src="public/images/berrydb-logo.png" alt="BerryDB" class="w-9 h-9 rounded-xl object-contain" />
+        <img src="/public/images/berrydb-logo.png" alt="BerryDB" class="w-9 h-9 rounded-xl object-contain" />
         <div class="flex items-center gap-2">
           <span class="font-display font-bold text-lg tracking-tight t-primary">BerryDB</span>
-          <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold badge-accent">BerryDB v1.1.0</span>
+          <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold badge-accent">BerryDB v{{BERRYDB_VERSION}}</span>
         </div>
       </a>
 
@@ -392,7 +381,7 @@
         <a href="#tour" class="hover:t-primary transition">Product Tour</a>
         <a href="#workspace" class="hover:t-primary transition">Studio</a>
         <a href="#mcp" class="hover:t-primary transition">MCP Security</a>
-        <a href="#engines" class="hover:t-primary transition">9 Engines</a>
+        <a href="#engines" class="hover:t-primary transition">10 Engines</a>
         <a href="#gallery" class="hover:t-primary transition">Gallery</a>
         <a href="docs.html" class="hover:t-primary transition">Docs</a>
       </nav>
@@ -438,7 +427,7 @@
 
           <p class="hero-anim max-w-2xl mx-auto text-base sm:text-[18px] t-secondary leading-relaxed">
             Sub-second cold starts, virtualized AppKit <code class="font-mono text-[15px] t-primary">NSTableView</code> streaming grids,
-            <strong class="t-primary font-semibold">Keychain &amp; Citadel SSH</strong> tunnels,
+            <strong class="t-primary font-semibold">Keychain &amp; SSH</strong> tunnels,
             <strong class="t-primary font-semibold">Apple Intelligence</strong> SQL generation, and opt-in
             <strong class="t-primary font-semibold">MCP live reads</strong> for Claude Code, Codex, and Antigravity.
           </p>
@@ -462,7 +451,7 @@
               <div class="text-[11px] t-muted mt-0.5">Apple M1 cold launch</div>
             </div>
             <div class="s-card spotlight rounded-xl px-4 py-3 text-left">
-              <div class="font-mono font-bold text-xl sm:text-2xl t-accent tabular-nums">9 Engines</div>
+              <div class="font-mono font-bold text-xl sm:text-2xl t-accent tabular-nums">10 Engines</div>
               <div class="text-[11px] t-muted mt-0.5">SQL · NoSQL · Vector · KV</div>
             </div>
             <div class="s-card spotlight rounded-xl px-4 py-3 text-left">
@@ -482,8 +471,7 @@
             <div class="flex flex-wrap items-center gap-1.5 text-xs font-mono">
               <button type="button" onclick="selectHeroShot(0)" class="hero-tab px-3 py-1.5 rounded-lg font-semibold btn-primary cursor-pointer">Main Workspace</button>
               <button type="button" onclick="selectHeroShot(1)" class="hero-tab px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Streaming DataGrid</button>
-              <button type="button" onclick="selectHeroShot(2)" class="hero-tab px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">AI Copilot &amp; RO Pool</button>
-              <button type="button" onclick="selectHeroShot(3)" class="hero-tab px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Graph Explorer</button>
+              <button type="button" onclick="selectHeroShot(2)" class="hero-tab px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">AI Copilot &amp; RO Connection</button>
             </div>
             <button type="button" onclick="toggleExplode()" id="explodeToggleBtn"
               class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-[11px] font-mono s-card t-secondary hover:t-primary transition cursor-pointer">
@@ -499,7 +487,7 @@
                   <span class="w-3 h-3 rounded-full bg-[#FF5F57]"></span>
                   <span class="w-3 h-3 rounded-full bg-[#FEBC2E]"></span>
                   <span class="w-3 h-3 rounded-full bg-[#28C840]"></span>
-                  <span id="heroWindowTitle" class="ml-3 text-[11px] font-mono t-secondary font-medium">BerryDB — Northstar Commerce · Staging (PostgreSQL 16)</span>
+                  <span id="heroWindowTitle" class="ml-3 text-[11px] font-mono t-secondary font-medium">BerryDB — PostgreSQL · Diagram, Editor &amp; Assistant</span>
                 </div>
                 <div class="flex items-center gap-2 text-[10px] font-mono">
                   <span class="px-2 py-0.5 rounded badge-emerald font-semibold">Read-Only TX</span>
@@ -508,12 +496,12 @@
               </div>
 
               <div class="relative aspect-[16/10] bg-[#07090F] overflow-hidden cursor-zoom-in" onclick="openLightbox(document.getElementById('heroShotImg').src, document.getElementById('heroShotCaption').textContent)">
-                <img id="heroShotImg" src="public/images/Capture-1786694680.png" alt="BerryDB Native Workspace"
-                  class="w-full h-full object-cover object-top transition duration-300" />
+                <img id="heroShotImg" src="/public/images/app-workspace.png" alt="BerryDB Native Workspace"
+                  class="w-full h-full object-contain transition duration-300" />
               </div>
 
               <div class="px-4 py-2.5 border-t b-subtle flex items-center justify-between text-xs" style="background-color: var(--bg-window-bar);">
-                <span id="heroShotCaption" class="t-secondary">Live 3-pane workspace: Schema Sidebar · Multi-Tab SQL Editor &amp; Populated Results Grid · AI Copilot</span>
+                <span id="heroShotCaption" class="t-secondary">Schema diagram and SQL editor in split panes, with the BerryDB Assistant beside them</span>
                 <span class="font-mono text-[11px] t-accent hidden sm:inline">Click screenshot to expand 2× Retina capture</span>
               </div>
             </div>
@@ -523,7 +511,7 @@
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
               </div>
               <div>
-                <div class="text-[11px] font-bold t-primary">macOS Keychain &amp; Citadel</div>
+                <div class="text-[11px] font-bold t-primary">macOS Keychain &amp; SSH</div>
                 <div class="text-[10px] t-muted">Passwords never touch disk; Ed25519 bastion tunnels</div>
               </div>
             </div>
@@ -556,16 +544,14 @@
 
         <div class="flex flex-wrap gap-2 mb-6">
           <button type="button" onclick="selectTourTab(0)" class="tour-tab px-3.5 py-2 rounded-xl text-xs font-semibold btn-primary cursor-pointer">Studio + AI Assistant</button>
-          <button type="button" onclick="selectTourTab(1)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">Graph Explorer &amp; Blast Radius</button>
-          <button type="button" onclick="selectTourTab(2)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">Schema &amp; Index Designer</button>
-          <button type="button" onclick="selectTourTab(3)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">⌘K Command Palette</button>
-          <button type="button" onclick="selectTourTab(4)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">MCP Settings &amp; Live Reads</button>
+          <button type="button" onclick="selectTourTab(1)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">Schema &amp; Index Designer</button>
+          <button type="button" onclick="selectTourTab(2)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">MCP Settings &amp; Live Reads</button>
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div class="lg:col-span-8 s-card beam-wrap rounded-2xl overflow-hidden relative">
             <div class="relative aspect-[16/10] bg-[#07090F]">
-              <img id="tourImg" src="public/images/Capture-1786694680.png" alt="Product Tour View" class="w-full h-full object-cover object-top" />
+              <img id="tourImg" src="/public/images/app-workspace.png" alt="Product Tour View" class="w-full h-full object-contain" />
               <div id="tourPinsContainer"></div>
             </div>
           </div>
@@ -574,7 +560,7 @@
             <div class="s-card rounded-2xl p-6 space-y-4">
               <div class="flex items-center justify-between">
                 <span id="tourMetaTag" class="px-2.5 py-0.5 rounded font-mono text-[10px] badge-accent font-semibold">NSOutlineView + NSTableView</span>
-                <span class="font-mono text-[11px] t-muted">Retina 2762×1740</span>
+                <span class="font-mono text-[11px] t-muted">Retina capture</span>
               </div>
               <h3 id="tourTitle" class="font-display text-xl font-bold t-primary">Multi-Pane SQL Workbench &amp; AI</h3>
               <p id="tourSummary" class="text-sm t-secondary leading-relaxed"></p>
@@ -607,14 +593,14 @@
               <li class="flex items-center gap-2"><span class="t-emerald font-bold">✓</span> Real query cancellation (<code class="font-mono text-xs">pg_cancel_backend</code>, <code class="font-mono text-xs">KILL QUERY</code>)</li>
             </ul>
           </div>
-          <div class="lg:col-span-7 s-card spotlight rounded-2xl overflow-hidden cursor-zoom-in" onclick="openLightbox('public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png', 'Virtualized Streaming DataGrid with Inline Transactional Editing')">
-            <img src="public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png" alt="Streaming DataGrid" class="w-full h-auto object-cover" loading="lazy" />
+          <div class="lg:col-span-7 s-card spotlight rounded-2xl overflow-hidden cursor-zoom-in" onclick="openLightbox('/public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png', 'Virtualized Streaming DataGrid with Inline Transactional Editing')">
+            <img src="/public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png" alt="Streaming DataGrid" class="w-full h-auto object-cover" loading="lazy" />
           </div>
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-          <div class="lg:col-span-7 lg:order-1 order-2 s-card spotlight rounded-2xl overflow-hidden cursor-zoom-in" onclick="openLightbox('public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png', 'AI SQL Copilot — On-Device Apple Intelligence & Read-Only Connection Split')">
-            <img src="public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png" alt="AI SQL Copilot" class="w-full h-auto object-cover" loading="lazy" />
+          <div class="lg:col-span-7 lg:order-1 order-2 s-card spotlight rounded-2xl overflow-hidden cursor-zoom-in" onclick="openLightbox('/public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png', 'AI SQL Copilot — On-Device Apple Intelligence & Read-Only Connection Split')">
+            <img src="/public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png" alt="AI SQL Copilot" class="w-full h-auto object-cover" loading="lazy" />
           </div>
           <div class="lg:col-span-5 lg:order-2 order-1 space-y-4">
             <div class="font-mono text-xs font-semibold uppercase tracking-widest t-emerald">02 · Apple Intelligence &amp; Cloud AI SQL Copilot</div>
@@ -632,24 +618,24 @@
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
           <div class="lg:col-span-5 space-y-4">
-            <div class="font-mono text-xs font-semibold uppercase tracking-widest t-amber">03 · Citadel SSH Bastions, Keychain &amp; Schema Designer</div>
+            <div class="font-mono text-xs font-semibold uppercase tracking-widest t-amber">03 · SSH Bastions, Keychain &amp; Schema Designer</div>
             <h3 class="font-display text-2xl sm:text-3xl font-extrabold t-primary tracking-tight">macOS Keychain credentials and visual structural audits.</h3>
             <p class="text-sm t-secondary leading-relaxed">
-              Every password, API key, and passphrase stays inside the macOS Keychain. Pure-Swift Citadel SSH tunnels forward bastion connections inline, while Schema Designer and Visual EXPLAIN expose index health without raw boilerplate.
+              Every password, API key, and passphrase stays inside the macOS Keychain. SSH tunnels forward bastion connections inline on Apple's SwiftNIO SSH, through jump hosts, with the macOS system ssh for RSA keys and servers SwiftNIO SSH cannot negotiate with, while Edit Table and Explain show columns, indexes and query plans without hand-written catalog queries.
             </p>
             <div class="grid grid-cols-2 gap-3 pt-2">
-              <div class="s-card rounded-xl p-3 cursor-pointer hover:b-strong transition" onclick="openLightbox('public/images/Screenshot-CAE594E6-3EAE-4CB7-87FF-EA2A34FF278E.png', 'Pure-Swift Citadel SSH Tunnel Sheet')">
-                <div class="text-xs font-bold t-primary">Citadel SSH Form</div>
+              <div class="s-card rounded-xl p-3 cursor-pointer hover:b-strong transition" onclick="openLightbox('/public/images/Screenshot-CAE594E6-3EAE-4CB7-87FF-EA2A34FF278E.png', 'SSH Tunnel Sheet')">
+                <div class="text-xs font-bold t-primary">SSH Tunnel Form</div>
                 <div class="text-[11px] t-accent font-mono mt-0.5">Preview dialog ↗</div>
               </div>
-              <div class="s-card rounded-xl p-3 cursor-pointer hover:b-strong transition" onclick="openLightbox('public/images/Screenshot-47E670EA-CE85-45EA-A846-4B55A9AA58CD.png', 'Visual EXPLAIN ANALYZE Operator Tree')">
-                <div class="text-xs font-bold t-primary">Visual EXPLAIN (⌘E)</div>
-                <div class="text-[11px] t-accent font-mono mt-0.5">Preview profiler ↗</div>
+              <div class="s-card rounded-xl p-3 cursor-pointer hover:b-strong transition" onclick="openLightbox('/public/images/Screenshot-F9B778A3-D0F0-4ECB-8935-5B7511BB6991.png', 'Connection Sheet')">
+                <div class="text-xs font-bold t-primary">Connection Form</div>
+                <div class="text-[11px] t-accent font-mono mt-0.5">Preview dialog ↗</div>
               </div>
             </div>
           </div>
-          <div class="lg:col-span-7 s-card spotlight rounded-2xl overflow-hidden cursor-zoom-in" onclick="openLightbox('public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png', 'Visual Schema Structure & Index Editor')">
-            <img src="public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png" alt="Visual Schema Structure and Index Designer" class="w-full h-auto object-cover" loading="lazy" />
+          <div class="lg:col-span-7 s-card spotlight rounded-2xl overflow-hidden cursor-zoom-in" onclick="openLightbox('/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png', 'Visual Schema Structure & Index Editor')">
+            <img src="/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png" alt="Visual Schema Structure and Index Designer" class="w-full h-auto object-cover" loading="lazy" />
           </div>
         </div>
 
@@ -704,11 +690,11 @@
               <div class="px-3.5 py-2.5 border-b b-subtle flex items-center justify-between gap-2 text-xs" style="background-color: var(--bg-window-bar);">
                 <div class="flex items-center gap-1.5 font-mono">
                   <button type="button" onclick="switchWorkspaceTab('grid')" id="wsTab-grid" class="ws-tab px-2.5 py-1 rounded-md badge-accent font-semibold cursor-pointer">Results Grid</button>
-                  <button type="button" onclick="switchWorkspaceTab('explain')" id="wsTab-explain" class="ws-tab px-2.5 py-1 rounded-md t-muted hover:t-primary cursor-pointer">Visual EXPLAIN</button>
+                  <button type="button" onclick="switchWorkspaceTab('explain')" id="wsTab-explain" class="ws-tab px-2.5 py-1 rounded-md t-muted hover:t-primary cursor-pointer">Explain</button>
                   <button type="button" onclick="switchWorkspaceTab('ddl')" id="wsTab-ddl" class="ws-tab px-2.5 py-1 rounded-md t-muted hover:t-primary cursor-pointer">Schema DDL</button>
                   <button type="button" onclick="switchWorkspaceTab('history')" id="wsTab-history" class="ws-tab px-2.5 py-1 rounded-md t-muted hover:t-primary cursor-pointer">History</button>
                 </div>
-                <span class="font-mono text-[10px] t-muted hidden sm:inline" id="studioConnLabel">Northstar Staging · RO Pool</span>
+                <span class="font-mono text-[10px] t-muted hidden sm:inline" id="studioConnLabel">Northstar Staging · RO Connection</span>
               </div>
 
               <div class="px-4 py-3 border-b b-subtle font-mono text-xs s-code overflow-x-auto">
@@ -833,9 +819,9 @@
               <div class="s-recessed rounded-xl p-3.5 flex items-center justify-between gap-3">
                 <div>
                   <div class="font-semibold t-primary">Unified Native Stack</div>
-                  <div class="text-[11px] t-muted mt-0.5"><code class="font-mono">PostgresNIO</code>, <code class="font-mono">MySQLNIO</code>, <code class="font-mono">libsqlite3</code>, <code class="font-mono">libsybdb</code>, <code class="font-mono">valkey-swift</code>, <code class="font-mono">MongoWireClient</code>, SigV4/REST</div>
+                  <div class="text-[11px] t-muted mt-0.5"><code class="font-mono">PostgresNIO</code>, <code class="font-mono">MySQLNIO</code>, <code class="font-mono">libsqlite3</code>, Hrana over HTTP, <code class="font-mono">libsybdb</code>, <code class="font-mono">valkey-swift</code>, <code class="font-mono">MongoWireClient</code>, SigV4/REST</div>
                 </div>
-                <span class="font-mono font-bold text-sm t-accent tabular-nums">9 engines · 9 tools</span>
+                <span class="font-mono font-bold text-sm t-accent tabular-nums">10 engines · 9 tools</span>
               </div>
             </div>
             <p class="text-xs t-muted pt-2 border-t b-subtle">No bundled Chromium binary, Node.js runtime, or JVM heap.</p>
@@ -865,17 +851,17 @@
       </div>
     </section>
 
-    <!-- ==================== 6. NINE DATABASE ENGINES FILTER + MATRIX ==================== -->
+    <!-- ==================== 6. DATABASE ENGINES FILTER + MATRIX ==================== -->
     <section id="engines" class="reveal-block py-20 border-t b-subtle">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
           <div>
-            <div class="font-mono text-xs font-semibold uppercase tracking-widest t-accent mb-2">9 Production Database Engines</div>
+            <div class="font-mono text-xs font-semibold uppercase tracking-widest t-accent mb-2">10 Production Database Engines</div>
             <h2 class="font-display text-3xl sm:text-4xl font-extrabold t-primary tracking-tight">One unified workspace across SQL, NoSQL, KV &amp; Vector.</h2>
           </div>
           <div class="flex flex-wrap gap-1.5 text-xs font-medium">
-            <button type="button" onclick="filterEngineCat('all', this)" class="eng-cat px-3 py-1.5 rounded-lg font-semibold btn-primary cursor-pointer">All (9)</button>
-            <button type="button" onclick="filterEngineCat('sql', this)" class="eng-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Relational SQL (4)</button>
+            <button type="button" onclick="filterEngineCat('all', this)" class="eng-cat px-3 py-1.5 rounded-lg font-semibold btn-primary cursor-pointer">All (10)</button>
+            <button type="button" onclick="filterEngineCat('sql', this)" class="eng-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Relational SQL (5)</button>
             <button type="button" onclick="filterEngineCat('doc', this)" class="eng-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Document &amp; Cloud (2)</button>
             <button type="button" onclick="filterEngineCat('vec', this)" class="eng-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">KV &amp; Vector (3)</button>
           </div>
@@ -914,9 +900,9 @@
           <div class="md:col-span-7 s-card spotlight rounded-2xl p-6 space-y-4">
             <div class="flex items-center justify-between">
               <span class="font-mono text-xs font-bold t-accent">Zero-Trust Secret &amp; Bastion Flow</span>
-              <span class="px-2 py-0.5 rounded font-mono text-[10px] badge-emerald">Citadel SSH + Keychain</span>
+              <span class="px-2 py-0.5 rounded font-mono text-[10px] badge-emerald">SSH + Keychain</span>
             </div>
-            <svg viewBox="0 0 640 160" class="w-full h-auto" aria-label="Citadel SSH and Keychain boundary diagram">
+            <svg viewBox="0 0 640 160" class="w-full h-auto" aria-label="SSH and Keychain boundary diagram">
               <rect x="8" y="34" width="150" height="92" rx="12" fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.5"/>
               <text x="83" y="68" text-anchor="middle" fill="currentColor" font-family="JetBrains Mono" font-size="11" font-weight="700">macOS Keychain</text>
               <text x="83" y="88" text-anchor="middle" fill="currentColor" opacity="0.65" font-family="Inter" font-size="10">Passwords · API Keys</text>
@@ -926,8 +912,8 @@
               <polygon points="226,75 236,80 226,85" fill="#0A84FF"/>
 
               <rect x="236" y="34" width="168" height="92" rx="12" fill="rgba(10,132,255,0.12)" stroke="#0A84FF" stroke-width="1.5"/>
-              <text x="320" y="68" text-anchor="middle" fill="currentColor" font-family="JetBrains Mono" font-size="11" font-weight="700">Citadel SSH Engine</text>
-              <text x="320" y="88" text-anchor="middle" fill="currentColor" opacity="0.7" font-family="Inter" font-size="10">Pure Swift port forward</text>
+              <text x="320" y="68" text-anchor="middle" fill="currentColor" font-family="JetBrains Mono" font-size="11" font-weight="700">SSH Engine</text>
+              <text x="320" y="88" text-anchor="middle" fill="currentColor" opacity="0.7" font-family="Inter" font-size="10">SwiftNIO SSH + system ssh</text>
               <text x="320" y="104" text-anchor="middle" fill="currentColor" opacity="0.7" font-family="Inter" font-size="10">Ed25519 / RSA / ECDSA</text>
 
               <line x1="404" y1="80" x2="472" y2="80" stroke="#34D399" stroke-width="2"/>
@@ -964,7 +950,7 @@
 
           <div class="md:col-span-6 s-card spotlight rounded-2xl p-6 space-y-2">
             <div class="font-mono text-xs font-bold t-primary">Modular Workspace Diagnostics</div>
-            <p class="text-xs t-secondary leading-relaxed">Mermaid ER diagram generation, searchable query history replay, batch CSV/JSON/SQL wizards, and table storage/scan telemetry in native tabs.</p>
+            <p class="text-xs t-secondary leading-relaxed">Mermaid ER diagram generation, searchable query history replay, CSV import and CSV/JSON/SQL export, and a Quick Info sheet with a table's estimated row count and size.</p>
           </div>
         </div>
       </div>
@@ -977,13 +963,13 @@
           <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
             <div>
               <div class="font-mono text-xs font-semibold uppercase tracking-widest t-accent mb-2">Screen Showcase</div>
-              <h2 class="font-display text-3xl font-extrabold t-primary tracking-tight">Every workspace dialog &amp; profiler, Retina sharp.</h2>
+              <h2 class="font-display text-3xl font-extrabold t-primary tracking-tight">Workspace views and dialogs, Retina sharp.</h2>
             </div>
             <div class="flex flex-wrap gap-1.5 text-xs">
               <button type="button" onclick="filterGallery('all', this)" class="gal-cat px-3 py-1.5 rounded-lg font-semibold btn-primary cursor-pointer">All Views</button>
               <button type="button" onclick="filterGallery('studio', this)" class="gal-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Studio &amp; Grids</button>
-              <button type="button" onclick="filterGallery('ai', this)" class="gal-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">AI, Graph &amp; MCP</button>
-              <button type="button" onclick="filterGallery('conn', this)" class="gal-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Connections &amp; KV</button>
+              <button type="button" onclick="filterGallery('ai', this)" class="gal-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">AI &amp; MCP</button>
+              <button type="button" onclick="filterGallery('conn', this)" class="gal-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Connections</button>
             </div>
           </div>
 
@@ -1094,7 +1080,7 @@
       <div class="grid grid-cols-1 md:grid-cols-4 gap-8 py-8 border-t border-b b-subtle text-xs">
         <div class="space-y-3">
           <div class="flex items-center gap-2.5">
-            <img src="public/images/berrydb-logo.png" alt="BerryDB" class="w-8 h-8 rounded-xl object-contain" />
+            <img src="/public/images/berrydb-logo.png" alt="BerryDB" class="w-8 h-8 rounded-xl object-contain" />
             <span class="font-display font-bold text-base t-primary">BerryDB</span>
           </div>
           <p class="t-muted leading-relaxed">Native macOS database client built with Swift 6, AppKit, and Model Context Protocol support.</p>
@@ -1117,6 +1103,7 @@
             <li><a href="docs.html#coding-agents" class="hover:t-primary transition">MCP Live Reads Spec</a></li>
             <li><a href="https://github.com/berry-apps/berrydb-desktop" target="_blank" rel="noopener" class="hover:t-primary transition">GitHub Repository</a></li>
             <li><a href="https://download-db.berryhub.app/BerryDB-latest.dmg" class="hover:t-primary transition">Download .DMG</a></li>
+            <li><a href="privacy" class="hover:t-primary transition">Privacy Policy</a></li>
           </ul>
         </div>
 
@@ -1148,7 +1135,7 @@
         <button type="button" onclick="runCmdJump('#tour')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>Product Tour &amp; Hotspots</span><span class="t-muted">#tour</span></button>
         <button type="button" onclick="runCmdJump('#workspace')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>Interactive Studio Grid</span><span class="t-muted">#workspace</span></button>
         <button type="button" onclick="runCmdJump('#mcp')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>MCP Live Reads Simulator</span><span class="t-muted">#mcp</span></button>
-        <button type="button" onclick="runCmdJump('#engines')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>9 Database Engines Matrix</span><span class="t-muted">#engines</span></button>
+        <button type="button" onclick="runCmdJump('#engines')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>10 Database Engines Matrix</span><span class="t-muted">#engines</span></button>
         <button type="button" onclick="runCmdJump('#gallery')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>Screen Gallery &amp; Keycaps</span><span class="t-muted">#gallery</span></button>
         <a href="docs.html#coding-agents" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-accent"><span>Open MCP Coding Agents Docs</span><span>docs.html →</span></a>
       </div>
@@ -1204,24 +1191,19 @@
 
     const HERO_SHOTS = [
       {
-        src: 'public/images/Capture-1786694680.png',
-        winTitle: 'BerryDB — Northstar Commerce · Staging (PostgreSQL 16)',
-        cap: 'Live 3-pane workspace: Schema Sidebar · Multi-Tab SQL Editor & Populated Results Grid · AI Copilot'
+        src: '/public/images/app-workspace.png',
+        winTitle: 'BerryDB — PostgreSQL · Diagram, Editor & Assistant',
+        cap: 'Schema diagram and SQL editor in split panes, with the BerryDB Assistant beside them'
       },
       {
-        src: 'public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png',
+        src: '/public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png',
         winTitle: 'BerryDB — Streaming DataGrid · Transactional Inline Edit',
         cap: 'Virtualized AppKit NSTableView streaming populated rows with staged inline mutation commit controls'
       },
       {
-        src: 'public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png',
+        src: '/public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png',
         winTitle: 'BerryDB — Apple Intelligence On-Device Copilot & Separate RO Connection',
         cap: 'On-device macOS SQL generation with zero cloud egress and isolated read-only connection execution'
-      },
-      {
-        src: 'public/images/Screenshot-08DA90A1-82AD-4990-A954-11FD562D07D6.png',
-        winTitle: 'BerryDB — Graph Explorer & Foreign-Key Blast Radius',
-        cap: 'Dependency edge graph, blast radius counts, and quantified workload queries per table'
       }
     ];
 
@@ -1239,50 +1221,29 @@
 
     const TOUR_DATA = [
       {
-        src: 'public/images/Capture-1786694680.png',
-        tag: 'NSOutlineView + NSTableView',
-        title: 'Multi-Pane SQL Workbench & AI',
-        summary: 'Left object tree, center multi-tab SQL editor and virtualized grid, plus integrated right-hand Copilot pane backed by dedicated read-only pooling.',
+        src: '/public/images/app-workspace.png',
+        tag: 'Split Panes',
+        title: 'Diagram, SQL Editor & Assistant',
+        summary: 'Connections on the left, a schema diagram above the SQL editor, and the assistant on the right, whose auto-run queries use a separate read-only connection.',
         pins: [
-          { x: '11%', y: '34%', title: 'Schema & Row Telemetry', desc: 'Instant filtering across public tables, materialized views, and estimated row totals.' },
-          { x: '44%', y: '28%', title: 'Syntax Editor & Read-Only Guard', desc: 'Native AppKit editor with ⌘↩ run, ⌘E EXPLAIN, formatting, and 1,000-row cap.' },
-          { x: '48%', y: '66%', title: 'Streaming Result Grid', desc: 'Reuses only visible row cell views for instant smooth scrolling without RAM spikes.' },
-          { x: '84%', y: '44%', title: 'AI Copilot Assistant', desc: 'Switch between macOS Apple Intelligence on-device or Cloud AI SQL reasoning.' }
+          { x: '8%', y: '20%', title: 'Connections & Objects', desc: 'Saved connections in groups; the Objects tab lists the tables, views and functions of the open one.' },
+          { x: '40%', y: '36%', title: 'Schema Diagram', desc: 'Tables with their keys and references. Selecting a table highlights the ones it is linked to.' },
+          { x: '40%', y: '88%', title: 'SQL Editor', desc: 'Native AppKit editor with ⌘↩ run, ⌘E EXPLAIN, formatting, and 1,000-row cap.' },
+          { x: '83%', y: '44%', title: 'BerryDB Assistant', desc: 'Switch between macOS Apple Intelligence on-device or Cloud AI SQL reasoning.' }
         ]
       },
       {
-        src: 'public/images/Screenshot-08DA90A1-82AD-4990-A954-11FD562D07D6.png',
-        tag: 'BerryGraph Engine',
-        title: 'Graph Explorer & Dependency Blast Radius',
-        summary: 'Local schema graph maps foreign-key relationships, blast radius counts, and recurring SQL workload queries before migrations ship.',
-        pins: [
-          { x: '42%', y: '19%', title: 'Upstream & Downstream Counts', desc: 'Quantifies referenced parent tables and dependent child tables immediately.' },
-          { x: '62%', y: '46%', title: 'Foreign-Key Topology', desc: 'Visualizes join paths centered on the inspected table.' },
-          { x: '62%', y: '76%', title: 'Quantified Query Workload', desc: 'Ranks recurring statements affected by structural modifications.' }
-        ]
-      },
-      {
-        src: 'public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png',
+        src: '/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png',
         tag: 'DDL Inspector',
-        title: 'Visual Schema & Index Designer',
-        summary: 'Audit column nullability, defaults, foreign keys, and B-Tree/GIN index definitions side by side.',
+        title: 'Schema & Index Designer',
+        summary: 'Edit Table lists columns with their types, nullability and defaults, plus indexes and foreign keys; Show DDL shows the CREATE statement.',
         pins: [
           { x: '34%', y: '28%', title: 'Columns & Constraints', desc: 'Inspect primary keys, UUID defaults, custom enums, and JSONB payload columns.' },
-          { x: '52%', y: '68%', title: 'Index Footprint Breakdown', desc: 'Review BTREE and partial GIN index definitions alongside storage sizes.' }
+          { x: '52%', y: '68%', title: 'Indexes', desc: 'Each index by name, its columns, and whether it is unique.' }
         ]
       },
       {
-        src: 'public/images/Screenshot-C676D002-6AEF-4B29-91FD-45B2D417D483.png',
-        tag: '⌘K Keyboard Launcher',
-        title: 'Universal Command Palette',
-        summary: 'Trigger query tabs, EXPLAIN trees, MCP AI Agents settings, and CSV/JSON exports without lifting hands from the keyboard.',
-        pins: [
-          { x: '50%', y: '34%', title: 'Instant Action Fuzzy Search', desc: 'Bound globally to ⌘K across every workspace pane and database engine.' },
-          { x: '66%', y: '56%', title: 'Direct MCP Settings Jump', desc: 'Open AI Agents configuration or refresh local schema caches in two keystrokes.' }
-        ]
-      },
-      {
-        src: 'public/images/Screenshot-MCP-Agents.png',
+        src: '/public/images/Screenshot-MCP-Agents.png',
         tag: 'berrydb-mcp Settings',
         title: 'AI Agents Project & Live Reads Controls',
         summary: 'Grant Claude Code, Codex, and Antigravity access per connection with read-only TX enforcement, time-bound expiry, and keyed activity logs.',
@@ -1333,7 +1294,7 @@
 
     const STUDIO_DATA = {
       postgres: {
-        label: 'Northstar Staging · RO Pool',
+        label: 'Northstar Staging · RO Connection',
         heading: 'public schema (12)',
         objects: ['orders (214k)', 'customers (38.4k)', 'order_items (642k)', 'payments (209k)', 'subscriptions (19.2k)'],
         sql: `SELECT o.order_id, c.account_tier, o.status, p.provider, (o.subtotal_cents / 100.0) AS usd\nFROM public.orders o\nJOIN public.customers c ON c.customer_id = o.customer_id\nJOIN public.payments p ON p.order_id = o.order_id\nORDER BY o.placed_at DESC LIMIT 1000;`,
@@ -1365,14 +1326,14 @@
         heading: 'Keyspace · db0 (4,218)',
         objects: ['session:usr_88412 (HASH)', 'cart:ord_51902 (HASH)', 'events:checkout (STRM)', 'leaderboard:skus (ZSET)'],
         sql: `HGETALL session:usr_88412\nTTL session:usr_88412`,
-        cols: ['field', 'type', 'value', 'ttl_s', 'bytes'],
+        cols: ['field', 'value'],
         rows: [
-          ['user_id', 'string', 'usr_88412', '1,420', '9 B'],
-          ['account_tier', 'string', 'enterprise', '1,420', '10 B'],
-          ['region', 'string', 'us-west-2', '1,420', '9 B'],
-          ['mfa_verified', 'boolean', 'true', '1,420', '4 B']
+          ['user_id', 'usr_88412'],
+          ['account_tier', 'enterprise'],
+          ['region', 'us-west-2'],
+          ['mfa_verified', 'true']
         ],
-        ddl: `# Key Inspector Telemetry\nKey: session:usr_88412\nEncoding: listpack (248 bytes)\nIdle Time: 4 seconds`
+        ddl: `# Key\nKey: session:usr_88412\nType: hash (4 fields)\nTTL: 1420 s`
       },
       mongodb: {
         label: 'Telemetry Store · MongoWireClient',
@@ -1395,7 +1356,7 @@
         cols: ['point_id', 'distance', 'dimensions', 'payload_title'],
         rows: [
           ['pt_90142', 'Cosine (0.941)', '1536', '{ "title": "PostgreSQL Read-Only TX Guide" }'],
-          ['pt_90141', 'Cosine (0.918)', '1536', '{ "title": "Citadel SSH Jump Host Setup" }'],
+          ['pt_90141', 'Cosine (0.918)', '1536', '{ "title": "SSH Jump Host Setup" }'],
           ['pt_90139', 'Cosine (0.892)', '1536', '{ "title": "MCP Live Reads Policy Rules" }']
         ],
         ddl: `{\n  "collection": "product_docs",\n  "vectors": { "size": 1536, "distance": "Cosine" },\n  "points_count": 184210\n}`
@@ -1440,12 +1401,12 @@
       } else if (activeWsTab === 'explain') {
         container.innerHTML = `
           <div class="p-4 space-y-2.5 font-mono text-xs">
-            <div class="p-2.5 rounded-lg s-elevated flex justify-between"><span>▼ Limit (cost=0.42..18.90 rows=1000)</span><span class="t-emerald font-bold">1.84 ms</span></div>
-            <div class="ml-5 p-2.5 rounded-lg s-card flex justify-between"><span>↳ Hash Join (orders.customer_id = customers.customer_id)</span><span class="t-accent">1.41 ms</span></div>
-            <div class="ml-10 p-2.5 rounded-lg s-card flex justify-between"><span>↳ Index Scan Backward on orders_placed_idx</span><span class="t-emerald">0.72 ms</span></div>
-            <div class="ml-10 p-2.5 rounded-lg s-card flex justify-between"><span>↳ Hash on customers (38,420 rows)</span><span class="t-muted">0.49 ms</span></div>
+            <div class="p-2.5 rounded-lg s-elevated"><span>▼ Limit  (cost=0.42..18.90 rows=1000 width=72)</span></div>
+            <div class="ml-5 p-2.5 rounded-lg s-card"><span>▼ Hash Join  (cost=0.42..1204.11 rows=214000 width=72)</span></div>
+            <div class="ml-10 p-2.5 rounded-lg s-card"><span>Index Scan Backward using orders_placed_idx on orders o</span></div>
+            <div class="ml-10 p-2.5 rounded-lg s-card"><span>Hash  (cost=812.20..812.20 rows=38420 width=24)</span></div>
           </div>`;
-        document.getElementById('studioStatusMsg').textContent = 'Visual EXPLAIN tree · 4 operator nodes · 100% buffer hit';
+        document.getElementById('studioStatusMsg').textContent = 'EXPLAIN plan · shown as a tree of the plan lines';
       } else if (activeWsTab === 'ddl') {
         container.innerHTML = `<pre class="p-4 text-xs font-mono t-primary leading-relaxed overflow-x-auto">${d.ddl}</pre>`;
         document.getElementById('studioStatusMsg').textContent = 'Schema & DDL inspector · read-only preview';
@@ -1453,10 +1414,10 @@
         container.innerHTML = `
           <div class="divide-y b-subtle text-xs font-mono">
             <div class="p-3 flex justify-between"><span class="t-primary">SELECT o.order_id, c.account_tier FROM public.orders...</span><span class="t-emerald">1.8 ms · OK</span></div>
-            <div class="p-3 flex justify-between"><span class="t-secondary">EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT ...</span><span class="t-accent">2.1 ms · OK</span></div>
+            <div class="p-3 flex justify-between"><span class="t-secondary">EXPLAIN SELECT order_id, status FROM public.orders ...</span><span class="t-accent">2.1 ms · OK</span></div>
             <div class="p-3 flex justify-between"><span class="t-secondary">SELECT COUNT(*) FROM public.payments WHERE status = 'settled'</span><span class="t-muted">4.9 ms · OK</span></div>
           </div>`;
-        document.getElementById('studioStatusMsg').textContent = 'Persistent query history · searchable';
+        document.getElementById('studioStatusMsg').textContent = 'Query history · search by statement text';
       }
     }
 
@@ -1515,7 +1476,7 @@
     function applyAiSuggestedQuery() {
       switchStudioEngine('postgres', document.querySelector('.st-conn'));
       document.getElementById('studioSqlDisplay').textContent =
-        "EXPLAIN (ANALYZE, BUFFERS)\nSELECT order_id, status, subtotal_cents FROM public.orders\nWHERE customer_id = 'cus_4019' ORDER BY placed_at DESC LIMIT 50;";
+        "EXPLAIN\nSELECT order_id, status, subtotal_cents FROM public.orders\nWHERE customer_id = 'cus_4019' ORDER BY placed_at DESC LIMIT 50;";
       switchWorkspaceTab('explain');
     }
 
@@ -1595,15 +1556,16 @@
     }
 
     const ENGINES = [
-      { cat: 'sql', name: 'PostgreSQL', proto: 'Pure Swift (PostgresNIO)', ssh: '✓ Citadel SSH', edit: '✓ Primary Key', mcp: 'Schema + RO Live Read', desc: 'JSONB formatting, pg_cancel_backend cancellation, custom CA / client cert TLS.' },
-      { cat: 'sql', name: 'MySQL & MariaDB', proto: 'Pure Swift (MySQLNIO)', ssh: '✓ Citadel SSH', edit: '✓ Primary Key', mcp: 'Schema + RO Live Read', desc: 'caching_sha2_password (TLS), mysql_native_password, KILL QUERY cancellation.' },
+      { cat: 'sql', name: 'PostgreSQL', proto: 'Pure Swift (PostgresNIO)', ssh: '✓ SSH Tunnel', edit: '✓ Primary Key', mcp: 'Schema + RO Live Read', desc: 'JSONB formatting, pg_cancel_backend cancellation, custom CA / client cert TLS.' },
+      { cat: 'sql', name: 'MySQL & MariaDB', proto: 'Pure Swift (MySQLNIO)', ssh: '✓ SSH Tunnel', edit: '✓ Primary Key', mcp: 'Schema + RO Live Read', desc: 'caching_sha2_password (TLS), mysql_native_password, KILL QUERY cancellation.' },
       { cat: 'sql', name: 'SQLite 3', proto: 'Embedded libsqlite3', ssh: 'N/A (Local)', edit: '✓ Primary Key', mcp: 'Schema + query_only', desc: 'Zero-config local opening with Write-Ahead Logging (WAL) and schema graph cache.' },
-      { cat: 'sql', name: 'SQL Server', proto: 'FreeTDS (libsybdb)', ssh: '✓ Citadel SSH', edit: '✓ Primary Key', mcp: 'Schema Cache', desc: 'TDS protocol connectivity, T-SQL execution, table inspection, and procedures.' },
-      { cat: 'doc', name: 'MongoDB', proto: 'Pure Swift (MongoWireClient)', ssh: '✓ Citadel SSH', edit: '✓ JSON Editor', mcp: 'Client GUI Only', desc: 'Collection explorer, filter queries, JSON document editor, and Replica Set validation.' },
+      { cat: 'sql', name: 'libSQL', proto: 'Hrana 3 over HTTP(S)', ssh: 'No (TLS from URL)', edit: '✓ Primary Key', mcp: 'Schema Cache', desc: 'libSQL servers (sqld) over a libsql://, https:// or http:// URL. TLS follows the URL scheme; an auth token goes over plain http:// only to a loopback host.' },
+      { cat: 'sql', name: 'SQL Server', proto: 'FreeTDS (libsybdb)', ssh: '✓ SSH Tunnel', edit: '✓ Primary Key', mcp: 'Schema Cache', desc: 'TDS protocol connectivity, T-SQL execution, table inspection, and procedures.' },
+      { cat: 'doc', name: 'MongoDB', proto: 'Pure Swift (MongoWireClient)', ssh: '✓ SSH Tunnel', edit: '✓ JSON Editor', mcp: 'Client GUI Only', desc: 'Collection explorer, filter queries, JSON document editor, and Replica Set validation.' },
       { cat: 'doc', name: 'AWS DynamoDB', proto: 'REST + AWS SigV4', ssh: 'Local endpoint', edit: '✓ Item Editor', mcp: 'Schema + Query Only', desc: 'PartiQL syntax queries, item attributes inspector, and partition-key MCP Query tool.' },
-      { cat: 'vec', name: 'Redis & Valkey', proto: 'Pure Swift (valkey-swift)', ssh: '✓ Citadel SSH', edit: '✓ KV Editor', mcp: 'Client GUI Only', desc: 'Keyspace DB 0-15 browser, TTL tracking, Strings, Hashes, Lists, Sets, ZSets & Streams.' },
-      { cat: 'vec', name: 'Elasticsearch', proto: 'Native REST Client', ssh: '✓ Citadel SSH', edit: '✓ JSON Edit', mcp: 'Client GUI Only', desc: 'Index browser, DSL search query execution, and document insert/edit/delete.' },
-      { cat: 'vec', name: 'Qdrant', proto: 'Native REST Vector Client', ssh: '✓ Citadel SSH', edit: '✓ Payload Edit', mcp: 'Client GUI Only', desc: 'Vector collection explorer, distance metrics (Cosine/Dot/Euclid), and point filters.' }
+      { cat: 'vec', name: 'Redis & Valkey', proto: 'Pure Swift (valkey-swift)', ssh: '✓ SSH Tunnel', edit: '✓ KV Editor', mcp: 'Client GUI Only', desc: 'Key browser with pattern scan and databases 0-15; TTL label per key; editors for hashes, lists, sets, sorted sets and streams.' },
+      { cat: 'vec', name: 'Elasticsearch', proto: 'Native REST Client', ssh: '✓ SSH Tunnel', edit: '✓ JSON Edit', mcp: 'Client GUI Only', desc: 'Index browser, DSL search query execution, and document insert/edit/delete.' },
+      { cat: 'vec', name: 'Qdrant', proto: 'Native REST Vector Client', ssh: '✓ SSH Tunnel', edit: '✓ Payload Edit', mcp: 'Client GUI Only', desc: 'Vector collection explorer, distance metrics (Cosine/Dot/Euclid), and point filters.' }
     ];
 
     function filterEngineCat(cat, btn) {
@@ -1635,14 +1597,13 @@
     }
 
     const GALLERY_ITEMS = [
-      { cat: 'studio', src: 'public/images/Capture-1786694680.png', tag: 'Workspace', title: '3-Pane SQL Workbench', desc: 'Schema tree, SQL editor with JOINs, populated grid, and AI Copilot side by side.' },
-      { cat: 'studio', src: 'public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png', tag: 'DataGrid', title: 'Streaming Grid & Inline Edit', desc: 'Virtualized NSTableView with staged transactional edits and WHERE bar.' },
-      { cat: 'ai', src: 'public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png', tag: 'On-Device AI', title: 'Apple Intelligence SQL Copilot', desc: 'Free local SQL generation with zero cloud egress and isolated RO connection.' },
-      { cat: 'ai', src: 'public/images/Screenshot-MCP-Agents.png', tag: 'MCP Settings', title: 'AI Agents & Live Reads Guard', desc: 'Per-connection RO policy, timed expiry windows, and keyed activity logs.' },
-      { cat: 'ai', src: 'public/images/Screenshot-08DA90A1-82AD-4990-A954-11FD562D07D6.png', tag: 'Graph', title: 'Graph Explorer & Blast Radius', desc: 'Foreign-key dependency edges and quantified workload queries.' },
-      { cat: 'studio', src: 'public/images/Screenshot-47E670EA-CE85-45EA-A846-4B55A9AA58CD.png', tag: 'EXPLAIN (⌘E)', title: 'Visual Query Plan Profiler', desc: 'Operator cost tree, buffer hit telemetry, and planner diagnostics.' },
-      { cat: 'studio', src: 'public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png', tag: 'Schema DDL', title: 'Columns & Index Inspector', desc: 'Primary keys, foreign keys, B-Tree and partial GIN index breakdowns.' },
-      { cat: 'conn', src: 'public/images/Screenshot-35D4A78D-6AA1-4483-9815-EBE8AB262A26.png', tag: 'Valkey / Redis', title: 'Key-Value & Hash Browser', desc: 'Inspect TTLs, hashes, sorted sets, and streams over Valkey-Swift.' }
+      { cat: 'studio', src: '/public/images/app-workspace.png', tag: 'Workspace', title: 'Diagram, Editor & Assistant', desc: 'Schema diagram and SQL editor in split panes, with the assistant beside them.' },
+      { cat: 'studio', src: '/public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png', tag: 'DataGrid', title: 'Streaming Grid & Inline Edit', desc: 'Virtualized NSTableView with staged transactional edits and WHERE bar.' },
+      { cat: 'ai', src: '/public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png', tag: 'On-Device AI', title: 'Apple Intelligence SQL Copilot', desc: 'Free local SQL generation with zero cloud egress and isolated RO connection.' },
+      { cat: 'ai', src: '/public/images/Screenshot-MCP-Agents.png', tag: 'MCP Settings', title: 'AI Agents & Live Reads Guard', desc: 'Per-connection RO policy, timed expiry windows, and keyed activity logs.' },
+      { cat: 'studio', src: '/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png', tag: 'Schema DDL', title: 'Columns & Index Inspector', desc: 'Columns, primary and foreign keys, and each index with its columns.' },
+      { cat: 'conn', src: '/public/images/Screenshot-F9B778A3-D0F0-4ECB-8935-5B7511BB6991.png', tag: 'Connection', title: 'Connection Sheet', desc: 'Server, credentials and an optional group, with TLS and SSH Tunnel tabs.' },
+      { cat: 'conn', src: '/public/images/Screenshot-CAE594E6-3EAE-4CB7-87FF-EA2A34FF278E.png', tag: 'SSH', title: 'SSH Tunnel Tab', desc: 'SSH host, user, password or private key; the key passphrase is kept in the Keychain.' }
     ];
 
     function filterGallery(cat, btn) {
@@ -1692,16 +1653,16 @@
     }
 
     const SHORTCUTS = [
-      ['⌘↩', 'Execute Query', 'Run selected SQL or current script'],
-      ['⌘K', 'Command Palette', 'Open actions, tabs, and views'],
-      ['⌘E', 'Visual EXPLAIN', 'Inspect query execution operators'],
+      ['⌘↩', 'Execute Query', 'Run the selection, or every statement'],
+      ['⌘K', 'Command Palette', 'Find a workspace action by name'],
+      ['⌘E', 'Explain', 'Show the query plan as a text tree'],
       ['⌃⌘F', 'Format SQL', 'Normalize keywords and alignment'],
       ['⌘T', 'New Query Tab', 'Open new SQL editor workspace tab'],
       ['⌘P', 'Go to Table', 'Jump quickly to table or view'],
-      ['⌘J', 'AI Copilot', 'Toggle Apple Intelligence / Cloud pane'],
+      ['⌘J', 'AI Copilot', 'Show or hide the AI assistant panel'],
       ['⇧⌘N', 'New Connection', 'Add database profile and Keychain secret'],
-      ['⌘,', 'MCP Settings', 'Manage AI Agents projects and live reads'],
-      ['⌘Y', 'Query History', 'Search past durations and replay SQL']
+      ['⌘,', 'Settings', 'Shortcuts and AI Agents (MCP) projects'],
+      ['⌘Y', 'Query History', 'Search past statements, open one in a tab']
     ];
     document.getElementById('shortcutsGrid').innerHTML = SHORTCUTS.map(s => `
       <button type="button" onclick="triggerKeycap(this, '${s[0]}', '${s[1]}', '${s[2]}')"
@@ -1720,7 +1681,7 @@
 
     const INSTALL_CMDS = {
       brew: `<div class="flex flex-wrap items-center justify-between gap-2"><code>brew install --cask berry-apps/tap/berrydb</code><button type="button" onclick="copyCmd('brew install --cask berry-apps/tap/berrydb', this)" class="copy-tag px-2.5 py-1 rounded s-card t-primary text-[10px] cursor-pointer">Copy</button></div><div class="text-[11px] t-muted">Alternative tap formula: <code>brew tap berry-apps/tap &amp;&amp; brew install --cask berrydb</code></div>`,
-      dmg: `<div class="flex flex-wrap items-center justify-between gap-2"><span>https://download-db.berryhub.app/BerryDB-latest.dmg</span><a href="https://download-db.berryhub.app/BerryDB-latest.dmg" class="px-3 py-1 rounded-lg font-bold badge-emerald">Download v1.1.0</a></div><div class="text-[11px] t-muted">Apple Silicon (arm64) · Signed &amp; Apple Notarized Universal Archive</div>`,
+      dmg: `<div class="flex flex-wrap items-center justify-between gap-2"><span>https://download-db.berryhub.app/BerryDB-latest.dmg</span><a href="https://download-db.berryhub.app/BerryDB-latest.dmg" class="px-3 py-1 rounded-lg font-bold badge-emerald">Download v{{BERRYDB_VERSION}}</a></div><div class="text-[11px] t-muted">Apple Silicon (arm64) · Signed &amp; Apple Notarized disk image</div>`,
       src: `<pre class="overflow-x-auto leading-relaxed">git clone https://github.com/berry-apps/berrydb-desktop.git &amp;&amp; cd berrydb-desktop\nbrew install freetds\ncp .env.example .env &amp;&amp; make run</pre>`
     };
     function setInstallTab(tab, btn) {

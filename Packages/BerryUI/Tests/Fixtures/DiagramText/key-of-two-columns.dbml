@@ -1,0 +1,18 @@
+Table "flights" {
+  "number" TEXT [not null]
+  "day" TEXT [not null]
+  "gate" TEXT [not null]
+
+  indexes {
+    ("number", "day") [pk]
+  }
+}
+
+Table "seats" {
+  "id" INTEGER [pk, not null]
+  "note" TEXT
+  "flight_number" TEXT [not null]
+  "flight_day" TEXT [not null]
+}
+
+Ref: "flights".("number", "day") <? "seats".("flight_number", "flight_day")

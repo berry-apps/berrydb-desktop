@@ -1,0 +1,18 @@
+{
+ "id": "GHSA-2v8p-3f2j-5mp7",
+ "aliases": [
+  "CVE-2026-71436"
+ ],
+ "summary": "Mermaid XY Charts are vulnerable to an infinite loop DoS",
+ "modified": "2026-09-10T03:51:12.917104069Z",
+ "database_specific": {
+  "github_reviewed": true,
+  "github_reviewed_at": "2026-08-06T19:49:48Z",
+  "nvd_published_at": null,
+  "cwe_ids": [
+   "CWE-1325",
+   "CWE-835"
+  ],
+  "severity": "MODERATE"
+ }
+}

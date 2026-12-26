@@ -44,13 +44,16 @@ public final class GetDailyReviewToolExecutor: AIToolExecutor {
         guard let summary = latestDailyReview() else {
             return .ok(#"{"available":false}"#)
         }
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "available": true,
             "critical_count": summary.criticalCount,
             "warning_count": summary.warningCount,
             "info_count": summary.infoCount,
             "top_insight_titles": summary.topInsightTitles,
         ]
+        // Without it the counts of a digest that planned no workload read as
+        // a complete review.
+        if let reason = summary.workloadSkipped { payload["workload_skipped"] = reason.rawValue }
         let json = (try? JSONSerialization.data(withJSONObject: payload))
             .flatMap { String(data: $0, encoding: .utf8) } ?? #"{"available":false}"#
         return .ok(json)

@@ -15,7 +15,7 @@ public struct SQLiteIntrospector: Introspector {
         let rows = try await connection.queryAll(
             """
             SELECT type, name FROM sqlite_master
-            WHERE type IN ('table', 'view', 'trigger') AND name NOT LIKE 'sqlite_%'
+            WHERE type IN ('table', 'view', 'trigger') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
         )
@@ -46,6 +46,7 @@ public struct SQLiteIntrospector: Introspector {
         // PRAGMA index_list: seq, name, unique, origin, partial
         let indexRows = try await connection.queryAll("PRAGMA index_list(\(quoted))")
         var indexes: [IndexInfo] = []
+        var indexInfos: [String: [[BerryValue]]] = [:]
         for row in indexRows {
             guard case .text(let indexName) = row[1] else { continue }
             let isUnique: Bool = if case .int(let u) = row[2] { u != 0 } else { false }
@@ -56,18 +57,35 @@ public struct SQLiteIntrospector: Introspector {
                 if case .text(let c) = r[2] { return c } else { return nil }
             }
             indexes.append(IndexInfo(name: indexName, isUnique: isUnique, columns: cols))
+            indexInfos[indexName] = infoRows
         }
 
-        // PRAGMA foreign_key_list: id, seq, table, from, to, ...
+        // PRAGMA foreign_key_list: id, seq, table, from, to, on_update, on_delete, match
         let fkRows = try await connection.queryAll("PRAGMA foreign_key_list(\(quoted))")
-        let foreignKeys: [ForeignKeyInfo] = fkRows.compactMap { row in
-            guard case .text(let refTable) = row[2],
-                  case .text(let from) = row[3] else { return nil }
-            let to: String = if case .text(let t) = row[4] { t } else { "" }
-            return ForeignKeyInfo(column: from, referencedTable: refTable, referencedColumn: to)
+        var foreignKeys: [ForeignKeyInfo] = []
+        for row in fkRows {
+            guard case .text(let refTable) = row[2], case .text(let from) = row[3] else { continue }
+            var referenced = ""
+            if case .text(let to) = row[4] {
+                referenced = to
+            } else if case .int(let position) = row[1] {
+                // The key names no column and references the primary key, as
+                // in `foreignKeys(scope:)`. Without one it has no column to
+                // name, and the table can still be opened.
+                let key = (try? await primaryKeyColumns(of: refTable)) ?? []
+                if key.indices.contains(Int(position)) { referenced = key[Int(position)] }
+            }
+            foreignKeys.append(ForeignKeyInfo(
+                column: from, referencedTable: refTable, referencedColumn: referenced,
+                onDelete: row[6].displayString.flatMap(ForeignKeyAction.init(rawValue:)),
+                onUpdate: row[5].displayString.flatMap(ForeignKeyAction.init(rawValue:))
+            ))
         }
 
-        return TableDetail(ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys)
+        return TableDetail(
+            ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys,
+            uniqueKeys: SQLiteKeys.uniqueKeys(columns: columnRows, indexes: indexRows, infos: indexInfos)
+        )
     }
 
  /// SQLite has no catalog row-count estimate (no `ANALYZE`-free
@@ -79,10 +97,14 @@ public struct SQLiteIntrospector: Introspector {
     /// failure) while the count is a hard failure like any other query.
     /// SQLite has no storage-engine or table-comment concept.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
+        // Both queries read the whole table. A caller that gave up interrupts
+        // the one that runs, and the next one must not begin.
+        try Task.checkCancellation()
         let quoted = dialect.quoteIdentifier(ref.name)
         let countRows = try await connection.queryAll("SELECT COUNT(*) FROM \(quoted)")
         let rowCount: Int64? = if case .int(let n) = countRows.first?.first { n } else { nil }
 
+        try Task.checkCancellation()
         let size: Int64?
         if let sizeRows = try? await connection.queryAll(
             "SELECT SUM(pgsize) FROM dbstat WHERE name = ?", binds: [ref.name]
@@ -149,7 +171,7 @@ public struct SQLiteIntrospector: Introspector {
         let objectRows = try await connection.queryAll(
             """
             SELECT type, name, sql FROM sqlite_schema
-            WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'
+            WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
         )
@@ -185,7 +207,7 @@ public struct SQLiteIntrospector: Introspector {
         let rows: [[BerryValue]]
         do {
             rows = try await connection.queryAll("PRAGMA table_info(\(dialect.quoteIdentifier(view)))")
-        } catch DriverError.queryFailed(_, let code) where code == SQLITE_ERROR {
+        } catch DriverError.queryFailed(_, let code, _) where code == SQLITE_ERROR {
             return "unresolved"
         }
         return rows.map { $0.map { $0.displayString.map { "=" + $0 } ?? "" }.joined(separator: ":") }.joined(separator: ",")
@@ -237,12 +259,22 @@ public struct SQLiteIntrospector: Introspector {
                 let target = listedNames[Self.asciiFolded(pair.table)] ?? pair.table
                 relations.append(ForeignKeyRelation(
                     source: TableRef(name: object.name), column: pair.from,
-                    target: TableRef(name: target), referencedColumn: referenced
+                    target: TableRef(name: target), referencedColumn: referenced, position: Int(pair.seq)
                 ))
             }
         }
         return relations
     }
+
+    private var keys: SQLiteKeys {
+        SQLiteKeys(dialect: dialect) { [connection] in try await connection.queryAll($0) }
+    }
+
+    public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        try await keys.foreignKeys(reach)
+    }
+
+    public func tableRefs(in scope: SchemaScope) async throws -> [TableRef] { try await keys.tableRefs() }
 
     /// One `tableDetail` per ref: everything is in-process, so a chunked query
     /// would save no round trip. A table dropped since the listing is left
@@ -267,7 +299,7 @@ public struct SQLiteIntrospector: Introspector {
             let detail: TableDetail
             do {
                 detail = try await tableDetail(ref)
-            } catch DriverError.queryFailed(_, let code) where code == SQLITE_ERROR {
+            } catch DriverError.queryFailed(_, let code, _) where code == SQLITE_ERROR {
                 continue
             }
             if !detail.columns.isEmpty { details.append(detail) }
@@ -293,5 +325,43 @@ public struct SQLiteIntrospector: Introspector {
     /// folding SQLite applies when it resolves a table name.
     private static func asciiFolded(_ name: String) -> String {
         String(decoding: name.utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }, as: UTF8.self)
+    }
+}
+
+extension SQLiteIntrospector: SchemaDumping, TableTriggerReading {
+    private var dump: SQLiteSchemaDump {
+        SQLiteSchemaDump(dialect: dialect) { [connection] in try await connection.queryAll($0) }
+    }
+
+    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, forBackup: Bool) async throws -> SchemaDump {
+        try await dump.dump(of: objects)
+    }
+
+    public func insertRules(for table: TableRef) async throws -> TableInsertRules { try await dump.insertRules(for: table) }
+
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] { try await dump.triggers(of: table) }
+
+    public func positions(of dump: SchemaDump, emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry] {
+        try await self.dump.positions(of: dump)
+    }
+}
+
+extension SQLiteIntrospector: TableRulesReading {
+    public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
+        try await sqliteRules.rules(of: refs)
+    }
+
+    public func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
+        try await sqliteRules.dependents(on: table, columns: columns, rules: rules)
+    }
+
+    private var sqliteRules: SQLiteRules {
+        SQLiteRules(dialect: dialect) { [connection] in try await connection.queryAll($0) }
+    }
+}
+
+extension SQLiteIntrospector: TableSourceReading {
+    package func tableSource(of ref: TableRef) async throws -> SQLiteTableSource? {
+        try await SQLiteTableSourceReader(dialect: dialect) { [connection] in try await connection.queryAll($0) }.source(of: ref.name)
     }
 }

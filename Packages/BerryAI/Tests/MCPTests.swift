@@ -305,4 +305,31 @@ struct MCPTests {
         #expect(outcome.status == "denied")
         #expect(callCount == 0)
     }
+
+    // A server whose command fails to start used to be dropped with no
+    // trace, so its menu toggle stayed on while the assistant never saw its
+    // tools. A sandboxed app also runs such commands inside its sandbox,
+    // where a command that works from a terminal can fail.
+    @MainActor
+    @Test func aServerThatFailsToStartIsRecordedUntilDisconnect() async {
+        let failing = MCPServerManifest(
+            id: "fails", name: "Fails", description: "",
+            command: "/bin/sh", args: ["-c", "exit 3"], enabledByDefault: false
+        )
+        let executor = MCPToolExecutor()
+
+        await executor.connect([failing], enabled: ["fails"])
+
+        #expect(executor.toolSpecs.isEmpty)
+        #expect(executor.connectionFailures["fails"] != nil)
+
+        await executor.disconnectAll()
+        #expect(executor.connectionFailures.isEmpty)
+    }
+
+    @Test func theLoggedCaseNameCarriesNoServerText() {
+        let error = ProcessMCPServerConnection.MCPError.serverError("token=abc123")
+        #expect(MCPToolExecutor.caseName(of: error) == "serverError")
+        #expect(MCPToolExecutor.caseName(of: CancellationError()) == "CancellationError")
+    }
 }

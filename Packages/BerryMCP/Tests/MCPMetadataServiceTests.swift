@@ -1,3 +1,5 @@
+import BerryCore
+import BerryDriverKit
 import BerryGraph
 import Foundation
 import GRDB
@@ -153,6 +155,11 @@ struct MCPMetadataServiceTests {
             ),
             liveReadProfileIDs: []
         )
+    }
+
+    /// `project` with the texts of the production profile's schema shared.
+    var sharing: MCPVerifiedProject {
+        MCPVerifiedProject(project: project.project, liveReadProfileIDs: [], sharedTextProfileIDs: [production.id])
     }
 
     /// A store holding all three profiles, with `seed` (the shop schema
@@ -532,6 +539,49 @@ struct MCPMetadataServiceTests {
         #expect(listing.objects[0].foreignKeys.map(\.referencedTable) == ["customers"])
     }
 
+    @Test func fullDetailGivesTheTextsOfTheSchemaOnlyWhereTheyAreShared() throws {
+        let store = try makeStore()
+        let orders = try SchemaSeed.definition("orders", columns: [
+            SchemaSeed.column("id", primaryKey: true),
+            SchemaDefinition.Column(name: "state", type: "enum('open','lost')", nullable: false, defaultValue: "'open'", primaryKey: false),
+            SchemaDefinition.Column(name: "smtp_password", type: "text", nullable: false, defaultValue: "'hunter2'", primaryKey: false),
+        ])
+        _ = try store.applySchemaDetails(profileID: production.id, details: [orders], now: Self.harvestTime.addingTimeInterval(60), changeID: nil)
+        var rules = TableRules(constraints: [.init(name: "c", kind: .check, definition: "state <> 'lost'")])
+        rules.columns = [.init(name: "id"), .init(name: "state")]
+        rules.columns[0].comment = "the number on the invoice"
+        rules.columns[1].comment = "password=hunter2"
+        let record = SchemaRulesRecord(database: nil, name: "orders", kind: "table", rules: try rules.json())
+        try store.applySchemaRules(profileID: production.id, rules: [record], scope: nil)
+        let service = try makeService(store: store)
+        func read(
+            _ project: MCPVerifiedProject, _ name: String = "orders", _ detail: BerryGraphQueryService.SchemaDetail = .full
+        ) throws -> BerryGraphQueryService.SchemaObject {
+            try #require(try service.schema(in: project, connectionID: production.id, objectNames: [name], detail: detail).objects.first)
+        }
+        let kept = TableRules.keptBack
+        let closed = try read(project)
+        func defaults(_ object: BerryGraphQueryService.SchemaObject) -> [String: String] {
+            Dictionary(uniqueKeysWithValues: object.columns.compactMap { column in column.defaultValue.map { (column.name, $0) } })
+        }
+        #expect(closed.rulesPending == false && defaults(closed) == ["state": kept, "smtp_password": kept])
+        // The labels are a part of the type.
+        #expect(closed.columns.contains { $0.type == "enum('open','lost')" })
+        #expect(closed.rules?.constraints == [.init(name: "c", kind: .check, definition: kept)])
+        #expect(closed.rules?.columns.map(\.comment) == [kept, kept])
+
+        let open = try read(sharing)
+        // The name of a column can say what its default is.
+        #expect(defaults(open) == ["state": "'open'", "smtp_password": kept])
+        #expect(open.rules?.constraints == rules.constraints)
+        #expect(open.rules?.columns.map(\.comment) == ["the number on the invoice", kept])
+
+        let unread = try read(sharing, "customers")
+        #expect(unread.rules == nil && unread.rulesPending == true)
+        let overview = try read(sharing, "orders", .overview)
+        #expect(overview.rules == nil && overview.rulesPending == nil)
+    }
+
     @Test func schemaRejectsMoreThanFiftyObjectNames() throws {
         let service = try makeService()
         let fifty = (0 ..< 50).map { "t\($0)" }
@@ -623,6 +673,44 @@ struct MCPMetadataServiceTests {
         #expect(changed.at == later)
         #expect(changed.diff?.columnsAdded == ["note"])
         #expect(changed.diff?.columnsRemoved == [])
+    }
+
+    /// The default is stored as the server gave it, so that its table does not
+    /// read as changed, and masked only for the client.
+    @Test func schemaChangesHideThePasswordInADefault() throws {
+        let store = try makeStore(checkedAt: Self.harvestTime)
+        let service = try makeService(store: store)
+        func orders(_ password: String) throws -> SchemaDetailWrite {
+            try SchemaSeed.definition("orders", columns: [
+                SchemaSeed.column("id", primaryKey: true),
+                SchemaDefinition.Column(
+                    name: "source", type: "text", nullable: false,
+                    defaultValue: "'host=db password=\(password)'::text", primaryKey: false
+                ),
+                SchemaDefinition.Column(name: "api_key", type: "text", nullable: false, defaultValue: "'\(password)'", primaryKey: false),
+            ])
+        }
+        for (step, password) in ["hunter2", "swordfish"].enumerated() {
+            let at = Self.harvestTime.addingTimeInterval(Double(step + 1) * 120)
+            _ = try store.applySchemaDetails(profileID: production.id, details: [try orders(password)], now: at, changeID: nil)
+            try store.updateSchemaGraphState(profileID: production.id) { $0.lastCheckedAt = at }
+        }
+
+        let kept = try service.schemaChanges(in: project, connectionID: production.id, since: nil, limit: 50)
+        let closed = try #require(kept.changes.last?.diff?.columnsChanged.first { $0.name == "source" })
+        #expect(closed.from.defaultValue == TableRules.keptBack && closed.to.defaultValue == TableRules.keptBack)
+        let page = try service.schemaChanges(in: sharing, connectionID: production.id, since: nil, limit: 50)
+        let changed = try #require(page.changes.last?.diff?.columnsChanged)
+        let change = try #require(changed.first { $0.name == "source" })
+        let secret = try #require(changed.first { $0.name == "api_key" })
+        #expect(secret.from.defaultValue == TableRules.keptBack && secret.to.defaultValue == TableRules.keptBack)
+        let masked = "'host=db password=\(SQLSecretRedactor.mask)'::text"
+        #expect(change.from.defaultValue == masked && change.to.defaultValue == masked)
+        let sent = String(decoding: try JSONEncoder().encode(page.changes), as: UTF8.self)
+        #expect(!sent.contains("hunter2") && !sent.contains("swordfish"))
+        let stored = try GraphReader(store: store).changes(profileID: production.id, since: nil, limit: 50)
+        let source = stored.entries.last?.diff?.columnsChanged.first { $0.name == "source" }
+        #expect(source?.to.defaultValue?.contains("swordfish") == true)
     }
 
     @Test func schemaChangesContinueFromNextSince() throws {

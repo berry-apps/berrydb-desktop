@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import BerryStore
 import Foundation
 import Testing
@@ -134,7 +135,7 @@ struct HarvestPassGateTests {
         let profile = profile
         let refresh = Task {
             await third.requestStatistics(
-                for: profile, connection: ScriptedConnection(answers: []), driver: .sqlite, scope: .allUserSchemas
+                for: profile, connection: RecordedConnection(matching: .contains), driver: .sqlite, scope: .allUserSchemas
             )
         }
         try await waitUntil { await gate.waitingCount == 1 }

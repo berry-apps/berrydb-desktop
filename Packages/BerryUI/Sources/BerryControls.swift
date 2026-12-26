@@ -133,12 +133,25 @@ struct IconOrTitledLabelStyle: LabelStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 4) {
-            configuration.icon
+            configuration.icon.accessibilityHidden(true)
             if showsTitle {
                 configuration.title
                     .font(BerryTheme.Typeface.ui(11.5, .medium))
             }
         }
+        // Without its title a button would be read by the name of its symbol.
+        .accessibilityRepresentation { configuration.title }
+    }
+}
+
+extension View {
+    /// The name of a control that shows only an icon: its tooltip, what
+    /// VoiceOver reads and what Voice Control listens for. In a list the
+    /// `spoken` name also says which item the control belongs to.
+    func iconName(_ name: String, spoken: String? = nil) -> some View {
+        help(name)
+            .accessibilityLabel(spoken ?? name)
+            .accessibilityInputLabels(spoken.map { [name, $0] } ?? [name])
     }
 }
 
@@ -184,6 +197,40 @@ extension View {
  /// `cornerRadius` matches the host shape (0 for full-width rows).
     func hoverHighlight(cornerRadius: CGFloat = 0) -> some View {
         modifier(HoverHighlight(cornerRadius: cornerRadius))
+    }
+}
+
+// MARK: - Filter field
+
+/// What is typed here narrows the list below it.
+struct FilterField: View {
+    let prompt: String
+    @Binding var text: String
+    var focus: FocusState<Bool>.Binding?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let focus { field.focused(focus) } else { field }
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").font(.caption)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(L("Clear"))
+            }
+        }
+    }
+
+    private var field: some View {
+        TextField(prompt, text: $text)
+            .textFieldStyle(.plain)
+            .font(BerryTheme.Typeface.sidebarRow)
     }
 }
 

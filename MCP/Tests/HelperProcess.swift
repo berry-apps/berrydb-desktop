@@ -43,7 +43,14 @@ final class HelperProcess: @unchecked Sendable {
     private let input: FileHandle
     private let exit = ExitWatch()
 
-    init(arguments: [String], workingDirectory: URL) throws {
+    /// `exportedDirectory` is the `PWD` the helper inherits. The test
+    /// runner's own `PWD` is never passed on, so by default the helper sees
+    /// none and reports `workingDirectory`.
+    /// `executable` replaces the helper built beside the test bundle, such
+    /// as a copy of it placed inside an app folder.
+    init(
+        arguments: [String], workingDirectory: URL, exportedDirectory: String? = nil, executable: URL? = nil
+    ) throws {
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
@@ -54,9 +61,12 @@ final class HelperProcess: @unchecked Sendable {
         // Documented in fcntl(2) on macOS.
         _ = fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1)
 
-        process.executableURL = try Self.executableURL()
+        process.executableURL = try executable ?? Self.executableURL()
         process.arguments = arguments
         process.currentDirectoryURL = workingDirectory
+        var environment = ProcessInfo.processInfo.environment
+        environment["PWD"] = exportedDirectory
+        process.environment = environment
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
@@ -160,7 +170,7 @@ final class HelperProcess: @unchecked Sendable {
     /// 6.3: SwiftPM writes both products to `.build/<triple>/debug`, and
     /// `swift test` alone rebuilds a deleted `berrydb-mcp` before running the
     /// tests.
-    private static func executableURL() throws -> URL {
+    static func executableURL() throws -> URL {
         let executable = Bundle(for: HelperProcess.self).bundleURL
             .deletingLastPathComponent()
             .appendingPathComponent("berrydb-mcp")

@@ -40,6 +40,14 @@ public protocol AIApprovalGate {
     func approveOnSessionConnection(
         sql: String, danger: DangerLevel, reason: ReadOnlyUnavailableReason, timeoutSeconds: TimeInterval
     ) async -> Bool
+    /// The card for a statement whose plan is fetched without running it,
+    /// saying so. `danger` is what running it would ask for.
+    func approvePlanOnly(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> Bool
+    /// The card for a statement the write gate confirms only once a name is
+    /// typed, which `danger` carries. Returns the text typed, or nil when
+    /// the card was denied or timed out. The gate compares the text with
+    /// the name it asks for, so the card decides nothing by returning it.
+    func approveTyped(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> String?
 }
 
 public extension AIApprovalGate {
@@ -53,6 +61,58 @@ public extension AIApprovalGate {
         sql: String, danger: DangerLevel, reason: ReadOnlyUnavailableReason, timeoutSeconds: TimeInterval
     ) async -> Bool {
         await approve(sql: sql, danger: danger, autoApprovable: false, timeoutSeconds: timeoutSeconds)
+    }
+
+    func approvePlanOnly(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> Bool {
+        await approve(sql: sql, danger: danger, autoApprovable: false, timeoutSeconds: timeoutSeconds)
+    }
+
+    /// A gate with no field to type into cannot answer a typed
+    /// confirmation, so the statement is denied.
+    func approveTyped(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> String? { nil }
+}
+
+/// Answers the write gate with the chat's approval card, so the card is the
+/// one confirmation an assistant's statement gets. The card is shown before
+/// the statement reaches the gate, with the level the gate will ask for;
+/// this type hands the gate the card's answer and decides nothing itself.
+///
+/// A prompt is approved only when the card showed it: a statement that ran
+/// without a card declines every prompt, a card that asked for a click
+/// declines a prompt that asks for a typed name, and a typed prompt is
+/// approved only for the name and reason the card showed, with the typed
+/// text left for the gate to compare. Between two prompts that ask for a
+/// click the reason may differ, since the card rates a statement with the
+/// soft deletion confirmations on, to name the risk, while the gate applies
+/// that switch.
+public struct AIApprovalCardPrompter: WritePrompter, Equatable {
+    private let shown: DangerLevel?
+    private let typed: String?
+
+    /// For a statement that ran without a card, such as one proven
+    /// read-only. It declines every prompt.
+    public static let noCard = AIApprovalCardPrompter(level: nil, typedText: nil)
+
+    /// The answer of an approved card that showed `shown`, with the text
+    /// typed into it when it asked for a name.
+    public init(shown: DangerLevel, typed: String?) {
+        self.init(level: shown, typedText: typed)
+    }
+
+    private init(level: DangerLevel?, typedText: String?) {
+        shown = level
+        typed = typedText
+    }
+
+    public func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+        switch (shown, prompt.level) {
+        case (.confirm?, .confirm):
+            .approved(typed: nil)
+        case (.typedConfirm?, .typedConfirm) where shown == prompt.level:
+            .approved(typed: typed)
+        default:
+            .declined
+        }
     }
 }
 
@@ -120,6 +180,9 @@ public struct OpenTabsSnapshot: Sendable {
 public enum AIDirectStatementResult {
     case payload([String: Any])
     case denied
+    /// The statement did not run, for a reason the model is told, such as a
+    /// write the gate did not approve.
+    case failed(String)
 }
 
 /// Runs the gateway's tool calls locally against the current `Session`, applying
@@ -144,7 +207,7 @@ public final class QueryToolExecutor: AIToolExecutor {
     }
 
  /// Sample of a run_sql result returned to the backend.
-    static let sampleLimit = 100
+    package static let sampleLimit = 100
  /// Fixed cap for get_sample_rows.
     private static let sampleRowsLimit = 20
     /// Bounded list size for get_schema mode="overview" (Task 6.1/6.2): large
@@ -155,6 +218,10 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// expensive path (one catalog.ddl(of:) round trip per table), so a
     /// single call must stay bounded even if the model asks for "everything".
     private static let ddlTableLimit = 50
+    /// Max characters of DDL per get_schema mode="ddl" call. A table's text
+    /// holds every constraint, index and comment, and one with hundreds of
+    /// columns would otherwise fill the model's context by itself.
+    static let ddlCharacterLimit = 60_000
 
     private let session: Session?
     private let catalog: SchemaCatalog?
@@ -168,8 +235,13 @@ public final class QueryToolExecutor: AIToolExecutor {
  /// Tab-aware closures. BerryUI supplies the
     /// real ones; defaults keep the DB-only tools working without a UI.
     private let readActiveTab: () -> ActiveTabSnapshot?
+    /// What a tab of any kind holds, nil when no such tab is open.
+    private let readAnyTab: (TabRequest) -> TabAnswer?
+    /// The text of a saved version without its values, nil when the model may
+    /// read it as it is.
+    private let withoutValues: (String) -> String?
     private let readOpenTabs: () -> OpenTabsSnapshot?
-    private let activeTabStatements: (String) -> [String]
+    private let activeTabStatements: (String) throws -> [String]
     private let createDebugTab: (String, String?) -> Void
  /// follow-up: opens a diagram directly in its own zoomable tab
     /// same underlying action as the inline chat block's "Open in Tab"
@@ -182,13 +254,26 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// it after approval and immediately before each irreversible operation.
     /// The flag is true for a statement that runs without its own card, which
     /// the boundary refuses if it resolves to a write: document stores have
-    /// no read-only connection to enforce that for it.
-    private let executeStatement: (@MainActor (String, AIExecutionLease, Bool) async -> AIDirectStatementResult)?
+    /// no read-only connection to enforce that for it. The prompter carries
+    /// the card's answer to the write gate the boundary asks before a write.
+    private let executeStatement:
+        (@MainActor (String, AIExecutionLease, Bool, AIApprovalCardPrompter) async -> AIDirectStatementResult)?
+    /// What the write gate will ask for a statement that goes to
+    /// `executeStatement`, so its card shows that level. Only the boundary
+    /// can tell: it owns the parsers and the connection's protection policy.
+    private let directStatementDanger: (@MainActor (String) -> DangerLevel)?
+    /// For a connection without a SQL session: whether it is in read-only
+    /// mode, and whether that mode refuses a statement.
+    private let isReadOnlyStore: Bool
+    private let directStatementIsRefused: @MainActor (String) -> Bool
     private let listCollections: (() -> [String])?
     /// Where a statement that runs without its own card goes. Nil leaves an
     /// engine with a read-only connection asking for a card instead, so no
     /// automatic run reaches the session's own connection there.
     private let readOnlyRoute: (@MainActor (Session) async -> ReadOnlyRoute)?
+    /// Makes the estimated plans. Without it none is made, so that none ever
+    /// falls back to the session's own connection.
+    private let planRouter: @MainActor () -> PlanRouter?
     public var options: Options
 
  /// local artifact persistence — nil `store`/
@@ -256,17 +341,24 @@ public final class QueryToolExecutor: AIToolExecutor {
         options: Options = Options(),
         onPropose: @escaping (String, String?) -> Void,
         readActiveTab: @escaping () -> ActiveTabSnapshot? = { nil },
+        readAnyTab: @escaping (TabRequest) -> TabAnswer? = { _ in nil },
         readOpenTabs: @escaping () -> OpenTabsSnapshot? = { nil },
-        activeTabStatements: @escaping (String) -> [String] = { _ in [] },
+        activeTabStatements: @escaping (String) throws -> [String] = { _ in [] },
         createDebugTab: @escaping (String, String?) -> Void = { _, _ in },
         openMermaidTab: @escaping (String, String?) -> Void = { _, _ in },
-        executeStatement: (@MainActor (String, AIExecutionLease, Bool) async -> AIDirectStatementResult)? = nil,
+        executeStatement:
+            (@MainActor (String, AIExecutionLease, Bool, AIApprovalCardPrompter) async -> AIDirectStatementResult)? = nil,
+        directStatementDanger: (@MainActor (String) -> DangerLevel)? = nil,
+        isReadOnlyStore: Bool = false,
+        directStatementIsRefused: @escaping @MainActor (String) -> Bool = { _ in false },
         listCollections: (() -> [String])? = nil,
         store: BerryStore? = nil,
         profileID: UUID? = nil,
         resolveArtifactID: @escaping (String) -> UUID? = { _ in nil },
         linkArtifact: @escaping (String, UUID) -> Void = { _, _ in },
+        withoutValues: @escaping (String) -> String? = { _ in nil },
         readOnlyRoute: (@MainActor (Session) async -> ReadOnlyRoute)? = nil,
+        planRouter: @escaping @MainActor () -> PlanRouter? = { nil },
         /// Test-only override for `aiQueryTimeoutSeconds`'s default — a real
         /// 90s wait isn't practical in a test.
         queryTimeoutSeconds: TimeInterval = 90,
@@ -279,6 +371,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         self.options = options
         self.onPropose = onPropose
         self.readActiveTab = readActiveTab
+        self.readAnyTab = readAnyTab
         self.readOpenTabs = readOpenTabs
         self.activeTabStatements = activeTabStatements
         self.createDebugTab = createDebugTab
@@ -287,12 +380,62 @@ public final class QueryToolExecutor: AIToolExecutor {
         self.profileID = profileID
         self.resolveArtifactID = resolveArtifactID
         self.linkArtifact = linkArtifact
+        self.withoutValues = withoutValues
         self.executeStatement = executeStatement
+        self.directStatementDanger = directStatementDanger
+        self.isReadOnlyStore = isReadOnlyStore
+        self.directStatementIsRefused = directStatementIsRefused
         self.listCollections = listCollections
         self.readOnlyRoute = readOnlyRoute
+        self.planRouter = planRouter
         self.aiQueryTimeoutSeconds = queryTimeoutSeconds
         self.executionDeadlineSeconds = executionDeadlineSeconds
         self.now = now
+    }
+
+    /// What the model may put in a Mermaid diagram. The app draws diagrams
+    /// with the Mermaid 11.17.2 it vendors (BerryUI's `mermaid-version.txt`),
+    /// in strict mode, under a content security policy that refuses every
+    /// remote load, with the theme, layout and label mode locked against
+    /// directives. Each listed type is drawn by `MermaidCorpusTests`. The
+    /// same sentence goes to the model in the gateway's system prompt and
+    /// `open_mermaid_tab` description, so a model reached through either path
+    /// gets one rule; change both together when the vendored Mermaid moves.
+    static let mermaidGuidance = "Mermaid diagrams are drawn by Mermaid 11. "
+        + "Use only these diagram types: `erDiagram`, `flowchart`, `sequenceDiagram`, `classDiagram`, "
+        + "`stateDiagram-v2`, `gantt`, `pie`. "
+        + "Do not use `$$` math, `%%{init}%%` directives or frontmatter `config:`, `layout: elk` or "
+        + "`flowchart-elk`, `click … call`, hyperlinks (`click … href`), raw HTML in labels, `fa:` icons, "
+        + "or images in labels."
+
+    static let openMermaidTabDescription = "Open a Mermaid diagram in its own dedicated tab with zoom/pan controls — "
+        + "use for a diagram too large or dense to read well inline, or when the user asks to view a diagram in "
+        + "its own tab. This only opens the tab; it does not also render the diagram inline in your reply, so still "
+        + "include it as a ```mermaid fenced block in your reply if you want that too. " + mermaidGuidance
+
+    static let openMermaidTabParameters: String = {
+        let schema: [String: Any] = [
+            "type": "object",
+            "properties": [
+                "diagram": ["type": "string", "description": "Mermaid diagram source. " + mermaidGuidance],
+                "title": ["type": "string"],
+            ],
+            "required": ["diagram"],
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }()
+
+    private static let readOnlyMode = "This connection is in read-only mode: only statements that read can run, "
+        + "and the user cannot approve a change here."
+    private static let readOnlyRefusal = "The statement was not run. " + readOnlyMode
+
+    /// `payload`, which on a read-only connection also says so. The results
+    /// carry it because the service does not take the text of a tool's
+    /// description from the app.
+    private func tellingMode(_ payload: [String: Any]) -> [String: Any] {
+        guard session?.protection.isReadOnly ?? isReadOnlyStore else { return payload }
+        return payload.merging(["connection_mode": Self.readOnlyMode]) { own, _ in own }
     }
 
  /// The tools this executor advertises to the gateway.
@@ -309,11 +452,7 @@ public final class QueryToolExecutor: AIToolExecutor {
                     description: "Put MongoDB shell / NoSQL query script into the user's active query editor tab without executing it (automatically creates a new query tab if none is open). ALWAYS call this tool whenever writing, generating, or updating a query for the user.",
                     parametersJSON: #"{"type":"object","properties":{"query":{"type":"string","description":"The MongoDB shell query script (e.g. db.users.insertMany(...))."}},"required":["query"]}"#
                 ),
-                AIToolSpec(
-                    name: "read_current_tab",
-                    description: "Return the FOCUSED query tab's title, script text, cursor position and selection.",
-                    parametersJSON: #"{"type":"object","properties":{}}"#
-                ),
+                TabTool.spec,
                 AIToolSpec(
                     name: "get_open_tabs",
                     description: "List the user's open panes, numbered as shown in the UI (1 = top pane), each with its kind, title, focus, and query script. Call this when the user says \"this query/tab\" and more than one editor pane is open.",
@@ -331,8 +470,8 @@ public final class QueryToolExecutor: AIToolExecutor {
                 ),
                 AIToolSpec(
                     name: "open_mermaid_tab",
-                    description: "Open a Mermaid diagram in its own dedicated tab with zoom/pan controls — use for a diagram too large or dense to read well inline, or when the user asks to view a diagram in its own tab. This only opens the tab; it does not also render the diagram inline in your reply, so still include it as a ```mermaid fenced block in your reply if you want that too.",
-                    parametersJSON: #"{"type":"object","properties":{"diagram":{"type":"string","description":"Valid Mermaid diagram source."},"title":{"type":"string"}},"required":["diagram"]}"#
+                    description: Self.openMermaidTabDescription,
+                    parametersJSON: Self.openMermaidTabParameters
                 ),
                 AIToolSpec(
                     name: "get_artifact",
@@ -356,12 +495,12 @@ public final class QueryToolExecutor: AIToolExecutor {
             AIToolSpec(name: "propose_sql", description: "Put SQL or NoSQL query into the user's active query editor tab without executing it (automatically creates a new query tab if none is open). Use this tool whenever writing, generating, or updating a query for the user.", parametersJSON: #"{"type":"object","properties":{"sql":{"type":"string"}},"required":["sql"]}"#),
             AIToolSpec(name: "run_sql", description: "Run one SQL statement through the approval gate and return up to 100 sampled rows.", parametersJSON: #"{"type":"object","properties":{"sql":{"type":"string"}},"required":["sql"]}"#),
             AIToolSpec(name: "get_sample_rows", description: "Return a few example rows from a table (only when the user has opted in).", parametersJSON: #"{"type":"object","properties":{"table":{"type":"string"}},"required":["table"]}"#),
-            AIToolSpec(name: "read_current_tab", description: "Return the FOCUSED SQL editor tab's title, text, cursor position and selection.", parametersJSON: #"{"type":"object","properties":{}}"#),
-            AIToolSpec(name: "get_open_tabs", description: "List the user's open panes, numbered as shown in the UI (1 = top pane), each with its kind (editor/table/tool), title, focus, and the editor's SQL. Call this when the user says \"this query/tab\" and more than one editor pane is open, then ask which pane number they mean.", parametersJSON: #"{"type":"object","properties":{}}"#),
+            TabTool.spec,
+            AIToolSpec(name: "get_open_tabs", description: "List the user's open panes, numbered as shown in the UI (1 = top pane), each with its id, kind, title, focus, and the editor's SQL. read_current_tab reads what the others show. Call this when the user says \"this query/tab\" and more than one editor pane is open, then ask which pane number they mean.", parametersJSON: #"{"type":"object","properties":{}}"#),
             AIToolSpec(name: "run_tab_statements", description: "Run the statements in the open SQL tab (all, the selection, or the one under the cursor), each through the approval gate.", parametersJSON: #"{"type":"object","properties":{"which":{"type":"string","enum":["all","selection","cursor"],"description":"Which statements to run."}},"required":["which"]}"#),
             AIToolSpec(name: "explain_query", description: "EXPLAIN the statement under the cursor and return the query plan tree.", parametersJSON: #"{"type":"object","properties":{"analyze":{"type":"boolean","description":"Use EXPLAIN ANALYZE (actually runs the statement)."}}}"#),
             AIToolSpec(name: "create_debug_tab", description: "Open a new SQL editor tab containing the given SQL.", parametersJSON: #"{"type":"object","properties":{"sql":{"type":"string"},"title":{"type":"string"}},"required":["sql"]}"#),
-            AIToolSpec(name: "open_mermaid_tab", description: "Open a Mermaid diagram in its own dedicated tab with zoom/pan controls — use for a diagram too large or dense to read well inline, or when the user asks to view a diagram in its own tab. This only opens the tab; it does not also render the diagram inline in your reply, so still include it as a ```mermaid fenced block in your reply if you want that too.", parametersJSON: #"{"type":"object","properties":{"diagram":{"type":"string","description":"Valid Mermaid diagram source."},"title":{"type":"string"}},"required":["diagram"]}"#),
+            AIToolSpec(name: "open_mermaid_tab", description: Self.openMermaidTabDescription, parametersJSON: Self.openMermaidTabParameters),
             AIToolSpec(name: "get_artifact", description: "Look up a durable artifact (a query/tab this agent previously created or ran) by id — its title, kind, and the payload/result of its latest run, or a specific version if requested.", parametersJSON: #"{"type":"object","properties":{"artifact_id":{"type":"string"},"version_number":{"type":"integer"}},"required":["artifact_id"]}"#),
             AIToolSpec(name: "get_artifact_overview", description: "Cheap first look at a large artifact before reading it: payload size and how many chunks read_artifact_chunk needs to cover it, without the content itself. Call this first if get_artifact might return too much (e.g. a run_tab_statements artifact with many statements).", parametersJSON: #"{"type":"object","properties":{"artifact_id":{"type":"string"},"version_number":{"type":"integer"}},"required":["artifact_id"]}"#),
             AIToolSpec(name: "read_artifact_chunk", description: "Read one bounded chunk of a large artifact's result (one chunk per statement for a multi-statement run) — loop chunk_index from 0 to total_chunks-1 to read all of it without truncation.", parametersJSON: #"{"type":"object","properties":{"artifact_id":{"type":"string"},"version_number":{"type":"integer"},"chunk_index":{"type":"integer"}},"required":["artifact_id","chunk_index"]}"#),
@@ -377,11 +516,11 @@ public final class QueryToolExecutor: AIToolExecutor {
         return switch call.name {
         case "get_schema": await getSchema(tables: call.args["tables"], mode: call.args["mode"], lease: lease)
         case "propose_sql", "propose_query": propose(call.args["query"] ?? call.args["sql"], lease: lease)
-        case "run_sql": await runSQL(call.args["sql"], lease: lease)
+        case "run_sql": await tied { await runSQL(call.args["sql"], lease: lease) }
         case "get_sample_rows": await sampleRows(table: call.args["table"], lease: lease)
-        case "read_current_tab": readCurrentTab()
+        case "read_current_tab": readTab(TabRequest(call.args))
         case "get_open_tabs": openTabsList()
-        case "run_tab_statements": await runTabStatements(which: call.args["which"], lease: lease)
+        case "run_tab_statements": await tied { await runTabStatements(which: call.args["which"], lease: lease) }
         case "explain_query": await explainQuery(analyze: call.args["analyze"] == "true", lease: lease)
         case "create_debug_tab": createDebugTabTool(sql: call.args["sql"], title: call.args["title"], lease: lease)
         case "open_mermaid_tab": openMermaidTabTool(diagram: call.args["diagram"], title: call.args["title"], lease: lease)
@@ -417,7 +556,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             guard lease.isValid else { return .denied }
             let cols = listCollections()
             guard lease.isValid else { return .denied }
-            return .ok(Self.json(["collections": cols]))
+            return .ok(Self.json(tellingMode(["collections": cols])))
         }
         return .failed("Schema catalog unavailable for this connection")
     }
@@ -438,7 +577,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             overviewCache = OverviewCache(digest: fetch.digest, entries: fetch.entries)
             overviewBuildCount += 1
         }
-        return .ok(Self.json(["objects": entries]))
+        return .ok(Self.json(tellingMode(["objects": entries])))
     }
 
     /// Fetches the current object list once and builds the bounded overview
@@ -471,7 +610,8 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// mode="ddl": full DDL, but only for the explicit `tables` list (bounded
     /// by `ddlTableLimit`) — never the whole catalog in one call. A name that
     /// matches no known table/view is skipped silently (same "no entry, no
-    /// error" convention the old unfiltered path already used).
+    /// error" convention the old unfiltered path already used). DDL past
+    /// `ddlCharacterLimit` is cut, and what is missing is named.
     private func getSchemaDDL(tables filter: String?, catalog: SchemaCatalog, lease: AIExecutionLease) async throws -> ToolOutcome {
         let wanted = Self.parseTableFilter(filter)
         guard !wanted.isEmpty else {
@@ -490,14 +630,73 @@ public final class QueryToolExecutor: AIToolExecutor {
             }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         var entries: [[String: Any]] = []
+        var omitted: [String] = []
+        var remaining = Self.ddlCharacterLimit
         for object in matches {
+            guard remaining > 0 else {
+                omitted.append(object.qualifiedName)
+                continue
+            }
             guard lease.isValid else { return .denied }
-            let ddl = (try? await catalog.ddl(of: object)) ?? ""
+            let definition = (try? await catalog.ddl(of: object)) ?? ""
+            // The query of a view can hold a connection string, and so can the
+            // options and the comment of a table that stands for one on
+            // another server.
+            let ddl = SQLSecretRedactor.redact(Self.withoutAccounts(definition), driver: nil)
             guard lease.isValid else { return .denied }
-            entries.append(["name": object.name, "kind": object.kind.rawValue, "ddl": ddl])
+            entries.append(["name": object.name, "kind": object.kind.rawValue, "ddl": Self.bounded(ddl, to: remaining)])
+            remaining -= ddl.count
         }
         guard lease.isValid else { return .denied }
-        return .ok(Self.json(["objects": entries]))
+        var payload: [String: Any] = ["objects": entries]
+        if !omitted.isEmpty {
+            payload["omitted"] = omitted
+            payload["note"] = "The DDL of the tables in 'omitted' did not fit. Ask for fewer tables per call."
+        }
+        return .ok(Self.json(tellingMode(payload)))
+    }
+
+    /// `ddl` up to the last whole line within `limit` characters, followed by
+    /// a comment that says how much is missing.
+    static func bounded(_ ddl: String, to limit: Int) -> String {
+        guard ddl.count > limit else { return ddl }
+        let head = ddl.prefix(limit)
+        let kept = head.lastIndex(of: "\n").map { head[..<$0] } ?? head
+        return "\(kept)\n-- Cut here: \(ddl.count - kept.count) more characters of DDL are not shown."
+    }
+
+    /// The engines of MySQL and MariaDB whose tables stand for one on another
+    /// server. The options or the comment of the table say where it is and
+    /// who signs in
+    /// (https://dev.mysql.com/doc/refman/8.4/en/federated-create-connection.html,
+    /// https://mariadb.com/kb/en/spider-table-parameters/,
+    /// https://mariadb.com/kb/en/about-sphinxse/).
+    public static let remoteEngines: Set<String> = ["FEDERATED", "CONNECT", "SPIDER", "SPHINX"]
+
+    /// `ddl` without the accounts and hosts in it, which name a person and a
+    /// computer and say nothing about the data. MySQL writes the account that
+    /// defined a view or a trigger into its head, as
+    /// `` DEFINER=`root`@`10.0.0.1` ``
+    /// (https://dev.mysql.com/doc/refman/8.4/en/show-create-view.html). A
+    /// trigger of SQL Server names the one it runs as
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/execute-as-clause-transact-sql).
+    /// Of a table with one of `remoteEngines`, everything behind the engine is left
+    /// out. SHOW CREATE TABLE begins a new line for it after the columns.
+    public static func withoutAccounts(_ ddl: String) -> String {
+        let name = #"(`([^`]|``)*`|"([^"]|"")*"|[^\s`"@]+)"#
+        let head = #"^(CREATE\s+(OR\s+REPLACE\s+)?(ALGORITHM\s*=\s*\w+\s+)?)"#
+        let anonymous = ddl.replacingOccurrences(
+            of: head + #"DEFINER\s*=\s*"# + name + "(@" + name + #")?\s+"#, with: "$1",
+            options: [.regularExpression, .caseInsensitive]
+        ).replacingOccurrences(
+            of: #"\b(EXEC(UTE)?\s+AS\s+((USER|LOGIN)\s*=\s*)?N?)'([^']|'')*'"#, with: "$1'(left out)'",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        let engines = remoteEngines.sorted().joined(separator: "|")
+        return anonymous.replacingOccurrences(
+            of: #"(\n\)\s*ENGINE\s*=\s*("# + engines + #"))\b[\s\S]*$"#, with: "$1\n-- The options of the table are not given.",
+            options: [.regularExpression, .caseInsensitive]
+        )
     }
 
     /// Array-shaped tool args arrive as a comma-joined string in this file's
@@ -512,12 +711,14 @@ public final class QueryToolExecutor: AIToolExecutor {
 
     public static func parseTableRef(_ input: String, in objects: [SchemaObject]) -> Result<TableRef, String> {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        // One list holds the objects of one database.
+        let catalog = objects.first?.catalog
         if trimmed.contains(".") {
             let parts = trimmed.split(separator: ".", maxSplits: 1).map {
                 $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"`;,() "))
             }
             if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
-                return .success(TableRef(database: parts[0], name: parts[1]))
+                return .success(TableRef(database: parts[0], name: parts[1], catalog: catalog))
             }
         }
         let cleanName = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"`;,() "))
@@ -526,12 +727,12 @@ public final class QueryToolExecutor: AIToolExecutor {
                 && $0.name.caseInsensitiveCompare(cleanName) == .orderedSame
         }
         if matching.count == 1 {
-            return .success(TableRef(database: matching[0].database, name: matching[0].name))
+            return .success(matching[0].ref)
         } else if matching.count > 1 {
             let schemas = matching.compactMap(\.database).sorted().joined(separator: ", ")
             return .failure("Table '\(cleanName)' is ambiguous across schemas (\(schemas)). Please specify schema qualification (e.g. '\(matching[0].database ?? "schema").\(cleanName)').")
         }
-        return .success(TableRef(name: cleanName))
+        return .success(TableRef(name: cleanName, catalog: catalog))
     }
 
     // MARK: - propose_sql (harmless — inserts into the editor, never runs)
@@ -542,7 +743,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
         guard lease.isValid else { return .denied }
         onPropose(sql, Self.tabTitle(explicit: nil, sql: sql))
-        return .ok(Self.json(tabResultPayload(["proposed": true])))
+        return .ok(Self.json(tellingMode(tabResultPayload(["proposed": true], text: sql))))
     }
 
  /// Folds the tab identity `readActiveTab()` now reports
@@ -551,18 +752,20 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// correctly on a later turn. Best-effort: a nil snapshot (e.g. the
     /// mutation landed in a tab kind `readActiveTab()` doesn't cover, such as
     /// Qdrant) just omits these fields rather than failing the tool call.
-    private func tabResultPayload(_ base: [String: Any]) -> [String: Any] {
+    /// `text` is what was just written there. What `readActiveTab()` gives is
+    /// for the model and can have less in it, so it is not kept as a version.
+    private func tabResultPayload(_ base: [String: Any], text: String) -> [String: Any] {
         guard let snapshot = readActiveTab() else { return base }
         var payload = base
         payload["tab_id"] = snapshot.tabID
-        payload["tab_title"] = snapshot.tabTitle
+        payload["tab_title"] = given(title: snapshot.tabTitle)
         if let pane = snapshot.pane { payload["pane"] = pane }
  // the tab now holds whatever propose_sql/create_debug_tab just
         // wrote — record that as the artifact's next version so the bubble
         // can link to it and it survives a history reload.
         if let kind = Self.artifactKind(forTabID: snapshot.tabID),
            let recorded = recordArtifactVersion(
-               kind: kind, title: snapshot.tabTitle, tabID: snapshot.tabID, payload: snapshot.text
+               kind: kind, title: snapshot.tabTitle, tabID: snapshot.tabID, payload: text
            ) {
             payload["artifact_id"] = recorded.artifactID.uuidString
             payload["artifact_version"] = recorded.versionNumber
@@ -580,6 +783,15 @@ public final class QueryToolExecutor: AIToolExecutor {
         onPropose(partialSQL, nil)
     }
 
+    /// The person approves a statement for the connection of the moment its
+    /// card is shown. When that is lost and replaced meanwhile, the statement
+    /// is not sent and the tool answers with the reason.
+    private func tied(_ run: @MainActor () async -> ToolOutcome) async -> ToolOutcome {
+        guard let connection = session?.tieRun() else { return await run() }
+        defer { connection.end() }
+        return await connection.run { await run() }
+    }
+
     // MARK: - run_sql (approval → QueryService → ≤100-row sample)
 
     private func runSQL(_ sql: String?, lease: AIExecutionLease) async -> ToolOutcome {
@@ -593,8 +805,9 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("Execution stopped: tool deadline (\(durationLabel)) exceeded")
         }
         let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
-        let decision = await approve(sql, timeoutSeconds: remainingForApproval)
-        guard decision != .denied else { return .denied }
+        let approval = await approve(sql, timeoutSeconds: remainingForApproval)
+        if approval.isRefused { return .failed(Self.readOnlyRefusal) }
+        guard approval.decision != .denied else { return .denied }
         guard lease.isValid else { return .denied }
 
         let remainingForQuery = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
@@ -603,7 +816,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         do {
-            guard var payload = try await run(sql, decision: decision, lease: lease, startTime: startTime) else {
+            guard var payload = try await run(sql, approval: approval, lease: lease, startTime: startTime) else {
                 return .denied
             }
             recordRunSQLArtifact(sql: sql, into: &payload)
@@ -662,7 +875,9 @@ public final class QueryToolExecutor: AIToolExecutor {
                     // connection once its lease is handed back as failed.
                 }
             }
-            return .ok(Self.json(try await drainSample(sql, lease: lease, timeoutOverrideSeconds: remaining())))
+            return .ok(Self.json(try await drainSample(
+                sql, lease: lease, timeoutOverrideSeconds: remaining(), database: tableRef.catalog
+            )))
         }
         catch is CancellationError { return .denied }
         catch {
@@ -673,20 +888,14 @@ public final class QueryToolExecutor: AIToolExecutor {
 
  // MARK: - SQL-tab tools
 
- /// snapshot of the open editor tab. Metadata only, no DB access.
-    private func readCurrentTab() -> ToolOutcome {
-        guard let snapshot = readActiveTab() else {
-            return .failed("No SQL editor tab is currently active")
+    /// What the app holds of a tab. Nothing is asked of the database.
+    private func readTab(_ request: TabRequest) -> ToolOutcome {
+        guard let tab = readAnyTab(request) else {
+            return .failed(request.tabID == nil
+                ? "No tab is open that can be read"
+                : "No open tab has this id. get_ui_state lists the tabs that are open now.")
         }
-        var object: [String: Any] = [
-            "tab_id": snapshot.tabID,
-            "tab_title": snapshot.tabTitle,
-            "text": snapshot.text,
-            "cursor_location": snapshot.cursorLocation,
-            "selected_range": ["location": snapshot.selectedRange.location, "length": snapshot.selectedRange.length],
-        ]
-        if let pane = snapshot.pane { object["pane"] = pane }
-        return .ok(Self.json(object))
+        return .ok(Self.json(TabTool.answer(tab)))
     }
 
     /// List every open pane, numbered as the UI shows them, so the assistant can
@@ -708,6 +917,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             "pane_count": panes.count,
             "focused_pane": panes.first(where: { $0.focused })?.number ?? 0,
             "panes": serialized,
+            "note": TabTool.hint,
         ]))
     }
 
@@ -716,7 +926,12 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// no shortcut past approval, and stop at the first denial or error.
     private func runTabStatements(which: String?, lease: AIExecutionLease) async -> ToolOutcome {
         let mode = which ?? "all"
-        let statements = activeTabStatements(mode)
+        let statements: [String]
+        do {
+            statements = try activeTabStatements(mode)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
         guard !statements.isEmpty else {
             return .failed("No statements found for run mode '\(mode)'")
         }
@@ -732,8 +947,13 @@ public final class QueryToolExecutor: AIToolExecutor {
                 break
             }
             let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
-            let decision = await approve(sql, timeoutSeconds: remainingForApproval)
-            guard decision != .denied else { stoppedEarly = true; break }
+            let approval = await approve(sql, timeoutSeconds: remainingForApproval)
+            if approval.isRefused {
+                stoppedEarly = true
+                results.append(["sql": sql, "error": Self.readOnlyRefusal])
+                break
+            }
+            guard approval.decision != .denied else { stoppedEarly = true; break }
             if let maxDuration, now().timeIntervalSince(startTime) >= maxDuration {
                 stoppedEarly = true
                 results.append(["sql": sql, "error": "Execution stopped: tool deadline (\(durationLabel)) exceeded"])
@@ -749,7 +969,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             }
 
             do {
-                guard var payload = try await run(sql, decision: decision, lease: lease, startTime: startTime) else {
+                guard var payload = try await run(sql, approval: approval, lease: lease, startTime: startTime) else {
                     stoppedEarly = true
                     break
                 }
@@ -769,21 +989,57 @@ public final class QueryToolExecutor: AIToolExecutor {
         return .ok(Self.json(outcome))
     }
 
- /// EXPLAIN the statement under the cursor as a PlanNode tree. Always
-    /// asks (EXPLAIN ANALYZE actually runs the statement); classifies the original
-    /// SQL so the danger level is real. Keeps raw columns/rows for the tree parser.
+    /// EXPLAIN the statement under the cursor as a PlanNode tree, and only
+    /// that: `ExplainRequest` lets no write run, whatever `analyze` asks for,
+    /// and the answer then says why the plan is an estimate. Always asks,
+    /// since even an estimate is work on the user's server. The card
+    /// shows the level of the statement itself, so it names what is being
+    /// explained; the write gate has nothing to ask about a text that
+    /// `ExplainRequest` allows. Keeps raw columns/rows for the tree parser.
     private func explainQuery(analyze: Bool, lease: AIExecutionLease) async -> ToolOutcome {
-        guard let session else { return .failed("EXPLAIN unavailable for this connection") }
-        let statements = activeTabStatements("cursor")
-        guard let sql = statements.first, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let session, session.capabilities.explain else {
+            return .failed("EXPLAIN is not available for this connection")
+        }
+        let statements: [String]
+        do {
+            statements = try activeTabStatements("cursor")
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+        guard let statement = statements.first, !statement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failed("No statement under the cursor to explain")
         }
-        let danger = DangerGuard.classify(sql, isProduction: session.isProduction)
-        // Same reasoning as `approve(_:)` above: a `.typedConfirm`
-        // can't be satisfied by the chat's Deny/Run-only card, and letting
-        // it through to QueryService's `dangerPreconfirmed: true` call below
-        // would surface a second, invisible, blocking NSAlert instead.
+        // The card and the request are about the query that is sent.
+        let read: ReadOfWrite?
+        do {
+            read = try QueryService.readToPlan(insteadOf: statement, on: session)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+        let sql = read?.sql ?? statement
+        let danger = DangerGuard.classify(sql, on: session)
+        // Denied for the reason `approve(_:)` gives: typing a name to
+        // confirm a destructive SQL statement stays a manual action.
         if case .typedConfirm = danger { return .denied }
+        guard var request = ExplainRequest(statement: sql, analyze: analyze && read == nil, on: session) else {
+            return .failed(
+                "Only one statement that has a query plan, such as SELECT, INSERT, UPDATE or DELETE, can be explained. "
+                    + "Explain options before it, EXECUTE parameters other than literals, a backslash before a quote, "
+                    + "and on MySQL a function with side effects that planning can call are not accepted."
+            )
+        }
+
+        if analyze, read != nil { request = request.estimated(because: .write) }
+
+        // Before the card, so that nobody approves a plan that cannot be
+        // made. The router looks again after it. What keeps the estimate from
+        // another connection, such as a changed setting, makes a measured
+        // plan there another one too.
+        do {
+            _ = try estimatesOnOwnConnection(request.estimate, of: session)
+        } catch {
+            return .failed((error as? SidePlanRefused)?.toolMessage ?? error.localizedDescription)
+        }
 
         let startTime = now()
         let maxDuration = executionDeadlineSeconds
@@ -792,25 +1048,86 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("Execution stopped: tool deadline (\(durationLabel)) exceeded")
         }
 
-        let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
-        guard await gate.approve(sql: sql, danger: danger, autoApprovable: false, timeoutSeconds: remainingForApproval ?? 110) else { return .denied }
+        let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) } ?? 110
+        let promisedRun = request.measured != nil
+        let approved = if promisedRun {
+            await gate.approve(sql: sql, danger: danger, autoApprovable: false, timeoutSeconds: remainingForApproval)
+        } else {
+            await gate.approvePlanOnly(sql: sql, danger: danger, timeoutSeconds: remainingForApproval)
+        }
+        guard approved else { return .denied }
         guard lease.isValid else { return .denied }
+        // The user can open a transaction while the card waits. Only a card
+        // that said the statement runs is asked again, so one that promised
+        // a plan alone never leads to a run.
+        if promisedRun, let current = ExplainRequest(statement: sql, analyze: analyze, on: session) {
+            request = current
+        }
 
         let remainingForQuery = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
         if let remaining = remainingForQuery, remaining <= 0 {
             return .failed("Execution stopped: tool deadline (\(durationLabel)) exceeded")
         }
 
-        let explainSQL = "\(session.dialect.explainPrefix(analyze: analyze)) \(sql)"
         do {
-            let result = try await drainExplain(explainSQL, session: session, lease: lease, timeoutOverrideSeconds: remainingForQuery)
+            var readOnly: ReadOnlyLease?
+            if request.measured != nil {
+                let route = try await route(for: session, within: remainingForQuery, deadline: maxDuration ?? 110)
+                switch route {
+                case .readOnly(let found): readOnly = found
+                case .unavailable(.sessionState): request = request.estimated(because: .sessionState)
+                case .unavailable(.connectionFailed), .notSupported:
+                    request = request.estimated(because: .noReadOnlyConnection)
+                }
+            }
+            func remaining() -> TimeInterval? {
+                maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
+            }
+            var result: [String: Any]
+            do {
+                result = try await drainPlan(
+                    request, on: readOnly, session: session, lease: lease, timeoutOverrideSeconds: remaining()
+                )
+            } catch let error as DriverError where readOnly != nil && Self.isReadOnlyConnectionGone(error) {
+                request = request.estimated(because: .noReadOnlyConnection)
+                result = try await drainPlan(
+                    request, on: nil, session: session, lease: lease, timeoutOverrideSeconds: remaining()
+                )
+            }
+            if let refusal = request.analyzeRefusal { result["analyze_refused"] = refusal.message }
+            if hidesTransaction(from: request, of: session) { result["plan_scope"] = Self.besideTransaction }
+            if read != nil { result["plan_of"] = Self.ofQueryOnly }
             return .ok(Self.json(result))
         } catch is CancellationError {
             return .denied
         } catch {
             guard lease.isValid else { return .denied }
-            return .failed(error.localizedDescription)
+            if let refusal = error as? SidePlanRefused { return .failed(refusal.toolMessage) }
+            // A table created in the transaction is missing where the plan
+            // was asked for.
+            let scope = hidesTransaction(from: request, of: session) ? " The plan is \(Self.besideTransaction)." : ""
+            return .failed(error.localizedDescription + scope)
         }
+    }
+
+    private static let ofQueryOnly =
+        "the SELECT that finds the rows of the statement, not the statement itself: this connection is in read-only mode, "
+            + "where the server plans only queries. The cost of writing or locking the rows is missing, and the server can "
+            + "choose another plan for the statement"
+    private static let besideTransaction =
+        "made on a separate connection, which does not see uncommitted changes of the session's open transaction"
+
+    /// Whether the plan is made beside a transaction of the session, or with
+    /// autocommit off, where every statement is in one. SQL Server's session
+    /// gives no plan in a transaction.
+    private func hidesTransaction(from request: ExplainRequest, of session: Session) -> Bool {
+        let state = SessionStateTracker.shared.state(for: session.id)
+        return (state.hasOpenTransaction || state.isAutocommitOff) && !request.estimate.switchesSession
+    }
+
+    private func estimatesOnOwnConnection(_ steps: PlanSteps, of session: Session) throws -> Bool {
+        guard let router = planRouter() else { throw SidePlanRefused.noConnection }
+        return try router.assistantUsesOwnConnection(for: steps, on: session)
     }
 
     final class ResultBox: @unchecked Sendable {
@@ -829,7 +1146,7 @@ public final class QueryToolExecutor: AIToolExecutor {
 
         static func run(
             timeoutSeconds: TimeInterval,
-            timeoutError: any Error,
+            timeoutError: @autoclosure @escaping @Sendable () -> any Error,
             work: @escaping @MainActor () async throws -> ResultBox
         ) async throws -> ResultBox {
             try Task.checkCancellation()
@@ -843,7 +1160,7 @@ public final class QueryToolExecutor: AIToolExecutor {
                         race.cancel()
                         return
                     }
-                    race.start(timeoutSeconds: timeoutSeconds, timeoutError: timeoutError, work: work)
+                    race.start(timeoutSeconds: timeoutSeconds, timeoutError: timeoutError(), work: work)
                 }
             } onCancel: {
                 raceBox.cancel()
@@ -861,7 +1178,7 @@ public final class QueryToolExecutor: AIToolExecutor {
 
         func start(
             timeoutSeconds: TimeInterval,
-            timeoutError: any Error,
+            timeoutError: @autoclosure @escaping @Sendable () -> any Error,
             work: @escaping @MainActor () async throws -> ResultBox
         ) {
             lock.lock()
@@ -886,8 +1203,10 @@ public final class QueryToolExecutor: AIToolExecutor {
                 } catch {
                     return
                 }
+                // Read first: cancelling the work can change what it says.
+                let error = timeoutError()
                 workTask.cancel()
-                self.resolve(with: .failure(timeoutError))
+                self.resolve(with: .failure(error))
             }
             self.timeoutTask = timeoutTask
             lock.unlock()
@@ -938,8 +1257,69 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
     }
 
+    /// What a plan waits for on the connection of `gate`. A running EXPLAIN is
+    /// the plan itself.
+    private nonisolated static func workBlockingPlan(on gate: SessionGate?) -> SessionWork? {
+        guard let running = gate?.running, running != .explain else { return nil }
+        return running
+    }
+
+    /// Why a statement got no answer in time. One that waited for `work`,
+    /// a scope that has the connection, was never sent, and a reconnect would
+    /// end what the user is running.
+    private nonisolated static func timedOut(after seconds: String, behind work: SessionWork?) -> DriverError {
+        guard let work else {
+            return .queryFailed(
+                message: "Query timed out after \(seconds)s — the connection may be stuck; try reconnecting.", code: nil
+            )
+        }
+        let name = switch work {
+        case .statement: "another statement"
+        case .edits: "edits being saved"
+        case .schemaChange: "a schema change"
+        case .drop: "a drop"
+        case .csvImport: "a CSV import"
+        case .script: "a SQL import"
+        case .explain: "an EXPLAIN"
+        case .transactionControl: "a BEGIN, COMMIT or ROLLBACK"
+        }
+        return .queryFailed(
+            message: "Not run: it waited \(seconds)s for \(name) on this connection. Try again once that has ended.", code: nil
+        )
+    }
+
+    /// For a plan on the separate connection. A lock can hold it up, also one
+    /// of the session's own open transaction, which a reconnect would lose.
+    private nonisolated static let sidePlanTimedOut = DriverError.queryFailed(
+        message: "The plan timed out on the separate connection it was asked for on. It may have waited for a lock, "
+            + "which this session's own open transaction can hold. Reconnecting does not help and would lose that "
+            + "transaction.",
+        code: nil
+    )
+
+    /// The measured plan over `readOnly`, which is handed back as
+    /// `drainReadOnly` does, or the estimated one without it.
+    private func drainPlan(
+        _ request: ExplainRequest, on readOnly: ReadOnlyLease?, session: Session, lease: AIExecutionLease,
+        timeoutOverrideSeconds: TimeInterval?
+    ) async throws -> [String: Any] {
+        do {
+            let plan = try await drainExplain(
+                readOnly == nil ? request.estimate : request.measured ?? request.estimate, readOnly: readOnly,
+                session: session, lease: lease, timeoutOverrideSeconds: timeoutOverrideSeconds
+            )
+            if let readOnly { Task { await readOnly.finish(failed: false) } }
+            return plan
+        } catch {
+            let failed = !Self.isCancellation(error)
+            if let readOnly { Task { await readOnly.finish(failed: failed) } }
+            throw error
+        }
+    }
+
     private func drainExplain(
-        _ explainSQL: String,
+        _ steps: PlanSteps,
+        readOnly: ReadOnlyLease?,
         session: Session,
         lease: AIExecutionLease,
         timeoutOverrideSeconds: TimeInterval? = nil
@@ -953,38 +1333,41 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         let timeoutLabel = effectiveTimeout < 1 && effectiveTimeout > 0 ? String(format: "%.1f", effectiveTimeout) : "\(Int(ceil(effectiveTimeout)))"
-        let timeoutError = DriverError.queryFailed(
-            message: "Query timed out after \(timeoutLabel)s — the connection may be stuck; try reconnecting.",
-            code: nil
-        )
-
-        let box = try await UnstoppableTimeoutRace.run(timeoutSeconds: effectiveTimeout, timeoutError: timeoutError) {
+        let isAside = try readOnly == nil && !estimatesOnOwnConnection(steps, of: session)
+        let ownGate = readOnly == nil && !isAside ? session.gate : nil
+        let router = planRouter()
+        let box = try await UnstoppableTimeoutRace.run(
+            timeoutSeconds: effectiveTimeout,
+            timeoutError: isAside
+                ? Self.sidePlanTimedOut
+                : Self.timedOut(after: timeoutLabel, behind: Self.workBlockingPlan(on: ownGate))
+        ) {
             guard lease.isValid else { throw CancellationError() }
-            var columnMetas: [ColumnMeta] = []
-            var rawRows: [[BerryValue]] = []
-            // Same double-gate as drainSample below: `gate.approve` above
-            // already classified and confirmed the raw `sql` via the chat
-            // card, so QueryService must not re-confirm the wrapped
-            // EXPLAIN statement through its own blocking native alert.
-            for try await event in QueryService.execute(explainSQL, on: session, autoLimit: nil, dangerPreconfirmed: true) {
-                try Task.checkCancellation()
-                guard lease.isValid else { throw CancellationError() }
-                switch event {
-                case let .columns(metas): columnMetas = metas
-                case let .rows(batch): rawRows.append(contentsOf: batch)
-                case .complete: break
+            // The gate is asked about the text that is sent, and has nothing
+            // to ask about a read. The card answers for no more than that, so
+            // anything else is declined. A request that switches the session
+            // sends the statement itself, which the server then does not run.
+            let authorization = steps.switchesSession
+                ? nil : try await Self.authorizeAfterCard(steps.plan, on: session, card: .noCard)
+            defer { authorization?.finish() }
+            let plan: RawPlan
+            if let connection = readOnly?.connection {
+                let bound = Duration.seconds(effectiveTimeout)
+                plan = try await QueryService.capturePlan(
+                    steps, on: session, via: { connection.executeReadOnly($0, timeout: bound) },
+                    authorization: authorization
+                )
+            } else {
+                guard let router else { throw SidePlanRefused.noConnection }
+                do {
+                    plan = try await router.captureForAssistant(steps, on: session, authorization: authorization)
+                } catch DriverError.cancelled where isAside && !Task.isCancelled {
+                    // What a driver reports for a plan past the router's bound.
+                    throw Self.sidePlanTimedOut
                 }
             }
-            try Task.checkCancellation()
             guard lease.isValid else { throw CancellationError() }
-            if let plan = ExplainTreeParser.parse(columns: columnMetas, rows: rawRows) {
-                return ResultBox(["plan": Self.planJSON(plan)])
-            }
-            // Unrecognized EXPLAIN shape → raw grid, same shape as run_sql.
-            return ResultBox([
-                "columns": columnMetas.map(\.name),
-                "rows": rawRows.map { $0.map(Self.jsonValue) },
-            ])
+            return ResultBox(PlanPayload.object(for: plan))
         }
         return box.payload
     }
@@ -996,7 +1379,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
         guard lease.isValid else { return .denied }
         createDebugTab(sql, Self.tabTitle(explicit: title, sql: sql))
-        return .ok(Self.json(tabResultPayload(["created": true])))
+        return .ok(Self.json(tabResultPayload(["created": true], text: sql)))
     }
 
  /// follow-up. No `tabResultPayload`/artifact-linking here (unlike
@@ -1039,6 +1422,9 @@ public final class QueryToolExecutor: AIToolExecutor {
 
  // MARK: - Artifacts
 
+    /// The title of a query as the model may see it.
+    private func given(title: String) -> String { withoutValues(title) == nil ? title : KeptTitle.text }
+
  /// `WorkspaceTab.id` is `"<prefix>:<uuid>"` — the prefix
     /// alone says which query/tab kind a tab is, without this package needing
     /// to see `WorkspaceTab` itself (BerryAI must not import BerryUI). Nil
@@ -1062,6 +1448,9 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let store, let profileID else { return nil }
         let artifactID: UUID
         if let existing = resolveArtifactID(tabID) {
+            // Only a newer build knows what an artifact of an unknown kind
+            // holds, and it may not be able to read a SQL version of it.
+            if let artifact = try? store.artifact(id: existing), !artifact.kind.isKnown { return nil }
             artifactID = existing
         } else {
             let artifact = Artifact(profileID: profileID, kind: kind, title: title)
@@ -1150,13 +1539,15 @@ public final class QueryToolExecutor: AIToolExecutor {
         var object: [String: Any] = [
             "artifact_id": artifact.id.uuidString,
             "kind": artifact.kind.rawValue,
-            "title": artifact.title,
+            "title": given(title: artifact.title),
         ]
         if let objectRef = artifact.objectRef { object["object_ref"] = objectRef }
         if let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) {
             object["version_number"] = version.versionNumber
-            object["payload"] = version.payload
-            if let resultSnapshotJSON = version.resultSnapshotJSON {
+            let masked = withoutValues(version.payload)
+            object["payload"] = masked ?? version.payload
+            // The result repeats the statements.
+            if masked == nil, let resultSnapshotJSON = version.resultSnapshotJSON {
                 if let data = resultSnapshotJSON.data(using: .utf8),
                    let parsed = try? JSONSerialization.jsonObject(with: data) {
                     object["result"] = parsed
@@ -1183,7 +1574,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         var object: [String: Any] = [
             "artifact_id": artifact.id.uuidString,
             "kind": artifact.kind.rawValue,
-            "title": artifact.title,
+            "title": given(title: artifact.title),
         ]
         if let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) {
             object["version_number"] = version.versionNumber
@@ -1213,6 +1604,9 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let store else { return .failed("Artifact storage unavailable") }
         guard let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) else {
             return .failed("No artifact version found for id \(artifactID)")
+        }
+        guard withoutValues(version.payload) == nil else {
+            return .failed("The result of a saved version is not read in a conversation with a question about an error or a screen")
         }
         let chunks = Self.resultChunks(version.resultSnapshotJSON)
         guard !chunks.isEmpty else {
@@ -1256,34 +1650,75 @@ public final class QueryToolExecutor: AIToolExecutor {
 
     // MARK: - Safety chain (shared by run_sql and run_tab_statements)
 
-    /// DangerGuard classification + approval for one statement. Writes/DDL always
-    /// prompt; only a statement `ReadOnlyStatement` proves read-only throughout
-    /// may auto-approve.
+    /// How `approve(_:)` let a statement through, with the card's answer for
+    /// the write gate that is asked before the statement runs.
+    private struct Approval {
+        let decision: AIApprovalDecision
+        let card: AIApprovalCardPrompter
+        /// Read-only mode refused the statement, so nobody was asked.
+        var isRefused = false
+
+        static let denied = Approval(decision: .denied, card: .noCard)
+        static let refused = Approval(decision: .denied, card: .noCard, isRefused: true)
+    }
+
+    /// Classification and approval for one statement. Writes and DDL always
+    /// get a card; only a statement `ReadOnlyStatement` proves read-only
+    /// throughout may run without one.
     ///
- /// `.typedConfirm` (DROP/TRUNCATE on production) is denied
-    /// outright rather than routed through the chat's approval card: that
-    /// card only has Deny/Run buttons, no field to type the object name, so
- /// it cannot actually satisfy. If "Run anyway" were wired through
-    /// to `QueryService.execute(dangerPreconfirmed: true)` regardless, the
-    /// production-rules-never-downgrade rule there (correctly) leaves the
-    /// statement classified `.typedConfirm`, so `QueryService` falls through
-    /// to `dangerConfirmer.confirm()` a SECOND time — surfacing a blocking
-    /// native `NSAlert` invisible to the chat UI. Nothing in the chat ever
-    /// tells the user an alert is waiting, so it sits until the user
-    /// stumbles onto it (or never does), pinning the MainActor and every
-    /// other queued tool call behind it until the gateway's 120s
-    /// `pending_tool_ttl` gives up — this is the "AI chat hangs on
-    /// thinking forever" failure mode. Denying here means the agent reports
-    /// back that this statement needs to be run manually, which is also the
- /// correct outcome for: typing the object name to confirm a
-    /// destructive production DDL is deliberately a manual-only action.
-    private func approve(_ sql: String, timeoutSeconds: TimeInterval? = nil) async -> AIApprovalDecision {
-        let isProduction = session?.isProduction ?? false
-        let danger = DangerGuard.classify(sql, isProduction: isProduction)
-        if case .typedConfirm = danger { return .denied }
+    /// The card is the one confirmation: it shows the level the write gate
+    /// asks for, and its answer reaches the gate through
+    /// `AIApprovalCardPrompter`, so no second prompt appears. A second one
+    /// would be a blocking native alert the chat does not show; unnoticed,
+    /// it held the main actor and every later tool call until the gateway's
+    /// 120-second timeout for a pending tool gave up.
+    ///
+    /// A SQL statement at `.typedConfirm`, such as DROP or TRUNCATE on
+    /// production, is denied outright: typing a name to confirm destructive
+    /// SQL stays a manual action in the editor, and the assistant reports
+    /// that the statement has to be run by hand. A statement for a
+    /// document, vector or search store can reach `.typedConfirm` with
+    /// ordinary writes, since several writes approved together on production
+    /// ask for the connection's name, so its card has the field to type
+    /// into.
+    ///
+    /// On a read-only connection a write gets no card: an approval could not
+    /// make it run.
+    private func approve(_ sql: String, timeoutSeconds: TimeInterval? = nil) async -> Approval {
+        if let session {
+            let isRefused = session.protection.isReadOnly
+                && ReadOnlyMode.refusal(of: sql, driver: session.config.driver) != nil
+            if isRefused { return .refused }
+        } else if directStatementIsRefused(sql) {
+            return .refused
+        }
+        let danger: DangerLevel
+        var cardTakesTypedName = false
+        if let session {
+            danger = DangerGuard.classify(sql, on: session)
+        } else if let directStatementDanger {
+            danger = directStatementDanger(sql)
+            cardTakesTypedName = true
+        } else {
+            // With no session and no boundary to ask, the statement cannot
+            // run; the card still shows what it would do anywhere, with no
+            // engine rules.
+            danger = DangerGuard.classify(
+                sql, isProduction: false, driver: nil,
+                target: WriteTarget(sessionID: UUID(), connectionName: "", databaseName: nil, driver: nil)
+            )
+        }
+        if case .typedConfirm = danger {
+            guard cardTakesTypedName else { return .denied }
+            let seconds = timeoutSeconds ?? executionDeadlineSeconds ?? 110
+            guard let typed = await gate.approveTyped(sql: sql, danger: danger, timeoutSeconds: seconds) else {
+                return .denied
+            }
+            return Approval(decision: .approved, card: AIApprovalCardPrompter(shown: danger, typed: typed))
+        }
         let autoApprovable = danger == .safe && isReadOnlyThroughout(sql)
         if autoApprovable, options.autoApproveSelects || gate.trustsWithoutCard(sql: sql, danger: danger) {
-            return .autoRun
+            return Approval(decision: .autoRun, card: .noCard)
         }
         let approved: Bool
         if let timeoutSeconds {
@@ -1293,7 +1728,8 @@ public final class QueryToolExecutor: AIToolExecutor {
         } else {
             approved = await gate.approve(sql: sql, danger: danger, autoApprovable: autoApprovable)
         }
-        return approved ? .approved : .denied
+        guard approved else { return .denied }
+        return Approval(decision: .approved, card: AIApprovalCardPrompter(shown: danger, typed: nil))
     }
 
     /// Runs a statement the safety chain let through. A card-approved one
@@ -1305,15 +1741,17 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// the tool's error and is never run again elsewhere. Returns nil when
     /// that card is denied.
     private func run(
-        _ sql: String, decision: AIApprovalDecision, lease: AIExecutionLease, startTime: Date
+        _ sql: String, approval: Approval, lease: AIExecutionLease, startTime: Date
     ) async throws -> [String: Any]? {
         let maxDuration = executionDeadlineSeconds
         func remaining() -> TimeInterval? {
             maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
         }
+        let decision = approval.decision
         guard decision == .autoRun, let session else {
             return try await drainSample(
-                sql, lease: lease, timeoutOverrideSeconds: remaining(), autoRun: decision == .autoRun
+                sql, lease: lease, timeoutOverrideSeconds: remaining(), autoRun: decision == .autoRun,
+                card: approval.card
             )
         }
         let reason: ReadOnlyUnavailableReason
@@ -1341,13 +1779,16 @@ public final class QueryToolExecutor: AIToolExecutor {
         // With nothing left of the deadline the card would expire as it
         // showed, and the model would read a denial nobody made.
         if let left = remaining(), left <= 0 { throw DeadlineExceeded(seconds: maxDuration ?? 110) }
-        let danger = DangerGuard.classify(sql, isProduction: session.isProduction)
+        let danger = DangerGuard.classify(sql, on: session)
         guard await gate.approveOnSessionConnection(
             sql: sql, danger: danger, reason: reason, timeoutSeconds: remaining() ?? 110
         ) else { return nil }
         guard lease.isValid else { throw CancellationError() }
         if let left = remaining(), left <= 0 { throw DeadlineExceeded(seconds: maxDuration ?? 110) }
-        return try await drainSample(sql, lease: lease, timeoutOverrideSeconds: remaining())
+        return try await drainSample(
+            sql, lease: lease, timeoutOverrideSeconds: remaining(),
+            card: AIApprovalCardPrompter(shown: danger, typed: nil)
+        )
     }
 
     private func route(for session: Session) async -> ReadOnlyRoute {
@@ -1436,17 +1877,24 @@ public final class QueryToolExecutor: AIToolExecutor {
             Task { await readOnly.finish(failed: false) }
             return payload
         } catch {
-            let cancelled: Bool
-            if error is CancellationError {
-                cancelled = true
-            } else if case DriverError.cancelled? = error as? DriverError {
-                cancelled = true
-            } else {
-                cancelled = false
-            }
-            Task { await readOnly.finish(failed: !cancelled) }
+            let failed = !Self.isCancellation(error)
+            Task { await readOnly.finish(failed: failed) }
             throw error
         }
+    }
+
+    /// Whether the error says that the read-only connection could not be used,
+    /// not that the statement failed on it.
+    private static func isReadOnlyConnectionGone(_ error: DriverError) -> Bool {
+        switch error {
+        case .readOnlyUnavailable, .connectionLost: true
+        default: false
+        }
+    }
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if case DriverError.cancelled? = error as? DriverError { return true }
+        return error is CancellationError
     }
 
     private struct DeadlineExceeded: LocalizedError {
@@ -1467,14 +1915,11 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// query. Every later `run_sql` queues behind the same stuck connection,
     /// so the model just keeps retrying and re-hanging. Same shape of bug as
     /// the embeddings HTTP client having no timeout, fixed here
-    /// via the driver's *existing* cancellation path: `execute(_:)`'s stream
-    /// already calls `cancelCurrentQuery()` on cancellation
-    /// (`PostgresDriverConnection.swift`), so cancelling the losing side of
-    /// this race tears the stuck query down properly instead of just
-    /// abandoning it.
+    /// by cancelling the losing side of this race: a stream whose reader has
+    /// gone ends its statement (`StatementTurn`).
     private let aiQueryTimeoutSeconds: TimeInterval
 
-    /// Drains a statement through the single SQL path (N1) into a bounded result
+    /// Drains a statement through the single SQL path into a bounded result
     /// payload. Keeps reading past the cap so history records a clean success;
     /// auto-LIMIT already bounds the total.
     private func drainSample(
@@ -1482,7 +1927,9 @@ public final class QueryToolExecutor: AIToolExecutor {
         lease: AIExecutionLease,
         timeoutOverrideSeconds: TimeInterval? = nil,
         readOnly: ReadOnlyLease? = nil,
-        autoRun: Bool = false
+        autoRun: Bool = false,
+        card: AIApprovalCardPrompter = .noCard,
+        database: String? = nil
     ) async throws -> [String: Any] {
         guard lease.isValid else { throw CancellationError() }
         let effectiveTimeout: TimeInterval
@@ -1493,48 +1940,59 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         let timeoutLabel = effectiveTimeout < 1 && effectiveTimeout > 0 ? String(format: "%.1f", effectiveTimeout) : "\(Int(ceil(effectiveTimeout)))"
-        let timeoutError = DriverError.queryFailed(
-            message: "Query timed out after \(timeoutLabel)s — the connection may be stuck; try reconnecting.",
-            code: nil
-        )
-
-        let box = try await UnstoppableTimeoutRace.run(timeoutSeconds: effectiveTimeout, timeoutError: timeoutError) {
+        let gate = session?.gate
+        let box = try await UnstoppableTimeoutRace.run(
+            timeoutSeconds: effectiveTimeout,
+            timeoutError: Self.timedOut(after: timeoutLabel, behind: readOnly == nil ? gate?.running : nil)
+        ) {
             guard let session = self.session else {
                 if let executeStatement = self.executeStatement {
                     guard lease.isValid else { throw CancellationError() }
-                    switch await executeStatement(sql, lease, autoRun) {
+                    switch await executeStatement(sql, lease, autoRun, card) {
                     case .payload(let payload):
                         guard lease.isValid else { throw CancellationError() }
                         return ResultBox(payload)
                     case .denied:
                         throw CancellationError()
+                    case .failed(let message):
+                        throw DirectStatementFailure(message: message)
                     }
                 }
                 return ResultBox(["error": "Direct query execution unavailable for this connection"])
             }
             let result = try await self.runDatabaseQuery(
-                sql, session: session, lease: lease, readOnly: readOnly, timeoutSeconds: effectiveTimeout
+                sql, session: session.requiring(database: database), lease: lease, readOnly: readOnly, timeoutSeconds: effectiveTimeout, card: card
             )
             return ResultBox(result)
         }
         return box.payload
     }
 
-    /// `approve(_:)` already gated this exact statement through the chat's
-    /// own card using the same `DangerGuard.classify` QueryService
-    /// recomputes internally — without `dangerPreconfirmed`, a soft
-    /// data-destroying statement (DELETE/DROP/TRUNCATE, non-production)
-    /// hit a SECOND, separate confirmation: QueryService's own
-    /// `dangerConfirmer`, a blocking native NSAlert invisible to the chat
-    /// UI. If the user never noticed it, the whole tool call (and every
-    /// later one queued behind the same MainActor) stalled until the
-    /// gateway's pending-tool timeout gave up. Production/no-WHERE
-    /// guardrails are untouched — `dangerPreconfirmed` only downgrades the
-    /// soft-delete reasons ("production rules
-    /// never downgrade").
+    /// Why a statement the UI-owned boundary ran did not run, in the words
+    /// the model is given.
+    private struct DirectStatementFailure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// The write gate's approval for `sql`, asked of the chat's card, never
+    /// of the installed prompter: its native alert would be a second
+    /// confirmation the chat does not show. Throws `DriverError.cancelled`
+    /// when refused, which is what a statement that ran without a card
+    /// gets if the gate asks about it after all.
+    private static func authorizeAfterCard(
+        _ sql: String, on session: Session, card: AIApprovalCardPrompter
+    ) async throws -> WriteAuthorization {
+        guard let authorization = await QueryService.authorize([sql], on: session, presenter: card) else {
+            throw DriverError.cancelled
+        }
+        return authorization
+    }
+
     @MainActor
     private func runDatabaseQuery(
-        _ sql: String, session: Session, lease: AIExecutionLease, readOnly: ReadOnlyLease?, timeoutSeconds: TimeInterval
+        _ sql: String, session: Session, lease: AIExecutionLease, readOnly: ReadOnlyLease?,
+        timeoutSeconds: TimeInterval, card: AIApprovalCardPrompter
     ) async throws -> [String: Any] {
         var columns: [String] = []
         var rows: [[Any]] = []
@@ -1547,7 +2005,15 @@ public final class QueryToolExecutor: AIToolExecutor {
             let bound = Duration.seconds(timeoutSeconds)
             runner = { connection.executeReadOnly($0, timeout: bound) }
         }
-        for try await event in QueryService.execute(sql, on: session, dangerPreconfirmed: true, via: runner) {
+        let authorization = try await Self.authorizeAfterCard(sql, on: session, card: card)
+        // macOS can have asked for the owner of the Mac, which takes as long
+        // as they need.
+        guard lease.isValid else { throw CancellationError() }
+        // Without a card nobody decided to run it now, so it does not take the
+        // refusal that is meant for the person's next statement.
+        let events = QueryService.execute(
+            sql, on: session, authorization: authorization, followsTransaction: card != .noCard, via: runner)
+        for try await event in events {
             try Task.checkCancellation()
             guard lease.isValid else { throw CancellationError() }
             switch event {
@@ -1563,6 +2029,9 @@ public final class QueryToolExecutor: AIToolExecutor {
                 }
             case let .complete(stats):
                 rowsAffected = stats.rowsAffected
+                // The read can stop before its end with few rows or none,
+                // which is not the same as nothing else matching.
+                if stats.resume != nil { truncated = true }
             }
         }
         try Task.checkCancellation()
@@ -1584,11 +2053,6 @@ public final class QueryToolExecutor: AIToolExecutor {
 
     private static func jsonValue(_ value: BerryValue) -> Any {
         value.displayString ?? NSNull()
-    }
-
- /// PlanNode is not Codable, so build the tree JSON by hand.
-    private static func planJSON(_ nodes: [PlanNode]) -> [[String: Any]] {
-        nodes.map { ["id": $0.id, "text": $0.text, "children": planJSON($0.children)] }
     }
 
     private static func json(_ object: [String: Any]) -> String {

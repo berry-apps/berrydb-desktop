@@ -11,6 +11,7 @@ import Testing
 /// process-global, as the conformance suite explains.
 @Suite("SQL Server bulk introspection", .serialized, .enabled(if: TestServer.sqlServer != nil))
 struct SQLServerBulkIntrospectionTests {
+    private static let cleanup = PendingCleanup()
     private let dialect = SQLServerDialect()
 
     /// Where the tests create their tables: the default schema of `sa`.
@@ -36,6 +37,7 @@ struct SQLServerBulkIntrospectionTests {
     /// Opens a connection and drops what an earlier, interrupted run may have
     /// left behind, so every test starts from the same catalog.
     private func openConnection(dropping statements: [String]) async throws -> SQLServerConnection {
+        try await Self.cleanup.finish()
         let connection = try await openConnection()
         do {
             for sql in statements { try await exec(sql, on: connection) }
@@ -46,15 +48,15 @@ struct SQLServerBulkIntrospectionTests {
         return connection
     }
 
-    /// Drops the test objects and closes the connection from a task, as the
-    /// other bulk suites do. The statements are `IF EXISTS` and run again at
-    /// the start of the next test, so a task still pending when the process
-    /// exits only leaves objects the next run removes first.
+    /// Drops the test objects and closes the connection from a task, which the
+    /// next test waits for. The statements are `IF EXISTS` and run again at the
+    /// start of the next test, so a task still pending when the process exits
+    /// only leaves objects the next run removes first.
     private func closeAfterDropping(_ statements: [String], on connection: SQLServerConnection) {
-        Task {
+        Self.cleanup.track(Task {
             for sql in statements { try? await exec(sql, on: connection) }
             await connection.close()
-        }
+        })
     }
 
     /// Runs a statement whose effect the test then reads through `modify_date`,
@@ -115,36 +117,72 @@ struct SQLServerBulkIntrospectionTests {
     // MARK: - Fingerprints and the version token
 
     @Test func alterChangesOnlyThatTablesFingerprintAndTheToken() async throws {
-        let drops = ["DROP TABLE IF EXISTS bd_bulk_a", "DROP TABLE IF EXISTS bd_bulk_b"]
+        // In a schema of its own: the token moves with every table that another
+        // suite creates next to these.
+        let schema = "bd_token", scope = SchemaScope.schemas([schema])
+        let drops = [
+            "DROP TABLE IF EXISTS bd_token.bd_bulk_a", "DROP TABLE IF EXISTS bd_token.bd_bulk_b", "DROP SCHEMA IF EXISTS bd_token",
+        ]
         let connection = try await openConnection(dropping: drops)
         defer { closeAfterDropping(drops, on: connection) }
-        try await exec("CREATE TABLE bd_bulk_a (id int PRIMARY KEY, name varchar(20))", on: connection)
-        try await exec("CREATE TABLE bd_bulk_b (id int PRIMARY KEY, name varchar(20))", on: connection)
+        try await exec("CREATE SCHEMA bd_token", on: connection)
+        try await exec("CREATE TABLE bd_token.bd_bulk_a (id int PRIMARY KEY, name varchar(20))", on: connection)
+        try await exec("CREATE TABLE bd_token.bd_bulk_b (id int PRIMARY KEY, name varchar(20))", on: connection)
 
-        let before = try await fingerprints(connection)
-        let a = ref("bd_bulk_a"), b = ref("bd_bulk_b")
+        let before = try await fingerprints(connection, scope: scope)
+        let a = ref("bd_bulk_a", in: schema), b = ref("bd_bulk_b", in: schema)
         let fingerprintA = try fingerprint(of: a, in: before)
         let fingerprintB = try fingerprint(of: b, in: before)
-        let tokenBefore = try await token(connection)
+        let tokenBefore = try await token(connection, scope: scope)
 
         // Rows are not part of the definition, so they must not move either
         // value: one that followed them would send every table to a full
         // re-read after any write.
-        try await exec("INSERT INTO bd_bulk_a (id, name) VALUES (1, 'x'), (2, 'y')", on: connection)
-        let unchanged = try await fingerprints(connection)
+        try await exec("INSERT INTO bd_token.bd_bulk_a (id, name) VALUES (1, 'x'), (2, 'y')", on: connection)
+        let unchanged = try await fingerprints(connection, scope: scope)
         #expect(try fingerprint(of: a, in: unchanged) == fingerprintA)
         #expect(try fingerprint(of: b, in: unchanged) == fingerprintB)
-        #expect(try await token(connection) == tokenBefore)
+        #expect(try await token(connection, scope: scope) == tokenBefore)
 
-        try await change("ALTER TABLE bd_bulk_a ADD extra int", on: connection)
+        try await change("ALTER TABLE bd_token.bd_bulk_a ADD extra int", on: connection)
 
         // Read straight after the statement, with no wait: the value is the
         // catalog's own, not a cache that lags.
-        let tokenAfter = try await token(connection)
-        let after = try await fingerprints(connection)
+        let tokenAfter = try await token(connection, scope: scope)
+        let after = try await fingerprints(connection, scope: scope)
         #expect(tokenAfter != tokenBefore)
         #expect(try fingerprint(of: a, in: after) != fingerprintA)
         #expect(try fingerprint(of: b, in: after) == fingerprintB)
+    }
+
+    /// Rules are read again only when the token moved, unless somebody asks
+    /// for it by hand, so whatever changes one has to move it.
+    @Test func aChangedConstraintMovesTheTokenAndAGrantDoesNot() async throws {
+        let schema = "bd_token_rules", scope = SchemaScope.schemas([schema])
+        let drops = [
+            "DROP TABLE IF EXISTS bd_token_rules.b", "DROP TABLE IF EXISTS bd_token_rules.a", "DROP SCHEMA IF EXISTS bd_token_rules",
+        ]
+        let connection = try await openConnection(dropping: drops)
+        defer { closeAfterDropping(drops, on: connection) }
+        try await exec("CREATE SCHEMA bd_token_rules", on: connection)
+        try await exec("CREATE TABLE bd_token_rules.a (id int PRIMARY KEY)", on: connection)
+        try await exec("""
+            CREATE TABLE bd_token_rules.b (id int PRIMARY KEY, a_id int, x int,
+                CONSTRAINT bd_token_key FOREIGN KEY (a_id) REFERENCES bd_token_rules.a (id),
+                CONSTRAINT bd_token_check CHECK (x > 0))
+            """, on: connection)
+        var known = try await token(connection, scope: scope)
+        try await change("GRANT SELECT, VIEW DEFINITION ON SCHEMA::bd_token_rules TO public", on: connection)
+        #expect(try await token(connection, scope: scope) == known)
+        for clause in [
+            "NOCHECK CONSTRAINT bd_token_check", "CHECK CONSTRAINT bd_token_check", "WITH CHECK CHECK CONSTRAINT bd_token_check",
+            "NOCHECK CONSTRAINT bd_token_key", "DROP CONSTRAINT bd_token_check",
+        ] {
+            try await change("ALTER TABLE bd_token_rules.b \(clause)", on: connection)
+            let moved = try await token(connection, scope: scope)
+            #expect(moved != known, "\(clause)")
+            known = moved
+        }
     }
 
     @Test func addedIndexChangesOnlyThatTablesFingerprint() async throws {
@@ -427,6 +465,9 @@ struct SQLServerBulkIntrospectionTests {
         #expect(childDetail.columns.first { $0.name == "y" }?.isNullable == false)
         #expect(childDetail.indexes.contains { $0.name == "bd_bulk_c_ax" && $0.isUnique && $0.columns == ["a", "x"] })
         let parentDetail = try #require(details.first { $0.ref == parent })
+        // `declaredType` has no length there.
+        #expect(parentDetail.columns.map(\.exactType) == ["int", "int", "varchar(20)"])
+        #expect(details.first { $0.ref == query }?.columns.map(\.exactType) == ["int", "decimal(10, 2)"])
         #expect(parentDetail.columns.filter(\.isPrimaryKey).map(\.name) == ["x", "y"])
         #expect(parentDetail.columns.first { $0.name == "note" }?.defaultValue == "('it''s')")
         #expect(try await introspector.tableDetails([]).isEmpty)
@@ -442,7 +483,8 @@ struct SQLServerBulkIntrospectionTests {
         #expect(Set(relations.map {
             ForeignKeyInfo(
                 column: $0.column, referencedSchema: $0.target.database,
-                referencedTable: $0.target.name, referencedColumn: $0.referencedColumn
+                referencedTable: $0.target.name, referencedColumn: $0.referencedColumn,
+                onDelete: .noAction, onUpdate: .noAction
             )
         }) == Set(single.foreignKeys))
     }

@@ -13,6 +13,34 @@ struct PartiQLDialectTests {
         #expect(dialect.quoteIdentifier("a\"b") == "\"a\"\"b\"")
     }
 
+    @Test func planSupportIsNone() {
+        let dialect: any SQLDialect = dialect
+        #expect(dialect.planSupport == .none)
+        #expect(!DynamoDBDriver.capabilities.explain)
+        #expect(throws: PlanRequestRefused.unsupported(.estimated)) {
+            try dialect.planSteps(for: PlanRequest(statement: "SELECT * FROM t", kind: .estimated))
+        }
+    }
+
+    /// PartiQL for DynamoDB has no BEGIN, COMMIT or ROLLBACK statement
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.statements.html);
+    /// several statements are made atomic only by the `ExecuteTransaction`
+    /// call.
+    @Test func dynamoDBHasNoTransactions() {
+        #expect(dialect.transactions == .none)
+    }
+
+    /// A quote followed by a combining mark is one `Character`, which does
+    /// not equal the quote; the quote is still doubled in a name and in a
+    /// string. Compared as UTF-8 bytes, since `String` equality treats
+    /// canonically equivalent spellings as equal.
+    @Test func quoteBeforeACombiningMarkIsDoubled() {
+        #expect(Array(dialect.quoteIdentifier("a\"\u{0301}b").utf8) == Array("\"a\"\"\u{0301}b\"".utf8))
+        #expect(Array(dialect.literal(.text("x'\u{0301}")).utf8) == Array("'x''\u{0301}'".utf8))
+        #expect(Array(dialect.quoteIdentifier("\u{0301}a").utf8) == Array("\"\u{0301}a\"".utf8))
+        #expect(Array(dialect.literal(.text("\u{0301}a")).utf8) == Array("'\u{0301}a'".utf8))
+    }
+
     /// Verified against dynamodb-local: `SELECT * FROM "T" LIMIT 10` fails
     /// with `ValidationException: Unsupported clause: LIMIT` — PartiQL SELECT
     /// has no LIMIT clause in its grammar at all, so this MUST be a no-op,
@@ -78,5 +106,22 @@ struct PartiQLDialectTests {
     @Test func processListAndKillAreUnsupported() {
         #expect(dialect.processListSQL() == nil)
         #expect(dialect.killSessionSQL(id: "1") == nil)
+    }
+
+    /// PartiQL for DynamoDB has no `LIKE`
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-operators.html).
+    @Test func thereIsNoLikePattern() {
+        let dialect: any SQLDialect = PartiQLDialect()
+        #expect(dialect.likePattern("a", match: .contains) == nil)
+        #expect(dialect.likePattern("a", match: .prefix) == nil)
+    }
+
+    /// The backslash is an ordinary character in a PartiQL string; only the
+    /// quote is doubled.
+    @Test func stringLiteralDoublesQuotesOnly() {
+        let dialect: any SQLDialect = PartiQLDialect()
+        #expect(dialect.stringLiteral("it's") == "'it''s'")
+        #expect(dialect.stringLiteral(#"C:\new"#) == #"'C:\new'"#)
+        #expect(dialect.plainQuotedString("it's") == "'it''s'")
     }
 }

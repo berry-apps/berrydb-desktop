@@ -1,0 +1,3 @@
+Copyright 2015 Mermaid Maker
+
+Permission to use, copy, modify, and/or distribute this software is granted.

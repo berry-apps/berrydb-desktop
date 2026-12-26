@@ -3,10 +3,10 @@ import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryLicense
-import BerryStore
 import Foundation
 import Testing
 
+@testable import BerryStore
 @testable import BerryUI
 
 /// follow-up: a Mac with Apple Intelligence available can use AI
@@ -114,11 +114,11 @@ struct AppleIntelligenceAccessTests {
     /// available, so these tests run the same on a Mac without Apple
     /// Intelligence, which includes the CI runners.
     private func makeBoundController(
-        license: LicenseManager? = nil, consent: Bool = true
+        license: LicenseManager? = nil, consent: Bool = true, store: BerryStore? = nil
     ) async throws -> AIPanelController {
         let controller = AIPanelController(
             license: license ?? makeLicense(), backendURL: URL(string: "https://example.invalid")!,
-            store: try BerryStore(path: ":memory:")
+            store: try store ?? BerryStore(path: ":memory:")
         )
         controller.onDeviceModelAvailable = { true }
         controller.useOfflineAccount()
@@ -190,6 +190,28 @@ struct AppleIntelligenceAccessTests {
                 #expect(controller.transcript.last?.text == L("On-device AI is off, and there's no trial or license for cloud AI. Turn on-device back on above, or add a trial, license, or credit in License settings to use cloud AI instead."))
                 #expect(license.lastError == nil, "no trial request may have been attempted")
                 #expect(license.status == .none)
+            }
+        }
+    }
+
+    /// Nothing is sent, so the message does not say that the values were.
+    @Test func aQuestionAboutAnErrorGoesNowhereWithoutCloudAccess() async throws {
+        try await withCleanGrant {
+            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            try await withOnDeviceToggle(false) {
+                let controller = try await makeBoundController()
+                #expect(controller.sendRoute == .noCloudAccess)
+                let failure = QueryFailure(message: "no such column: nmae")
+                let query = FailedQuery(
+                    id: 1, tab: EditorDocument(title: "One"), statement: "SELECT nmae, 'Ann'", language: .sql(.sqlite), engine: "SQLite",
+                    failure: failure, names: { ([], []) }
+                )
+                let place = try #require(controller.destination()), question = await query.question()
+                await controller.ask(.explain, about: query, question: question, includingValues: true, to: place)
+
+                let text = try #require(await question.content(.explain)?.text)
+                #expect(controller.transcript.map(\.text) == [text, LicenseWording.noCloudAccessInPanel()])
+                #expect(controller.fix == nil)
             }
         }
     }
@@ -288,6 +310,55 @@ struct AppleIntelligenceAccessTests {
                     Issue.record("expected .backend, got \(edit)")
                     return
                 }
+            }
+        }
+    }
+
+    /// An edit is refused when the message is gone or the store does not take
+    /// the change. What was typed goes back to the composer.
+    @Test func aRefusedEditKeepsWhatWasTyped() async throws {
+        try await withCleanGrant {
+            try await withOnDeviceToggle(false) {
+                let controller = try await makeBoundController()
+                controller.licenseStatus = { .trial(daysLeft: 5) }
+                let messageID = UUID()
+                controller.editingMessageID = messageID
+                controller.draft = "what views?"
+
+                #expect(controller.prepareSend() == nil)
+                #expect(controller.draft == "what views?")
+                #expect(controller.editingMessageID == messageID)
+            }
+        }
+    }
+
+    /// The panel says so until they are saved, also after a new connection
+    /// replaced the session they were said in.
+    @Test func unsavedMessagesOutliveTheirSession() async throws {
+        try await withCleanGrant {
+            try await withOnDeviceToggle(true) {
+                AppleIntelligenceAccess.grant(email: "dev@example.com")
+                let store = try BerryStore(path: ":memory:")
+                let controller = try await makeBoundController(store: store)
+                controller.makeOnDeviceProvider = { ScriptedOnDeviceModel(reply: "Two tables.") }
+                @MainActor func send(_ text: String) async throws {
+                    controller.draft = text
+                    await controller.send(try #require(controller.prepareSend()))
+                }
+                try await store.write { try $0.execute(sql: """
+                    CREATE TRIGGER refuse BEFORE INSERT ON ai_thread BEGIN SELECT RAISE(ABORT, 'disk full'); END
+                    """) }
+                try await send("what tables?")
+                #expect(controller.hasUnsavedMessages)
+
+                controller.bind(session: try await makeSQLiteSession(), catalog: nil, objects: [], profileID: nil)
+                controller.giveConsentAndEnable()
+                #expect(controller.hasUnsavedMessages)
+                try await store.write { try $0.execute(sql: "DROP TRIGGER refuse") }
+                try await send("what views?")
+
+                #expect(!controller.hasUnsavedMessages)
+                #expect(Set(try store.aiThreads(dialect: "sqlite").map(\.title)) == ["what tables?", "what views?"])
             }
         }
     }

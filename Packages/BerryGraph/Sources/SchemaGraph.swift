@@ -1,7 +1,7 @@
 import Foundation
 
 /// In-memory Directed Schema Graph. Pure value type;
-/// pure-Swift algorithms sized for schema graphs (10²–10⁵ nodes, Q8). No UI,
+/// pure-Swift algorithms sized for schema graphs (10²–10⁵ nodes). No UI,
 /// no network, no DB — callers feed it harvested metadata and query it.
 public struct SchemaGraph: Sendable {
     public enum Direction: Sendable { case outgoing, incoming }
@@ -11,6 +11,9 @@ public struct SchemaGraph: Sendable {
     /// node id → indices into `edges` (outgoing / incoming), for O(1) adjacency.
     private var outAdjacency: [String: [Int]] = [:]
     private var inAdjacency: [String: [Int]] = [:]
+    /// The views for which it is not known what they read, so an answer
+    /// about dependencies does not count them as reading nothing.
+    public internal(set) var viewsWithUnknownSources: Set<String> = []
 
     public init() {}
 
@@ -49,15 +52,15 @@ public struct SchemaGraph: Sendable {
     public func neighbors(
         of id: String, direction: Direction, kinds: Set<EdgeKind>? = nil
     ) -> [String] {
+        edges(of: id, direction: direction, kinds: kinds).map { direction == .outgoing ? $0.dst : $0.src }
+    }
+
+    /// The edges that leave or enter a node, optionally restricted to certain
+    /// edge kinds.
+    public func edges(of id: String, direction: Direction, kinds: Set<EdgeKind>? = nil) -> [GraphEdge] {
         let adjacency = direction == .outgoing ? outAdjacency : inAdjacency
         guard let indices = adjacency[id] else { return [] }
-        var result: [String] = []
-        for index in indices {
-            let edge = edges[index]
-            if let kinds, !kinds.contains(edge.kind) { continue }
-            result.append(direction == .outgoing ? edge.dst : edge.src)
-        }
-        return result
+        return indices.map { edges[$0] }.filter { kinds?.contains($0.kind) ?? true }
     }
 
     // MARK: - Reachability (BFS)
@@ -86,6 +89,8 @@ public struct SchemaGraph: Sendable {
     /// it were dropped — i.e. reverse reachability over dependency edges. By
     /// default follows FK and view-derivation; pass workload kinds once they are
     /// harvested to include queries that read/write the object.
+    /// The answer follows chains of views, and is not complete while
+    /// `viewsWithUnknownSources` holds any.
     public func blastRadius(
         of id: String, following kinds: Set<EdgeKind> = [.references, .derivesFrom]
     ) -> Set<String> {
@@ -123,6 +128,19 @@ public struct SchemaGraph: Sendable {
         return nil
     }
 
+    /// The tables and views `id` depends on, or for `.incoming` those that
+    /// depend on it: each once, whatever number of keys join them, by name.
+    public func dependencies(of id: String, direction: Direction) -> [GraphNode] {
+        ordered(Set(neighbors(of: id, direction: direction, kinds: [.references, .derivesFrom])))
+    }
+
+    /// The blast radius of `id` as nodes, by name.
+    public func impacted(by id: String) -> [GraphNode] { ordered(blastRadius(of: id)) }
+
+    private func ordered(_ ids: Set<String>) -> [GraphNode] {
+        ids.compactMap { nodes[$0] }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+    }
+
     // MARK: - Centrality (DI, Insight Panel)
 
     /// In/out degree per node — a cheap importance proxy (a table referenced by
@@ -149,7 +167,7 @@ public struct SchemaGraph: Sendable {
     // MARK: - Strongly connected components (Tarjan, iterative)
 
     /// SCCs over the chosen edge kinds. Iterative to stay safe on deep graphs
-    /// (Q8: up to 10⁵ nodes). Every node appears in exactly one component.
+    /// (up to 10⁵ nodes). Every node appears in exactly one component.
     public func stronglyConnectedComponents(following kinds: Set<EdgeKind>? = nil) -> [[String]] {
         var index = 0
         var indices: [String: Int] = [:]
@@ -218,6 +236,7 @@ public struct SchemaGraph: Sendable {
  /// design before it's applied.
     public mutating func removeNode(_ id: String) {
         guard nodes.removeValue(forKey: id) != nil else { return }
+        viewsWithUnknownSources.remove(id)
         edges.removeAll { $0.src == id || $0.dst == id }
         rebuildAdjacency()
     }

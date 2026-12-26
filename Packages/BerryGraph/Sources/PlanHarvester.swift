@@ -2,39 +2,83 @@ import BerryCore
 import BerryDriverKit
 import Foundation
 
+/// What one harvest produced, and why it stopped sending probes if it did.
+public struct PlanHarvestResult: Sendable {
+    public let insights: [Insight]
+    /// Set when the policy refused a probe or no connection could be had to
+    /// send one on, before the first probe or part way through; the insights
+    /// then cover only the statements probed before.
+    public let skipped: ProbeSkipReason?
+
+    public init(insights: [Insight], skipped: ProbeSkipReason?) {
+        self.insights = insights
+        self.skipped = skipped
+    }
+}
+
 /// Harvests execution plans for the recent workload
-/// For each distinct recent SELECT it runs plain `EXPLAIN` — which
+/// For each distinct recent SELECT it asks for the estimated plan — which
 /// estimates the plan WITHOUT executing the query, so no user rows are read
-/// (Q6) — parses the plan, and feeds the Query Analyzer.
+/// — parses the plan, and feeds the Query Analyzer.
 ///
 /// Best-effort: statements that fail to plan (stale schema, dialect quirks) are
-/// skipped. EXPLAIN goes through the single SQL path (N1) but opts out of query
-/// history so plan probes never masquerade as user queries.
+/// skipped. The plans are made through `PlanRouter`, on a connection other
+/// than the user's, and none of them enters the query history.
 public enum PlanHarvester {
     /// Analyze up to `limit` distinct recent SELECTs from the workload.
+    ///
+    /// `shouldProbe` is asked before every probe, not once, because the user
+    /// can open a transaction while the harvest runs, whose changes the plans
+    /// would not take into account.
+    ///
+    /// Takes the router and not a way to make plans, so that no caller can
+    /// have them made on the session's own connection. The harvest ends when
+    /// the router has no other connection to give: each further try could be
+    /// another login.
+    ///
+    /// A session whose driver has no EXPLAIN, or whose plans cannot be read
+    /// here, sends nothing, whatever `shouldProbe` answers.
     public static func analyze(
-        statements: [String], session: Session, limit: Int = 30
-    ) async -> [Insight] {
-        var analyzed: [AnalyzedQuery] = []
-        for sql in candidates(statements, limit: limit) {
-            guard let plan = await explain(sql, session: session) else { continue }
-            analyzed.append(AnalyzedQuery(sql: sql, plan: plan))
+        statements: [String], session: Session, through router: PlanRouter, limit: Int = 30,
+        shouldProbe: @Sendable () async -> ProbeDecision
+    ) async -> PlanHarvestResult {
+        let candidates = candidates(statements, dialect: session.dialect, limit: limit)
+        guard !candidates.isEmpty else { return PlanHarvestResult(insights: [], skipped: nil) }
+        guard session.capabilities.explain else {
+            return PlanHarvestResult(insights: [], skipped: .planUnsupported)
         }
-        return QueryPlanAnalyzer.analyze(analyzed)
+        guard PlanProbePolicy.canRead(plansOf: session.config.driver) else {
+            return PlanHarvestResult(insights: [], skipped: .engineDeferred)
+        }
+        var analyzed: [AnalyzedQuery] = []
+        var skipped: ProbeSkipReason?
+        for sql in candidates {
+            if case let .skip(reason) = await shouldProbe() {
+                skipped = reason
+                break
+            }
+            switch await probe(sql, session: session, through: router) {
+            case .plan(let plan): analyzed.append(AnalyzedQuery(sql: sql, plan: plan))
+            case .noPlan: continue
+            case .noFurtherPlans(let reason): skipped = reason
+            }
+            if skipped != nil { break }
+        }
+        return PlanHarvestResult(insights: QueryPlanAnalyzer.analyze(analyzed), skipped: skipped)
     }
 
     // MARK: - Candidate selection
 
     /// Distinct, EXPLAIN-able SELECTs — skips non-SELECTs, already-EXPLAIN'd
-    /// statements, and the app's own catalog/stats probes.
-    static func candidates(_ statements: [String], limit: Int) -> [String] {
+    /// statements, and what the app itself sent.
+    static func candidates(_ statements: [String], dialect: any SQLDialect, limit: Int) -> [String] {
         var seen = Set<String>()
         var result: [String] = []
         for raw in statements {
             let sql = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             let lower = sql.lowercased()
             guard lower.hasPrefix("select"), !lower.hasPrefix("explain") else { continue }
-            guard !isProbe(lower) else { continue }
+            guard !isProbe(lower), !isKillStatement(lower, dialect: dialect) else { continue }
             guard seen.insert(normalize(lower)).inserted else { continue }
             result.append(sql)
             if result.count >= limit { break }
@@ -48,6 +92,14 @@ public enum PlanHarvester {
             || lower.contains("information_schema") || lower.contains("sqlite_master")
     }
 
+    /// Whether this is what the Processes view sends to end a server session,
+    /// which older versions recorded in the history.
+    private static func isKillStatement(_ lower: String, dialect: any SQLDialect) -> Bool {
+        let numbers = lower.split(whereSeparator: { !($0.isASCII && $0.isNumber) })
+        guard numbers.count == 1, let kill = dialect.killSessionSQL(id: String(numbers[0])) else { return false }
+        return normalize(kill.lowercased()) == normalize(lower)
+    }
+
     /// Collapse whitespace so trivially-different spellings dedupe to one probe.
     private static func normalize(_ lower: String) -> String {
         lower.split(whereSeparator: { $0 == " " || $0 == "\t" || $0.isNewline })
@@ -56,41 +108,38 @@ public enum PlanHarvester {
 
     // MARK: - EXPLAIN
 
-    private static func explain(_ sql: String, session: Session) async -> QueryPlan? {
-        let prefix = session.dialect.explainPrefix(analyze: false)
-        let rows = await rows(of: "\(prefix) \(sql)", session)
-        guard !rows.isEmpty else { return nil }
-        return QueryPlanParser.parse(rows: rows, dialect: session.config.driver)
+    private enum Probe {
+        case plan(QueryPlan)
+        /// This statement cannot be planned; the next one may be.
+        case noPlan
+        case noFurtherPlans(ProbeSkipReason)
     }
 
-    /// Runs a plan probe through the single SQL path (N1) with NO auto-LIMIT
-    /// (it would corrupt the EXPLAIN) and NO history recording. Best-effort —
-    /// any error yields no rows and the statement is skipped.
-    private static func rows(of sql: String, _ session: Session) async -> [[String: String]] {
+    private static func probe(_ sql: String, session: Session, through router: PlanRouter) async -> Probe {
+        let plan: RawPlan
         do {
-            var columns: [String] = []
-            var result: [[String: String]] = []
-            for try await event in QueryService.execute(
-                sql, on: session, autoLimit: nil, recordHistory: false
-            ) {
-                switch event {
-                case let .columns(metas):
-                    columns = metas.map(\.name)
-                case let .rows(batch):
-                    for row in batch {
-                        var map: [String: String] = [:]
-                        for (index, value) in row.enumerated() where index < columns.count {
-                            if let string = value.displayString { map[columns[index]] = string }
-                        }
-                        result.append(map)
-                    }
-                case .complete:
-                    break
-                }
-            }
-            return result
+            let steps = try QueryService.planSteps(for: sql, on: session)
+            plan = try await router.captureInBackground(steps, on: session)
+        } catch SidePlanRefused.sessionState {
+            return .noFurtherPlans(.sessionHoldsHiddenState)
+        } catch SidePlanRefused.noConnection {
+            return .noFurtherPlans(.sideConnectionUnavailable)
+        } catch is CancellationError {
+            // The session was closed, or whoever waits for the harvest left.
+            // `DriverError.cancelled` is another matter: it also stands for a
+            // plan that took too long.
+            return .noFurtherPlans(.sideConnectionUnavailable)
         } catch {
-            return []
+            return .noPlan
         }
+        let names = plan.columns.map(\.name)
+        let rows = plan.rows.map { row in
+            Dictionary(
+                zip(names, row).compactMap { name, value in value.displayString.map { (name, $0) } },
+                uniquingKeysWith: { $1 }
+            )
+        }
+        guard !rows.isEmpty else { return .noPlan }
+        return .plan(QueryPlanParser.parse(rows: rows, dialect: session.config.driver))
     }
 }

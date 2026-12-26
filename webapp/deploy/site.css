@@ -1,0 +1,4 @@
+/* The input the in-browser Tailwind compiler used to build at run time. */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

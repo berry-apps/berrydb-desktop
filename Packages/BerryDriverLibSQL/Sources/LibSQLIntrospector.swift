@@ -21,7 +21,7 @@ struct LibSQLIntrospector: Introspector {
             """
             SELECT type, name FROM sqlite_master
             WHERE type IN ('table', 'view', 'trigger', 'index')
-              AND name NOT LIKE 'sqlite_%'
+              AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
         )
@@ -46,7 +46,7 @@ struct LibSQLIntrospector: Introspector {
             """
             SELECT type, name, tbl_name, sql FROM sqlite_master
             WHERE type IN ('table', 'view', 'index', 'trigger')
-              AND name NOT LIKE 'sqlite_%'
+              AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
         )
@@ -115,7 +115,7 @@ struct LibSQLIntrospector: Introspector {
         let tableRows = try await connection.queryAll(
             """
             SELECT name FROM sqlite_master
-            WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+            WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY name
             """
         )
@@ -177,11 +177,21 @@ struct LibSQLIntrospector: Introspector {
                 column: pair.from,
                 target: TableRef(database: nil, name: targetName),
                 referencedColumn: referenced,
-                constraintName: nil
+                position: Int(pair.seq)
             ))
         }
         return relations
     }
+
+    private var keys: SQLiteKeys {
+        SQLiteKeys(dialect: dialect) { [connection] in try await connection.queryAll($0) }
+    }
+
+    func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        try await keys.foreignKeys(reach)
+    }
+
+    func tableRefs(in scope: SchemaScope) async throws -> [TableRef] { try await keys.tableRefs() }
 
     func tableDetail(_ table: TableRef) async throws -> TableDetail {
         let quoted = dialect.quoteIdentifier(table.name)
@@ -199,13 +209,13 @@ struct LibSQLIntrospector: Introspector {
         let parsedIndexes = Self.parseIndexListRows(indexListRows)
         let parsedFKs = Self.parseForeignKeyRows(fkRows)
 
-        let (indexColsByName, parentPKs, listedNames) = try await fetchFollowUpMetadata(
+        let (indexInfos, parentPKs, listedNames) = try await fetchFollowUpMetadata(
             indexNames: parsedIndexes.map(\.name),
             parsedFKs: parsedFKs
         )
 
         let indexes = parsedIndexes.map { item in
-            IndexInfo(name: item.name, isUnique: item.isUnique, columns: indexColsByName[item.name] ?? [])
+            IndexInfo(name: item.name, isUnique: item.isUnique, columns: Self.indexColumns(indexInfos[item.name]))
         }
         let foreignKeys = Self.assembleForeignKeys(
             parsedFKs: parsedFKs,
@@ -217,7 +227,8 @@ struct LibSQLIntrospector: Introspector {
             ref: table,
             columns: columns,
             indexes: indexes,
-            foreignKeys: foreignKeys
+            foreignKeys: foreignKeys,
+            uniqueKeys: SQLiteKeys.uniqueKeys(columns: colRows, indexes: indexListRows, infos: indexInfos)
         )
     }
 
@@ -240,14 +251,17 @@ struct LibSQLIntrospector: Introspector {
             let ref: TableRef
             let columns: [ColumnInfo]
             let parsedIndexes: [(name: String, isUnique: Bool)]
-            let parsedFKs: [(id: Int64, seq: Int64, table: String, from: String, to: String?)]
+            let columnRows: [[BerryValue]]
+            /// Nil when the server failed to list them.
+            let indexListRows: [[BerryValue]]?
+            let parsedFKs: [ForeignKeyRow]
         }
 
         var surviving: [ParsedTableEntry] = []
         surviving.reserveCapacity(refs.count)
         var allIndexNames: [String] = []
         var seenIndexNames: Set<String> = []
-        var allParsedFKs: [(id: Int64, seq: Int64, table: String, from: String, to: String?)] = []
+        var allParsedFKs: [ForeignKeyRow] = []
 
         for (index, ref) in refs.enumerated() {
             try Task.checkCancellation()
@@ -266,15 +280,13 @@ struct LibSQLIntrospector: Introspector {
             let columns = Self.parseColumnRows(colRows)
             guard !columns.isEmpty else { continue }
 
-            let indexListRows: [[BerryValue]]
+            var indexListRows: [[BerryValue]]?
             if baseOffset + 1 < baseResults.count {
                 switch baseResults[baseOffset + 1] {
                 case .success(let rows): indexListRows = rows
                 case .failure(let error):
-                    if case .queryFailed = error { indexListRows = [] } else { throw error }
+                    if case .queryFailed = error {} else { throw error }
                 }
-            } else {
-                indexListRows = []
             }
 
             let fkRows: [[BerryValue]]
@@ -288,7 +300,7 @@ struct LibSQLIntrospector: Introspector {
                 fkRows = []
             }
 
-            let parsedIndexes = Self.parseIndexListRows(indexListRows)
+            let parsedIndexes = Self.parseIndexListRows(indexListRows ?? [])
             for idxItem in parsedIndexes where seenIndexNames.insert(idxItem.name).inserted {
                 allIndexNames.append(idxItem.name)
             }
@@ -298,20 +310,22 @@ struct LibSQLIntrospector: Introspector {
                 ref: ref,
                 columns: columns,
                 parsedIndexes: parsedIndexes,
+                columnRows: colRows,
+                indexListRows: indexListRows,
                 parsedFKs: parsedFKs
             ))
         }
 
         guard !surviving.isEmpty else { return [] }
 
-        let (indexColsByName, parentPKs, listedNames) = try await fetchFollowUpMetadata(
+        let (indexInfos, parentPKs, listedNames) = try await fetchFollowUpMetadata(
             indexNames: allIndexNames,
             parsedFKs: allParsedFKs
         )
 
         return surviving.map { entry in
             let indexes = entry.parsedIndexes.map { item in
-                IndexInfo(name: item.name, isUnique: item.isUnique, columns: indexColsByName[item.name] ?? [])
+                IndexInfo(name: item.name, isUnique: item.isUnique, columns: Self.indexColumns(indexInfos[item.name]))
             }
             let foreignKeys = Self.assembleForeignKeys(
                 parsedFKs: entry.parsedFKs,
@@ -322,16 +336,19 @@ struct LibSQLIntrospector: Introspector {
                 ref: entry.ref,
                 columns: entry.columns,
                 indexes: indexes,
-                foreignKeys: foreignKeys
+                foreignKeys: foreignKeys,
+                uniqueKeys: entry.indexListRows.flatMap {
+                    SQLiteKeys.uniqueKeys(columns: entry.columnRows, indexes: $0, infos: indexInfos)
+                }
             )
         }
     }
 
     private func fetchFollowUpMetadata(
         indexNames: [String],
-        parsedFKs: [(id: Int64, seq: Int64, table: String, from: String, to: String?)]
+        parsedFKs: [ForeignKeyRow]
     ) async throws -> (
-        indexColsByName: [String: [String]],
+        indexInfos: [String: [[BerryValue]]],
         parentPKs: [String: [String]],
         listedNames: [String: String]
     ) {
@@ -356,7 +373,7 @@ struct LibSQLIntrospector: Introspector {
         let hasImplicitFKs = !sortedParentKeys.isEmpty
         if hasImplicitFKs {
             followUpQueries.append((
-                sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
                 binds: []
             ))
         }
@@ -365,11 +382,10 @@ struct LibSQLIntrospector: Introspector {
             ? []
             : try await connection.queryBatchAllowingStepErrors(followUpQueries)
 
-        var indexColsByName: [String: [String]] = [:]
-        indexColsByName.reserveCapacity(indexNames.count)
-        for (idx, indexName) in indexNames.enumerated() {
-            let infoRows = (followUpResults.indices.contains(idx) ? (try? followUpResults[idx].get()) : nil) ?? []
-            indexColsByName[indexName] = infoRows.compactMap { $0.count >= 3 ? $0[2].textValue : nil }
+        var indexInfos: [String: [[BerryValue]]] = [:]
+        indexInfos.reserveCapacity(indexNames.count)
+        for (idx, indexName) in indexNames.enumerated() where followUpResults.indices.contains(idx) {
+            indexInfos[indexName] = try? followUpResults[idx].get()
         }
 
         var parentPKs: [String: [String]] = [:]
@@ -389,7 +405,7 @@ struct LibSQLIntrospector: Introspector {
             )
         }
 
-        return (indexColsByName, parentPKs, listedNames)
+        return (indexInfos, parentPKs, listedNames)
     }
 
     private static func parseColumnRows(_ rows: [[BerryValue]]) -> [ColumnInfo] {
@@ -410,6 +426,10 @@ struct LibSQLIntrospector: Introspector {
         }
     }
 
+    private static func indexColumns(_ info: [[BerryValue]]?) -> [String] {
+        (info ?? []).compactMap { $0.count >= 3 ? $0[2].textValue : nil }
+    }
+
     private static func parseIndexListRows(_ rows: [[BerryValue]]) -> [(name: String, isUnique: Bool)] {
         rows.compactMap { row in
             // PRAGMA index_list: seq(0), name(1), unique(2), origin(3), partial(4)
@@ -420,7 +440,7 @@ struct LibSQLIntrospector: Introspector {
     }
 
     private static func assembleForeignKeys(
-        parsedFKs: [(id: Int64, seq: Int64, table: String, from: String, to: String?)],
+        parsedFKs: [ForeignKeyRow],
         parentPKs: [String: [String]],
         listedNames: [String: String]
     ) -> [ForeignKeyInfo] {
@@ -440,7 +460,9 @@ struct LibSQLIntrospector: Introspector {
                 column: pair.from,
                 referencedSchema: nil,
                 referencedTable: targetName,
-                referencedColumn: referenced
+                referencedColumn: referenced,
+                onDelete: pair.onDelete,
+                onUpdate: pair.onUpdate
             )
         }
     }
@@ -462,8 +484,8 @@ struct LibSQLIntrospector: Introspector {
 
     private static func parseForeignKeyRows(
         _ rows: [[BerryValue]]
-    ) -> [(id: Int64, seq: Int64, table: String, from: String, to: String?)] {
-        rows.compactMap { row -> (id: Int64, seq: Int64, table: String, from: String, to: String?)? in
+    ) -> [ForeignKeyRow] {
+        rows.compactMap { row -> ForeignKeyRow? in
             // PRAGMA foreign_key_list: id(0), seq(1), table(2), from(3), to(4), on_update(5), on_delete(6), match(7)
             guard row.count >= 5,
                   let id = int64Value(row[0]),
@@ -471,8 +493,13 @@ struct LibSQLIntrospector: Introspector {
                   let targetTable = row[2].textValue,
                   let fromCol = row[3].textValue
             else { return nil }
-            let toCol = row[4].textValue
-            return (id: id, seq: seq, table: targetTable, from: fromCol, to: toCol)
+            func action(_ index: Int) -> ForeignKeyAction? {
+                row.indices.contains(index) ? row[index].textValue.flatMap(ForeignKeyAction.init(rawValue:)) : nil
+            }
+            return ForeignKeyRow(
+                id: id, seq: seq, table: targetTable, from: fromCol, to: row[4].textValue,
+                onUpdate: action(5), onDelete: action(6)
+            )
         }
         .sorted { ($0.id, $0.seq) < ($1.id, $1.seq) }
     }
@@ -554,6 +581,36 @@ struct LibSQLIntrospector: Introspector {
     }
 }
 
+extension LibSQLIntrospector: SchemaDumping, TableTriggerReading {
+    private var dump: SQLiteSchemaDump {
+        SQLiteSchemaDump(dialect: dialect) { [connection] in try await connection.queryAll($0) }
+    }
+
+    func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, forBackup: Bool) async throws -> SchemaDump {
+        try await dump.dump(of: objects)
+    }
+
+    func insertRules(for table: TableRef) async throws -> TableInsertRules { try await dump.insertRules(for: table) }
+
+    func triggers(of table: TableRef) async throws -> [TableTrigger] { try await dump.triggers(of: table) }
+
+    func positions(of dump: SchemaDump, emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry] {
+        try await self.dump.positions(of: dump)
+    }
+}
+
+/// One row of `PRAGMA foreign_key_list`. `to` is nil when the key names no
+/// column and references the primary key.
+private struct ForeignKeyRow {
+    let id: Int64
+    let seq: Int64
+    let table: String
+    let from: String
+    let to: String?
+    let onUpdate: ForeignKeyAction?
+    let onDelete: ForeignKeyAction?
+}
+
 private extension BerryValue {
     var textValue: String? {
         switch self {
@@ -561,5 +618,19 @@ private extension BerryValue {
         case .null: nil
         default: displayString
         }
+    }
+}
+
+extension LibSQLIntrospector: TableRulesReading {
+    func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
+        try await sqliteRules.rules(of: refs)
+    }
+
+    func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
+        try await sqliteRules.dependents(on: table, columns: columns, rules: rules)
+    }
+
+    private var sqliteRules: SQLiteRules {
+        SQLiteRules(dialect: dialect) { [connection] in try await connection.queryAll($0) }
     }
 }

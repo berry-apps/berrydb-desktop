@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import Synchronization
@@ -447,6 +448,63 @@ struct MCPProjectsSettingsModelTests {
         try store.saveMCPProject(project, sealingKey: sealingKey, previousKey: previousKey)
         box.data = sealingKey.withUnsafeBytes { Data($0) }
         return project
+    }
+
+    /// A stored project shares nothing until a person ticks it, and no longer
+    /// shares once another process edited the row.
+    @Test func theTextsOfASchemaAreSharedOnlyOnceTicked() throws {
+        let (store, orders, _) = try makeStore()
+        let box = KeyBox()
+        let seeded = try seedSealedProject(store, box, profiles: [MCPProfileAccess(profileID: orders.id)])
+        let model = makeModel(store, box)
+        var draft = try #require(model.draft(for: seeded.id))
+        #expect(draft.access[orders.id]?.sharesTexts == false)
+        draft.access[orders.id]?.sharesTexts = true
+        #expect(model.save(draft))
+        func shared() throws -> Set<UUID> {
+            try #require(try store.verifiedMCPProject(id: seeded.id, key: box.keyStore.load())).sharedTextProfileIDs
+        }
+        #expect(try shared() == [orders.id])
+        #expect(model.draft(for: seeded.id)?.access[orders.id]?.sharesTexts == true)
+
+        try store.executeForTesting(#"UPDATE mcp_project_profile SET redactedColumnsJSON = '["x"]'"#)
+        #expect(try shared().isEmpty)
+        #expect(model.draft(for: seeded.id)?.access[orders.id]?.sharesTexts == false)
+    }
+
+    /// The end of the connections, where the sharing of texts is.
+    @Test(.enabled(if: ViewSnapshot.folder != nil))
+    func picturesOfTheSharingOfTexts() async throws {
+        let (store, orders, _) = try makeStore()
+        let reporting = ConnectionProfile(driverID: "sqlserver", name: "Reporting")
+        try store.save(reporting)
+        let box = KeyBox()
+        let seeded = try seedSealedProject(store, box, profiles: [
+            MCPProfileAccess(profileID: orders.id, sharesTexts: true),
+            MCPProfileAccess(profileID: reporting.id, sharesTexts: true),
+        ])
+        // Another server than the one the settings were saved for.
+        try store.executeForTesting("UPDATE connection_profile SET host = 'other' WHERE id = ?", arguments: [reporting.id])
+        let model = makeModel(store, box)
+        let draft = try #require(model.draft(for: seeded.id))
+        func scrollView(in view: NSView) -> NSScrollView? {
+            (view as? NSScrollView) ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+        }
+        for (name, offset) in [("top", CGFloat(0)), ("middle", 260), ("low", 520)] {
+            try await ViewSnapshot.write("mcp-schema-texts-\(name)", size: CGSize(width: 540, height: 500), prepare: { root in
+                let scroll = try #require(scrollView(in: root))
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: offset))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }, MCPProjectEditorSheet(model: model, draft: draft, isNew: false))
+        }
+    }
+
+    @Test func onlyRelationalConnectionsHaveTextsToShare() {
+        func hasTexts(_ driver: String) -> Bool {
+            MCPProjectsSettingsModel.hasSchemaTexts(ConnectionProfile(driverID: driver, name: "x"))
+        }
+        #expect(["postgres", "mysql", "sqlite", "libsql", "sqlserver"].allSatisfy(hasTexts))
+        #expect(!["dynamodb", "mongodb", "redis", "unheard"].contains(where: hasTexts))
     }
 
     /// Another process removes a redacted column from one row in the store
@@ -914,6 +972,34 @@ struct MCPProjectsSettingsModelTests {
             command = "/Users/a\"b/it's!/back\\slash/berrydb-mcp"
             args = ["--project", "a\"b\\c $HOME `x` it's !! y\nz"]
             """#)
+    }
+
+    /// A quote followed by a combining mark is one `Character`, which does
+    /// not equal `'`, while the shell reads the quote on its own and closes
+    /// the quotes there (see `shellQuoted`). The quote is still written as
+    /// `'\''`, so the rest of the name stays one literal argument, and a
+    /// mark at the start of a name stays inside the quotes. Compared as
+    /// UTF-8 bytes, since `String` equality treats canonically equivalent
+    /// spellings as equal.
+    @Test func shellQuotingFindsAQuoteBeforeACombiningMark() throws {
+        let (store, _, _) = try makeStore()
+        let helper = URL(fileURLWithPath: "/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp")
+        let model = makeModel(store, KeyBox(), helperURL: helper)
+        let draft = try savedDraft(named: "x'\u{0301} y '", in: model)
+
+        let command = try #require(model.configurationSnippets(project: draft.id).suffix(2).first?.text)
+
+        #expect(Array(command.utf8) == Array(
+            ("claude mcp add --scope project berrydb -- '/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp'"
+                + " --project 'x'\\''\u{0301} y '\\'''").utf8
+        ))
+
+        let leading = try savedDraft(named: "\u{0301}x", in: model)
+        let leadingCommand = try #require(model.configurationSnippets(project: leading.id).suffix(2).first?.text)
+        #expect(Array(leadingCommand.utf8) == Array(
+            ("claude mcp add --scope project berrydb -- '/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp'"
+                + " --project '\u{0301}x'").utf8
+        ))
     }
 
     /// TOML 1.0 basic strings escape `"` and `\` and every control

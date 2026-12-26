@@ -12,6 +12,9 @@ enum QdrantWire {
         switch doc {
         case .string(let s): return s
         case .objectID(let s): return s
+        // The other half of the ids, which `berryDocument(fromPointID:)`
+        // makes negative.
+        case .int(let i) where i < 0: return UInt64(bitPattern: i)
         case .int(let i): return i
         default: return doc.jsonObject
         }
@@ -64,12 +67,82 @@ enum QdrantWire {
         if let payload = json["payload"] as? [String: Any] {
             fields.append(("payload", BerryDocument(jsonObject: payload)))
         }
-        if let vector = json["vector"] as? [Any] {
-            let floats = vector.compactMap { ($0 as? NSNumber)?.floatValue }
-            fields.append(("vector", .vector(floats)))
+        if let vector = json["vector"], !(vector is NSNull) {
+            fields.append(("vector", vectors(fromJSON: vector)))
         }
         return .object(fields)
     }
+
+    /// The one vector of a point, or an object with its named ones
+    /// (https://qdrant.tech/documentation/manage-data/vectors/). A name can be
+    /// any text, also `indices`.
+    private static func vectors(fromJSON json: Any) -> BerryDocument {
+        guard let named = json as? [String: Any] else { return vector(fromJSON: json) }
+        return .object(named.sorted { $0.key < $1.key }.map { name, value in (name, vector(fromJSON: value)) })
+    }
+
+    /// A list of numbers, a list of such lists, or for a sparse vector an
+    /// object with `indices` and `values`. The indices stay integers, which a
+    /// `Float` does not hold exactly.
+    private static func vector(fromJSON json: Any) -> BerryDocument {
+        if let sparse = json as? [String: Any] {
+            return .object(sparse.sorted { $0.key < $1.key }.map { part, value in
+                (part, part == "indices" ? BerryDocument(jsonObject: value) : vector(fromJSON: value))
+            })
+        }
+        guard let items = json as? [Any] else { return BerryDocument(jsonObject: json) }
+        let numbers = items.compactMap { ($0 as? NSNumber)?.floatValue }
+        return numbers.count == items.count ? .vector(numbers) : .array(items.map(vector(fromJSON:)))
+    }
+
+    /// Any form of vector for a request; nil for what is none.
+    static func vectorValue(from doc: BerryDocument) -> Any? {
+        if let numbers = vectorArray(from: doc) { return numbers }
+        switch doc {
+        case .array(let rows): return rows.map { vectorArray(from: $0).map(neverSparse) ?? $0.jsonObject }
+        case .object(let named): return Dictionary(named.map { ($0, vectorValue(from: $1) ?? $1.jsonObject) }) { $1 }
+        default: return nil
+        }
+    }
+
+    /// Qdrant reads two rows of a named vector as the indices and the values
+    /// of a sparse one when the first has only whole numbers, and refuses
+    /// `[[1,0],[0,1]]` (seen on 1.10 and 1.20). `JSONSerialization` writes 1.0
+    /// as `1`, so such a row starts with the next `Double`, which is the same
+    /// number as a `Float`. Needed for as long as a supported version of
+    /// Qdrant refuses that request.
+    private static func neverSparse(_ row: [Double]) -> [Double] {
+        guard let first = row.first, row.allSatisfy({ $0 == $0.rounded() }) else { return row }
+        return [first.nextUp] + row.dropFirst()
+    }
+
+    // MARK: Definitions
+
+    /// The part of a collection's description that creates one like it, in
+    /// the form of the request
+    /// (https://api.qdrant.tech/api-reference/collections/create-collection),
+    /// under `payload_schema` the indexes by field, and the aliases.
+    static func definition(fromInfoJSON info: [String: Any], aliases: [String] = []) -> BerryDocument {
+        let config = info["config"] as? [String: Any] ?? [:]
+        var body = config["params"] as? [String: Any] ?? [:]
+        for (name, value) in config where name != "params" {
+            // The one that the request calls differently.
+            body[name == "optimizer_config" ? "optimizers_config" : name] = value
+        }
+        let indexes = (info["payload_schema"] as? [String: Any] ?? [:]).compactMapValues { index -> Any? in
+            let index = index as? [String: Any]
+            let params = index?["params"]
+            return params is [String: Any] ? params : index?["data_type"]
+        }
+        body = body.filter { !($0.value is NSNull) }
+        body["payload_schema"] = indexes
+        if !aliases.isEmpty { body["aliases"] = aliases }
+        return BerryDocument(jsonObject: body)
+    }
+
+    /// Whether each point is written to a shard that it names
+    /// (https://qdrant.tech/documentation/guides/distributed_deployment/#user-defined-sharding).
+    static func hasShardKeys(_ definition: BerryDocument) -> Bool { definition["sharding_method"] == .string("custom") }
 
  /// Short label for the union-of-payload-fields schema inference
  /// describes shape, not a real type system.
@@ -86,6 +159,7 @@ enum QdrantWire {
         case .vector: return "vector"
         case .array: return "array"
         case .object: return "object"
+        case .bson: return "bson"
         }
     }
 }

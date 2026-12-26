@@ -22,9 +22,11 @@ struct QdrantHTTPClient: Sendable {
     /// secret shape yet. Growing it for one driver isn't worth it for v1 —
     /// revisit if a second header-only-auth driver shows up.
     let apiKey: String?
-    let session: URLSession
+    let session: HTTPDriverSession
 
-    init(config: ConnectionConfig, session: URLSession) throws {
+    /// `session` is a test's stub; without one the client makes its own for
+    /// the base URL, which checks the certificate the way the profile asks.
+    init(config: ConnectionConfig, session: HTTPDriverSession? = nil) throws {
         guard let host = config.host, !host.isEmpty else {
             throw DataSourceError.connectionFailed("Missing host")
         }
@@ -37,12 +39,12 @@ struct QdrantHTTPClient: Sendable {
         }
         self.baseURL = url
         self.apiKey = config.password
-        self.session = session
+        self.session = try session ?? HTTPDriverSession(config: config, endpoint: url)
     }
 
     // MARK: Request plumbing
 
-    private func request(
+    func request(
         method: String, path: String, query: [URLQueryItem] = [], jsonBody: [String: Any]? = nil
     ) throws -> URLRequest {
         guard var components = URLComponents(
@@ -70,22 +72,24 @@ struct QdrantHTTPClient: Sendable {
         return req
     }
 
-    private func send(_ request: URLRequest) async throws -> [String: Any] {
+    func send(_ request: URLRequest, _ effect: HTTPRequestEffect) async throws -> [String: Any] {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError where error.code == .cancelled {
-            throw DataSourceError.cancelled
-        } catch {
-            throw DataSourceError.connectionFailed(error.localizedDescription)
+            (data, response) = try await session.data(for: request, effect: effect)
+        } catch let error as DriverError {
+            throw DataSourceError(error)
         }
         guard let http = response as? HTTPURLResponse else {
             throw DataSourceError.connectionFailed("Non-HTTP response from Qdrant")
         }
+        if HTTPDriverSession.isRedirect(http) {
+            throw DataSourceError.connectionFailed("Refused HTTP \(http.statusCode) redirect from Qdrant")
+        }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard (200..<300).contains(http.statusCode) else {
-            throw DataSourceError.queryFailed(Self.errorMessage(status: http.statusCode, json: json))
+            let message = Self.errorMessage(status: http.statusCode, json: json)
+            throw http.statusCode == 403 ? DataSourceError.notAllowed(message) : .queryFailed(message)
         }
         guard let json else {
             throw DataSourceError.queryFailed("Qdrant returned a non-JSON response (HTTP \(http.statusCode))")
@@ -107,7 +111,7 @@ struct QdrantHTTPClient: Sendable {
 
     func listCollections() async throws -> [CollectionRef] {
         let req = try request(method: "GET", path: "collections")
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         let result = json["result"] as? [String: Any]
         let collections = result?["collections"] as? [[String: Any]] ?? []
         return collections.compactMap { entry in
@@ -121,14 +125,55 @@ struct QdrantHTTPClient: Sendable {
     /// collection. Caller (`QdrantConnection.createCollection`) has already
     /// validated `vectorSize`/`distance`.
     func createCollection(name: String, vectorSize: Int, distance: String) async throws {
-        let body: [String: Any] = ["vectors": ["size": vectorSize, "distance": distance]]
+        try await createCollection(name: name, body: ["vectors": ["size": vectorSize, "distance": distance]])
+    }
+
+    func createCollection(name: String, body: [String: Any]) async throws {
         let req = try request(method: "PUT", path: "collections/\(name)", jsonBody: body)
-        _ = try await send(req)
+        _ = try await send(req, .writesOnce)
+    }
+
+    func dropCollection(name: String) async throws {
+        _ = try await send(request(method: "DELETE", path: "collections/\(name)"), .writes)
+    }
+
+    /// See `QdrantWire.definition(fromInfoJSON:)`.
+    func definition(name: String) async throws -> BerryDocument {
+        let json = try await send(request(method: "GET", path: "collections/\(name)"), .reads)
+        // A user who may not list them gets the rest; `gaps` says so.
+        let own = ((try? await aliases()) ?? []).filter { $0.collection == name }.map(\.alias)
+        return QdrantWire.definition(fromInfoJSON: json["result"] as? [String: Any] ?? [:], aliases: own.sorted())
+    }
+
+    /// https://api.qdrant.tech/api-reference/aliases/get-collections-aliases
+    func aliases() async throws -> [(alias: String, collection: String)] {
+        let result = try await send(request(method: "GET", path: "aliases"), .reads)["result"] as? [String: Any]
+        return (result?["aliases"] as? [[String: Any]] ?? []).compactMap { entry in
+            guard let alias = entry["alias_name"] as? String, let collection = entry["collection_name"] as? String else { return nil }
+            return (alias, collection)
+        }
+    }
+
+    /// Takes the alias from a collection that has it
+    /// (https://api.qdrant.tech/api-reference/aliases/update-aliases).
+    func createAlias(_ alias: String, of collection: String) async throws {
+        let action = ["create_alias": ["collection_name": collection, "alias_name": alias]]
+        _ = try await send(request(method: "POST", path: "collections/aliases", jsonBody: ["actions": [action]]), .writesTheSame)
+    }
+
+    /// `schema` is the name of a type, or the type with its parameters
+    /// (https://qdrant.tech/documentation/manage-data/indexing/#payload-index).
+    func createPayloadIndex(collection: String, field: String, schema: BerryDocument) async throws {
+        let req = try request(
+            method: "PUT", path: "collections/\(collection)/index",
+            query: Self.waitForResult, jsonBody: ["field_name": field, "field_schema": schema.jsonObject]
+        )
+        _ = try await send(req, .writesTheSame)
     }
 
     func collectionInfo(name: String) async throws -> QdrantCollectionInfo {
         let req = try request(method: "GET", path: "collections/\(name)")
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         let result = json["result"] as? [String: Any]
         let pointsCount = (result?["points_count"] as? NSNumber)?.intValue
         let params = (result?["config"] as? [String: Any])?["params"] as? [String: Any]
@@ -173,18 +218,19 @@ struct QdrantHTTPClient: Sendable {
     }
 
     func search(
-        collection: String, vector: [Float], filter: BerryDocument?, topK: Int, scoreThreshold: Double?
+        collection: String, vector: [Float], filter: BerryDocument?, topK: Int, scoreThreshold: Double?,
+        loadsVectors: Bool = false
     ) async throws -> QdrantSearchResults {
         var body: [String: Any] = [
             "vector": vector.map(Double.init),
             "limit": topK,
             "with_payload": true,
-            "with_vector": false,
+            "with_vector": loadsVectors,
         ]
         if let filter { body["filter"] = filter.jsonObject }
         if let scoreThreshold { body["score_threshold"] = scoreThreshold }
         let req = try request(method: "POST", path: "collections/\(collection)/points/search", jsonBody: body)
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         return QdrantSearchResults(points: (json["result"] as? [[String: Any]]) ?? [])
     }
 
@@ -215,7 +261,7 @@ struct QdrantHTTPClient: Sendable {
         if let filter { body["filter"] = filter.jsonObject }
         if let pageToken { body["offset"] = Self.decodeOffset(pageToken) }
         let req = try request(method: "POST", path: "collections/\(collection)/points/scroll", jsonBody: body)
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         let result = json["result"] as? [String: Any]
         let points = (result?["points"] as? [[String: Any]]) ?? []
         let nextOffset = result?["next_page_offset"]
@@ -231,16 +277,22 @@ struct QdrantHTTPClient: Sendable {
     /// it. BerryDB always previews-then-applies and the UI expects
     /// the change visible immediately afterward, so this trades a little
     /// latency for read-after-write consistency.
+    ///
+    /// Writes to points by id can be sent again: Qdrant documents that
+    /// carrying one out several times equals doing it once
+    /// (https://qdrant.tech/documentation/manage-data/points/#idempotence).
     private static let waitForResult = [URLQueryItem(name: "wait", value: "true")]
 
-    func upsertPoint(collection: String, id: Any, vector: [Double], payload: [String: Any]?) async throws {
+    /// `vector` is a list of numbers, or for a collection of named, sparse or
+    /// multiple vectors what `QdrantWire.vectorValue(from:)` makes of them.
+    func upsertPoint(collection: String, id: Any, vector: Any, payload: [String: Any]?) async throws {
         var point: [String: Any] = ["id": id, "vector": vector]
         if let payload { point["payload"] = payload }
         let req = try request(
             method: "PUT", path: "collections/\(collection)/points",
             query: Self.waitForResult, jsonBody: ["points": [point]]
         )
-        _ = try await send(req)
+        _ = try await send(req, .writesTheSame)
     }
 
     /// Merges into the existing payload without touching the vector — used
@@ -251,7 +303,48 @@ struct QdrantHTTPClient: Sendable {
             method: "POST", path: "collections/\(collection)/points/payload",
             query: Self.waitForResult, jsonBody: body
         )
-        _ = try await send(req)
+        _ = try await send(req, .writesTheSame)
+    }
+
+    /// Replaces only the vectors in `vector`, which has the forms of
+    /// `upsertPoint`. The other named ones and the payload stay, and a point
+    /// that is gone is an error and not made again
+    /// (https://qdrant.tech/documentation/manage-data/points/#update-vectors,
+    /// since 1.2).
+    func updateVectors(collection: String, id: Any, vector: Any) async throws {
+        let point: [String: Any] = ["id": id, "vector": vector]
+        let req = try request(
+            method: "PUT", path: "collections/\(collection)/points/vectors",
+            query: Self.waitForResult, jsonBody: ["points": [point]]
+        )
+        _ = try await send(req, .writesTheSame)
+    }
+
+    /// Several changes of one point in one request
+    /// (https://api.qdrant.tech/api-reference/points/batch-update). The
+    /// server carries them out in this order and stops at one that it
+    /// refuses. A vector can be refused for its size, so it comes first.
+    func changePoint(
+        collection: String, id: Any, vector: Any?, removedVectors: [String], payload: [String: Any]?, removedPayload: [String]
+    ) async throws {
+        var operations: [[String: Any]] = []
+        if let vector {
+            let point: [String: Any] = ["id": id, "vector": vector]
+            operations.append(["update_vectors": ["points": [point]]])
+        }
+        if !removedVectors.isEmpty {
+            operations.append(["delete_vectors": ["points": [id], "vector": removedVectors] as [String: Any]])
+        }
+        if let payload { operations.append(["set_payload": ["payload": payload, "points": [id]] as [String: Any]]) }
+        if !removedPayload.isEmpty {
+            let keys = removedPayload.compactMap(DocumentFilter.payloadKey)
+            operations.append(["delete_payload": ["keys": keys, "points": [id]] as [String: Any]])
+        }
+        let req = try request(
+            method: "POST", path: "collections/\(collection)/points/batch",
+            query: Self.waitForResult, jsonBody: ["operations": operations]
+        )
+        _ = try await send(req, .writesTheSame)
     }
 
     func deleteByIDs(collection: String, ids: [Any]) async throws {
@@ -259,22 +352,29 @@ struct QdrantHTTPClient: Sendable {
             method: "POST", path: "collections/\(collection)/points/delete",
             query: Self.waitForResult, jsonBody: ["points": ids]
         )
-        _ = try await send(req)
+        _ = try await send(req, .writesTheSame)
     }
 
-    /// Empty filter `{}` matches every point — the "no id" delete case
- /// (`DataSourceDangerGuard.deleteWithoutFilter`).
+    /// An empty filter `{}` matches every point. Not sent again:
+    /// it would also delete the points added since the first request.
     func deleteByFilter(collection: String, filter: [String: Any]) async throws {
         let req = try request(
             method: "POST", path: "collections/\(collection)/points/delete",
             query: Self.waitForResult, jsonBody: ["filter": filter]
         )
-        _ = try await send(req)
+        _ = try await send(req, .writes)
     }
 
     func ping() async -> Bool {
         guard let req = try? request(method: "GET", path: "collections") else { return false }
-        return (try? await send(req)) != nil
+        return (try? await send(req, .reads)) != nil
+    }
+
+    /// The root answers with the title and the version of the server, without
+    /// the API key as well
+    /// (https://github.com/qdrant/qdrant/blob/v1.10.1/src/actix/mod.rs#L84).
+    func serverVersion() async throws -> String? {
+        try await send(request(method: "GET", path: ""), .reads)["version"] as? String
     }
 
     // MARK: Page token encoding
@@ -289,7 +389,7 @@ struct QdrantHTTPClient: Sendable {
     }
 
     private static func decodeOffset(_ token: String) -> Any {
-        if token.hasPrefix("n:"), let n = Int64(token.dropFirst(2)) { return n }
+        if token.hasPrefix("n:"), let n = UInt64(token.dropFirst(2)) { return n }
         if token.hasPrefix("s:") { return String(token.dropFirst(2)) }
         return token
     }

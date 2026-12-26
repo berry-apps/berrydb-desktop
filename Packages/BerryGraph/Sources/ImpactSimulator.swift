@@ -20,8 +20,8 @@ public enum ImpactSimulator {
     }
 
     public struct Report: Sendable, Equatable {
-        /// Tables that would be affected — the node itself (or its owning
-        /// table, for an index) plus everything reachable via blast radius.
+        /// Tables and views that would be affected — the node itself (or its
+        /// owning table, for an index) plus everything reachable via blast radius.
         public let affectedTables: [String]
         /// Distinct recent queries touching an affected table, most-called first.
         public let affectedQueries: [AffectedQuery]
@@ -68,7 +68,7 @@ public enum ImpactSimulator {
         }
         var ids = graph.blastRadius(of: anchor)
         ids.insert(anchor)
-        return Set(ids.compactMap { graph.nodes[$0] }.filter { $0.kind == .table }.map(\.name))
+        return Set(ids.compactMap { graph.nodes[$0] }.filter { $0.kind == .table || $0.kind == .view }.map(\.name))
     }
 
     /// Whole-word, case-insensitive match — enough to tell "touches this
@@ -81,9 +81,14 @@ public enum ImpactSimulator {
     }
 
     /// Collapse whitespace so trivially-different spellings count as one query.
+    /// A line comment ends with its line. With the lines joined it would take
+    /// the rest of the statement with it, such as its condition, so a text
+    /// that can have one keeps its lines.
     private static func normalize(_ sql: String) -> String {
-        sql.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0 == " " || $0 == "\t" || $0.isNewline })
-            .joined(separator: " ")
+        let hasLineComment = sql.contains("--") || sql.contains("#")
+        return sql.split(whereSeparator: \.isNewline)
+            .map { line in line.split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ") }
+            .filter { !$0.isEmpty }
+            .joined(separator: hasLineComment ? "\n" : " ")
     }
 }

@@ -15,11 +15,12 @@ import UniformTypeIdentifiers
 /// All strings go through `L(_:)` — the app follows the
 /// system language.
 public struct WorkspaceView: View {
-    @State private var viewModel = WorkspaceViewModel()
+    @State private var viewModel: WorkspaceViewModel
     @State private var connectionSheetTarget: ConnectionSheetTarget?
     @State private var showLicense = false
     @State private var showAIPanel = false
     @State private var showAbout = false
+    @State private var showLegacyImport = false
     @State private var showQuickOpen = false
     @State private var showCommandPalette = false
     @State private var showNewCollectionSheet = false
@@ -30,16 +31,16 @@ public struct WorkspaceView: View {
     @State private var schemaScope: SchemaScopeModel?
     @State private var license: LicenseManager
     @State private var aiController: AIPanelController
-    @State private var processBuffer = ResultBuffer()
-    @State private var usersBuffer = ResultBuffer()
     /// Forwarded to `AboutSheetView`'s "Check for Updates…" button — kept as
     /// a plain closure (not the app target's own `UpdaterControlling` type)
- /// so BerryUI stays decoupled from BerryApp (-way
-    /// dependency direction). Defaults to a no-op so existing/test call sites
-    /// that construct `WorkspaceView()` without it keep compiling.
-    private let checkForUpdates: () -> Void
-    private let databaseTarget: DatabaseWorkspaceTarget?
-    private enum SidebarTab: String, CaseIterable, Identifiable {
+    /// so BerryUI stays decoupled from BerryApp. Defaults to `nil`, which
+    /// hides the button: call sites that construct `WorkspaceView()` without
+    /// an updater, and the App Store build, show no update row.
+    private let checkForUpdates: (() -> Void)?
+    /// What macOS restores the window with.
+    @Binding private var databaseTarget: DatabaseWorkspaceTarget?
+    private let crashReports: CrashReports
+    enum SidebarTab: String, CaseIterable, Identifiable {
         case connections
         case objects
         var id: String { rawValue }
@@ -97,42 +98,296 @@ public struct WorkspaceView: View {
  /// Collapsed schema-tree groups — expanded by default.
     @State private var collapsedKinds: Set<SchemaObjectKind> = []
     @State private var collapsedGroupKeys: Set<String> = []
- /// Object whose DDL is being shown.
-    @State private var ddlObject: SchemaObject?
- /// Object whose quick-info stats are being shown.
-    @State private var statsObject: SchemaObject?
-    /// The pane a tab is currently being dragged over (D2 drop zones).
+    /// The pane a tab is currently being dragged over, for its drop highlight.
     @State private var dropTargetGroup: String?
- /// ⌘S save-query prompt.
+    /// ⌘S save-query prompt.
     @State private var showSaveSQL = false
     @State private var saveSQLName = ""
- /// Soft data-deletion warnings switch — persisted; production
- /// rules are unaffected.
-    @AppStorage("berry.warnDataDeletion") private var warnDataDeletion = true
- /// Label mode for the icon action buttons: show titles next to
+    /// Label mode for the icon action buttons: show titles next to
     /// the icons in the header and exec clusters.
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
- /// Opens detached-tab windows (D1).
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
+    /// Opens detached-tab windows.
     @Environment(\.openWindow) private var openWindow
 
-    public init(
-        databaseTarget: DatabaseWorkspaceTarget? = nil,
-        checkForUpdates: @escaping () -> Void = {}
-    ) {
+    /// The smallest content of a workspace window. Every tab has to fit it.
+    public static let minimumSize = CGSize(width: 900, height: 560)
+    /// The `id` of the window's scene, for `openWindow(id:value:)`.
+    public static let windowID = "workspace"
+
+    public init(databaseTarget: Binding<DatabaseWorkspaceTarget?> = .constant(nil), checkForUpdates: (() -> Void)? = nil) {
         // License and AI panel share ONE LicenseManager so activation updates
         // both the toolbar badge and the AI entitlement/token together.
         let license = LicenseManager.makeDefault()
-        _license = State(initialValue: license)
-        _aiController = State(initialValue: AIPanelController(
-            license: license, backendURL: LicenseManager.backendURL()
-        ))
-        self.databaseTarget = databaseTarget
-        self.checkForUpdates = checkForUpdates
+        self.init(
+            viewModel: WorkspaceViewModel(), license: license,
+            aiController: AIPanelController(license: license, backendURL: LicenseManager.backendURL()),
+            databaseTarget: databaseTarget, checkForUpdates: checkForUpdates
+        )
     }
 
+    /// Without the store and the account of whoever runs the app, for tests.
+    init(
+        viewModel: WorkspaceViewModel, license: LicenseManager, aiController: AIPanelController,
+        databaseTarget: Binding<DatabaseWorkspaceTarget?> = .constant(nil), checkForUpdates: (() -> Void)? = nil,
+        sidebarTab: SidebarTab = .connections, showsAIPanel: Bool = false, columnVisibility: NavigationSplitViewVisibility = .all,
+        crashReports: CrashReports = .shared
+    ) {
+        _sidebarTab = State(initialValue: sidebarTab)
+        _showAIPanel = State(initialValue: showsAIPanel)
+        _columnVisibility = State(initialValue: columnVisibility)
+        _viewModel = State(initialValue: viewModel)
+        _license = State(initialValue: license)
+        _aiController = State(initialValue: aiController)
+        self.checkForUpdates = checkForUpdates
+        _databaseTarget = databaseTarget
+        self.crashReports = crashReports
+    }
+
+    // The body is split into parts because Swift 6.2 gives up on type-checking
+    // it as one expression in a release build.
     public var body: some View {
+        windowWithAlerts
+        .task {
+            // propose_sql inserts/edits the active query tab, or reuses an
+ // open query tab if none is active. create_debug_tab
+ // has its own, separate closure below that never reuses.
+            // `title` names a tab this has to CREATE. An existing tab keeps its
+            // own name — `renameOnReuse` is false for propose_sql, because
+            // renaming a tab the user is working in would be wrong, and true for
+            // the callers that pass a title the model chose explicitly.
+            let applyQueryToTab = { (sql: String, title: String?, renameOnReuse: Bool) in
+                let reuseTitle = renameOnReuse ? title : nil
+                switch viewModel.activeTab {
+                case .editor(let document):
+                    document.text = sql
+                    if let reuseTitle, !reuseTitle.isEmpty { document.title = reuseTitle }
+                case .mongoShell(let state):
+                    state.text = sql
+                    if let reuseTitle, !reuseTitle.isEmpty { state.title = reuseTitle }
+                case .qdrantQuery(let state):
+                    state.rawJSON = sql
+                    if let reuseTitle, !reuseTitle.isEmpty { state.title = reuseTitle }
+                case .elasticsearchQuery(let state):
+                    state.rawJSON = sql
+                    if let reuseTitle, !reuseTitle.isEmpty { state.title = reuseTitle }
+                default:
+                    // If a query tab is already open in the workspace, reuse and focus it:
+                    if let existing = viewModel.tabs.compactMap({ tab -> (id: String, apply: (String, String?) -> Void)? in
+                        switch tab {
+                        case .editor(let doc):
+                            return (tab.id, { newText, newTitle in
+                                doc.text = newText
+                                if let t = newTitle, !t.isEmpty { doc.title = t }
+                            })
+                        case .mongoShell(let state):
+                            return (tab.id, { newText, newTitle in
+                                state.text = newText
+                                if let t = newTitle, !t.isEmpty { state.title = t }
+                            })
+                        case .qdrantQuery(let state):
+                            return (tab.id, { newText, newTitle in
+                                state.rawJSON = newText
+                                if let t = newTitle, !t.isEmpty { state.title = t }
+                            })
+                        case .elasticsearchQuery(let state):
+                            return (tab.id, { newText, newTitle in
+                                state.rawJSON = newText
+                                if let t = newTitle, !t.isEmpty { state.title = t }
+                            })
+                        default:
+                            return nil
+                        }
+                    }).first {
+                        viewModel.activeTabID = existing.id
+                        existing.apply(sql, reuseTitle)
+                    } else {
+                        // Otherwise open a single new query tab, matching this
+                        // connection's native query shape. A SQL editor tab
+                        // can't run Qdrant or Elasticsearch queries.
+                        switch viewModel.dataSourceSession?.kind {
+                        case .document: viewModel.newMongoShellTab(text: sql)
+                        case .vector: viewModel.newQdrantQueryTab(rawJSON: sql, title: title)
+                        case .search: viewModel.newElasticsearchQueryTab(rawJSON: sql, title: title)
+                        case nil: viewModel.newEditorTab(text: sql, title: title)
+                        }
+                    }
+                }
+            }
+
+            // The title only takes effect where `applyQueryToTab` has to CREATE a
+            // tab — an already-open tab keeps its own name, since renaming a tab
+            // the user is working in would be wrong. Without it, every tab
+ // propose_sql opened landed as "Untitled".
+            aiController.onPropose = { sql, title in
+                applyQueryToTab(sql, title, false)
+            }
+            aiController.createDebugTab = { sql, title in
+ // always a fresh
+                // tab — never reuses/overwrites an existing one, unlike
+                // propose_sql/applyQueryToTab above. A debug tab has no
+                // stable identity to match against (not a saved query, not a
+                // table/tool), so any reuse heuristic risks clobbering
+                // unsaved user edits in an already-open tab.
+                switch viewModel.dataSourceSession?.kind {
+                case .document: viewModel.newMongoShellTab(text: sql, title: title)
+                case .vector: viewModel.newQdrantQueryTab(rawJSON: sql, title: title)
+                case .search: viewModel.newElasticsearchQueryTab(rawJSON: sql, title: title)
+                case nil: viewModel.newEditorTab(text: sql, title: title)
+                }
+            }
+            aiController.useFix = { viewModel.use($0) }
+            aiController.openScreenItem = { viewModel.go(to: $0, from: $1) }
+            viewModel.assistant = aiController
+            viewModel.showAssistant = { showAIPanel = true }
+            viewModel.showDetachedTabs(with: openWindow)
+            aiController.onRefreshSchema = { viewModel.refreshSchema(harvestReason: .ownDDL) }
+            aiController.readActiveTab = { viewModel.activeTabSnapshot() }
+            aiController.readTab = { viewModel.read($0, $1) }
+            aiController.readOpenTabs = { viewModel.openTabsSnapshot() }
+            aiController.activeTabStatements = { which in try viewModel.activeEditorStatements(for: which) }
+            aiController.readOnlyRoute = { session in await viewModel.readOnlyRoute(for: session) }
+            aiController.planRouter = viewModel.planRouter
+            aiController.resolveArtifactID = { tabID in viewModel.artifactID(forTab: tabID) }
+            aiController.linkArtifact = { tabID, artifactID in viewModel.setArtifactID(artifactID, forTab: tabID) }
+            aiController.openArtifact = { artifactID in viewModel.openArtifact(id: artifactID) }
+            aiController.openObject = { objectID in viewModel.selectObject(id: objectID) }
+            aiController.openTextInTab = { text in viewModel.newEditorTab(text: text) }
+            aiController.openMermaidInTab = { source in viewModel.openMermaidDiagram(source: source) }
+            aiController.openMermaidTab = { source, title in viewModel.openMermaidDiagram(source: source, title: title) }
+            aiController.mentionCandidates = { query in viewModel.matchingArtifactMentions(query: query) }
+            aiController.uiGraphSnapshot = { viewModel.uiGraphSnapshot() }
+            aiController.databaseNote = { viewModel.assistantNote }
+ // AI Command Palette NL routing
+ // — same registry the ⌘K palette/menu bar use.
+            aiController.uiActionEntries = {
+                CommandPaletteEntries.build(from: menuActions).map {
+                    UIActionEntry(action: $0.action, title: $0.title, isEnabled: $0.isEnabled, perform: $0.perform)
+                }
+            }
+            aiController.previewNewColumn = { table, column in
+                await viewModel.previewNewColumn(table: table, column: column)
+            }
+            aiController.simulateImpact = { await viewModel.simulateImpact($0) }
+            viewModel.schemaEmbeddingAllowed = { aiController.allowsSchemaEmbedding(profileID: $0) }
+            viewModel.makeSchemaEmbeddingTransport = { aiController.makeSchemaEmbeddingTransport() }
+            aiController.onSchemaEmbeddingConsentChange = { viewModel.schemaEmbeddingConsentChanged(profileID: $0) }
+            aiController.maybeGenerateDailyReview = { await viewModel.maybeGenerateDailyReview() }
+            aiController.latestDailyReview = { viewModel.latestDailyReview() }
+            aiController.slowestQueries = { viewModel.slowestQueries(limit: $0) }
+ // Persist per-connection AI settings (+ consent).
+            aiController.loadSettings = { profileID in
+                viewModel.loadAISetting(profileID: profileID).map {
+                    let decode = { (json: String) -> Set<String> in
+                        Set((try? JSONDecoder().decode([String].self, from: Data(json.utf8))) ?? [])
+                    }
+                    return AIPanelController.AIConnectionSettings(
+                        enabled: $0.aiEnabled,
+                        allowSampleRows: $0.allowSampleRows,
+                        autoApproveSelects: $0.autoApproveSelects,
+                        consentGiven: $0.consentGiven,
+                        enabledMCPServers: decode($0.enabledMcpServers),
+                        trustedMCPServers: decode($0.trustedMcpServers)
+                    )
+                }
+            }
+            aiController.saveSettings = { profileID, settings in
+                let encode = { (ids: Set<String>) -> String in
+                    (try? JSONEncoder().encode(Array(ids).sorted())).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+                }
+                viewModel.saveAISetting(AIConnectionSetting(
+                    profileID: profileID,
+                    aiEnabled: settings.enabled,
+                    allowSampleRows: settings.allowSampleRows,
+                    autoApproveSelects: settings.autoApproveSelects,
+                    consentGiven: settings.consentGiven,
+                    enabledMcpServers: encode(settings.enabledMCPServers),
+                    trustedMcpServers: encode(settings.trustedMCPServers)
+                ))
+            }
+            // Local graph_query tool over the persisted DSG — only when
+            // the license unlocks Intelligence.
+            aiController.makeGraphExecutor = { profileID in
+                license.hasFeature(LicenseFeature.intelligence)
+                    ? viewModel.graphExecutor(profileID: profileID) : nil
+            }
+            syncIntelligenceEntitlement()
+            // Pull a subscription the backend already granted this device (e.g. a
+            // Paddle payment whose post-checkout poll had timed out) so AI unlocks
+            // on launch without reopening the license sheet.
+            await license.syncFromBackend()
+            // Unconditional (not gated by refreshWindow like refreshIfNeeded):
+            // renews the blob early so a lapsed network keeps AI alive,
+            // and — the reason this must not wait for near-expiry — catches a
+            // revoked key/device promptly instead of only near the blob's own
+            // (possibly months-away) natural expiry. A no-op
+            // (silent, license stays as cached) for an unlicensed user (no
+            // token yet) or while offline.
+            await license.refreshNow()
+        }
+        .modifier(PreferenceEffects(onDeviceModelChanged: { aiController.onDeviceModelChanged() }))
+        .onChange(of: viewModel.session?.id, initial: true) {
+            bindAI()
+        }
+        .onChange(of: viewModel.dataSourceSession?.id, initial: true) {
+            bindAI()
+        }
+        .onChange(of: viewModel.collections.map(\.name)) {
+            bindAI()
+        }
+        .onChange(of: viewModel.objects.map(\.name)) {
+            bindAI()
+        }
+        .onChange(of: license.status) {
+            // Rebuild after activation so the AI session picks up the new token,
+            // but never disrupt a conversation that is already running.
+            if !aiController.isBuilt { bindAI() }
+            syncIntelligenceEntitlement()
+        }
+        .task {
+            if !WorkspaceViewModel.pendingOpenURLs.isEmpty {
+                let pending = WorkspaceViewModel.pendingOpenURLs
+                WorkspaceViewModel.pendingOpenURLs.removeAll()
+                for url in pending {
+                    do {
+                        _ = try await viewModel.openSQLFile(at: url)
+                    } catch {
+                        viewModel.fileOpenError = error.localizedDescription
+                    }
+                }
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            var handled = false
+            for url in urls where url.pathExtension.lowercased() == "sql" {
+                Task {
+                    do {
+                        _ = try await viewModel.openSQLFile(at: url)
+                    } catch {
+                        viewModel.fileOpenError = error.localizedDescription
+                    }
+                }
+                handled = true
+            }
+            return handled
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .berryDBOpenSQLFile)) { note in
+            if let url = note.object as? URL {
+                WorkspaceViewModel.pendingOpenURLs.removeAll(where: { $0 == url })
+                Task {
+                    do {
+                        _ = try await viewModel.openSQLFile(at: url)
+                    } catch {
+                        viewModel.fileOpenError = error.localizedDescription
+                    }
+                }
+            }
+        }
+    }
+
+    private var columns: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
+                .fitsColumnHeight()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250)
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
@@ -146,62 +401,95 @@ public struct WorkspaceView: View {
                     }
                 }
         } detail: {
-            HStack(spacing: 0) {
-                if columnVisibility == .detailOnly {
-                    collapsedSidebarRail
-                    Divider()
-                }
-                // `HSplitView` (not a hand-rolled DragGesture, as an earlier
-                // cut of this had) so the AI panel divider is a real
-                // NSSplitView drag, same as the left sidebar's
-                // `NavigationSplitView` column — the resize happens at the
-                // AppKit/layer level, so it doesn't re-run SwiftUI's body
-                // for the chat panel on every reported drag delta the way a
-                // `@State`-driven `.frame(width:)` does, which is what made
-                // that first attempt visibly lag once the chat history had
-                // any real content.
-                if showAIPanel {
-                    HSplitView {
-                        detail
- .background(BerryTheme.canvas) // main canvas
-                        AIPanelView(
-                            controller: aiController,
-                            onUpgrade: {
-                                showAIPanel = false
-                                showLicense = true
-                            },
-                            onClose: {
-                                showAIPanel = false
-                            }
-                        )
-                        .frame(minWidth: 280, idealWidth: 340, maxWidth: 720)
-                    }
-                } else {
+            detailWithAssistant
+        }
+    }
+
+    private var detailWithAssistant: some View {
+        HStack(spacing: 0) {
+            if columnVisibility == .detailOnly {
+                collapsedSidebarRail
+                Divider()
+            }
+            // `HSplitView` (not a hand-rolled DragGesture, as an earlier
+            // cut of this had) so the AI panel divider is a real
+            // NSSplitView drag, same as the left sidebar's
+            // `NavigationSplitView` column — the resize happens at the
+            // AppKit/layer level, so it doesn't re-run SwiftUI's body
+            // for the chat panel on every reported drag delta the way a
+            // `@State`-driven `.frame(width:)` does, which is what made
+            // that first attempt visibly lag once the chat history had
+            // any real content.
+            if showAIPanel {
+                HSplitView {
                     detail
- .background(BerryTheme.canvas) // main canvas
+                        .background(BerryTheme.canvas)
+                        .frame(minWidth: 320)
+                        .fitsColumnHeight()
+                    AIPanelView(
+                        controller: aiController,
+                        onUpgrade: {
+                            showAIPanel = false
+                            showLicense = true
+                        },
+                        onClose: {
+                            showAIPanel = false
+                        }
+                    )
+                    .frame(minWidth: AIPanelView.minimumWidth, idealWidth: 340, maxWidth: 720)
+                    .fitsColumnHeight()
                 }
+            } else {
+                detail
+                    .background(BerryTheme.canvas)
             }
         }
- .tint(BerryTheme.accent) // macOS blue accent everywhere
- .focusEffectDisabled() // no focus outline on buttons
+        .crashNotice(crashReports, in: { viewModel.window })
+        .fitsColumnHeight()
+        // Without it the sidebar can be dragged over the tabs. Two panes,
+        // or one and the assistant, need this much.
+        .navigationSplitViewColumnWidth(min: 640, ideal: 990)
+    }
+
+    private var window: some View {
+        columns
+        .tint(BerryTheme.accent) // macOS blue accent everywhere
+        .focusEffectDisabled() // no focus outline on buttons
         // Also drives AppKit's native tab-strip label (View > Show Tab Bar) —
         // NSWindow.title is the only source that UI reads. An empty title
         // here previously left native tabs blank.
-        .navigationTitle(disconnectedDatabaseTarget?.database ?? viewModel.connectionTitle)
-        // Each window owns its workspace; when the window closes, its schema
-        // passes, drains and catalog connections stop with it.
-        .background(WindowCloseObserver(onWindowChange: registerWorkspaceWindow) {
-            viewModel.closeWorkspace()
-        })
-        .task {
-            guard let databaseTarget, databaseTarget.consumeInitialConnectionAuthorization() else { return }
-            await connectDatabaseWorkspace(databaseTarget)
-        }
+        .navigationTitle(viewModel.windowTitle)
+        .environment(viewModel)
+        .navigationSubtitle(viewModel.protectionSubtitle)
+        .environment(\.connectionEnvironment, viewModel.openProtection?.label)
+        .environment(\.isReadOnlyConnection, viewModel.isReadOnlySession)
+        // Each window owns its workspace; when the window closes, its AI turn,
+        // schema passes, drains and catalog connections stop with it.
+        .background(WindowCloseObserver(
+            mayClose: { window, close in
+                viewModel.confirmingUnsavedWork(before: .closingWindow, window: window, then: close)
+            },
+            showsAssistant: { showAIPanel = true },
+            onClose: {
+                aiController.workspaceClosed()
+                viewModel.closeWorkspace()
+            },
+            onOpen: { viewModel.window = $0 }
+        ).modifier(DatabaseWindow(target: $databaseTarget, viewModel: viewModel, onConnect: showObjectsIfConnected)))
         .toolbar { toolbarContent }
         .focusedSceneValue(\.workspaceMenu, menuActions)
-        // History / Saved Queries / New Table / Import / Processes / Insights /
- // Graph Explorer are all tabs now, not sheets — see
-        // toolTabView.
+        .modifier(LegacyDataImportPresenter(isPresented: $showLegacyImport, viewModel: viewModel))
+        // History, Saved Queries, New Table, Import, Processes, Insights and
+        // Graph Explorer are tabs, not sheets: see toolTabView.
+        #if APP_STORE
+        // A separate modifier keeps the body's modifier chain short enough
+        // for the Swift 6.1 type checker, which timed out on it inline.
+        .modifier(AppStorePurchaseSync(license: license))
+        #endif
+    }
+
+    private var windowWithSheets: some View {
+        window
         .sheet(isPresented: $showLicense) {
             LicenseView(license: license, initialBalance: aiController.balance)
         }
@@ -221,6 +509,7 @@ public struct WorkspaceView: View {
                 },
                 onCancel: { showQuickOpen = false }
             )
+            .frame(width: 420)
         }
         .sheet(isPresented: $showCommandPalette) {
             CommandPaletteView(
@@ -229,12 +518,6 @@ public struct WorkspaceView: View {
                 onAskAI: { query in await aiController.routeCommandPaletteQuery(query) },
                 onOpenAIPanel: { showAIPanel = true }
             )
-        }
-        .sheet(item: $ddlObject) { object in
-            DDLSheet(object: object, load: { await viewModel.ddl(of: object) })
-        }
-        .sheet(item: $statsObject) { object in
-            TableStatsSheet(object: object, load: { await viewModel.tableStats(of: object) })
         }
         .sheet(isPresented: $showNewCollectionSheet) {
             NewCollectionSheet(
@@ -247,6 +530,8 @@ public struct WorkspaceView: View {
             if let session = viewModel.session {
                 ImportSQLSheet(
                     session: session,
+                    running: viewModel.runningWork,
+                    transaction: viewModel.transaction,
                     initialFileURL: importSQLInitialURL,
                     onDismiss: {
                         showImportSQLSheet = false
@@ -262,6 +547,7 @@ public struct WorkspaceView: View {
             RestoreDumpSheet(
                 session: viewModel.session,
                 dataSourceSession: viewModel.dataSourceSession,
+                running: viewModel.runningWork,
                 onDismiss: { showRestoreDumpSheet = false },
                 onSuccess: {
                     viewModel.refreshSchema(harvestReason: .ownDDL)
@@ -275,44 +561,30 @@ public struct WorkspaceView: View {
                 onClose: { schemaScope = nil }
             )
         }
+        .onChange(of: viewModel.protectionToEdit) { _, profile in
+            guard let profile else { return }
+            viewModel.protectionToEdit = nil
+            connectionSheetTarget = .protection(profile)
+        }
         .sheet(item: $connectionSheetTarget) { target in
-            // item-based so editing a profile builds a fresh sheet with that
-            // profile's fields, instead of reusing the "new" sheet's empty state
- // (Edit was showing the New form).
+            // Bound to an item so that editing a profile builds a fresh sheet
+            // with its fields. The sheet for a new one kept its empty state.
             ConnectionSheet(
                 profile: target.profile,
- // All three driver families
-                // offer connection types here — the unified `DriverID` enum
-                // is what makes this a plain concatenation instead of a
-                // union type.
+                // One `DriverID` covers the three driver families, so their
+                // lists can be joined.
                 availableDrivers: (DriverRegistry.registered + DataSourceRegistry.registered + KeyValueRegistry.registered)
                     .sorted { $0.rawValue < $1.rawValue },
-                onTest: { config in await viewModel.testConnection(config) },
-                onSave: { profile, secrets in
-                    viewModel.save(profile: profile, secrets: secrets)
-                }
+                onTest: { config, typed in await viewModel.testConnection(config, typed: typed) },
+                onSave: { profile, secrets in await viewModel.saveEdited(profile: profile, secrets: secrets) },
+                tab: target.tab
             )
         }
-        .alert(
-            L("SSH host key changed"),
-            isPresented: Binding(
-                get: { viewModel.hostKeyChange != nil },
-                set: { if !$0 { viewModel.dismissHostKeyChange() } }
-            )
-        ) {
-            Button(L("Cancel"), role: .cancel) { viewModel.dismissHostKeyChange() }
-            Button(L("Trust New Key & Reconnect"), role: .destructive) {
-                guard let reconnect = viewModel.admitTrustChangedHostKey() else { return }
-                Task {
-                    await reconnect()
-                    if viewModel.session != nil { sidebarTab = .objects }
-                }
-            }
-        } message: {
-            if let change = viewModel.hostKeyChange {
-                Text(hostKeyChangeMessage(change))
-            }
-        }
+        .modifier(SSHConnectionAlerts(viewModel: viewModel))
+    }
+
+    private var windowWithAlerts: some View {
+        windowWithSheets
         .alert(L("Save SQL"), isPresented: $showSaveSQL) {
             TextField(L("Name"), text: $saveSQLName)
             Button(L("Save")) {
@@ -382,235 +654,6 @@ public struct WorkspaceView: View {
         } message: {
             Text(viewModel.fileOpenError ?? "")
         }
-        .task {
-            // propose_sql inserts/edits the active query tab, or reuses an
- // open query tab if none is active. create_debug_tab
- // has its own, separate closure below that never reuses.
-            // `title` names a tab this has to CREATE. An existing tab keeps its
-            // own name — `renameOnReuse` is false for propose_sql, because
-            // renaming a tab the user is working in would be wrong, and true for
-            // the callers that pass a title the model chose explicitly.
-            let applyQueryToTab = { (sql: String, title: String?, renameOnReuse: Bool) in
-                let reuseTitle = renameOnReuse ? title : nil
-                switch viewModel.activeTab {
-                case .editor(let document):
-                    document.text = sql
-                    if let reuseTitle, !reuseTitle.isEmpty { document.title = reuseTitle }
-                case .mongoShell(let state):
-                    state.text = sql
-                    if let reuseTitle, !reuseTitle.isEmpty { state.title = reuseTitle }
-                case .qdrantQuery(let state):
-                    state.rawJSON = sql
-                    if let reuseTitle, !reuseTitle.isEmpty { state.title = reuseTitle }
-                case .elasticsearchQuery(let state):
-                    state.rawJSON = sql
-                    if let reuseTitle, !reuseTitle.isEmpty { state.title = reuseTitle }
-                default:
-                    // If a query tab is already open in the workspace, reuse and focus it:
-                    if let existing = viewModel.tabs.compactMap({ tab -> (id: String, apply: (String, String?) -> Void)? in
-                        switch tab {
-                        case .editor(let doc):
-                            return (tab.id, { newText, newTitle in
-                                doc.text = newText
-                                if let t = newTitle, !t.isEmpty { doc.title = t }
-                            })
-                        case .mongoShell(let state):
-                            return (tab.id, { newText, newTitle in
-                                state.text = newText
-                                if let t = newTitle, !t.isEmpty { state.title = t }
-                            })
-                        case .qdrantQuery(let state):
-                            return (tab.id, { newText, newTitle in
-                                state.rawJSON = newText
-                                if let t = newTitle, !t.isEmpty { state.title = t }
-                            })
-                        case .elasticsearchQuery(let state):
-                            return (tab.id, { newText, newTitle in
-                                state.rawJSON = newText
-                                if let t = newTitle, !t.isEmpty { state.title = t }
-                            })
-                        default:
-                            return nil
-                        }
-                    }).first {
-                        viewModel.activeTabID = existing.id
-                        existing.apply(sql, reuseTitle)
-                    } else {
-                        // Otherwise open a single new query tab, matching this
- // connection's native query shape (-adjacent fix:
-                        // Qdrant/Elasticsearch used to fall through to a SQL
-                        // editor tab here, which can't run their queries).
-                        switch viewModel.dataSourceSession?.kind {
-                        case .document: viewModel.newMongoShellTab(text: sql)
-                        case .vector: viewModel.newQdrantQueryTab(rawJSON: sql, title: title)
-                        case .search: viewModel.newElasticsearchQueryTab(rawJSON: sql, title: title)
-                        case nil: viewModel.newEditorTab(text: sql, title: title)
-                        }
-                    }
-                }
-            }
-
-            // The title only takes effect where `applyQueryToTab` has to CREATE a
-            // tab — an already-open tab keeps its own name, since renaming a tab
-            // the user is working in would be wrong. Without it, every tab
- // propose_sql opened landed as "Untitled".
-            aiController.onPropose = { sql, title in
-                applyQueryToTab(sql, title, false)
-            }
-            aiController.createDebugTab = { sql, title in
- // always a fresh
-                // tab — never reuses/overwrites an existing one, unlike
-                // propose_sql/applyQueryToTab above. A debug tab has no
-                // stable identity to match against (not a saved query, not a
-                // table/tool), so any reuse heuristic risks clobbering
-                // unsaved user edits in an already-open tab.
-                switch viewModel.dataSourceSession?.kind {
-                case .document: viewModel.newMongoShellTab(text: sql, title: title)
-                case .vector: viewModel.newQdrantQueryTab(rawJSON: sql, title: title)
-                case .search: viewModel.newElasticsearchQueryTab(rawJSON: sql, title: title)
-                case nil: viewModel.newEditorTab(text: sql, title: title)
-                }
-            }
-            aiController.onRefreshSchema = { viewModel.refreshSchema(harvestReason: .ownDDL) }
-            aiController.readActiveTab = { viewModel.activeTabSnapshot() }
-            aiController.readOpenTabs = { viewModel.openTabsSnapshot() }
-            aiController.activeTabStatements = { which in viewModel.activeEditorStatements(for: which) }
-            aiController.readOnlyRoute = { session in await viewModel.readOnlyRoute(for: session) }
-            aiController.resolveArtifactID = { tabID in viewModel.artifactID(forTab: tabID) }
-            aiController.linkArtifact = { tabID, artifactID in viewModel.setArtifactID(artifactID, forTab: tabID) }
-            aiController.openArtifact = { artifactID in viewModel.openArtifact(id: artifactID) }
-            aiController.openObject = { objectID in viewModel.selectObject(id: objectID) }
-            aiController.openTextInTab = { text in viewModel.newEditorTab(text: text) }
-            aiController.openMermaidInTab = { source in viewModel.openMermaidDiagram(source: source) }
-            aiController.openMermaidTab = { source, title in viewModel.openMermaidDiagram(source: source, title: title) }
-            aiController.mentionCandidates = { query in viewModel.matchingArtifactMentions(query: query) }
-            aiController.uiGraphSnapshot = { viewModel.uiGraphSnapshot() }
- // AI Command Palette NL routing
- // — same registry the ⌘K palette/menu bar use.
-            aiController.uiActionEntries = {
-                CommandPaletteEntries.build(from: menuActions).map {
-                    UIActionEntry(action: $0.action, title: $0.title, isEnabled: $0.isEnabled, perform: $0.perform)
-                }
-            }
-            aiController.previewNewColumn = { table, column in
-                await viewModel.previewNewColumn(table: table, column: column)
-            }
-            aiController.simulateImpact = { await viewModel.simulateImpact($0) }
-            viewModel.schemaEmbeddingAllowed = { aiController.allowsSchemaEmbedding(profileID: $0) }
-            viewModel.makeSchemaEmbeddingTransport = { aiController.makeSchemaEmbeddingTransport() }
-            aiController.onSchemaEmbeddingConsentChange = { viewModel.schemaEmbeddingConsentChanged(profileID: $0) }
-            aiController.maybeGenerateDailyReview = { await viewModel.maybeGenerateDailyReview() }
-            aiController.latestDailyReview = { viewModel.latestDailyReview() }
-            aiController.slowestQueries = { viewModel.slowestQueries(limit: $0) }
- // Persist per-connection AI settings (+ consent).
-            aiController.loadSettings = { profileID in
-                viewModel.loadAISetting(profileID: profileID).map {
-                    let decode = { (json: String) -> Set<String> in
-                        Set((try? JSONDecoder().decode([String].self, from: Data(json.utf8))) ?? [])
-                    }
-                    return AIPanelController.AIConnectionSettings(
-                        enabled: $0.aiEnabled,
-                        allowSampleRows: $0.allowSampleRows,
-                        autoApproveSelects: $0.autoApproveSelects,
-                        consentGiven: $0.consentGiven,
-                        enabledMCPServers: decode($0.enabledMcpServers),
-                        trustedMCPServers: decode($0.trustedMcpServers)
-                    )
-                }
-            }
-            aiController.saveSettings = { profileID, settings in
-                let encode = { (ids: Set<String>) -> String in
-                    (try? JSONEncoder().encode(Array(ids).sorted())).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-                }
-                viewModel.saveAISetting(AIConnectionSetting(
-                    profileID: profileID,
-                    aiEnabled: settings.enabled,
-                    allowSampleRows: settings.allowSampleRows,
-                    autoApproveSelects: settings.autoApproveSelects,
-                    consentGiven: settings.consentGiven,
-                    enabledMcpServers: encode(settings.enabledMCPServers),
-                    trustedMcpServers: encode(settings.trustedMCPServers)
-                ))
-            }
- // Local graph_query tool over the persisted DSG — only when
-            // the license unlocks Intelligence (Q15 tier gate).
-            aiController.makeGraphExecutor = { profileID in
-                license.hasFeature(LicenseFeature.intelligence)
-                    ? viewModel.graphExecutor(profileID: profileID) : nil
-            }
-            syncIntelligenceEntitlement()
- // Apply the persisted data-deletion-warning switch.
-            QueryService.confirmsDataDeletion = warnDataDeletion
-            // Pull a subscription the backend already granted this device (e.g. a
-            // Paddle payment whose post-checkout poll had timed out) so AI unlocks
- // on launch without reopening the license sheet.
-            await license.syncFromBackend()
-            // Unconditional (not gated by refreshWindow like refreshIfNeeded):
- // renews the blob early so a lapsed network keeps AI alive,
-            // and — the reason this must not wait for near-expiry — catches a
-            // revoked key/device promptly instead of only near the blob's own
- // (possibly months-away) natural expiry. A no-op
-            // (silent, license stays as cached) for an unlicensed user (no
-            // token yet) or while offline.
-            await license.refreshNow()
-        }
-        .onChange(of: viewModel.session?.id, initial: true) {
-            bindAI()
-        }
-        .onChange(of: viewModel.dataSourceSession?.id, initial: true) {
-            bindAI()
-        }
-        .onChange(of: viewModel.collections.map(\.name)) {
-            bindAI()
-        }
-        .onChange(of: viewModel.objects.map(\.name)) {
-            bindAI()
-        }
-        .onChange(of: license.status) {
-            // Rebuild after activation so the AI session picks up the new token,
-            // but never disrupt a conversation that is already running.
-            if !aiController.isBuilt { bindAI() }
-            syncIntelligenceEntitlement()
-        }
-        .task {
-            if !WorkspaceViewModel.pendingOpenURLs.isEmpty {
-                let pending = WorkspaceViewModel.pendingOpenURLs
-                WorkspaceViewModel.pendingOpenURLs.removeAll()
-                for url in pending {
-                    do {
-                        _ = try await viewModel.openSQLFile(at: url)
-                    } catch {
-                        viewModel.fileOpenError = error.localizedDescription
-                    }
-                }
-            }
-        }
-        .dropDestination(for: URL.self) { urls, _ in
-            var handled = false
-            for url in urls where url.pathExtension.lowercased() == "sql" {
-                Task {
-                    do {
-                        _ = try await viewModel.openSQLFile(at: url)
-                    } catch {
-                        viewModel.fileOpenError = error.localizedDescription
-                    }
-                }
-                handled = true
-            }
-            return handled
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .berryDBOpenSQLFile)) { note in
-            if let url = note.object as? URL {
-                WorkspaceViewModel.pendingOpenURLs.removeAll(where: { $0 == url })
-                Task {
-                    do {
-                        _ = try await viewModel.openSQLFile(at: url)
-                    } catch {
-                        viewModel.fileOpenError = error.localizedDescription
-                    }
-                }
-            }
-        }
     }
 
     /// The toolbar license badges below read raw `license.status`
@@ -623,8 +666,8 @@ public struct WorkspaceView: View {
 
     /// SQL/script text + tab title for the active tab, when it's a kind that
     /// can be saved as a query (`.editor` or `.mongoShell`) — nil otherwise.
-    /// Shared by "Save SQL" (⌘S) and the naming alert below (Q15: Mongo shell
- /// tabs save the same way SQL editor tabs do, item 2).
+    /// Shared by "Save SQL" (⌘S) and the naming alert below (Mongo shell
+    /// tabs save the same way SQL editor tabs do).
     private var activeQuery: (sql: String, title: String)? {
         switch viewModel.activeTab {
         case .editor(let document): return (document.text, document.title)
@@ -653,35 +696,40 @@ public struct WorkspaceView: View {
         showSaveSQL = true
     }
 
-    private func hostKeyChangeMessage(_ change: WorkspaceViewModel.HostKeyChange) -> String {
-        L("The host key for this server differs from the one you trusted before. Continue only if you expected this — for example, the server was reinstalled. Otherwise the connection may be intercepted.")
-            + "\n\n\(change.host):\(change.port)\n"
-            + L("Trusted:") + " \(change.stored)\n"
-            + L("New:") + " \(change.presented)"
+    /// Opens the panel in the folder the file used to be in, so a file that
+    /// was only renamed is one click away.
+    private func chooseFileAgain(near lastPath: String) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = URL(fileURLWithPath: lastPath).deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await viewModel.applyChosenFile(url) }
     }
 
-    private var canOpenAI: Bool {
-        viewModel.databaseWorkspaceTarget == nil && (viewModel.session != nil || viewModel.dataSourceSession != nil)
-    }
-
-    private var aiWorkspaceHelp: String? {
-        guard viewModel.databaseWorkspaceTarget != nil else { return nil }
-        return L("AI Assistant is available in the saved connection’s main workspace.")
+    /// The folder of the person's OpenSSH configuration, then connects again.
+    private func chooseSSHFolder() {
+        if let problem = SSHConfigAccess.choose() {
+            viewModel.fileOpenError = problem
+        } else if SSHConfigAccess.isAllowed() {
+            Task { await viewModel.applyChosenFile(SSHConfigAccess.folder) }
+        }
     }
 
     private func bindAI() {
-        if viewModel.databaseWorkspaceTarget != nil { showAIPanel = false }
         aiController.bind(
-            session: viewModel.databaseWorkspaceTarget == nil ? viewModel.session : nil,
+            session: viewModel.session,
             dataSourceSession: viewModel.dataSourceSession,
             collections: viewModel.collections,
             catalog: viewModel.catalog,
             objects: viewModel.objects,
-            profileID: viewModel.databaseWorkspaceTarget == nil ? viewModel.activeProfileID : nil
+            profileID: viewModel.activeProfileID,
+            database: viewModel.databaseWorkspaceTarget?.database
         )
     }
 
-    /// Q15: keep the DSG harvest/analyze gate in sync with the license tier.
+    /// Keeps the DSG harvest/analyze gate in sync with the license tier.
     private func syncIntelligenceEntitlement() {
         viewModel.intelligenceEntitled = license.hasFeature(LicenseFeature.intelligence)
     }
@@ -701,7 +749,7 @@ public struct WorkspaceView: View {
                 Image(systemName: "plus.square.on.square")
             }
             .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .help(L("New SQL/Query Tab"))
+            .iconName(L("New SQL/Query Tab"))
 
             Button {
                 viewModel.openTool(.history)
@@ -709,7 +757,7 @@ public struct WorkspaceView: View {
                 Image(systemName: "clock.arrow.circlepath")
             }
             .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .help(L("History"))
+            .iconName(L("History"))
 
             Button {
                 viewModel.openTool(.savedQueries)
@@ -717,7 +765,7 @@ public struct WorkspaceView: View {
                 Image(systemName: "bookmark")
             }
             .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .help(L("Saved Queries"))
+            .iconName(L("Saved Queries"))
 
             if viewModel.session != nil {
                 Button {
@@ -725,7 +773,8 @@ public struct WorkspaceView: View {
                 } label: {
                     Image(systemName: "tablecells.badge.ellipsis")
                 }
-                .help(L("New Table…"))
+                .iconName(L("New Table…"))
+                .startsWrite()
             }
 
             if viewModel.dataSourceSession != nil {
@@ -734,7 +783,8 @@ public struct WorkspaceView: View {
                 } label: {
                     Image(systemName: "folder.badge.plus")
                 }
-                .help(L("New Collection…"))
+                .iconName(L("New Collection…"))
+                .startsWrite()
             }
         }
 
@@ -743,16 +793,21 @@ public struct WorkspaceView: View {
                 showAIPanel.toggle()
             } label: {
                 HStack(spacing: 4) {
+                    // A one-shot effect on toggle. The indefinite
+                    // `.pulse, isActive:` it replaces kept rendering frames
+                    // for as long as the panel stayed open: 17 to 29% of a
+                    // core in an otherwise idle app on macOS 27.2.
                     Image(systemName: "sparkles")
-                        .symbolEffect(.pulse, isActive: showAIPanel)
+                        .symbolEffect(.bounce, value: showAIPanel)
                     Text(L("AI"))
                 }
                 .font(.system(size: 11, weight: .semibold))
             }
             .buttonStyle(.borderedProminent)
             .tint(showAIPanel ? BerryTheme.accent : Color(nsColor: .controlColor))
-            .disabled(!canOpenAI)
-            .help(aiWorkspaceHelp ?? (showAIPanel ? L("Close AI Assistant") : L("AI Assistant")))
+            .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
+            .iconName(showAIPanel ? L("Close AI Assistant") : L("AI Assistant"))
+            .accessibilityAddTraits(showAIPanel ? .isSelected : [])
 
             // Insights / Graph Explorer / Time Machine / Backup: previously
             // menu-bar-only entry points, added here in the AI icon cluster
@@ -766,7 +821,7 @@ public struct WorkspaceView: View {
                     Image(systemName: "lightbulb")
                 }
                 .disabled(viewModel.session == nil)
-                .help(L("Insights"))
+                .iconName(L("Insights"))
 
                 Button {
                     viewModel.openTool(.graphExplorer)
@@ -774,7 +829,7 @@ public struct WorkspaceView: View {
                     Image(systemName: "point.3.connected.trianglepath.dotted")
                 }
                 .disabled(viewModel.session == nil)
-                .help(L("Graph Explorer"))
+                .iconName(L("Graph Explorer"))
 
                 Button {
                     viewModel.openTool(.timeline)
@@ -782,8 +837,9 @@ public struct WorkspaceView: View {
                     Image(systemName: "clock.arrow.2.circlepath")
                 }
                 .disabled(viewModel.session == nil)
-                .help(L("Time Machine"))
+                .iconName(L("Time Machine"))
             }
+            baselineBadge
 
             Button {
                 viewModel.openTool(.backup)
@@ -791,7 +847,7 @@ public struct WorkspaceView: View {
                 Image(systemName: "externaldrive")
             }
             .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .help(L("Backup"))
+            .iconName(L("Backup"))
 
             Button {
                 showLicense = true
@@ -810,34 +866,47 @@ public struct WorkspaceView: View {
 
     /// Everything the menu bar can trigger (WorkspaceCommands reads this via
     /// `.focusedSceneValue`). Rebuilt each render so the gating flags stay live.
-    private var menuActions: WorkspaceMenuActions {
-        WorkspaceMenuActions(
+    var menuActions: WorkspaceMenuActions {
+        // Typed on their own: together with the list below they are more than
+        // the compiler works out in one expression.
+        let newItemQuery: (() -> Void)? = viewModel.hasItemAPI ? { viewModel.newDynamoDBQueryTab() } : nil
+        let showStatements: (() -> Void)? = viewModel.statementListSupported ? { viewModel.openTool(.statements) } : nil
+        let openDatabaseList: (() -> Void)? = viewModel.hasDatabaseList ? { showDatabaseList() } : nil
+        let askAboutScreen: (() -> Void)? = viewModel.hasAskableTab ? { viewModel.askAboutScreen() } : nil
+        let importLegacyData: (() -> Void)? = LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
+        let subject: DiagramSubject? = viewModel.diagramTarget.map(DiagramSubject.table) ?? viewModel.diagramSchema
+        let openDiagram: (() -> Void)? = subject.map { subject in { viewModel.openDiagram(subject) } }
+        return WorkspaceMenuActions(
             hasSession: viewModel.session != nil,
-            // SQL, OR Mongo (not Qdrant — no shell-script "New Query" concept
- // in this plan) — lets Mongo users reach
-            // `newQueryTab()` from the menu/⌘T, not just by double-clicking a
-            // collection in the sidebar.
+            // Any SQL or data-source session: `newQueryTab()` opens the
+            // matching query surface, so document, vector and search
+            // connections reach it from the menu/⌘T, not just by
+            // double-clicking a collection in the sidebar.
             canOpenQueryTab: viewModel.session != nil || viewModel.dataSourceSession != nil,
             // History recording and the saved-queries panel are meaningful for
             // SQL, Mongo, AND Qdrant sessions alike.
             hasAnySession: viewModel.session != nil || viewModel.dataSourceSession != nil,
             hasIntelligence: license.hasFeature(LicenseFeature.intelligence),
-            canImport: !viewModel.importableTables().isEmpty,
+            canImport: viewModel.canImportCSV && !viewModel.isReadOnlySession,
+            canWrite: !viewModel.isReadOnlySession,
             processListSupported: viewModel.processListSupported,
             userManagementSupported: viewModel.userManagementSupported,
             focusedTabIsEditor: viewModel.focusedTabIsEditor,
-            // Run/Save SQL also work on `.mongoShell` tabs (Q15); Format/Toggle
+            // Run also works on `.mongoShell` tabs; Format/Toggle
             // Comment stay editor-only above — Mongo shell has no formatter or
-            // comment-toggler (this plan's Global Constraints).
+            // comment-toggler.
             focusedTabIsQueryable: {
                 switch viewModel.activeTab {
-                case .editor, .mongoShell: return true
+                case .editor, .mongoShell, .dynamoDBQuery: return true
                 default: return false
                 }
             }(),
+            saveCommand: SaveCommand(activeTab: viewModel.activeTab, hasSession: viewModel.session != nil),
             newConnection: { connectionSheetTarget = .new },
+            openSampleDatabase: { openSampleDatabase() },
             openFile: { openFilePanel() },
             newSQLTab: { viewModel.newQueryTab() },
+            newItemQuery: newItemQuery,
             runCurrent: { viewModel.runFocusedEditor() },
             runAll: {
                 // Selection or all, for SQL; Mongo shell/Qdrant have no
@@ -845,56 +914,73 @@ public struct WorkspaceView: View {
                 switch viewModel.activeTab {
                 case .mongoShell(let state):
                     if let dataSourceSession = viewModel.dataSourceSession {
-                        state.run(session: dataSourceSession, applyWrite: { change in
-                            await viewModel.applyDataSourceWriteOutcome(change)
+                        state.run(session: dataSourceSession, applyWrites: { changes in
+                            await viewModel.applyDataSourceWrites(changes)
                         })
                     }
                 case .qdrantQuery(let state):
                     if let dataSourceSession = viewModel.dataSourceSession {
-                        state.run(session: dataSourceSession, applyWrite: { change in
-                            await viewModel.applyDataSourceWriteOutcome(change)
+                        state.run(session: dataSourceSession, applyWrites: { changes in
+                            await viewModel.applyDataSourceWrites(changes)
                         })
                     }
                 case .elasticsearchQuery(let state):
                     if let dataSourceSession = viewModel.dataSourceSession {
-                        state.run(session: dataSourceSession, applyWrite: { change in
-                            await viewModel.applyDataSourceWriteOutcome(change)
+                        state.run(session: dataSourceSession, applyWrites: { changes in
+                            await viewModel.applyDataSourceWrites(changes)
                         })
                     }
+                case .dynamoDBQuery(let state):
+                    if let session = viewModel.session { state.run(on: session) }
                 default:
                     viewModel.runFocusedEditor()
                 }
             },
             format: { viewModel.formatFocusedEditor() },
             toggleComment: { viewModel.toggleCommentFocusedEditor() },
-            saveCurrentSQL: { beginSaveSQL() },
-            splitEditor: { viewModel.splitFocusedGroup() },
-            warnsOnDataDeletion: warnDataDeletion,
-            toggleDeleteWarnings: {
-                warnDataDeletion.toggle()
-                QueryService.confirmsDataDeletion = warnDataDeletion
+            goToLine: { viewModel.goToLineInFocusedEditor() },
+            save: {
+                switch viewModel.activeTab {
+                case .table(let state):
+                    guard let session = viewModel.session else { return }
+                    state.staging.endCellEditing(in: NSApp.keyWindow) { state.openReview(session: session) }
+                case .object(let state): state.saveDefinition()
+                case .chart(let state): state.model.savePicture()
+                default: beginSaveSQL()
+                }
             },
-            showsButtonLabels: showButtonLabels,
-            toggleButtonLabels: { showButtonLabels.toggle() },
+            splitEditor: { viewModel.splitFocusedGroup() },
             showHistory: { viewModel.openTool(.history) },
             showSavedQueries: { viewModel.openTool(.savedQueries) },
             showInsights: { viewModel.openTool(.insights) },
             showGraphExplorer: { viewModel.openTool(.graphExplorer) },
             showTimeline: { viewModel.openTool(.timeline) },
+            compareSchemas: { viewModel.openTool(.compareSchemas) },
+            schemaBaseline: { viewModel.openTool(.schemaBaseline) },
             unlockIntelligence: { showLicense = true },
             newTable: { viewModel.openTool(.newTable) },
             importCSV: { viewModel.openTool(.importCSV) },
             importSQL: { showImportSQLSheet = true },
             showProcesses: { viewModel.openTool(.processes) },
+            showStatements: showStatements,
             showUsers: { viewModel.openTool(.users) },
             refreshSchema: { viewModel.refreshSchema() },
             showAbout: { showAbout = true },
-            disconnect: { viewModel.disconnect() },
-            toggleAI: { if viewModel.databaseWorkspaceTarget == nil { showAIPanel.toggle() } },
+            disconnect: disconnect,
+            toggleAI: { showAIPanel.toggle() },
             backup: { viewModel.openTool(.backup) },
             restoreDump: { showRestoreDumpSheet = true },
             goToTable: { showQuickOpen = true },
-            commandPalette: { showCommandPalette = true }
+            openDatabaseList: openDatabaseList,
+            openDiagram: openDiagram,
+            showDDL: viewModel.showDDL,
+            quickInfo: viewModel.quickInfo,
+            visualizeResult: viewModel.visualizeResult,
+            showTablesAsDiagram: viewModel.showTablesAsDiagram,
+            askAboutScreen: askAboutScreen,
+            printDiagram: viewModel.printDiagram,
+            commandPalette: { showCommandPalette = true },
+            importLegacyData: importLegacyData
         )
     }
 
@@ -907,7 +993,7 @@ public struct WorkspaceView: View {
                     sidebarTab = tab
                 } label: {
                     HStack(spacing: 3) {
-                        Image(systemName: tab.systemImage)
+                        Image(systemName: tab.systemImage).accessibilityHidden(true)
                             .font(.system(size: 10, weight: .medium))
                         Text(tab.title)
                             .font(.system(size: 10.5, weight: sidebarTab == tab ? .semibold : .regular))
@@ -926,6 +1012,7 @@ public struct WorkspaceView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(sidebarTab == tab ? .isSelected : [])
             }
 
             if viewModel.session != nil || viewModel.dataSourceSession != nil {
@@ -973,7 +1060,8 @@ public struct WorkspaceView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help(tab.title)
+                .iconName(tab.title)
+                .accessibilityAddTraits(sidebarTab == tab ? .isSelected : [])
             }
             Spacer()
         }
@@ -1018,6 +1106,9 @@ public struct WorkspaceView: View {
                         .font(.callout)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
+                    Button(L("Open Sample Database")) { openSampleDatabase() }
+                        .disabled(viewModel.isConnecting)
+                        .padding(.horizontal, 12)
                 } else {
                     let firstGroupName = viewModel.connectionGroups.first?.name
                     ForEach(viewModel.connectionGroups, id: \.name) { group in
@@ -1051,7 +1142,7 @@ public struct WorkspaceView: View {
                         objectTypeFilter = filter
                     } label: {
                         HStack(spacing: 3) {
-                            Image(systemName: filter.systemImage)
+                            Image(systemName: filter.systemImage).accessibilityHidden(true)
                                 .font(.system(size: 10))
                             Text(filter.title)
                                 .font(.system(size: 10, weight: objectTypeFilter == filter ? .semibold : .regular))
@@ -1067,6 +1158,7 @@ public struct WorkspaceView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(objectTypeFilter == filter ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 8)
@@ -1074,32 +1166,16 @@ public struct WorkspaceView: View {
         }
     }
 
-    private func registerWorkspaceWindow(_ window: NSWindow?) {
-        viewModel.focusWindow = { [weak window] in
-            guard let window else { return false }
-            window.makeKeyAndOrderFront(nil)
-            return true
-        }
+    private func openDatabase(_ name: String, among databases: [DatabaseInfo]) {
+        guard let target = viewModel.target(for: name, among: databases), !WorkspaceViewModel.focus(on: target) else { return }
+        target.authorizeInitialConnection()
+        openWindow(id: Self.windowID, value: target)
     }
 
-    private func openDatabaseWorkspace(_ database: String) {
-        guard let profileID = viewModel.databaseWorkspaceSourceID else { return }
-        let target = DatabaseWorkspaceTarget(profileID: profileID, database: database)
-        if !WorkspaceViewModel.focusDatabaseWorkspace(target) {
-            target.authorizeInitialConnection()
-            openWindow(id: "workspace", value: target)
-        }
-    }
-
-    private var disconnectedDatabaseTarget: DatabaseWorkspaceTarget? {
-        guard viewModel.session == nil, viewModel.dataSourceSession == nil,
-              viewModel.keyValueSession == nil else { return nil }
-        return databaseTarget
-    }
-
-    private func connectDatabaseWorkspace(_ target: DatabaseWorkspaceTarget) async {
-        await viewModel.connectDatabaseWorkspace(target)
-        if viewModel.session != nil { sidebarTab = .objects }
+    private func showDatabaseList() {
+        columnVisibility = .all
+        sidebarTab = .objects
+        viewModel.showsDatabaseList = true
     }
 
     private var objectList: some View {
@@ -1107,7 +1183,7 @@ public struct WorkspaceView: View {
             if viewModel.session == nil && viewModel.dataSourceSession == nil && viewModel.keyValueSession == nil {
                 VStack(spacing: 12) {
                     Spacer()
-                    Image(systemName: "cylinder.split.1x2")
+                    Image(systemName: "cylinder.split.1x2").accessibilityHidden(true)
                         .font(.system(size: 32))
                         .foregroundStyle(.tertiary)
                     Text(L("No Active Connection"))
@@ -1127,16 +1203,11 @@ public struct WorkspaceView: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    if viewModel.supportsDatabaseWorkspaces,
-                       let sessionID = viewModel.session?.id {
-                        DatabaseWorkspaceMenu(
-                            currentDatabase: viewModel.currentDatabase,
-                            loadDatabases: { try await viewModel.availableDatabases() },
-                            openDatabase: openDatabaseWorkspace
-                        )
-                        .id(sessionID)
-                    }
+                    if viewModel.hasDatabaseList { DatabaseSwitcher(viewModel: viewModel, open: openDatabase) }
                     if viewModel.session != nil {
+                        if let note = viewModel.schemaCheck {
+                            SchemaCheckLine(note: note) { viewModel.openSchemaHistory(at: $0) }
+                        }
                         objectTypeFilterBar
                         if !viewModel.objects.isEmpty {
                             objectFilterField
@@ -1159,6 +1230,11 @@ public struct WorkspaceView: View {
                                                 .padding(.leading, 12)
                                         }
                                     }
+                                }
+                                if !viewModel.savedDiagrams.isEmpty {
+                                    let isExpanded = groupExpanded("__saved_diagrams__")
+                                    sectionHeader(L("Diagrams (\(viewModel.savedDiagrams.count))"), binding: isExpanded)
+                                    if isExpanded.wrappedValue { SavedDiagramRows(viewModel: viewModel) }
                                 }
                             } else if let dataSourceSession = viewModel.dataSourceSession {
                                 dataSourceContent(dataSourceSession)
@@ -1221,6 +1297,7 @@ public struct WorkspaceView: View {
 
         if objectTypeFilter == .all || objectTypeFilter == .table {
             sectionHeader(L("Tables (\(tables.count))"), binding: expanded(.table))
+                .contextMenu { schemaDiagramButton(flat) }
             if expanded(.table).wrappedValue {
                 ForEach(tables) { object in
                     objectRow(object, icon: "tablecells")
@@ -1229,7 +1306,7 @@ public struct WorkspaceView: View {
         }
         if objectTypeFilter == .all || objectTypeFilter == .view {
             if !views.isEmpty || objectTypeFilter == .view {
-                sectionHeader(L("Views (\(views.count))"), binding: expanded(.view), onAdd: { createViewTemplate() })
+                sectionHeader(L("Views (\(views.count))"), binding: expanded(.view), onAdd: creating(.view))
                 if expanded(.view).wrappedValue {
                     ForEach(views) { object in
                         objectRow(object, icon: "rectangle.on.rectangle")
@@ -1239,7 +1316,7 @@ public struct WorkspaceView: View {
         }
         if objectTypeFilter == .all || objectTypeFilter == .function {
             if !functions.isEmpty || objectTypeFilter == .function {
-                sectionHeader(L("Functions (\(functions.count))"), binding: expanded(.function), onAdd: { createFunctionTemplate() })
+                sectionHeader(L("Functions (\(functions.count))"), binding: expanded(.function), onAdd: creating(.function))
                 if expanded(.function).wrappedValue {
                     ForEach(functions) { object in
                         objectRow(object, icon: "function")
@@ -1247,7 +1324,7 @@ public struct WorkspaceView: View {
                 }
             }
             if !procedures.isEmpty || objectTypeFilter == .function {
-                sectionHeader(L("Procedures (\(procedures.count))"), binding: expanded(.procedure), onAdd: { createProcedureTemplate() })
+                sectionHeader(L("Procedures (\(procedures.count))"), binding: expanded(.procedure), onAdd: creating(.procedure))
                 if expanded(.procedure).wrappedValue {
                     ForEach(procedures) { object in
                         objectRow(object, icon: "gearshape.2")
@@ -1257,7 +1334,7 @@ public struct WorkspaceView: View {
         }
         if objectTypeFilter == .all || objectTypeFilter == .trigger {
             if !triggers.isEmpty || objectTypeFilter == .trigger {
-                sectionHeader(L("Triggers (\(triggers.count))"), binding: expanded(.trigger), onAdd: { createTriggerTemplate() })
+                sectionHeader(L("Triggers (\(triggers.count))"), binding: expanded(.trigger), onAdd: creating(.trigger))
                 if expanded(.trigger).wrappedValue {
                     ForEach(triggers) { object in
                         objectRow(object, icon: "bolt")
@@ -1297,12 +1374,7 @@ public struct WorkspaceView: View {
             }
             .font(BerryTheme.Typeface.sidebarRow)
             .padding(.horizontal, 8)
-            if session.isProduction {
-                Label(L("Production"), systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 8)
-            }
+            WindowEnvironmentBadge().padding(.horizontal, 8)
             Text(L("Redis has no table/collection tree — browse and search keys directly in the main panel (Scan)."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -1321,10 +1393,10 @@ public struct WorkspaceView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(.tertiary)
-                    Image(systemName: "folder")
+                    Image(systemName: "folder").accessibilityHidden(true)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     Text(group.name ?? "")
@@ -1337,9 +1409,19 @@ public struct WorkspaceView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? L("Shown") : L("Hidden"))
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
+        .contextMenu { schemaDiagramButton(group) }
+    }
+
+    /// Of all tables under the header, also of those that a filter hides.
+    @ViewBuilder
+    private func schemaDiagramButton(_ group: SchemaTreeGroup) -> some View {
+        if let schema = group.tables.first.flatMap({ viewModel.diagramSchema(of: $0) }) {
+            Button(L("Open Diagram")) { viewModel.openDiagram(schema) }
+        }
     }
 
     private func groupExpanded(_ key: String) -> Binding<Bool> {
@@ -1365,7 +1447,7 @@ public struct WorkspaceView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: binding.wrappedValue ? "chevron.down" : "chevron.right")
+                        Image(systemName: binding.wrappedValue ? "chevron.down" : "chevron.right").accessibilityHidden(true)
                             .font(.system(size: 8, weight: .semibold))
                             .foregroundStyle(.tertiary)
                         Text(title)
@@ -1376,6 +1458,7 @@ public struct WorkspaceView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityValue(binding.wrappedValue ? L("Shown") : L("Hidden"))
             } else {
                 Text(title)
                     .font(BerryTheme.Typeface.sidebarSection)
@@ -1391,7 +1474,7 @@ public struct WorkspaceView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(L("New"))
+                .iconName(L("New"), spoken: L("New: \(title)"))
             }
         }
         .padding(.top, paddingTop)
@@ -1402,22 +1485,7 @@ public struct WorkspaceView: View {
  /// Inline filter over the table/view lists.
     private var objectFilterField: some View {
         HStack(spacing: 5) {
-            Image(systemName: "magnifyingglass")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            TextField(L("Filter tables"), text: $objectSearch)
-                .textFieldStyle(.plain)
-                .font(BerryTheme.Typeface.sidebarRow)
-            if !objectSearch.isEmpty {
-                Button {
-                    objectSearch = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill").font(.caption)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel(L("Clear"))
-            }
+            FilterField(prompt: L("Filter tables"), text: $objectSearch)
             Button {
                 viewModel.refreshSchema()
             } label: {
@@ -1467,7 +1535,7 @@ public struct WorkspaceView: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: isKindExpanded(kind) ? "chevron.down" : "chevron.right")
+                    Image(systemName: isKindExpanded(kind) ? "chevron.down" : "chevron.right").accessibilityHidden(true)
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(.tertiary)
                     Text(title)
@@ -1478,6 +1546,7 @@ public struct WorkspaceView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(isKindExpanded(kind) ? L("Shown") : L("Hidden"))
 
             if let onAdd {
                 Button {
@@ -1488,7 +1557,7 @@ public struct WorkspaceView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(L("New"))
+                .iconName(L("New"), spoken: L("New: \(title)"))
             }
         }
         .padding(.horizontal, 4)
@@ -1519,7 +1588,7 @@ public struct WorkspaceView: View {
         if objectTypeFilter == .all || objectTypeFilter == .view {
             if !views.isEmpty || objectTypeFilter == .view {
                 if hasMultipleKinds && objectTypeFilter == .all {
-                    subgroupHeader(L("Views (\(views.count))"), kind: .view, onAdd: { createViewTemplate() })
+                    subgroupHeader(L("Views (\(views.count))"), kind: .view, onAdd: creating(.view))
                 }
                 if isKindExpanded(.view) || objectTypeFilter == .view {
                     ForEach(views) { object in
@@ -1531,7 +1600,7 @@ public struct WorkspaceView: View {
         if objectTypeFilter == .all || objectTypeFilter == .function {
             if !functions.isEmpty || objectTypeFilter == .function {
                 if hasMultipleKinds && objectTypeFilter == .all {
-                    subgroupHeader(L("Functions (\(functions.count))"), kind: .function, onAdd: { createFunctionTemplate() })
+                    subgroupHeader(L("Functions (\(functions.count))"), kind: .function, onAdd: creating(.function))
                 }
                 if isKindExpanded(.function) || objectTypeFilter == .function {
                     ForEach(functions) { object in
@@ -1541,7 +1610,7 @@ public struct WorkspaceView: View {
             }
             if !procedures.isEmpty || objectTypeFilter == .function {
                 if hasMultipleKinds && objectTypeFilter == .all {
-                    subgroupHeader(L("Procedures (\(procedures.count))"), kind: .procedure, onAdd: { createProcedureTemplate() })
+                    subgroupHeader(L("Procedures (\(procedures.count))"), kind: .procedure, onAdd: creating(.procedure))
                 }
                 if isKindExpanded(.procedure) || objectTypeFilter == .function {
                     ForEach(procedures) { object in
@@ -1553,7 +1622,7 @@ public struct WorkspaceView: View {
         if objectTypeFilter == .all || objectTypeFilter == .trigger {
             if !triggers.isEmpty || objectTypeFilter == .trigger {
                 if hasMultipleKinds && objectTypeFilter == .all {
-                    subgroupHeader(L("Triggers (\(triggers.count))"), kind: .trigger, onAdd: { createTriggerTemplate() })
+                    subgroupHeader(L("Triggers (\(triggers.count))"), kind: .trigger, onAdd: creating(.trigger))
                 }
                 if isKindExpanded(.trigger) || objectTypeFilter == .trigger {
                     ForEach(triggers) { object in
@@ -1656,16 +1725,21 @@ public struct WorkspaceView: View {
     }
 
     private func profileRow(_ profile: ConnectionProfile, group: WorkspaceViewModel.ConnectionGroup, index: Int) -> some View {
-        let isSelected = viewModel.databaseWorkspaceSourceID == profile.id
+        let isSelected = viewModel.activeProfileID == profile.id
         return HStack(spacing: 6) {
-            Image(systemName: profile.driver == .sqlite ? "internaldrive" : "cylinder.split.1x2")
+            Image(systemName: profile.driver == .sqlite ? "internaldrive" : "cylinder.split.1x2").accessibilityHidden(true)
                 .foregroundStyle(isSelected ? .green : .secondary)
                 .font(.system(size: 12))
                 .frame(width: 18)
             Text(profile.name)
                 .font(BerryTheme.Typeface.sidebarRow)
                 .fontWeight(isSelected ? .semibold : .regular)
-            Spacer()
+                .lineLimit(1)
+                .help(profile.name)
+                .accessibilityLabel(profile.environment.map { "\(profile.name), \($0.title)" } ?? profile.name)
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { confirmConnect(to: profile) }
+            Spacer(minLength: 4)
             if viewModel.profilesNeedingSchemaScope.contains(profile.id) {
                 Button {
                     schemaScope = viewModel.schemaScopeModel(profileID: profile.id)
@@ -1678,8 +1752,8 @@ public struct WorkspaceView: View {
                 .help(L("More than 20,000 tables — pick the schemas to index"))
                 .accessibilityLabel(L("More than 20,000 tables — pick the schemas to index"))
             }
-            if profile.envColor == "production" {
-                ProductionBadge()
+            if let label = profile.environment {
+                EnvironmentBadge(label: label).accessibilityHidden(true)
             }
         }
         .padding(.horizontal, 8)
@@ -1702,16 +1776,10 @@ public struct WorkspaceView: View {
             return true
         }
         .onTapGesture(count: 2) {
-            DispatchQueue.main.async {
-                guard viewModel.beginConnect() else { return }
-                Task { await connect(profile) }
-            }
+            DispatchQueue.main.async { confirmConnect(to: profile) }
         }
         .contextMenu {
-            Button(L("Connect")) {
-                guard viewModel.beginConnect() else { return }
-                Task { await connect(profile) }
-            }
+            Button(L("Connect")) { confirmConnect(to: profile) }
             Button(L("Edit…")) {
                 connectionSheetTarget = .edit(profile)
             }
@@ -1737,8 +1805,14 @@ public struct WorkspaceView: View {
                 .accessibilityLabel(L("Move Down"))
             }
             Divider()
-            Button(L("Delete"), role: .destructive) {
-                viewModel.delete(profile: profile)
+            if SampleDatabase.edition(of: profile) != nil {
+                Button(L("Reset Sample…")) {
+                    viewModel.confirmingSampleReset(of: profile)
+                }
+                .disabled(viewModel.isConnecting || viewModel.isResettingSample)
+            }
+            Button(L("Delete…"), role: .destructive) {
+                viewModel.confirmingDeletion(of: profile)
             }
         }
     }
@@ -1746,7 +1820,7 @@ public struct WorkspaceView: View {
     private func objectRow(_ object: SchemaObject, icon: String) -> some View {
         let isSelected = viewModel.selectedObjectIDs.contains(object.id)
         return HStack(spacing: 6) {
-            Image(systemName: icon)
+            Image(systemName: icon).accessibilityHidden(true)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                 .frame(width: 18)
@@ -1782,14 +1856,17 @@ public struct WorkspaceView: View {
             if object.kind.isRelational {
                 Button(L("Open Data")) { viewModel.select(object) }
             }
+            if object.kind == .table, viewModel.hasItemAPI {
+                Button(L("Query Items…")) { viewModel.newDynamoDBQueryTab(table: object.name) }
+            }
+            if object.kind == .table, let session = viewModel.session, WorkspaceViewModel.hasDiagrams(session.config.driver) {
+                Button(L("Open Diagram")) { viewModel.openDiagram(of: object) }
+            }
             if object.kind == .table {
                 Button(L("Edit Table…")) {
-                    Task {
-                        if let design = await viewModel.tableDesign(of: object) {
-                            viewModel.openAlterTable(design)
-                        }
-                    }
+                    Task { await viewModel.editTable(object) }
                 }
+                .startsWrite()
             }
             if object.kind == .view {
                 Button(L("Edit View…")) {
@@ -1816,47 +1893,69 @@ public struct WorkspaceView: View {
                 pasteboard.clearContents()
                 pasteboard.setString(object.qualifiedName, forType: .string)
             }
-            Button(L("Show DDL")) { ddlObject = object }
+            Button(L("Show DDL")) { viewModel.showObject(object, at: .definition) }
             if object.kind.isRelational {
-                Button(L("Quick Info…")) { statsObject = object }
+                Button(L("Quick Info")) { viewModel.showObject(object, at: .overview) }
+                if viewModel.canHaveHistory(object) {
+                    Button(L("Show Changes in Time Machine")) { viewModel.openSchemaHistory(of: object) }
+                }
+                if viewModel.usersSource != nil, viewModel.userManagementSupported {
+                    Button(L("Who Can Reach This?")) { showAccess(to: object) }
+                }
             }
             Divider()
+            ReadOnlyMenuNote()
             if object.kind == .table {
                 Button(L("Truncate Table…"), role: .destructive) {
-                    guard let session = viewModel.session else { return }
-                    let sql = session.dialect.truncateSQL(TableRef(database: object.database, name: object.name))
-                    viewModel.runDestructiveStatements([sql])
+                    viewModel.truncate(object)
                 }
-                Button(L("Drop Table…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP TABLE IF EXISTS \(object.name);"])
-                }
+                .startsWrite()
+                dropButton(L("Drop Table…"), object)
             }
             if object.kind == .view {
-                Button(L("Drop View…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP VIEW IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop View…"), object)
             }
             if object.kind == .function {
-                Button(L("Drop Function…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP FUNCTION IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop Function…"), object)
             }
             if object.kind == .procedure {
-                Button(L("Drop Procedure…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP PROCEDURE IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop Procedure…"), object)
             }
             if object.kind == .trigger {
-                Button(L("Drop Trigger…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP TRIGGER IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop Trigger…"), object)
             }
             if viewModel.selectedObjectIDs.count > 1 {
                 Divider()
                 Button(L("Drop Selected Objects (\(viewModel.selectedObjectIDs.count))…"), role: .destructive) {
                     viewModel.dropSelectedObjects()
                 }
+                .startsWrite()
             }
+        }
+    }
+
+    /// Loaded first: the first load on a connection forgets what was chosen
+    /// on the one before.
+    private func showAccess(to object: SchemaObject) {
+        let users = viewModel.usersModel
+        viewModel.loadUsers(into: users)
+        users.show(.tables)
+        users.select(object.ref)
+        viewModel.openTool(.users)
+    }
+
+    /// The drop item of an object's context menu. An object no statement
+    /// names exactly has it disabled, with the reason as the line below: a
+    /// menu line is always visible, where a tooltip needs a pause over an
+    /// item that looks inactive.
+    @ViewBuilder
+    private func dropButton(_ title: String, _ object: SchemaObject) -> some View {
+        let isAvailable = viewModel.canDrop(object)
+        Button(title, role: .destructive) { viewModel.dropObjects([object]) }
+            .disabled(!isAvailable)
+            .startsWrite()
+        if !isAvailable {
+            Text(DropPlan.unavailableReason(for: object.kind))
         }
     }
 
@@ -1865,7 +1964,7 @@ public struct WorkspaceView: View {
     private func collectionRow(_ ref: CollectionRef, kind: DataSourceKind) -> some View {
         let isSelected = viewModel.selectedObjectIDs.contains(ref.id)
         return HStack(spacing: 6) {
-            Image(systemName: kind == .vector ? "point.3.filled.connected.trianglepath.dotted" : "tray.full")
+            Image(systemName: kind == .vector ? "point.3.filled.connected.trianglepath.dotted" : "tray.full").accessibilityHidden(true)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                 .frame(width: 18)
@@ -1904,6 +2003,7 @@ public struct WorkspaceView: View {
                 pasteboard.setString(ref.name, forType: .string)
             }
             Button(L("Open Collection")) { viewModel.openCollection(ref) }
+            ReadOnlyMenuNote()
             switch viewModel.dataSourceSession?.kind {
             case .vector:
                 // Qdrant has no shell syntax — its actions use the JSON query tab
@@ -1918,11 +2018,14 @@ public struct WorkspaceView: View {
                 // has no separate "drop vs. clear" pair of its own commands.
                 Button(L("Truncate Collection…"), role: .destructive) {
                     Task {
-                        if let error = await viewModel.applyDataSourceWrite(.delete(collection: ref.name, id: .null)) {
+                        if let error = await viewModel.applyDataSourceWrite(
+                            .deleteByFilter(collection: ref.name, filter: .object([]), multi: true)
+                        ) {
                             viewModel.quickActionError = error
                         }
                     }
                 }
+                .startsWrite()
             case .search:
                 // Elasticsearch has no shell syntax either — its actions use
  // the JSON query tab, but unlike
@@ -1931,6 +2034,9 @@ public struct WorkspaceView: View {
                 Button(L("New Elasticsearch Query")) {
                     viewModel.newElasticsearchQueryTab(index: ref.name, title: ref.name)
                 }
+                Button(L("New ES|QL Query")) {
+                    viewModel.newElasticsearchQueryTab(rawJSON: ESQL.query(reading: ref.name), title: ref.name)
+                }
                 Divider()
                 Button(L("Truncate Collection…"), role: .destructive) {
                     Task {
@@ -1941,6 +2047,7 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                .startsWrite()
                 Button(L("Drop Collection…"), role: .destructive) {
                     Task {
                         if let error = await viewModel.applyDataSourceWrite(.dropCollection(collection: ref.name)) {
@@ -1948,14 +2055,16 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                .startsWrite()
                 if viewModel.selectedObjectIDs.count > 1 {
                     Divider()
                     Button(L("Drop Selected Collections (\(viewModel.selectedObjectIDs.count))…"), role: .destructive) {
                         viewModel.dropSelectedObjects()
                     }
+                    .startsWrite()
                 }
             case .document, nil:
-                Button(L("Mongo Shell Query")) { viewModel.newMongoShellTab(text: "db.\(ref.name).find({})", title: ref.name) }
+                Button(L("Mongo Shell Query")) { viewModel.newMongoShellTab(text: "\(MongoShellText.collection(ref.name)).find({})", title: ref.name) }
                 Divider()
                 Button(L("Truncate Collection…"), role: .destructive) {
                     Task {
@@ -1966,6 +2075,7 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                .startsWrite()
                 Button(L("Drop Collection…"), role: .destructive) {
                     Task {
                         if let error = await viewModel.applyDataSourceWrite(.dropCollection(collection: ref.name)) {
@@ -1973,11 +2083,13 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                .startsWrite()
                 if viewModel.selectedObjectIDs.count > 1 {
                     Divider()
                     Button(L("Drop Selected Collections (\(viewModel.selectedObjectIDs.count))…"), role: .destructive) {
                         viewModel.dropSelectedObjects()
                     }
+                    .startsWrite()
                 }
             }
         }
@@ -1994,103 +2106,11 @@ public struct WorkspaceView: View {
         }
     }
 
-    private func createViewTemplate() {
-        let sql = """
-        CREATE VIEW new_view AS
-        SELECT * FROM table_name;
-        """
-        viewModel.newEditorTab(text: sql, title: "new_view.sql")
-    }
-
-    private func createFunctionTemplate() {
-        let driver = viewModel.session?.config.driver
-        let sql: String
-        switch driver {
-        case .postgres:
-            sql = """
-            CREATE OR REPLACE FUNCTION new_function()
-            RETURNS void AS $$
-            BEGIN
-                -- Function logic here
-            END;
-            $$ LANGUAGE plpgsql;
-            """
-        case .mysql:
-            sql = """
-            CREATE FUNCTION `new_function`()
-            RETURNS INT
-            DETERMINISTIC
-            BEGIN
-                RETURN 0;
-            END;
-            """
-        default:
-            sql = """
-            -- Note: SQLite does not support CREATE FUNCTION via DDL.
-            """
-        }
-        viewModel.newEditorTab(text: sql, title: "new_function.sql")
-    }
-
-    private func createProcedureTemplate() {
-        let driver = viewModel.session?.config.driver
-        let sql: String
-        switch driver {
-        case .postgres:
-            sql = """
-            CREATE OR REPLACE PROCEDURE new_procedure()
-            LANGUAGE plpgsql
-            AS $$
-            BEGIN
-                -- Procedure logic here
-            END;
-            $$;
-            """
-        case .mysql:
-            sql = """
-            CREATE PROCEDURE `new_procedure`()
-            BEGIN
-                -- Procedure logic here
-            END;
-            """
-        default:
-            sql = """
-            -- Note: Engine does not support CREATE PROCEDURE via DDL.
-            """
-        }
-        viewModel.newEditorTab(text: sql, title: "new_procedure.sql")
-    }
-
-    private func createTriggerTemplate() {
-        let driver = viewModel.session?.config.driver
-        let sql: String
-        switch driver {
-        case .postgres:
-            sql = """
-            CREATE TRIGGER new_trigger
-            BEFORE INSERT ON table_name
-            FOR EACH ROW
-            EXECUTE FUNCTION trigger_function();
-            """
-        case .mysql:
-            sql = """
-            CREATE TRIGGER `new_trigger`
-            BEFORE INSERT ON `table_name`
-            FOR EACH ROW
-            BEGIN
-                -- Trigger logic here
-            END;
-            """
-        default: // sqlite
-            sql = """
-            CREATE TRIGGER new_trigger
-            AFTER INSERT ON table_name
-            BEGIN
-                -- Trigger logic here
-            END;
-            """
-        }
-        viewModel.newEditorTab(text: sql, title: "new_trigger.sql")
+    /// Opens the statement that creates an object of `kind`; nil where the
+    /// engine has none.
+    private func creating(_ kind: SchemaObjectKind) -> (() -> Void)? {
+        guard let sql = ObjectTemplate.sql(for: kind, driver: viewModel.session?.config.driver) else { return nil }
+        return { viewModel.newEditorTab(text: sql, title: "new_\(kind.rawValue).sql") }
     }
 
     /// Whether connecting the profile opens a SQL session, the only kind whose
@@ -2100,6 +2120,14 @@ public struct WorkspaceView: View {
         case .mongodb, .qdrant, .elasticsearch, .redis: false
         default: true
         }
+    }
+
+    private func disconnect() {
+        viewModel.confirmingUnsavedWork(before: .disconnecting) { viewModel.disconnect() }
+    }
+
+    private func confirmConnect(to profile: ConnectionProfile) {
+        viewModel.confirmingConnect { await connect(profile) }
     }
 
     /// Routes a saved-profile connect to the SQL or NoSQL/vector path by
@@ -2114,10 +2142,21 @@ public struct WorkspaceView: View {
         default:
             await viewModel.connect(profile: profile, alreadyBegun: true)
         }
+        showObjectsIfConnected()
+    }
+
+    private func showObjectsIfConnected() {
         if viewModel.session != nil || viewModel.dataSourceSession != nil || viewModel.keyValueSession != nil {
             DispatchQueue.main.async {
                 sidebarTab = .objects
             }
+        }
+    }
+
+    private func openSampleDatabase() {
+        viewModel.confirmingConnect {
+            await viewModel.openSampleDatabase(alreadyBegun: true)
+            showObjectsIfConnected()
         }
     }
 
@@ -2126,42 +2165,41 @@ public struct WorkspaceView: View {
     private var detail: some View {
         detailContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .tunnelBanner(viewModel.isConnecting ? nil : viewModel.tunnelWatch)
+            .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
+            .safeAreaInset(edge: .top, spacing: 0) { LostDatabaseNotice(viewModel: viewModel, onChoose: showDatabaseList) }
+            .connectionWaitBanner(viewModel.session)
     }
 
     @ViewBuilder
     private var detailContent: some View {
-        if viewModel.isConnecting {
-            ProgressView(L("Connecting…"))
-        } else if let target = disconnectedDatabaseTarget {
-            ContentUnavailableView {
-                Label(target.database, systemImage: "cylinder")
-            } description: {
-                if let error = viewModel.errorMessage { Text(error) }
-            } actions: {
-                Button(L("Connect")) {
-                    Task { await connectDatabaseWorkspace(target) }
-                }
-                .buttonStyle(.borderedProminent)
-            }
+        if !viewModel.isConnecting, viewModel.fileChoiceRequest == nil, let target = viewModel.disconnectedTarget {
+            DatabaseWindowStart(viewModel: viewModel, target: target, onConnect: showObjectsIfConnected)
         } else if let error = viewModel.errorMessage {
-            ContentUnavailableView(
-                L("Connection Error"),
-                systemImage: "exclamationmark.triangle",
-                description: Text(error)
-            )
-        } else if let keyValueSession = viewModel.keyValueSession {
-            // Redis has no tabs/collections — shown directly as the main
- // content, bypassing paneContainer entirely.
-            KeyValueBrowserView(
-                capabilities: keyValueSession.capabilities,
-                initialDatabase: keyValueSession.database,
-                onScan: { pattern, cursor in try await viewModel.scanKeys(pattern: pattern, cursor: cursor) },
-                onGet: { key in try await viewModel.getKeyValue(key) },
-                onTTL: { key in await viewModel.keyTTL(key) },
-                preview: { change in KeyValueCommandPreview.render(change) },
-                onWrite: { change in await viewModel.writeKeyValue(change) },
-                onSelectDatabase: { index in await viewModel.selectKeyValueDatabase(index) }
-            )
+            ContentUnavailableView {
+                Label(L("Connection Error"), systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(error)
+            } actions: {
+                if let request = viewModel.fileChoiceRequest {
+                    if request.isSSHFolder {
+                        Button(L("Choose Folder…"), action: chooseSSHFolder)
+                    } else {
+                        Button(L("Choose File…")) { chooseFileAgain(near: request.lastPath) }
+                    }
+                }
+            }
+        } else if viewModel.isConnecting {
+            VStack(spacing: 12) {
+                ProgressView(viewModel.connectingStatus)
+                Button(L("Cancel"), role: .cancel) { viewModel.cancelConnecting() }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(L("Stop connecting"))
+            }
+        } else if let keyWorkspace = viewModel.keyWorkspace {
+            // Redis has no tabs/collections: shown directly as the main
+            // content, bypassing paneContainer entirely.
+            KeyValueWorkspaceView(workspace: keyWorkspace).id(ObjectIdentifier(keyWorkspace))
         } else if !viewModel.tabs.isEmpty {
             paneContainer
         } else if viewModel.session == nil && viewModel.dataSourceSession == nil {
@@ -2171,13 +2209,18 @@ public struct WorkspaceView: View {
                 description: Text(L("Create a connection (⇧⌘N) or open a SQLite file (⌘O)"))
             )
         } else {
-            ContentUnavailableView(
-                L("Select a table"),
-                systemImage: "tablecells",
-                description: Text(viewModel.dataSourceSession != nil
+            ContentUnavailableView {
+                Label(L("Select a table"), systemImage: "tablecells")
+            } description: {
+                Text(viewModel.dataSourceSession != nil
                     ? L("Pick a collection from the sidebar")
                     : L("Pick a table from the sidebar, or open an SQL tab (⌘T)"))
-            )
+            } actions: {
+                // For the table that is still selected after its tab is closed.
+                if let table = viewModel.diagramTarget {
+                    Button(L("Open Diagram of \(table.name)")) { viewModel.openDiagram(of: table) }
+                }
+            }
         }
     }
 
@@ -2187,8 +2230,15 @@ public struct WorkspaceView: View {
  /// ever hidden behind an extra click. Icon-only with hover tooltips.
     private var actionHeaderBar: some View {
         HStack(spacing: 3) {
+            if let watch = viewModel.tunnelWatch {
+                TunnelMark(
+                    state: watch.state, servers: { watch.tunnel.algorithms }, certificates: { watch.tunnel.certificates }
+                )
+                .padding(.trailing, 4)
+            }
+            WindowEnvironmentBadge(connectionName: viewModel.connectionTitle).padding(.trailing, 4)
             headerButton(L("New SQL Tab"), "plus.square.on.square",
- // SQL, OR Mongo (Q15) — mirrors
+                         // Enabled for any SQL or data-source session, mirroring
                          // `canOpenQueryTab` in `menuActions` above so this header
                          // button stays consistent with the menu-bar entry point.
                          enabled: viewModel.session != nil || viewModel.dataSourceSession != nil) { viewModel.newQueryTab() }
@@ -2209,11 +2259,14 @@ public struct WorkspaceView: View {
             headerButton(L("New Table…"), "tablecells.badge.ellipsis",
                          enabled: viewModel.session != nil,
                          isActive: isToolActive(.newTable)) { viewModel.openTool(.newTable) }
+                .startsWrite()
             headerButton(L("New Collection…"), "folder.badge.plus",
                          enabled: viewModel.dataSourceSession != nil) { showNewCollectionSheet = true }
+                .startsWrite()
             headerButton(L("Import CSV…"), "square.and.arrow.down",
-                         enabled: !viewModel.importableTables().isEmpty,
+                         enabled: viewModel.canImportCSV,
                          isActive: isToolActive(.importCSV)) { viewModel.openTool(.importCSV) }
+                .startsWrite()
  // Backup manager (feature/04) opens as a tab: a list of
             // this connection's backups with New Backup / Restore. SQL → .sql dump;
             // Mongo/Qdrant → bundle.
@@ -2222,8 +2275,13 @@ public struct WorkspaceView: View {
                          isActive: isToolActive(.backup)) { viewModel.openTool(.backup) }
             if viewModel.processListSupported {
                 headerButton(L("Processes"), "cpu",
-                             enabled: viewModel.session != nil,
+                             enabled: true,
                              isActive: isToolActive(.processes)) { viewModel.openTool(.processes) }
+            }
+            if viewModel.statementListSupported {
+                headerButton(L("Costly Statements"), "stopwatch",
+                             enabled: viewModel.session != nil,
+                             isActive: isToolActive(.statements)) { viewModel.openTool(.statements) }
             }
             if viewModel.userManagementSupported || viewModel.userManagementInfoMessage != nil {
                 headerButton(L("Users"), "person.2",
@@ -2246,9 +2304,10 @@ public struct WorkspaceView: View {
             } else {
                 headerButton(L("Unlock Intelligence…"), "lock", enabled: true) { showLicense = true }
             }
+            baselineBadge
             headerButton(L("Disconnect"), "bolt.slash",
                          enabled: viewModel.session != nil || viewModel.dataSourceSession != nil
-                             || viewModel.keyValueSession != nil) { viewModel.disconnect() }
+                             || viewModel.keyValueSession != nil, action: disconnect)
 
             // AI Assistant button sits on its own at the far right — independent
             // block separated by dividers so it's visually distinct from the
@@ -2258,8 +2317,8 @@ public struct WorkspaceView: View {
             headerDivider
 
             headerButton(L("AI Assistant"), "sparkles",
-                         enabled: canOpenAI,
-                         isActive: showAIPanel, help: aiWorkspaceHelp) { showAIPanel.toggle() }
+                         enabled: viewModel.session != nil || viewModel.dataSourceSession != nil,
+                         isActive: showAIPanel) { showAIPanel.toggle() }
 
             headerDivider
             Button {
@@ -2274,8 +2333,8 @@ public struct WorkspaceView: View {
             }
             .buttonStyle(.borderless)
             .tint(isAppleIntelligenceLicenseActive ? .green : license.status.tint)
-            .help(L("License"))
-            .accessibilityLabel(L("License"))
+            .help(LicenseWording.sheetButtonLabel())
+            .accessibilityLabel(LicenseWording.sheetButtonLabel())
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -2291,7 +2350,6 @@ public struct WorkspaceView: View {
         _ systemImage: String,
         enabled: Bool,
         isActive: Bool = false,
-        help: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -2300,8 +2358,8 @@ public struct WorkspaceView: View {
         .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
         .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels, isActive: isActive))
         .disabled(!enabled)
-        .help(help ?? title)
-        .accessibilityLabel(title)
+        .iconName(title)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     /// Whether `kind`'s tab is the focused group's active tab — the header
@@ -2313,7 +2371,7 @@ public struct WorkspaceView: View {
  /// The split grid (VS Code-style): rows stack vertically, each row
     /// is a horizontal strip of panes. "Split right" adds a column; "split down"
     /// adds a row. Drag a tab onto another pane to move it there.
-    private var paneContainer: some View {
+    var paneContainer: some View {
  // Custom resizable split: drag a divider to resize, double-
         // click it to collapse; the hairline turns macOS-blue on hover. Rows
         // stack vertically; each row splits into columns horizontally.
@@ -2329,13 +2387,16 @@ public struct WorkspaceView: View {
     }
 
     private func pane(_ group: EditorGroup) -> some View {
+        @Bindable var viewModel = viewModel
         let isFocused = group.id == viewModel.focusedGroupID && viewModel.groups.count > 1
         return GeometryReader { geo in
             VStack(spacing: 0) {
                 tabStrip(group)
                 Divider()
                 tabContent(viewModel.tab(for: group.activeTabID ?? ""), groupID: group.id)
+                    .environment(\.isInFocusedPane, isFocused || viewModel.groups.count < 2)
             }
+            .background(PaneKeyboard(pane: group.id, focusedPane: $viewModel.focusedGroupID))
             // A slim accent line marks the focused pane when more than one is open.
             .overlay(alignment: .top) {
                 Rectangle()
@@ -2343,7 +2404,7 @@ public struct WorkspaceView: View {
                     .frame(height: 2)
                     .opacity(isFocused ? 1 : 0)
             }
-            // Highlight the pane while a tab is dragged over it (D2). isTargeted
+            // Highlight the pane while a tab is dragged over it. isTargeted
             // reliably clears — a DropDelegate can get swallowed by the editor.
             .overlay {
                 if dropTargetGroup == group.id {
@@ -2358,15 +2419,10 @@ public struct WorkspaceView: View {
             .simultaneousGesture(TapGesture().onEnded {
                 viewModel.focusedGroupID = group.id
             })
-            // Drop a tab: near an edge splits a new pane off that side, the
- // middle moves it into this pane (D2). A wide center
-            // keeps ordinary moves reliable; only the outer 18% is a split edge.
-            // Dropping a tab on a pane MOVES it there — always. Deriving a split
-            // edge from the drop point proved unreliable across coordinate spaces
-            // and kept hijacking ordinary moves; splitting is on the Split
- // Right/Down buttons instead.
-            // The drop location is pane-local (verified). Near an edge splits a
-            // new pane off that side; the wide center moves the tab here (D2).
+            // Drop a tab: the drop location is pane-local (verified), and
+            // `dropZone(for:in:)` maps it to an edge, which splits a new pane
+            // off that side, or to the center, which moves the tab into this
+            // pane.
             .dropDestination(for: String.self) { items, location in
                 dropTargetGroup = nil
                 guard let payload = items.first else { return false }
@@ -2382,8 +2438,9 @@ public struct WorkspaceView: View {
 
     /// Which edge (or the center) of a pane a pane-local drop point falls in.
     /// The tab-strip band at the top ALWAYS means "move here" — dropping onto
- /// another pane's tabs must never split. Below that, a wide
- /// center moves and only the outer 12% is a split edge (D2).
+    /// another pane's tabs must never split. Below that, a wide center moves
+    /// and only the outer 12% is a split edge, so ordinary moves stay
+    /// reliable.
     static func dropZone(for point: CGPoint, in size: CGSize) -> WorkspaceViewModel.DropZone {
         if point.y < 44 { return .center } // tab strip + margin
         let x = min(max(point.x / max(size.width, 1), 0), 1)
@@ -2457,13 +2514,15 @@ public struct WorkspaceView: View {
     private func tabChip(_ tab: WorkspaceTab, group: EditorGroup) -> some View {
         let isActive = group.activeTabID == tab.id
         return HStack(alignment: .center, spacing: 4) {
-            Image(systemName: tab.systemImage)
+            Image(systemName: tab.systemImage).accessibilityHidden(true)
                 .font(.caption)
             Text(tab.title)
                 .font(.callout)
                 .lineLimit(1)
+                .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { viewModel.focusTab(tab.id, inGroup: group.id) }
             Button {
-                closeTabWithConfirmation([tab]) {
+                viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs) {
                     viewModel.closeTab(id: tab.id, inGroup: group.id)
                 }
             } label: {
@@ -2475,8 +2534,7 @@ public struct WorkspaceView: View {
             .buttonStyle(.plain)
             .hoverHighlight(cornerRadius: 4)
             .opacity(isActive ? 0.85 : 0.45)
-            .help(L("Close Tab"))
-            .accessibilityLabel(L("Close Tab"))
+            .iconName(L("Close Tab"), spoken: L("Close tab \(tab.title)"))
         }
         .frame(height: 24)
         .padding(.leading, 9)
@@ -2491,62 +2549,34 @@ public struct WorkspaceView: View {
         .contentShape(Rectangle())
         .onTapGesture { viewModel.focusTab(tab.id, inGroup: group.id) }
         .contextMenu {
- // D1 — a tab can live in its own window; tools stay in
-            // the main window (singleton chrome).
+            // A tab can live in its own window; tools stay in the main
+            // window (singleton chrome).
             if case .tool = tab {} else {
                 Button(L("Move to New Window")) {
-                    let target = viewModel.detachTab(tab.id)
-                    openWindow(id: "detached-tab", value: target)
+                    let window = viewModel.detachTab(tab.id)
+                    openWindow(id: "detached-tab", value: viewModel.detachedTarget(window))
                 }
                 Divider()
             }
             Button(L("Close Tab")) {
-                closeTabWithConfirmation([tab]) {
+                viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs) {
                     viewModel.closeTab(id: tab.id, inGroup: group.id)
                 }
             }
             Button(L("Close Other Tabs")) {
                 let otherTabs = viewModel.tabs.filter { $0.id != tab.id }
-                closeTabWithConfirmation(otherTabs) {
+                viewModel.confirmingUnsavedWork(in: otherTabs, before: .closingTabs) {
                     viewModel.closeOtherTabs(except: tab.id)
                 }
             }
             Button(L("Close All Tabs")) {
-                closeTabWithConfirmation(viewModel.tabs) {
+                viewModel.confirmingUnsavedWork(in: viewModel.tabs, before: .closingTabs) {
                     viewModel.closeAllTabs()
                 }
             }
         }
         // Drag a tab to another pane to move it there (VS Code).
         .draggable("\(group.id)::\(tab.id)")
-    }
-
-    private func closeTabWithConfirmation(_ targetTabs: [WorkspaceTab], action: @escaping () -> Void) {
-        let unsavedCount = targetTabs.filter { viewModel.hasUnsavedChanges($0) }.count
-        guard unsavedCount > 0 else {
-            action()
-            return
-        }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = String(localized: "Unsaved Changes", bundle: berryModuleBundle)
-        alert.informativeText = String(
-            localized: "There are \(unsavedCount) tab(s) with unsaved changes. Are you sure you want to close them?",
-            bundle: berryModuleBundle
-        )
-        alert.addButton(withTitle: String(localized: "Close Anyway", bundle: berryModuleBundle))
-        alert.addButton(withTitle: String(localized: "Cancel", bundle: berryModuleBundle))
-        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
-            alert.beginSheetModal(for: window) { response in
-                if response == .alertFirstButtonReturn {
-                    action()
-                }
-            }
-        } else {
-            if alert.runModal() == .alertFirstButtonReturn {
-                action()
-            }
-        }
     }
 
     @ViewBuilder
@@ -2557,92 +2587,96 @@ public struct WorkspaceView: View {
             TableTabView(
                 state: state,
                 session: viewModel.session,
-                isProduction: viewModel.isProductionSession,
-                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value) }
+                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                references: { viewModel.referenceSource(of: $0, in: state.object) },
+                confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
+                onOpenDiagram: { viewModel.openDiagram(of: state.object) }
             )
+            // Each table and collection has a grid of its own. In one that
+            // tabs share, the selection and the text typed into a cell go to
+            // the rows of the next tab. The editors do share theirs, which
+            // keeps the caret and what it is given apart by document.
+            .id(ObjectIdentifier(state))
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .editor(let document):
             EditorTabView(
                 document: document,
                 session: viewModel.session,
-                isProduction: viewModel.isProductionSession,
                 objects: viewModel.objects,
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
-                onFocus: { viewModel.focusedGroupID = groupID },
+                planRouter: viewModel.planRouter,
+                confirmReread: { viewModel.confirmingReread(of: .editor(document), then: $0) },
                 onPersist: { viewModel.persistEditor(document) },
                 onRefreshSchema: { viewModel.refreshSchema(harvestReason: .ownDDL) },
+                onShowTables: viewModel.canShowTables ? { viewModel.showTables(of: document) } : nil,
+                listedDatabase: viewModel.listedDatabase,
+                onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
                 availableProfiles: viewModel.profiles,
-                onAttachProfile: { profile in Task { await viewModel.connect(profile: profile) } },
-                onSaveQueryReplay: { sql, durationMS in await viewModel.saveQueryReplay(sql: sql, durationMS: durationMS) }
+                onAttachProfile: { profile in
+                    viewModel.confirmingConnect { await viewModel.connect(profile: profile, alreadyBegun: true) }
+                },
+                onSaveQueryReplay: { sql, durationMS, origin, rowLimit, database, note in
+                    await viewModel.saveQueryReplay(
+                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note
+                    )
+                },
+                onVisualize: { viewModel.openChart(of: $0, in: document) },
+                planLibrary: viewModel.planLibrary
             )
         case .tool(let kind):
             toolTabView(kind, groupID: groupID)
-        case .alterTable(let original):
- // ALTER designer as a tab: prefilled from the live
-            // table, preview shows the diff, apply runs the single SQL path.
-            TableDesignerSheet(
-                preview: { edited in
-                    viewModel.alterStatements(original: original, edited: edited)
-                },
-                onApply: { edited in
-                    await viewModel.applyAlteration(original: original, edited: edited)
-                },
-                onClose: {
-                    viewModel.closeTab(id: "alter:\(original.database ?? "").\(original.name)", inGroup: groupID)
-                },
-                editingExisting: original,
-                alterWarnings: { edited in
-                    viewModel.alterWarnings(original: original, edited: edited)
-                },
-                migrationPreview: { edited in
-                    await viewModel.migrationPreview(editing: edited)
-                },
-                tableNames: viewModel.relationalTableNames,
-                columnsProvider: { await viewModel.columns(ofTableNamed: $0) },
-                driver: viewModel.session?.config.driver ?? .sqlite,
-                availableSchemas: viewModel.availableSchemas
-            )
+        case .alterTable(let draft):
+            AlterTableTabView(viewModel: viewModel, draft: draft, onClose: {
+                viewModel.closeTab(id: WorkspaceTab.alterTable(draft).id, inGroup: groupID)
+            })
         case .collection(let state):
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
-                onWrite: { change in await viewModel.applyDataSourceWrite(change) }
+                onWrite: { changes, prompter in await viewModel.applyCollectionWrites(changes, presenter: prompter) },
+                onFindSimilar: { viewModel.findSimilar(to: $0, by: $1, in: $2) },
+                onOpenQuery: { viewModel.newQueryTab(text: $0, title: state.ref.name) }
             )
+            .id(ObjectIdentifier(state))
         case .mongoShell(let state):
             MongoShellTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) },
-                onRefreshSchema: { viewModel.refreshSchema() },
-                onFocus: { viewModel.focusedGroupID = groupID }
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
+                onRefreshSchema: { viewModel.refreshSchema() }
             )
         case .qdrantQuery(let state):
             QdrantQueryTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) },
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },
                 onSave: { viewModel.saveActiveQdrantQuery() },
-                onFocus: { viewModel.focusedGroupID = groupID }
+                onFindSimilar: { viewModel.findSimilar(to: $0, by: $1, in: $2) }
             )
         case .elasticsearchQuery(let state):
             ElasticsearchQueryTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) },
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },
-                onSave: { viewModel.saveActiveElasticsearchQuery() },
-                onFocus: { viewModel.focusedGroupID = groupID }
+                onSave: { viewModel.saveActiveElasticsearchQuery() }
             )
+        case .dynamoDBQuery(let state):
+            DynamoDBQueryTabView(state: state, session: viewModel.session, tables: viewModel.itemTables)
+                .id(ObjectIdentifier(state))
+        case .diagram(let state):
+            WorkspaceDiagramTab(viewModel: viewModel, state: state)
+        case .object(let state):
+            WorkspaceObjectTab(viewModel: viewModel, state: state).id(ObjectIdentifier(state))
+        case .chart(let state):
+            ChartTabView(state: state).id(ObjectIdentifier(state))
         case .mermaidDiagram(let state):
-            MermaidTabView(source: state.source)
+            MermaidTabView(source: state.source, title: state.title)
         case nil:
             EmptyView()
         }
@@ -2662,6 +2696,14 @@ public struct WorkspaceView: View {
                 onLoadMore: { viewModel.loadMoreHistory() },
                 onInsert: { sql in viewModel.openQueryFromHistory(sql) },
                 onClear: { viewModel.clearHistory() },
+                focus: viewModel.historyFocus,
+                onShowNewest: { viewModel.showNewestHistory() },
+                onShowChange: viewModel.linksSchemaChanges ? { await viewModel.openSchemaChange(madeBy: $0) } : nil,
+                database: viewModel.activeProfileID == nil ? nil : viewModel.shownDatabaseName,
+                listsUnknown: viewModel.listedHistory?.includesUnknown == true,
+                showsAll: Binding(get: { viewModel.showsAllHistory }, set: { viewModel.showsAllHistory = $0 }),
+                clearing: viewModel.historyClearing,
+                clearsNothing: viewModel.clearsNoHistory,
                 onClose: close
             )
         case .savedQueries:
@@ -2688,50 +2730,63 @@ public struct WorkspaceView: View {
                 onClose: close
             )
         case .newTable:
-            TableDesignerSheet(
-                preview: { design in viewModel.designPreview(design) },
-                onApply: { design in await viewModel.applyTableDesign(design) },
-                onClose: close,
-                tableNames: viewModel.relationalTableNames,
-                columnsProvider: { await viewModel.columns(ofTableNamed: $0) },
-                driver: viewModel.session?.config.driver ?? .sqlite,
-                availableSchemas: viewModel.availableSchemas
-            )
+            if let draft = viewModel.newTableDraft {
+                AlterTableTabView(viewModel: viewModel, draft: draft, tool: .tool(.newTable), onClose: close)
+            }
         case .importCSV:
-            ImportCSVSheet(
-                tables: viewModel.importableTables(),
-                loadColumns: { object in await viewModel.columns(of: object) },
-                onImport: { records, table, mapping, batchSize in
-                    await viewModel.runImport(
-                        records: records, into: table, mapping: mapping, batchSize: batchSize
-                    )
-                },
-                onClose: close
-            )
+            if let model = viewModel.csvImport {
+                let creation: ((TableDesign) -> String)? = viewModel.canCreateTables ? { viewModel.creationText(of: $0) } : nil
+                ImportCSVSheet(
+                    model: model,
+                    tables: viewModel.importableTables(),
+                    loadTarget: { await viewModel.importTarget(of: $0) },
+                    schemas: viewModel.availableSchemas,
+                    creation: creation,
+                    onImport: { viewModel.startCSVImport() },
+                    onRemove: { table in Task { await viewModel.removeTableLeftByImport(table) } },
+                    onClose: close
+                )
+                .openTransactionBanner(
+                    viewModel.transaction, session: viewModel.session, changesSchema: model.newTable != nil
+                )
+            }
         case .processes:
-            ProcessListView(
-                buffer: processBuffer,
-                onReload: { viewModel.loadProcessList(into: processBuffer) },
-                onKill: { pid in await viewModel.killSession(id: pid) },
-                onClose: close
-            )
+            if let model = viewModel.processes {
+                ProcessListView(model: model, onClose: close)
+            }
+        case .statements:
+            if let model = viewModel.statements, let session = viewModel.session {
+                StatementListView(
+                    model: model, driver: session.config.driver, onOpen: { viewModel.openServerStatement($0) }, onClose: close
+                )
+            }
         case .users:
             if viewModel.session != nil, viewModel.userManagementSupported {
                 UserManagementView(
-                    buffer: usersBuffer,
+                    session: viewModel.session,
+                    model: viewModel.usersModel,
                     driver: viewModel.session?.config.driver ?? .sqlite,
-                    onReload: { viewModel.loadUsers(into: usersBuffer) },
-                    onDrop: { username, host in await viewModel.dropUser(username: username, host: host) },
+                    grantOptions: viewModel.userGrantOptions,
+                    tables: viewModel.tablesWithPrivileges,
+                    onReload: { viewModel.loadUsers(into: viewModel.usersModel) },
+                    onDrop: { account in await viewModel.dropAccount(account, in: viewModel.usersModel.listing) },
+                    passwordChange: { account, listing in viewModel.passwordChange(of: account, in: listing) },
+                    accessChange: { account, listing in viewModel.accessChange(of: account, in: listing) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
+                    designRejection: { design in viewModel.userDesignRejection(design) },
                     onCreate: { design in await viewModel.applyUserDesign(design) },
                     onClose: close
                 )
+                .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
             } else if viewModel.dataSourceSession != nil, viewModel.userManagementSupported {
                 DataSourceUserManagementView(
                     onLoad: { try await viewModel.loadDataSourceUsers() },
                     onDrop: { username in await viewModel.dropDataSourceUser(username: username) },
-                    preview: { username, password, roles in
-                        DataSourceUserCommandPreview.render(username: username, password: password, roles: roles)
+                    passwordChange: { username in viewModel.dataSourcePasswordChange(of: username) },
+                    preview: { username, roles in
+                        DataSourceUserCommandPreview.render(
+                            username: username, roles: roles, scope: viewModel.dataSourceSession?.connection.accountScope
+                        )
                     },
                     onCreate: { username, password, roles in
                         await viewModel.createDataSourceUser(username: username, password: password, roles: roles)
@@ -2745,35 +2800,87 @@ public struct WorkspaceView: View {
             BackupManagerView(viewModel: viewModel, onClose: close)
         case .insights:
             InsightPanelView(
+                schema: schemaPanel,
                 load: { await viewModel.analyzeInsights() },
                 dailyReview: { viewModel.latestDailyReview() },
-                onReveal: { viewModel.revealObject(named: $0) },
+                onReveal: { viewModel.reveal($0) },
+                onShow: { viewModel.toolScreens.insights = $0 },
                 onOpenSQL: { viewModel.newEditorTab(text: $0) },
                 onApply: { viewModel.recordInsightApplied($0) },
                 onDismissInsight: { viewModel.recordInsightDismissed($0) },
+                target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
                 onClose: close
             )
             .onAppear { viewModel.openGraphView() }
             .onDisappear { viewModel.closeGraphView() }
+            .task { await viewModel.reloadSchemaStatus() }
         case .graphExplorer:
             GraphExplorerView(
-                graphChangedAt: viewModel.graphChangedAt,
-                tables: { await viewModel.harvestedTableNames() },
-                overview: { await viewModel.graphOverview($0) },
-                simulateImpact: { await viewModel.simulateImpact($0) },
-                onReveal: { viewModel.revealObject(named: $0) },
+                schema: schemaPanel, rulesRevision: viewModel.rulesRevision,
+                objects: { await viewModel.graphObjects() },
+                overview: { await viewModel.graphOverview(of: $0) },
+                simulateImpact: { await viewModel.simulateImpact(ofNode: $0) },
+                rules: { await viewModel.storedRules(ofNode: $0) },
+                readsRules: viewModel.session?.readsTableRules == true,
+                revealable: { viewModel.listedObjects(among: $0) },
+                onReveal: { viewModel.revealObject($0) },
+                onShow: { viewModel.toolScreens.graph = $0 },
+                target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
                 onClose: close
             )
             .onAppear { viewModel.openGraphView() }
             .onDisappear { viewModel.closeGraphView() }
+            .task { await viewModel.reloadSchemaStatus() }
+        case .compareSchemas:
+            if let model = viewModel.schemaCompare {
+                SchemaCompareView(model: model, onClose: close)
+            }
+        case .schemaBaseline:
+            if let model = viewModel.schemaBaselineScreen {
+                SchemaBaselineView(model: model, onClose: close)
+            }
         case .timeline:
             TimeMachineView(
-                graphChangedAt: viewModel.graphChangedAt,
-                marks: { await viewModel.timelineSnapshots() },
-                changes: { await viewModel.timelineChanges(from: $0, to: $1) },
-                onReveal: { viewModel.revealObject(named: $0) },
+                schema: schemaPanel,
+                start: viewModel.timelineStart,
+                object: Binding(get: { viewModel.timelineObject }, set: { viewModel.timelineObject = $0 }),
+                marks: { try await viewModel.timelineSnapshots(of: $0) },
+                entries: { try await viewModel.timelineEntries(of: $0, only: $1, from: $2) },
+                reveal: { changed in viewModel.listedObject(changed).map { object in { viewModel.select(object) } } },
+                recorded: { try await viewModel.recordedObjects() },
+                origins: { await viewModel.schemaChangeOrigins(of: $0, after: $1) },
+                historyClears: viewModel.historyClears,
+                showStatement: { viewModel.openHistory(at: $0) },
+                onShow: { viewModel.toolScreens.history = $0 },
+                target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
+                drifts: viewModel.schemaDrifts, unchecked: viewModel.pinnedSchema?.check?.unchecked,
+                openBaseline: { viewModel.openTool(.schemaBaseline) },
                 onClose: close
             )
+            .task { await viewModel.reloadSchemaStatus() }
+        }
+    }
+
+    /// Beside the button of the schema history, also without one.
+    @ViewBuilder private var baselineBadge: some View {
+        if viewModel.session != nil {
+            if viewModel.isBaselineUnreadable {
+                SchemaBaselineBadge(check: nil) { viewModel.openTool(.schemaBaseline) }
+            } else if let check = viewModel.pinnedSchema?.check, SchemaBaselineBadge.isShown(check) {
+                SchemaBaselineBadge(check: check) { viewModel.openTool(.schemaBaseline) }
+            }
+        }
+    }
+
+    /// What Graph Explorer, Time Machine and Insights say about the stored
+    /// schema they work from.
+    private var schemaPanel: StoredSchemaPanel {
+        StoredSchemaPanel(status: viewModel.schemaStatus) { action in
+            switch action {
+            case .read: Task { await viewModel.harvestGraphNow() }
+            case .chooseSchemas: schemaScope = viewModel.schemaProfileID.flatMap(viewModel.schemaScopeModel)
+            case .deleteCopy: Task { await viewModel.deleteStoredSchema() }
+            }
         }
     }
 
@@ -2797,8 +2904,7 @@ public struct WorkspaceView: View {
                     }
                 }
             } else {
-                guard viewModel.beginConnect() else { return }
-                Task { await viewModel.openSQLiteFile(at: url, alreadyBegun: true) }
+                viewModel.confirmingConnect { await viewModel.openSQLiteFile(at: url, alreadyBegun: true) }
             }
         }
     }
@@ -2809,18 +2915,108 @@ public struct WorkspaceView: View {
 private enum ConnectionSheetTarget: Identifiable {
     case new
     case edit(ConnectionProfile)
+    /// The same editor on the tab with the protection of the connection.
+    case protection(ConnectionProfile)
 
     var id: String {
         switch self {
         case .new: return "new"
-        case .edit(let profile): return profile.id.uuidString
+        case .edit(let profile), .protection(let profile): return profile.id.uuidString
         }
+    }
+
+    var tab: ConnectionSheet.ConfigTab {
+        if case .protection = self { return .advanced }
+        return .general
     }
 
     var profile: ConnectionProfile? {
         switch self {
         case .new: return nil
-        case .edit(let profile): return profile
+        case .edit(let profile), .protection(let profile): return profile
         }
+    }
+}
+
+/// The questions about the SSH tunnel: a new or a changed host key, a
+/// password or passphrase, and an outdated algorithm a server needs.
+/// They are kept out of `WorkspaceView.body` so the compiler type-checks them
+/// as a separate expression.
+private struct SSHConnectionAlerts: ViewModifier {
+    let viewModel: WorkspaceViewModel
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: Binding(
+                get: { viewModel.hostKeyQuestion },
+                set: { if $0 == nil { viewModel.dismissHostKeyQuestion() } }
+            )) { question in
+                SSHHostKeySheet(question: question, connection: viewModel.askedConnectionName) {
+                    guard let profile = viewModel.admitHostKey(question) else { return }
+                    viewModel.continueSSH(profile)
+                }
+            }
+            .sheet(item: Binding(
+                get: { viewModel.sshSecretQuestion },
+                set: { if $0 == nil { viewModel.dismissSSHSecretQuestion() } }
+            )) { question in
+                SSHSecretSheet(question: question) { secret in
+                    guard let profile = viewModel.answer(question, with: secret) else { return }
+                    viewModel.continueSSH(profile)
+                }
+            }
+            .alert(
+                viewModel.legacyAlgorithmRequest?.title ?? L("Allow an Outdated Algorithm?"),
+                isPresented: Binding(
+                    get: { viewModel.legacyAlgorithmRequest != nil },
+                    set: { if !$0 { viewModel.dismissLegacyAlgorithmRequest() } }
+                )
+            ) {
+                Button(L("Cancel"), role: .cancel) { viewModel.dismissLegacyAlgorithmRequest() }
+                Button(L("Allow & Reconnect")) {
+                    guard let profile = viewModel.admitLegacyAlgorithms() else { return }
+                    viewModel.continueSSH(profile)
+                }
+            } message: {
+                if let request = viewModel.legacyAlgorithmRequest {
+                    Text(request.message)
+                }
+            }
+    }
+}
+
+#if APP_STORE
+/// Keeps the window's license in step with App Store purchases settled
+/// outside the License sheet.
+private struct AppStorePurchaseSync: ViewModifier {
+    let license: LicenseManager
+    @ObservedObject private var purchases = AppStorePurchases.shared
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: purchases.creditCount) {
+                // The shared controller has refreshed and stored the license
+                // after a credit, which can land with the License sheet closed
+                // (the launch sweep, an approved Ask to Buy). The manager this
+                // window shares with the AI panel reads the stored copy, so one
+                // credit makes one network refresh however many windows are open.
+                license.reloadInstalled()
+            }
+            .onChange(of: license.status) {
+                // A purchase kept while signed out is redeemed once signed in.
+                Task { await purchases.redeemUnfinished() }
+            }
+    }
+}
+#endif
+
+private extension View {
+    /// Keeps a column of the window as high as the window. A split view asks
+    /// a column how low it can get at a width of zero, where a text that may
+    /// not be cut has a line for each letter: one sentence asked for more
+    /// than 800 points. The split view got them, in the middle of a lower
+    /// window, with its top under the toolbar and its bottom out of sight.
+    func fitsColumnHeight() -> some View {
+        frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
     }
 }

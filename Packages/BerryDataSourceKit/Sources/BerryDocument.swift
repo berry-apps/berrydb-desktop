@@ -20,21 +20,25 @@ public indirect enum BerryDocument: Sendable, Hashable {
     case vector([Float])
     case array([BerryDocument])
     /// Ordered key/value pairs — preserves field order for display, unlike
- /// `[String: BerryDocument]`.
+    /// `[String: BerryDocument]`.
     case object([(String, BerryDocument)])
+    /// A MongoDB value of a type that has no case above.
+    case bson(BSONValue)
 
     public static func == (lhs: BerryDocument, rhs: BerryDocument) -> Bool {
         switch (lhs, rhs) {
         case (.null, .null): return true
         case let (.bool(a), .bool(b)): return a == b
         case let (.int(a), .int(b)): return a == b
-        case let (.double(a), .double(b)): return a == b
+        // Two documents that both hold NaN are the same document.
+        case let (.double(a), .double(b)): return a == b || (a.isNaN && b.isNaN)
         case let (.string(a), .string(b)): return a == b
         case let (.binary(a), .binary(b)): return a == b
         case let (.objectID(a), .objectID(b)): return a == b
         case let (.date(a), .date(b)): return a == b
         case let (.vector(a), .vector(b)): return a == b
         case let (.array(a), .array(b)): return a == b
+        case let (.bson(a), .bson(b)): return a == b
         case let (.object(a), .object(b)):
             return a.count == b.count && zip(a, b).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
         default: return false
@@ -46,7 +50,7 @@ public indirect enum BerryDocument: Sendable, Hashable {
         case .null: hasher.combine(0)
         case .bool(let v): hasher.combine(1); hasher.combine(v)
         case .int(let v): hasher.combine(2); hasher.combine(v)
-        case .double(let v): hasher.combine(3); hasher.combine(v)
+        case .double(let v): hasher.combine(3); hasher.combine(v.isNaN ? .nan : v)
         case .string(let v): hasher.combine(4); hasher.combine(v)
         case .binary(let v): hasher.combine(5); hasher.combine(v)
         case .objectID(let v): hasher.combine(6); hasher.combine(v)
@@ -56,6 +60,7 @@ public indirect enum BerryDocument: Sendable, Hashable {
         case .object(let v):
             hasher.combine(10)
             for (k, val) in v { hasher.combine(k); hasher.combine(val) }
+        case .bson(let v): hasher.combine(11); hasher.combine(v)
         }
     }
 
@@ -65,14 +70,30 @@ public indirect enum BerryDocument: Sendable, Hashable {
         guard case .object(let fields) = self else { return nil }
         return fields.first { $0.0 == field }?.1
     }
+
+    /// The fields of `.object`; empty for every other case.
+    public var fields: [(String, BerryDocument)] {
+        if case .object(let fields) = self { fields } else { [] }
+    }
+
+    /// An `_id` for a new MongoDB document: the time in seconds and eight
+    /// random bytes. The format has five random bytes that stay the same for
+    /// a process and a counter in their place
+    /// (https://www.mongodb.com/docs/manual/reference/bson-types/#objectid),
+    /// which tell apart ids made in one second just as well.
+    public static func newObjectID() -> BerryDocument {
+        let seconds = UInt32(truncatingIfNeeded: Int64(Date().timeIntervalSince1970))
+        let bytes = withUnsafeBytes(of: seconds.bigEndian, Array.init) + (0..<8).map { _ in UInt8.random(in: 0...255) }
+        return .objectID(bytes.map { String(format: "%02x", $0) }.joined())
+    }
 }
 
 extension BerryDocument {
     /// Plain-JSON round-trip (no Mongo/Qdrant extensions) — the common case
     /// for Qdrant payloads and REST bodies. Extended types (`.objectID`,
-    /// `.vector`, `.binary`, `.date`) degrade to their JSON-safe representation;
-    /// drivers needing exact BSON fidelity build `BerryDocument` directly from
-    /// the wire format instead of going through this initializer.
+    /// `.vector`, `.binary`, `.date`, `.bson`) degrade to their JSON-safe
+    /// representation and fields lose their order; `ExtendedJSON` is the text
+    /// form that keeps both.
     public init(jsonObject: Any) {
         switch jsonObject {
         case is NSNull:
@@ -115,6 +136,8 @@ extension BerryDocument {
         case .binary(let v): return v.base64EncodedString()
         case .objectID(let v): return v
         case .date(let v): return ISO8601DateFormatter().string(from: v)
+        case .bson(.int64(let v)): return v
+        case .bson(let v): return v.displayText
         case .vector(let v): return v.map { Double($0) }
         case .array(let v): return v.map(\.jsonObject)
         // Not uniqueKeysWithValues: `.object` deliberately tolerates

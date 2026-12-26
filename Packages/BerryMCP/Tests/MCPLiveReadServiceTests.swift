@@ -5,6 +5,8 @@ import Foundation
 import Synchronization
 import Testing
 
+@testable import BerryTunnel
+
 @Suite("MCP live read service")
 struct MCPLiveReadServiceTests {
     @Test func aReadReturnsColumnsAndRowsAsArrays() async throws {
@@ -109,6 +111,33 @@ struct MCPLiveReadServiceTests {
         #expect(redacted.redactedColumns == ["email"])
     }
 
+    /// The text of a long binary value ends after 64 bytes, and a value no
+    /// driver decodes is only named. The reader is told how many cells of the
+    /// rows it got are not whole, a redacted one aside.
+    @Test func shortenedCellsAreCounted() async throws {
+        let events: [ResultEvent] = [
+            .columns(["photo", "shape", "id"].map { ColumnMeta(name: $0, declaredType: "") }),
+            .rows([
+                [.bytes(Data(count: 65)), .unknown(raw: Data([1]), typeName: "point"), .int(1)],
+                [.bytes(Data(count: 64)), .null, .int(2)],
+            ]),
+        ]
+        let sql = "SELECT photo, shape, id FROM users"
+        let result = try await Harness(connection: ScriptedReadConnection(events: events)).read(sql)
+        #expect(result.truncatedCells == 2)
+        #expect(result.truncated)
+
+        let first = try await Harness(connection: ScriptedReadConnection(events: events), redactedColumns: ["photo"])
+            .read(sql)
+        #expect(first.truncatedCells == 1)
+
+        let whole = try await Harness(connection: ScriptedReadConnection(events: [
+            .columns([ColumnMeta(name: "photo", declaredType: "")]), .rows([[.bytes(Data(count: 64))]]),
+        ])).read("SELECT photo FROM users")
+        #expect(whole.truncatedCells == 0)
+        #expect(!whole.truncated)
+    }
+
     @Test func aProductionProfileGetsTheProductionLimits() async throws {
         let wide = String(repeating: "x", count: 10_000)
         let connection = ScriptedReadConnection(events: [
@@ -130,23 +159,23 @@ struct MCPLiveReadServiceTests {
     @Test func aConnectionThatNeverOpensTimesOut() async throws {
         let gate = AsyncGate()
         let harness = Harness(openBudget: .milliseconds(200), open: { await gate.wait() })
-        let clock = ContinuousClock()
-        let started = clock.now
-        let error = await harness.failure("SELECT 1")
-        let waited = clock.now - started
+        // No time is taken, and the guards only catch a hang: the budget's
+        // timer and every step after it wait for a thread of Swift's
+        // cooperative pool. That pool has been starved for 40-55 s in the
+        // combined CI test process, and there this 200 ms budget was observed
+        // to end the read after 8 s, 29 s, 58 s and 61.2 s, the last past the
+        // 60 s guard other tests use. Without the open budget the
+        // 30 s request limit would apply, and that limit reports a different
+        // error, so the equality checks are what show the open budget fired.
+        let error = await harness.failure("SELECT 1", guardedFor: .seconds(300))
         // The statement never ran, so the text names the connection, not the
         // query: an agent must not shorten its SQL to fix a network problem.
         #expect(error == .openTimedOut(seconds: 1))
         #expect(error?.description == "BerryDB could not open a connection to this database within 1 seconds.")
-        // Without the open budget the 30 s request limit would apply. A fully
-        // loaded parallel run of the whole suite has delayed this 200 ms
-        // deadline by 8 s, so the bound only separates the two; the reported
-        // seconds above show which limit fired.
-        #expect(waited < .seconds(25))
         // The abandoned request still closes what it opens once the open returns.
         await gate.open()
         let tracker = harness.tracker
-        try await withDeadline(.seconds(60)) { await tracker.waitForCloses(1) }
+        try await withDeadline(.seconds(300)) { await tracker.waitForCloses(1) }
     }
 
     @Test func aDriverErrorIsOneSanitizedLine() async throws {
@@ -157,6 +186,13 @@ struct MCPLiveReadServiceTests {
         let error = await Harness(connection: failing).failure("SELECT a FROM x")
         #expect(error == .queryFailed("relation \"x\" does not exist"))
         #expect(error?.description == "The database refused the query: relation \"x\" does not exist")
+
+        var fields = ServerErrorFields()
+        fields.detail = "Key (email)=(ann@example.com) already exists."
+        let detailed = ScriptedReadConnection(
+            events: [], ending: .fail(.queryFailed(message: "duplicate key", code: nil, fields: fields))
+        )
+        #expect(await Harness(connection: detailed).failure("SELECT a FROM x") == .queryFailed("duplicate key"))
 
         let verbose = ScriptedReadConnection(
             events: [],
@@ -185,6 +221,45 @@ struct MCPLiveReadServiceTests {
             throw DriverError.queryFailed(message: "password authentication failed for user \"alice\" on db.internal.example", code: nil)
         })
         #expect(await rejected.failure("SELECT 1") == .connectionFailed)
+    }
+
+    /// Nobody is there to agree to a new SSH server, so the agent is told how
+    /// the user does; the server is not named.
+    @Test func anSSHServerNobodyAgreedToSaysHowToApproveIt() async throws {
+        let unknown = Harness(open: {
+            throw DriverError.sshHostKeyUnknown(
+                host: "bastion.internal.example", port: 22, keyType: "ED25519", fingerprint: "SHA256:x", listed: nil)
+        })
+        let error = await unknown.failure("SELECT 1")
+        #expect(error == .sshServerNotTrusted)
+        #expect(error?.description.contains("BerryDB window") == true)
+        #expect(error?.description.contains("internal") == false)
+    }
+
+    /// An agent cannot answer a question for a password, so it is told what
+    /// the user can do; no server is named.
+    @Test func anSSHPasswordNobodyCanTypeSaysWhatIsMissing() async throws {
+        func failure(_ withheld: SSHSecretNeeded.WithheldPassword?) async -> MCPLiveReadError? {
+            let harness = Harness(open: {
+                throw SSHSecretNeeded(
+                    kind: .password, wasWrong: false, server: "ops@bastion.internal.example:22",
+                    message: "SSH: bastion.internal.example", withheldPassword: withheld)
+            })
+            return await harness.failure("SELECT 1")
+        }
+        let missing = await failure(nil)
+        #expect(missing == .sshSecretNeeded)
+        let elsewhere = await failure(.savedFor("ops@old.internal.example:22"))
+        #expect(elsewhere == .sshPasswordForAnotherServer)
+        let unknown = await failure(.savedForUnknownServer)
+        #expect(unknown == .sshPasswordForAnotherServer)
+        // One text for both, so it does not say that the password is for
+        // another server.
+        #expect(unknown?.description.contains("no SSH password that is known to be for the server") == true)
+        for error in [missing, elsewhere] {
+            #expect(error?.description.contains("editing the connection in BerryDB") == true)
+            #expect(error?.description.contains("internal") == false)
+        }
     }
 
     /// Once the session is open, a connection the driver reports as lost
@@ -481,17 +556,26 @@ struct MCPLiveReadConcurrencyTests {
     @Test func aReadStillWaitingAtTheOpenBudgetFailsNamingTheCap() async throws {
         let gate = AsyncGate()
         let connection = heldConnection(gate)
-        let harness = Harness(connection: connection)
+        // Timers that are never fired: the four held reads keep their slots
+        // however long they take to open.
+        let harness = Harness(connection: connection, sleep: ManualTimers().sleep)
         let held = try await holdFourReads(harness, on: connection)
-        // Shares the coordinator and the slots; only its open budget is short.
+        // Shares the coordinator and the slots; only its open budget is
+        // short, and it expires once the read waits for a slot.
+        let timers = ManualTimers()
         let impatient = MCPLiveReadService(
-            coordinator: harness.coordinator, openBudget: .seconds(3), slots: harness.slots
+            coordinator: harness.coordinator, openBudget: .seconds(3), slots: harness.slots, sleep: timers.sleep
         )
-        let error = try await refusal(harness.request("SELECT n FROM numbers"), by: impatient)
+        let request = harness.request("SELECT n FROM numbers")
+        let read = Task { try await refusal(request, by: impatient) }
+        let slots = harness.slots
+        try await eventually { await slots.waiting == 1 }
+        try await eventually { timers.pending == 1 }
+        timers.fireAll()
+        let error = try await read.value
         #expect(error == .tooManyConcurrentReads(limit: 4))
         #expect(error?.description == "BerryDB is already running 4 live reads for this session; try again when one finishes.")
         // The expired request left the queue without taking a slot or opening anything.
-        let slots = harness.slots
         try await eventually { await slots.waiting == 0 }
         #expect(await slots.inUse == 4)
         #expect(await harness.tracker.factoryCalls == 4)
@@ -545,8 +629,10 @@ struct MCPLiveReadConcurrencyTests {
     /// connection opens nothing more and says why.
     @Test func anOpenHangingPastTheBudgetGivesUpItsSlotAndHoldsBackItsConnection() async throws {
         let gate = AsyncGate()
-        let hung = Harness(openBudget: .seconds(3), open: { await gate.wait() })
-        #expect(await hung.failure("SELECT 1") == .openTimedOut(seconds: 3))
+        let timers = ManualTimers()
+        let hung = Harness(openBudget: .seconds(3), sleep: timers.sleep, open: { await gate.wait() })
+        let first = try await expireWhileOpening(hung, timers: timers)
+        #expect(first == .openTimedOut(seconds: 3))
         let slots = hung.slots
         try await eventually { await slots.inUse == 0 }
 
@@ -598,12 +684,13 @@ struct MCPLiveReadConcurrencyTests {
         let opens = OpenCounter()
         let harness = Harness(open: { if await opens.next() == 1 { await gate.wait() } })
         let clock = ServiceClock()
+        let timers = ManualTimers()
         let service = MCPLiveReadService(
             coordinator: harness.coordinator, openBudget: .seconds(3),
-            slots: MCPLiveReadSlots(capacity: 4, now: { clock.now })
+            slots: MCPLiveReadSlots(capacity: 4, now: { clock.now }), sleep: timers.sleep
         )
         let request = harness.request("SELECT 1")
-        let first = await refusal(of: request, by: service)
+        let first = try await expireWhileOpening(request, by: service, tracker: harness.tracker, timers: timers)
         #expect(first == .openTimedOut(seconds: 3))
         guard case .openStillPending? = await refusal(of: request, by: service) else {
             Issue.record("expected the held-back refusal")
@@ -623,23 +710,35 @@ struct MCPLiveReadConcurrencyTests {
     /// Opens hanging on one connection must not hold every slot: reads of
     /// another connection would then wait out their budget for as long as
     /// those opens hang.
+    ///
+    /// The open budget expires when the test fires the timers, once all four
+    /// opens are in flight. On real time, a loaded CI runner could spend the
+    /// whole budget before a read reached its open; that read then opened
+    /// nothing, and the five closes this test waits for never came.
     @Test func opensHangingOnOneConnectionLeaveTheSlotsToAnother() async throws {
         let gate = AsyncGate()
-        let pair = TwoConnections(hungOpen: gate, openBudget: .seconds(3))
+        let timers = ManualTimers()
+        let pair = TwoConnections(hungOpen: gate, openBudget: .seconds(3), sleep: timers.sleep)
         let service = pair.service
         let hungRequest = pair.request(on: pair.hungID)
         let hung = (0..<4).map { _ in Task { try await service.run(hungRequest) } }
+        let tracker = pair.tracker
+        try await withDeadline(.seconds(60)) { await tracker.waitForFactoryCalls(4) }
+        try await eventually { timers.pending == 4 }
+        let slots = pair.slots
+        #expect(await slots.inUse == 4)
+
+        timers.fireAll()
         for task in hung {
             #expect(try await withDeadline(.seconds(60)) { await outcome(of: task) } == "\(MCPLiveReadError.openTimedOut(seconds: 3))")
         }
-        let slots = pair.slots
         try await eventually { await slots.inUse == 0 }
+        #expect(await slots.pendingOpens(of: pair.hungID) == 4)
 
         let healthyRequest = pair.request(on: pair.healthyID)
         _ = try await withDeadline(.seconds(60)) { try await service.run(healthyRequest) }
 
         await gate.open()
-        let tracker = pair.tracker
         try await withDeadline(.seconds(60)) { await tracker.waitForCloses(5) }
         #expect(await slots.inUse == 0)
     }
@@ -653,9 +752,15 @@ struct MCPLiveReadConcurrencyTests {
         let connection = heldConnection(gate)
         let fifthOpen = AsyncGate()
         let opens = OpenCounter()
-        // The slot must reach the fifth read before its budget runs out;
-        // five seconds leaves a loaded runner time for the handover.
-        let harness = Harness(connection: connection, openBudget: .seconds(5), open: {
+        // The slot must reach the fifth read before its budget runs out:
+        // with five seconds, a full run on a 3-vCPU CI runner spent the
+        // whole budget before the test saw the read waiting. The four held
+        // reads stay in their statements until the budget has run out, and
+        // a live read's statement may take 30 s (`MCPResultLimits.liveRead`),
+        // so the budget stays well under that. The test lasts as long as the
+        // budget, since the fifth open never returns.
+        let budget = Duration.seconds(15)
+        let harness = Harness(connection: connection, openBudget: budget, open: {
             if await opens.next() == 5 { await fifthOpen.wait() }
         })
         let held = try await holdFourReads(harness, on: connection)
@@ -666,7 +771,7 @@ struct MCPLiveReadConcurrencyTests {
         try await eventually { await slots.waiting == 1 }
 
         await gate.letOneThrough()
-        #expect(try await withDeadline(.seconds(60)) { await outcome(of: fifth) } == "\(MCPLiveReadError.tooManyConcurrentReads(limit: 4))")
+        #expect(try await withDeadline(budget + .seconds(60)) { await outcome(of: fifth) } == "\(MCPLiveReadError.tooManyConcurrentReads(limit: 4))")
         // Five opens: the fifth read got the slot and ran out of its budget
         // while opening, not while it waited.
         #expect(await harness.tracker.factoryCalls == 5)
@@ -774,6 +879,80 @@ private final class ServiceClock: Sendable {
     }
 }
 
+/// Runs one read of `harness`, whose open never returns, and expires its
+/// open budget once the open is in flight; returns the read's refusal.
+private func expireWhileOpening(_ harness: Harness, timers: ManualTimers) async throws -> MCPLiveReadError? {
+    try await expireWhileOpening(harness.request("SELECT 1"), by: harness.service, tracker: harness.tracker, timers: timers)
+}
+
+/// Runs `request`, whose open never returns, and expires its open budget
+/// once the open is in flight, so the read always reaches its open first;
+/// returns the read's refusal.
+private func expireWhileOpening(
+    _ request: MCPLiveReadRequest, by service: MCPLiveReadService, tracker: Tracker, timers: ManualTimers
+) async throws -> MCPLiveReadError? {
+    let opensBefore = await tracker.factoryCalls
+    let read = Task { try await refusal(request, by: service) }
+    try await withDeadline(.seconds(60)) { await tracker.waitForFactoryCalls(opensBefore + 1) }
+    try await eventually { timers.pending == 1 }
+    timers.fireAll()
+    return try await read.value
+}
+
+/// Stands in for the timers of a request's deadline: a sleep returns only
+/// when the test fires it, and throws when its task is cancelled, as
+/// `Task.sleep` does.
+private final class ManualTimers: Sendable {
+    private struct State {
+        var sleepers: [UUID: CheckedContinuation<Void, Error>] = [:]
+        /// Sleeps cancelled before they were registered.
+        var cancelled: Set<UUID> = []
+    }
+
+    private let state = Mutex(State())
+
+    /// Sleeps registered and not yet fired or cancelled.
+    var pending: Int { state.withLock { $0.sleepers.count } }
+
+    var sleep: MCPRequestDeadline.Sleep {
+        { [self] _ in try await wait() }
+    }
+
+    /// Ends every registered sleep, as if its duration had passed.
+    func fireAll() {
+        let fired = state.withLock { state in
+            let fired = Array(state.sleepers.values)
+            state.sleepers.removeAll()
+            return fired
+        }
+        for continuation in fired { continuation.resume() }
+    }
+
+    private func wait() async throws {
+        let id = UUID()
+        defer { state.withLock { _ = $0.cancelled.remove(id) } }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let cancelledFirst = state.withLock { state in
+                    guard state.cancelled.remove(id) == nil else { return true }
+                    state.sleepers[id] = continuation
+                    return false
+                }
+                if cancelledFirst { continuation.resume(throwing: CancellationError()) }
+            }
+        } onCancel: {
+            let sleeper = state.withLock { state -> CheckedContinuation<Void, Error>? in
+                guard let sleeper = state.sleepers.removeValue(forKey: id) else {
+                    state.cancelled.insert(id)
+                    return nil
+                }
+                return sleeper
+            }
+            sleeper?.resume(throwing: CancellationError())
+        }
+    }
+}
+
 /// The refusal `service` gave `request`, or nil when it returned or threw
 /// anything else; bounded so a regression fails instead of hanging.
 private func refusal(of request: MCPLiveReadRequest, by service: MCPLiveReadService) async -> MCPLiveReadError? {
@@ -800,7 +979,10 @@ private struct TwoConnections {
 
     var slots: MCPLiveReadSlots { service.slots }
 
-    init(hungOpen gate: AsyncGate, openBudget: Duration) {
+    init(
+        hungOpen gate: AsyncGate, openBudget: Duration,
+        sleep: @escaping MCPRequestDeadline.Sleep = MCPRequestDeadline.realTime
+    ) {
         let hung = UUID()
         let healthy = UUID()
         let tracker = Tracker()
@@ -825,7 +1007,10 @@ private struct TwoConnections {
         hungID = hung
         healthyID = healthy
         self.tracker = tracker
-        service = MCPLiveReadService(coordinator: coordinator, openBudget: openBudget)
+        service = MCPLiveReadService(
+            coordinator: coordinator, openBudget: openBudget,
+            slots: MCPLiveReadSlots(capacity: MCPLiveReadService.maximumConcurrentReads), sleep: sleep
+        )
     }
 
     func request(on profileID: UUID) -> MCPLiveReadRequest {
@@ -853,6 +1038,7 @@ private struct Harness {
         sessionCarriesProfile: Bool = true,
         resolver: (@Sendable (UUID) -> MCPProjectResolver)? = nil,
         openBudget: Duration = .seconds(15),
+        sleep: @escaping MCPRequestDeadline.Sleep = MCPRequestDeadline.realTime,
         open: @escaping @Sendable () async throws -> Void = {}
     ) {
         let id = UUID()
@@ -880,7 +1066,10 @@ private struct Harness {
         profileID = id
         self.tracker = tracker
         self.coordinator = coordinator
-        service = MCPLiveReadService(coordinator: coordinator, openBudget: openBudget)
+        service = MCPLiveReadService(
+            coordinator: coordinator, openBudget: openBudget,
+            slots: MCPLiveReadSlots(capacity: MCPLiveReadService.maximumConcurrentReads), sleep: sleep
+        )
     }
 
     func request(
@@ -889,18 +1078,22 @@ private struct Harness {
         MCPLiveReadRequest(profileID: profileID, dialect: dialect, sql: sql, parameters: parameters, rowLimit: rowLimit)
     }
 
+    /// `guardedFor` only ends a read that hangs.
     func read(
-        _ sql: String, parameters: [SQLParameter] = [], rowLimit: Int? = nil, dialect: MCPSQLDialect = .sqlite
+        _ sql: String, parameters: [SQLParameter] = [], rowLimit: Int? = nil, dialect: MCPSQLDialect = .sqlite,
+        guardedFor guardLimit: Duration = .seconds(60)
     ) async throws -> MCPLiveReadResult {
         let service = self.service
         let request = self.request(sql, parameters: parameters, rowLimit: rowLimit, dialect: dialect)
-        return try await withDeadline(.seconds(60)) { try await service.run(request) }
+        return try await withDeadline(guardLimit) { try await service.run(request) }
     }
 
     /// The service's refusal; records an issue when it returned or threw anything else.
-    func failure(_ sql: String, dialect: MCPSQLDialect = .sqlite) async -> MCPLiveReadError? {
+    func failure(
+        _ sql: String, dialect: MCPSQLDialect = .sqlite, guardedFor guardLimit: Duration = .seconds(60)
+    ) async -> MCPLiveReadError? {
         do {
-            let result = try await read(sql, dialect: dialect)
+            let result = try await read(sql, dialect: dialect, guardedFor: guardLimit)
             Issue.record("expected a refusal, got \(result)")
         } catch let error as MCPLiveReadError {
             return error

@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 
 /// The single point of Keychain access in the app.
@@ -12,6 +13,22 @@ public enum KeychainService {
         /// Elasticsearch API-key auth mode — a real second secret shape, not
         /// another `password`-reuse hack like Qdrant's API key.
         case elasticsearchAPIKey = "esapikey"
+        /// The passwords and key passphrases of all the profile's SSH jump
+        /// hosts, in one item, so deleting or duplicating the profile,
+        /// which go through every kind, cover them.
+        case sshJumpHosts = "sshjump"
+    }
+
+    private static let log = Logger(subsystem: "dev.berrydb", category: "keychain")
+
+    /// Logs a failed Keychain call with its status. Only the status and the
+    /// service name (private) are logged, never the secret.
+    private static func logFailure(_ operation: String, service: String, error: Error) {
+        if let error = error as? KeychainBackendError {
+            log.error("Keychain \(operation, privacy: .public) of \(service, privacy: .private) failed, status \(error.status, privacy: .public)")
+        } else {
+            log.error("Keychain \(operation, privacy: .public) of \(service, privacy: .private) failed with a non-keychain error")
+        }
     }
 
     static func service(_ kind: SecretKind, _ profileID: UUID) -> String {
@@ -39,32 +56,22 @@ public enum KeychainService {
         kind: SecretKind = .database,
         profileID: UUID
     ) -> String? {
+        // `readData` has already logged the failure.
         guard let data = try? readData(service: service(kind, profileID)) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    /// Stores raw bytes under `service` (and `account`, when given) with the
-    /// attributes every BerryDB secret uses. `account` is nil for every
-    /// existing password item; only the MCP access key sets it.
+    /// Stores raw bytes under `service` (and `account`, when given). `account`
+    /// is nil for every existing password item; only the MCP keys set it.
     @discardableResult
     static func saveData(_ data: Data, service: String, account: String? = nil) -> Bool {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-        ]
-        if let account { query[kSecAttrAccount as String] = account }
-        let attributes: [String: Any] = [kSecValueData as String: data]
-
-        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if updateStatus == errSecItemNotFound {
-            var addQuery = query
-            addQuery[kSecValueData as String] = data
-            // Accessible after first unlock: reconnect-on-wake works without
-            // prompting, but secrets stay protected before first unlock.
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+        do {
+            try MigratingKeychain.standard.write(data, to: KeychainItem(service: service, account: account))
+            return true
+        } catch {
+            logFailure("save", service: service, error: error)
+            return false
         }
-        return updateStatus == errSecSuccess
     }
 
     /// Reads raw bytes stored under `service` (and `account`, when given).
@@ -72,35 +79,29 @@ public enum KeychainService {
     /// `ReadFailure`, so a caller can tell "nothing stored yet" apart from
     /// "the Keychain refused to answer".
     static func readData(service: String, account: String? = nil) throws -> Data? {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        if let account { query[kSecAttrAccount as String] = account }
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        switch status {
-        case errSecSuccess:
-            guard let data = item as? Data else { throw ReadFailure.unexpectedStatus(status) }
-            return data
-        case errSecItemNotFound:
-            return nil
-        default:
-            throw ReadFailure.unexpectedStatus(status)
+        do {
+            return try MigratingKeychain.standard.read(KeychainItem(service: service, account: account))
+        } catch let error as KeychainBackendError {
+            logFailure("read", service: service, error: error)
+            throw ReadFailure.unexpectedStatus(error.status)
         }
     }
 
     /// Deleting a profile must also delete its secrets — no orphaned entries.
-    public static func deleteSecrets(profileID: UUID) {
-        for kind in SecretKind.allCases {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service(kind, profileID),
-            ]
-            SecItemDelete(query as CFDictionary)
+    /// False when one of `kinds` could not be removed.
+    @discardableResult
+    public static func deleteSecrets(_ kinds: [SecretKind] = SecretKind.allCases, profileID: UUID) -> Bool {
+        var isGone = true
+        for kind in kinds {
+            let service = service(kind, profileID)
+            do {
+                try MigratingKeychain.standard.delete(KeychainItem(service: service))
+            } catch {
+                logFailure("delete", service: service, error: error)
+                isGone = false
+            }
         }
+        return isGone
     }
 }
 
@@ -111,14 +112,18 @@ public struct ConnectionSecrets: Sendable {
     public var sshPassword: String?
     public var sshPassphrase: String?
     public var elasticsearchAPIKey: String?
+    /// The whole `sshJumpHosts` item to store, already merged with what was
+    /// stored, since it holds the secrets of every jump host.
+    public var sshJumpHosts: String?
 
     public init(
         dbPassword: String? = nil, sshPassword: String? = nil, sshPassphrase: String? = nil,
-        elasticsearchAPIKey: String? = nil
+        elasticsearchAPIKey: String? = nil, sshJumpHosts: String? = nil
     ) {
         self.dbPassword = dbPassword
         self.sshPassword = sshPassword
         self.sshPassphrase = sshPassphrase
         self.elasticsearchAPIKey = elasticsearchAPIKey
+        self.sshJumpHosts = sshJumpHosts
     }
 }

@@ -5,7 +5,7 @@ import Foundation
 /// tables/views become nodes, columns and indexes hang off them,
 /// and foreign keys become `references` edges. Workload/plan/migration edges are
 /// added by the harvesters in a later pass. Pure — the caller fetches
-/// `TableDetail`s (via `SchemaCatalog`, N1) and passes them in.
+/// `TableDetail`s (via `SchemaCatalog`) and passes them in.
 public enum SchemaGraphBuilder {
     public static func build(
         objects: [SchemaObject],
@@ -61,7 +61,7 @@ public enum SchemaGraphBuilder {
                 }
                 graph.addEdge(GraphEdge(
                     src: tableID, dst: parentID, kind: .references,
-                    attrs: ["column": fk.column, "referencedColumn": fk.referencedColumn]
+                    pairs: [ColumnPair(column: fk.column, referencedColumn: fk.referencedColumn)]
                 ))
             }
         }

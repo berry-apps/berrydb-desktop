@@ -9,67 +9,71 @@ import SwiftUI
 struct EditorTabView: View {
     @Bindable var document: EditorDocument
     let session: Session?
-    let isProduction: Bool
     var objects: [SchemaObject] = []
     var catalog: SchemaCatalog?
  /// Manual transaction control — shared across the session's tabs.
     var transaction: TransactionController?
-    /// Fires when this editor takes focus, so the workspace activates its split
- /// pane.
-    var onFocus: (() -> Void)?
+    /// Chooses the connection an EXPLAIN runs on.
+    var planRouter: PlanRouter?
+    /// Starts a run or a plan, whose results replace the ones shown, after a
+    /// question when changes are staged on those.
+    let confirmReread: (@escaping @MainActor () -> Void) -> Void
  /// Debounced session persistence — wired to the view model.
     var onPersist: (() -> Void)?
     var onRefreshSchema: (() -> Void)?
+    /// Opens a diagram of the tables in the statement at the caret.
+    var onShowTables: (() -> Void)?
+    /// The database `objects` was listed in, on a connection that can change
+    /// its current one.
+    var listedDatabase: String?
+    /// A run may have left the connection in another database.
+    var onDatabaseMayHaveChanged: (() -> Void)?
     var availableProfiles: [ConnectionProfile] = []
     var onAttachProfile: ((ConnectionProfile) -> Void)?
-    /// Saves a Query Replay snapshot for this result's SQL + measured
- /// duration; returns how it compares to the
-    /// previous saved snapshot of the same query, if any.
-    var onSaveQueryReplay: ((String, Double) async -> QueryReplayComparator.Comparison?)?
+    /// Saves a Query Replay snapshot of a result and reports whether one was
+    /// stored.
+    var onSaveQueryReplay: EditorDocument.ReplaySave?
+    /// Opens a chart of a result.
+    var onVisualize: ((EditorResult) -> Void)?
+    /// The plans that one here can be compared with.
+    var planLibrary: PlanLibrary?
 
  /// Label mode for the exec cluster — shared app-wide setting.
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
     @State private var warmTask: Task<Void, Never>?
     @State private var persistTask: Task<Void, Never>?
     @State private var viewerTarget: CellTarget?
     @State private var isRowInspectorOpen = false
- /// EXPLAIN results render as a tree; this switches to the raw grid.
-    @State private var showPlanGrid = false
-    /// Selected result tab (Message / Summary / Result N).
-    @State private var selectedResultTab: ResultTabKey?
- /// Data vs Info sub-tab inside a result.
-    @State private var resultSubTab: ResultSubTab = .data
-    /// Whether the results pane is collapsed (only tab bar visible).
-    @State private var resultsCollapsed = false
-    /// Set right after "Save for Replay" when a previous snapshot of the same
-    /// query exists, so its tooltip has something to show.
-    @State private var replayComparison: QueryReplayComparator.Comparison?
-    /// Brief checkmark confirmation after "Save for Replay" (matches
-    /// `CopyButton`'s pattern elsewhere in this file's family of views).
-    @State private var justSavedReplay = false
- /// Visualize Result — chart sheet for the currently
-    /// displayed result.
-    @State private var showVisualize = false
+    @State private var showExport = false
+    /// Not on the document, or every pane that shows it would take the
+    /// keyboard.
+    @State private var goToErrorRequestID = 0
     /// Set synchronously in `run(_:)`'s manual-transaction branch, before its
     /// `Task` — `document.isRunning` (which normally gives instant Run
     /// feedback) doesn't flip until `transaction.beginIfNeeded` resolves in
     /// that branch, so without this a second Run tap while a transaction is
     /// still starting looks like the first one did nothing.
     @State private var isBeginningTransaction = false
+    /// Opens the transaction and then starts the run. Stop cancels it: the
+    /// document has no statement to stop yet.
+    @State private var beginning: Task<Void, Never>?
 
     var body: some View {
         VSplitView {
             editorPane
-                .frame(minHeight: 140, maxHeight: .infinity)
+                .frame(minHeight: 80, maxHeight: .infinity)
             resultsPane
-                .frame(minHeight: resultsCollapsed ? 28 : 100, maxHeight: resultsCollapsed ? 28 : .infinity)
+                .frame(minHeight: document.pane.isCollapsed ? 28 : 80, maxHeight: document.pane.isCollapsed ? 28 : .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: document.text) {
+            document.formatNotice = nil
             warmReferencedColumns()
             schedulePersist()
         }
+        .onChange(of: document.autoLimit) { schedulePersist() }
+        .onChange(of: session?.config.driver) { document.formatNotice = nil }
         .onDisappear {
             warmTask?.cancel()
             persistTask?.cancel()
@@ -100,26 +104,7 @@ struct EditorTabView: View {
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled else { return }
             let tableRefs = CompletionProvider.referencedTableRefs(statement: text, objects: snapshotObjects)
-            for ref in tableRefs where document.tableDetails[ref] == nil {
-                guard !Task.isCancelled else { return }
-                let resolvedRef: TableRef? = {
-                    if ref.database != nil {
-                        return ref
-                    }
-                    let matchingObjects = snapshotObjects.filter {
-                        $0.kind.isRelational && $0.name.caseInsensitiveCompare(ref.name) == .orderedSame
-                    }
-                    if matchingObjects.count == 1 {
-                        return TableRef(database: matchingObjects[0].database, name: matchingObjects[0].name)
-                    }
-                    return nil
-                }()
-                guard let targetRef = resolvedRef else { continue }
-                if let detail = try? await catalog.tableDetail(targetRef) {
-                    document.tableDetails[targetRef] = detail
-                    document.columnsByTable[targetRef.name] = detail.columns.map(\.name)
-                }
-            }
+            await document.loadDetails(of: tableRefs, objects: snapshotObjects, catalog: catalog)
         }
     }
 
@@ -131,13 +116,15 @@ struct EditorTabView: View {
             QueryTabToolbar(
                 canRun: session != nil && !document.isRunning && !isBeginningTransaction,
                 isRunning: document.isRunning || isBeginningTransaction,
-                isProduction: isProduction,
                 onRun: { runSmart() },
-                onStop: { document.cancel(session: session) },
+                onStop: {
+                    beginning?.cancel()
+                    document.stop()
+                },
                 leading: {
                     if session?.capabilities.explain == true {
                         Button {
-                            if let session { document.explain(on: session) }
+                            if let session { confirmReread { document.explain(on: session, through: planRouter, objects: objects) } }
                         } label: {
                             Label(L("Explain"), systemImage: "chart.bar.doc.horizontal")
                         }
@@ -146,6 +133,7 @@ struct EditorTabView: View {
                         .keyboardShortcut("e", modifiers: .command)
                         .disabled(document.isRunning)
                         .help(Text(L("Explain")) + Text(verbatim: "  ⌘E"))
+                        if let session, PlanReader.format(of: session.config.driver) != nil { measureButton(session) }
                     }
                     Button {
                         document.formatRequestID += 1
@@ -154,9 +142,8 @@ struct EditorTabView: View {
                     }
                     .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
                     .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-                    .keyboardShortcut("l", modifiers: [.command, .shift])
                     .disabled(document.text.isEmpty)
-                    .help(Text(L("Format")) + Text(verbatim: "  ⇧⌘L"))
+                    .help(Text(L("Format")) + Text(verbatim: "  " + ShortcutStore.shared.shortcut(for: .format).display))
                 },
                 trailing: {
                     if session == nil || document.isDetached {
@@ -181,9 +168,14 @@ struct EditorTabView: View {
                 }
             )
             Divider()
+            if let notice = document.formatNotice {
+                FormatRefusalNotice(notice: notice, driver: session?.config.driver) { document.formatNotice = nil }
+                Divider()
+            }
 
             SQLEditorTextView(
                 text: $document.text,
+                documentID: document.id,
                 onCursorMove: { document.cursorLocation = $0 },
                 onSelectionChange: { document.selectedRange = $0 },
                 // Execution rule: ⌘R/⌘↩ run the selection if there is
@@ -191,7 +183,16 @@ struct EditorTabView: View {
                 onRunCurrent: { selection in runSmart(selection: selection) },
                 onRunAll: { runAll() },
                 formatRequestID: document.formatRequestID,
+                driver: session?.config.driver,
+                // The editor formats while SwiftUI updates it, when state
+                // must not change.
+                onFormat: { notice in DispatchQueue.main.async { document.formatNotice = notice } },
+                onShowTables: onShowTables,
                 commentToggleRequestID: document.commentToggleRequestID,
+                goToLineRequestID: document.goToLineRequestID,
+                errorMark: document.errorMark,
+                statementAtCaret: document.statementAtCaret,
+                goToErrorRequestID: goToErrorRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect
                     let builtins = session.map { SQLBuiltins.functions(for: $0.config.driver) } ?? []
@@ -204,7 +205,8 @@ struct EditorTabView: View {
                         columnsByTable: document.columnsByTable,
                         tableDetails: document.tableDetails,
                         builtins: builtins,
-                        statements: statements
+                        statements: statements,
+                        driver: session?.config.driver
                     ).prefix(50).map { suggestion in
                         CompletionItem(
                             display: suggestion.text,
@@ -214,12 +216,35 @@ struct EditorTabView: View {
                         )
                     }
                 },
-                onFocus: onFocus,
                 pendingFocus: document.pendingFocus,
                 pendingSelection: document.pendingSelection,
-                onDidFocus: { document.pendingFocus = false }
+                onDidFocus: { document.pendingFocus = false },
+                pendingEdit: $document.pendingEdit
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { CaretStatementReader(document: document, driver: session?.config.driver) }
+            ParameterPanel(parameters: document.parameters, text: document.text, driver: session?.config.driver)
+        }
+    }
+
+    private func measureButton(_ session: Session) -> some View {
+        let isAvailable = StatementMeasurement.isAvailable(on: session.config.driver)
+        return Button {
+            confirmReread { document.measure(on: session, through: planRouter, objects: objects) }
+        } label: {
+            Label(L("Run and Measure"), systemImage: "stopwatch")
+        }
+        .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
+        .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+        .keyboardShortcut("e", modifiers: [.command, .option])
+        .disabled(document.isRunning || !isAvailable)
+        .help(isAvailable
+            ? Text(L("Run the statement at the cursor, measure each step, and roll it back")) + Text(verbatim: "  ⌥⌘E")
+            : Text(L("\(session.driverDisplayName) only estimates. It cannot measure a statement.")))
+        .sheet(item: $document.measurementToReview) { review in
+            MeasurementSheet(measurement: review.measurement, session: session) { limit in
+                document.measure(review, within: limit, on: session, through: planRouter, objects: objects)
+            }
         }
     }
 
@@ -228,39 +253,61 @@ struct EditorTabView: View {
         Menu {
             Button(L("No limit")) { document.autoLimit = nil }
             Divider()
-            ForEach([100, 500, 1000, 5000], id: \.self) { n in
+            ForEach(DefaultRowLimit.choices, id: \.self) { n in
                 Button { document.autoLimit = n } label: { Text(verbatim: "\(n)") }
             }
         } label: {
             Text(verbatim: document.autoLimit.map { "LIMIT \($0)" } ?? "LIMIT ∞")
+                .strikethrough(document.isSentWithoutLimit)
                 .font(BerryTheme.Typeface.ui(12, .medium))
                 .foregroundStyle(.secondary)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help(L("Automatic row limit"))
+        .help(document.isSentWithoutLimit ? L("No limit added") : L("Automatic row limit"))
     }
 
- /// Manual transaction controls — only when the driver supports
+    /// Manual transaction controls — only when the session supports
     /// transactions. Auto-commit toggle plus Commit/Rollback while a
     /// transaction is open.
     @ViewBuilder
     private var transactionControls: some View {
-        if let transaction, session?.capabilities.transactions == true {
+        if let transaction, session?.supportsTransactions == true {
             HStack(spacing: 6) {
                 if transaction.isActive {
-                    Label(L("In transaction"), systemImage: "circle.fill")
-                        .labelStyle(.titleAndIcon)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                    ViewThatFits(in: .horizontal) {
+                        Label(L("In transaction"), systemImage: "circle.fill").labelStyle(.titleAndIcon).lineLimit(1)
+                        Label(L("In transaction"), systemImage: "circle.fill").labelStyle(.iconOnly).help(L("In transaction"))
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.orange)
                     Button(L("Commit")) {
                         if let session { Task { await transaction.commit(session: session) } }
                     }
-                    .help(Text(verbatim: "COMMIT"))
+                    .help(Text(verbatim: transactionControlHelp(session?.dialect.transactions.commit, for: transaction)))
+                    .fixedSize()
                     Button(L("Rollback")) {
                         if let session { Task { await transaction.rollback(session: session) } }
                     }
-                    .help(Text(verbatim: "ROLLBACK"))
+                    .help(Text(verbatim: transactionControlHelp(session?.dialect.transactions.rollback, for: transaction)))
+                    .fixedSize()
+                }
+                if let failure = transaction.lastError {
+                    // A refused COMMIT can find the transaction already
+                    // ended on the server, which removes the badge above as
+                    // a commit would. The failure stays in view here, in
+                    // words: the icon alone would leave a COMMIT that saved
+                    // nothing looking like one that worked.
+                    Label {
+                        Text(verbatim: failure)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    }
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 280, alignment: .leading)
+                    .help(Text(verbatim: failure))
                 }
                 Toggle(L("Auto-commit"), isOn: Binding(
                     get: { transaction.autoCommit },
@@ -275,73 +322,63 @@ struct EditorTabView: View {
                 ))
                 .toggleStyle(.checkbox)
                 .font(.caption)
+                .fixedSize()
             }
-            .disabled(document.isRunning)
+            .disabled(document.isRunning || transaction.isInUse)
         }
     }
 
-    // MARK: - Result area (Message / Summary / Result N tabs;
+    // MARK: - Result area (Message / Summary / Error / Result N tabs;
     // Data / Info sub-tabs inside a result).
-
-    /// Result sets (statements with columns), numbered sequentially. A SELECT
-    /// that returned 0 rows still counts — network drivers ship no columns for
-    /// an empty table, so we keep its tab and seed columns from the catalog.
-    private var resultSets: [(number: Int, result: EditorResult)] {
-        var output: [(Int, EditorResult)] = []
-        var number = 0
-        for result in document.results where isResultSet(result) {
-            number += 1
-            output.append((number, result))
-        }
-        return output
-    }
-
-    private func isResultSet(_ result: EditorResult) -> Bool {
-        if !result.buffer.columns.isEmpty { return true }
-        guard result.buffer.state == .complete else { return false }
-        let head = result.sql.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return head.hasPrefix("select") || head.hasPrefix("with") || head.hasPrefix("table")
-    }
-
-    /// The effective selected tab, defaulting to the first result set.
-    private var effectiveResultTab: ResultTabKey {
-        if let selected = selectedResultTab {
-            switch selected {
-            case .message, .summary:
-                return selected
-            case .result(let id):
-                if resultSets.contains(where: { $0.result.id == id }) { return selected }
-            }
-        }
-        return resultSets.first.map { .result($0.result.id) } ?? .message
-    }
 
     @ViewBuilder
     private var resultsPane: some View {
         QueryResultContainerView(
             isEmpty: document.results.isEmpty,
-            isCollapsed: $resultsCollapsed,
+            isCollapsed: $document.pane.isCollapsed,
+            shownTab: document.shownTab,
             tabs: {
                 AnyView(
                     HStack(spacing: 2) {
-                        resultTab(.message, label: L("Message"), icon: "text.alignleft")
-                        resultTab(.summary, label: L("Summary"), icon: "info.circle")
-                        ForEach(resultSets, id: \.result.id) { entry in
+                        // Once for all tabs: it goes through every result.
+                        let shown = document.shownTab
+                        if !document.hasOnlyPlans {
+                            resultTab(.message, shown: shown, label: L("Message"), icon: "text.alignleft")
+                            resultTab(.summary, shown: shown, label: L("Summary"), icon: "info.circle")
+                        }
+                        // Before the results, of which a script can have
+                        // more than the bar shows.
+                        if let failed = document.failedResult {
                             resultTab(
-                                .result(entry.result.id),
-                                label: L("Result \(entry.number)"),
+                                .error(failed.id), shown: shown, label: failed.failure?.name ?? L("Error"),
+                                icon: StatusMark.failed.symbolName, tint: StatusMark.failed.color
+                            )
+                        }
+                        ForEach(document.resultSets, id: \.result.id) { entry in
+                            resultTab(
+                                .result(entry.result.id), shown: shown,
+                                label: entry.result.plan == nil
+                                    ? L("Result \(entry.number)") : L("Plan \(entry.number)"),
                                 buffer: entry.result.buffer
                             )
+                            .help(entry.result.plan?.help ?? "")
                         }
                     }
                 )
             },
             headerActions: {
                 Group {
-                    if case .result(let id) = effectiveResultTab,
+                    if case .result(let id) = document.shownTab,
                        let result = document.results.first(where: { $0.id == id }) {
-                        resultActions(result)
-                        Divider().frame(height: 14)
+                        if let plan = result.plan {
+                            PlanActions(
+                                plan: plan, buffer: result.buffer, showsOriginal: $document.pane.showsPlanGrid,
+                                library: planLibrary, resultID: result.id
+                            )
+                        } else {
+                            resultActions(result)
+                            Divider().frame(height: 14)
+                        }
                     }
                 }
             },
@@ -351,17 +388,20 @@ struct EditorTabView: View {
         )
     }
 
-    private func resultTab(_ key: ResultTabKey, label: String, icon: String? = nil, buffer: ResultBuffer? = nil) -> some View {
-        let selected = effectiveResultTab == key
+    private func resultTab(
+        _ key: ResultTabKey, shown: ResultTabKey, label: String, icon: String? = nil, tint: Color = .secondary,
+        buffer: ResultBuffer? = nil
+    ) -> some View {
+        let selected = shown == key
         return Button {
-            selectedResultTab = key
-            resultSubTab = .data
+            document.pane.selected = key
+            document.pane.subTab = .data
         } label: {
             HStack(spacing: 4) {
                 if let buffer {
-                    statusDot(buffer)
+                    StatusSymbol(mark: StatusMark(buffer))
                 } else if let icon {
-                    Image(systemName: icon).font(.caption2).foregroundStyle(.secondary)
+                    Image(systemName: icon).font(.caption2).accessibilityHidden(true).foregroundStyle(tint)
                 }
                 Text(label).font(.caption).lineLimit(1)
             }
@@ -373,17 +413,19 @@ struct EditorTabView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .id(key)
     }
 
     /// A Data / Info sub-tab chip — same look as the Result N tabs so the
  /// header reads as one consistent tab strip.
     private func subTab(_ tab: ResultSubTab, label: String, icon: String) -> some View {
-        let selected = resultSubTab == tab
+        let selected = document.pane.subTab == tab
         return Button {
-            resultSubTab = tab
+            document.pane.subTab = tab
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: icon).font(.caption2)
+                Image(systemName: icon).font(.caption2).accessibilityHidden(true)
                     .foregroundStyle(selected ? Color.accentColor : .secondary)
                 Text(label).font(.caption).lineLimit(1)
             }
@@ -395,6 +437,7 @@ struct EditorTabView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// Data | Info toggle plus the grid actions, contextual to a result tab.
@@ -404,98 +447,84 @@ struct EditorTabView: View {
                 subTab(.data, label: L("Data"), icon: "tablecells")
                 subTab(.info, label: L("Info"), icon: "info.circle")
             }
-            if resultSubTab == .data {
+            if document.pane.subTab == .data {
                 if result.editing.canInsert {
                     Button { result.editing.addInsertRow() } label: {
                         Image(systemName: "plus.rectangle.on.rectangle")
                     }
-                    .buttonStyle(.iconAction).help(L("Add Row"))
+                    .buttonStyle(.iconAction).iconName(L("Add Row"))
+                    .disabled(result.buffer.isAppending)
                 }
                 if planTree(for: result) != nil {
-                    Button { showPlanGrid.toggle() } label: {
-                        Image(systemName: showPlanGrid ? "arrow.triangle.branch" : "tablecells")
+                    Button { document.pane.showsPlanGrid.toggle() } label: {
+                        Image(systemName: document.pane.showsPlanGrid ? "arrow.triangle.branch" : "tablecells")
                     }
                     .buttonStyle(.iconAction)
-                    .help(showPlanGrid ? L("Show Plan Tree") : L("Show Grid"))
+                    .iconName(document.pane.showsPlanGrid ? L("Show Plan Tree") : L("Show Grid"))
                 }
-                Button { Task { _ = await ExportPanel.present(buffer: result.buffer) } } label: {
+                Button { showExport = true } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
-                .buttonStyle(.iconAction).help(L("Export…"))
+                .buttonStyle(.iconAction).iconName(L("Export…"))
                 .disabled(result.buffer.rowCount == 0)
- // Visualize Result — only a quick,
-                // first-row check for "has a numeric column" (not a full
-                // table scan every render; the sheet itself handles "no
-                // numeric values after all" gracefully).
-                Button { showVisualize = true } label: {
-                    Image(systemName: "chart.bar")
+                .sheet(isPresented: $showExport) {
+                    ExportSheet(source: result.exportSource(session: session, sheetName: document.title))
                 }
-                .buttonStyle(.iconAction).help(L("Visualize Result"))
-                .disabled(result.buffer.columns.count < 2
-                    || !(result.buffer.rows.first?.contains { $0.numericValue != nil } ?? false))
-                .sheet(isPresented: $showVisualize) {
-                    VisualizeResultView(
-                        columns: result.buffer.columns, rows: result.buffer.rows,
-                        onClose: { showVisualize = false }
-                    )
-                }
-                if let onSaveQueryReplay, let stats = result.buffer.stats {
-                    Button {
-                        Task {
-                            replayComparison = await onSaveQueryReplay(result.sql, Self.milliseconds(stats.duration))
-                            justSavedReplay = true
-                            // nanoseconds, not Task.sleep(for:) — see
-                            // schedulePersist above.
-                            try? await Task.sleep(nanoseconds: 2_000_000_000)
-                            justSavedReplay = false
-                        }
-                    } label: {
-                        Image(systemName: justSavedReplay ? "checkmark" : "clock.badge.checkmark")
+                if let onVisualize {
+                    Button { onVisualize(result) } label: {
+                        Image(systemName: "chart.bar")
                     }
-                    .buttonStyle(.iconAction)
-                    .help(replayComparisonHelp)
-                    .accessibilityLabel(L("Save for Replay"))
+                    .buttonStyle(.iconAction).iconName(L("Visualize Result"))
+                    .disabled(!result.canBeCharted)
+                }
+                if let onSaveQueryReplay, result.offersSaveForReplay {
+                    ReplaySaveButton(
+                        help: ReplaySaveFeedback.defaultHelp, isSaving: document.savingForReplay.contains(result.id)
+                    ) { note in
+                        await document.saveForReplay(result, note: note, through: onSaveQueryReplay)
+                    }
+                    // Each result says what became of its own save.
+                    .id(result.id)
                 }
             }
         }
     }
 
-    private static func milliseconds(_ duration: Duration) -> Double {
-        Double(duration.components.seconds) * 1000
-            + Double(duration.components.attoseconds) / 1e15
-    }
+    private var failedQuery: FailedQuery? { document.failedQuery(on: session, objects: objects, catalog: catalog) }
 
- /// Tooltip text for the "Save for Replay" button
- /// — the comparison against the previous saved snapshot when one
-    /// exists, otherwise a plain explanation of what the button does.
-    private var replayComparisonHelp: String {
-        guard let replayComparison else {
-            return L("Save this run for later comparison")
-        }
-        let laterMS = Int(replayComparison.later.durationMS.rounded())
-        let earlierMS = Int(replayComparison.earlier.durationMS.rounded())
-        guard let percent = replayComparison.percentChange else {
-            return "\(laterMS)ms (\(L("was")) \(earlierMS)ms)"
-        }
-        let direction = replayComparison.improved ? L("faster") : L("slower")
-        return "\(laterMS)ms (\(L("was")) \(earlierMS)ms, \(Int(abs(percent).rounded()))% \(direction))"
+    private var goToError: (() -> Void)? {
+        document.errorMark == nil ? nil : { goToErrorRequestID += 1 }
     }
 
     @ViewBuilder
     private var resultContent: some View {
-        switch effectiveResultTab {
+        switch document.shownTab {
         case .message:
             messageLogView
         case .summary:
             summaryView
+        case .error:
+            if let failed = document.failedResult, let failure = failed.failure {
+                // The tabs of a pane share this view, and neither the scroll
+                // position nor the copy tick belongs to the next failure.
+                Group {
+                    if failed.plan != nil {
+                        resultBody(failed)
+                    } else {
+                        QueryErrorView(
+                            failure: failure, place: document.failurePlace, goToPlace: goToError,
+                            notes: document.failureNotes(driver: session?.config.driver),
+                            statement: (failed.sql, session?.config.driver, session?.driverDisplayName), query: failedQuery
+                        )
+                    }
+                }
+                .id(failed.id)
+            }
         case .result(let id):
             if let result = document.results.first(where: { $0.id == id }) {
                 resultBody(result)
-                    .task(id: result.id) {
-                        await result.editing.resolve(
-                            sql: result.sql, buffer: result.buffer,
-                            objects: objects, catalog: catalog
-                        )
+                    .task(id: ResolutionKey(result: result.id, database: listedDatabase)) {
+                        await result.resolveEditing(objects: objects, catalog: catalog)
                     }
             }
         }
@@ -503,60 +532,76 @@ struct EditorTabView: View {
 
     @ViewBuilder
     private func resultBody(_ result: EditorResult) -> some View {
-        if resultSubTab == .info {
+        if let plan = result.plan {
+            PlanResultView(
+                plan: plan, buffer: result.buffer, failurePlace: document.failurePlace, goToFailure: goToError,
+                failureNotes: document.failureNotes(driver: session?.config.driver), failedQuery: failedQuery,
+                showsOriginal: document.pane.showsPlanGrid,
+                onStop: { document.stop() }, onChangeLimit: { document.reviewMeasurementAgain() },
+                onSelect: { document.pane.selectedSteps[result.id] = $0 }, asks: .init(screen: .plan(result.id), plan: result.id)
+            )
+        } else if document.pane.subTab == .info {
             resultInfoView(result)
-        } else if case .failed(let message) = result.buffer.state {
-            QueryErrorView(message: message)
-        } else if let plan = planTree(for: result), !showPlanGrid {
+        } else if let plan = planTree(for: result), !document.pane.showsPlanGrid {
             ExplainTreeView(nodes: plan)
         } else {
             VStack(spacing: 0) {
                 DataGridView(
                     buffer: result.buffer,
                     isEditable: result.editing.canInsert,
+                    staging: result.editing.staging,
                     overlay: { row, column in result.editing.displayValue(row: row, column: column) },
                     isRowDeleted: { row in result.editing.isRowDeleted(row) },
                     onEdit: { row, column, text in
                         result.editing.stageEdit(row: row, column: column, text: text)
                     },
+                    unsetText: { row, column in
+                        result.editing.isUnset(row: row, column: column) ? NewCell.unsetText(on: session?.config.driver) : nil
+                    },
                     onSetNull: { row, column in result.editing.stageNull(row: row, column: column) },
+                    useDefault: (NewCell.unsetAction(on: session?.config.driver), { row, column in
+                        result.editing.useDefault(row: row, column: column)
+                    }),
                     onDeleteRows: { rows in result.editing.stageDeleteRows(rows) },
                     onPasteRows: {
-                        guard let text = NSPasteboard.general.string(forType: .string) else { return }
-                        result.editing.pasteRows(text)
+                        guard let paste = GridCopy.pasteText() else { return }
+                        result.editing.pasteRows(paste.text, removingFormulaProtection: paste.formulaProtected)
                     },
                     copyFormats: [.csv, .json, .markdown],
                     onCopy: { rows, format in
                         GridCopy.copy(
                             format: format, buffer: result.buffer,
-                            rowIndexes: rows, tableRef: nil, dialect: nil
+                            rowIndexes: rows, tableRef: nil, dialect: nil, in: result.editing.staging
                         )
                     },
-                    appendedRowCount: result.editing.insertedRows.count,
-                    onViewCell: { row, column in
-                        viewerTarget = CellTarget.from(buffer: result.buffer, row: row, column: column)
-                    }
+                    appendedRowCount: result.editing.staging.newRows.count,
+                    onViewCell: { viewerTarget = $0 }
                 )
                 .inspectingRows(isOpen: $isRowInspectorOpen)
                 .id(result.id)
-                .sheet(item: $viewerTarget) { target in
-                    CellViewerSheet(
-                        value: target.value, columnName: target.columnName,
-                        editable: false, onSave: nil
-                    )
-                }
+                .sheet(item: $viewerTarget) { result.editing.viewer(of: $0) }
                 BufferStatusBar(
                     buffer: result.buffer,
-                    showsProductionBadge: isProduction,
                     pendingCount: result.editing.pendingCount,
                     isApplying: result.editing.isApplying,
-                    applyError: result.editing.applyError,
+                    applyError: result.editing.editError ?? result.editing.applyError,
                     readOnlyReason: result.editing.readOnlyReason,
                     canEdit: result.editing.canEdit,
-                    onDiscard: { result.editing.discard() },
-                    onApply: { applyResultEdits(result) },
-                    rowInspectorOpen: $isRowInspectorOpen
+                    onDiscard: { GridEditStaging.endAnyCellEditing(in: NSApp.keyWindow) { result.editing.discard() } },
+                    onReview: {
+                        guard let session else { return }
+                        result.editing.staging.endCellEditing(in: NSApp.keyWindow) {
+                            result.editing.openReview(session: session, rowLimit: result.rowLimit)
+                        }
+                    },
+                    rowInspectorOpen: $isRowInspectorOpen,
+                    onLoadMore: session.map { session in { result.loadMore(on: session) } },
+                    canLoadMore: result.canLoadMore,
+                    savesOneByOne: session?.supportsTransactions == false,
+                    applyProgress: result.editing.applyProgress,
+                    savedRowsNote: result.editing.staging.savedRowsNote
                 )
+                .reviewSheet(for: result.editing.staging)
             }
         }
     }
@@ -567,16 +612,23 @@ struct EditorTabView: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(document.results.enumerated()), id: \.element.id) { index, result in
                     HStack(alignment: .top, spacing: 8) {
-                        statusDot(result.buffer)
+                        StatusSymbol(mark: StatusMark(result.buffer))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: "[\(index + 1)] \(result.label)")
+                            Text(verbatim: "[\(index + 1)] \(result.label(driver: session?.config.driver))")
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                            Text(messageLine(result))
+                            let isFailure = result.failure != nil
+                            Text(Self.messageLine(result))
                                 .font(.caption)
                                 .textSelection(.enabled)
-                                .foregroundStyle(isFailure(result) ? .red : .primary)
+                                .foregroundStyle(isFailure ? StatusMark.failed.color : .primary)
+                                .lineLimit(isFailure ? 3 : nil)
+                            if isFailure {
+                                Button(L("Show the error")) { document.pane.selected = .error(result.id) }
+                                    .buttonStyle(.link)
+                                    .font(.caption)
+                            }
                         }
                     }
                 }
@@ -588,17 +640,19 @@ struct EditorTabView: View {
 
     /// Aggregate overview of the whole run ("Summary").
     private var summaryView: some View {
-        let total = document.results.count
-        let failed = document.results.filter(isFailure).count
-        let rows = document.results.reduce(0) { $0 + $1.buffer.rowCount }
+        let stopped = document.count(of: .cancelled)
         return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                summaryRow(L("Statements"), "\(total)")
-                summaryRow(L("Succeeded"), "\(total - failed)")
-                if failed > 0 { summaryRow(L("Failed"), "\(failed)") }
-                summaryRow(L("Result sets"), "\(resultSets.count)")
-                summaryRow(L("Rows returned"), "\(rows)")
-                summaryRow(L("Total time"), totalDurationText)
+                summaryRow(L("Statements"), "\(document.statementCount)")
+                // Of a repeated statement only the last round is a result.
+                let earlierRounds = max(document.startedCount - document.results.count, 0)
+                summaryRow(L("Succeeded"), "\(document.count(of: .complete) + earlierRounds)")
+                if document.failedResult != nil { summaryRow(L("Failed"), "1") }
+                if stopped > 0 { summaryRow(L("Stopped"), "\(stopped)") }
+                if document.notRunCount > 0 { summaryRow(L("Not run"), "\(document.notRunCount)") }
+                summaryRow(L("Result sets"), "\(document.resultSets.count)")
+                summaryRow(L("Rows returned"), "\(document.returnedRowCount)")
+                summaryRow(L("Total time"), BufferStatusBar.format(document.totalTime))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
@@ -627,6 +681,9 @@ struct EditorTabView: View {
                 summaryRow(L("Rows"), "\(result.buffer.rowCount)")
                 if let stats = result.buffer.stats {
                     summaryRow(L("Duration"), BufferStatusBar.format(stats.duration))
+                    if let units = stats.consumedCapacity {
+                        summaryRow(L("Consumed capacity"), BufferStatusBar.format(readCapacity: units))
+                    }
                     if let affected = stats.rowsAffected {
                         summaryRow(L("Affected"), "\(Int(affected))")
                     }
@@ -646,29 +703,21 @@ struct EditorTabView: View {
         .font(.callout)
     }
 
-    private func isFailure(_ result: EditorResult) -> Bool {
-        if case .failed = result.buffer.state { return true }
-        return false
-    }
-
-    private func messageLine(_ result: EditorResult) -> String {
+    static func messageLine(_ result: EditorResult) -> String {
+        let note = stopText(of: result.buffer)
         switch result.buffer.state {
-        case .running: return L("Running…")
-        case .cancelled: return L("Cancelled — kept \(result.buffer.rowCount) received rows")
-        case .failed(let message): return message
+        case .running: return note ?? L("Running…")
+        case .cancelled: return note ?? ""
+        case .failed(let message): return result.failure.map { [$0.advice, $0.message].compactMap(\.self).joined(separator: " ") } ?? message
         case .complete:
             let time = result.buffer.stats.map { " · " + BufferStatusBar.format($0.duration) } ?? ""
-            if let affected = result.buffer.stats?.rowsAffected {
-                return L("\(Int(affected)) row(s) affected") + time
-            }
-            return L("\(result.buffer.rowCount) row(s) returned") + time
+            let affected = result.buffer.stats?.rowsAffected.map { L("\(Int($0)) row(s) affected") }
+            // No rows returned says nothing of what a statement without
+            // columns changed.
+            if let note, affected == nil, result.buffer.columns.isEmpty { return note }
+            let rows = affected ?? L("\(result.buffer.rowCount) row(s) returned")
+            return [note, rows + time].compactMap(\.self).joined(separator: " ")
         }
-    }
-
-    private var totalDurationText: String {
-        let total = document.results.compactMap { $0.buffer.stats?.duration }
-            .reduce(Duration.zero, +)
-        return BufferStatusBar.format(total)
     }
 
  /// The plan tree for an EXPLAIN result, when its output parses.
@@ -678,30 +727,6 @@ struct EditorTabView: View {
                   .lowercased().hasPrefix("explain")
         else { return nil }
         return ExplainTreeParser.parse(columns: result.buffer.columns, rows: result.buffer.rows)
-    }
-
-
- /// Apply staged edits directly. On success re-run the SELECT for
-    /// fresh rows; on failure `editing.applyError` shows inline under the grid.
-    private func applyResultEdits(_ result: EditorResult) {
-        guard let session else { return }
-        Task {
-            if await result.editing.apply(session: session) {
-                result.buffer.consume(QueryService.execute(
-                    result.sql, on: session, autoLimit: document.autoLimit
-                ))
-            }
-        }
-    }
-
-    private func statusDot(_ buffer: ResultBuffer) -> some View {
-        let color: Color = switch buffer.state {
-        case .running: .blue
-        case .complete: .green
-        case .cancelled: .orange
-        case .failed: .red
-        }
-        return Circle().fill(color).frame(width: 6, height: 6)
     }
 
     /// Query execution rule: a non-empty selection runs only the
@@ -720,6 +745,10 @@ struct EditorTabView: View {
     }
 
     private func run(_ mode: EditorDocument.RunMode) {
+        confirmReread { runNow(mode) }
+    }
+
+    private func runNow(_ mode: EditorDocument.RunMode) {
         guard let session else { return }
         // Driver connections have no pool (one physical connection per tab), so
         // a still-in-flight autocomplete warm-up (tableDetail introspection)
@@ -727,39 +756,28 @@ struct EditorTabView: View {
         // actually waiting on. Running now always wins.
         warmTask?.cancel()
         let handleCompletion = {
-            let statements = document.statements(for: mode)
-            let hasDDL = statements.contains { sql in
-                let upper = sql.uppercased()
-                return upper.contains("CREATE ") || upper.contains("DROP ") || upper.contains("ALTER ") || upper.contains("TRUNCATE ") || upper.contains("RENAME ")
-            }
-            if hasDDL {
+            let isElsewhere = document.results.contains { $0.buffer.stats?.database != listedDatabase }
+            if document.mayHaveChangedSchema {
                 onRefreshSchema?()
+            } else if isElsewhere {
+                onDatabaseMayHaveChanged?()
             }
         }
         if let transaction, !transaction.autoCommit {
             guard !isBeginningTransaction, !document.isRunning else { return }
             isBeginningTransaction = true
-            Task {
-                let began = await transaction.beginIfNeeded(session: session)
+            beginning = Task {
+                await document.run(mode, on: session, objects: objects, within: transaction, onCompleted: handleCompletion)
                 isBeginningTransaction = false
-                if began {
-                    document.run(mode, on: session, onCompleted: handleCompletion)
-                }
             }
         } else {
-            document.run(mode, on: session, onCompleted: handleCompletion)
+            document.run(mode, on: session, objects: objects, onCompleted: handleCompletion)
         }
     }
 }
 
-/// Result tab navigation keys.
-private enum ResultTabKey: Hashable {
-    case message
-    case summary
-    case result(UUID)
-}
-
-private enum ResultSubTab: Hashable {
-    case data
-    case info
+/// When a result's table is looked for again.
+private struct ResolutionKey: Equatable {
+    let result: UUID
+    let database: String?
 }

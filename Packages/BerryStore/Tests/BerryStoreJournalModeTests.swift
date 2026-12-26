@@ -121,7 +121,7 @@ struct BerryStoreJournalModeTests {
         var vector = Array(repeating: Float(0), count: BerryStore.schemaObjectEmbeddingDimension)
         vector[0] = 1
         try store.storeSchemaNameEmbedding(profileID: profile, name: "orders", vector: vector)
-        let failures = try await offThePool { () -> Int in
+        let failures = try await offThePool { [vector] () -> Int in
             let failures = Mutex(0)
             DispatchQueue.concurrentPerform(iterations: 16) { _ in
                 let names = try? store.nearestSchemaObjects(profileID: profile, to: vector, limit: 4).map(\.name)
@@ -265,7 +265,7 @@ struct BerryStoreJournalModeTests {
         let queue = DispatchQueue(label: "memory-manager-test", qos: .userInitiated)
         let manager = StoreMemoryManager(store: store, idle: 0.05, queue: queue)
         manager.touch()
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(150)
         while store.releaseCount < 1, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }

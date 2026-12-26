@@ -1,0 +1,13 @@
+erDiagram
+    flights {
+        TEXT number PK
+        TEXT day PK
+        TEXT gate
+    }
+    seats {
+        INTEGER id PK
+        TEXT note
+        TEXT flight_number FK
+        TEXT flight_day FK
+    }
+    flights ||--o{ seats : "(flight_number, flight_day)"

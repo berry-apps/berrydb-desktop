@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 import Testing
 
@@ -47,6 +48,33 @@ struct PartiQLInsertRewriterTests {
         let input = #"INSERT INTO "T" ("Note") VALUES ('it''s here')"#
         let output = PartiQLInsertRewriter.rewrite(input)
         #expect(output == #"INSERT INTO "T" VALUE {'Note': 'it''s here'}"#)
+    }
+
+    /// A quote followed by a combining mark is one `Character`, which does
+    /// not equal the quote. The rewriter reads and writes quotes by Unicode
+    /// scalar, as the dialect writes them: a doubled quote before a mark
+    /// stays inside its value, so the `,` and `)` after it do not split the
+    /// list, and a quote in a column name is doubled in the tuple key.
+    /// Compared as UTF-8 bytes, since `String` equality treats canonically
+    /// equivalent spellings as equal.
+    @Test func quotesBeforeACombiningMarkStayInsideTheirLiterals() {
+        let dialect = PartiQLDialect()
+        let input = "INSERT INTO \"T\" (\(dialect.quoteIdentifier("a'\u{0301}b")), \(dialect.quoteIdentifier("c\"\u{0301}")))"
+            + " VALUES (\(dialect.literal(.text("x'\u{0301}, y)"))), 'z')"
+        let output = PartiQLInsertRewriter.rewrite(input)
+        let expected = "INSERT INTO \"T\" VALUE {'a''\u{0301}b': 'x''\u{0301}, y)', 'c\"\u{0301}': 'z'}"
+        #expect(Array(output.utf8) == Array(expected.utf8))
+    }
+
+    /// An opening quote followed by a combining mark is one `Character`, so
+    /// a scan by `Character` never enters the string or the name, and the
+    /// statement passes through unrewritten. Read by Unicode scalar, the
+    /// quote opens it.
+    @Test func aNameOrValueStartingWithACombiningMarkIsRewritten() {
+        let input = "INSERT INTO \"T\" (\"\u{0301}k\", \"Artist\") VALUES ('\u{0301}x', 'Acme')"
+        let output = PartiQLInsertRewriter.rewrite(input)
+        let expected = "INSERT INTO \"T\" VALUE {'\u{0301}k': '\u{0301}x', 'Artist': 'Acme'}"
+        #expect(Array(output.utf8) == Array(expected.utf8))
     }
 
     @Test func singleColumnInsert() {

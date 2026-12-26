@@ -3,9 +3,12 @@ import SwiftUI
 
 public struct AboutSheetView: View {
     @Environment(\.dismiss) private var dismiss
-    private let checkForUpdates: () -> Void
+    @Environment(\.openWindow) private var openWindow
+    /// `nil` hides the update row: a build that has no in-app updater (the
+    /// App Store variant) has nothing for the button to call.
+    private let checkForUpdates: (() -> Void)?
 
-    public init(checkForUpdates: @escaping () -> Void = {}) {
+    public init(checkForUpdates: (() -> Void)? = nil) {
         self.checkForUpdates = checkForUpdates
     }
 
@@ -31,13 +34,13 @@ public struct AboutSheetView: View {
                         .frame(width: 64, height: 64)
                         .shadow(color: .black.opacity(0.15), radius: 4, x: 0, y: 2)
                 } else {
-                    Image(systemName: "cylinder.split.1x2.fill")
+                    Image(systemName: "cylinder.split.1x2.fill").accessibilityHidden(true)
                         .font(.system(size: 48))
                         .foregroundStyle(BerryTheme.accent)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("BerryDB")
+                    Text(verbatim: "BerryDB")
                         .font(.system(size: 22, weight: .bold))
                     Text(L("Fast, Native Database Client for macOS"))
                         .font(.system(size: 12))
@@ -62,21 +65,23 @@ public struct AboutSheetView: View {
                     }
                     .font(.system(size: 12))
 
-                    HStack(spacing: 6) {
-                        Text("•").foregroundStyle(.secondary)
-                        Text(L("Updates:"))
-                            .fontWeight(.medium)
-                        Button {
-                            checkForUpdates()
-                        } label: {
-                            Text(L("Check for Updates…"))
-                                .foregroundStyle(BerryTheme.accent)
+                    if let checkForUpdates {
+                        HStack(spacing: 6) {
+                            Text("•").foregroundStyle(.secondary)
+                            Text(L("Updates:"))
+                                .fontWeight(.medium)
+                            Button {
+                                checkForUpdates()
+                            } label: {
+                                Text(L("Check for Updates…"))
+                                    .foregroundStyle(BerryTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .focusable(false)
+                            .focusEffectDisabled()
                         }
-                        .buttonStyle(.plain)
-                        .focusable(false)
-                        .focusEffectDisabled()
+                        .font(.system(size: 12))
                     }
-                    .font(.system(size: 12))
                 }
 
                 // Section 2: Description
@@ -108,7 +113,37 @@ public struct AboutSheetView: View {
                                     NSWorkspace.shared.open(url)
                                 }
                             } label: {
-                                Text("https://db.berryhub.app")
+                                Text(verbatim: "https://db.berryhub.app")
+                                    .foregroundStyle(BerryTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .focusable(false)
+                            .focusEffectDisabled()
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("•").foregroundStyle(.secondary)
+                            Text(L("Privacy Policy:"))
+                                .fontWeight(.medium)
+                            Button {
+                                NSWorkspace.shared.open(BerryLinks.privacyPolicy)
+                            } label: {
+                                Text(BerryLinks.privacyPolicy.absoluteString)
+                                    .foregroundStyle(BerryTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .focusable(false)
+                            .focusEffectDisabled()
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("•").foregroundStyle(.secondary)
+                            Text(L("Licenses:"))
+                                .fontWeight(.medium)
+                            Button {
+                                openWindow(id: AcknowledgementsView.windowID)
+                            } label: {
+                                Text(L("Acknowledgements"))
                                     .foregroundStyle(BerryTheme.accent)
                             }
                             .buttonStyle(.plain)
@@ -125,7 +160,7 @@ public struct AboutSheetView: View {
                                     NSWorkspace.shared.open(url)
                                 }
                             } label: {
-                                Text("info@berryhub.app")
+                                Text(verbatim: "info@berryhub.app")
                                     .foregroundStyle(BerryTheme.accent)
                             }
                             .buttonStyle(.plain)
@@ -142,7 +177,7 @@ public struct AboutSheetView: View {
                                     NSWorkspace.shared.open(url)
                                 }
                             } label: {
-                                Text("t.me/berryecosystem")
+                                Text(verbatim: "t.me/berryecosystem")
                                     .foregroundStyle(BerryTheme.accent)
                             }
                             .buttonStyle(.plain)
@@ -157,7 +192,7 @@ public struct AboutSheetView: View {
             Divider()
 
             HStack {
-                Text("Copyright © 2026 BerryHub. All rights reserved.")
+                Text(verbatim: "Copyright © 2026 BerryHub. All rights reserved.")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 Spacer()
@@ -171,7 +206,7 @@ public struct AboutSheetView: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 24)
-        .frame(width: 450, height: 452)
+        .frame(width: 450, height: 492)
         .focusable(false)
         .focusEffectDisabled()
     }

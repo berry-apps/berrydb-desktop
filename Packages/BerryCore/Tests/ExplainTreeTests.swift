@@ -48,28 +48,4 @@ struct ExplainTreeTests {
         let single = [ColumnMeta(name: "msg", declaredType: "text")]
         #expect(ExplainTreeParser.parse(columns: single, rows: [[.text("hello")]]) == nil)
     }
-
- /// Query Replay stores this string verbatim
- /// — round-trips through `JSONSerialization` back into the same
-    /// id/text/children shape.
-    @Test func planNodeJSONStringRoundTripsTheTree() throws {
-        let tree = [PlanNode(id: 1, text: "Seq Scan on orders", children: [
-            PlanNode(id: 2, text: "Filter: (active IS TRUE)"),
-        ])]
-
-        let json = try #require(PlanNode.jsonString(of: tree))
-        let decoded = try #require(
-            try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]]
-        )
-
-        #expect(decoded.count == 1)
-        #expect(decoded[0]["text"] as? String == "Seq Scan on orders")
-        let children = try #require(decoded[0]["children"] as? [[String: Any]])
-        #expect(children.count == 1)
-        #expect(children[0]["text"] as? String == "Filter: (active IS TRUE)")
-    }
-
-    @Test func planNodeJSONStringOfEmptyTreeIsAnEmptyArray() {
-        #expect(PlanNode.jsonString(of: []) == "[]")
-    }
 }

@@ -64,6 +64,44 @@ struct SQLiteReadOnlyTests {
         }
     }
 
+    /// A plan is made without a look at the file, so nothing else tells this
+    /// connection of an index made on the session's own.
+    @Test func aPlanFollowsASchemaChangedOnTheOtherConnection() async throws {
+        try await withOpened { main, readOnly in
+            func plan(_ sql: String) async throws -> String {
+                let rows = try await drain(readOnly.executeReadOnly("EXPLAIN QUERY PLAN \(sql)", timeout: .seconds(5)))
+                return rows.compactMap { $0.last?.displayString }.joined()
+            }
+            try await drain(main.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)"))
+            let sql = "SELECT * FROM users WHERE email = 'a'"
+            #expect(try await plan(sql).contains("SCAN"))
+
+            try await drain(main.execute("CREATE INDEX users_email ON users (email)"))
+            #expect(try await plan(sql).contains("users_email"))
+
+            try await drain(main.execute("DROP INDEX users_email"))
+            #expect(try await plan(sql).contains("SCAN"))
+        }
+    }
+
+    /// The file cannot be read then, but a plan needs no read of it.
+    @Test func aPlanIsMadeWhileTheOtherConnectionLocksTheFile() async throws {
+        try await withOpened { main, readOnly in
+            let explain = "EXPLAIN QUERY PLAN SELECT * FROM t"
+            try await drain(readOnly.executeReadOnly(explain, timeout: .seconds(5)))
+            try await drain(readOnly.execute("PRAGMA busy_timeout = 0"))
+            try await drain(main.execute("BEGIN EXCLUSIVE"))
+            await #expect(throws: DriverError.self) {
+                try await drain(readOnly.executeReadOnly("SELECT id FROM t", timeout: .seconds(5)))
+            }
+
+            let rows = try await drain(readOnly.executeReadOnly(explain, timeout: .seconds(5)))
+
+            #expect(!rows.isEmpty)
+            try await drain(main.execute("ROLLBACK"))
+        }
+    }
+
     /// A WITH may lead an INSERT (https://www.sqlite.org/lang_with.html), so
     /// this write starts like a read and reaches the database.
     @Test func aWriteIsRefusedByTheDatabase() async throws {
@@ -72,7 +110,7 @@ struct SQLiteReadOnlyTests {
                 try await drain(readOnly.executeReadOnly(Self.write(2), timeout: .seconds(5)))
             }
 
-            guard case let .queryFailed(_, code)? = error else {
+            guard case let .queryFailed(_, code, _)? = error else {
                 Issue.record("expected queryFailed, got \(String(describing: error))")
                 return
             }
@@ -94,7 +132,7 @@ struct SQLiteReadOnlyTests {
                 let error = await #expect(throws: DriverError.self, "\(sql)") {
                     try await drain(readOnly.executeReadOnly(sql, timeout: .seconds(5)))
                 }
-                guard case let .queryFailed(message, code)? = error else {
+                guard case let .queryFailed(message, code, _)? = error else {
                     Issue.record("\(sql): expected queryFailed, got \(String(describing: error))")
                     continue
                 }
@@ -118,7 +156,7 @@ struct SQLiteReadOnlyTests {
                 try await drain(readOnly.executeReadOnly(Self.write(3), timeout: .seconds(5)))
             }
 
-            guard case let .queryFailed(_, code)? = error else {
+            guard case let .queryFailed(_, code, _)? = error else {
                 Issue.record("expected queryFailed, got \(String(describing: error))")
                 return
             }
@@ -193,7 +231,7 @@ struct SQLiteReadOnlyTests {
                 let error = await #expect(throws: DriverError.self, "\(sql)") {
                     try await drain(readOnly.executeReadOnly(sql, parameters: [.int(1), .int(2)], timeout: .seconds(5)))
                 }
-                #expect(error?.detail == "The read-only connection binds only ? and ?NNN placeholders on SQLite.", "\(sql)")
+                #expect(error?.detail == "Values are bound only to ? and ?NNN placeholders on SQLite.", "\(sql)")
             }
         }
     }
@@ -233,6 +271,32 @@ struct SQLiteReadOnlyTests {
             ))
 
             #expect(rows == [[.text("610062"), .int(1)]])
+        }
+    }
+
+    // MARK: A connection in read-only mode
+
+    /// The driver opens it as for a session, so every statement comes
+    /// through `execute`.
+    @Test func aConnectionInTheModeRefusesEveryWrite() async throws {
+        try await withOpened { main, _ in
+            let path = try await drain(main.execute("SELECT file FROM pragma_database_list")).first?.first?.displayString
+            var config = ConnectionConfig(driver: .sqlite, name: "mode", filePath: path)
+            config.isReadOnly = true
+            let session = try await SQLiteDriver().connect(config)
+            #expect(try await drain(session.execute("SELECT id FROM t")) == [[.int(1)]])
+            for sql in [
+                "INSERT INTO t (id) VALUES (2)", "CREATE TABLE u (id int)", "SELECT 1; DELETE FROM t",
+                "BEGIN; DELETE FROM t; COMMIT",
+            ] {
+                await #expect(throws: DriverError.self, "\(sql)") { try await drain(session.execute(sql)) }
+            }
+            // The app refuses to send this; the engine would take it, and
+            // the next statement has the mode again.
+            _ = try? await drain(session.execute("PRAGMA query_only = OFF"))
+            await #expect(throws: DriverError.self) { try await drain(session.execute("DELETE FROM t")) }
+            #expect(try await drain(main.execute("SELECT id FROM t")) == [[.int(1)]])
+            await session.close()
         }
     }
 }

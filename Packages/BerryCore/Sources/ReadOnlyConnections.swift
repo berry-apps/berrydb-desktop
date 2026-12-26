@@ -45,13 +45,15 @@ struct ReadOnlyClock: Sendable {
     )
 }
 
-/// One extra connection per open session for the statements the assistant
-/// runs without an approval card, each under a read-only mode the server
-/// enforces (`ReadOnlyExecuting`). It is separate from the session's own
-/// connection so such a statement never runs inside the user's transaction,
-/// and a cancel on one connection never stops the other's statement; and
-/// separate from `MetadataConnections`, whose harvest holds one transaction
-/// for a whole pass and whose statements are bounded at 15 seconds.
+/// One extra connection per open session and purpose, and another one for
+/// each database and character set a session chose (`Surroundings`), for the
+/// statements the assistant runs without an approval card or for query plans,
+/// each under a read-only mode the server enforces (`ReadOnlyExecuting`). They
+/// are separate from the session's own connection so such a statement never
+/// runs inside the user's transaction, and a cancel on one connection never
+/// stops the other's statement; and separate from `MetadataConnections`, whose
+/// harvest holds one transaction for a whole pass and whose statements are
+/// bounded at 15 seconds.
 ///
 /// Like `MetadataConnections`, it reuses the session's configuration and
 /// its SSH tunnel's local port, never prompts for a credential or opens a
@@ -73,25 +75,39 @@ struct ReadOnlyClock: Sendable {
 /// lease: one whose stream its caller abandoned may still be ending in the
 /// driver after the lease is finished.
 public actor ReadOnlyConnections {
+    /// What a session changed of its own connection that decides how a
+    /// statement is read, and that the pool's connection is opened with. It
+    /// is not changed on one that is open, since several leases can share it.
+    struct Surroundings: Hashable, Sendable {
+        /// Nil for the database of the session's configuration.
+        var database: String?
+        /// The statement that sets the character set, nil for the one the
+        /// driver connects with.
+        var names: String?
+    }
+
+    private struct Key: Hashable {
+        let sessionID: UUID
+        let surroundings: Surroundings
+    }
+
     public static let idleTimeout: Duration = .seconds(300)
     public static let retryAfter: Duration = .seconds(300)
     /// How long the connect and the read-only setup together may take; an
-    /// open that takes longer fails like one the server refused. Only the
-    /// TCP connect has a bound of its own: PostgresNIO 1.33.0's
-    /// `connectTimeout` covers the socket alone
-    /// (https://github.com/vapor/postgres-nio/blob/1.33.0/Sources/PostgresNIO/Connection/PostgresConnection%2BConfiguration.swift),
-    /// MySQLNIO 1.9.1 sets no bound on its handshake (verified in its
-    /// `MySQLConnection.connect`), and the setup's statements have none. An
-    /// SSH tunnel whose local listener accepts while its channel never opens
-    /// leaves the driver waiting for a greeting that never comes, and
-    /// PgBouncer with no free server holds the setup's BEGIN for
+    /// open that takes longer fails like one the server refused. On
+    /// Postgres only the TCP connect has a bound of its own: PostgresNIO
+    /// 1.33.0's `connectTimeout` covers the socket alone
+    /// (https://github.com/vapor/postgres-nio/blob/1.33.0/Sources/PostgresNIO/Connection/PostgresConnection%2BConfiguration.swift).
+    /// The MySQL driver bounds its whole connect by
+    /// `MySQLDriverConnection.connectTimeout`, since MySQLNIO sets no bound
+    /// on its handshake (verified in 1.10.0's `MySQLConnection.connect`).
+    /// The setup's statements have none. An SSH tunnel whose local listener
+    /// accepts while its channel never opens leaves PostgresNIO waiting for
+    /// the server's first reply, and PgBouncer with no
+    /// free server holds the setup's BEGIN for
     /// `query_wait_timeout`, 120 seconds by default
     /// (https://www.pgbouncer.org/config.html#query_wait_timeout).
     static let openTimeout: Duration = .seconds(15)
-    /// What the server lists the connection as (`pg_stat_activity` on
-    /// Postgres), so a database administrator can tell it from the session's
-    /// own connection.
-    public static let applicationName = "BerryDB AI (read-only)"
     /// How long a connection has to answer `ping()` after a statement on it
     /// failed. A wedged socket, the case a statement's timeout exists for,
     /// never answers, and an unbounded ping would keep the dead connection.
@@ -100,7 +116,7 @@ public actor ReadOnlyConnections {
 
     /// One connection the pool opened, or is opening, for a session.
     private struct Slot {
-        let sessionID: UUID
+        let key: Key
         let opening: Task<PooledReadOnlyConnection, any Error>
         /// Set once a lease is handed out, so a finish can check or close it
         /// without waiting on `opening`.
@@ -125,9 +141,10 @@ public actor ReadOnlyConnections {
 
     /// Every connection the pool holds, open, opening or retiring, by slot.
     private var slots: [UUID: Slot] = [:]
-    /// The slot that serves each session's next lease.
-    private var current: [UUID: UUID] = [:]
-    private var failures: [UUID: Failure] = [:]
+    /// The slot that serves the next lease of each session, in each of its
+    /// surroundings.
+    private var current: [Key: UUID] = [:]
+    private var failures: [Key: Failure] = [:]
     /// Sessions closed most recently, oldest first; see
     /// `MetadataConnections` for why only the last few are kept.
     private var closed: [UUID] = []
@@ -135,14 +152,24 @@ public actor ReadOnlyConnections {
     private var isShutDown = false
     private let driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     private let clock: ReadOnlyClock
+    private let ownSessions: OwnServerSessions
+    /// Names the connection on the server (`pg_stat_activity` on Postgres),
+    /// so a database administrator can tell it from the session's own.
+    private let purpose: SideConnectionPurpose
 
-    public init() {
-        self.init(driverType: DriverRegistry.driverType, clock: .system)
+    public init(purpose: SideConnectionPurpose = .aiReadOnly) {
+        self.init(purpose: purpose, driverType: DriverRegistry.driverType, clock: .system)
     }
 
     /// Takes the driver lookup and the clock so a test can supply a scripted
-    /// driver and move time itself.
-    init(driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?, clock: ReadOnlyClock) {
+    /// driver and move time itself, and the registry of the app's own
+    /// sessions so a test can read what was registered.
+    init(
+        purpose: SideConnectionPurpose = .aiReadOnly, ownSessions: OwnServerSessions = .shared,
+        driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?, clock: ReadOnlyClock
+    ) {
+        self.purpose = purpose
+        self.ownSessions = ownSessions
         self.driverType = driverType
         self.clock = clock
     }
@@ -162,17 +189,23 @@ public actor ReadOnlyConnections {
     /// open or the setup failed or took longer than `openTimeout`, to every
     /// caller that waited on it.
     public func lease(for session: Session) async throws -> ReadOnlyLease {
+        try await lease(for: session, in: Surroundings())
+    }
+
+    /// The same on a connection that reads statements in `surroundings`.
+    func lease(for session: Session, in surroundings: Surroundings) async throws -> ReadOnlyLease {
+        let key = Key(sessionID: session.id, surroundings: surroundings)
         while true {
             guard !isShutDown, !closed.contains(session.id) else { throw CancellationError() }
-            if let failure = failures[session.id] {
+            if let failure = failures[key] {
                 guard clock.now() >= failure.until else {
                     throw ReadOnlyConnectionUnavailable(reason: failure.reason)
                 }
-                failures[session.id] = nil
+                failures[key] = nil
             }
-            let slotID = current[session.id] ?? startOpening(session)
+            let slotID = current[key] ?? startOpening(session, key: key)
             guard let slot = slots[slotID] else {
-                current[session.id] = nil
+                current[key] = nil
                 continue
             }
             if let check = slot.check {
@@ -196,11 +229,11 @@ public actor ReadOnlyConnections {
             guard !isShutDown, !closed.contains(session.id) else { throw CancellationError() }
             switch opened {
             case .failure(let error):
-                throw ReadOnlyConnectionUnavailable(reason: failedToOpen(slotID, sessionID: session.id, error: error))
+                throw ReadOnlyConnectionUnavailable(reason: failedToOpen(slotID, key: key, error: error))
             case .success(let connection):
                 // Dropped, closed for idleness or put under a check while
                 // this caller waited: start over from the current state.
-                guard current[session.id] == slotID, slots[slotID]?.check == nil else { continue }
+                guard current[key] == slotID, slots[slotID]?.check == nil else { continue }
                 let leaseID = UUID()
                 slots[slotID]?.connection = connection
                 slots[slotID]?.holders.insert(leaseID)
@@ -217,9 +250,23 @@ public actor ReadOnlyConnections {
     /// is never connected again.
     public func close(sessionID: UUID) async {
         remember(closed: sessionID)
-        failures[sessionID] = nil
-        guard let slotID = current.removeValue(forKey: sessionID) else { return }
-        await retire(slotID)
+        for slotID in forget(sessionID) { await retire(slotID) }
+    }
+
+    /// Forgets the connections and the failed opens of a session whose SSH
+    /// connection dropped and is back, so that the next lease opens another
+    /// one at once. The lost ones close in the background.
+    public func abandon(sessionID: UUID) {
+        let slotIDs = forget(sessionID)
+        Task { for slotID in slotIDs { await retire(slotID) } }
+    }
+
+    /// Returns the slots that no lease goes to any more.
+    private func forget(_ sessionID: UUID) -> [UUID] {
+        failures = failures.filter { $0.key.sessionID != sessionID }
+        let slotIDs = current.filter { $0.key.sessionID == sessionID }.map(\.value)
+        current = current.filter { $0.key.sessionID != sessionID }
+        return slotIDs
     }
 
     /// Closes every connection, as `close(sessionID:)` does, and opens none
@@ -227,7 +274,7 @@ public actor ReadOnlyConnections {
     /// closing, and nothing would close a connection opened after this.
     public func closeAll() async {
         isShutDown = true
-        for sessionID in current.keys { remember(closed: sessionID) }
+        for sessionID in Set(current.keys.map(\.sessionID)) { remember(closed: sessionID) }
         let slotIDs = Array(current.values)
         current.removeAll()
         failures.removeAll()
@@ -251,28 +298,35 @@ public actor ReadOnlyConnections {
         slots.values.reduce(0) { $0 + $1.holders.count }
     }
 
-    private func startOpening(_ session: Session) -> UUID {
+    private func startOpening(_ session: Session, key: Key) -> UUID {
         let driverType = driverType
+        let ownSessions = ownSessions
         let clock = clock
+        let purpose = purpose
         let slotID = UUID()
         slots[slotID] = Slot(
-            sessionID: session.id,
-            opening: Task { try await Self.open(session, driverType: driverType, within: Self.openTimeout, clock: clock) },
+            key: key,
+            opening: Task {
+                try await Self.open(
+                    session, in: key.surroundings, purpose: purpose, driverType: driverType, ownSessions: ownSessions,
+                    within: Self.openTimeout, clock: clock
+                )
+            },
             lastFinished: clock.now()
         )
-        current[session.id] = slotID
+        current[key] = slotID
         return slotID
     }
 
     /// Takes the slot out of service after its open failed, unless a later
     /// slot already serves the session, and remembers the reason for
     /// `retryAfter`. Returns the reason.
-    private func failedToOpen(_ slotID: UUID, sessionID: UUID, error: any Error) -> String {
+    private func failedToOpen(_ slotID: UUID, key: Key, error: any Error) -> String {
         let reason = Self.reason(of: error)
-        if current[sessionID] == slotID {
-            current[sessionID] = nil
+        if current[key] == slotID {
+            current[key] = nil
             slots[slotID] = nil
-            failures[sessionID] = Failure(reason: reason, until: clock.now() + Self.retryAfter)
+            failures[key] = Failure(reason: reason, until: clock.now() + Self.retryAfter)
         }
         return reason
     }
@@ -284,17 +338,17 @@ public actor ReadOnlyConnections {
     private func settleWhenOpened(_ slotID: UUID) {
         guard let slot = slots[slotID] else { return }
         let opening = slot.opening
-        let sessionID = slot.sessionID
+        let key = slot.key
         Task { [weak self] in
             let opened = await opening.result
-            await self?.settle(slotID, sessionID: sessionID, opened: opened)
+            await self?.settle(slotID, key: key, opened: opened)
         }
     }
 
-    private func settle(_ slotID: UUID, sessionID: UUID, opened: Result<PooledReadOnlyConnection, any Error>) {
+    private func settle(_ slotID: UUID, key: Key, opened: Result<PooledReadOnlyConnection, any Error>) {
         switch opened {
         case .failure(let error):
-            _ = failedToOpen(slotID, sessionID: sessionID, error: error)
+            _ = failedToOpen(slotID, key: key, error: error)
         case .success(let connection):
             guard let slot = slots[slotID], !slot.retiring, slot.connection == nil else { return }
             slots[slotID]?.connection = connection
@@ -346,7 +400,7 @@ public actor ReadOnlyConnections {
             armIdleTimer(slotID)
             return
         }
-        if current[slot.sessionID] == slotID { current[slot.sessionID] = nil }
+        if current[slot.key] == slotID { current[slot.key] = nil }
         slots[slotID]?.retiring = true
         await closeIfUnheld(slotID)
     }
@@ -373,7 +427,7 @@ public actor ReadOnlyConnections {
         guard let slot = slots[slotID], !slot.retiring, slot.holders.isEmpty, slot.check == nil,
               clock.now() - slot.lastFinished >= Self.idleTimeout
         else { return }
-        if current[slot.sessionID] == slotID { current[slot.sessionID] = nil }
+        if current[slot.key] == slotID { current[slot.key] = nil }
         slots[slotID]?.retiring = true
         await closeIfUnheld(slotID)
     }
@@ -420,13 +474,16 @@ public actor ReadOnlyConnections {
         return driverError.detail
     }
 
-    /// `open(_:driverType:)`, failed with `openTimedOutDetail` once `bound`
+    /// `open(_:in:purpose:driverType:ownSessions:)`, failed with `openTimedOutDetail` once `bound`
     /// passes. The open is not awaited past the bound, because nothing may
     /// ever end it; a connection it makes after that is closed, never
     /// handed out.
     private static func open(
         _ session: Session,
+        in surroundings: Surroundings,
+        purpose: SideConnectionPurpose,
         driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?,
+        ownSessions: OwnServerSessions,
         within bound: Duration,
         clock: ReadOnlyClock
     ) async throws -> PooledReadOnlyConnection {
@@ -434,7 +491,9 @@ public actor ReadOnlyConnections {
         let opening = Task {
             let opened: Result<PooledReadOnlyConnection, any Error>
             do {
-                opened = .success(try await open(session, driverType: driverType))
+                opened = .success(try await open(
+                    session, in: surroundings, purpose: purpose, driverType: driverType, ownSessions: ownSessions
+                ))
             } catch {
                 opened = .failure(error)
             }
@@ -477,21 +536,25 @@ public actor ReadOnlyConnections {
     /// fails the setup is closed and never handed out.
     private static func open(
         _ session: Session,
-        driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
+        in surroundings: Surroundings,
+        purpose: SideConnectionPurpose,
+        driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?,
+        ownSessions: OwnServerSessions
     ) async throws -> PooledReadOnlyConnection {
-        var effective = session.config.withApplicationName(applicationName)
-        if let tunnel = session.tunnel {
-            effective = effective.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort)
-        }
+        let effective = surroundings.database.map(session.effectiveConfig.withDatabase) ?? session.effectiveConfig
         guard let driver = driverType(effective.driver) else {
             throw DriverError.unsupported("Driver \(effective.driver.rawValue) is not registered")
         }
-        let connection = try await driver.init().connect(effective)
+        let connection = try await OwnConnection.open(
+            effective, named: purpose.readOnlyApplicationName, role: purpose.ownRole,
+            sessionID: session.id, profileID: session.profileID, driver: driver, ownSessions: ownSessions
+        )
         guard let readOnly = connection as? any ReadOnlyExecuting else {
             await connection.close()
             throw DriverError.unsupported("\(effective.driver.rawValue) has no read-only connection")
         }
         do {
+            if let names = surroundings.names { for try await _ in readOnly.execute(names) {} }
             try await readOnly.prepareReadOnly()
         } catch {
             await readOnly.close()
@@ -523,43 +586,6 @@ public actor ReadOnlyConnections {
     }
 }
 
-/// The first of several answers, for a race whose losers keep running.
-private final class FirstAnswer<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    /// Kept apart from `answer`, which an optional `Value` may set to nil.
-    private var answered = false
-    private var answer: Value?
-    private var waiter: CheckedContinuation<Value, Never>?
-
-    /// False when another answer came first; `value` is then dropped, and
-    /// whatever it holds stays the giver's to dispose of.
-    @discardableResult
-    func give(_ value: Value) -> Bool {
-        let given: (first: Bool, waiter: CheckedContinuation<Value, Never>?) = lock.withLock {
-            guard !answered else { return (false, nil) }
-            answered = true
-            answer = value
-            defer { self.waiter = nil }
-            return (true, self.waiter)
-        }
-        given.waiter?.resume(returning: value)
-        return given.first
-    }
-
-    func value() async -> Value {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
-            let ready: Value? = lock.withLock {
-                guard answered else {
-                    waiter = continuation
-                    return nil
-                }
-                return answer
-            }
-            if let ready { continuation.resume(returning: ready) }
-        }
-    }
-}
-
 /// What a lease hands out in place of the pool's connection. Only
 /// read-only statements reach the connection through it: anything else
 /// would run outside the connection's turn, and without the read-only mode.
@@ -586,7 +612,7 @@ actor PooledReadOnlyConnection: ReadOnlyExecuting {
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let base = base
         let statements = statements
-        return AsyncThrowingStream { continuation in
+        return PacedStream.make { continuation in
             let statementID = UUID()
             guard statements.reserve(statementID) else {
                 continuation.finish(throwing: CancellationError())
@@ -596,6 +622,7 @@ actor PooledReadOnlyConnection: ReadOnlyExecuting {
                 do {
                     for try await event in base.executeReadOnly(sql, parameters: parameters, timeout: timeout) {
                         continuation.yield(event)
+                        await continuation.room()
                     }
                     // A cancelled consumer ends the driver's stream without
                     // an error; reporting that as success would hand back
@@ -607,7 +634,7 @@ actor PooledReadOnlyConnection: ReadOnlyExecuting {
                 statements.release(statementID)
             }
             statements.attach(forward, to: statementID)
-            continuation.onTermination = { _ in forward.cancel() }
+            continuation.onTermination { _ in forward.cancel() }
         }
     }
 

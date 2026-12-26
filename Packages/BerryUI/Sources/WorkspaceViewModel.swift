@@ -1,4 +1,6 @@
+import AppKit
 import BerryAI
+import BerryAppGroup
 import BerryCore
 import BerryCredentials
 import BerryDataSourceKit
@@ -21,6 +23,7 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
     case newTable
     case importCSV
     case processes
+    case statements
     case backup
  /// Database Insights, Architecture Score,
  /// Database Memory, Daily Review — a tab, not a modal
@@ -32,6 +35,10 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
  /// Time Machine Timeline — a tab, not a
     /// modal, same reasoning as `.insights`.
     case timeline
+    /// The schemas of two connections side by side.
+    case compareSchemas
+    /// The schema the open connection should have, and what differs from it.
+    case schemaBaseline
  /// User & permission management — a tab,
     /// not a modal, same reasoning as `.insights`.
     case users
@@ -44,10 +51,13 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .newTable: "tablecells.badge.ellipsis"
         case .importCSV: "square.and.arrow.down"
         case .processes: "cpu"
+        case .statements: "stopwatch"
         case .backup: "externaldrive"
         case .insights: "lightbulb"
         case .graphExplorer: "point.3.connected.trianglepath.dotted"
         case .timeline: "clock.arrow.2.circlepath"
+        case .compareSchemas: "square.split.2x1"
+        case .schemaBaseline: "pin"
         case .users: "person.2"
         }
     }
@@ -60,10 +70,13 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .newTable: L("New Table")
         case .importCSV: L("Import CSV")
         case .processes: L("Processes")
+        case .statements: L("Costly Statements")
         case .backup: L("Backup")
         case .insights: L("Database Insights")
         case .graphExplorer: L("Graph Explorer")
         case .timeline: L("Time Machine")
+        case .compareSchemas: L("Compare Schemas")
+        case .schemaBaseline: L("Schema Baseline")
         case .users: L("Users")
         }
     }
@@ -92,35 +105,76 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     case table(TableTabState)
     case editor(EditorDocument)
     case tool(WorkspaceToolKind)
- /// ALTER designer for an existing table — a tab, not a modal
- /// payload is the table's current design.
-    case alterTable(TableDesign)
+    /// ALTER designer for an existing table, a tab and not a modal, with what
+    /// was edited in it.
+    case alterTable(TableDesignDraft)
  /// A Mermaid diagram from the AI chat, opened full-size with zoom.
     case mermaidDiagram(MermaidTabState)
- /// A Mongo collection / Qdrant point-collection tab.
+    /// The entity-relationship diagram of a table and those next to it.
+    case diagram(DiagramTabState)
+    /// What a table, view, routine or trigger is, and its definition.
+    case object(ObjectTabState)
+    /// A chart of the rows a result held when it was opened.
+    case chart(ChartTabState)
+    /// A Mongo collection / Qdrant point-collection tab.
     case collection(CollectionTabState)
- /// A Mongo shell query tab (item 2) — sibling of
-    /// `.editor` for the NoSQL side.
+    /// A Mongo shell query tab — sibling of `.editor` for the NoSQL side.
     case mongoShell(MongoShellTabState)
- /// A Qdrant query tab — the vector sibling of `.mongoShell`,
+    /// A Qdrant query tab — the vector sibling of `.mongoShell`,
     /// hybrid Form/JSON query surface with scriptable read + upsert/delete.
     case qdrantQuery(QdrantQueryTabState)
  /// An Elasticsearch query tab — the search-engine
     /// sibling of `.mongoShell`/`.qdrantQuery`, a JSON-only Query DSL surface.
     case elasticsearchQuery(ElasticsearchQueryTabState)
+    /// Requests to the item API of DynamoDB, beside the SQL editor.
+    case dynamoDBQuery(DynamoDBQueryTabState)
 
     public var id: String {
         switch self {
-        case .table(let state): "table:\(state.object.id)"
+        case .table(let state): Self.tableID(of: state.object)
         case .editor(let document): "editor:\(document.id.uuidString)"
         case .tool(let kind): "tool:\(kind.rawValue)"
-        case .alterTable(let design): "alter:\(design.database ?? "").\(design.name)"
+        case .alterTable(let draft):
+            draft.windowID ?? (draft.createsTable ? "newTable:\(draft.original.id)" : Self.alterID(of: draft.original))
         case .collection(let state): "collection:\(state.ref.id)"
         case .mongoShell(let state): "mongoShell:\(state.id.uuidString)"
         case .qdrantQuery(let state): "qdrantQuery:\(state.id.uuidString)"
         case .elasticsearchQuery(let state): "elasticsearchQuery:\(state.id.uuidString)"
+        case .dynamoDBQuery(let state): "dynamoDBQuery:\(state.id.uuidString)"
         case .mermaidDiagram(let state): "mermaidDiagram:\(state.id.uuidString)"
+        case .diagram(let state): state.windowID ?? Self.diagramID(of: state.subject)
+        case .object(let state): Self.objectID(of: state.object)
+        case .chart(let state): "chart:\(state.id.uuidString)"
         }
+    }
+
+    /// Two databases can hold a table of one schema and name, and a tab opened
+    /// before a USE must not stand in for the other one's.
+    private static func scope(_ catalog: String?) -> String {
+        catalog.map { "\($0)/" } ?? ""
+    }
+
+    static func alterID(of design: TableDesign) -> String {
+        "alter:\(scope(design.catalog))\(design.database ?? "").\(design.name)"
+    }
+
+    static func diagramID(of subject: DiagramSubject) -> String {
+        switch subject {
+        case .table(let table): "diagram:\(scope(table.catalog))\(table.id)"
+        case .schema(let schema, _, let catalog): "diagram:\(scope(catalog))schema:\(schema ?? "")"
+        case .group(_, let name, let schema, let catalog): "diagram:\(scope(catalog))schema:\(schema ?? "")\u{1F}\(name)"
+        case .saved(let id, _, _, _): diagramID(ofSaved: id)
+        }
+    }
+
+    static func diagramID(ofSaved id: UUID) -> String { "diagram:saved:\(id.uuidString)" }
+
+    static func tableID(of object: SchemaObject) -> String {
+        "table:\(scope(object.catalog))\(object.id)"
+    }
+
+    static func objectID(of object: SchemaObject) -> String {
+        "object:\(scope(object.catalog))\(object.id)"
     }
 
     public var title: String {
@@ -133,18 +187,29 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
             }
         case .editor(let document): document.title
         case .tool(let kind): kind.title
-        case .alterTable(let design):
-            if let db = design.database, !db.isEmpty, db != "public" && db != "dbo" {
-                L("Edit Table") + ": \(db).\(design.name)"
+        case .alterTable(let draft) where draft.createsTable: L("New Table")
+        case .alterTable(let draft):
+            if let db = draft.original.database, !db.isEmpty, db != "public" && db != "dbo" {
+                L("Edit Table") + ": \(db).\(draft.original.name)"
             } else {
-                L("Edit Table") + ": \(design.name)"
+                L("Edit Table") + ": \(draft.original.name)"
             }
         case .collection(let state): state.ref.name
         case .mongoShell(let state): state.title
         case .qdrantQuery(let state): state.title
         case .elasticsearchQuery(let state): state.title
+        case .dynamoDBQuery(let state): state.title
         case .mermaidDiagram(let state): state.title
+        case .diagram(let state): L("\(state.name) – Diagram")
+        case .object(let state): L("\(Self.shownName(of: state.object)) – Details")
+        case .chart(let state): L("\(state.source.title) – Chart")
         }
+    }
+
+    /// With its schema, unless that is the one tables are in by default.
+    private static func shownName(of object: SchemaObject) -> String {
+        guard let schema = object.database, !["", "public", "dbo"].contains(schema) else { return object.name }
+        return "\(schema).\(object.name)"
     }
 
     public var systemImage: String {
@@ -157,7 +222,11 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .mongoShell: "curlybraces.square"
         case .qdrantQuery: "point.3.filled.connected.trianglepath.dotted"
         case .elasticsearchQuery: "magnifyingglass"
+        case .dynamoDBQuery: "bolt.horizontal"
         case .mermaidDiagram: "point.3.connected.trianglepath.dotted"
+        case .diagram: DiagramText.systemImage
+        case .object: ObjectText.systemImage
+        case .chart: "chart.bar"
         }
     }
 }
@@ -178,33 +247,15 @@ public struct EditorLayoutRow: Identifiable, Sendable {
     public var groupIDs: [String]
 }
 
-/// Dependency overview for one table over the DSG (Graph Explorer).
-public struct TableGraphOverview: Sendable, Equatable {
-    public let table: String
-    /// Tables this one references (FK/derive out).
-    public let dependsOn: [String]
-    /// Tables that directly reference this one.
-    public let dependents: [String]
-    /// Everything that would be affected if this table changed (transitive).
-    public let blastRadius: [String]
-}
-
-/// One existence change between two Digital-Twin snapshots (Time Machine
-/// Timeline) — a table/column/index that appeared or
-/// disappeared. Existence-only: a column's attribute-only change (e.g. its
-/// type) is not tracked here.
-public struct TimelineChange: Identifiable, Sendable, Equatable {
-    public let id: String
-    public let isAdded: Bool
-    public let kind: NodeKind
-    public let name: String
-    /// The owning table, for a column/index change — nil for a table-level change.
-    public let tableName: String?
+/// The Insight Panel's findings, and why the recent workload was not planned
+/// when it was not, so the panel can say its list is incomplete.
+public struct InsightsReport: Sendable {
+    public let insights: [Insight]
+    public let workloadSkipped: ProbeSkipReason?
 }
 
 /// ViewModel for one workspace (1 window)
-/// Owns the saved-profile list, the single active session (M1;
-/// multiple concurrent sessions arrive later) and the tab strip.
+/// Owns the saved-profile list, the single active session and the tab strip.
 @MainActor
 @Observable
 public final class WorkspaceViewModel {
@@ -218,47 +269,32 @@ public final class WorkspaceViewModel {
 
     // MARK: Active session
 
-    public private(set) var session: Session?
+    public internal(set) var session: Session?
+    /// The database of the open session when it is another one than the saved
+    /// connection's own (`WorkspaceViewModel+Databases`).
     private(set) var databaseWorkspaceTarget: DatabaseWorkspaceTarget?
-    @ObservationIgnored var focusWindow: (() -> Bool)?
-    var databaseWorkspaceSourceID: UUID? { databaseWorkspaceTarget?.profileID ?? activeProfileID }
-
-    var supportsDatabaseWorkspaces: Bool {
-        guard databaseWorkspaceSourceID != nil, let session else { return false }
-        return session.capabilities.multipleDatabases
-            && (session.config.driver == .postgres || session.config.driver == .mysql)
-    }
-
-    var currentDatabase: String? {
-        guard let config = session?.config else { return nil }
-        if let database = config.database, !database.isEmpty { return database }
-        return config.driver == .postgres ? (config.username ?? "postgres") : nil
-    }
-
-    func availableDatabases() async throws -> [String] {
-        guard supportsDatabaseWorkspaces, let session else { return [] }
-        let connection = try await metadataConnections.connection(for: session)
-        return try await connection.introspector.databases().map(\.name)
-    }
-
-    static func focusDatabaseWorkspace(_ target: DatabaseWorkspaceTarget) -> Bool {
-        for workspace in openWorkspaces.allObjects
-        where workspace.databaseWorkspaceSourceID == target.profileID && workspace.currentDatabase == target.database {
-            if workspace.focusWindow?() == true { return true }
+    /// What this window is for, also while it is not connected: the target of
+    /// the last attempt, or of a window that macOS restored.
+    var windowTarget: DatabaseWorkspaceTarget?
+    /// The database of the open session, once the server no longer has it.
+    var lostDatabase: String?
+    /// The list of databases is open in the sidebar.
+    var showsDatabaseList = false
+    public private(set) var activeProfileID: UUID? {
+        didSet {
+            lostDatabase = nil
+            if activeProfileID == nil { databaseWorkspaceTarget = nil }
         }
-        return false
     }
-
-    static func workspace(for target: DetachedTabTarget) -> WorkspaceViewModel? {
-        openWorkspaces.allObjects.first { $0.workspaceID == target.workspaceID }
-    }
-
-    public private(set) var activeProfileID: UUID?
-    public private(set) var catalog: SchemaCatalog?
+    public internal(set) var catalog: SchemaCatalog?
  /// Manual transaction control for the editor — reset per session
     /// because a transaction is scoped to one physical connection.
     public private(set) var transaction = TransactionController()
     public private(set) var objects: [SchemaObject] = []
+    /// The database `objects` was listed in, on a connection that can change
+    /// its current one; nil on any other.
+    public private(set) var listedDatabase: String?
+    private var listsProfileDatabase = true
     public var selectedObjectIDs: Set<String> = [] {
         didSet {
             selectedObjectID = selectedObjectIDs.first
@@ -376,10 +412,64 @@ public final class WorkspaceViewModel {
             }
         }
     }
-    public private(set) var errorMessage: String?
-    public private(set) var isConnecting = false
+    public internal(set) var errorMessage: String?
+    public private(set) var isConnecting = false {
+        didSet {
+            if !isConnecting {
+                (isUnlockingSSHKey, isWaitingForSSHAgent) = (false, false)
+                // The windows were closed while this connected.
+                if isClosed, detachedTabIDs.isEmpty { closeTunnel() }
+            }
+        }
+    }
+    /// The SSH tunnel of the attempt in progress is deriving the key from
+    /// its private key's passphrase, which takes a second or more
+    /// (`SSHTunnelProgress`).
+    public private(set) var isUnlockingSSHKey = false
+    /// The person's SSH agent takes its time to sign: it may be asking them.
+    public private(set) var isWaitingForSSHAgent = false
+    /// Ends the wait for the servers of the attempt in progress.
+    @ObservationIgnored private var stopWaiting: (() -> Void)?
+    @ObservationIgnored private var wasStopped = false
+    /// Counts `beginConnect` calls, so a progress report that arrives after
+    /// its attempt ended is recognised.
+    private var connectAttempt = 0
 
- /// Q15 tier gating: when false, the Database
+    /// What the view shows while `isConnecting`.
+    public var connectingStatus: String {
+        if isWaitingForSSHAgent {
+            return L("Waiting for your SSH agent. It may ask you to agree or to touch a device…")
+        }
+        return isUnlockingSSHKey ? L("Unlocking the SSH key…") : L("Connecting…")
+    }
+
+    /// Ends the attempt in progress, also one that waits for the person.
+    public func cancelConnecting() {
+        guard let stopWaiting else { return }
+        wasStopped = true
+        stopWaiting()
+    }
+
+    /// Runs what an attempt waits for, so that `cancelConnecting` can end it.
+    /// `close` gets what was opened all the same when that came too late.
+    func waiting<Value: Sendable>(
+        for work: @escaping @MainActor () async throws -> Value, closing close: @MainActor (Value) async -> Void
+    ) async throws -> Value {
+        let task = Task { try await work() }
+        stopWaiting = { task.cancel() }
+        defer { stopWaiting = nil }
+        let value = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        guard wasStopped else { return value }
+        await close(value)
+        throw CancellationError()
+    }
+
+    /// What a failed attempt shows: nothing when the person ended it.
+    private func connectFailure(_ error: any Error) -> String? {
+        wasStopped || error is CancellationError ? nil : error.localizedDescription
+    }
+
+    /// License tier gating: when false, the Database
     /// Intelligence layer (DSG harvest, analyzers, Graph Explorer) stays off.
     /// The view keeps this in sync with the license entitlement; defaults on so
     /// tests and profileless quick-open aren't gated.
@@ -393,16 +483,21 @@ public final class WorkspaceViewModel {
     public private(set) var collections: [CollectionRef] = []
  // Key-value (Redis) — third sibling, mutually
     // exclusive with both `session` and `dataSourceSession` above.
-    public private(set) var keyValueSession: KeyValueSession?
+    public private(set) var keyValueSession: KeyValueSession? {
+        didSet {
+            keyWorkspace?.close()
+            keyWorkspace = keyValueSession.map(makeKeyWorkspace)
+            keyValueDatabase = keyValueSession?.database ?? 0
+        }
+    }
+    /// The numbered database that the key list reads and writes.
+    @ObservationIgnored private var keyValueDatabase = 0
+    /// What is open of `keyValueSession`, with what is typed there.
+    private(set) var keyWorkspace: KeyValueWorkspace?
     /// Sidebar/tree selection for collections — kept separate from
     /// `selectedObjectID` (SQL-shaped `SchemaObject.ID`) even though both
     /// happen to be `String`, so the two session kinds' state stays distinct.
     public var selectedCollectionID: String?
-
-    /// Confirmation gate for `DataSourceChangeSet` writes — swappable so
-    /// tests can inject a non-blocking stub instead of a real alert (mirrors
-    /// `QueryService.dangerConfirmer`). See `DataSourceWriteConfirmer.swift`.
-    public static var dataSourceWriteConfirmer: any DataSourceWriteConfirming = AlertDataSourceWriteConfirmer()
 
  // MARK: Tabs
 
@@ -427,13 +522,39 @@ public final class WorkspaceViewModel {
 
     /// Runs the schema harvest passes of this workspace's connections, off the
     /// main actor. Nil when the store did not open.
-    @ObservationIgnored private var harvestCoordinator: HarvestCoordinator?
+    @ObservationIgnored private(set) var harvestCoordinator: HarvestCoordinator?
     /// One catalog connection per open session, so a pass never waits behind
     /// the user's own statements on the session's connection.
-    let metadataConnections = MetadataConnections()
+    @ObservationIgnored var metadataConnections = MetadataConnections()
     /// One read-only connection per open session, for the statements the
     /// assistant runs without a card; see `ReadOnlyConnections`.
     let readOnlyConnections = ReadOnlyConnections()
+    /// Makes the plans of this workspace's sessions, on connections apart
+    /// from the user's statements and from the assistant's.
+    let planRouter = PlanRouter()
+    /// One connection per open session for the Processes view, apart from
+    /// the catalog connection: a pass reads in one transaction, and on
+    /// PostgreSQL a session list read inside it would show the activity as
+    /// of the transaction's first read
+    /// (https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-STATS-VIEWS).
+    let monitorConnections = MetadataConnections(purpose: .monitor)
+    /// One connection per open session for the Users tab, apart from that of
+    /// the Processes view: a server with many tables takes a while to list
+    /// who may do what, and the session list has a time limit for its
+    /// answer. Replaced by tests.
+    @ObservationIgnored var accountConnections = MetadataConnections(purpose: .monitor)
+    /// One connection per open session for its diagrams, apart from the
+    /// catalog connection: a pass holds that one from its first statement to
+    /// its last, and a diagram would open only after it. Replaced by tests.
+    @ObservationIgnored var diagramConnections = MetadataConnections(purpose: .diagram)
+    @ObservationIgnored private(set) lazy var diagramReader = DiagramReader(connections: diagramConnections)
+    /// The readings of the open diagrams.
+    @ObservationIgnored var diagramLoaders: [DiagramLoader] = []
+    /// The last close of the connection that the diagrams share.
+    @ObservationIgnored var diagramRelease: Task<Void, Never>?
+    /// Those of the object tabs. Apart from the one of the diagrams, which
+    /// closes with the last diagram. Replaced by tests.
+    @ObservationIgnored var objectConnections = ObjectConnections()
     /// Shared with every window on the same store; see `sharedGraphWork`.
     let embeddingDrains: SchemaEmbeddingDrains
     /// Shared with every window on the same store; see `sharedGraphWork`.
@@ -459,11 +580,43 @@ public final class WorkspaceViewModel {
     /// When the active profile's stored schema last changed. Views that show
     /// the graph reload when it moves.
     public private(set) var graphChangedAt: Date?
-    @ObservationIgnored private var graphLoad: GraphLoad?
-    /// Open views that show the full graph. The graph is cached only while
+    /// Moves when a pass of the active profile stored rules, which come after
+    /// the schema and leave `graphChangedAt` as it was.
+    private(set) var rulesRevision = 0
+    /// What the schema check of this session found, for the line above the
+    /// object list. Nil while the first pass runs, and on a connection whose
+    /// schema is not recorded.
+    public internal(set) var schemaCheck: SchemaCheckNote?
+    /// The baseline of the active profile and how its last check ended, and
+    /// when the schema differed from it, the latest first.
+    var pinnedSchema: SchemaBaseline?
+    /// Whether it has a baseline that this version of the app cannot read.
+    var isBaselineUnreadable = false
+    var schemaDrifts: [SchemaDriftRecord] = []
+    /// The stored schema of the active profile, as of the last pass.
+    private var storedSchema: GraphReader.State?
+    /// Passes this workspace waits for, by session.
+    private var schemaReads: [UUID: Int] = [:]
+    /// The session the line is about and the last check before it began,
+    /// which is nil on a connection never checked before.
+    @ObservationIgnored private var schemaBaseline: (sessionID: UUID, checkedAt: Date?)?
+    /// The recorded change the schema history opens at. `serial` moves with
+    /// every request, so asking for the same change twice opens it twice.
+    public private(set) var timelineStart: TimelineStart?
+    @ObservationIgnored private var timelineStartSerial = 0
+    /// The one table or view whose changes the schema history shows, or nil
+    /// for all. Kept here, so it is still there when its tab is shown again.
+    var timelineObject: SchemaObjectKey?
+
+    public struct TimelineStart: Equatable, Sendable {
+        public let changeID: Int64
+        let serial: Int
+    }
+    @ObservationIgnored private var loadedGraphs: [GraphDepth: GraphLoad] = [:]
+    /// Open views that show the graph. The graph is cached only while
     /// one is open, so a large schema's graph is not held for the session.
     @ObservationIgnored private var graphViewers = 0
-    /// Full-graph loads started, so a test can tell a cached graph from a
+    /// Graph loads started, so a test can tell a cached graph from a
     /// reloaded one.
     @ObservationIgnored private(set) var graphLoads = 0
     @ObservationIgnored private(set) var statisticsRefresh: Task<Void, Never>?
@@ -485,6 +638,15 @@ public final class WorkspaceViewModel {
     /// close, so a test can hold the teardown open.
     @ObservationIgnored var beforeClosingConnections: (@Sendable () async -> Void)?
 
+    /// What a reader of the graph needs from it.
+    private enum GraphDepth {
+        /// Names and what joins them. Read from indexes alone, so a list of
+        /// thousands of tables does not wait for their definitions.
+        case tables
+        /// The columns, indexes and statistics too.
+        case full
+    }
+
     private struct GraphLoad {
         let profileID: UUID
         /// The stored schema's revision the graph was read at.
@@ -492,11 +654,13 @@ public final class WorkspaceViewModel {
         let task: Task<SchemaGraph?, Never>
     }
 
-    /// Every open workspace, so quitting can stop their passes and close their
-    /// catalog and read-only connections. Weak, so a closed window's
-    /// workspace is released.
-    private static let openWorkspaces = NSHashTable<WorkspaceViewModel>.weakObjects()
-    private static let closedWorkspacesWithDetachedTabs = NSHashTable<WorkspaceViewModel>.weakObjects()
+    /// Every open workspace, so quitting can ask about their unsaved work,
+    /// stop their passes and close their catalog and read-only connections.
+    /// Weak, so a closed window's workspace is released.
+    static let openWorkspaces = NSHashTable<WorkspaceViewModel>.weakObjects()
+    /// The question before quitting has been answered for a step that takes
+    /// things down before it quits.
+    static var quitIsApproved = false
 
     public init() {
         (embeddingDrains, passGate) = Self.sharedGraphWork(forStorePath: try? BerryStore.defaultStoreURL().path)
@@ -548,7 +712,7 @@ public final class WorkspaceViewModel {
         guard let store else { return }
         // The pressure source calls back on a utility queue.
         storeMemory = StoreMemoryManager(store: store, onPressure: { [weak self] in
-            Task { @MainActor in self?.graphLoad = nil }
+            Task { @MainActor in self?.loadedGraphs = [:] }
         })
         let connections = metadataConnections
         let introspector: HarvestCoordinator.IntrospectorProvider = { [weak self] profileID in
@@ -572,13 +736,26 @@ public final class WorkspaceViewModel {
             if let sessionID { await connections.discard(sessionID: sessionID) }
         }
         harvestCoordinator = HarvestCoordinator(
-            store: store, introspector: introspector, dropConnection: dropConnection, passGate: passGate
+            store: store, introspector: introspector, dropConnection: dropConnection,
+            onRulesRead: { [weak self] profileID in await self?.noteRulesRead(profileID) },
+            onBaselineChecked: { [weak self] profileID in await self?.noteBaselineChecked(profileID) }, passGate: passGate
         )
     }
 
     /// A pass was requested for a profile with no open session; the
     /// coordinator records it as a connection failure.
     struct NoOpenSession: Error {}
+
+    private func noteRulesRead(_ profileID: UUID) async {
+        guard activeProfileID == profileID, let session else { return }
+        rulesRevision += 1
+        await reloadSchemaStatus()
+        // The line about the check was written before the rules were read.
+        switch schemaCheck {
+        case .unchanged, .changed: await noteSchemaCheck(.unchanged(checkedAt: Date()), session: session, profileID: profileID)
+        case .recorded, .notChecked, nil: break
+        }
+    }
 
     /// The session a pass for `profileID` reads the catalog through. A pass
     /// for a profile this workspace has left was cancelled with its session,
@@ -593,50 +770,160 @@ public final class WorkspaceViewModel {
     }
 
     /// Stops this workspace's graph work for good, when its window closes:
-    /// its passes, statistics refresh and embedding drains stop, its catalog
-    /// and read-only connections close, and the full graph it cached is
-    /// dropped whatever the graph views reported. A regular workspace leaves
-    /// its session open. A quick-opened database session closes once its
-    /// workspace and detached tabs are closed. What the tracker recorded of its connection is forgotten, since
-    /// the tracker only decides whether a statement may go to a read-only
-    /// connection, and once closed the pool opens none again, for any
-    /// session, so a turn still running gets the card. Nothing else stops
-    /// them, because the view model is not released with its window (see
-    /// `WindowCloseObserver`).
+    /// its passes, statistics refresh and embedding drains stop, its catalog,
+    /// read-only and plan connections close, and the full graph it cached is
+    /// dropped whatever the graph views reported. The session itself is left
+    /// open; without a tab in a window of its own, its open transaction is
+    /// ended by closing its connection, what the tracker recorded of the
+    /// connection is forgotten, and a session with an SSH tunnel or of another
+    /// database than the connection's own is closed (`closeTunnel()`). No
+    /// statement can reach a read-only connection by that, since once closed
+    /// the pool opens none again, for any session, so a turn still running
+    /// gets the card. Nothing else stops them, because the view model is not
+    /// released with its window (see `WindowCloseObserver`).
     public func closeWorkspace() {
         guard !isClosed else { return }
         isClosed = true
+        saveEditorTexts()
+        // The app quits with its last window, which would end the work in the
+        // middle. While a tab in a window of its own still uses the
+        // connection, only what the question named stops.
+        let isLast = detachedTabIDs.isEmpty
+        cancelRunningWork(on: session, in: isLast ? nil : tabsEnding(with: .closingWindow).filter {
+            unsavedItems(of: $0, before: .closingWindow).contains(where: \.isRunning)
+        })
         graphSession = nil
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
-        graphLoad = nil
+        loadedGraphs = [:]
         graphViewers = 0
         embeddingDrains.cancelAll(ownedBy: workspaceID)
         storeMemory?.stop()
-        Self.openWorkspaces.remove(self)
-        if hasDetachedTabs {
-            Self.closedWorkspacesWithDetachedTabs.add(self)
-        }
+        // A tab in a window of its own goes on with the session, so quitting
+        // still has to ask about it.
+        let end = isLast ? endOfSession() : nil
+        if isLast { Self.openWorkspaces.remove(self) }
         let coordinator = harvestCoordinator
         let connections = metadataConnections
+        let monitor = monitorConnections
+        let accounts = accountConnections
+        let operations = closeOperationMonitor()
+        let diagrams = closeDiagramsOfWindow()
+        let details = closeObjectsOfWindow()
         let readOnly = readOnlyConnections
-        let sessionID = session?.id
-        let databaseWorkspaceSessionID = databaseWorkspaceTarget != nil && !hasDetachedTabs ? sessionID : nil
+        let plans = planRouter
         let hold = beforeClosingConnections
-        let id = workspaceID
-        let teardown = Task.detached {
+        startTeardown {
             await coordinator?.cancelAll()
             await hold?()
             await connections.closeAll()
+            await monitor.closeAll()
+            await accounts.closeAll()
+            await operations?.value
+            await diagrams?.closeAll()
+            await details?.closeAll()
             await readOnly.closeAll()
-            if let databaseWorkspaceSessionID {
-                await ConnectionManager.shared.close(databaseWorkspaceSessionID)
-            }
-            if let sessionID { SessionStateTracker.shared.forget(sessionID: sessionID) }
-            await Self.teardownFinished(id)
+            await plans.closeAll()
+            await end?()
         }
-        closingGraphWork = teardown
-        Self.closingWorkspaces[id] = teardown
+    }
+
+    /// Ends the open transaction, whose locks would otherwise stay until the
+    /// app quits, and forgets what the tracker recorded of the connection.
+    /// Without one a session that has no tunnel is left alone. The caller has
+    /// cancelled what runs; the backups, restores and imports get the time to
+    /// undo or remove what they leave half done.
+    private func endOfSession() -> @Sendable () async -> Void {
+        closeTunnel()
+        guard let session else { return { [runningWork] in await runningWork.stopAndWait() } }
+        // What it refreshes is off the screen, over closed connections.
+        transaction.onRollback = nil
+        let end: @Sendable () async -> Void = { [weak self, connectionManager] in
+            await self?.stopWork(on: session)
+            await connectionManager.close(session.id)
+        }
+        // By a BEGIN that was on its way, or a run that is approved later.
+        transaction.onOpen = { Task { await end() } }
+        let wasOpen = transaction.isActive
+        // Neither what still waits nor what is approved later may start.
+        if wasOpen { session.gate.close() }
+        return { [transaction, runningWork] in
+            await runningWork.stopAndWait()
+            // Closed without a ROLLBACK, which the server does then: a save
+            // or an import in the transaction refuses it, and a statement of
+            // a script that comes after it would be saved on its own. The
+            // transaction can also have been opened since the window closed.
+            let isOpen = await transaction.isActive
+            if wasOpen || isOpen { await end() }
+            // Forgotten while an import runs, its own transaction would count
+            // as the user's.
+            if session.gate.running == nil { SessionStateTracker.shared.forget(sessionID: session.id) }
+        }
+    }
+
+    /// Closes the session whose windows are gone if it has an SSH tunnel:
+    /// after each drop that would sign in again, and connect to the database,
+    /// where nobody can see or stop it. A session of another database than
+    /// the connection's own is closed too. One such window for each database
+    /// would otherwise leave as many connections on the server until the app
+    /// quits. What is being saved from a grid or a designer, a write that was
+    /// sent and a command-line client finish first; an import is stopped and
+    /// undone first. Quitting waits for none of them.
+    private func closeTunnel() {
+        guard tunnelWatch != nil || databaseWorkspaceTarget != nil else { return }
+        forgetTunnel()
+        let work = runningWork
+        if let session {
+            Task { [connectionManager] in
+                await work.waitUntilEnded()
+                await connectionManager.closeWhenIdle(session.id)
+                SessionStateTracker.shared.forget(sessionID: session.id)
+            }
+        } else if let old = dataSourceSession {
+            Task {
+                await work.waitUntilEnded()
+                await old.closeWhenIdle()
+            }
+        } else if let old = keyValueSession {
+            Task {
+                await work.waitUntilEnded()
+                await old.closeWhenIdle()
+            }
+        }
+    }
+
+    private func stopWork(on session: Session) {
+        cancelRunningWork(on: session)
+        // Neither what still waits nor what is approved later may start.
+        session.gate.close()
+    }
+
+    /// Stops all that runs for this workspace, or only what runs in `ending`.
+    /// The cancels are on their way to the server when this returns, and the
+    /// close of a connection waits for them.
+    private func cancelRunningWork(on session: Session?, in ending: [WorkspaceTab]? = nil) {
+        if ending == nil {
+            runningWork.stop()
+            // A reader that leaves is noticed a moment later. A scope, such as
+            // an import, ends by its own rollback, which must not be stopped.
+            if let session, session.gate.running == nil { session.connection.cancelCurrentQuery() }
+        }
+        for tab in ending ?? tabs {
+            switch tab {
+            case .table(let state): state.buffer.cancel()
+            case .editor(let document): document.cancel()
+            case .collection(let state): state.cancel()
+            case .mongoShell(let state): state.cancel()
+            case .qdrantQuery(let state): state.cancel()
+            case .elasticsearchQuery(let state): state.cancel()
+            case .dynamoDBQuery(let state): state.close()
+            case .diagram(let state): closeDiagram(state)
+            case .object(let state): state.close()
+            case .tool(.importCSV): csvImport?.stop()
+            // A chart draws from rows it holds, without the connection.
+            case .tool, .alterTable, .mermaidDiagram, .chart: break
+            }
+        }
     }
 
     /// The teardowns of closed workspaces still closing their catalog
@@ -644,28 +931,81 @@ public final class WorkspaceViewModel {
     /// the last window terminates the app, so the quit path awaits these too.
     private static var closingWorkspaces: [UUID: Task<Void, Never>] = [:]
 
+    /// Runs `body` after an earlier teardown of this workspace, whose window
+    /// and last tab in a window of its own close one after the other.
+    private func startTeardown(_ body: @escaping @Sendable () async -> Void) {
+        let id = UUID()
+        let teardown = Task.detached { [earlier = closingGraphWork] in
+            await earlier?.value
+            await body()
+            await Self.teardownFinished(id)
+        }
+        closingGraphWork = teardown
+        Self.closingWorkspaces[id] = teardown
+    }
+
     private static func teardownFinished(_ id: UUID) {
         closingWorkspaces[id] = nil
     }
 
-    /// Stops every open workspace's harvest passes and embedding drains and
-    /// closes their catalog connections, for app termination.
-    public static func closeAllMetadataConnections() async {
+    /// For app termination: stops the work of every workspace, closes the
+    /// connections and runs `other` alongside. Returns after three seconds at
+    /// the latest and leaves what is not done by then, since a close can wait
+    /// for a server that does not answer, or for a statement that cannot be
+    /// stopped.
+    public static func shutDown(alongside other: @escaping @Sendable () async -> Void) async {
+        await shutDown(openWorkspaces.allObjects, in: .shared, within: .seconds(3), alongside: other)
+    }
+
+    static func shutDown(
+        _ workspaces: [WorkspaceViewModel], in manager: ConnectionManager, within limit: Duration,
+        alongside other: @escaping @Sendable () async -> Void = {}
+    ) async {
+        _ = await boundedAnswer(within: limit) {
+            async let sessions: Void = Self.stopWorkAndCloseSessions(of: workspaces, in: manager)
+            async let catalogs: Void = Self.closeMetadataConnections(of: workspaces)
+            async let readOnly: Void = Self.closeReadOnlyConnections(of: workspaces)
+            async let others: Void = other()
+            _ = await (sessions, catalogs, readOnly, others)
+        }
+    }
+
+    /// Stops the harvest passes and embedding drains of `workspaces` and
+    /// closes their catalog connections, once the teardowns of closed ones,
+    /// which close theirs, are done.
+    static func closeMetadataConnections(of workspaces: [WorkspaceViewModel]) async {
         for teardown in Array(closingWorkspaces.values) { await teardown.value }
-        for workspace in openWorkspaces.allObjects {
+        for workspace in workspaces {
             workspace.statisticsRefresh?.cancel()
             workspace.embeddingDrains.cancelAll()
             await workspace.harvestCoordinator?.cancelAll()
             await workspace.metadataConnections.closeAll()
+            await workspace.monitorConnections.closeAll()
+            await workspace.accountConnections.closeAll()
+            await workspace.closeOperationMonitor()?.value
+            await workspace.diagramConnections.closeAll()
+            await workspace.objectConnections.closeAll()
         }
     }
 
-    /// Closes every open workspace's read-only connections, for app
-    /// termination. A closed workspace closes its own in its teardown, which
-    /// `closeAllMetadataConnections()` waits for.
-    public static func closeAllReadOnlyConnections() async {
-        for workspace in openWorkspaces.allObjects {
+    /// The backups, restores and imports get the time to undo or remove what
+    /// they leave half done, two seconds for all of them together. A closed
+    /// workspace has stopped its own.
+    static func stopWorkAndCloseSessions(of workspaces: [WorkspaceViewModel], in manager: ConnectionManager) async {
+        for workspace in workspaces { workspace.cancelRunningWork(on: workspace.session) }
+        let end = ContinuousClock.now + .seconds(2)
+        for workspace in workspaces {
+            await workspace.runningWork.stopAndWait(atMost: ContinuousClock.now.duration(to: end))
+        }
+        await manager.closeAll()
+    }
+
+    /// The read-only and plan connections. A closed workspace closes its own
+    /// in its teardown, which `closeMetadataConnections(of:)` waits for.
+    private static func closeReadOnlyConnections(of workspaces: [WorkspaceViewModel]) async {
+        for workspace in workspaces {
             await workspace.readOnlyConnections.closeAll()
+            await workspace.planRouter.closeAll()
         }
     }
 
@@ -679,15 +1019,35 @@ public final class WorkspaceViewModel {
         return await router.route(for: session)
     }
 
-    /// Single wiring point for the core → store sinks. The DangerGuard
-    /// confirmation gate is deliberately not installed here: it is a
-    /// process-wide modal alert, and tests construct view models while other
-    /// tests have their own confirmer installed. The app installs it once at
-    /// launch (`BerryDBAppComposition.installDangerConfirmer`).
+    /// Single wiring point for the core → store sinks. The write prompter is
+    /// deliberately not installed here: it is a process-wide modal alert,
+    /// and tests construct view models while other tests have their own
+    /// prompter installed. The app installs it once at launch
+    /// (`BerryDBAppComposition.installWritePrompter`).
     private func wireSinks() {
         guard let store else { return }
         QueryService.historySink = StoreHistorySink(store: store)
         snapshotSink = StoreSnapshotSink(store: store)
+        runningWork.untilEnd = { [weak self] item in self?.historyGap(of: item) }
+    }
+
+    /// The statements of a script that runs from a file are not in the
+    /// history, so a change that is read later can be theirs. A command-line
+    /// client outlives the app, so the gap is left open as the work starts,
+    /// and what this returns closes it.
+    private func historyGap(of item: UnsavedWork.Item) -> (@MainActor () async -> Void)? {
+        if case .runningBackup = item { return nil }
+        guard let store, let profileID = activeProfileID else { return nil }
+        let start = Task { await Self.noteHistoryGap(of: profileID, in: store, goesOn: true) }
+        return {
+            await start.value
+            await Self.noteHistoryGap(of: profileID, in: store)
+        }
+    }
+
+    /// Off the main actor: the store can be busy with what a pass writes.
+    private static func noteHistoryGap(of profileID: UUID, in store: BerryStore, goesOn: Bool = false) async {
+        await Task.detached { () -> Void in try? store.noteHistoryGap(profileID: profileID, goesOn: goesOn) }.value
     }
 
     /// Bounded recent-actions log for the AI `get_ui_state` tool
@@ -695,29 +1055,85 @@ public final class WorkspaceViewModel {
     /// opened/closed/pane-split, not every tab/pane mutation (see
  /// See the rejected alternative for why an unbounded
     /// version of this would be a mistake).
-    private func logWorkspaceAction(_ kind: String, description: String) {
+    /// The log is one for the connection, so what was done in the window of
+    /// another database says so.
+    func logWorkspaceAction(_ kind: String, description: String) {
+        let place = otherDatabase.map { " in the database \"\($0)\"" } ?? ""
+        logWorkspaceAction(kind, description: description + place, profileID: activeProfileID)
+    }
+
+    /// For an action that can outlast the connection it began on.
+    private func logWorkspaceAction(_ kind: String, description: String, profileID: UUID?) {
         guard let store else { return }
         try? store.recordWorkspaceAction(WorkspaceActionRecord(
-            profileID: activeProfileID, kind: kind, description: description
+            profileID: profileID, kind: kind, description: description
         ))
     }
 
     public var connectionTitle: String {
         if let session {
-            if let target = databaseWorkspaceTarget {
-                return "\(session.displayName) — \(target.database)"
-            }
-            return "\(session.displayName) — \(session.driverDisplayName)"
+            return "\(session.displayName) — \(otherDatabase ?? session.driverDisplayName)"
         }
-        if let dataSourceSession { return "\(dataSourceSession.displayName) — \(dataSourceSession.driverDisplayName)" }
+        if let dataSourceSession {
+            return "\(dataSourceSession.displayName) — \(otherDatabase ?? dataSourceSession.driverDisplayName)"
+        }
         if let keyValueSession { return "\(keyValueSession.displayName) — \(keyValueSession.driverDisplayName)" }
         return "BerryDB"
     }
 
-    public var isProductionSession: Bool {
-        if databaseWorkspaceTarget != nil { return session?.isProduction == true }
-        guard let activeProfileID else { return false }
-        return profiles.first { $0.id == activeProfileID }?.envColor == "production"
+    private var openSession: (any ProtectedSession)? {
+        let sessions: [(any ProtectedSession)?] = [session, dataSourceSession, keyValueSession]
+        return sessions.lazy.compactMap { $0 }.first
+    }
+
+    var openProfile: ConnectionProfile? { profiles.first { $0.id == activeProfileID } }
+
+    /// The protection of the open connection, nil without one. The sessions
+    /// hold it outside of what a view observes, so what the saved connection
+    /// adds to it is read from `profiles`.
+    var openProtection: ConnectionProtection? {
+        let open = openSession?.protection
+        guard let saved = openProfile?.protection else { return open }
+        return open?.tightened(by: saved)
+    }
+
+    /// Set to have the window open the editor of its connection.
+    var protectionToEdit: ConnectionProfile?
+
+    /// What opens the editor of the saved connection behind the open session
+    /// `id`, in whichever window that is. Nil for a session without one.
+    static func protectionEditor(ofSession id: UUID) -> (@MainActor () -> Void)? {
+        for workspace in openWorkspaces.allObjects {
+            let open = [workspace.session?.id, workspace.dataSourceSession?.id, workspace.keyValueSession?.id]
+            guard open.contains(id), let profile = workspace.profiles.first(where: { $0.id == workspace.activeProfileID }) else { continue }
+            return { workspace.protectionToEdit = profile }
+        }
+        return nil
+    }
+
+    public var isProductionSession: Bool { openProtection?.isProduction ?? false }
+
+    var isReadOnlySession: Bool { openProtection?.isReadOnly ?? false }
+
+    /// The mode was turned on after this window connected, and the engine has
+    /// one of its own, which it is given only when a connection opens. One
+    /// lost with its SSH tunnel comes back in the mode by itself.
+    var readOnlyAwaitsReconnect: Bool {
+        if let tunnelWatch, tunnelWatch.state != .connected { return false }
+        guard let session, session.config.driver.enforcesReadOnlyMode, !session.isConnectedReadOnly else { return false }
+        return openProfile?.isReadOnly == true
+    }
+
+    /// Connects again as the connection is saved now. Work that this would
+    /// drop is asked about first.
+    func reconnect() {
+        guard let profile = openProfile else { return }
+        confirmingConnect(.reconnecting) { [self] in await connectAgain(profile, alreadyBegun: true) }
+    }
+
+    /// What a window's title says about its connection.
+    var protectionSubtitle: String {
+        [openProtection?.label?.title, isReadOnlySession ? L("Read-only") : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// The tab object for a given id.
@@ -756,7 +1172,7 @@ public final class WorkspaceViewModel {
     }
 
     private func setActiveTab(_ id: String?) {
-        guard let id else { return }
+        guard let id, !showsInWindowOfItsOwn(id) else { return }
         if let gi = groups.firstIndex(where: { $0.tabIDs.contains(id) }) {
             focusedGroupID = groups[gi].id
             groups[gi].activeTabID = id
@@ -839,21 +1255,21 @@ public final class WorkspaceViewModel {
             let state = ElasticsearchQueryTabState(title: L("Untitled"), rawJSON: "", index: "")
             state.pendingFocus = true
             tab = .elasticsearchQuery(state)
+        case .dynamoDBQuery(let source):
+            tab = .dynamoDBQuery(DynamoDBQueryTabState(table: source.form.table))
         default:
             editorCounter += 1
             let document = EditorDocument(title: L("Untitled"), text: "")
  document.pendingFocus = true // caret lands in the new pane
             tab = .editor(document)
-            persistEditor(document)
         }
         tabs.append(tab)
+        if case .editor(let document) = tab { persistEditor(document) }
         return EditorGroup(id: UUID().uuidString, tabIDs: [tab.id], activeTabID: tab.id)
     }
 
-    /// Move a tab from one pane to another (drag-drop). No-op onto the same
-    /// pane. An emptied source pane is removed afterward.
- /// Where a tab is dropped over a pane (D2, VS Code style): the
-    /// center moves it into the pane; an edge splits a new pane off that side.
+    /// Where a tab is dropped over a pane, VS Code style: the center moves it
+    /// into the pane; an edge splits a new pane off that side.
     public enum DropZone: Sendable, Equatable {
         case center, left, right, top, bottom
     }
@@ -894,6 +1310,8 @@ public final class WorkspaceViewModel {
         pruneEmptyGroups()
     }
 
+    /// Move a tab from one pane to another (drag-drop). No-op onto the same
+    /// pane. An emptied source pane is removed afterward.
     public func moveTab(_ tabID: String, from sourceGroupID: String, to targetGroupID: String) {
         guard sourceGroupID != targetGroupID,
               let si = groups.firstIndex(where: { $0.id == sourceGroupID }),
@@ -909,26 +1327,147 @@ public final class WorkspaceViewModel {
 
  // MARK: - Profile CRUD
 
-    public func save(profile: ConnectionProfile, secrets: ConnectionSecrets) {
+    /// Saves what the connection editor holds. Taking the check of the owner
+    /// away needs that check itself. False when macOS did not confirm, and
+    /// nothing is saved then.
+    func saveEdited(profile: ConnectionProfile, secrets: ConnectionSecrets) async -> Bool {
+        var mayTurnOff = false
+        if let saved = savedProfile(id: profile.id), saved.asksForOwner, !profile.asksForOwner {
+            // By the name the connection had, which is the one it is known by.
+            guard await OwnerAuthentication.confirms(OwnerQuestion(connectionName: saved.name, action: .turnOff)) else { return false }
+            mayTurnOff = true
+        }
+        save(profile: profile, secrets: secrets, mayTurnOffOwnerCheck: mayTurnOff)
+        return true
+    }
+
+    /// As it is stored now, since another window can have saved it.
+    func savedProfile(id: UUID) -> ConnectionProfile? {
+        let known = profiles.first { $0.id == id }
+        guard let store else { return known }
         do {
+            return try store.connectionProfile(id: id)
+        } catch {
+            return known
+        }
+    }
+
+    public func save(profile: ConnectionProfile, secrets: ConnectionSecrets) {
+        save(profile: profile, secrets: secrets, mayTurnOffOwnerCheck: false)
+    }
+
+    private func save(profile edited: ConnectionProfile, secrets: ConnectionSecrets, mayTurnOffOwnerCheck: Bool) {
+        var profile = edited
+        if !mayTurnOffOwnerCheck, savedProfile(id: edited.id)?.asksForOwner == true { profile.asksForOwner = true }
+        do {
+            let before = try store?.allProfiles().first { $0.id == profile.id }
             try store?.save(profile)
- // Single Keychain write point — only freshly typed secrets
-            // are written; empty means "keep what is stored".
-            if let dbPassword = secrets.dbPassword {
-                KeychainService.savePassword(dbPassword, kind: .database, profileID: profile.id)
+            afterCopyingSecrets(of: profile.id) { [self] in
+                if !storeSecrets(secrets, of: profile, replacing: before) { takeBack(profile, for: before) }
             }
-            if let sshPassword = secrets.sshPassword {
-                KeychainService.savePassword(sshPassword, kind: .ssh, profileID: profile.id)
-            }
-            if let passphrase = secrets.sshPassphrase {
-                KeychainService.savePassword(passphrase, kind: .sshPassphrase, profileID: profile.id)
-            }
-            if let apiKey = secrets.elasticsearchAPIKey {
-                KeychainService.savePassword(apiKey, kind: .elasticsearchAPIKey, profileID: profile.id)
-            }
-            reloadProfiles()
+            reloadProfilesEverywhere()
         } catch {
             storeError = error.localizedDescription
+        }
+    }
+
+    /// A window that has the connection open has to hear of a stricter
+    /// setting, and no window may write its older copy of the profile back
+    /// when it reorders its list.
+    private func reloadProfilesEverywhere() {
+        reloadProfiles()
+        for workspace in Self.openWorkspaces.allObjects where workspace !== self { workspace.reloadProfiles() }
+    }
+
+    /// Stores `before` again in place of `profile`, unless the connection was
+    /// deleted meanwhile.
+    private func takeBack(_ profile: ConnectionProfile, for before: ConnectionProfile?) {
+        guard let before else { return }
+        do {
+            guard try store?.allProfiles().contains(where: { $0.id == profile.id }) == true else { return }
+            try store?.save(before)
+            reloadProfilesEverywhere()
+        } catch {
+            storeError = error.localizedDescription
+        }
+    }
+
+    /// The one place that writes a connection's secrets: those that were
+    /// typed. An empty one keeps what is stored, except where `profile` no
+    /// longer uses it, or where it is a password for another server or user
+    /// than in `before`. False, with nothing stored, when such a password
+    /// could not be removed: the connection would send it to the new server.
+    private func storeSecrets(
+        _ secrets: ConnectionSecrets, of profile: ConnectionProfile, replacing before: ConnectionProfile?
+    ) -> Bool {
+        var allStored = true
+        var secrets = secrets
+        var unused: [KeychainService.SecretKind] = []
+        var misplaced: [KeychainService.SecretKind] = []
+        let endsTunnel = before?.sshEnabled == true && !profile.sshEnabled
+        if profile.sshAsksForSecrets || endsTunnel {
+            (secrets.sshPassword, secrets.sshPassphrase, secrets.sshJumpHosts) = (nil, nil, nil)
+            unused = [.ssh, .sshPassphrase, .sshJumpHosts]
+        } else if let before, profile.sshEnabled {
+            // The SSH config file can lead to another server under the same
+            // name. A connection that asked each time stores nothing, so what
+            // is still there is left over, and its server is not known.
+            let isLeftOver = before.sshAsksForSecrets
+            let isForSameServer = profile.hasSSHHost(of: before) && profile.sshPasswordServer == before.sshPasswordServer
+            if isLeftOver || !isForSameServer { misplaced.append(.ssh) }
+            // All jump hosts are in one item, which is then written anew.
+            if isLeftOver || profile.hasMovedJumpHost(since: before) { misplaced.append(.sshJumpHosts) }
+        }
+        let notChanged = L("The connection was not changed: an SSH password saved for another server could not be removed from the Keychain. BerryDB may ask for its SSH passwords again.")
+        guard secretRemover(misplaced, profile.id) else {
+            storeError = notChanged
+            return false
+        }
+        let allRemoved = secretRemover(unused, profile.id)
+        if let dbPassword = secrets.dbPassword {
+            allStored = KeychainService.savePassword(dbPassword, kind: .database, profileID: profile.id) && allStored
+        }
+        if let sshPassword = secrets.sshPassword {
+            allStored = KeychainService.savePassword(sshPassword, kind: .ssh, profileID: profile.id) && allStored
+        }
+        if let passphrase = secrets.sshPassphrase {
+            allStored = KeychainService.savePassword(passphrase, kind: .sshPassphrase, profileID: profile.id) && allStored
+        }
+        if let apiKey = secrets.elasticsearchAPIKey {
+            allStored = KeychainService.savePassword(apiKey, kind: .elasticsearchAPIKey, profileID: profile.id) && allStored
+        }
+        if let jumpHosts = secrets.sshJumpHosts {
+            allStored = KeychainService.savePassword(jumpHosts, kind: .sshJumpHosts, profileID: profile.id) && allStored
+        }
+        let keychainMessage = L("The connection was saved, but its password could not be stored in the Keychain.")
+        let notRemoved = L("The connection was saved, but an SSH password saved earlier could not be removed from the Keychain.")
+        if !allStored {
+            storeError = keychainMessage
+        } else if !allRemoved {
+            storeError = notRemoved
+        } else if let shown = storeError, [keychainMessage, notRemoved, notChanged].contains(shown) {
+            // A later successful save retires the earlier Keychain warning.
+            storeError = nil
+        }
+        return true
+    }
+
+    /// Runs `body` now, or after `duplicate` has copied the secrets of the
+    /// profile `id`: the copies would replace or bring back what it changes.
+    private func afterCopyingSecrets(of id: UUID, _ body: @escaping @MainActor () -> Void) {
+        guard let clone = pendingSecretClones[id] else { return body() }
+        waitForSecrets(of: id, Task {
+            await clone.value
+            body()
+        })
+    }
+
+    /// Lets `storedSecrets(of:)` wait for `writing`.
+    private func waitForSecrets(of id: UUID, _ writing: Task<Void, Never>) {
+        pendingSecretClones[id] = writing
+        Task { [weak self] in
+            await writing.value
+            if self?.pendingSecretClones[id] == writing { self?.pendingSecretClones[id] = nil }
         }
     }
 
@@ -936,18 +1475,14 @@ public final class WorkspaceViewModel {
         do {
             try store?.deleteProfile(id: profile.id)
  // Never leave orphaned secrets behind.
-            KeychainService.deleteSecrets(profileID: profile.id)
-            let workspaces = Self.openWorkspaces.allObjects + Self.closedWorkspacesWithDetachedTabs.allObjects
-            for workspace in workspaces {
-                if workspace.databaseWorkspaceSourceID == profile.id {
-                    workspace.disconnect()
-                }
-                if workspace.retryProfileID == profile.id {
-                    workspace.dismissHostKeyChange()
-                }
-                workspace.profiles.removeAll { $0.id == profile.id }
+            afterCopyingSecrets(of: profile.id) { KeychainService.deleteSecrets(profileID: profile.id) }
+            for workspace in Self.openWorkspaces.allObjects {
+                if workspace.activeProfileID == profile.id { workspace.disconnect() }
+                if workspace.windowTarget?.profileID == profile.id { workspace.windowTarget = nil }
+                workspace.dropSSHQuestions(for: profile.id)
+                workspace.forgetPlannedSchemas(of: profile.id)
             }
-            reloadProfiles()
+            reloadProfilesEverywhere()
         } catch {
             storeError = error.localizedDescription
         }
@@ -982,14 +1517,11 @@ public final class WorkspaceViewModel {
                 }
             }
         }
-        pendingSecretClones[destID] = clone
-        Task { [weak self] in
-            await clone.value
-            self?.pendingSecretClones[destID] = nil
-        }
+        waitForSecrets(of: destID, clone)
     }
 
-    /// In-flight Keychain clones from `duplicate` — awaited by `connect`.
+    /// The Keychain copies that `duplicate` is making, and what was saved
+    /// meanwhile, awaited by `storedSecrets(of:)`.
     private var pendingSecretClones: [UUID: Task<Void, Never>] = [:]
 
  /// Manually re-read the live schema — clears the per-session cache
@@ -1048,6 +1580,119 @@ public final class WorkspaceViewModel {
 
     private func reloadProfiles() {
         profiles = (try? store?.allProfiles()) ?? profiles
+        tightenOpenSession()
+    }
+
+    /// Every connect path calls this once its session is there: the session
+    /// was given the protection from before the Keychain, the tunnel and the
+    /// login, and the connection may have been saved as a stricter one since.
+    private func tightenOpenSession() {
+        guard let saved = openProfile?.protection else { return }
+        openSession?.tightenProtection(by: saved)
+    }
+
+    /// A file a saved profile connects with that can no longer be opened. The
+    /// user has to choose it again; `lastPath` is where it used to be.
+    public struct FileChoiceRequest: Equatable, Sendable {
+        let profileID: UUID
+        let field: ProfileFileField
+        public let lastPath: String
+        /// The folder of the person's OpenSSH configuration is asked for.
+        var isSSHFolder = false
+    }
+
+    /// Set when the last connect attempt stopped on a file that must be
+    /// chosen again, and cleared by the next attempt.
+    public private(set) var fileChoiceRequest: FileChoiceRequest?
+
+    /// Access to the files of the connection that is open. Dropping a token
+    /// stops access to its file, so these live exactly as long as the
+    /// connection does.
+    private var fileAccessTokens: [AccessToken] = []
+
+    /// The profile to connect with and the access that must stay open for as
+    /// long as the connection does.
+    private struct OpenedFiles {
+        let profile: ConnectionProfile
+        let tokens: [AccessToken]
+    }
+
+    /// Resolves the bookmarks of `profile`, starts access to its files and
+    /// saves any bookmark or path that changed on the way (a renamed file is
+    /// followed; a profile that predates bookmarks gets them). Returns nil
+    /// after reporting that a file has to be chosen again. The caller owns
+    /// the returned tokens: they replace `fileAccessTokens` only once the
+    /// previous connection is closed, because closing a SQLite connection can
+    /// still touch the file and its journal.
+    private func openFiles(of profile: ConnectionProfile) -> OpenedFiles? {
+        switch ProfileFileAccess.open(profile) {
+        case let .success(access):
+            if access.needsSaving {
+                do {
+                    // Another window can have saved the connection since
+                    // `profile` was read, as a stricter one for example, so
+                    // only the files go into what is stored now.
+                    var saved = profiles.first { $0.id == profile.id } ?? profile
+                    for field in ProfileFileField.fields(of: profile)
+                    where saved[keyPath: field.path] == profile[keyPath: field.path] {
+                        saved[keyPath: field.path] = access.stored[keyPath: field.path]
+                        saved[keyPath: field.bookmark] = access.stored[keyPath: field.bookmark]
+                    }
+                    try store?.save(saved)
+                    reloadProfiles()
+                } catch {
+                    storeError = error.localizedDescription
+                }
+            }
+            if let missing = SSHConfigAccess.missing(for: access.effective) {
+                disconnect()
+                ask(for: missing, of: access.effective)
+                return nil
+            }
+            return OpenedFiles(profile: access.effective, tokens: access.tokens)
+        case let .failure(needed):
+            // The error view replaces the workspace, so the connection behind
+            // it goes too, as it does for any other failed connect.
+            disconnect()
+            fileChoiceRequest = FileChoiceRequest(profileID: profile.id, field: needed.field, lastPath: needed.lastPath)
+            errorMessage = L("BerryDB needs permission to open \(needed.lastPath). Choose the file again.")
+            return nil
+        }
+    }
+
+    /// Reports what a connection linked to the SSH config file needs. A key
+    /// file chosen now is used in place of the one the file names.
+    private func ask(for missing: SSHConfigAccess.Missing, of profile: ConnectionProfile) {
+        switch missing {
+        case .folder(let path):
+            fileChoiceRequest = FileChoiceRequest(
+                profileID: profile.id, field: .sshKey, lastPath: path, isSSHFolder: true)
+        case .key(let path):
+            fileChoiceRequest = FileChoiceRequest(profileID: profile.id, field: .sshKey, lastPath: path)
+        }
+        errorMessage = missing.message(for: profile)
+    }
+
+    /// Number of files the open connection holds access to.
+    var heldFileAccessCount: Int { fileAccessTokens.count }
+
+    /// Stores the file the user chose in place of the one that could not be
+    /// opened, then connects again.
+    public func applyChosenFile(_ url: URL) async {
+        guard let request = fileChoiceRequest,
+              var profile = profiles.first(where: { $0.id == request.profileID }) else { return }
+        if request.isSSHFolder { return await connectAgain(profile) }
+        do {
+            let bookmark = try FileBookmark.make(for: url)
+            profile[keyPath: request.field.path] = url.path
+            profile[keyPath: request.field.bookmark] = bookmark
+            try store?.save(profile)
+            reloadProfiles()
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        await connectAgain(profile)
     }
 
  // MARK: - Connect
@@ -1064,10 +1709,41 @@ public final class WorkspaceViewModel {
     /// `dataSourceSession`. Returns false (caller should not proceed) if a
     /// connection attempt is already in flight.
     public func beginConnect() -> Bool {
-        guard !isClosed, !isConnecting else { return false }
+        // A sample file is not opened while it is being replaced.
+        guard !isConnecting, !isResettingSample else { return false }
         isConnecting = true
+        connectAttempt += 1
+        wasStopped = false
         errorMessage = nil
+        fileChoiceRequest = nil
         return true
+    }
+
+    /// Receives the SSH tunnel's progress for the connection attempt in
+    /// progress. The tunnel reports from its own task, and the hop to the
+    /// main actor can land after the attempt ended or another began, so a
+    /// report applies only while the attempt that made the handler lasts.
+    /// The hop goes through the main queue, which runs blocks in the order
+    /// they were submitted, so the end of an unlock never overtakes its
+    /// start; separate `Task`s would not keep that order.
+    func sshProgressHandler() -> @Sendable (SSHTunnelProgress) -> Void {
+        let attempt = connectAttempt
+        return { [weak self] progress in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.apply(progress, attempt: attempt) }
+            }
+        }
+    }
+
+    private func apply(_ progress: SSHTunnelProgress, attempt: Int) {
+        guard isConnecting, connectAttempt == attempt else { return }
+        switch progress {
+        case .unlockingKey: isUnlockingSSHKey = true
+        case .unlockingKeyEnded: isUnlockingSSHKey = false
+        case .waitingForAgent: isWaitingForSSHAgent = true
+        case .waitingForAgentEnded: isWaitingForSSHAgent = false
+        }
     }
 
     /// `alreadyBegun`: true when the caller already called `beginConnect()`
@@ -1076,95 +1752,340 @@ public final class WorkspaceViewModel {
     /// Defaults to false so every existing direct caller (every test in this
     /// package included) keeps working exactly as before, self-guarding via
     /// its own `beginConnect()` call.
-    public func connect(profile: ConnectionProfile, alreadyBegun: Bool = false) async {
-        await connect(profile: profile, target: nil, alreadyBegun: alreadyBegun)
+    public func connect(
+        profile: ConnectionProfile, alreadyBegun: Bool = false, dataDirectory: URL = DataDirectory.current()
+    ) async {
+        await connect(profile: profile, target: nil, alreadyBegun: alreadyBegun, dataDirectory: dataDirectory)
     }
 
-    func connectDatabaseWorkspace(_ target: DatabaseWorkspaceTarget) async {
-        guard let profile = savedProfile(id: target.profileID),
-              profile.driver == .postgres || profile.driver == .mysql else {
-            errorMessage = L("The saved connection for this database is unavailable.")
-            return
-        }
-        await connect(profile: profile, target: target)
-    }
-
-    private func savedProfile(id: UUID) -> ConnectionProfile? {
-        try? store?.connectionProfile(id: id)
-    }
-
-    private func connect(
-        profile: ConnectionProfile,
-        target: DatabaseWorkspaceTarget?,
-        alreadyBegun: Bool = false
+    /// `target` names another database of the server than the saved one.
+    /// `windowTarget` keeps it, for whatever connects this window again.
+    func connect(
+        profile: ConnectionProfile, target: DatabaseWorkspaceTarget?, alreadyBegun: Bool = false,
+        dataDirectory: URL = DataDirectory.current()
     ) async {
         guard alreadyBegun || beginConnect() else { return }
-        defer { isConnecting = false }
+        windowTarget = target
+        connectingProfile = profile
+        defer {
+            isConnecting = false
+            connectingProfile = nil
+        }
         if let driver = profile.driver, driver == .mongodb || driver == .qdrant || driver == .elasticsearch {
-            await connectDataSource(profile: profile, alreadyBegun: true)
+            await connectDataSource(profile: profile, target: target, alreadyBegun: true)
             return
         }
         if let driver = profile.driver, driver == .redis {
             await connectKeyValue(profile: profile, alreadyBegun: true)
             return
         }
-        // A freshly duplicated profile may still be cloning its secrets in the
-        // background — wait so the first connect doesn't miss the password.
-        if let clone = pendingSecretClones[profile.id] {
-            await clone.value
+        if let path = profile.filePath {
+            await Self.sampleResets.first { SampleDatabase.isFile(at: $0.key, named: path) }?.value.value
         }
-        // Read Keychain secrets off the main actor to avoid blocking the UI runloop
-        // or triggering modal delegate reentrancy if macOS prompts for authorization.
-        let (password, sshPassword, sshPassphrase) = await Task.detached {
-            (
-                KeychainService.readPassword(kind: .database, profileID: profile.id),
-                KeychainService.readPassword(kind: .ssh, profileID: profile.id),
-                KeychainService.readPassword(kind: .sshPassphrase, profileID: profile.id)
-            )
-        }.value
-        var destination = profile
-        if let target {
-            guard savedProfile(id: target.profileID) != nil else {
-                errorMessage = L("The saved connection for this database is unavailable.")
-                return
-            }
-            destination.database = target.database
-        }
-        let config = destination.makeConfig(
-            password: password,
-            sshPassword: sshPassword,
-            sshPassphrase: sshPassphrase
-        )
+        await recordSampleHistory(for: profile, in: dataDirectory)
+        let secrets = await storedSecrets(of: profile)
+        guard let opened = openFiles(of: profile) else { return }
+        let previousTokens = fileAccessTokens
+        let config = secrets.config(for: opened.profile.opening(target?.database))
         await open(
             config: config,
-            profileID: target?.workspaceProfileID ?? profile.id,
-            isProduction: profile.envColor == "production",
+            profileID: profile.id,
+            protection: profile.protection,
             recordHistory: profile.historyEnabled,
             alreadyBegun: true,
             databaseTarget: target
         )
+        fileAccessTokens = session == nil ? [] : opened.tokens
+        withExtendedLifetime(previousTokens) {}
     }
+
+    /// The profile's Keychain secrets, for every connect path. A freshly
+    /// duplicated profile may still be cloning its secrets in the
+    /// background, so the read waits for that first; the data source and
+    /// key-value paths start before `connect(profile:)` would have waited.
+    /// The read runs off the main actor so a slow Keychain or an
+    /// authorization prompt neither blocks the run loop nor reenters it.
+    func storedSecrets(of profile: ConnectionProfile) async -> StoredProfileSecrets {
+        if let clone = pendingSecretClones[profile.id] {
+            await clone.value
+        }
+        let reader = secretReader
+        return await Task.detached { StoredProfileSecrets.read(for: profile, using: reader) }.value
+    }
+
+    /// Where `storedSecrets(of:)` reads. A test that connects gives it items
+    /// of its own and needs none in the login keychain.
+    var secretReader: StoredProfileSecrets.Reader = StoredProfileSecrets.keychain
+
+    /// Removes what a saved connection may no longer use, false when an item
+    /// stays. A test gives one that refuses.
+    var secretRemover: ([KeychainService.SecretKind], UUID) -> Bool = {
+        KeychainService.deleteSecrets($0, profileID: $1)
+    }
+
+    /// Stores the new password of an account for a saved connection the
+    /// person chose; tests replace the Keychain here too.
+    var savedPasswordWriter: PasswordChangeModel.SavePassword = {
+        KeychainService.savePassword($0, kind: .database, profileID: $1)
+    }
+
+    /// Opens and closes the SQL sessions. A test that tunnels gives this
+    /// and `tunnelKnownHosts` a host key store of its own, so the host keys
+    /// of its throwaway SSH servers are not pinned in the app's store.
+    var connectionManager: ConnectionManager = .shared
+    /// The driver of a data source; a test gives one that needs no server.
+    @ObservationIgnored var dataSourceDriver: (DriverID) -> (any DataSourceDriver.Type)? = { DataSourceRegistry.driverType(for: $0) }
+
+    /// Where the data source and key-value tunnels pin host keys; nil is
+    /// the app's store, the one `ConnectionManager.shared` uses.
+    var tunnelKnownHosts: KnownHostsStore?
+
+    /// Awaited on the SQL path once the new session's tunnel is watched and
+    /// before the schema is read, while the connect still runs; a test ends
+    /// the tunnel here, at a point a real end can also reach.
+    @ObservationIgnored var beforeReadingNewSchema: @MainActor () async -> Void = {}
 
     /// Quick open for a SQLite file (⌘O) without saving a profile.
     public func openSQLiteFile(at url: URL, alreadyBegun: Bool = false) async {
         await open(config: ConnectionConfig.sqlite(path: url.path), profileID: nil, alreadyBegun: alreadyBegun)
     }
 
+    /// Builds the sample databases that are missing, saves a profile for each
+    /// unless one already points at its file, and connects with the profile
+    /// of the first, the store. The later version is listed beside it under
+    /// its own name. `dataDirectory` is the folder that holds the store; a
+    /// test passes a temporary one so it never touches the app's real data.
+    ///
+    /// The profiles are saved with a path only. The files are inside the
+    /// app's own data folder, which a sandboxed build reaches without a
+    /// security-scoped bookmark, the same way it opens `store.sqlite` there;
+    /// the first connect then adds a bookmark like for any other file.
+    public func openSampleDatabase(dataDirectory: URL = DataDirectory.current(), alreadyBegun: Bool = false) async {
+        guard alreadyBegun || beginConnect() else { return }
+        defer { isConnecting = false }
+        do {
+            for edition in SampleDatabase.Edition.allCases {
+                let url = SampleDatabase.fileURL(edition, in: dataDirectory)
+                let script = try SampleDatabase.script(edition)
+                try await Task.detached { try SampleDatabase.ensureFile(at: url, script: script) }.value
+            }
+        } catch {
+            errorMessage = L("The sample database could not be created: \(error.localizedDescription)")
+            return
+        }
+        let url = SampleDatabase.fileURL(in: dataDirectory)
+        guard let profile = sampleDatabaseProfile(at: url) else {
+            // A failed save has already set `storeError`; without a store
+            // there is nothing to save into.
+            if storeError == nil {
+                errorMessage = L("The sample database could not be saved as a connection.")
+            }
+            return
+        }
+        _ = sampleDatabaseProfile(.later, at: SampleDatabase.fileURL(.later, in: dataDirectory))
+        await connect(profile: profile, alreadyBegun: true, dataDirectory: dataDirectory)
+    }
+
+    /// The saved profile for the sample file at `url`, created and saved if
+    /// none points at it yet, so opening the sample again reuses the same
+    /// connection. Nil when the profile could not be saved: `save` reports
+    /// that through `storeError` and leaves `profiles` unchanged.
+    func sampleDatabaseProfile(_ edition: SampleDatabase.Edition = .store, at url: URL) -> ConnectionProfile? {
+        if let existing = SampleDatabase.existingProfile(for: url, in: profiles) { return existing }
+        let name = edition.profileName
+        let profile = ConnectionProfile(
+            driverID: DriverID.sqlite.rawValue,
+            // An earlier sample file has the name already.
+            name: profiles.contains { $0.name == name } ? name + " 2" : name,
+            sortOrder: (profiles.map(\.sortOrder).max() ?? 0) + 1,
+            filePath: url.path
+        )
+        save(profile: profile, secrets: ConnectionSecrets())
+        return profiles.first { $0.id == profile.id }
+    }
+
+    /// The recordings of a sample's history in this run of the app, by
+    /// profile, for every window. A window that connects while one runs
+    /// waits for it: two over the same profile would each remove what the
+    /// other wrote. One that is over is not started again before the next
+    /// run or a reset, since a recording that fails every time would build
+    /// three files and read them at every connect.
+    private static var sampleRecordings: [UUID: Task<Void, Never>] = [:]
+    /// The resets that are replacing a sample file, by that file, for every
+    /// window: a connect to the file waits for the new one.
+    private static var sampleResets: [URL: Task<Void, Never>] = [:]
+
+    private static func isOpen(_ profileID: UUID) -> Bool {
+        openWorkspaces.allObjects.contains { $0.activeProfileID == profileID }
+    }
+
+    /// Gives a connection to the first sample its recorded schema history
+    /// before it connects, while its stored schema holds no change of its
+    /// own: none at all, or only the record of a first check, as an earlier
+    /// build left it. A history with a change of its own is never replaced.
+    /// Every other connection is left alone, and so is one that a window
+    /// has open, whose passes would mix with the recorded ones.
+    ///
+    /// Without the history the sample opens all the same, so a failure is
+    /// not reported.
+    private func recordSampleHistory(for profile: ConnectionProfile, in dataDirectory: URL) async {
+        guard intelligenceEntitled, let store, SampleDatabase.edition(of: profile, in: dataDirectory) == .store else { return }
+        if let recording = Self.sampleRecordings[profile.id] { return await recording.value }
+        guard !Self.isOpen(profile.id) else { return }
+        let gate = passGate
+        let recording = Task {
+            do {
+                let marks = try store.schemaChangeMarks(profileID: profile.id)
+                guard marks.count <= 1, marks.allSatisfy(\.addsOnly) else { return }
+                if try store.schemaGraphState(profileID: profile.id) != nil {
+                    try store.deleteSchemaGraph(profileID: profile.id)
+                }
+            } catch {
+                return
+            }
+            do {
+                try await SampleDatabase.recordHistory(
+                    profileID: profile.id, store: store, script: try SampleDatabase.script(), endingAt: Date(),
+                    beside: SampleDatabase.fileURL(in: dataDirectory), passGate: gate
+                )
+            } catch {
+                // Half a history is removed, unless a window has the
+                // connection open by now: the rows are then also those of
+                // its own check, which may still be writing.
+                if !Self.isOpen(profile.id) { try? store.deleteSchemaGraph(profileID: profile.id) }
+            }
+        }
+        Self.sampleRecordings[profile.id] = recording
+        await recording.value
+    }
+
+    /// A reset that has begun: what it builds again and what it closes.
+    struct SampleReset {
+        let profile: ConnectionProfile
+        let edition: SampleDatabase.Edition
+        let dataDirectory: URL
+        /// This window's connection reads the sample file, so it is closed
+        /// before the file is replaced.
+        let closesConnection: Bool
+        /// The profile of that connection, which is opened again afterwards.
+        /// It is not always the one being reset: a copy of the sample's
+        /// connection opens the same file.
+        let reopen: ConnectionProfile?
+    }
+
+    /// Whether this window's connection reads the file at `url`, under
+    /// whichever profile or none.
+    func holdsFile(at url: URL) -> Bool {
+        guard let config = session?.config, config.driver == .sqlite, let path = config.filePath else { return false }
+        return SampleDatabase.isFile(at: url, named: path)
+    }
+
+    /// The name of this window's connection when it reads the file at
+    /// `url`, or is opening it and has no session yet.
+    private func connectionName(reading url: URL) -> String? {
+        if holdsFile(at: url) { return session?.displayName }
+        guard let profile = connectingProfile, let path = profile.filePath else { return nil }
+        return SampleDatabase.isFile(at: url, named: path) ? profile.name : nil
+    }
+
+    /// Why the sample file at `url` cannot be replaced now, or nil. Another
+    /// window that is connected to it, or will be in a moment, would go on
+    /// reading the replaced file and write its journal beside the new one
+    /// (https://www.sqlite.org/howtocorrupt.html, "Mispairing database
+    /// files and hot journals"), and this window cannot close it.
+    func sampleResetRefusal(for url: URL) -> String? {
+        let others = Self.openWorkspaces.allObjects.filter { $0 !== self }
+        guard let name = others.lazy.compactMap({ $0.connectionName(reading: url) }).first else { return nil }
+        return L("Another window is connected to this sample as “\(name)”. Disconnect it there, then reset the sample.")
+    }
+
+    /// The part of a reset that runs at once, before any task: it refuses,
+    /// or marks the reset as running. Only a reset that closes the open
+    /// connection counts as connecting. One of a sample that is not open
+    /// leaves the open connection on screen as it is.
+    func beginSampleReset(of profile: ConnectionProfile, dataDirectory: URL) -> Task<Void, Never>? {
+        guard !isResettingSample, let edition = SampleDatabase.edition(of: profile, in: dataDirectory) else { return nil }
+        let url = SampleDatabase.fileURL(edition, in: dataDirectory)
+        if let refusal = sampleResetRefusal(for: url) {
+            quickActionError = refusal
+            return nil
+        }
+        let closesConnection = holdsFile(at: url)
+        guard closesConnection ? beginConnect() : !isConnecting else { return nil }
+        isResettingSample = !closesConnection
+        let reset = SampleReset(
+            profile: profile, edition: edition, dataDirectory: dataDirectory, closesConnection: closesConnection,
+            reopen: closesConnection ? profiles.first { $0.id == activeProfileID } : nil
+        )
+        let rest = Task { await finishSampleReset(reset) }
+        Self.sampleResets[url] = rest
+        return rest
+    }
+
+    /// The rest of a reset that has begun: it builds the sample file again,
+    /// which takes back every change made in it, and starts its stored
+    /// schema over. The profile stays, with its texts and its place in the
+    /// list, and so does every other connection and file.
+    private func finishSampleReset(_ reset: SampleReset) async {
+        defer {
+            if reset.closesConnection { isConnecting = false }
+            isResettingSample = false
+        }
+        if reset.closesConnection, let old = session {
+            disconnect()
+            await connectionManager.close(old.id)
+            await closingGraphWork?.value
+        }
+        let url = SampleDatabase.fileURL(reset.edition, in: reset.dataDirectory)
+        var failure: String?
+        do {
+            // Taken out before the connect below, which would wait for
+            // this reset itself.
+            defer { Self.sampleResets[url] = nil }
+            let script = try SampleDatabase.script(reset.edition)
+            try await Task.detached { try SampleDatabase.rebuildFile(at: url, script: script) }.value
+            try store?.deleteSchemaGraph(profileID: reset.profile.id)
+            Self.sampleRecordings[reset.profile.id] = nil
+        } catch {
+            failure = L("The sample database could not be reset: \(error.localizedDescription)")
+        }
+        // The new file takes the name only once it is complete, so after a
+        // failure the old one is whole and the connection opens on it again.
+        if let reopen = reset.reopen {
+            await connect(profile: reopen, alreadyBegun: true, dataDirectory: reset.dataDirectory)
+        }
+        if let failure { quickActionError = failure }
+    }
+
+    /// A reset of a sample that is not the open connection is running. The
+    /// open connection stays on screen meanwhile, so this is not
+    /// `isConnecting`; it only keeps a connect and a second reset from
+    /// starting.
+    public private(set) var isResettingSample = false
+    /// The reset a confirmation started, for a test to wait for.
+    @ObservationIgnored var sampleReset: Task<Void, Never>?
+    /// The saved connection that `connect` is opening, until it has a
+    /// session or has failed.
+    @ObservationIgnored private var connectingProfile: ConnectionProfile?
+
     private func open(
         config: ConnectionConfig,
         profileID: UUID?,
-        isProduction: Bool = false,
+        protection: ConnectionProtection? = nil,
         recordHistory: Bool = true,
         alreadyBegun: Bool = false,
         databaseTarget: DatabaseWorkspaceTarget? = nil
     ) async {
-        guard !isClosed, alreadyBegun || beginConnect() else { return }
+        guard alreadyBegun || beginConnect() else { return }
+        windowTarget = databaseTarget
         defer { isConnecting = false }
-        var openedSession: Session?
+        forgetTunnel()
+        var opened: Session?
         do {
+            cancelRunningWork(on: session)
             if let old = session {
                 stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-                await ConnectionManager.shared.close(old.id)
+                await closeConnection(of: old.id)
             }
             // One active connection per workspace, SQL XOR NoSQL XOR key-value
  //
@@ -1179,70 +2100,76 @@ public final class WorkspaceViewModel {
                 await old.tunnel?.close()
                 keyValueSession = nil
             }
-            let newSession = try await ConnectionManager.shared.open(
-                config, profileID: profileID, isProduction: isProduction,
-                recordHistory: recordHistory
-            )
-            guard !isClosed else {
-                await ConnectionManager.shared.close(newSession.id)
-                return
+            let (manager, progress, typed) = (connectionManager, sshProgressHandler(), typedSSHSecrets)
+            var newSession = try await waiting {
+                try await manager.open(
+                    config, profileID: profileID, protection: protection,
+                    recordHistory: recordHistory, typed: typed, progress: progress
+                )
+            } closing: { await manager.close($0.id) }
+            newSession.onDatabaseChanged = { [weak self] in
+                Task { @MainActor in self?.refreshAfterDatabaseChange() }
             }
-            openedSession = newSession
-            if let databaseTarget, savedProfile(id: databaseTarget.profileID) == nil {
-                throw DriverError.connectionFailed(L("The saved connection for this database is unavailable."))
-            }
-            databaseWorkspaceTarget = databaseTarget
+            opened = newSession
+            try requireSaved(databaseTarget)
             session = newSession
             graphSession = databaseTarget == nil ? newSession : nil
+            watchTunnel(of: newSession)
             if let profileID { leftGraphProfiles.remove(profileID) }
+            dropTabs()
             activeProfileID = profileID
+            databaseWorkspaceTarget = databaseTarget
+            tightenOpenSession()
             catalog = SchemaCatalog(session: newSession, snapshotSink: databaseTarget == nil ? snapshotSink : nil)
-            transaction = TransactionController()
-            tabs = []
-            groups = []
-            layoutRows = []
-            focusedGroupID = ""
+            transaction = transactionController(for: newSession)
+            Task { [planRouter, newSession] in await planRouter.openEarly(for: newSession) }
             editorCounter = 0
             selectedObjectID = nil
             restoreEditorSessions(profileID: profileID)
+            await beforeReadingNewSchema()
+            await beginSchemaCheck(for: newSession)
             try await refreshObjects()
+            reopenPlannedDiagrams()
         } catch {
-            if let openedSession {
-                stopGraphWork(sessionID: openedSession.id, profileID: profileID)
-                await ConnectionManager.shared.close(openedSession.id)
-            }
+            // A session that failed after its tunnel was watched is gone.
+            forgetTunnel()
             session = nil
-            databaseWorkspaceTarget = nil
+            dropTabs()
             activeProfileID = nil
             catalog = nil
             objects = []
-            tabs = []
-            errorMessage = error.localizedDescription
- // A changed SSH host key is recoverable: offer to trust the
-            // new key and reconnect. Only saved profiles use SSH, so profileID
-            // is present.
-            if case let DriverError.sshHostKeyChanged(host, port, stored, presented) = error,
-               let sourceID = databaseTarget?.profileID ?? profileID {
-                hostKeyChange = HostKeyChange(host: host, port: port, stored: stored, presented: presented)
-                retryProfileID = sourceID
-                retryDatabaseTarget = databaseTarget
+            listedDatabase = nil
+            errorMessage = connectFailure(error)
+            // The session opened before the schema read failed holds a
+            // driver connection and, through SSH, a tunnel; nothing else
+            // closes them once `session` is nil. The watch is already
+            // cleared, so an end its tunnel reports meanwhile is dropped.
+            if let opened {
+                stopGraphWork(sessionID: opened.id, profileID: profileID)
+                await closeConnection(of: opened.id)
             }
+            // Only saved profiles use SSH, so profileID is present.
+            if let profileID { askAboutSSH(error, profileID: profileID) }
         }
     }
 
- // MARK: - SSH host-key change
+    // MARK: - SSH host key
 
-    public struct HostKeyChange: Equatable, Sendable {
-        public let host: String
-        public let port: Int
-        public let stored: String
-        public let presented: String
+    /// Non-nil after a connect refused because of a new or a changed host
+    /// key, which drives the question.
+    public private(set) var hostKeyQuestion: SSHHostKeyQuestion?
+    private var retryProfileID: UUID?
+
+    /// Closes the questions about a connection that is gone.
+    private func dropSSHQuestions(for profileID: UUID) {
+        guard retryProfileID == profileID else { return }
+        dismissHostKeyQuestion()
+        dismissSSHSecretQuestion()
+        dismissLegacyAlgorithmRequest()
     }
 
-    /// Non-nil after a connect refused by a changed host key — drives the alert.
-    public private(set) var hostKeyChange: HostKeyChange?
-    private var retryProfileID: UUID?
-    private var retryDatabaseTarget: DatabaseWorkspaceTarget?
+    /// The connection that the open question about an SSH server is for.
+    var askedConnectionName: String? { profiles.first { $0.id == retryProfileID }?.name }
 
     /// Non-nil after a context-menu Truncate/Drop (`runDestructiveStatements`)
     /// fails — drives a one-off alert. Separate from `errorMessage` (a whole
@@ -1267,42 +2194,196 @@ public final class WorkspaceViewModel {
     /// Non-nil when an SQL file open attempt throws an error.
     public var fileOpenError: String?
 
-    /// Clears the alert before the asynchronous reconnect begins.
-    func admitTrustChangedHostKey() -> (@MainActor () async -> Void)? {
-        guard let change = hostKeyChange, let profileID = retryProfileID,
+    /// Trusts the key of `question`, which the person saw and agreed to, and
+    /// closes it on the button tap's call stack, before any `Task`, so that it
+    /// does not stay open until that Task's turn. Returns the profile to
+    /// connect again.
+    public func admitHostKey(_ question: SSHHostKeyQuestion) -> ConnectionProfile? {
+        guard question == hostKeyQuestion, let profileID = retryProfileID,
               let profile = profiles.first(where: { $0.id == profileID }) else { return nil }
-        let target = retryDatabaseTarget
-        SSHTrust.trustHostKey(host: change.host, port: change.port, fingerprint: change.presented)
-        dismissHostKeyChange()
-        return { await self.connect(profile: profile, target: target) }
-    }
-
-    /// Trusts the newly-presented host key and reconnects after confirmation.
-    public func trustChangedHostKeyAndReconnect() async {
-        await admitTrustChangedHostKey()?()
-    }
-
-    public func dismissHostKeyChange() {
-        hostKeyChange = nil
+        SSHTrust.trust(question, in: tunnelKnownHosts)
+        hostKeyQuestion = nil
         retryProfileID = nil
-        retryDatabaseTarget = nil
+        return profile
     }
 
-    public func testConnection(_ config: ConnectionConfig) async -> ConnectionTestReport {
+    public func dismissHostKeyQuestion() {
+        hostKeyQuestion = nil
+        retryProfileID = nil
+        typedSSHSecrets = SSHTypedSecrets()
+    }
+
+    // MARK: - SSH password or passphrase
+
+    /// Non-nil after a connect that needs a password or passphrase nobody
+    /// saved, or another than the one it tried.
+    private(set) var sshSecretQuestion: SSHSecretNeeded?
+    /// What the person has typed for the connect in progress. It is kept
+    /// from one question to the next, and forgotten once the connect
+    /// succeeds, fails for good or is given up.
+    @ObservationIgnored private var typedSSHSecrets = SSHTypedSecrets()
+
+    /// Takes the answer to `question` and closes it as `admitHostKey` does.
+    /// Returns the profile to connect again.
+    func answer(_ question: SSHSecretNeeded, with secret: String) -> ConnectionProfile? {
+        guard question == sshSecretQuestion, let profileID = retryProfileID,
+              let profile = profiles.first(where: { $0.id == profileID }) else { return nil }
+        typedSSHSecrets.set(secret, for: question)
+        sshSecretQuestion = nil
+        retryProfileID = nil
+        return profile
+    }
+
+    func dismissSSHSecretQuestion() {
+        sshSecretQuestion = nil
+        retryProfileID = nil
+        typedSSHSecrets = SSHTypedSecrets()
+    }
+
+    func forgetTypedSSHSecrets() { typedSSHSecrets = SSHTypedSecrets() }
+
+    // MARK: - SSH tunnel
+
+    /// Follows the active connection's SSH tunnel; nil without one.
+    var tunnelWatch: TunnelWatch?
+
+    /// The active session and its tunnel are being replaced or closed.
+    private func forgetTunnel() {
+        tunnelWatch?.end()
+        tunnelWatch = nil
+    }
+
+    /// Asks the person about `error`, which stopped the tries to bring the
+    /// tunnel back. False when there is nothing to ask.
+    func askAboutSSH(_ error: any Error) -> Bool {
+        guard let activeProfileID else { return false }
+        return askAboutSSH(error, profileID: activeProfileID)
+    }
+
+    /// The same questions for every kind of database.
+    @discardableResult
+    private func askAboutSSH(_ error: any Error, profileID: UUID) -> Bool {
+        if let question = SSHHostKeyQuestion(error: error) {
+            hostKeyQuestion = question
+        } else if let request = LegacyAlgorithmRequest(error: error) {
+            legacyAlgorithmRequest = request
+        } else if let needed = error as? SSHSecretNeeded {
+            sshSecretQuestion = needed
+        } else {
+            typedSSHSecrets = SSHTypedSecrets()
+            return false
+        }
+        retryProfileID = profileID
+        return true
+    }
+
+    /// Goes on after the person agreed to what stopped `profile`'s SSH
+    /// connection: the open connection signs in again and keeps its tabs, and
+    /// one that never opened is opened.
+    func continueSSH(_ profile: ConnectionProfile) {
+        if let tunnelWatch, activeProfileID == profile.id {
+            tunnelWatch.answered(with: typedSSHSecrets)
+        } else {
+            Task { await connectAgain(profile) }
+        }
+    }
+
+    // MARK: - Failed statements
+
+    /// The window that shows this workspace, its assistant, and what opens
+    /// the panel of that and a tab's own window.
+    @ObservationIgnored weak var window: NSWindow?
+    @ObservationIgnored weak var assistant: AIPanelController?
+    @ObservationIgnored var showAssistant: (() -> Void)?
+    @ObservationIgnored var showDetachedTab: ((String) -> Void)?
+    /// The screen whose Ask button is to open, asked for by the menu.
+    var askRequest: AskScreen?
+    /// What a link of an answer leads to, until its view has selected it.
+    var screenTarget: ScreenTarget?
+
+    // MARK: - Outdated SSH algorithms
+
+    /// An SSH server that offers only an outdated algorithm, which is used
+    /// for it only once the user allows it.
+    public struct LegacyAlgorithmRequest: Equatable, Sendable {
+        public let host: String
+        public let port: Int
+        public let algorithms: [String]
+
+        public init(host: String, port: Int, algorithms: [String]) {
+            self.host = host
+            self.port = port
+            self.algorithms = algorithms
+        }
+
+        init?(error: any Error) {
+            guard case let DriverError.sshLegacyAlgorithmsRequired(host, port, algorithms) = error else { return nil }
+            self.init(host: host, port: port, algorithms: algorithms)
+        }
+
+        /// SHA-1 sign-in is not an algorithm the server offers among others
+        /// but the only RSA signature it accepts, so it is asked about in
+        /// its own words.
+        private var isSHA1SignIn: Bool { algorithms == [DriverError.sshSHA1SignInAlgorithm] }
+
+        public var title: String {
+            isSHA1SignIn ? L("Allow SHA-1 RSA Sign-In?") : L("Allow an Outdated Algorithm?")
+        }
+
+        /// The question's text: one sentence on what allowing does, then the
+        /// server and the algorithm.
+        public var message: String {
+            let sentence = isSHA1SignIn
+                ? L("This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only.")
+                : L("This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.")
+            let server = SSHSecretNeeded.shown("\(host):\(port)")
+            let label: String = L("Algorithm:"), names: String = algorithms.joined(separator: ", ")
+            return "\(sentence)\n\n\(server)\n\(label) \(names)"
+        }
+    }
+
+    /// Non-nil after a connect refused for an outdated algorithm, which
+    /// drives the question.
+    public private(set) var legacyAlgorithmRequest: LegacyAlgorithmRequest?
+
+    /// Allows the algorithm for that server alone and closes the question
+    /// on the button tap's call stack, as `admitHostKey` does.
+    /// Returns the profile to reconnect to.
+    public func admitLegacyAlgorithms() -> ConnectionProfile? {
+        guard let request = legacyAlgorithmRequest, let profileID = retryProfileID,
+              let profile = profiles.first(where: { $0.id == profileID }) else { return nil }
+        SSHTrust.allowLegacyAlgorithms(request.algorithms, host: request.host, port: request.port)
+        legacyAlgorithmRequest = nil
+        retryProfileID = nil
+        return profile
+    }
+
+    public func dismissLegacyAlgorithmRequest() {
+        legacyAlgorithmRequest = nil
+        retryProfileID = nil
+        typedSSHSecrets = SSHTypedSecrets()
+    }
+
+    /// `typed` is what the person answered to an earlier report's `sshSecret`.
+    public func testConnection(
+        _ config: ConnectionConfig, typed: SSHTypedSecrets = SSHTypedSecrets()
+    ) async -> ConnectionTestReport {
         switch config.driver {
         case .mongodb, .qdrant, .elasticsearch:
-            return await testDataSourceConnection(config)
+            return await testDataSourceConnection(config, typed: typed)
         case .redis:
-            return await testKeyValueConnection(config)
+            return await testKeyValueConnection(config, typed: typed)
         default:
-            return await ConnectionManager.shared.testReport(config)
+            return await connectionManager.testReport(config, typed: typed)
         }
     }
 
  /// `DataSourceDriver` sibling of `ConnectionManager.testReport`
     /// same tunnel → connect → ping breakdown reported through the same
     /// `ConnectionTestReport` type the sheet already renders generically.
-    private func testDataSourceConnection(_ config: ConnectionConfig) async -> ConnectionTestReport {
+    private func testDataSourceConnection(
+        _ config: ConnectionConfig, typed: SSHTypedSecrets
+    ) async -> ConnectionTestReport {
         guard let driverType = DataSourceRegistry.driverType(for: config.driver) else {
             return ConnectionTestReport(
                 steps: [], errorMessage: "Driver \(config.driver.rawValue) is not registered"
@@ -1316,11 +2397,11 @@ public final class WorkspaceViewModel {
         if config.ssh != nil {
             let started = clock.now
             do {
-                (effectiveConfig, tunnel) = try await prepareDataSourceEndpoint(config)
+                (effectiveConfig, tunnel) = try await openTunnel(config, typed: typed)
                 steps.append(.init(step: .tunnel, passed: true, seconds: Self.seconds(clock.now - started)))
             } catch {
                 steps.append(.init(step: .tunnel, passed: false, seconds: Self.seconds(clock.now - started)))
-                return ConnectionTestReport(steps: steps, errorMessage: error.localizedDescription)
+                return ConnectionTestReport(steps: steps, error: error)
             }
         } else {
             (effectiveConfig, tunnel) = (config, nil)
@@ -1333,8 +2414,7 @@ public final class WorkspaceViewModel {
             steps.append(.init(step: .connect, passed: true, seconds: Self.seconds(clock.now - connectStarted)))
         } catch {
             steps.append(.init(step: .connect, passed: false, seconds: Self.seconds(clock.now - connectStarted)))
-            await tunnel?.close()
-            return ConnectionTestReport(steps: steps, errorMessage: error.localizedDescription)
+            return ConnectionTestReport(steps: steps, errorMessage: await tunnel.close(after: error).localizedDescription)
         }
 
         let pingStarted = clock.now
@@ -1353,7 +2433,9 @@ public final class WorkspaceViewModel {
         return Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 
-    private func testKeyValueConnection(_ config: ConnectionConfig) async -> ConnectionTestReport {
+    private func testKeyValueConnection(
+        _ config: ConnectionConfig, typed: SSHTypedSecrets
+    ) async -> ConnectionTestReport {
         guard let driverType = KeyValueRegistry.driverType(for: config.driver) else {
             return ConnectionTestReport(
                 steps: [], errorMessage: "Driver \(config.driver.rawValue) is not registered"
@@ -1366,11 +2448,11 @@ public final class WorkspaceViewModel {
         if config.ssh != nil {
             let started = clock.now
             do {
-                (effectiveConfig, tunnel) = try await prepareKeyValueEndpoint(config)
+                (effectiveConfig, tunnel) = try await openTunnel(config, typed: typed)
                 steps.append(.init(step: .tunnel, passed: true, seconds: Self.seconds(clock.now - started)))
             } catch {
                 steps.append(.init(step: .tunnel, passed: false, seconds: Self.seconds(clock.now - started)))
-                return ConnectionTestReport(steps: steps, errorMessage: error.localizedDescription)
+                return ConnectionTestReport(steps: steps, error: error)
             }
         } else {
             (effectiveConfig, tunnel) = (config, nil)
@@ -1383,8 +2465,7 @@ public final class WorkspaceViewModel {
             steps.append(.init(step: .connect, passed: true, seconds: Self.seconds(clock.now - connectStarted)))
         } catch {
             steps.append(.init(step: .connect, passed: false, seconds: Self.seconds(clock.now - connectStarted)))
-            await tunnel?.close()
-            return ConnectionTestReport(steps: steps, errorMessage: error.localizedDescription)
+            return ConnectionTestReport(steps: steps, errorMessage: await tunnel.close(after: error).localizedDescription)
         }
 
         let pingStarted = clock.now
@@ -1398,56 +2479,49 @@ public final class WorkspaceViewModel {
     }
 
     public func disconnect() {
+        // Access to the files stays open until the closes below finish.
+        let tokens = fileAccessTokens
+        cancelRunningWork(on: session)
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            // Best-effort rollback of any open manual transaction before the
- // socket closes — an abandoned BEGIN must not leak.
+            // An open manual transaction is rolled back before the socket
+            // closes. Work that still waits must not start in between. While
+            // a scope runs the rollback is refused, and closing the
+            // connection makes the server undo both.
             let tx = transaction
+            old.gate.endWaits()
             Task {
                 if tx.isActive { _ = await tx.rollback(session: old) }
-                await ConnectionManager.shared.close(old.id)
-                // The rollback runs through QueryService, which records the
-                // session again after `stopGraphWork` forgot it.
-                SessionStateTracker.shared.forget(sessionID: old.id)
+                await closeConnection(of: old.id)
+                withExtendedLifetime(tokens) {}
             }
         }
         if let old = dataSourceSession {
             Task {
                 await old.connection.close()
                 await old.tunnel?.close()
+                withExtendedLifetime(tokens) {}
             }
         }
         if let old = keyValueSession {
             Task {
                 await old.connection.close()
                 await old.tunnel?.close()
+                withExtendedLifetime(tokens) {}
             }
         }
         session = nil
-        databaseWorkspaceTarget = nil
-        Self.closedWorkspacesWithDetachedTabs.remove(self)
         dataSourceSession = nil
         keyValueSession = nil
-        activeProfileID = nil
+        forgetTunnel()
+        fileAccessTokens = []
         catalog = nil
         transaction = TransactionController()
         objects = []
+        listedDatabase = nil
         collections = []
-        for tab in tabs {
-            switch tab {
-            case .table(let state): state.buffer.cancel()
-            case .editor(let document): document.cancel(session: session)
-            case .collection(let state): state.cancel()
-            case .mongoShell(let state): state.cancel()
-            case .qdrantQuery(let state): state.cancel()
-            case .elasticsearchQuery(let state): state.cancel()
-            case .tool, .alterTable, .mermaidDiagram: break
-            }
-        }
-        tabs = []
-        groups = []
-        layoutRows = []
-        focusedGroupID = ""
+        dropTabs()
+        activeProfileID = nil
         selectedObjectID = nil
         selectedCollectionID = nil
     }
@@ -1458,14 +2532,89 @@ public final class WorkspaceViewModel {
     /// workspace changed the schema.
     public func refreshObjects(harvestReason: HarvestReason = .userAction) async throws {
         guard let catalog else { return }
-        let refreshedObjects = try await catalog.objects(forceRefresh: true)
-        guard self.catalog === catalog else { return }
-        objects = refreshedObjects
+        if harvestReason == .ownDDL, transaction.isActive { schemaAwaitsCommit = true }
+        do {
+            try await readObjects(of: catalog)
+        } catch {
+            checkForLostDatabase()
+            throw error
+        }
         // Never blocks or fails the refresh.
         Task { await harvestGraphNow(reason: harvestReason) }
  // Daily Review digest — same off-UI-path pattern; only does
         // real work when due, so this is a cheap no-op most of the time.
         Task { await maybeGenerateDailyReview() }
+    }
+
+    private func readObjects(of catalog: SchemaCatalog) async throws {
+        let listed = try await catalog.objects(forceRefresh: true)
+        let database = await catalog.listedDatabase
+        let isProfileDatabase = await catalog.listsProfileDatabase
+        guard self.catalog === catalog else { return }
+        noteDatabase(listed: database, isEmpty: listed.isEmpty)
+        let before = Set(database == listedDatabase ? objects : [])
+        if database != listedDatabase {
+            // Columns kept for completion belong to the other database.
+            for case .editor(let document) in tabs {
+                document.tableDetails = [:]
+                document.columnsByTable = [:]
+            }
+        }
+        objects = listed
+        listedDatabase = database
+        listsProfileDatabase = isProfileDatabase
+        refreshSavedDiagrams()
+        tellObjectTabs(listedBefore: before)
+    }
+
+    /// Lists the objects again when the connection is in another database
+    /// than the one listed. The stored schema stays as it is: it is of the
+    /// profile's database and read on a connection of its own.
+    func refreshAfterDatabaseChange() {
+        guard let catalog else { return }
+        Task {
+            guard await catalog.hasMoved() else { return }
+            try? await readObjects(of: catalog)
+        }
+    }
+
+    /// Nothing is read on a production connection, also when the open one was
+    /// marked as production just now.
+    var isSchemaReadOff: Bool { session?.isProduction == true || isProductionSession }
+
+    /// What the screens that work from the stored schema say about it.
+    var schemaStatus: StoredSchemaStatus {
+        guard let session else {
+            let isOther = dataSourceSession != nil || keyValueSession != nil
+            return StoredSchemaStatus(connection: isOther ? .notCovered : .notOpen, state: nil)
+        }
+        guard session.profileID != nil else { return StoredSchemaStatus(connection: .unsaved, state: nil) }
+        guard schemaProfileID != nil else { return StoredSchemaStatus(connection: .otherDatabase, state: nil) }
+        return StoredSchemaStatus(
+            connection: isSchemaReadOff ? .production : .saved(hasSchemas: !availableSchemas.isEmpty),
+            state: storedSchema, isReading: schemaReads[session.id, default: 0] > 0
+        )
+    }
+
+    /// Reads what is stored again, for a screen that opens: another window
+    /// can have read the schema since.
+    func reloadSchemaStatus() async {
+        guard let profileID = schemaProfileID else { return }
+        let state = await storedGraphState(profileID: profileID)
+        if schemaProfileID == profileID { storedSchema = state }
+    }
+
+    /// Deletes the stored schema of a connection that is no longer read, with
+    /// its history.
+    func deleteStoredSchema() async {
+        guard isSchemaReadOff, let profileID = schemaProfileID, let store else { return }
+        await harvestCoordinator?.cancel(profileID: profileID)
+        do {
+            try await Task.detached(priority: .userInitiated) { try store.deleteSchemaGraph(profileID: profileID) }.value
+        } catch {
+            quickActionError = error.localizedDescription
+        }
+        await publishGraphChange(profileID: profileID)
     }
 
     /// Brings the active saved profile's stored schema up to date through the
@@ -1479,12 +2628,19 @@ public final class WorkspaceViewModel {
     /// cut short by a closed connection or by quitting resumes only here, and,
     /// after a user action, a statistics refresh.
     public func harvestGraphNow(reason: HarvestReason = .userAction) async {
-        guard databaseWorkspaceTarget == nil, intelligenceEntitled, !isClosed,
-              let session, !session.isProduction, let profileID = activeProfileID,
+        guard intelligenceEntitled, !isClosed, let session, !isSchemaReadOff, let profileID = schemaProfileID,
               let harvestCoordinator else { return }
+        schemaReads[session.id, default: 0] += 1
         let outcome = await harvestCoordinator.request(reason, for: profileID)
+        // What this reading found can have been done by statements that were
+        // not logged.
+        if !session.recordHistory, let store { await Self.noteHistoryGap(of: profileID, in: store) }
+        await reloadSchemaStatus()
+        schemaReads[session.id] = schemaReads[session.id].flatMap { $0 > 1 ? $0 - 1 : nil }
         // The session or the window may have closed while the pass ran; its
         // work stopped then.
+        guard !isClosed, self.session?.id == session.id else { return }
+        await noteSchemaCheck(outcome, session: session, profileID: profileID)
         guard !isClosed, self.session?.id == session.id else { return }
         switch outcome {
         case .updated, .unchanged:
@@ -1505,12 +2661,89 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// Remembers the last check of an earlier session before this session's
+    /// first pass moves it: the changes recorded after it are the ones the
+    /// line above the object list counts. Read before the object list, so no
+    /// pass of this session can have run yet.
+    private func beginSchemaCheck(for session: Session) async {
+        schemaCheck = nil
+        schemaBaseline = nil
+        await reloadSchemaBaseline()
+        guard intelligenceEntitled, schemaProfileID != nil, store != nil, harvestCoordinator != nil else { return }
+        await reloadSchemaStatus()
+        if session.isProduction {
+            schemaCheck = .notChecked(.production)
+            return
+        }
+        schemaBaseline = (session.id, storedSchema?.checkedAt)
+    }
+
+    /// Says what a pass of this session found. A pass that did not complete
+    /// reads as not checked with its cause, never as a schema without
+    /// changes, and so does a stored schema that cannot be read.
+    private func noteSchemaCheck(_ outcome: HarvestOutcome, session: Session, profileID: UUID) async {
+        guard let store, let baseline = schemaBaseline, baseline.sessionID == session.id else { return }
+        let since = baseline.checkedAt
+        let note: SchemaCheckNote = await Task.detached(priority: .userInitiated) {
+            let reader = GraphReader(store: store)
+            do {
+                let state = try reader.state(profileID: profileID)
+                switch outcome {
+                case let .failed(code):
+                    return .notChecked(.failed(code))
+                case .partial, .backingOff:
+                    return .notChecked(.failed(state.lastErrorCode.flatMap(HarvestErrorCode.init(rawValue:))))
+                case .updated, .unchanged:
+                    guard state.checkedAt != nil else { return .notChecked(.failed(nil)) }
+                    guard let since else { return .recorded }
+                    let recorded = try reader.changeMarks(profileID: profileID)
+                    // The history a sample came with ends in a check that
+                    // nobody made, so the first one after it has nothing
+                    // to be compared with.
+                    if let written = SampleDatabase.seededHistoryEnd(of: recorded), since < written { return .recorded }
+                    let marks = recorded.filter { $0.at > since }
+                    guard let firstChangeID = marks.last?.id else { return .unchanged(since: since) }
+                    let count = marks.reduce(0) { $0 + $1.itemCount }
+                    return .changed(count: count, since: since, firstChangeID: firstChangeID)
+                }
+            } catch {
+                return .notChecked(.failed(nil))
+            }
+        }.value
+        guard self.session?.id == session.id else { return }
+        schemaCheck = note
+    }
+
+    /// Opens the schema history at one recorded change.
+    public func openSchemaHistory(at changeID: Int64) {
+        openTool(.timeline)
+        timelineObject = nil
+        timelineStartSerial += 1
+        timelineStart = TimelineStart(changeID: changeID, serial: timelineStartSerial)
+    }
+
+    /// Whether the history can be that of `object`. It is recorded for saved
+    /// connections, in the profile's own database. After a `USE` a list of
+    /// names without their database holds other tables of the same names.
+    func canHaveHistory(_ object: SchemaObject) -> Bool {
+        intelligenceEntitled && session?.profileID != nil && databaseWorkspaceTarget == nil && isOfProfileDatabase(object)
+    }
+
+    private func isOfProfileDatabase(_ object: SchemaObject) -> Bool { object.catalog == nil || listsProfileDatabase }
+
+    /// Opens the schema history of one table or view.
+    func openSchemaHistory(of object: SchemaObject) {
+        openTool(.timeline)
+        timelineObject = SchemaObjectKey(object)
+    }
+
     /// Reads the profile's change time and hint off the main actor and
     /// publishes them, dropping a graph cached under the previous change time.
     private func publishGraphChange(profileID: UUID) async {
         let state = await storedGraphState(profileID: profileID)
-        guard activeProfileID == profileID else { return }
-        graphLoad = nil
+        guard schemaProfileID == profileID else { return }
+        loadedGraphs = [:]
+        storedSchema = state
         graphChangedAt = state?.changedAt
         if let state { noteSchemaScopeHint(state, profileID: profileID) }
     }
@@ -1579,7 +2812,7 @@ public final class WorkspaceViewModel {
             self?.statisticsRefresh = nil
             // The full graph carries the statistics, so one cached before new
             // numbers were written is stale.
-            if replaced { self?.graphLoad = nil }
+            if replaced { self?.loadedGraphs = [:] }
         }
     }
 
@@ -1598,14 +2831,44 @@ public final class WorkspaceViewModel {
     }
 
     private func schemaScopeSaved(profileID: UUID) async {
-        guard activeProfileID == profileID else { return }
+        guard schemaProfileID == profileID else { return }
         await publishGraphChange(profileID: profileID)
         await harvestGraphNow()
     }
 
+    /// Before a connection of another family opens.
+    private func closeOpenConnection() async {
+        cancelRunningWork(on: session)
+        if let old = session {
+            stopGraphWork(sessionID: old.id, profileID: activeProfileID)
+            await closeConnection(of: old.id)
+        }
+        if let old = dataSourceSession {
+            await old.connection.close()
+            await old.tunnel?.close()
+        }
+        if let old = keyValueSession {
+            await old.connection.close()
+            await old.tunnel?.close()
+        }
+        session = nil
+        dataSourceSession = nil
+        keyValueSession = nil
+        dropTabs()
+    }
+
+    /// Closes a session's own connection, then drops what the tracker recorded
+    /// of it. Not earlier: the transaction controller reads there whether a
+    /// transaction is left to roll back, and that rollback runs through
+    /// `QueryService`, which would record the session again.
+    private func closeConnection(of sessionID: UUID) async {
+        await connectionManager.close(sessionID)
+        SessionStateTracker.shared.forget(sessionID: sessionID)
+    }
+
     /// Stops the work tied to a session that is closing: its graph passes,
-    /// statistics refresh and embedding drain, its metadata and read-only
-    /// connections, and what the tracker recorded of its own connection.
+    /// statistics refresh and embedding drain, and its metadata, read-only
+    /// and plan connections.
     /// The closes run detached because closing waits for a connection that
     /// may still be opening, which must not hold the main actor.
     private func stopGraphWork(sessionID: UUID, profileID: UUID?) {
@@ -1613,72 +2876,105 @@ public final class WorkspaceViewModel {
         if let profileID { leftGraphProfiles.insert(profileID) }
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
-        graphLoad = nil
+        loadedGraphs = [:]
         graphChangedAt = nil
+        storedSchema = nil
+        schemaCheck = nil
+        schemaBaseline = nil
+        (pinnedSchema, isBaselineUnreadable, schemaDrifts) = (nil, false, [])
+        timelineStart = nil
+        timelineObject = nil
         if let profileID { embeddingDrains.cancel(profileID: profileID, ownedBy: workspaceID) }
-        SessionStateTracker.shared.forget(sessionID: sessionID)
         let coordinator = harvestCoordinator
         let connections = metadataConnections
+        let monitor = monitorConnections
+        let accounts = accountConnections
+        closeDiagramLoaders()
+        let diagrams = diagramConnections
+        let details = objectConnections
         let readOnly = readOnlyConnections
+        let plans = planRouter
         closingGraphWork = Task.detached {
             // Started first and awaited last: an automatic run must stop
             // getting the read-only connection now, not once the passes and
             // the catalog connection have stopped.
             async let readOnlyClosed: Void = readOnly.close(sessionID: sessionID)
+            async let plansClosed: Void = plans.close(sessionID: sessionID)
             if let profileID { await coordinator?.cancel(profileID: profileID) }
             await connections.close(sessionID: sessionID)
+            await monitor.close(sessionID: sessionID)
+            await accounts.close(sessionID: sessionID)
+            await diagrams.close(sessionID: sessionID)
+            await details.close(sessionID: sessionID)
             await readOnlyClosed
+            await plansClosed
         }
     }
 
- /// Generates and persists a Daily Review digest if due
- /// — a fixed, BerryDB-defined cadence, not a
- /// background job ("not a 24/7 agent": this only runs when the app is
-    /// open and a profile refreshes, never while closed). Best-effort, never
+    /// Generates and persists a Daily Review digest if due, on a fixed
+    /// cadence the app defines. It runs only while the app is open and a
+    /// profile refreshes, never in the background. Best-effort, never
     /// surfaces an error to the session.
-    public func maybeGenerateDailyReview() async {
-        guard databaseWorkspaceTarget == nil, intelligenceEntitled,
-              let profileID = activeProfileID, let store else { return }
+    ///
+    /// When the plan probes were skipped for a reason that lasts (production,
+    /// no EXPLAIN), the digest is stored with the offline findings and the
+    /// reason. When they were skipped only because the session holds a
+    /// transaction or other session state, or because no separate
+    /// connection could be had for the plans, nothing is stored: a stored
+    /// digest is not due again for 20 hours, so the full one would be lost
+    /// for the day, while storing nothing lets the next refresh try again.
+    public func maybeGenerateDailyReview(now: Date = Date()) async {
+        guard intelligenceEntitled, let profileID = schemaProfileID, let store else { return } // license tier gate
         let last = try? store.latestDailyReview(profileID: profileID)
-        guard DailyReviewBuilder.isDue(lastGeneratedAt: last?.generatedAt, now: Date()) else { return }
-        let summary = DailyReviewBuilder.summarize(await analyzeInsights())
+        guard DailyReviewBuilder.isDue(lastGeneratedAt: last?.generatedAt, now: now) else { return }
+        // Checked before the analysis too, so a refresh inside a transaction
+        // does not load and analyse the graph only to store nothing.
+        if let session, case let .skip(reason) = probeDecision(for: session), reason.isTransient { return }
+        let report = await analyzeInsights()
+        if report.workloadSkipped?.isTransient == true { return }
+        let summary = DailyReviewBuilder.summarize(report.insights, workloadSkipped: report.workloadSkipped)
         try? store.saveDailyReview(DailyReviewRecord(
-            profileID: profileID, generatedAt: Date(), summaryJSON: DailyReviewBuilder.encode(summary)
+            profileID: profileID, generatedAt: now, summaryJSON: DailyReviewBuilder.encode(summary)
         ))
     }
 
     /// The most recent Daily Review digest for the active profile, decoded —
  /// nil if none exists yet.
     public func latestDailyReview() -> DailyReviewSummary? {
-        guard let profileID = activeProfileID, let store,
+        guard let profileID = schemaProfileID, let store,
               let record = try? store.latestDailyReview(profileID: profileID) else { return nil }
         return DailyReviewBuilder.decode(record.summaryJSON)
     }
 
     /// The `graph_query` and `get_stats` executor for the AI panel, or nil
-    /// without a store. It reads the stored schema through `GraphReader`, the
-    /// store the harvest writes and the workspace's graph views read too.
+    /// without a store and on another database than the stored schema's. It
+    /// reads the stored schema through `GraphReader`, the store the harvest
+    /// writes and the workspace's graph views read too.
     public func graphExecutor(profileID: UUID) -> (any AIToolExecutor)? {
-        store.map { GraphToolExecutor(reader: GraphReader(store: $0), profileID: profileID) }
+        guard databaseWorkspaceTarget == nil else { return nil }
+        return store.map { GraphToolExecutor(reader: GraphReader(store: $0), profileID: profileID) }
     }
 
- /// Runs the analyzers for the active profile.
+    /// Runs the analyzers for the active profile.
     /// Three sources, merged severity-first:
- /// offline graph analyzers (Schema, Index) over the latest
-    ///     harvested DSG — deterministic, no DBMS access;
- /// Convention Memory, naming mismatches against the schema's
-    ///     own established convention;
- /// the Query Analyzer, which EXPLAINs the recent workload (plan
-    ///     only, no user data — Q6).
- /// Insights the user has dismissed are filtered out. Empty when
-    /// nothing is harvested and no workload exists.
+    /// - the offline graph analyzers (Schema, Index) over the latest
+    ///   harvested schema graph, with no database access;
+    /// - Convention Memory, naming mismatches against the schema's own
+    ///   established convention;
+    /// - the Query Analyzer, which sends a plain EXPLAIN for each statement
+    ///   of the recent workload, and only when `PlanProbePolicy` allows it.
+    ///
+    /// The offline findings do not depend on the policy: they read the graph
+    /// already stored, so they are returned on production, on a session in a
+    /// transaction and on an engine without EXPLAIN alike.
+    /// Insights the user has dismissed are filtered out.
     ///
     /// The graphs are loaded and analysed in detached tasks, so the main actor
     /// only receives the insights.
-    public func analyzeInsights() async -> [Insight] {
-        guard intelligenceEntitled, let session else { return [] } // Q15 tier gate
+    public func analyzeInsights() async -> InsightsReport {
+        guard intelligenceEntitled, let session else { return InsightsReport(insights: [], workloadSkipped: nil) }
         var result: [Insight] = []
-        if let profileID = activeProfileID, let store, let graph = await latestGraph() {
+        if let profileID = schemaProfileID, let store, let graph = await latestGraph() {
             let dialect = session.config.driver
             result += await Task.detached(priority: .userInitiated) {
                 let reader = GraphReader(store: store)
@@ -1687,27 +2983,57 @@ public final class WorkspaceViewModel {
                     at: marks.map(\.at), load: { try? reader.fullGraph(profileID: profileID, asOf: $0) },
                     judge: ConventionMemory.hasIndexNamingConvention
                 )
-                return InsightEngine.analyze(graph, dialect: dialect)
+                let rules = (try? reader.rules(profileID: profileID)) ?? []
+                return InsightEngine.analyze(graph, dialect: dialect) + InsightEngine.analyze(rules: rules, dialect: dialect)
                     + ConventionMemory.namingMismatches(graph, historyHeldConvention: history)
             }.value
         }
-        let workload = (try? store?.history(profileID: activeProfileID))?
-            .filter { $0.status == "success" }.map(\.sql) ?? []
-        result += await PlanHarvester.analyze(statements: workload, session: session)
+        var workloadSkipped: ProbeSkipReason?
+        if case let .skip(reason) = probeDecision(for: session) {
+            workloadSkipped = reason
+        } else {
+            let workload = session.profileID.flatMap { try? store?.history(for: .profile($0), in: workloadDatabase) }?
+                .filter { $0.status == "success" }.map(\.sql) ?? []
+            let harvest = await PlanHarvester.analyze(
+                statements: workload, session: session, through: planRouter
+            ) { [weak self] in
+                // A workspace that is gone cannot say what its connection
+                // holds; a transient reason stores no partial digest.
+                await self?.probeDecision(for: session) ?? .skip(.sessionHoldsHiddenState)
+            }
+            result += harvest.insights
+            workloadSkipped = harvest.skipped
+        }
         if let profileID = activeProfileID, let dismissed = try? store?.dismissedInsightIDs(profileID: profileID),
            !dismissed.isEmpty {
-            result = result.filter { !dismissed.contains($0.id) }
+            result = result.filter { !dismissed.contains(feedbackID(of: $0.id)) }
         }
-        return result.sorted {
+        let sorted = result.sorted {
             $0.severity != $1.severity ? $0.severity > $1.severity : $0.id < $1.id
         }
+        return InsightsReport(insights: sorted, workloadSkipped: workloadSkipped)
+    }
+
+    /// Whether a plan probe may be sent on `session` now. A session this
+    /// workspace no longer shows is skipped: the transaction toolbar
+    /// describes the current session, not that one.
+    func probeDecision(for session: Session) -> ProbeDecision {
+        guard self.session?.id == session.id else { return .skip(.sessionHoldsHiddenState) }
+        return PlanProbePolicy.decide(ProbeInput(
+            driver: session.config.driver,
+            profileID: session.profileID,
+            isProduction: session.isProduction,
+            explainSupported: session.capabilities.explain,
+            sessionState: SessionStateTracker.shared.state(for: session.id),
+            manualTransactionActive: transaction.isActive
+        ))
     }
 
  /// Records that the user applied an insight's suggested fix.
     public func recordInsightApplied(_ insightID: String) {
         guard let profileID = activeProfileID else { return }
         try? store?.recordRecommendationFeedback(
-            RecommendationFeedbackRecord(profileID: profileID, insightID: insightID, action: .applied, ts: Date())
+            RecommendationFeedbackRecord(profileID: profileID, insightID: feedbackID(of: insightID), action: .applied, ts: Date())
         )
     }
 
@@ -1716,49 +3042,60 @@ public final class WorkspaceViewModel {
     public func recordInsightDismissed(_ insightID: String) {
         guard let profileID = activeProfileID else { return }
         try? store?.recordRecommendationFeedback(
-            RecommendationFeedbackRecord(profileID: profileID, insightID: insightID, action: .dismissed, ts: Date())
+            RecommendationFeedbackRecord(profileID: profileID, insightID: feedbackID(of: insightID), action: .dismissed, ts: Date())
         )
     }
 
-    /// Reveals an object by name in the sidebar/tabs — the Insight Panel's
-    /// jump-to-node target.
-    public func revealObject(named name: String) {
-        guard let object = objects.first(where: { $0.name == name }) else { return }
-        select(object)
+    /// Opens the table or view that a finding, the graph or an answer of the
+    /// assistant names, or says why it cannot.
+    func reveal(_ key: SchemaObjectKey) {
+        let named = objects.filter { $0.name == key.name && isOfProfileDatabase($0) }
+        if let object = named.first(where: { $0.database == key.database }) {
+            select(object)
+        } else if key.database == nil, let object = named.first {
+            // A query plan names its table without the schema.
+            if named.count == 1 { select(object) } else {
+                quickActionError = L("\(named.count) schemas have a table named “\(key.name)”, and the finding does not say which one it is about. Open it in the sidebar.")
+            }
+        } else {
+            quickActionError = L("“\(key.qualifiedName)” is not in this database any more, or the sidebar lists another database now. Refresh the schema to look again.")
+        }
     }
 
-    /// Harvested table names for the active profile, for the Graph Explorer
-    /// picker, collected off the main actor.
-    public func harvestedTableNames() async -> [String] {
-        guard let graph = await latestGraph() else { return [] }
+    /// Reveals the one table or view Graph Explorer shows, not another of
+    /// the same name.
+    func revealObject(_ object: GraphObject) {
+        if let listed = listedObject(object.key) { select(listed) }
+    }
+
+    /// The ids of those of `shown` that `revealObject` finds.
+    func listedObjects(among shown: [GraphObject]) -> Set<String> {
+        let listed = Set(objects.filter(isOfProfileDatabase).map(SchemaObjectKey.init))
+        return Set(shown.filter { listed.contains($0.key) }.map(\.id))
+    }
+
+    /// The tables and views of the active profile's stored schema, for the
+    /// Graph Explorer picker, collected off the main actor.
+    public func graphObjects() async -> [GraphObject] {
+        guard let graph = await latestGraph(.tables) else { return [] }
+        return await Task.detached(priority: .userInitiated) { GraphObject.all(in: graph) }.value
+    }
+
+    /// What one table or view depends on, what depends on it directly, and
+    /// its full blast radius (transitive reverse reachability). Nil when the
+    /// stored schema no longer has it. Computed off the main actor.
+    public func graphOverview(of id: String) async -> TableGraphOverview? {
+        guard let graph = await latestGraph(.tables) else { return nil }
+        return await Task.detached(priority: .userInitiated) { TableGraphOverview(of: id, in: graph) }.value
+    }
+
+    /// The stored rules of a table or view of the graph; nil when they have
+    /// not been read.
+    func storedRules(ofNode id: String) async -> TableRules? {
+        guard let profileID = schemaProfileID, let store, let node = await latestGraph(.tables)?.nodes[id] else { return nil }
         return await Task.detached(priority: .userInitiated) {
-            graph.nodes.values.filter { $0.kind == .table }.map(\.name).sorted()
+            try? GraphReader(store: store).rules(profileID: profileID, of: TableRef(database: node.database, name: node.name))
         }.value
-    }
-
- /// Dependency overview for one table over the DSG
- /// what it depends on (FK/derive out), what depends on it
-    /// directly, and its full blast radius (transitive reverse reachability).
-    /// Names, not node ids. Empty when nothing is harvested / table unknown.
-    /// Computed off the main actor.
-    public func graphOverview(_ table: String) async -> TableGraphOverview {
-        let empty = TableGraphOverview(table: table, dependsOn: [], dependents: [], blastRadius: [])
-        guard let graph = await latestGraph() else { return empty }
-        return await Task.detached(priority: .userInitiated) {
-            Self.overview(of: table, in: graph) ?? empty
-        }.value
-    }
-
-    nonisolated private static func overview(of table: String, in graph: SchemaGraph) -> TableGraphOverview? {
-        guard let node = graph.nodes.values.first(where: { $0.kind == .table && $0.name == table }) else { return nil }
-        let kinds: Set<EdgeKind> = [.references, .derivesFrom]
-        func names(_ ids: [String]) -> [String] { ids.compactMap { graph.nodes[$0]?.name }.sorted() }
-        return TableGraphOverview(
-            table: table,
-            dependsOn: names(graph.neighbors(of: node.id, direction: .outgoing, kinds: kinds)),
-            dependents: names(graph.neighbors(of: node.id, direction: .incoming, kinds: kinds)),
-            blastRadius: names(Array(graph.blastRadius(of: node.id)))
-        )
     }
 
  /// Quantified impact of a hypothetical change to `table`
@@ -1771,65 +3108,133 @@ public final class WorkspaceViewModel {
     /// (`ImpactSimulator.simulate`'s own fallback). Without the Intelligence
     /// entitlement it is nil. The simulation runs off the main actor.
     public func simulateImpact(_ table: String) async -> ImpactSimulator.Report? {
-        guard intelligenceEntitled, let graph = await latestGraph() else { return nil }
-        let workload = (try? store?.history(profileID: activeProfileID))?
+        await simulateImpact { graph in
+            graph.nodes.values.first { $0.kind == .table && $0.name == table }?.id ?? ""
+        }
+    }
+
+    /// As `simulateImpact(_:)` for the table or view with one node id.
+    func simulateImpact(ofNode id: String) async -> ImpactSimulator.Report? { await simulateImpact { _ in id } }
+
+    private func simulateImpact(
+        of nodeID: @escaping @Sendable (SchemaGraph) -> String
+    ) async -> ImpactSimulator.Report? {
+        // Read before the graph loads: the workspace can disconnect or change
+        // its connection meanwhile.
+        guard intelligenceEntitled, let profileID = schemaProfileID, let graph = await latestGraph(.tables) else { return nil }
+        let workload = (try? store?.history(for: .profile(profileID), in: workloadDatabase))?
             .filter { $0.status == "success" }.map(\.sql) ?? []
         return await Task.detached(priority: .userInitiated) {
-            let nodeID = graph.nodes.values.first { $0.kind == .table && $0.name == table }?.id ?? ""
-            return ImpactSimulator.simulate(changing: nodeID, in: graph, workload: workload)
+            ImpactSimulator.simulate(changing: nodeID(graph), in: graph, workload: workload)
         }.value
     }
 
-    /// Saves the just-completed run of `sql` as a Query Replay snapshot
- /// user-initiated only ("Save for
-    /// Replay"), distinct from the automatic `query_history` log. Reuses the
-    /// duration already measured by the run that just finished, but also
- /// captures a fresh EXPLAIN ANALYZE plan:
- /// unlike's harvester probe (plain EXPLAIN, never executes),
-    /// EXPLAIN ANALYZE genuinely runs `sql` again, so it goes through the
-    /// normal `QueryService`/DangerGuard path (N1) like any other statement —
-    /// a mutating query re-prompts for confirmation exactly as it would if
-    /// the user ran it by hand a second time. Returns how it compares to the
-    /// previous saved snapshot of the same query, if any — nil on the first
-    /// save, or when the feature is unavailable (Q15 tier gate / no active
-    /// profile).
-    @discardableResult
-    public func saveQueryReplay(sql: String, durationMS: Double) async -> QueryReplayComparator.Comparison? {
-        guard intelligenceEntitled, let profileID = activeProfileID, let store else { return nil }
-        let hash = QueryReplayRecord.hash(of: sql)
-        let previous = (try? store.queryReplaySnapshots(profileID: profileID, queryHash: hash))?.first
-        let planJSON = await Self.explainAnalyzePlanJSON(sql: sql, session: session)
-        let snapshot = QueryReplaySnapshotRecord(
-            profileID: profileID, queryHash: hash, sql: sql, ts: Date(), durationMS: durationMS, planJSON: planJSON
+    /// Saves the finished run of `sql` as a Query Replay snapshot, on the
+    /// user's request ("Save for Replay"); the automatic `query_history` log
+    /// is separate. The snapshot holds the time that run measured, and the
+    /// plan of the statement where one can be had. `rowLimit` is the
+    /// automatic row limit of the run, nil when it had none.
+    ///
+    /// The session's own connection is sent nothing, and a write is never run
+    /// again: PostgreSQL's `EXPLAIN ANALYZE` carries out an `INSERT`,
+    /// `UPDATE` or `DELETE` it is given
+    /// (https://www.postgresql.org/docs/current/sql-explain.html).
+    /// `PlanRouter.captureAside` states which connection makes the plan and
+    /// when it is measured.
+    public func saveQueryReplay(
+        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int? = nil,
+        database: StatementDatabase, note: String? = nil
+    ) async -> ReplaySaveOutcome {
+        let (session, connections) = (session, metadataConnections)
+        return await Self.saveQueryReplay(
+            sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note,
+            entitled: intelligenceEntitled, session: session, router: planRouter, profileID: activeProfileID,
+            store: store, ownDatabase: databaseWorkspaceTarget == nil ? nil : .unknown,
+            isSameDatabase: { name, other in
+                // Asked on another connection, so that the user's session is
+                // sent nothing.
+                guard let session, let side = (try? await connections.connection(for: session)) as? any DatabaseSwitching else {
+                    return false
+                }
+                return await side.isSameDatabase(name, other)
+            }
         )
-        try? store.saveQueryReplaySnapshot(snapshot)
-        return previous.map { QueryReplayComparator.compare(earlier: $0, later: snapshot) }
     }
 
-    /// Runs `EXPLAIN ANALYZE sql` through the real SQL path and parses it into
- /// a plan tree. Nil on anything short of a recognized plan — no
-    /// session, a dialect without EXPLAIN (`Capabilities.explain == false`),
-    /// a declined/failed run, or an unrecognized result shape — since a
-    /// replay snapshot without a plan is still useful (matches pre-existing
-    /// behavior before this field existed).
-    private static func explainAnalyzePlanJSON(sql: String, session: Session?) async -> String? {
-        guard let session, session.capabilities.explain else { return nil }
-        let explainSQL = "\(session.dialect.explainPrefix(analyze: true)) \(sql)"
-        var columns: [ColumnMeta] = []
-        var rows: [[BerryValue]] = []
+    /// The save itself, given the workspace state it depends on as it was
+    /// when the button was pressed: the workspace can connect elsewhere while
+    /// the plan is made. The plan may take `planBound`; the run is stored
+    /// without one after that, as after any other failure to get it.
+    /// `ownDatabase` is nil where the session opened in it.
+    static func saveQueryReplay(
+        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int?, database: StatementDatabase,
+        note: String? = nil,
+        entitled: Bool, session: Session?, router: PlanRouter, profileID: UUID?, store: BerryStore?,
+        planBound: Duration = ReplayPlanCapture.bound, ownDatabase: StatementDatabase? = nil,
+        isSameDatabase: (String, String) async -> Bool = { $0 == $1 }
+    ) async -> ReplaySaveOutcome {
+        guard origin == .run else { return .notSaved(.snapshotResult) }
+        guard entitled else { return .notSaved(.featureUnavailable) }
+        guard let profileID else { return .notSaved(.noProfile) }
+        guard let store else { return .notSaved(.noStore) }
+        // The snapshot stays in the store, so it holds no password, and
+        // neither does its hash, which can be searched for a short one.
+        let stored = SQLSecretRedactor.redact(sql, driver: session?.config.driver)
+        let plan = await ReplayPlanCapture.plan(
+            of: sql, holdsPassword: stored != sql, durationMS: durationMS, rowLimit: rowLimit,
+            on: session, through: router, within: planBound
+        )
+        let hash = QueryReplayRecord.hash(of: stored)
+        let snapshot = QueryReplaySnapshotRecord(
+            profileID: profileID, queryHash: hash, sql: stored, ts: Date(), durationMS: durationMS,
+            planKind: plan.kind, databaseName: database.name, isDatabaseKnown: database != .unknown,
+            keptPlan: plan.text, note: note
+        )
         do {
-            for try await event in QueryService.execute(explainSQL, on: session, autoLimit: nil) {
-                switch event {
-                case let .columns(metas): columns = metas
-                case let .rows(batch): rows.append(contentsOf: batch)
-                case .complete: break
-                }
-            }
+            // Read before the insert, so the newest stored snapshot is the
+            // previous one. A failed read stops the save: reporting a save
+            // with nothing to compare would claim a first save.
+            let runs = try store.queryReplaySnapshots(profileID: profileID, queryHash: hash).filter { !$0.isPlanOnly }
+            let previous = await Self.previousRun(
+                in: database, among: runs, ownDatabase: ownDatabase ?? session?.openedIn ?? .unknown,
+                isSameDatabase: isSameDatabase
+            )
+            try store.saveQueryReplaySnapshot(snapshot)
+            return .saved(
+                comparison: previous.map { QueryReplayComparator.compare(earlier: $0, later: snapshot) },
+                plan: plan.status
+            )
         } catch {
-            return nil
+            return .failed(message: error.localizedDescription)
         }
-        guard let plan = ExplainTreeParser.parse(columns: columns, rows: rows) else { return nil }
-        return PlanNode.jsonString(of: plan)
+    }
+
+    /// The newest of `snapshots`, which are newest first, that ran in
+    /// `database`. One of an earlier version does not say where it ran, and
+    /// counts as one of `ownDatabase`, the one the connection opens in.
+    static func previousRun(
+        in database: StatementDatabase, among snapshots: [QueryReplaySnapshotRecord], ownDatabase: StatementDatabase,
+        isSameDatabase: (String, String) async -> Bool
+    ) async -> QueryReplaySnapshotRecord? {
+        // One answer for each other spelling of the name.
+        var answers: [String: Bool] = [:]
+        for snapshot in snapshots {
+            let other: StatementDatabase = switch snapshot.isDatabaseKnown {
+            case nil: ownDatabase
+            case false?: .unknown
+            case true?: snapshot.databaseName.map(StatementDatabase.named) ?? .none
+            }
+            switch (database, other) {
+            case (.none, .none): return snapshot
+            case let (.named(name), .named(otherName)):
+                if name == otherName { return snapshot }
+                guard name.caseInsensitiveCompare(otherName) == .orderedSame else { continue }
+                if answers[otherName] == nil { answers[otherName] = await isSameDatabase(name, otherName) }
+                if answers[otherName] == true { return snapshot }
+            default: continue
+            }
+        }
+        return nil
     }
 
     /// The active profile's current graph, or nil when nothing is harvested.
@@ -1839,38 +3244,42 @@ public final class WorkspaceViewModel {
     /// committed write to the stored schema, including one from a pass that
     /// failed afterwards or from another window, which leave the change time
     /// as it was. A load already running at the same revision is joined.
-    private func latestGraph() async -> SchemaGraph? {
-        guard let profileID = activeProfileID, let store else { return nil }
+    private func latestGraph(_ depth: GraphDepth = .full) async -> SchemaGraph? {
+        guard let profileID = schemaProfileID, let store else { return nil }
         let revision = await storedGraphState(profileID: profileID)?.revision ?? 0
         guard activeProfileID == profileID else { return nil }
         let load: Task<SchemaGraph?, Never>
-        if let graphLoad, graphLoad.profileID == profileID, graphLoad.revision == revision {
-            load = graphLoad.task
+        if let kept = loadedGraphs[depth], kept.profileID == profileID, kept.revision == revision {
+            load = kept.task
         } else {
             graphLoads += 1
             load = Task.detached(priority: .userInitiated) {
-                try? GraphReader(store: store).fullGraph(profileID: profileID, asOf: nil)
+                let reader = GraphReader(store: store)
+                return switch depth {
+                case .tables: try? reader.tableGraph(profileID: profileID)
+                case .full: try? reader.fullGraph(profileID: profileID, asOf: nil)
+                }
             }
-            if graphViewers > 0 { graphLoad = GraphLoad(profileID: profileID, revision: revision, task: load) }
+            if graphViewers > 0 { loadedGraphs[depth] = GraphLoad(profileID: profileID, revision: revision, task: load) }
         }
         guard let graph = await load.value else {
             // A failed read is not kept, so the next call tries again.
-            if graphLoad?.task == load { graphLoad = nil }
+            if loadedGraphs[depth]?.task == load { loadedGraphs[depth] = nil }
             return nil
         }
         return graph.nodeCount > 0 ? graph : nil
     }
 
-    /// Called by a view that shows the full graph when it appears.
+    /// Called by a view that shows the graph when it appears.
     public func openGraphView() {
         graphViewers += 1
     }
 
-    /// Called by a view that shows the full graph when it disappears; the
+    /// Called by a view that shows the graph when it disappears; the
     /// cached graph is dropped once no such view is open.
     public func closeGraphView() {
         graphViewers = max(0, graphViewers - 1)
-        if graphViewers == 0 { graphLoad = nil }
+        if graphViewers == 0 { loadedGraphs = [:] }
     }
 
     /// How many earlier graphs the convention-consistency check ("Database
@@ -1891,54 +3300,104 @@ public final class WorkspaceViewModel {
         marks.compactMap { load($0).map(judge) }
     }
 
-    /// The Time Machine's marks: the passes that changed the stored schema,
-    /// newest first, each with what it added, changed and removed.
-    public func timelineSnapshots() async -> [SchemaChangeRecord] {
-        guard let profileID = activeProfileID, let store else { return [] }
-        return await Task.detached(priority: .userInitiated) {
-            (try? GraphReader(store: store).changeMarks(profileID: profileID)) ?? []
+    /// The schema history's marks: the passes that changed the stored schema,
+    /// newest first, each with what it added, changed and removed. A failed
+    /// read is thrown, so the screen can say so instead of showing a history
+    /// without changes. Of one `object`, only those that touched it.
+    public func timelineSnapshots(of object: SchemaObjectKey? = nil) async throws -> [SchemaChangeRecord] {
+        guard let profileID = schemaProfileID, let store else { return [] }
+        return try await Task.detached(priority: .userInitiated) {
+            try GraphReader(store: store).changeMarks(profileID: profileID, of: object)
         }.value
     }
 
-    /// Tables/columns/indexes that appeared or disappeared between the graphs
-    /// at two instants, sorted by owning table then name. Both graphs are
-    /// loaded and compared off the main actor.
-    public func timelineChanges(from earlier: Date, to later: Date) async -> [TimelineChange] {
-        guard let profileID = activeProfileID, let store else { return [] }
-        return await Task.detached(priority: .userInitiated) {
-            let reader = GraphReader(store: store)
-            guard let earlierGraph = try? reader.fullGraph(profileID: profileID, asOf: earlier),
-                  let laterGraph = try? reader.fullGraph(profileID: profileID, asOf: later)
-            else { return [] }
-            return Self.changes(from: earlierGraph, to: laterGraph)
+    /// The tables and views to choose from for the history of one, also those
+    /// that were removed.
+    func recordedObjects() async throws -> [SchemaObjectKey] {
+        guard let profileID = schemaProfileID, let store else { return [] }
+        return try await Task.detached(priority: .userInitiated) {
+            try GraphReader(store: store).recordedObjects(profileID: profileID)
         }.value
     }
 
-    nonisolated private static func changes(from earlierGraph: SchemaGraph, to laterGraph: SchemaGraph) -> [TimelineChange] {
-        let diff = earlierGraph.diff(to: laterGraph)
-        var changes: [TimelineChange] = []
-        for id in diff.addedNodes {
-            guard let node = laterGraph.nodes[id] else { continue }
-            changes.append(TimelineChange(
-                id: id, isAdded: true, kind: node.kind, name: node.name,
-                tableName: node.kind == .table ? nil : owningTable(of: id, in: laterGraph)
-            ))
-        }
-        for id in diff.removedNodes {
-            guard let node = earlierGraph.nodes[id] else { continue }
-            changes.append(TimelineChange(
-                id: id, isAdded: false, kind: node.kind, name: node.name,
-                tableName: node.kind == .table ? nil : owningTable(of: id, in: earlierGraph)
-            ))
-        }
-        return changes.sorted {
-            ($0.tableName ?? $0.name, $0.name) < ($1.tableName ?? $1.name, $1.name)
-        }
+    /// One page of what the recorded change `changeID` did, read off the main
+    /// actor: `cursor` is nil for the first page, then the `next` of the page
+    /// before, which is nil after the last one. Definitions are read, and
+    /// compared, only for the entries of the page.
+    public func timelineEntries(
+        of changeID: Int64, only object: SchemaObjectKey? = nil, from cursor: String?
+    ) async throws -> (entries: [GraphReader.ChangeEntry], next: String?) {
+        guard let profileID = schemaProfileID, let store else { return ([], nil) }
+        return try await Task.detached(priority: .userInitiated) {
+            let page = try GraphReader(store: store).changes(
+                profileID: profileID, of: changeID, only: object, from: cursor, limit: GraphReader.maximumPageSize
+            )
+            return (page.entries, page.nextSince)
+        }.value
     }
 
-    nonisolated private static func owningTable(of nodeID: String, in graph: SchemaGraph) -> String? {
-        graph.neighbors(of: nodeID, direction: .incoming, kinds: [.hasColumn, .hasIndex])
-            .first.flatMap { graph.nodes[$0]?.name }
+    /// Whether statements of the open connection can be linked to changes of
+    /// its schema: both have to be recorded.
+    var linksSchemaChanges: Bool { intelligenceEntitled && schemaProfileID != nil && session?.recordHistory == true }
+
+    /// The statements that can have made the change `mark`, of which
+    /// `earlier` is the one recorded before.
+    func schemaChangeOrigins(
+        of mark: SchemaChangeRecord, after earlier: SchemaChangeRecord?
+    ) async -> SchemaChangeOrigins.Reading? {
+        guard let session, let profileID = schemaProfileID, let store else { return nil }
+        guard session.recordHistory else { return .notLogged }
+        let driver = session.config.driver
+        let database = [.postgres, .sqlserver].contains(driver) ? session.openedIn.name : nil
+        let after = mark.previousCheckAt ?? earlier?.at
+        let until = mark.finishedAt ?? mark.at
+        return try? await Task.detached(priority: .userInitiated) { () -> SchemaChangeOrigins.Reading in
+            let found = try store.statements(profileID: profileID, from: after, through: until)
+            var namesakes: [String: Int]?
+            if try store.schemaGraphState(profileID: profileID)?.selectedSchemas == nil {
+                let names = try store.recordedSchemaObjects(profileID: profileID).map { $0.name.lowercased() }
+                namesakes = Dictionary(names.map { ($0, 1) }, uniquingKeysWith: +)
+            }
+            return .known(SchemaChangeOrigins(
+                after: after, until: until, isComplete: found.isComplete,
+                statements: found.entries.map { SchemaChangeOrigins.Statement($0, driver: driver) }.filter { !$0.changes.isEmpty },
+                place: SchemaChangeOrigins.Place(driver: driver, database: database, namesakes: namesakes)
+            ))
+        }.value
+    }
+
+    /// Opens the schema history at the change that names `entry` as its
+    /// origin, or as a possible one. False when there is none.
+    func openSchemaChange(madeBy entry: QueryHistoryEntry) async -> Bool {
+        guard let marks = try? await timelineSnapshots() else { return false }
+        for (place, mark) in marks.enumerated().reversed() where (mark.finishedAt ?? mark.at) >= entry.startedAt {
+            let earlier = marks.dropFirst(place + 1).first
+            if let after = mark.previousCheckAt ?? earlier?.at, !entry.canShow(since: after) { continue }
+            guard let id = mark.id, id != SchemaHistoryModel.firstRecord(in: marks),
+                  case let .known(origins)? = await schemaChangeOrigins(of: mark, after: earlier) else { continue }
+            var groups = SchemaChangeGroups()
+            var cursor: String?
+            repeat {
+                guard let page = try? await timelineEntries(of: id, from: cursor) else { return false }
+                groups.append(page.entries)
+                cursor = page.next
+            } while cursor != nil
+            let changed = groups.groups
+            let isNamed = await Task.detached(priority: .userInitiated) {
+                changed.contains { origins.names(entry.id, in: $0) }
+            }.value
+            if isNamed {
+                openSchemaHistory(at: id)
+                return true
+            }
+        }
+        return false
+    }
+
+    /// The object of the sidebar that a schema change is about, or nil when
+    /// the database no longer lists it, or another database is listed.
+    func listedObject(_ changed: SchemaObjectKey) -> SchemaObject? {
+        objects.first { SchemaObjectKey($0) == changed && isOfProfileDatabase($0) }
     }
 
     // MARK: - Tabs
@@ -1947,7 +3406,7 @@ public final class WorkspaceViewModel {
     public func select(_ object: SchemaObject) {
         guard let session else { return }
         selectedObjectID = object.id
-        let tabID = "table:\(object.id)"
+        let tabID = WorkspaceTab.tableID(of: object)
         if tabs.contains(where: { $0.id == tabID }) {
             activeTabID = tabID
             return
@@ -1963,34 +3422,115 @@ public final class WorkspaceViewModel {
     /// The current design of an existing table, as the ALTER designer's
     /// starting point.
     public func tableDesign(of object: SchemaObject) async -> TableDesign? {
-        guard let catalog else { return nil }
-        let ref = TableRef(database: object.database, name: object.name)
-        guard let detail = try? await catalog.tableDetail(ref) else { return nil }
-        return TableDesign(detail: detail)
+        try? await readTableDesign(of: object)
     }
 
-    public func alterStatements(original: TableDesign, edited: TableDesign) -> [String] {
-        guard let session else { return [] }
-        return TableAlteration(original: original, edited: edited, driver: session.config.driver)
-            .statements(dialect: session.dialect)
+    /// The same with the reason when it cannot be read. A failure does not
+    /// cost the transaction that is open.
+    func readTableDesign(of object: SchemaObject) async throws -> TableDesign {
+        guard let catalog else { throw DriverError.notConnected }
+        let ref = object.ref
+        var design = try await catalog.keepingTransaction { try await catalog.tableDesign(ref) }
+        design.catalog = object.catalog
+        return design
     }
 
-    public func alterWarnings(original: TableDesign, edited: TableDesign) -> [String] {
+    /// The statements of the edits, to show and then run; nil when there are
+    /// none. `onApplied` runs once they are.
+    func reviewAlteration(
+        original: TableDesign, edited: TableDesign, onApplied: @escaping @MainActor () -> Void
+    ) -> ReviewChangesSheetModel? {
+        guard let session else { return nil }
+        return review(TableAlteration(original: original, edited: edited, driver: session.config.driver), onApplied: onApplied)
+    }
+
+    /// - Parameter isPlanned: for the changes that the diagrams of a database
+    ///   hold. The review can be saved as a file then, and a failure names the
+    ///   statement also when everything was undone.
+    func review(
+        _ alteration: TableAlteration, isPlanned: Bool = false, onApplied: @escaping @MainActor () -> Void
+    ) -> ReviewChangesSheetModel? {
+        guard let session else { return nil }
+        let statements = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+        guard !statements.isEmpty else { return nil }
+        let outcome = SchemaRunOutcome()
+        outcome.isPlanned = isPlanned
+        // It is bound to the connection it was opened on: the approval given
+        // in it is worth nothing on another one.
+        let bound = session.requiring(database: alteration.database)
+        let content: @MainActor (Bool) -> ReviewChangesSheetModel.Content = { [weak self] isOnline in
+            var shown = alteration
+            shown.isOnline = isOnline
+            guard let self else { return ReviewChangesSheetModel.Content(statements: []) { _ in L("No connection") } }
+            return self.reviewContent(of: shown, on: bound, outcome: outcome, onApplied: onApplied)
+        }
+        let fileName = isPlanned ? L("schema changes") : nil
+        let partialNote: @MainActor () -> String? = { outcome.note }
+        let keepsPart: @MainActor () -> Bool = { outcome.isPartial }
+        let step: @MainActor () -> Int? = { outcome.step }
+        guard let online = OnlineSchemaChange(alteration.driver), online.suits(statements, dialect: bound.dialect) else {
+            let usual = content(false)
+            return ReviewChangesSheetModel(
+                statements: usual.statements, notes: usual.notes, changesSchema: true, details: usual.details, session: bound,
+                fileName: fileName, partialNote: partialNote, keepsPart: keepsPart, step: step, run: usual.run
+            )
+        }
+        return ReviewChangesSheetModel(
+            choice: .init(change: online, isOn: session.isProduction, content: content), session: bound, fileName: fileName,
+            partialNote: partialNote, keepsPart: keepsPart, step: step
+        )
+    }
+
+    /// What the review of `alteration` shows and runs: the statements are
+    /// written again from the same alteration when they are applied.
+    private func reviewContent(
+        of alteration: TableAlteration, on bound: Session, outcome: SchemaRunOutcome, onApplied: @escaping @MainActor () -> Void
+    ) -> ReviewChangesSheetModel.Content {
+        let statements = (try? alteration.plannedStatements(dialect: bound.dialect)) ?? []
+        var notes: [Int: String] = [:]
+        if alteration.edited.tables.count + alteration.edited.dropped.count > 1 {
+            for (index, statement) in statements.enumerated() { notes[index] = statement.changes.first?.table.name }
+        }
+        let details = schemaReviewDetails(of: statements, on: bound)
+        return ReviewChangesSheetModel.Content(statements: statements, notes: notes, details: details) { [weak self] authorization in
+            guard let self, self.session?.id == bound.id else { return L("No connection") }
+            if let error = await self.apply(alteration, authorization: authorization, outcome: outcome) { return error }
+            onApplied()
+            return nil
+        }
+    }
+
+    /// What decides whether the designer can apply the edits.
+    func alterReview(original: TableDesign, edited: TableDesign) -> AlterationReview {
+        guard let session else { return AlterationReview() }
+        var review = AlterationReview(plan: TableAlteration(
+            original: original, edited: edited, driver: session.config.driver
+        ).plan)
+        if edited.name != original.name, let state = openGrid(of: original), state.pendingCount > 0 {
+            review.unsavedGrid = original.name
+        }
+        return review
+    }
+
+    /// Empty when a change cannot be written; `applyAlteration` then reports
+    /// the error.
+    func plannedAlteration(original: TableDesign, edited: TableDesign) -> [PlannedStatement] {
         guard let session else { return [] }
-        return TableAlteration(original: original, edited: edited, driver: session.config.driver)
-            .warnings
+        let alteration = TableAlteration(original: original, edited: edited, driver: session.config.driver)
+        return (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
     }
 
  /// AI Schema Review for an in-progress edit
  /// runs the same analyzer rules Insight Panel uses against a
     /// hypothetical graph with `edited`'s columns/indexes/foreign keys, before
     /// any DDL runs. Empty when nothing is harvested yet — nothing to compare
-    /// the edit against.
-    public func migrationPreview(editing edited: TableDesign) async -> [Insight] {
+    /// the edit against. `oldName` is the name of the table before the edit,
+    /// when that is another one.
+    public func migrationPreview(editing edited: TableDesign, renamedFrom oldName: String? = nil) async -> [Insight] {
         guard intelligenceEntitled, let session, let graph = await latestGraph() else { return [] }
         let dialect = session.config.driver
         return await Task.detached(priority: .userInitiated) {
-            MigrationPreviewAnalyzer.preview(current: graph, editing: edited, dialect: dialect)
+            MigrationPreviewAnalyzer.preview(current: graph, editing: edited, renamedFrom: oldName, dialect: dialect)
         }.value
     }
 
@@ -2005,25 +3545,241 @@ public final class WorkspaceViewModel {
     /// column list for an unknown table instead of failing, so existence is
     /// checked against the already-refreshed object list first.
     public func previewNewColumn(table: String, column: ColumnDesign) async -> [Insight]? {
-        guard objects.contains(where: { $0.kind == .table && $0.name.caseInsensitiveCompare(table) == .orderedSame })
-        else { return nil }
-        guard var design = await tableDesign(of: SchemaObject(kind: .table, name: table)) else { return nil }
+        guard let object = objects.first(where: {
+            $0.kind == .table && $0.name.caseInsensitiveCompare(table) == .orderedSame
+        }), var design = await tableDesign(of: object) else { return nil }
         design.columns.append(column)
         return await migrationPreview(editing: design)
     }
 
     /// Apply the diff and refresh the schema; returns an error message or nil.
-    public func applyAlteration(original: TableDesign, edited: TableDesign) async -> String? {
+    /// `authorization` approves the statements where they were shown.
+    public func applyAlteration(
+        original: TableDesign, edited: TableDesign, authorization: WriteAuthorization? = nil
+    ) async -> String? {
         guard let session else { return nil }
+        return await apply(
+            TableAlteration(original: original, edited: edited, driver: session.config.driver), authorization: authorization
+        )
+    }
+
+    private func apply(
+        _ alteration: TableAlteration, authorization: WriteAuthorization?, outcome: SchemaRunOutcome? = nil
+    ) async -> String? {
+        guard let session else { return L("No connection") }
+        let catalog = databaseKey(alteration.database)
+        let isPlanned = outcome?.isPlanned == true
+        // Looked up before the run: the connection can be closed until it
+        // ends, and nothing would lead to the plan then.
+        let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: catalog)]
+        let all = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+        // The limits on waiting are not counted among those applied.
+        let planned = all.filter { $0.online?.isSetting != true }
+        // Edits can have been staged since the review was opened, in a window
+        // of their own.
+        if let message = unsavedGridReason(in: alteration, isPlanned: isPlanned) { return message }
+        var closed: [String] = []
         do {
-            try await TableAlteration(
-                original: original, edited: edited, driver: session.config.driver
-            ).apply(on: session)
-            refreshSchema(harvestReason: .ownDDL)
+            outcome?.step = nil
+            try await alteration.apply(on: session, authorization: authorization, namesFailure: true) { step in
+                await MainActor.run { outcome?.step = step }
+            }
+            let changes = alteration.plan.changes
+            let isOpen = self.session?.id == session.id
+            if isOpen {
+                followOnDiagrams(changes, of: alteration)
+                closed = followRenames(among: changes, in: catalog)
+            }
+            let run = alteration.run(of: planned, endedBy: nil)
+            if let edits {
+                await followInPlans(edits, run, changes, of: alteration, isOpen: isOpen, isComplete: true, isPlanned: isPlanned)
+            }
+            tellClosedGrids(closed, in: isPlanned ? edits : nil)
+            if alteration.original.tables.isEmpty {
+                // Everything ran. An error of the list must not be taken for
+                // one of the run, or Commit would offer to send it again.
+                try? await refreshObjects(harvestReason: .ownDDL)
+            } else {
+                refreshSchema(harvestReason: .ownDDL)
+            }
             return nil
         } catch {
-            return error.localizedDescription
+            // Some statements stay applied on an engine that commits each
+            // schema change, so the sidebar is out of date here too.
+            // What a failed step left behind keeps the same statements from
+            // running again too, also when it was the first one.
+            let unfinished = error as? UnfinishedChangeError
+            let cause = unfinished?.cause ?? error
+            let run = alteration.run(of: planned, endedBy: error)
+            let partial = cause as? PartialApplyError
+            if !run.isNothing || unfinished != nil {
+                let changes = run.changes
+                let isOpen = self.session?.id == session.id
+                if isOpen {
+                    followOnDiagrams(changes, of: alteration)
+                    closed = followRenames(among: changes, in: catalog)
+                }
+                var after: PlanAfterRun?
+                if let edits {
+                    after = await followInPlans(
+                        edits, run, changes, of: alteration, isOpen: isOpen, isComplete: false, isPlanned: isPlanned
+                    )
+                }
+                tellClosedGrids(closed, in: isPlanned ? edits : nil)
+                outcome?.isPartial = true
+                if let after, isPlanned || after.isInDesigner {
+                    outcome?.note = after.note(isPartial: partial != nil || Self.isKept(unfinished))
+                }
+                refreshSchema(harvestReason: .ownDDL)
+            } else if isPlanned {
+                // The run left nothing behind, and is confirmed as a whole.
+                edits?.clearTicks()
+            }
+            if let restoring = partial?.restoring, !restoring.isEmpty {
+                openRestoring(restoring, of: session)
+            }
+            if isPlanned, let changed = cause as? TableChangedError {
+                return L("The table “\(changed.table.name)” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different.")
+            }
+            // An error after which something may be applied comes in one that
+            // says so, never as the bare stop.
+            if isPlanned, run.isNothing, unfinished == nil, Self.isStop(error) {
+                return L("The run was stopped before its changes were saved, so nothing was applied.")
+            }
+            let hint = SchemaReviewText.hint(after: error, at: outcome?.step, of: all, driver: alteration.driver)
+            func message(_ error: any Error) -> String {
+                [writeFailureMessage(error, namingTheRest: true), hint].compactMap { $0 }.joined(separator: "\n")
+            }
+            // A designer shows the statements it ran and needs no more than
+            // the server's words, unless the outcome is not known.
+            if !isPlanned, let undone = error as? UndoneApplyError, !undone.failedMayBeApplied {
+                return message(undone.failedAt.error)
+            }
+            return message(error)
         }
+    }
+
+    /// Whether what a failed step left behind is in the database for certain.
+    private static func isKept(_ unfinished: UnfinishedChangeError?) -> Bool {
+        switch unfinished?.remains {
+        case .invalidIndex, .uncheckedConstraint, .completedStep: true
+        case .possibleIndex, .possibleConstraint, nil: false
+        }
+    }
+
+    private static func isStop(_ error: any Error) -> Bool {
+        if case DriverError.cancelled = error { true } else { error is CancellationError }
+    }
+
+    func openGrid(of table: TableDesign) -> TableTabState? {
+        for case .table(let state) in tabs where state.object.ref == TableRef(
+            database: table.database, name: table.name, catalog: table.catalog
+        ) { return state }
+        return nil
+    }
+
+    /// The grids, diagrams and details of a renamed table go on under its new
+    /// name. A window of its own finds a grid or details by the old one, so
+    /// that one closes. A diagram keeps its window, with the review that is
+    /// open in it: when it is the last one of its database, the changes that
+    /// are still planned would go with it.
+    ///
+    /// The changes are followed in their order, in which each new name was
+    /// free on the server. A tab that still has such a name shows a table
+    /// that is gone, and closes first: two tabs with one id would stand for
+    /// each other. Returns the names of the tables whose staged edits went
+    /// with such a grid.
+    private func followRenames(among changes: [SchemaChange], in database: String?) -> [String] {
+        guard let session else { return [] }
+        var closed: [String] = []
+        for (step, change) in changes.enumerated() {
+            if let name = closeTabs(endedBy: change, in: database) { closed.append(name) }
+            guard case .renameTable(let table, let name) = change else { continue }
+            let old = TableRef(database: table.database, name: table.name, catalog: database)
+            let object = SchemaObject(kind: .table, name: name, database: table.database, catalog: database)
+            for tab in tabs {
+                let renamed: WorkspaceTab
+                switch tab {
+                case .table(let state) where state.object.ref == old:
+                    // Edits staged after the review was opened name the old
+                    // table, and stay to be read or discarded.
+                    guard state.pendingCount == 0, !state.isApplying else { continue }
+                    state.buffer.cancel()
+                    renamed = .table(TableTabState(
+                        following: state, as: object,
+                        sortColumn: state.sortColumn.flatMap { Self.name(of: $0, renamingTableAt: step, in: changes) }
+                    ))
+                case .diagram(let state):
+                    guard case .table(let subject) = state.subject, subject.ref == old else { continue }
+                    renamed = tab
+                case .object(let state) where state.object.kind == .table && state.object.ref == old:
+                    guard let next = newObjectState(of: object, at: state.section) else { continue }
+                    state.close()
+                    renamed = .object(next)
+                default: continue
+                }
+                let isDiagram = if case .diagram = renamed { true } else { false }
+                let hasOwnWindow = detachedTabIDs.contains(tab.id)
+                if hasOwnWindow, !isDiagram {
+                    closeDetachedTab(tab.id)
+                    continue
+                }
+                // The ID of a window stays, so there no other has to go.
+                if !hasOwnWindow {
+                    let taken = isDiagram ? WorkspaceTab.diagramID(of: .table(object)) : renamed.id
+                    // Either diagram is read again by the name. The one with
+                    // the review stays, which has the error of the run.
+                    if case .diagram(let other)? = self.tab(for: taken), other.schemaReview != nil {
+                        closeTab(id: tab.id)
+                        continue
+                    }
+                    closeWherever(taken)
+                }
+                guard let place = tabs.firstIndex(where: { $0.id == tab.id }) else { continue }
+                let oldID = tab.id
+                if case .diagram(let state) = renamed { state.load(.table(object)) }
+                if case .table(let grid) = renamed { grid.load(session: session, catalog: catalog) }
+                tabs[place] = renamed
+                renameTab(oldID, to: renamed.id)
+            }
+        }
+        return closed
+    }
+
+    /// The designer of a new table goes on with the table that is there now.
+    func moveDesigner(of draft: TableDesignDraft, to next: TableDesignDraft) {
+        let (former, tab) = (WorkspaceTab.alterTable(draft).id, WorkspaceTab.alterTable(next))
+        guard hasDesigner(of: draft), let place = tabs.firstIndex(where: { $0.id == former }) else { return }
+        next.windowID = draft.windowID
+        tabs[place] = tab
+        renameTab(former, to: tab.id)
+    }
+
+    /// The panes find a tab by its id, which has the name of its table.
+    func renameTab(_ id: String, to next: String) {
+        for group in groups.indices {
+            groups[group].tabIDs = groups[group].tabIDs.map { $0 == id ? next : $0 }
+            if groups[group].activeTabID == id { groups[group].activeTabID = next }
+        }
+    }
+
+    /// What `column` is called after `changes`, nil once it is gone. Its
+    /// table is the one that change number `step` renames. Before that step
+    /// another table can have had the new name, and after it the old one. A
+    /// table changes its columns only once in a run, so the first change that
+    /// names one decides, also when two columns swap their names.
+    private static func name(of column: String, renamingTableAt step: Int, in changes: [SchemaChange]) -> String? {
+        guard case .renameTable(let former, let name) = changes[step] else { return column }
+        let now = TableRef(database: former.database, name: name)
+        for (place, change) in changes.enumerated() where change.table == (place < step ? former : now) {
+            switch change {
+            case .renameColumn(_, let from, let to) where from == column: return to
+            case .alterColumn(_, let from, let to) where from.name == column: return to.name
+            case .dropColumn(_, let dropped) where dropped.name == column: return nil
+            default: break
+            }
+        }
+        return column
     }
 
  /// The CREATE DDL for an object, or nil if the driver can't produce
@@ -2031,12 +3787,6 @@ public final class WorkspaceViewModel {
     public func ddl(of object: SchemaObject) async -> String? {
         guard let catalog else { return nil }
         return try? await catalog.ddl(of: object)
-    }
-
- /// quick-info panel.
-    public func tableStats(of object: SchemaObject) async -> TableStats? {
-        guard let catalog else { return nil }
-        return try? await catalog.tableStats(TableRef(database: object.database, name: object.name))
     }
 
     /// Open (or focus existing) DDL editor tab for a View, Function, Procedure, or Trigger.
@@ -2062,27 +3812,60 @@ public final class WorkspaceViewModel {
         objects.filter { $0.kind == .table }
     }
 
- /// Column names of a table, for building the import mapping.
-    public func columns(of object: SchemaObject) async -> [String] {
-        guard let catalog else { return [] }
-        let ref = TableRef(database: object.database, name: object.name)
-        return (try? await catalog.tableDetail(ref))?.columns.map(\.name) ?? []
+    var canCreateTables: Bool { session?.config.driver.schemaChangeEmitter != nil }
+    var canImportCSV: Bool { canCreateTables || !importableTables().isEmpty }
+
+    /// The statements that make a table, as they will run.
+    func creationText(of design: TableDesign) -> String {
+        guard let session, design.isValid else { return "" }
+        let statements = try? design.statements(driver: session.config.driver, dialect: session.dialect)
+        return (statements ?? []).joined(separator: ";\n")
     }
 
-    /// Columns of a table by (possibly schema-qualified) name — for the FK
- /// designer's referenced-column suggestions.
-    public func columns(ofTableNamed name: String) async -> [String] {
-        let parts = name.split(separator: ".").map(String.init)
-        let bare = parts.last ?? name
-        guard let object = objects.first(where: {
-            $0.kind.isRelational && $0.name.caseInsensitiveCompare(bare) == .orderedSame
-        }) else { return [] }
+    public func columns(of object: SchemaObject) async -> [String] {
+        await columnDetails(of: object).map(\.name)
+    }
+
+    /// The columns of a table with their types, for building the import
+    /// mapping. Empty when they cannot be read, so nothing can be mapped.
+    func columnDetails(of object: SchemaObject) async -> [ColumnInfo] {
+        guard let catalog else { return [] }
+        return (try? await catalog.tableDetail(object.ref))?.columns ?? []
+    }
+
+    /// What the Import CSV tab has to know about a table.
+    func importTarget(of object: SchemaObject) async -> ImportTarget {
+        var target = ImportTarget(columns: await columnDetails(of: object))
+        guard let session, let catalog, session.supportsTransactions, !target.columns.isEmpty else { return target }
+        target.undoesRows = (try? await CSVImporter.undoesRows(of: object.ref, on: session)) ?? nil
+        target.keys = (try? await catalog.uniqueKeys(of: object.ref)) ?? nil
+        return target
+    }
+
+    /// The character set that a table made by an import has, nil when it is
+    /// not known.
+    func characterSetOfNewTables() async -> String? {
+        guard let catalog else { return nil }
+        return try? await catalog.characterSetOfNewTables(in: listedDatabase)
+    }
+
+    /// Columns of a table a foreign key references, for the designer's
+    /// suggestions. Without a schema in `table`, the first one of its name.
+    func columns(ofReferenced table: TableRef) async -> [String] {
+        let sameName = objects.filter { object in
+            guard object.kind == .table else { return false }
+            if let schema = table.database, object.database != schema { return false }
+            return object.name.caseInsensitiveCompare(table.name) == .orderedSame
+        }
+        guard let object = sameName.first(where: { $0.name == table.name }) ?? sameName.first else { return [] }
         return await columns(of: object)
     }
 
-    /// Relational object names for the designer's referenced-table suggestions.
-    public var relationalTableNames: [String] {
-        objects.filter { $0.kind.isRelational }.map(\.name).sorted()
+    /// The tables a foreign key can reference. A view cannot be the target
+    /// of one on any engine.
+    var referenceableTables: [TableRef] {
+        objects.filter { $0.kind == .table }.map(\.ref)
+            .sorted { ($0.database ?? "", $0.name) < ($1.database ?? "", $1.name) }
     }
 
     /// Distinct schemas available in the active session when driver supports schemas.
@@ -2091,81 +3874,537 @@ public final class WorkspaceViewModel {
         return Array(Set(objects.compactMap(\.database))).sorted()
     }
 
-    /// Runs a CSV import through the importer and formats a user-facing result
- /// `records` are the data rows (header already stripped).
-    public func runImport(
-        records: [CSVParser.Record],
+    /// This workspace changed the schema inside a transaction that was still
+    /// open then.
+    @ObservationIgnored private var schemaAwaitsCommit = false
+
+    /// The controller of `session`'s transaction. A rollback, also one the
+    /// server made on its own, undoes edits that open grids show as applied,
+    /// so those read their table again, and schema changes the sidebar
+    /// already shows.
+    private func transactionController(for session: Session) -> TransactionController {
+        let controller = TransactionController(session: session)
+        controller.onRollback = { [weak self] in
+            // A disconnect rolls back too, after its tabs are gone.
+            guard let self, self.session?.id == session.id else { return }
+            for case .table(let state) in tabs { state.transactionRolledBack(session: session) }
+            if schemaAwaitsCommit {
+                schemaAwaitsCommit = false
+                refreshSchema(harvestReason: .ownDDL)
+            }
+        }
+        return controller
+    }
+
+    /// The backups, restores and SQL imports that run now.
+    let runningWork = RunningWorkList()
+
+    /// The import being set up or running in the Import CSV tab, while that
+    /// tab is open.
+    private(set) var csvImport: ImportCSVModel?
+
+    /// Runs the import of the Import CSV tab as it is set up.
+    func startCSVImport(presenter: (any WritePrompter)? = QueryService.writePrompter) {
+        guard let model = csvImport, let rows = model.rows, let url = model.url else { return }
+        var chosen = (mode: model.mode, table: model.table)
+        if case .create(var design) = chosen.mode {
+            design.catalog = listedDatabase
+            chosen.mode = .create(design)
+            chosen.table = SchemaObject(kind: .table, name: design.name, database: design.database, catalog: design.catalog)
+        }
+        guard let table = chosen.table else { return }
+        let mapping = model.mapping, mode = chosen.mode, nullMarker = model.nullMarker, batchSize = model.batchSize
+        model.run { [self] onProgress in
+            await runImport(
+                records: rows, from: CSVImporter.SourceFile(url: url), into: table, mapping: mapping, mode: mode,
+                nullMarker: nullMarker, batchSize: batchSize, presenter: presenter,
+                onProgress: onProgress
+            )
+        }
+    }
+
+    /// Runs a CSV import and says how it ended. `records` are the data rows,
+    /// without a header. The workspace action log gets one line about the
+    /// import, and the query history none of its statements.
+    func runImport(
+        records: some CSVRowSource,
+        from file: CSVImporter.SourceFile,
         into object: SchemaObject,
         mapping: [CSVImporter.ColumnMapping],
-        batchSize: Int
-    ) async -> String {
-        guard let session else { return L("No connection") }
+        mode: CSVImporter.Mode = .add,
+        nullMarker: String? = nil,
+        batchSize: Int? = nil,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
+        onProgress: @Sendable (Int) -> Void = { _ in }
+    ) async -> ImportOutcome {
+        guard let session else { return ImportOutcome(text: L("No connection"), kind: .failed) }
+        let profileID = activeProfileID
+        let transaction = transaction
+        let table = object.ref
+        func log(_ outcome: Result<CSVImporter.Result, any Error>) {
+            logWorkspaceAction(
+                "csv_import",
+                description: Self.importLogEntry(
+                    file: file, table: table, rowCount: records.count, mode: mode, outcome: outcome,
+                    isUncommitted: transaction.isActive
+                ),
+                profileID: profileID
+            )
+        }
         do {
             let result = try await CSVImporter.import(
                 records: records,
-                into: TableRef(database: object.database, name: object.name),
+                into: table,
                 mapping: mapping,
+                mode: mode,
+                nullMarker: nullMarker,
                 batchSize: batchSize,
-                on: session
+                from: file,
+                on: session,
+                presenter: presenter,
+                onProgress: onProgress
             )
-            if let failure = result.failure {
-                return L("Import failed at line \(failure.line): \(failure.message)")
+            log(.success(result))
+            // Read the table tab again if it is open, so that the rows show
+            // up, also those that may have been stored.
+            if result.insertedRows > 0 || result.changes != nil || result.failure?.mayHaveLeftRows == true,
+               case .table(let state)? = tabs.first(where: { $0.id == WorkspaceTab.tableID(of: object) }) {
+                state.readOnceNothingIsStaged(session: session)
             }
-            // Reload the table tab if it's open so imported rows show up.
-            if case .table(let state)? = tabs.first(where: { $0.id == "table:\(object.id)" }) {
-                state.reload(session: session)
+            var leftTable: SchemaObject?
+            if case .create = mode {
+                let made = await showNewTable(table, opens: result.failure == nil)
+                if result.leavesTable { leftTable = made ?? object }
             }
-            return L("Imported \(result.insertedRows) rows")
+            let kind: ImportOutcome.Kind = switch result.failure?.cause {
+            case nil: .done
+            case .stopped: .cancelled
+            case .failed, .failedPartway, .unanswered: .failed
+            }
+            return ImportOutcome(text: Self.importMessage(for: result, mode: mode), kind: kind, leftTable: leftTable)
         } catch {
-            return error.localizedDescription
+            log(.failure(error))
+            var error = error, leftTable: SchemaObject?, addition = ""
+            if let stays = error as? CSVImporter.CreatedTableStays {
+                error = stays.cause
+                let made = await showNewTable(table, opens: false)
+                if stays.isCertain { leftTable = made ?? object }
+                addition = "\n" + (stays.isCertain
+                    ? Self.createdTableStays(berryModuleBundle)
+                    : L("The server may have created the table all the same. Look for it before you import the file again."))
+            } else if !error.isLostConnection, !(error is OpenTransactionLost),
+                      let unchanged = Self.whatIsUnchanged(by: mode, berryModuleBundle) {
+                // A transaction of the user's that is lost, also with the
+                // connection, had changed the rows, too.
+                addition = "\n" + unchanged
+            }
+            return switch error {
+            case DriverError.cancelled, is CancellationError:
+                ImportOutcome(text: L("Import cancelled. Nothing was imported.") + addition, kind: .cancelled, leftTable: leftTable)
+            default:
+                ImportOutcome(text: writeFailureMessage(error) + addition, kind: .failed, leftTable: leftTable)
+            }
         }
+    }
+
+    /// Reads the objects again after an import made `table`, and shows its
+    /// rows if it `opens`. Nil when it is not among them.
+    private func showNewTable(_ table: TableRef, opens: Bool) async -> SchemaObject? {
+        // The task of a stopped import is cancelled, and would read nothing.
+        await Task { try? await refreshObjects(harvestReason: .ownDDL) }.value
+        let object = listedTable(table)
+        if opens, let object { selectObject(id: object.id) }
+        return object
+    }
+
+    private func listedTable(_ table: TableRef) -> SchemaObject? {
+        let sameName = objects.filter { object in
+            object.kind == .table && object.name.caseInsensitiveCompare(table.name) == .orderedSame
+                && (table.database == nil || object.database == table.database)
+        }
+        return sameName.first { $0.name == table.name } ?? sameName.first
+    }
+
+    /// Removes the table that a failed import left, after approval. The tab
+    /// then no longer says that it is there.
+    func removeTableLeftByImport(
+        _ table: SchemaObject, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async {
+        guard let session else { return }
+        if let message = await DestructiveStatementRunner.drop([table], on: session, presenter: presenter) {
+            quickActionError = message
+        }
+        guard (try? await refreshObjects(harvestReason: .ownDDL)) != nil, listedTable(table.ref) == nil else { return }
+        csvImport?.forgetOutcome()
+    }
+
+    private nonisolated static func createdTableStays(_ bundle: Bundle) -> String {
+        String(
+            localized: "The new table was created and is still there, since this server saves a CREATE TABLE at once. Remove it before you import the file again.",
+            bundle: bundle
+        )
+    }
+
+    /// Nil for an import that only adds rows, which says so itself.
+    private nonisolated static func whatIsUnchanged(by mode: CSVImporter.Mode, _ bundle: Bundle) -> String? {
+        switch mode {
+        case .add: nil
+        case .create: String(localized: "The table was not created.", bundle: bundle)
+        case .update, .skip, .replace: String(localized: "The rows that were in the table before are unchanged.", bundle: bundle)
+        }
+    }
+
+    /// The action log's line about an import: the file, the table, the row
+    /// count and the result. The assistant can read the log, so a failure is
+    /// told by its lines alone: a server may quote a value of the file in its
+    /// message. `isUncommitted` when the import joined a transaction that the
+    /// user has not ended.
+    nonisolated static func importLogEntry(
+        file: CSVImporter.SourceFile, table: TableRef, rowCount: Int, mode: CSVImporter.Mode = .add,
+        outcome: Result<CSVImporter.Result, any Error>, isUncommitted: Bool
+    ) -> String {
+        let result: String
+        var hasChanges = false, isUncommitted = isUncommitted
+        switch outcome {
+        case .success(let imported):
+            let insertedRows = imported.insertedRows
+            hasChanges = insertedRows > 0 || imported.changes != nil
+            // The rows left by a failure stay whatever becomes of the
+            // transaction.
+            isUncommitted = isUncommitted && imported.failure == nil && !imported.mayOutliveRollback
+            if let failure = imported.failure {
+                let place = switch (failure.line, failure.lastLine) {
+                case (let first?, let last?) where last > first: " between lines \(first) and \(last)"
+                case (let line?, _): " at line \(line)"
+                case (nil, _): ""
+                }
+                result = switch failure.cause {
+                case .failed: "failed\(place), rows imported: \(insertedRows)"
+                case .failedPartway(let maximum):
+                    "failed\(place), rows imported: \(insertedRows) to \(insertedRows + maximum)"
+                case .stopped: "stopped\(place), rows imported: \(insertedRows)"
+                case .unanswered:
+                    "result unknown\(place), rows imported: " + (failure.line == nil ? "unknown" : "\(insertedRows)")
+                }
+            } else if let changes = imported.changes {
+                let counts = [("updated", changes.updated), ("skipped", changes.skipped), ("deleted before", changes.removed)]
+                let others = counts.compactMap { name, count in count.map { ", \(name): \($0)" } }.joined()
+                result = changes.isCounted ? "rows added: \(insertedRows)" + others : "done, rows changed: unknown"
+            } else {
+                result = "rows imported: \(insertedRows)"
+            }
+        case .failure(let stays as CSVImporter.CreatedTableStays):
+            result = "ended early, rows imported: 0, the table \(stays.isCertain ? "stays" : "may stay")"
+        case .failure(DriverError.cancelled), .failure(is CancellationError):
+            result = "cancelled, rows imported: 0"
+        case .failure(DriverError.connectionLost), .failure(DriverError.connectionFailed), .failure(DriverError.notConnected):
+            // The server may have saved the rows before the connection went.
+            // libSQL reports a request of an open transaction that got no
+            // answer as `connectionFailed`.
+            result = "connection lost, rows imported: unknown"
+        case .failure:
+            result = "failed, rows imported: 0"
+        }
+        let name = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
+        let way = switch mode {
+        case .add: ""
+        case .update(let key): ", updating by \(key.joined(separator: ", "))"
+        case .skip(let key): ", skipping by \(key.joined(separator: ", "))"
+        case .replace: ", replacing its rows"
+        case .create: ", creating it"
+        }
+        return "CSV import of \(rowCount) rows from \"\(file.name)\" into \"\(name)\"\(way): \(result)"
+            + (isUncommitted && hasChanges ? " (not committed yet)" : "")
+    }
+
+    /// How an import ended, in the app's language. A row that was sent and
+    /// not confirmed can be in the table, and importing the file again would
+    /// then store it twice.
+    nonisolated static func importMessage(
+        for result: CSVImporter.Result, mode: CSVImporter.Mode = .add, bundle: Bundle = berryModuleBundle
+    ) -> String {
+        guard let failure = result.failure else {
+            if let changes = result.changes { return message(for: changes, addedRows: result.insertedRows, bundle: bundle) }
+            return String(localized: "Imported \(result.insertedRows) rows", bundle: bundle)
+        }
+        let reason = failure.kind == .fileChanged
+            ? String(localized: "The file has changed since it was chosen. Choose it again to import it.", bundle: bundle)
+            : failure.message
+        var lines: [String] = []
+        switch (failure.cause, failure.line, failure.lastLine) {
+        case (_, let first?, let last?) where failure.kind == .duplicateKey:
+            lines.append(String(
+                localized: "Lines \(first) and \(last) of the file have the same key, so it is not clear which one counts. Correct the file and choose it again.",
+                bundle: bundle
+            ))
+        case (.stopped, _, _):
+            lines.append(String(localized: "Import stopped.", bundle: bundle))
+        case (_, let first?, let last?) where last > first:
+            lines.append(String(localized: "Import failed between lines \(first) and \(last): \(reason)", bundle: bundle))
+        case (_, let line?, _):
+            lines.append(String(localized: "Import failed at line \(line): \(reason)", bundle: bundle))
+        case (_, nil, _):
+            lines.append(String(localized: "Import failed: \(reason)", bundle: bundle))
+        }
+        if result.insertedRows > 0 {
+            lines.append(String(localized: "Rows imported before it that stay in the table: \(result.insertedRows)", bundle: bundle))
+        }
+        switch (failure.cause, failure.line, failure.lastLine) {
+        case (.failed, _, _), (.stopped, nil, _):
+            if result.insertedRows == 0 { lines.append(String(localized: "Nothing was imported.", bundle: bundle)) }
+            if !result.leavesTable, failure.kind != .endedOpenTransaction, let unchanged = whatIsUnchanged(by: mode, bundle) {
+                lines.append(unchanged)
+            }
+        case _ where mode != .add && !result.leavesTable:
+            lines.append(String(
+                localized: "No answer came while the import was being saved, so either all of it was saved or nothing. Check before you import the file again.",
+                bundle: bundle
+            ))
+        case (.failedPartway(let maximum), let first?, let last?):
+            lines.append(String(
+                localized: "This table's storage engine keeps the rows of a statement that fails partway, so the rows from line \(first) to line \(last) may be in the table too, at most \(maximum) of them. Check before you import the file again.",
+                bundle: bundle
+            ))
+        case (_, let first?, let last?):
+            lines.append(String(
+                localized: "The rows from line \(first) to line \(last) may be in the table too. Check before you import the file again.",
+                bundle: bundle
+            ))
+        default:
+            lines.append(String(
+                localized: "No answer came while the rows were being saved, so the table may hold all of them or none. Check before you import the file again.",
+                bundle: bundle
+            ))
+        }
+        if result.leavesTable { lines.append(createdTableStays(bundle)) }
+        if failure.kind == .endedOpenTransaction {
+            lines.append(String(
+                localized: "The transaction that was open has ended, so its changes in tables that support transactions were undone.",
+                bundle: bundle
+            ))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// How an import that did more than add rows went, with the server's
+    /// counts or none.
+    private nonisolated static func message(for changes: CSVImporter.Changes, addedRows: Int, bundle: Bundle) -> String {
+        guard changes.isCounted else {
+            return String(localized: "The import is complete. The server did not say how many rows it changed.", bundle: bundle)
+        }
+        var parts: [String] = []
+        if let removed = changes.removed { parts.append(String(localized: "Rows deleted: \(removed).", bundle: bundle)) }
+        parts.append(String(localized: "Rows added: \(addedRows).", bundle: bundle))
+        if let updated = changes.updated { parts.append(String(localized: "Rows updated: \(updated).", bundle: bundle)) }
+        if let skipped = changes.skipped { parts.append(String(localized: "Rows skipped: \(skipped).", bundle: bundle)) }
+        guard changes.leftOut > 0 else { return parts.joined(separator: " ") }
+        return parts.joined(separator: " ") + "\n" + String(
+            localized: "Rows that the server left out without an error, as a trigger or rule can make it: \(changes.leftOut).",
+            bundle: bundle
+        )
     }
 
  // MARK: - Process list
 
+    /// What the Processes tab shows, while that tab is open. Kept here and
+    /// not in the view: only the tab in front has a view, and the sessions
+    /// an action was sent to are followed and remembered across a change of
+    /// tabs.
+    var processes: ProcessListModel?
+
+    /// Reads and stops the operations of a server without sessions, while
+    /// the Processes tab is open.
+    private var operationMonitor: ServerOperationMonitor?
+
+    private func makeOperationList(of session: DataSourceSession, openAnother: @escaping DataSourceSession.OpenAnother) -> ProcessListModel {
+        let monitor = ServerOperationMonitor(sessionID: session.id, profileID: session.profileID) {
+            let connection = try await openAnother()
+            if let monitoring = connection as? any OperationMonitoring { return monitoring }
+            await connection.close()
+            throw DriverError.unsupported("operations")
+        }
+        operationMonitor = monitor
+        return ProcessListModel(
+            activity: nil, listsOperations: true, interval: .saved, load: { try await monitor.listing(following: $0) },
+            send: { [weak self] _, target, listing in
+                guard let self else { throw DriverError.notConnected }
+                return try await self.stopOperation(target, listedIn: listing)
+            },
+            onIntervalChange: { RefreshInterval.saved = $0 }
+        )
+    }
+
+    /// Stops the operation `target`, which `listing` showed. What it does
+    /// stays out of the log, see `send`.
+    func stopOperation(
+        _ target: SessionSnapshot, listedIn listing: ServerActivityListing,
+        presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async throws -> SessionActionOutcome {
+        guard let dataSourceSession, let operationMonitor else { throw DriverError.notConnected }
+        let outcome = try await operationMonitor.stop(
+            target, listedIn: listing, at: DataSourceWriteGate.target(for: dataSourceSession),
+            policy: { DataSourceWriteGate.policy(for: dataSourceSession) }, presenter: presenter
+        )
+        if outcome == .sent {
+            let place = "user \(target.user), \(ProcessListText.collection(of: target))"
+            logWorkspaceAction("operation_stopped", description: "Stopped the operation \(target.id.text) (\(place))")
+        }
+        return outcome
+    }
+
+    private func makeProcessList() -> ProcessListModel {
+        if let dataSourceSession, let openAnother = dataSourceSession.openAnother {
+            return makeOperationList(of: dataSourceSession, openAnother: openAnother)
+        }
+        var openPlan: ProcessListModel.OpenPlan?
+        if let session {
+            openPlan = { [weak self] target, listing in self?.plan(of: target, listedIn: listing, on: session) }
+        }
+        return ProcessListModel(
+            activity: session?.dialect.activity, driver: session?.config.driver, interval: .saved,
+            load: { [weak self] earlier in
+                guard let self else { throw DriverError.notConnected }
+                return try await self.serverActivity(following: earlier)
+            },
+            send: { [weak self] action, target, listing in
+                guard let self else { throw DriverError.notConnected }
+                return try await self.send(action, to: target, listedIn: listing)
+            },
+            openPlan: openPlan, onIntervalChange: { RefreshInterval.saved = $0 }
+        )
+    }
+
+    /// The plan of what `target` runs. The statement is somebody else's, so
+    /// it goes neither into the history nor into the action log, which the
+    /// assistant can read.
+    private func plan(of target: SessionSnapshot, listedIn listing: ServerActivityListing, on session: Session) -> SessionPlan {
+        let isListed = target.database == listedDatabase ?? session.config.database
+        return SessionPlan(
+            of: target, result: PlanResult(statement: ProcessListText.statement(of: target), session: session),
+            objects: isListed ? objects : [], driver: session.config.driver
+        ) { [monitorConnections, planRouter] in
+            try await ServerActivityMonitor(connections: monitorConnections)
+                .plan(of: target, listedIn: listing, on: session, through: planRouter)
+        }
+    }
+
+    /// Stops the looks the Processes tab takes at the server, and forgets
+    /// what it showed.
+    private func closeProcessList() {
+        processes?.closePlan()
+        processes?.close()
+        processes = nil
+        closeOperationMonitor()
+    }
+
+    @discardableResult
+    private func closeOperationMonitor() -> Task<Void, Never>? {
+        guard let monitor = operationMonitor else { return nil }
+        operationMonitor = nil
+        return Task { await monitor.close() }
+    }
+
+    /// The comparison of schemas, while its tab is open.
+    private(set) var schemaCompare: SchemaCompareModel?
+
+    /// Stops its readings, which are on connections of their own.
+    private func closeSchemaCompare() {
+        schemaCompare?.close()
+        schemaCompare = nil
+    }
+
+    /// The baseline of the open connection, while its tab is open.
+    private(set) var schemaBaselineScreen: SchemaBaselineModel?
+
+    private func closeSchemaBaseline() {
+        schemaBaselineScreen?.close()
+        schemaBaselineScreen = nil
+    }
+
     public var processListSupported: Bool {
+        if let dataSourceSession {
+            return dataSourceSession.openAnother != nil && dataSourceSession.connection is any OperationMonitoring
+        }
         guard let session else { return false }
         return session.capabilities.processList && session.dialect.processListSQL() != nil
     }
 
- /// Streams the server's process/activity list into a buffer,
-    /// through the single SQL path (N1).
-    public func loadProcessList(into buffer: ResultBuffer) {
-        guard let session, let sql = session.dialect.processListSQL() else { return }
-        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
+    /// The server's sessions, read on the session's monitor connection.
+    func serverActivity(following earlier: ServerActivityListing? = nil) async throws -> ServerActivityListing {
+        guard let session else { throw DriverError.notConnected }
+        return try await ServerActivityMonitor(connections: monitorConnections).listing(for: session, following: earlier)
     }
 
- /// Terminates a server session by pid. Returns an error message on
-    /// failure, nil on success.
-    public func killSession(id: String) async -> String? {
-        guard let session, let sql = session.dialect.killSessionSQL(id: id) else {
-            return L("Cannot terminate this session")
+    // MARK: - Costly statements
+
+    /// What the Costly Statements tab shows, while that tab is open. The
+    /// texts are in no store and in no log.
+    private(set) var statements: StatementListModel?
+
+    public var statementListSupported: Bool { session?.dialect.statementStatistics != nil }
+
+    private func makeStatementList(for session: Session) -> StatementListModel {
+        let reader = CostlyStatementReader(connections: monitorConnections, router: planRouter)
+        return StatementListModel(
+            statistics: session.dialect.statementStatistics,
+            load: { order, isAscending, limit in
+                try await reader.read(order: order, isAscending: isAscending, limit: limit, on: session)
+            },
+            planned: { PlanResult(statement: $0, session: session) },
+            makePlan: { [weak self] statement, listing in
+                let plan = try await reader.plan(of: statement, in: listing, on: session)
+                let isListed = statement.database == self?.listedDatabase ?? session.config.database
+                let reading = await PlanResult.read(
+                    plan, statement: statement.text, objects: isListed ? self?.objects ?? [] : [], driver: session.config.driver
+                )
+                return (plan, reading)
+            }
+        )
+    }
+
+    private func closeStatementList() {
+        statements?.close()
+        statements = nil
+    }
+
+    /// Cancels or ends `target`, which `listing` showed, after the
+    /// confirmation `presenter` shows. The workspace action log gets the
+    /// session's id, user and database; the statement it ran belongs to
+    /// another session and stays out of the log, which the assistant can read.
+    func send(
+        _ action: SessionAction, to target: SessionSnapshot, listedIn listing: ServerActivityListing,
+        presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async throws -> SessionActionOutcome {
+        guard let session else { throw DriverError.notConnected }
+        let outcome = try await ServerActivityMonitor(connections: monitorConnections)
+            .send(action, to: target, listedIn: listing, on: session, presenter: presenter)
+        if outcome == .sent {
+            let place = "server session \(target.id.text) (user \(target.user), database \(target.database))"
+            switch action {
+            case .cancelStatement: logWorkspaceAction("statement_cancelled", description: "Cancelled the statement of \(place)")
+            case .endSession: logWorkspaceAction("session_terminated", description: "Ended \(place)")
+            }
         }
-        do {
-            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+        return outcome
     }
 
  // MARK: - User management
 
     public var userManagementSupported: Bool {
-        if let session { return session.capabilities.userManagement && session.dialect.listUsersSQL() != nil }
+        if let session { return session.capabilities.userManagement && session.dialect is any AccountReading }
         if let dataSourceSession { return dataSourceSession.capabilities.userManagement }
         return false
     }
 
     /// A static, read-only note shown in the Users tab in place of real
- /// management (Phase D) — for a connection with no in-DB user
+    /// management — for a connection with no in-DB user
     /// system: DynamoDB (`capabilities.userManagement == true` but no real
-    /// `listUsersSQL()` — access is AWS IAM) or Qdrant
+    /// list of accounts — access is AWS IAM) or Qdrant
     /// (`DataSourceCapabilities.userManagementInfo` — access is an API key).
     /// nil whenever `userManagementSupported` is true (real management wins)
     /// or the active connection has no user-management story at all.
     public var userManagementInfoMessage: String? {
-        if let session, session.capabilities.userManagement, session.dialect.listUsersSQL() == nil {
+        if let session, session.capabilities.userManagement, !(session.dialect is any AccountReading) {
             return L("Access to this table is managed via AWS IAM — manage users and permissions in the AWS Console.")
         }
         if let dataSourceSession, dataSourceSession.capabilities.userManagementInfo {
@@ -2174,117 +4413,266 @@ public final class WorkspaceViewModel {
         return nil
     }
 
- /// Streams the server's user/role list into a buffer, through the
-    /// single SQL path (N1). Columns normalized to: user, host, superuser,
- /// can_login.
-    public func loadUsers(into buffer: ResultBuffer) {
-        guard let session, let sql = session.dialect.listUsersSQL() else { return }
-        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
+    /// Reads the server's accounts into the Users tab, and what the chosen
+    /// one can do.
+    func loadUsers(into model: DatabaseUsersModel) {
+        model.load(from: usersSource)
+        if let session { refreshUserDesignDialect(session) }
     }
 
- /// Drops a user/role. Returns an error message on failure, nil on
-    /// success — including the DB's own error when the user still owns
- /// objects (no automatic REASSIGN/DROP OWNED).
-    public func dropUser(username: String, host: String?) async -> String? {
-        guard let session, let sql = session.dialect.dropUserSQL(username: username, host: host) else {
+    /// The session's dialect fitted to how the session reads a quoted
+    /// string, from `UserDesign.dialect(for:)`, so the user designer
+    /// previews the statements `applyUserDesign` runs. Read when the Users
+    /// tab loads and after each create; nil until then.
+    private var userDesignDialect: (sessionID: UUID, dialect: any SQLDialect)?
+
+    private func refreshUserDesignDialect(_ session: Session) {
+        Task { [weak self] in
+            let dialect = await UserDesign.dialect(for: session)
+            guard let self, self.session?.id == session.id else { return }
+            self.userDesignDialect = (session.id, dialect)
+        }
+    }
+
+    private func userDesignDialect(for session: Session) -> any SQLDialect {
+        if let cached = userDesignDialect, cached.sessionID == session.id { return cached.dialect }
+        return session.dialect
+    }
+
+    /// Drops an account or a role. Returns an error message, also when the
+    /// confirmation was declined, and nil on success. One that still owns
+    /// objects is reported in the server's words: nothing is reassigned or
+    /// dropped along with it. The connection's own account is refused.
+    func dropAccount(
+        _ account: AccountInfo, in listing: AccountListing? = nil, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        if let refusal = UserAccessText.dropRefusal(account, in: listing) { return refusal }
+        guard let session, let sql = (session.dialect as? any AccountReading)?.dropStatement(for: account) else {
             return L("Cannot drop this user")
         }
         do {
-            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+            try await TransactionScope.checkDrops([sql], on: session)
+        } catch {
+            return writeFailureMessage(error)
+        }
+        guard let authorization = await QueryService.authorize([sql], on: session, presenter: presenter) else {
+            return DriverError.cancelled.localizedDescription
+        }
+        defer { authorization.finish() }
+        do {
+            try await TransactionScope.runDrops([sql], on: session, authorization: authorization)
             return nil
         } catch {
-            return error.localizedDescription
+            return writeFailureMessage(error)
         }
     }
 
+    /// What the user designer can grant on the connected engine.
+    public var userGrantOptions: [GrantOption] {
+        session?.dialect.grantOptions() ?? []
+    }
+
+    /// The statements the user designer shows, the password masked.
     public func userDesignPreview(_ design: UserDesign) -> [String] {
         guard let session else { return [] }
-        return design.statements(dialect: session.dialect)
+        return design.statements(dialect: userDesignDialect(for: session)).map(\.display)
     }
 
-    public func applyUserDesign(_ design: UserDesign) async -> String? {
+    public func userDesignRejection(_ design: UserDesign) -> String? {
+        guard let session else { return nil }
+        return design.rejection(dialect: userDesignDialect(for: session))
+    }
+
+    /// Creates the user, asking first on a production connection. Returns an
+    /// error message, also when the confirmation was declined, and nil on
+    /// success.
+    public func applyUserDesign(
+        _ design: UserDesign, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         guard let session else { return L("No connection") }
+        defer { refreshUserDesignDialect(session) }
+        let previewed = design.statements(dialect: userDesignDialect(for: session))
         do {
-            try await design.apply(on: session)
+            try await design.apply(on: session, previewed: previewed, presenter: presenter)
             return nil
         } catch {
-            return error.localizedDescription
+            // The designer shows the message, and a server's syntax error
+            // quotes the statement.
+            return SQLSecretRedactor.redact(
+                message: writeFailureMessage(error), of: previewed.map(\.sql), driver: session.config.driver
+            )
         }
     }
 
- // MARK: - User management, DataSource family (Phase C)
+    // MARK: - User management, DataSource family
     //
     // Mongo's `createUser` command takes its initial role list directly (one
-    // round trip), unlike SQL's CREATE USER + N separate GRANT statements —
-    // no design/statements-preview model needed here, `connection.createUser`
-    // is called directly, same shape as `writeKeyValue`.
+    // round trip), unlike SQL's CREATE USER + N separate GRANT statements, so
+    // there is no design or statement preview model here. Both writes go
+    // through `DataSourceWriteGate`, like every other write to the store.
 
     public func loadDataSourceUsers() async throws -> [DataSourceUserInfo] {
         guard let dataSourceSession else { throw DataSourceError.notConnected }
-        return try await dataSourceSession.connection.listUsers()
-    }
-
-    public func createDataSourceUser(username: String, password: String, roles: [String]) async -> String? {
-        guard let dataSourceSession else { return L("No connection") }
         do {
-            try await dataSourceSession.connection.createUser(username: username, password: password, roles: roles)
-            return nil
+            let users = try await dataSourceSession.live.sending(isWrite: false) { try await $0.listUsers() }
+            toolScreens.accounts = ToolScreens.Accounts(list: users)
+            return users
         } catch {
-            return error.localizedDescription
+            toolScreens.accounts = ToolScreens.Accounts(failure: error.localizedDescription)
+            throw error
         }
     }
 
- /// Drops a user (Phase C). Returns an error message on failure, nil
-    /// on success — same "surface the server's own error" contract as the
-    /// SQL side's `dropUser(username:host:)`.
-    public func dropDataSourceUser(username: String) async -> String? {
+    /// Creates a user, asking first on a production connection. Returns an
+    /// error message, also when the confirmation was declined, and nil on
+    /// success.
+    public func createDataSourceUser(
+        username: String, password: String, roles: [String],
+        presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         guard let dataSourceSession else { return L("No connection") }
-        do {
-            try await dataSourceSession.connection.dropUser(username: username)
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+        return await DataSourceWriteGate.applyCreateUser(
+            username: username, password: password, roles: roles, on: dataSourceSession, presenter: presenter
+        )
+    }
+
+    /// Drops a user once its name was typed, on every connection. Returns an
+    /// error message, also when the confirmation was declined, and nil on
+    /// success. A server error is returned as the server worded it, as the
+    /// SQL side's `dropAccount(_:)` does.
+    public func dropDataSourceUser(
+        username: String, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        guard let dataSourceSession else { return L("No connection") }
+        return await DataSourceWriteGate.applyDropUser(username: username, on: dataSourceSession, presenter: presenter)
     }
 
  // MARK: - Table designer
 
- /// SQL preview for the designer — always shown before applying.
-    public func designPreview(_ design: TableDesign) -> [String] {
-        guard let session else { return [] }
-        return design.statements(dialect: session.dialect)
+    /// The statements of a new table, to show and then run. `onApplied` runs
+    /// once they are.
+    func reviewNewTable(_ design: TableDesign, onApplied: @escaping @MainActor () -> Void) -> ReviewChangesSheetModel? {
+        guard let session else { return nil }
+        return review(TableAlteration(
+            original: SchemaDesign(tables: []), edited: SchemaDesign(tables: [placed(design)]), driver: session.config.driver
+        ), onApplied: onApplied)
     }
 
-    /// Applies a table design through the single SQL path (N1), then refreshes
-    /// the sidebar. Returns an error message on failure, nil on success.
-    public func applyTableDesign(_ design: TableDesign) async -> String? {
-        guard let session else { return L("No connection") }
-        do {
-            try await design.apply(on: session)
-            try await refreshObjects(harvestReason: .ownDDL)
-            return nil
-        } catch {
-            return error.localizedDescription
+    /// A new table is made in the database that is listed.
+    func placed(_ design: TableDesign) -> TableDesign {
+        var design = design
+        design.catalog = design.catalog ?? listedDatabase
+        return design
+    }
+
+    /// The other designers with edits that can run together with those of
+    /// `draft`: on the same database, complete, and with nothing left to
+    /// confirm.
+    func designs(beside draft: TableDesignDraft) -> [TableDesignDraft] {
+        let open = tabs.compactMap { tab -> TableDesignDraft? in
+            switch tab {
+            case .alterTable(let other): other
+            case .tool(.newTable): newTableDraft
+            default: nil
+            }
         }
+        return open.filter { other in
+            guard other !== draft, other.hasEdits, other.design.isValid,
+                  placed(other.design).catalog == placed(draft.design).catalog else { return false }
+            return review(of: other).allowsApply(
+                acknowledging: other.acknowledgedDrops, conversions: other.acknowledgedConversions
+            )
+        }
+    }
+
+    func review(of draft: TableDesignDraft) -> AlterationReview {
+        draft.createsTable ? newTableReview(draft.design) : alterReview(original: draft.original, edited: draft.design)
+    }
+
+    private func alteration(of drafts: [TableDesignDraft]) -> TableAlteration? {
+        guard let session else { return nil }
+        return TableAlteration(
+            original: SchemaDesign(tables: drafts.filter { !$0.createsTable }.map(\.original)),
+            edited: SchemaDesign(tables: drafts.map { placed($0.design) }), driver: session.config.driver
+        )
+    }
+
+    /// What stops the edits of `drafts` from running as one change although
+    /// each could run by itself, such as tables that swap their names.
+    func blockedTogether(_ drafts: [TableDesignDraft]) -> [BlockedEdit] {
+        alteration(of: drafts)?.plan.blocked ?? []
+    }
+
+    /// One review for all of `drafts`. The first is the designer it was
+    /// opened from, which closes itself; the others are closed here, except
+    /// those edited in a window of their own while the review was open.
+    func review(_ drafts: [TableDesignDraft], onApplied: @escaping @MainActor () -> Void) -> ReviewChangesSheetModel? {
+        guard let together = alteration(of: drafts) else { return nil }
+        let reviewed = drafts.map(\.design)
+        return review(together) { [weak self] in
+            guard let self else { return }
+            for (draft, design) in zip(drafts, reviewed).dropFirst() where draft.design == design {
+                let id = draft === newTableDraft ? WorkspaceTab.tool(.newTable).id : WorkspaceTab.alterTable(draft).id
+                if detachedTabIDs.contains(id) { closeDetachedTab(id) } else { closeTab(id: id) }
+            }
+            onApplied()
+        }
+    }
+
+    /// Another designer for a new table beside the one that is open, for
+    /// tables that refer to each other.
+    func openAnotherNewTable() {
+        openTab(.alterTable(TableDesignDraft(startOfNewTable, createsTable: true)))
+    }
+
+    /// The tables that open designers are about to create.
+    var plannedTables: [TableRef] {
+        tabs.compactMap { tab -> TableRef? in
+            let draft: TableDesignDraft? = switch tab {
+            case .alterTable(let draft): draft.createsTable ? draft : nil
+            case .tool(.newTable): newTableDraft
+            default: nil
+            }
+            guard let design = draft?.design, !design.name.isEmpty else { return nil }
+            return TableRef(database: design.database, name: design.name, catalog: design.catalog)
+        } + tablesPlannedOnDiagrams
+    }
+
+    /// What keeps the statements of a new table from being reviewed.
+    func newTableReview(_ design: TableDesign) -> AlterationReview {
+        guard let session else { return AlterationReview() }
+        return AlterationReview(plan: design.creationPlan(for: session.config.driver))
+    }
+
+    /// Applies a table design through the single SQL path, then refreshes
+    /// the sidebar. Returns an error message on failure, nil on success.
+    /// `authorization` approves the statements where they were shown.
+    public func applyTableDesign(_ design: TableDesign, authorization: WriteAuthorization? = nil) async -> String? {
+        guard let session else { return L("No connection") }
+        return await apply(TableAlteration(
+            original: SchemaDesign(tables: []), edited: SchemaDesign(tables: [placed(design)]), driver: session.config.driver
+        ), authorization: authorization)
     }
 
     /// Opens the table referenced by a foreign key, filtered to the referenced
  /// row. No-op if the referenced table isn't in the object list.
-    public func jumpToReference(_ fk: ForeignKeyInfo, value: BerryValue) {
+    /// `source` is the table the key belongs to; the referenced one is in the
+    /// same database.
+    public func jumpToReference(_ fk: ForeignKeyInfo, value: BerryValue, from source: SchemaObject) {
         guard let session else { return }
         guard let object = objects.first(where: {
-            $0.kind == .table
+            $0.kind == .table && $0.catalog == source.catalog
                 && (fk.referencedSchema == nil || $0.database?.caseInsensitiveCompare(fk.referencedSchema!) == .orderedSame)
                 && $0.name.caseInsensitiveCompare(fk.referencedTable) == .orderedSame
         }) else { return }
         let clause = "\(session.dialect.quoteIdentifier(fk.referencedColumn)) = \(session.dialect.literal(value))"
-        let tabID = "table:\(object.id)"
+        let tabID = WorkspaceTab.tableID(of: object)
         selectedObjectID = object.id
         if let index = tabs.firstIndex(where: { $0.id == tabID }) {
             if case .table(let state) = tabs[index] {
-                state.setFilterAndReload(clause, session: session)
+                activeTabID = tabID
+                confirmingReread(of: tabs[index]) { state.setFilterAndReload(clause, session: session) }
             }
-            activeTabID = tabID
             return
         }
         let state = TableTabState(object: object)
@@ -2294,25 +4682,103 @@ public final class WorkspaceViewModel {
         activeTabID = tabID
     }
 
- /// New SQL editor tab (⌘T). Optional initial text — used by the
- /// history viewer's "insert into new tab" action.
- // MARK: - Detached tab windows (D1)
+    // MARK: - Detached tab windows
 
     /// Tabs currently living in their own window — still in `tabs` (their
     /// documents stay alive) but in no pane.
     public private(set) var detachedTabIDs: Set<String> = []
-    private var hasDetachedTabs: Bool { tabs.contains { detachedTabIDs.contains($0.id) } }
+
+    /// What the diagrams and the designers of a connection plan for the tables
+    /// of each of its databases. It outlives the tabs when the connection is
+    /// opened again after it was lost.
+    @ObservationIgnored var plannedSchemas: [PlannedSchemaKey: SchemaEdits] = [:]
+
+    /// The tab in a window of its own that something is opened from now.
+    @ObservationIgnored private var openingTabID: String?
+    /// The windows of those tabs.
+    @ObservationIgnored let detachedWindows = DetachedWindows()
+
+    /// Runs `open`, which opens a tab or shows one that is open, because
+    /// somebody asked for it in the tab `tabID`. When that one has a window
+    /// of its own, a new tab comes to the same window: the main one can be
+    /// behind it or closed. For a tab of the main window that one comes to
+    /// the front.
+    func open(from tabID: String, _ open: () -> Void) {
+        guard detachedTabIDs.contains(tabID) else { return open() }
+        if isClosed { dropTabsOfClosedWindow() }
+        let earlier = openingTabID
+        openingTabID = tabID
+        defer { openingTabID = earlier }
+        open()
+    }
+
+    /// Whether the tab that is to be shown is, or now gets, in a window of
+    /// its own.
+    private func showsInWindowOfItsOwn(_ id: String) -> Bool {
+        if detachedTabIDs.contains(id) {
+            showDetachedTab?(id)
+            return true
+        }
+        guard let openingTabID else { return false }
+        let isInMainWindow = groups.contains { $0.tabIDs.contains(id) }
+        // A tool stays with the main window.
+        if case .tool? = tab(for: id) {
+            window?.makeKeyAndOrderFront(nil)
+            return false
+        }
+        guard isClosed || !isInMainWindow else {
+            window?.makeKeyAndOrderFront(nil)
+            return false
+        }
+        let detached = detachTab(id)
+        detachedWindows.open(detached, beside: openingTabID)
+        showDetachedTab?(detached)
+        return true
+    }
+
+    /// What the closed main window showed of the database is not read any
+    /// more, so it is opened anew. The other tabs stay: they can hold work.
+    private func dropTabsOfClosedWindow() {
+        for tab in tabs where !detachedTabIDs.contains(tab.id) {
+            switch tab {
+            case .diagram, .object, .chart: closeTab(id: tab.id)
+            default: break
+            }
+        }
+    }
+
+    /// What the New Table tab holds, while it is open.
+    private(set) var newTableDraft: TableDesignDraft?
+    /// What the Users tab lists.
+    let usersModel = DatabaseUsersModel()
+    /// What the other tools have on the screen.
+    @ObservationIgnored var toolScreens = ToolScreens()
+    /// Asks before unsaved work is lost; a test answers here instead.
+    @ObservationIgnored var askAboutUnsavedWork: UnsavedWork.Asker = UnsavedWorkAlert.ask
 
     /// Move a tab out of its pane into an independent window. The caller opens
     /// the window; the document keeps running against the shared session.
+    ///
+    /// - Returns: the ID that the tab has from now on, for the window. That of
+    ///   a diagram or a designer no longer has the name of the table in it: a
+    ///   rename would otherwise take the window away, with the review that is
+    ///   open in it and the changes that are still planned.
     @discardableResult
-    public func detachTab(_ tabID: String) -> DetachedTabTarget {
+    public func detachTab(_ tabID: String) -> String {
         for gi in groups.indices {
             removeTab(tabID, fromGroupAt: gi)
         }
         pruneEmptyGroups()
-        detachedTabIDs.insert(tabID)
-        return DetachedTabTarget(workspaceID: workspaceID, tabID: tabID)
+        let window = "window:\(UUID().uuidString)"
+        switch tab(for: tabID) {
+        case .diagram(let state)?: state.windowID = window
+        case .alterTable(let draft)?: draft.windowID = window
+        default:
+            detachedTabIDs.insert(tabID)
+            return tabID
+        }
+        detachedTabIDs.insert(window)
+        return window
     }
 
     /// The detached window closed → the tab is gone for real (same as closing
@@ -2322,34 +4788,69 @@ public final class WorkspaceViewModel {
         if !groups.contains(where: { $0.tabIDs.contains(tabID) }) {
             disposeTab(tabID)
         }
-        if isClosed, !hasDetachedTabs {
-            Self.closedWorkspacesWithDetachedTabs.remove(self)
-        }
-        if isClosed, databaseWorkspaceTarget != nil, !hasDetachedTabs, let session {
-            Task {
-                await ConnectionManager.shared.close(session.id)
-                SessionStateTracker.shared.forget(sessionID: session.id)
-            }
+        if isClosed, detachedTabIDs.isEmpty {
+            Self.openWorkspaces.remove(self)
+            cancelRunningWork(on: session)
+            startTeardown(endOfSession())
         }
     }
 
- /// Open (or focus) the ALTER designer for a table as a tab.
+    /// Opens the ALTER designer for a table as a tab, or focuses the open
+    /// one. `design` has just been read from the server, so a designer
+    /// without edits takes it: the table can have changed since.
     public func openAlterTable(_ design: TableDesign) {
-        let tabID = "alter:\(design.database ?? "").\(design.name)"
-        if !tabs.contains(where: { $0.id == tabID }) {
-            tabs.append(.alterTable(design))
+        showDesigner(plannedSchema(in: design.catalog).take(design))
+    }
+
+    /// The designer of a draft, which a diagram can have changed too.
+    func showDesigner(_ draft: TableDesignDraft) {
+        // It can have had a window that is closed by now.
+        if !hasDesigner(of: draft) { draft.windowID = nil }
+        let tab = WorkspaceTab.alterTable(draft)
+        if let place = tabs.firstIndex(where: { $0.id == tab.id }) {
+            // Without a connection no plan keeps the drafts, so the designer
+            // that is open can have another one of the same table.
+            if case .alterTable(let open) = tabs[place], !open.hasEdits { tabs[place] = tab }
+        } else {
+            tabs.append(tab)
         }
-        activeTabID = tabID
+        activeTabID = tab.id
     }
 
  /// Open (or focus) a tool as a tab instead of a modal.
     /// Tools are singletons — one History tab, one Processes tab, etc.
     public func openTool(_ kind: WorkspaceToolKind) {
         let tabID = "tool:\(kind.rawValue)"
+        // Opened by its own button, Time Machine starts at the newest
+        // change, not where the line above the object list last sent it.
+        if kind == .timeline { timelineStart = nil }
         if !tabs.contains(where: { $0.id == tabID }) {
+            if kind == .timeline { timelineObject = nil }
+            if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
+            if kind == .importCSV { csvImport = makeCSVImport() }
+            if kind == .processes { processes = makeProcessList() }
+            if kind == .compareSchemas { schemaCompare = makeSchemaCompare() }
+            if kind == .schemaBaseline { schemaBaselineScreen = makeSchemaBaselineScreen() }
+            if kind == .statements { statements = session.map(makeStatementList) }
             tabs.append(.tool(kind))
         }
-        activeTabID = tabID
+        // In a pane as well, it would be two views with a selection each.
+        if detachedTabIDs.contains(tabID) { showDetachedTab?(tabID) } else { activeTabID = tabID }
+    }
+
+    private func makeCSVImport() -> ImportCSVModel {
+        ImportCSVModel(
+            driver: session?.config.driver, objects: { [weak self] in self?.objects ?? [] },
+            characterSet: { [weak self] in await self?.characterSetOfNewTables() }
+        )
+    }
+
+    private var startOfNewTable: TableDesign {
+        TableDesign(
+            database: availableSchemas.first,
+            columns: [ColumnDesign(name: "id", type: "INTEGER", isNullable: false, isPrimaryKey: true)],
+            catalog: listedDatabase
+        )
     }
 
  /// Opens a chat-rendered Mermaid diagram as its own tab — the
@@ -2363,16 +4864,55 @@ public final class WorkspaceViewModel {
         activeTabID = "mermaidDiagram:\(state.id.uuidString)"
     }
 
+    /// Adds a tab whose ID no open tab has, and shows it.
+    func openTab(_ tab: WorkspaceTab) {
+        tabs.append(tab)
+        activeTabID = tab.id
+    }
+
     public func newEditorTab(text: String = "", title: String? = nil) {
         editorCounter += 1
         let resolved = SnippetPlaceholder.resolve(text)
-        let document = EditorDocument(title: title ?? L("Untitled"), text: resolved.text)
+        openEditor(EditorDocument(title: title ?? L("Untitled"), text: resolved.text), selecting: resolved.selection)
+    }
+
+    /// Opens a text that a server gave, as it is.
+    func openServerStatement(_ text: String) {
+        let document = EditorDocument(title: L("Untitled"), text: text)
+        document.holdsServerText = true
+        openEditor(document)
+    }
+
+    private func openEditor(_ document: EditorDocument, selecting selection: NSRange? = nil) {
  document.pendingFocus = true // caret lands in the new editor
- document.pendingSelection = resolved.selection // pre-select the snippet's first placeholder
+ document.pendingSelection = selection // pre-select the snippet's first placeholder
         tabs.append(.editor(document))
         activeTabID = "editor:\(document.id.uuidString)"
         persistEditor(document)
         logWorkspaceAction("tab_opened", description: "Opened SQL tab \"\(document.title)\"")
+    }
+
+    /// An editor tab that leaves the one in front where it is, for a text
+    /// that has to outlive the sheet which is open there.
+    private func openBehind(_ text: String, title: String) {
+        let document = EditorDocument(title: title, text: text)
+        tabs.append(.editor(document))
+        ensureFocusedGroup()
+        if let place = groups.firstIndex(where: { $0.id == focusedGroupID }) {
+            groups[place].tabIDs.append(WorkspaceTab.editor(document).id)
+        }
+        persistEditor(document)
+    }
+
+    /// A tab with the statements that bring back what a failed run on
+    /// `session` removed. The connection can be closed by then, and the tab
+    /// stands among those of another one, so its title says where they belong.
+    func openRestoring(_ statements: [String], of session: Session) {
+        let title = restoringTabTitle(for: statements)
+        openBehind(
+            statements.map { $0 + ";" }.joined(separator: "\n"),
+            title: self.session?.id == session.id ? title : "\(title) (\(session.displayName))"
+        )
     }
 
     /// Maximum file size (1 MB) before warning user about sluggish interactive editing.
@@ -2449,17 +4989,6 @@ public final class WorkspaceViewModel {
         }
     }
 
-    public func hasUnsavedChanges(_ tab: WorkspaceTab) -> Bool {
-        switch tab {
-        case .table(let state):
-            return state.pendingCount > 0
-        case .editor(let doc):
-            return doc.isDirty
-        default:
-            return false
-        }
-    }
-
     private func removeTab(_ id: String, fromGroupAt gi: Int) {
         guard let ti = groups[gi].tabIDs.firstIndex(of: id) else { return }
         groups[gi].tabIDs.remove(at: ti)
@@ -2486,16 +5015,43 @@ public final class WorkspaceViewModel {
 
     private func disposeTab(_ id: String) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        switch tabs[index] {
+        let closed = tabs[index]
+        switch closed {
         case .table(let state):
             state.buffer.cancel()
         case .editor(let document):
-            document.cancel(session: session)
+            document.cancel()
             // Closing an editor tab discards its persisted session — it must
  // not resurrect on the next connect.
             try? store?.deleteEditorSession(id: document.id)
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(document.title)\"")
-        case .tool, .alterTable, .mermaidDiagram:
+        case .tool(.newTable):
+            newTableDraft = nil
+        case .tool(.importCSV):
+            csvImport?.stop()
+            csvImport = nil
+        case .tool(.processes):
+            closeProcessList()
+        case .tool(.compareSchemas):
+            closeSchemaCompare()
+        case .tool(.schemaBaseline):
+            closeSchemaBaseline()
+        case .tool(.statements):
+            closeStatementList()
+        case .diagram(let state):
+            closeDiagram(state)
+        case .object(let state):
+            state.close()
+            releaseObjectConnections(after: id)
+            logWorkspaceAction("tab_closed", description: "Closed tab \"\(tabs[index].title)\"")
+        case .chart(let state):
+            logWorkspaceAction("tab_closed", description: "Closed tab \"\(tabs[index].title)\"")
+            state.close()
+        case .alterTable(let draft):
+            forgetUnlessHeld(draft)
+        case .tool(let kind):
+            toolScreens.forget(kind)
+        case .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
             state.cancel()
@@ -2508,8 +5064,46 @@ public final class WorkspaceViewModel {
         case .elasticsearchQuery(let state):
             state.cancel()
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(state.title)\"")
+        case .dynamoDBQuery(let state):
+            state.close()
+            logWorkspaceAction("tab_closed", description: "Closed tab \"\(state.title)\"")
         }
         tabs.remove(at: index)
+        if case .diagram(let state) = closed { releasePlannedSchema(in: state.subject.catalog) }
+    }
+
+    /// Closes every tab for a change of connection. The editors' texts are
+    /// saved first, so it has to run while `activeProfileID` is still the
+    /// connection they belong to.
+    private func dropTabs() {
+        saveEditorTexts()
+        keepPlannedSchemas()
+        // Not left to the last reference: a view can hold one for a while.
+        for case .chart(let state) in tabs { state.close() }
+        for case .object(let state) in tabs { state.close() }
+        tabs = []
+        savedDiagrams = []
+        groups = []
+        layoutRows = []
+        focusedGroupID = ""
+        newTableDraft = nil
+        csvImport = nil
+        toolScreens = ToolScreens()
+        // Until the tab loads again, it would show the accounts of the
+        // connection before.
+        usersModel.load(from: nil)
+        closeProcessList()
+        closeSchemaCompare()
+        closeSchemaBaseline()
+        closeStatementList()
+    }
+
+    /// An editor saves its text 800 ms after the last change
+    /// (`EditorTabView.schedulePersist`), which is too late for a step that
+    /// takes the tab away.
+    private func saveEditorTexts() {
+        for case .editor(let document) in tabs { persistEditor(document) }
+        writeDiagrams()
     }
 
     // MARK: - Menu-bar actions on the focused editor pane
@@ -2527,14 +5121,14 @@ public final class WorkspaceViewModel {
         } else {
             mode = .all
         }
-        if !transaction.autoCommit {
-            Task {
-                if await transaction.beginIfNeeded(session: session) {
-                    document.run(mode, on: session)
+        confirmingReread(of: .editor(document)) { [transaction, objects] in
+            if !transaction.autoCommit {
+                Task {
+                    await document.run(mode, on: session, objects: objects, within: transaction)
                 }
+            } else {
+                document.run(mode, on: session, objects: objects)
             }
-        } else {
-            document.run(mode, on: session)
         }
     }
 
@@ -2560,6 +5154,13 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// Opens the Go to Line box in the focused editor.
+    public func goToLineInFocusedEditor() {
+        if case .editor(let document) = activeTab {
+            document.goToLineRequestID += 1
+        }
+    }
+
     /// Whether the focused pane currently shows an editor (menu-item gating).
     public var focusedTabIsEditor: Bool {
         if case .editor = activeTab { return true }
@@ -2568,24 +5169,48 @@ public final class WorkspaceViewModel {
 
  // MARK: - Editor session persistence
 
-    public func persistEditor(_ document: EditorDocument) {
-        // Files on disk (fileURL != nil) stay on disk and must not duplicate their content in store.sqlite.
-        // Also avoid writing huge documents (>512 KB) into the local SQLite store so app relaunch stays instantaneous.
-        guard document.fileURL == nil && document.text.utf8.count <= 512 * 1024 else { return }
-        try? store?.saveEditorSession(EditorSessionRecord(
+    /// Files on disk (fileURL != nil) stay on disk and must not duplicate
+    /// their content in store.sqlite, and a document over 512 KB stays out
+    /// of the store so the app relaunches at once. A text from a server stays
+    /// out until it was changed.
+    static func storeKeepsText(of document: EditorDocument) -> Bool {
+        if document.showsServerText { return false }
+        return document.fileURL == nil && document.text.utf8.count <= 512 * 1024
+    }
+
+    /// Of a closed window only the tabs in windows of their own are left.
+    private var openTabIDs: [String] {
+        tabs.map(\.id).filter { !isClosed || detachedTabIDs.contains($0) }
+    }
+
+    /// Whether the store holds the text now. A document whose tab is gone is
+    /// not saved: its view leaves the screen later and saves once more then,
+    /// which would bring a closed tab back, or put the text under the
+    /// connection opened next.
+    @discardableResult
+    public func persistEditor(_ document: EditorDocument) -> Bool {
+        let isOpen = tabs.contains { $0.id == WorkspaceTab.editor(document).id }
+        guard isOpen, Self.storeKeepsText(of: document), let store else { return false }
+        return (try? store.saveEditorSession(EditorSessionRecord(
             id: document.id,
             profileID: activeProfileID,
             title: document.title,
             text: document.text,
             savedQueryID: document.savedQueryID,
-            artifactID: document.artifactID
-        ))
+            artifactID: document.artifactID,
+            rowLimit: document.autoLimit ?? 0,
+            databaseName: databaseWorkspaceTarget?.database
+        ))) != nil
     }
 
+    /// Two windows can be on one database, as after a `USE`. A text that is
+    /// open in one of them stays there: both would save it over each other.
     private func restoreEditorSessions(profileID: UUID?) {
-        guard let store, let records = try? store.editorSessions(profileID: profileID),
+        guard let store, let records = try? store.editorSessions(profileID: profileID).filter(isOfThisDatabase),
               !records.isEmpty else { return }
-        for record in records {
+        let savedTexts = Dictionary(loadSavedQueries().map { ($0.id, $0.sql) }) { first, _ in first }
+        let openElsewhere = Set(Self.openWorkspaces.allObjects.filter { $0 !== self }.flatMap(\.openTabIDs))
+        for record in records where !openElsewhere.contains("editor:\(record.id.uuidString)") {
             // Guard against oversized sessions from past versions that freeze the UI
             if record.text.utf8.count > 512 * 1024 {
                 try? store.deleteEditorSession(id: record.id)
@@ -2594,10 +5219,17 @@ public final class WorkspaceViewModel {
             let document = EditorDocument(id: record.id, title: record.title, text: record.text)
             document.savedQueryID = record.savedQueryID
             document.artifactID = record.artifactID
+            if let limit = record.rowLimit { document.autoLimit = limit == 0 ? nil : limit }
+            // Closing the tab deletes the stored text, so what no saved query
+            // and no artifact holds is unsaved.
+            document.initialText = record.savedQueryID.flatMap { savedTexts[$0] }
+                ?? record.artifactID.flatMap { try? store.latestArtifactVersion(artifactID: $0)?.payload }
+                ?? ""
             tabs.append(.editor(document))
         }
         // Keep "SQL n" numbering monotonic after restore.
         editorCounter = records.count
+        guard !tabs.isEmpty else { return }
         // Restore all tabs into a single group (the split is not persisted).
         let group = EditorGroup(
             id: UUID().uuidString,
@@ -2612,6 +5244,8 @@ public final class WorkspaceViewModel {
  // MARK: - Saved queries
 
     public private(set) var savedQueries: [SavedQuery] = []
+    /// The kept diagrams of the connection.
+    var savedDiagrams: [SavedDiagramItem] = []
 
     public func refreshSavedQueries() {
         savedQueries = loadSavedQueries()
@@ -2619,7 +5253,7 @@ public final class WorkspaceViewModel {
 
     /// Snippets visible from the active connection: profile-scoped + global.
     public func loadSavedQueries() -> [SavedQuery] {
-        (try? store?.savedQueries(profileID: databaseWorkspaceSourceID)) ?? []
+        (try? store?.savedQueries(profileID: activeProfileID)) ?? []
     }
 
     /// Persists a snippet. `global == true` makes it usable from any
@@ -2627,20 +5261,22 @@ public final class WorkspaceViewModel {
     public func saveSavedQuery(name: String, sql: String, folder: String?, global: Bool) {
         let trimmedFolder = folder?.trimmingCharacters(in: .whitespacesAndNewlines)
         let query = SavedQuery(
-            profileID: global ? nil : databaseWorkspaceSourceID,
+            profileID: global ? nil : activeProfileID,
             name: name,
             sql: sql,
             folder: (trimmedFolder?.isEmpty ?? true) ? nil : trimmedFolder
         )
-        try? store?.saveSavedQuery(query)
+        let isStored = write(query)
  // Link the tab to its saved query and take the saved name:
         // later ⌘S saves update the same record, like a file.
         if case .editor(let document) = activeTab, document.text == sql {
+            if isStored { document.initialText = sql }
             document.title = name
             document.savedQueryID = query.id
             persistEditor(document)
         }
         if case .mongoShell(let state) = activeTab, state.text == sql {
+            if isStored { state.initialText = sql }
             state.title = name
             state.savedQueryID = query.id
         }
@@ -2657,20 +5293,45 @@ public final class WorkspaceViewModel {
             .first { $0.name == name }
         let query = SavedQuery(
             id: existing?.id ?? UUID(),
-            profileID: existing?.profileID ?? databaseWorkspaceSourceID,
+            profileID: existing?.profileID ?? activeProfileID,
             name: name,
             sql: document.text,
             folder: existing?.folder,
             createdAt: existing?.createdAt ?? Date(),
             updatedAt: Date()
         )
-        try? store?.saveSavedQuery(query)
+        if write(query) { document.initialText = document.text }
+    }
+
+    /// Whether the query is in the store now.
+    private func write(_ query: SavedQuery) -> Bool {
+        guard let store else { return false }
+        do {
+            try store.saveSavedQuery(query)
+            return true
+        } catch {
+            storeError = error.localizedDescription
+            return false
+        }
+    }
+
+    /// A saved query or an artifact holds the text of `tab` now.
+    private func markSaved(_ tab: WorkspaceTab) {
+        switch tab {
+        case .editor(let document): document.initialText = document.text
+        case .mongoShell(let state): state.initialText = state.text
+        case .qdrantQuery(let state): state.markSaved()
+        case .elasticsearchQuery(let state): state.initialText = state.rawJSON
+        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery: break
+        }
     }
 
     // MARK: - Backups (feature/04)
 
     /// Past backups for the active connection, newest first.
-    public private(set) var backupFiles: [BackupFile] = []
+    public internal(set) var backupFiles: [BackupFile] = []
+    /// Folders with backups that are not in `backupFiles`.
+    var unreachableBackupFolders: [UnreachableBackupFolder] = []
 
     /// Per-connection key for the backups directory — stable across restarts
     /// (profile id) so a connection's backups persist, falling back to its name.
@@ -2682,19 +5343,28 @@ public final class WorkspaceViewModel {
             ?? "default"
     }
 
-    public var backupDirectory: URL { BackupsFolder.directory(forKey: backupKey) }
+    var backupLocations: BackupLocations { BackupLocations(key: backupKey) }
+
+    /// The folders of the listed backups. Holds the access to those that a
+    /// person chose, for a restore, a check or a move to the Trash.
+    private var listedBackupLocations: [BackupLocation] = []
 
     public func refreshBackups() {
-        let dir = backupDirectory
+        let locations = backupLocations.all
+        listedBackupLocations = locations
+        unreachableBackupFolders = backupLocations.unreachable
         Task {
-            let files = await Task.detached { BackupsFolder.list(in: dir) }.value
+            let files = await Task.detached {
+                locations.flatMap { BackupsFolder.list(in: $0.url, onlyRecognized: $0.isChosen) }
+                    .sorted { $0.modified > $1.modified }
+            }.value
             self.backupFiles = files
         }
     }
 
-    public func deleteBackup(_ file: BackupFile) {
-        try? FileManager.default.removeItem(at: file.url)
-        refreshBackups()
+    func deleteBackup(_ file: BackupFile, isConfirmed: Bool = false) throws -> BackupDeletion {
+        defer { refreshBackups() }
+        return try BackupsFolder.delete(file, isConfirmed: isConfirmed)
     }
 
     public func deleteSavedQuery(id: UUID) {
@@ -2705,19 +5375,21 @@ public final class WorkspaceViewModel {
     /// saved query if any, otherwise create one under the tab title carrying the
     /// canonical JSON — the vector analogue of `saveCurrentSQL`.
     public func saveActiveQdrantQuery() {
-        guard case .qdrantQuery(let state) = activeTab,
-              !state.rawJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard case .qdrantQuery(let state) = activeTab else { return }
+        // The JSON follows the form only on a run or a change of mode.
+        if state.mode == .form { state.syncFormToJSON() }
+        guard !state.rawJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if updateLinkedSavedQuery() { return }
         let name = state.title
         let existing = loadSavedQueries().first { $0.name == name }
         let query = SavedQuery(
             id: existing?.id ?? UUID(),
-            profileID: existing?.profileID ?? databaseWorkspaceSourceID,
+            profileID: existing?.profileID ?? activeProfileID,
             name: name, sql: state.rawJSON, folder: existing?.folder,
             createdAt: existing?.createdAt ?? Date(), updatedAt: Date()
         )
         state.savedQueryID = query.id
-        try? store?.saveSavedQuery(query)
+        if write(query) { state.markSaved() }
     }
 
     public func saveActiveElasticsearchQuery() {
@@ -2728,12 +5400,12 @@ public final class WorkspaceViewModel {
         let existing = loadSavedQueries().first { $0.name == name }
         let query = SavedQuery(
             id: existing?.id ?? UUID(),
-            profileID: existing?.profileID ?? databaseWorkspaceSourceID,
+            profileID: existing?.profileID ?? activeProfileID,
             name: name, sql: state.rawJSON, folder: existing?.folder,
             createdAt: existing?.createdAt ?? Date(), updatedAt: Date()
         )
         state.savedQueryID = query.id
-        try? store?.saveSavedQuery(query)
+        if write(query) { state.initialText = state.rawJSON }
     }
 
  // MARK: - Per-connection AI settings
@@ -2752,50 +5424,9 @@ public final class WorkspaceViewModel {
         return nil
     }
 
- /// Snapshot of the active editor tab for the AI `read_current_tab` tool.
-    public func activeTabSnapshot() -> ActiveTabSnapshot? {
-        guard let tab = activeTab else { return nil }
-        switch tab {
-        case .editor(let document):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: document.title,
-                text: document.text,
-                cursorLocation: document.cursorLocation,
-                selectedRange: document.selectedRange,
-                pane: paneNumber(of: focusedGroupID)
-            )
-        case .mongoShell(let state):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: state.title,
-                text: state.text,
-                cursorLocation: state.text.count,
-                selectedRange: NSRange(location: state.text.count, length: 0),
-                pane: paneNumber(of: focusedGroupID)
-            )
-        case .qdrantQuery(let state):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: state.title,
-                text: state.rawJSON,
-                cursorLocation: state.rawJSON.count,
-                selectedRange: NSRange(location: state.rawJSON.count, length: 0),
-                pane: paneNumber(of: focusedGroupID)
-            )
-        case .elasticsearchQuery(let state):
-            return ActiveTabSnapshot(
-                tabID: tab.id,
-                tabTitle: state.title,
-                text: state.rawJSON,
-                cursorLocation: state.rawJSON.count,
-                selectedRange: NSRange(location: state.rawJSON.count, length: 0),
-                pane: paneNumber(of: focusedGroupID)
-            )
-        default:
-            return nil
-        }
-    }
+    /// The text of the active tab when that is a query, for the tools of the
+    /// assistant that write into it.
+    public func activeTabSnapshot() -> ActiveTabSnapshot? { activeTab.flatMap { givenSnapshot(of: $0) } }
 
     /// Panes in the order the UI numbers them: rows top→bottom, groups within a
  /// row left→right, so pane 1 is the top(-left) one.
@@ -2815,26 +5446,13 @@ public final class WorkspaceViewModel {
         guard !ordered.isEmpty else { return nil }
         let panes: [OpenTabsSnapshot.Pane] = ordered.enumerated().compactMap { index, group in
             guard let tab = tab(for: group.activeTabID ?? "") else { return nil }
-            let kind: String
-            var sql: String?
-            switch tab {
-            case .editor(let document): kind = "editor"; sql = document.text
-            case .table: kind = "table"
-            case .tool: kind = "tool"
-            case .alterTable: kind = "table"
-            case .collection: kind = "collection"
-            case .mongoShell: kind = "mongoShell"
-            case .qdrantQuery(let state): kind = "qdrantQuery"; sql = state.rawJSON
-            case .elasticsearchQuery(let state): kind = "elasticsearchQuery"; sql = state.rawJSON
-            case .mermaidDiagram: kind = "mermaidDiagram"
-            }
             return OpenTabsSnapshot.Pane(
                 id: tab.id,
                 number: index + 1,
                 focused: group.id == focusedGroupID,
-                kind: kind,
+                kind: tab.kindName,
                 title: tab.title,
-                sql: sql
+                sql: (givenSnapshot(of: tab)?.text).map { withoutSecrets($0) }
             )
         }
         return OpenTabsSnapshot(panes: panes)
@@ -2852,36 +5470,25 @@ public final class WorkspaceViewModel {
                 tabIDs: group.tabIDs
             )
         }
-        let tabInfos = tabs.map { tab -> UIGraphSnapshot.Tab in
-            let kind: String
-            switch tab {
-            case .editor: kind = "editor"
-            case .table: kind = "table"
-            case .tool: kind = "tool"
-            case .alterTable: kind = "alterTable"
-            case .collection: kind = "collection"
-            case .mongoShell: kind = "mongoShell"
-            case .qdrantQuery: kind = "qdrantQuery"
-            case .elasticsearchQuery: kind = "elasticsearchQuery"
-            case .mermaidDiagram: kind = "mermaidDiagram"
-            }
-            return UIGraphSnapshot.Tab(id: tab.id, kind: kind, title: tab.title)
-        }
+        let tabInfos = tabs.map { UIGraphSnapshot.Tab(id: $0.id, kind: $0.kindName, title: $0.title) }
         return UIGraphSnapshot(panes: panes, tabs: tabInfos, activeTabID: activeTabID)
     }
 
     /// Statements for the AI `run_tab_statements`/`explain_query` tools, mapping
  /// the tool's "all"/"selection"/"cursor" onto `EditorDocument.RunMode`.
-    public func activeEditorStatements(for which: String) -> [String] {
+    /// Throws when the text cannot be cut into statements, and for those that
+    /// only the user can run.
+    public func activeEditorStatements(for which: String) throws -> [String] {
         switch activeTab {
         case .editor(let document):
+            if document.showsServerText { throw ServerStatementForUser() }
             let mode: EditorDocument.RunMode
             switch which {
             case "selection": mode = .current(selection: document.selectedRange)
             case "cursor": mode = .current(selection: nil)
             default: mode = .all
             }
-            return document.statements(for: mode)
+            return try document.statements(for: mode, driver: session?.config.driver)
         case .mongoShell(let state):
             let text = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? [] : [text]
@@ -2907,10 +5514,10 @@ public final class WorkspaceViewModel {
         }
     }
 
- /// Open a saved query as a linked tab: re-opening focuses the
+    /// Open a saved query as a linked tab: re-opening focuses the
     /// existing tab; otherwise a new tab is created carrying the query's name
     /// and the link used by ⌘S. Branches on whether a SQL or Mongo session is
-    /// active (mirrors `newQueryTab()`, Task 8).
+    /// active (mirrors `newQueryTab()`).
     public func openSavedQuery(_ query: SavedQuery) {
         for tab in tabs {
             switch tab {
@@ -3116,6 +5723,14 @@ public final class WorkspaceViewModel {
                 "artifact open failed", detail: "kind=.other not openable title=\(artifact.title)"
             )
             return
+        case .unknown(let raw):
+            // The buttons that open it are disabled; this covers any other
+            // caller. A tab for it could write a version the newer build
+            // cannot read.
+            DiagnosticLog.default.event(
+                "artifact open failed", detail: "kind=\(raw) is from a newer version title=\(artifact.title)"
+            )
+            return
         case .editorTab, .mongoShell, .qdrantQuery, .elasticsearchQuery:
             break
         }
@@ -3213,7 +5828,7 @@ public final class WorkspaceViewModel {
                 detail: "tab=editor:\(document.id.uuidString) activeTabID=\(activeTabID ?? "nil") "
                     + "tabs=\(tabs.count) groups=\(groups.count) payloadBytes=\(version.payload.utf8.count)"
             )
-        case .table, .view, .trigger, .function, .other:
+        case .table, .view, .trigger, .function, .other, .unknown:
             break // handled above
         }
     }
@@ -3265,7 +5880,9 @@ public final class WorkspaceViewModel {
         }
         let artifact = Artifact(profileID: profileID, kind: kind, title: title)
         guard (try? store.saveArtifact(artifact)) != nil else { return nil }
-        _ = try? store.appendArtifactVersion(artifactID: artifact.id, payload: payload)
+        if (try? store.appendArtifactVersion(artifactID: artifact.id, payload: payload)) != nil, let activeTab {
+            markSaved(activeTab)
+        }
         switch activeTab {
         case .editor(let document):
             document.artifactID = artifact.id
@@ -3287,8 +5904,22 @@ public final class WorkspaceViewModel {
     /// for a name instead).
     @discardableResult
     public func updateLinkedSavedQuery() -> Bool {
+        activeTab.map(updateLinkedSavedQuery) ?? false
+    }
+
+    @discardableResult
+    func updateLinkedSavedQuery(of tab: WorkspaceTab) -> Bool {
+        if case .qdrantQuery(let state) = tab, state.mode == .form { state.syncFormToJSON() }
+        guard let query = linkedSavedQuery(of: tab) else { return false }
+        if write(query) { markSaved(tab) }
+        return true
+    }
+
+    /// The saved query `tab` is linked to, with the tab's text and title. Nil
+    /// for a tab without one, and when it has been deleted.
+    func linkedSavedQuery(of tab: WorkspaceTab) -> SavedQuery? {
         let linked: (text: String, title: String, savedQueryID: UUID?)
-        switch activeTab {
+        switch tab {
         case .editor(let document):
             linked = (document.text, document.title, document.savedQueryID)
         case .mongoShell(let state):
@@ -3297,18 +5928,16 @@ public final class WorkspaceViewModel {
             linked = (state.rawJSON, state.title, state.savedQueryID)
         case .elasticsearchQuery(let state):
             linked = (state.rawJSON, state.title, state.savedQueryID)
-        default:
-            return false
+        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery:
+            return nil
         }
         guard let linkedID = linked.savedQueryID,
-              var query = loadSavedQueries()
-                  .first(where: { $0.id == linkedID })
-        else { return false }
+              var query = loadSavedQueries().first(where: { $0.id == linkedID })
+        else { return nil }
         query.sql = linked.text
         query.name = linked.title
         query.updatedAt = Date()
-        try? store?.saveSavedQuery(query)
-        return true
+        return query
     }
 
  /// Rename a saved query; any open tab linked to it follows.
@@ -3348,10 +5977,39 @@ public final class WorkspaceViewModel {
     public private(set) var isLoadingHistory = false
     public private(set) var historySearch = ""
     private let historyPageSize = 100
+    /// The entry the history was opened at.
+    private(set) var historyFocus: UUID?
+    /// The history also shows what ran in the other databases of the server.
+    var showsAllHistory = false
+    /// The history has nothing that Clear All would delete: the list can hold
+    /// statements of no known database, which stay.
+    private(set) var clearsNoHistory = false
+    /// How often the history was cleared, for what is worked out from it.
+    private(set) var historyClears = 0
+
+    /// Opens the history at one entry, with those that ran around it.
+    func openHistory(at id: UUID) {
+        historyFocus = id
+        refreshHistory(search: "")
+        openTool(.history)
+    }
+
+    func showNewestHistory() {
+        historyFocus = nil
+        refreshHistory(search: "")
+    }
 
     /// (Re)load the first page for the current/updated search term.
     public func refreshHistory(search: String) {
         historySearch = search
+        defer { clearsNoHistory = !hasHistoryToClear() }
+        if let historyFocus, search.isEmpty,
+           let page = try? store?.history(around: historyFocus, limit: historyPageSize) {
+            historyEntries = page
+            hasMoreHistory = page.count >= historyPageSize
+            return
+        }
+        historyFocus = nil
         let page = fetchHistoryPage(before: nil)
         historyEntries = page
         hasMoreHistory = page.count >= historyPageSize
@@ -3369,18 +6027,36 @@ public final class WorkspaceViewModel {
 
     private func fetchHistoryPage(before cursor: QueryHistoryEntry?) -> [QueryHistoryEntry] {
         (try? store?.history(
-            profileID: activeProfileID,
+            for: activeProfileID.map(HistoryScope.profile) ?? .all,
             search: historySearch.isEmpty ? nil : historySearch,
+            in: showsAllHistory || activeProfileID == nil ? nil : listedHistory,
             beforeStartedAt: cursor?.startedAt,
             beforeID: cursor?.id,
             limit: historyPageSize
         )) ?? []
     }
 
+    /// What Clear All deletes. At one entry the list has all databases.
+    var historyClearing: HistoryClearing {
+        guard let activeProfileID else { return HistoryClearing() }
+        let isWhole = showsAllHistory || historyFocus != nil
+        return HistoryClearing(scope: .profile(activeProfileID), database: isWhole ? nil : shownDatabase)
+    }
+
+    private func hasHistoryToClear() -> Bool {
+        let clearing = historyClearing
+        // Only the filter by database can leave out what is listed.
+        guard clearing.database != nil else { return true }
+        let first = try? store?.history(for: clearing.scope, in: clearing.database, limit: 1)
+        return first?.isEmpty == false
+    }
+
     public func clearHistory() {
-        try? store?.clearHistory()
-        historyEntries = []
-        hasMoreHistory = false
+        let clearing = historyClearing
+        try? store?.clearHistory(for: clearing.scope, in: clearing.database)
+        historyFocus = nil
+        historyClears += 1
+        refreshHistory(search: historySearch)
     }
 
     /// The slowest recent successful queries (`get_slow_queries` tool
@@ -3391,116 +6067,114 @@ public final class WorkspaceViewModel {
     /// rather than scanning the full 10k/profile cap.
     public func slowestQueries(limit: Int = 10) -> [QueryHistoryEntry] {
         guard let store, let profileID = activeProfileID else { return [] }
-        let recent = (try? store.history(profileID: profileID, limit: 500)) ?? []
+        let recent = (try? store.history(for: .profile(profileID), in: shownDatabase, limit: 500)) ?? []
         return Array(
             recent.filter { $0.status == "success" }
+                .map(Self.oneRound)
                 .sorted { $0.durationMS > $1.durationMS }
                 .prefix(limit)
         )
     }
 
-    public func cancelCurrentQuery() {
-        session?.connection.cancelCurrentQuery()
-        if case .table(let state) = activeTab {
-            state.buffer.cancel()
-        }
-        if case .editor(let document) = activeTab {
-            document.cancel(session: session)
-        }
+    /// The entry of a repeated batch has the time and the rows of all its
+    /// rounds, and a fast INSERT before a `GO 500` is not a slow query. It
+    /// counts as one round of average length.
+    private nonisolated static func oneRound(of entry: QueryHistoryEntry) -> QueryHistoryEntry {
+        guard let (statement, count) = RepeatedRounds.rounds(in: entry.sql) else { return entry }
+        var round = entry
+        round.sql = statement
+        round.durationMS = entry.durationMS / count
+        round.rowCount = entry.rowCount.map { $0 / count }
+        return round
     }
 
- // MARK: - NoSQL/vector: connect (design decision #1/#2)
+    // MARK: - NoSQL/vector: connect
 
     /// Connect to a Mongo/Qdrant profile — the `DataSourceDriver` sibling of
     /// `connect(profile:)`. One active connection per workspace, SQL XOR
     /// NoSQL: tears down any active SQL session first, mirroring `open`'s
     /// reverse teardown of `dataSourceSession`.
     public func connectDataSource(profile: ConnectionProfile, alreadyBegun: Bool = false) async {
-        guard alreadyBegun || beginConnect() else { return }
-        defer { isConnecting = false }
+        await connectDataSource(profile: profile, target: nil, alreadyBegun: alreadyBegun)
+    }
 
-        if let old = session {
-            stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await ConnectionManager.shared.close(old.id)
-        }
-        if let old = dataSourceSession {
-            await old.connection.close()
-            await old.tunnel?.close()
-        }
-        if let old = keyValueSession {
-            await old.connection.close()
-            await old.tunnel?.close()
-        }
-        session = nil
-        databaseWorkspaceTarget = nil
-        dataSourceSession = nil
-        keyValueSession = nil
+    private func connectDataSource(
+        profile: ConnectionProfile, target: DatabaseWorkspaceTarget?, alreadyBegun: Bool
+    ) async {
+        guard alreadyBegun || beginConnect() else { return }
+        windowTarget = target
+        defer { isConnecting = false }
+        forgetTunnel()
+
+        await closeOpenConnection()
         activeProfileID = nil
         catalog = nil
         objects = []
+        listedDatabase = nil
         collections = []
 
-        guard let driverType = profile.driver.flatMap(DataSourceRegistry.driverType(for:)) else {
+        guard let driverType = profile.driver.flatMap({ dataSourceDriver($0) }) else {
             errorMessage = "Driver \(profile.driverID) is not registered"
             return
         }
-        let (password, elasticsearchAPIKey) = await Task.detached {
-            (
-                KeychainService.readPassword(kind: .database, profileID: profile.id),
-                KeychainService.readPassword(kind: .elasticsearchAPIKey, profileID: profile.id)
-            )
-        }.value
-        let config = profile.makeConfig(
-            password: password,
-            elasticsearchAPIKey: elasticsearchAPIKey
-        )
+        let secrets = await storedSecrets(of: profile)
+        guard let opened = openFiles(of: profile) else { return }
+        fileAccessTokens = opened.tokens
+        let config = secrets.config(for: opened.profile.opening(target?.database))
         do {
-            let (effectiveConfig, tunnel) = try await prepareDataSourceEndpoint(config)
+            let (effectiveConfig, tunnel) = try await openTunnel(config, typed: typedSSHSecrets)
             do {
-                let connection = try await driverType.init().connect(effectiveConfig)
-                dataSourceSession = DataSourceSession(
+                let openAnother: DataSourceSession.OpenAnother = { try await driverType.init().connect(effectiveConfig) }
+                let connection = try await waiting { try await openAnother() } closing: { await $0.close() }
+                do { try requireSaved(target) } catch {
+                    await connection.close()
+                    throw error
+                }
+                let newSession = DataSourceSession(
                     profileID: profile.id,
-                    isProduction: profile.envColor == "production",
+                    protection: profile.protection,
                     connection: connection,
                     kind: driverType.kind,
                     capabilities: driverType.capabilities,
                     driverDisplayName: driverType.displayName,
                     displayName: profile.name,
-                    tunnel: tunnel
+                    tunnel: tunnel,
+                    openAnother: openAnother
                 )
+                await newSession.register(connection)
+                dataSourceSession = newSession
+                watchTunnel(tunnel, suspend: { newSession.live.suspend(); return SessionLoss() }) { [weak self] in
+                    try await newSession.reopen()
+                    await self?.operationMonitor?.abandon()
+                }
                 activeProfileID = profile.id
-                tabs = []
-                groups = []
-                layoutRows = []
-                focusedGroupID = ""
+                databaseWorkspaceTarget = target
+                tightenOpenSession()
                 selectedCollectionID = nil
                 try await refreshCollections()
             } catch {
-                await tunnel?.close()
-                throw error
+                throw await tunnel.close(after: error)
             }
         } catch {
+            forgetTunnel()
             dataSourceSession = nil
             activeProfileID = nil
             collections = []
-            errorMessage = error.localizedDescription
+            fileAccessTokens = []
+            errorMessage = connectFailure(error)
+            askAboutSSH(error, profileID: profile.id)
         }
     }
 
-    /// SSH tunnel setup for a Mongo/Qdrant/Elasticsearch config — mirrors
-    /// `Session.prepareEndpoint` (BerryCore), duplicated here because
-    /// `DataSourceDriver` has no `ConnectionManager` equivalent to share it
- /// through.
-    private func prepareDataSourceEndpoint(
-        _ config: ConnectionConfig
+    /// Opens the SSH tunnel of a config whose driver `ConnectionManager` does
+    /// not open.
+    private func openTunnel(
+        _ config: ConnectionConfig, typed: SSHTypedSecrets
     ) async throws -> (ConnectionConfig, SSHTunnel?) {
-        guard let ssh = config.ssh else { return (config, nil) }
-        guard let targetHost = config.host else {
-            throw DataSourceError.connectionFailed("Missing host")
-        }
-        let targetPort = config.port ?? (config.driver == .qdrant ? 6333 : config.driver == .elasticsearch ? 9200 : 27017)
-        let tunnel = try await SSHTunnel.open(ssh, targetHost: targetHost, targetPort: targetPort)
-        return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort), tunnel)
+        let (knownHosts, progress) = (tunnelKnownHosts, sshProgressHandler())
+        return try await waiting {
+            try await config.openingTunnel(knownHosts: knownHosts, typed: typed, progress: progress)
+        } closing: { opened in await opened.1?.close() }
     }
 
     /// Read-path failure when no key-value session is active — separate from
@@ -3522,99 +6196,109 @@ public final class WorkspaceViewModel {
     /// special-casing needed.
     public func connectKeyValue(profile: ConnectionProfile, alreadyBegun: Bool = false) async {
         guard alreadyBegun || beginConnect() else { return }
+        windowTarget = nil
         defer { isConnecting = false }
+        forgetTunnel()
 
-        if let old = session {
-            stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await ConnectionManager.shared.close(old.id)
-        }
-        if let old = dataSourceSession {
-            await old.connection.close()
-            await old.tunnel?.close()
-        }
-        if let old = keyValueSession {
-            await old.connection.close()
-            await old.tunnel?.close()
-        }
-        session = nil
-        databaseWorkspaceTarget = nil
-        dataSourceSession = nil
-        keyValueSession = nil
+        await closeOpenConnection()
         activeProfileID = nil
         catalog = nil
         objects = []
+        listedDatabase = nil
         collections = []
 
         guard let driverType = profile.driver.flatMap(KeyValueRegistry.driverType(for:)) else {
             errorMessage = "Driver \(profile.driverID) is not registered"
             return
         }
-        let password = await Task.detached {
-            KeychainService.readPassword(kind: .database, profileID: profile.id)
-        }.value
-        let config = profile.makeConfig(
-            password: password
-        )
+        let secrets = await storedSecrets(of: profile)
+        guard let opened = openFiles(of: profile) else { return }
+        fileAccessTokens = opened.tokens
+        let config = secrets.config(for: opened.profile)
         do {
-            let (effectiveConfig, tunnel) = try await prepareKeyValueEndpoint(config)
+            let (effectiveConfig, tunnel) = try await openTunnel(config, typed: typedSSHSecrets)
             do {
-                let connection = try await driverType.init().connect(effectiveConfig)
-                keyValueSession = KeyValueSession(
+                let connect: KeyValueSession.Connect = { try await driverType.init().connect(effectiveConfig) }
+                let connection = try await waiting { try await connect() } closing: { await $0.close() }
+                let opened = KeyValueSession(
                     profileID: profile.id,
-                    isProduction: profile.envColor == "production",
+                    protection: profile.protection,
                     connection: connection,
                     capabilities: driverType.capabilities,
                     driverDisplayName: driverType.displayName,
                     displayName: profile.name,
                     database: effectiveConfig.database.flatMap(Int.init) ?? 0,
-                    tunnel: tunnel
+                    tunnel: tunnel,
+                    connect: connect
                 )
+                keyValueSession = opened
+                watchTunnel(tunnel, suspend: { opened.live.suspend(); return SessionLoss() }) { [weak self] in
+                    try await opened.reopen()
+                    self?.keyWorkspace?.server.goOnAfterLoss()
+                }
                 activeProfileID = profile.id
-                tabs = []
-                groups = []
-                layoutRows = []
-                focusedGroupID = ""
+                tightenOpenSession()
             } catch {
-                await tunnel?.close()
-                throw error
+                throw await tunnel.close(after: error)
             }
         } catch {
+            forgetTunnel()
             keyValueSession = nil
             activeProfileID = nil
-            errorMessage = error.localizedDescription
+            fileAccessTokens = []
+            errorMessage = connectFailure(error)
+            askAboutSSH(error, profileID: profile.id)
         }
     }
 
-    /// SSH tunnel setup for a Redis config — mirrors `prepareDataSourceEndpoint`.
-    private func prepareKeyValueEndpoint(
-        _ config: ConnectionConfig
-    ) async throws -> (ConnectionConfig, SSHTunnel?) {
-        guard let ssh = config.ssh else { return (config, nil) }
-        guard let targetHost = config.host else {
-            throw DataSourceError.connectionFailed("Missing host")
-        }
-        let targetPort = config.port ?? 6379
-        let tunnel = try await SSHTunnel.open(ssh, targetHost: targetHost, targetPort: targetPort)
-        return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort), tunnel)
-    }
+    // MARK: - Key-value: browse & write
 
- // MARK: - Key-value: browse & write
-
-    /// Cursor-paginated key scan (N3: never `KEYS`) — `cursor: nil` starts a
+    /// Cursor-paginated key scan (never `KEYS`) — `cursor: nil` starts a
     /// fresh scan.
     public func scanKeys(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
         guard let keyValueSession else { throw KeyValueViewModelError.noConnection }
-        return try await keyValueSession.connection.scan(pattern: pattern, cursor: cursor)
+        return try await keyValueSession.live.sending(isWrite: false) {
+            try await $0.scan(pattern: pattern, cursor: cursor)
+        }
     }
 
-    public func getKeyValue(_ key: String) async throws -> KeyValueValue {
+    /// The part of a value that `next` of the part before asks for; nil asks
+    /// for the first.
+    func keyValuePage(_ key: KeyValueBytes, after next: String? = nil) async throws -> KeyValuePage {
         guard let keyValueSession else { throw KeyValueViewModelError.noConnection }
-        return try await keyValueSession.connection.get(key)
+        return try await keyValueSession.live.sending(isWrite: false) { try await $0.page(key, after: next) }
     }
 
-    public func keyTTL(_ key: String) async -> TimeInterval? {
-        guard let keyValueSession else { return nil }
-        return try? await keyValueSession.connection.ttl(key)
+    private func makeKeyWorkspace(for session: KeyValueSession) -> KeyValueWorkspace {
+        KeyValueWorkspace(browser: makeKeyBrowser(for: session), channels: KeyChannelAccess(
+            open: { try await session.connection.openChannel(database: $0, timeLimit: $1) },
+            authorize: { await KeyValueWriteGate.authorize($0, on: session, presenter: QueryService.writePrompter) },
+            send: { try await KeyValueWriteGate.send($0, through: $1, of: session, authorization: $2) },
+            line: { session.live.line }
+        ))
+    }
+
+    private func makeKeyBrowser(for session: KeyValueSession) -> KeyBrowserModel {
+        let settings = KeyBrowserSettings(profileID: session.profileID, defaults: .standard)
+        return KeyBrowserModel(capabilities: session.capabilities, database: session.database, settings: settings, access: KeyValueAccess(
+            scan: { [weak self] pattern, cursor in
+                guard let self else { throw KeyValueViewModelError.noConnection }
+                return try await scanKeys(pattern: pattern, cursor: cursor)
+            },
+            page: { [weak self] key, next in
+                guard let self else { throw KeyValueViewModelError.noConnection }
+                return try await keyValuePage(key, after: next)
+            },
+            ttl: { key in try await session.live.sending(isWrite: false) { try await $0.ttl(key) } },
+            memory: { keys in
+                try await session.live.sending(isWrite: false) { try await $0.memoryUsage(of: keys) }
+            },
+            write: { [weak self] change in
+                guard let self else { throw KeyValueViewModelError.noConnection }
+                try await runKeyValueWrite(change, presenter: QueryService.writePrompter)
+            },
+            selectDatabase: { [weak self] index in await self?.selectKeyValueDatabase(index) }
+        ))
     }
 
     /// Switches the active numbered database (Redis/Valkey: 0–15) without
@@ -3623,35 +6307,64 @@ public final class WorkspaceViewModel {
     /// entirely different on success.
     public func selectKeyValueDatabase(_ index: Int) async -> String? {
         guard let keyValueSession else { return L("No connection") }
+        openKeyValueSwitches += 1
+        defer {
+            openKeyValueSwitches -= 1
+            finishedKeyValueSwitches += 1
+        }
         do {
-            try await keyValueSession.connection.selectDatabase(index)
+            try await keyValueSession.selectDatabase(index)
+            keyValueDatabase = index
             return nil
         } catch {
-            return error.localizedDescription
+            return KeyValueWriteGate.message(for: error)
         }
     }
 
-    /// Every write is previewed as a literal command string before this is
-    /// ever called (N1, mirrors `applyDataSourceWriteOutcome`) — the caller
-    /// owns confirmation, this just runs it.
-    public func writeKeyValue(_ change: KeyValueChangeSet) async -> String? {
-        guard let keyValueSession else { return L("No connection") }
+    /// `runKeyValueWrite` with an error message, also when the confirmation
+    /// was declined, and nil on success.
+    public func writeKeyValue(
+        _ change: KeyValueChangeSet, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         do {
-            try await keyValueSession.connection.write(change)
+            try await runKeyValueWrite(change, presenter: presenter)
             return nil
         } catch {
-            return error.localizedDescription
+            return KeyValueWriteGate.message(for: error)
         }
     }
+
+    /// The one path a key-value write takes: `KeyValueWriteGate` asks
+    /// before it where the protection policy says so, so no view confirms a
+    /// write by itself.
+    private func runKeyValueWrite(_ change: KeyValueChangeSet, presenter: (any WritePrompter)?) async throws {
+        guard let keyValueSession else { throw KeyValueViewModelError.noConnection }
+        let finished = finishedKeyValueSwitches
+        let database = keyValueSession.capabilities.numberedDatabases ? keyValueDatabase : nil
+        try await KeyValueWriteGate.run(change, in: database, on: keyValueSession, presenter: presenter) {
+            openKeyValueSwitches == 0 && finishedKeyValueSwitches == finished
+        }
+    }
+
+    /// Switches of the numbered database under way and done. A write is made
+    /// for a key on screen, and the same name can stand for another key in
+    /// the database chosen while the write waits for its approval.
+    @ObservationIgnored private var openKeyValueSwitches = 0
+    @ObservationIgnored private var finishedKeyValueSwitches = 0
 
     /// Re-lists collections for the active NoSQL/vector session (mirrors
     /// `refreshObjects()`).
     public func refreshCollections() async throws {
         guard let dataSourceSession else { return }
-        collections = try await dataSourceSession.connection.listCollections()
+        let listed = try await dataSourceSession.live.sending(isWrite: false) {
+            try await $0.listCollections()
+        }
+        guard self.dataSourceSession?.id == dataSourceSession.id else { return }
+        noteDatabase(listed: nil, isEmpty: listed.isEmpty)
+        collections = listed
     }
 
-    // MARK: - NoSQL/vector: tabs (design decision #6)
+    // MARK: - NoSQL/vector: tabs
 
     /// Open (or focus) a collection tab — the `CollectionRef` sibling of
     /// `select(_:)`.
@@ -3664,36 +6377,14 @@ public final class WorkspaceViewModel {
             activeTabID = tabID
             return
         }
-        let state = CollectionTabState(ref: ref, kind: dataSourceSession.kind, connection: dataSourceSession.connection)
+        let state = CollectionTabState(ref: ref, session: dataSourceSession)
         state.run()
         tabs.append(.collection(state))
         activeTabID = tabID
     }
 
-    /// Opens a Mongo shell tab pre-seeded with a starter query for `ref`
-    /// (Double-clicking a table opens `SELECT * FROM t LIMIT 1000` in a
-    /// SQL tab — this is the Mongo-shell equivalent).
-    /// Re-focuses the existing tab for the same collection instead of duplicating it.
-    private func openMongoShellTab(for ref: CollectionRef, session: DataSourceSession) {
-        let existing = tabs.compactMap { tab -> MongoShellTabState? in
-            guard case .mongoShell(let state) = tab, state.sourceCollectionName == ref.name else { return nil }
-            return state
-        }.first
-        if let existing {
-            activeTabID = "mongoShell:\(existing.id.uuidString)"
-            return
-        }
-        let state = MongoShellTabState(title: ref.name, text: "db.\(ref.name).find({}).limit(50);")
-        state.sourceCollectionName = ref.name
-        tabs.append(.mongoShell(state))
-        activeTabID = "mongoShell:\(state.id.uuidString)"
-        state.run(session: session, applyWrite: { [weak self] change in
-            await self?.applyDataSourceWriteOutcome(change) ?? .cancelled
-        })
-    }
-
-    /// Blank Mongo shell tab ("New Query" for Mongo), mirroring
-    /// `newEditorTab()`. Doesn't auto-run — a blank tab has nothing to execute.
+    /// Opens a Mongo shell tab with `text`, which runs only when the user runs
+    /// it, mirroring `newEditorTab()`.
     public func newMongoShellTab(text: String = "", title: String? = nil) {
         let state = MongoShellTabState(title: title ?? L("Untitled"), text: text)
         state.pendingFocus = true
@@ -3702,21 +6393,26 @@ public final class WorkspaceViewModel {
         logWorkspaceAction("tab_opened", description: "Opened Mongo shell tab \"\(state.title)\"")
     }
 
- /// Contextual "New Query" (item 2): SQL when
-    /// connected to a relational session, Mongo shell when connected to a Mongo
-    /// data source, the JSON query surface for Qdrant/Elasticsearch (kept off
-    /// a shell language — see this plan's Global Constraints), and a no-op
-    /// when nothing is connected.
+    /// Contextual "New Query": SQL when connected to a relational session,
+    /// Mongo shell when connected to a Mongo data source, the JSON query
+    /// surface for Qdrant/Elasticsearch (they get no shell language), and a
+    /// no-op when nothing is connected.
     public func newQueryTab() {
         if session != nil {
             newEditorTab()
         } else {
-            switch dataSourceSession?.kind {
-            case .document: newMongoShellTab()
-            case .vector: newQdrantQueryTab()
-            case .search: newElasticsearchQueryTab()
-            case nil: break
-            }
+            newQueryTab(text: "", title: nil)
+        }
+    }
+
+    /// A query tab of the connected store with `text`, which runs only when
+    /// the user runs it.
+    func newQueryTab(text: String, title: String?) {
+        switch dataSourceSession?.kind {
+        case .document: newMongoShellTab(text: text, title: title)
+        case .vector: newQdrantQueryTab(rawJSON: text, title: title)
+        case .search: newElasticsearchQueryTab(rawJSON: text, title: title)
+        case nil: break
         }
     }
 
@@ -3746,11 +6442,28 @@ public final class WorkspaceViewModel {
         logWorkspaceAction("tab_opened", description: "Opened Elasticsearch query tab \"\(state.title)\"")
     }
 
+    /// Whether the connection sends requests to the item API of DynamoDB.
+    var hasItemAPI: Bool { session?.connection is any DynamoDBItemRequesting }
+
+    var itemTables: [String] { objects.filter { $0.kind == .table }.map(\.name) }
+
+    /// A tab for a Query, a Scan or a write of one item, on `table` or with
+    /// `json`. Nothing is sent before Run.
+    func newDynamoDBQueryTab(table: String = "", json: String? = nil) {
+        let state = DynamoDBQueryTabState(table: table, json: json)
+        state.pendingFocus = json != nil
+        let tab = WorkspaceTab.dynamoDBQuery(state)
+        tabs.append(tab)
+        activeTabID = tab.id
+        logWorkspaceAction("tab_opened", description: "Opened DynamoDB query tab \"\(state.title)\"")
+    }
+
  /// Open a query-history entry into a *runnable* surface for the current
     /// connection — mirroring `newQueryTab()`. History always opened a SQL editor
     /// tab, which can't execute against a Mongo/Qdrant/Elasticsearch data source
     /// (no SQL session), so re-running past queries silently failed there.
-    /// - SQL session: a SQL editor tab.
+    /// - SQL session: a SQL editor tab, and for a request to the item API of
+    ///   DynamoDB a tab that can send it.
     /// - Mongo (`.document`): a Mongo shell tab (the entry is the verbatim script).
  /// Qdrant (`.vector`): the entry is the canonical query JSON
     ///   → a Qdrant query tab. Legacy entries were readable descriptions, not JSON;
@@ -3759,6 +6472,10 @@ public final class WorkspaceViewModel {
  /// → an Elasticsearch query tab.
     public func openQueryFromHistory(_ sql: String) {
         if session != nil {
+            if hasItemAPI, (try? DynamoDBItemRequest(text: sql)) != nil {
+                newDynamoDBQueryTab(json: sql)
+                return
+            }
             newEditorTab(text: sql)
             return
         }
@@ -3772,7 +6489,9 @@ public final class WorkspaceViewModel {
                 openCollection(ref) // legacy description-style history entry
             }
         case .search:
-            if let query = try? ElasticsearchQueryScript.parse(sql) {
+            if ESQL.startsLikeQuery(sql) {
+                newElasticsearchQueryTab(rawJSON: sql, title: ESQL(sql).indexNames.first)
+            } else if let query = try? ElasticsearchQueryScript.parse(sql) {
                 newElasticsearchQueryTab(rawJSON: sql, title: query.index)
             } else if let ref = collections.first(where: { sql.contains($0.name) }) {
                 openCollection(ref) // legacy description-style history entry
@@ -3784,15 +6503,20 @@ public final class WorkspaceViewModel {
 
     // MARK: - NoSQL/vector: create collection
 
- /// Explicit collection/point-set creation
-    /// called directly from `NewCollectionSheet`'s submit action, NOT through
-    /// `applyDataSourceWrite`: creating a collection is schema-ish, not a
-    /// destructive data change, so it skips `DataSourceDangerGuard`/the write
-    /// confirmer. Returns an error message on failure, nil on success.
-    public func createCollection(_ ref: CollectionRef, options: BerryDocument) async -> String? {
+    /// Creates a collection or point set, asking once on a production
+    /// connection: it changes the schema there like any other write. Returns
+    /// an error message, also when the confirmation was declined, and nil on
+    /// success.
+    public func createCollection(
+        _ ref: CollectionRef, options: BerryDocument, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         guard let dataSourceSession else { return L("No connection") }
+        if let error = await DataSourceWriteGate.applyCreateCollection(
+            ref, options: options, on: dataSourceSession, presenter: presenter
+        ) {
+            return error
+        }
         do {
-            try await dataSourceSession.connection.createCollection(ref, options: options)
             try await refreshCollections()
             return nil
         } catch {
@@ -3800,41 +6524,52 @@ public final class WorkspaceViewModel {
         }
     }
 
-    // MARK: - NoSQL/vector: write funnel (design decision #8)
+    // MARK: - NoSQL/vector: write funnel
 
-    /// The single call site every `DataSourceChangeSet` write goes through
-    /// (N1 sibling — SQL's equivalent funnel is `QueryService`, which has no
- /// direct analogue for `DataSourceConnection.write`): classify →
-    /// render the native-command preview → confirm → apply. Returns an error
-    /// message on failure, nil on success OR user cancel.
+    /// The path every `DataSourceChangeSet` write of the workspace takes,
+    /// the counterpart of `QueryService` for SQL: `DataSourceWriteGate`
+    /// classifies the changes, asks once for all of them where the
+    /// protection policy says so, and applies them in order. Returns an
+    /// error message on failure, nil on success or when the confirmation was
+    /// declined.
     @discardableResult
-    public func applyDataSourceWrite(_ change: DataSourceChangeSet) async -> String? {
-        switch await applyDataSourceWriteOutcome(change) {
-        case .succeeded:
-            refreshSchema()
-            return nil
-        case .cancelled:
-            return nil
-        case .failed(let message):
-            return message
-        }
+    public func applyDataSourceWrite(
+        _ change: DataSourceChangeSet, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        await applyDataSourceWrite([change], presenter: presenter)
     }
 
-    /// Same danger-gated write path as `applyDataSourceWrite`, but distinguishes
-    /// a user cancel from a real success — used by `MongoShellTabState`'s write
-    /// loop so it can stop and report accurately instead of silently counting a
-    /// cancelled write as succeeded.
-    public func applyDataSourceWriteOutcome(_ change: DataSourceChangeSet) async -> DataSourceWriteOutcome {
-        guard let dataSourceSession else { return .failed(L("No connection")) }
-        let level = DataSourceDangerGuard.classify(change)
-        let preview = DataSourceCommandPreview.render(change, kind: dataSourceSession.kind)
-        guard await Self.dataSourceWriteConfirmer.confirm(level, preview: preview) else { return .cancelled }
-        do {
-            _ = try await dataSourceSession.connection.write(change)
-            return .succeeded
-        } catch {
-            return .failed(error.localizedDescription)
+    /// `applyDataSourceWrite` for several changes approved together, such
+    /// as the rows selected for deletion in a grid.
+    @discardableResult
+    public func applyDataSourceWrite(
+        _ changes: [DataSourceChangeSet], presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        let batch = await applyCollectionWrites(changes, presenter: presenter)
+        if case .failed(let message) = batch.outcome { return message }
+        return nil
+    }
+
+    /// `applyDataSourceWrites` followed by a refresh of the sidebar, for a
+    /// tab that shows the documents of one collection.
+    func applyCollectionWrites(
+        _ changes: [DataSourceChangeSet], presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> DataSourceBatchOutcome {
+        let batch = await applyDataSourceWrites(changes, presenter: presenter)
+        if batch.succeeded > 0 { refreshSchema() }
+        return batch
+    }
+
+    /// One approval for all of `changes`, then each in order until one
+    /// fails. The outcome tells a declined confirmation from a success and
+    /// counts the changes that ran, so a shell reports a batch as it went.
+    public func applyDataSourceWrites(
+        _ changes: [DataSourceChangeSet], presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> DataSourceBatchOutcome {
+        guard let dataSourceSession else {
+            return DataSourceBatchOutcome(succeeded: 0, outcome: .failed(L("No connection")))
         }
+        return await DataSourceWriteGate.apply(changes, on: dataSourceSession, presenter: presenter)
     }
 
     public func dropSelectedObjects() {
@@ -3842,28 +6577,45 @@ public final class WorkspaceViewModel {
             let names = collections.filter { selectedObjectIDs.contains($0.id) }.map(\.name)
             guard !names.isEmpty else { return }
             Task {
-                for name in names {
-                    if let error = await applyDataSourceWrite(.dropCollection(collection: name)) {
-                        quickActionError = error
-                        return
-                    }
-                }
+                // One approval for the selection, as the SQL branch asks
+                // for its statements.
+                let batch = await applyDataSourceWrites(names.map { .dropCollection(collection: $0) })
+                if batch.succeeded > 0 { refreshSchema() }
+                if case .failed(let message) = batch.outcome { quickActionError = message }
             }
         } else if session != nil {
             let selected = objects.filter { selectedObjectIDs.contains($0.id) }
             guard !selected.isEmpty else { return }
-            let statements = selected.map { obj -> String in
-                switch obj.kind {
-                case .table: return "DROP TABLE IF EXISTS \(obj.name);"
-                case .view: return "DROP VIEW IF EXISTS \(obj.name);"
-                case .function: return "DROP FUNCTION IF EXISTS \(obj.name);"
-                case .procedure: return "DROP PROCEDURE IF EXISTS \(obj.name);"
-                case .trigger: return "DROP TRIGGER IF EXISTS \(obj.name);"
-                case .index: return "DROP INDEX IF EXISTS \(obj.name);"
-                }
-            }
-            runDestructiveStatements(statements)
+            dropObjects(selected)
         }
+    }
+
+    /// Whether the session's dialect has a statement that drops exactly
+    /// `object`.
+    func canDrop(_ object: SchemaObject) -> Bool {
+        guard let session else { return false }
+        return session.dialect.dropObjectSQL(
+            kind: object.kind, ref: object.ref
+        ) != nil
+    }
+
+    /// Drops `objects` with the session's dialect after one approval for all
+    /// of them. What could not be dropped, and why, goes to
+    /// `quickActionError`.
+    public func dropObjects(_ objects: [SchemaObject], presenter: (any WritePrompter)? = QueryService.writePrompter) {
+        guard let session, !objects.isEmpty else { return }
+        Task {
+            if let message = await DestructiveStatementRunner.drop(objects, on: session, presenter: presenter) {
+                quickActionError = message
+            }
+            refreshSchema(harvestReason: .ownDDL)
+        }
+    }
+
+    /// Empties `object`, a table of the sidebar, after approval.
+    func truncate(_ object: SchemaObject) {
+        guard let session else { return }
+        runDestructiveStatements([session.dialect.truncateSQL(object.ref)], in: object.catalog)
     }
 
     /// Runs a fixed, non-editable Truncate/Drop statement directly from a
@@ -3876,10 +6628,13 @@ public final class WorkspaceViewModel {
     /// one alert per object. The actual work is `DestructiveStatementRunner`
     /// (below) — a free function over an explicit `Session`, not `self`, so
     /// it's testable without a `WorkspaceViewModel` (see its doc comment).
-    public func runDestructiveStatements(_ statements: [String], onCompleted: (() -> Void)? = nil) {
+    /// `database` is the one the statements' objects were listed in.
+    public func runDestructiveStatements(
+        _ statements: [String], in database: String? = nil, onCompleted: (() -> Void)? = nil
+    ) {
         guard let session, !statements.isEmpty else { return }
         Task {
-            if let error = await DestructiveStatementRunner.run(statements, on: session) {
+            if let error = await DestructiveStatementRunner.run(statements, on: session.requiring(database: database)) {
                 quickActionError = error
             }
             refreshSchema(harvestReason: .ownDDL)
@@ -3892,51 +6647,112 @@ public final class WorkspaceViewModel {
 /// function over an explicit `Session` (not `self.session`) so it's testable
 /// against a bare `Session` without constructing a `WorkspaceViewModel`.
 enum DestructiveStatementRunner {
+    /// Drops `objects` after one approval for all of them. Returns what the
+    /// user has to know: the error that stopped the run, the objects left
+    /// alone because no statement names exactly them, or both. Nil when
+    /// every object was dropped, and when the approval was declined or the
+    /// run was cancelled before anything stayed dropped.
+    static func drop(
+        _ objects: [SchemaObject], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        // The sidebar lists one database at a time.
+        let database = objects.first?.catalog
+        if let database, let other = objects.first(where: { $0.catalog != database }) {
+            return DriverError.databaseChanged(expected: database, current: other.catalog).localizedDescription
+        }
+        let session = session.requiring(database: database)
+        let plan = DropPlan(dropping: objects, dialect: session.dialect)
+        guard !plan.statements.isEmpty else { return plan.unavailableMessage }
+        switch await outcome(of: plan.statements, on: session, presenter: presenter) {
+        case .cancelled: return nil
+        case .succeeded: return plan.unavailableMessage
+        case .failed(let error): return [error, plan.unavailableMessage].compactMap { $0 }.joined(separator: "\n\n")
+        }
+    }
+
     /// Returns an error message on failure, nil on success OR user cancel
     /// (same "can't distinguish, and doesn't need to" shape as
     /// `WorkspaceViewModel.applyDataSourceWrite`).
-    static func run(_ statements: [String], on session: Session) async -> String? {
-        var preconfirmed = false
-        if statements.count > 1, QueryService.confirmsDataDeletion, !session.isProduction {
-            let destructive = statements.filter {
-                if case .confirm(let reason) = DangerGuard.classify($0, isProduction: false),
-                   reason.isSoftDataDeletion { return true }
-                return false
-            }
-            if !destructive.isEmpty {
-                let approved = await QueryService.dangerConfirmer?.confirm(
-                    .confirm(.deleteBatch(count: destructive.count)),
-                    sql: destructive.prefix(5).joined(separator: "\n")
-                        + (destructive.count > 5 ? "\n…" : "")
-                ) ?? true
-                guard approved else { return nil }
-                preconfirmed = true
-            }
-        }
-        for statement in statements {
-            do {
-                for try await _ in QueryService.execute(statement, on: session, dangerPreconfirmed: preconfirmed) {}
-            } catch let error as DriverError {
-                if case .cancelled = error { return nil }
-                return error.localizedDescription
-            } catch {
-                return error.localizedDescription
-            }
-        }
+    static func run(
+        _ statements: [String], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        if case .failed(let error) = await outcome(of: statements, on: session, presenter: presenter) { return error }
         return nil
+    }
+
+    private static func outcome(
+        of statements: [String], on session: Session, presenter: (any WritePrompter)?
+    ) async -> DataSourceWriteOutcome {
+        do {
+            try await TransactionScope.checkDrops(statements, on: session)
+            // A temporary table can hide the one with the same name, and is
+            // gone with its connection.
+            let connection = session.tieRun()
+            defer { connection.end() }
+            // One approval for the whole batch, as `EditorDocument` asks for a run.
+            guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else {
+                return .cancelled
+            }
+            defer { authorization.finish() }
+            try connection.requirePresent()
+            try await TransactionScope.runDrops(statements, on: session, authorization: authorization)
+            return .succeeded
+        } catch DriverError.cancelled {
+            return .cancelled
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            return .failed(writeFailureMessage(error))
+        }
     }
 }
 
-/// Distinguishes a user-cancelled confirmation from a real success —
-/// `String?` can't do this cleanly since both cases return `nil`. Only
-/// `MongoShellTabState`'s `bulkWrite` loop needs this distinction, to avoid
-/// miscounting a cancelled write as succeeded when tallying a batch.
-public enum DataSourceWriteOutcome: Sendable {
+/// Tells a declined confirmation from a success, which a `String?` cannot:
+/// both would be nil. The shells need it to report a batch without counting
+/// a declined write as done.
+public enum DataSourceWriteOutcome: Sendable, Equatable {
     case succeeded
     case cancelled
     case failed(String)
 }
 
+/// How a batch of writes approved together ended: how many ran, and why it
+/// stopped when not all did.
+public struct DataSourceBatchOutcome: Sendable, Equatable {
+    public let succeeded: Int
+    /// The documents the changes matched. A change can succeed and match
+    /// none, when another client changed or deleted the document first.
+    public let affected: Int
+    public let outcome: DataSourceWriteOutcome
+    /// Why it failed: not because of the change.
+    let isConnectionLost: Bool
+    /// The change was sent and never answered. Through an SSH tunnel the
+    /// connection comes back by itself, so `isConnectionLost` is false there.
+    var isUnanswered = false
+
+    public init(succeeded: Int, affected: Int = 0, outcome: DataSourceWriteOutcome, isConnectionLost: Bool = false) {
+        self.succeeded = succeeded
+        self.affected = affected
+        self.outcome = outcome
+        self.isConnectionLost = isConnectionLost
+    }
+}
+
 extension Notification.Name {
     public static let berryDBOpenSQLFile = Notification.Name("BerryDBOpenSQLFile")
+}
+
+/// How far a run of schema statements is and what it left behind, for the
+/// sheet that shows them.
+@MainActor
+@Observable
+private final class SchemaRunOutcome {
+    /// Statements are applied although the run failed, or may be.
+    var isPartial = false
+    /// What became of the rest. Nil for a designer whose table no plan has.
+    var note: String?
+    /// The statements carry out what the diagrams hold.
+    var isPlanned = false
+    /// The position of the statement that runs, where that is reported.
+    var step: Int?
 }

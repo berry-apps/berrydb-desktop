@@ -7,16 +7,54 @@ final class LibSQLStubURLProtocol: URLProtocol, @unchecked Sendable {
     private static let chunkSize = 256
     private static let handlers = OSAllocatedUnfairLock<[String: Handler]>(initialState: [:])
     private static let loadedBytesByHost = OSAllocatedUnfairLock<[String: Int]>(initialState: [:])
+    private static let hostsAnsweringConditionProbe = OSAllocatedUnfairLock<Set<String>>(initialState: [])
 
-    static func register(host: String, handler: @escaping Handler) {
+    /// - Parameter answersAutocommitConditionProbe: answer the pipeline that
+    ///   `LibSQLDriver.connect` sends to learn whether the server accepts the
+    ///   `is_autocommit` batch condition as a Hrana 3 server does, without
+    ///   calling `handler`. Pass false to script that pipeline in `handler`.
+    static func register(host: String, answersAutocommitConditionProbe: Bool = true, handler: @escaping Handler) {
         handlers.withLock { $0[host] = handler }
         loadedBytesByHost.withLock { $0[host] = 0 }
+        hostsAnsweringConditionProbe.withLock { hosts in
+            if answersAutocommitConditionProbe {
+                hosts.insert(host)
+            } else {
+                hosts.remove(host)
+            }
+        }
     }
 
     static func unregister(host: String) {
-        handlers.withLock { $0.removeValue(forKey: host) }
-        loadedBytesByHost.withLock { $0.removeValue(forKey: host) }
+        handlers.withLock { _ = $0.removeValue(forKey: host) }
+        loadedBytesByHost.withLock { _ = $0.removeValue(forKey: host) }
+        hostsAnsweringConditionProbe.withLock { _ = $0.remove(host) }
     }
+
+    /// The connect-time probe: one batch step under `is_autocommit`, then
+    /// `close`.
+    static func isAutocommitConditionProbe(_ body: Data?) -> Bool {
+        guard let body,
+              let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let requests = json["requests"] as? [[String: Any]],
+              requests.count == 2,
+              requests[1]["type"] as? String == "close",
+              let batch = requests[0]["batch"] as? [String: Any],
+              let steps = batch["steps"] as? [[String: Any]],
+              steps.count == 1,
+              let condition = steps[0]["condition"] as? [String: Any]
+        else { return false }
+        return condition["type"] as? String == "is_autocommit"
+    }
+
+    /// What sqld answers to the probe on a fresh stream, where the
+    /// connection is in autocommit and the step runs.
+    static let autocommitConditionProbeAnswer = Data("""
+    {"baton":null,"base_url":null,"results":[\
+    {"type":"ok","response":{"type":"batch","result":{"step_results":[\
+    {"cols":[],"rows":[],"affected_row_count":0,"last_insert_rowid":null}],"step_errors":[null]}}},\
+    {"type":"ok","response":{"type":"close"}}]}
+    """.utf8)
 
     static func resetLoadedBytes(host: String) {
         loadedBytesByHost.withLock { $0[host] = 0 }
@@ -53,8 +91,18 @@ final class LibSQLStubURLProtocol: URLProtocol, @unchecked Sendable {
 
         let currentRequest = request
         let body = Self.readBody(from: currentRequest)
+        let answersProbe = Self.hostsAnsweringConditionProbe.withLock { $0.contains(host) }
+            && Self.isAutocommitConditionProbe(body)
         DispatchQueue.global().async { [weak self] in
             guard let self else { return }
+            if answersProbe, let url = currentRequest.url,
+               let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil) {
+                guard !self.cancelled.withLock({ $0 }) else { return }
+                self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                self.client?.urlProtocol(self, didLoad: Self.autocommitConditionProbeAnswer)
+                self.client?.urlProtocolDidFinishLoading(self)
+                return
+            }
             do {
                 let (response, data) = try handler(currentRequest, body)
                 guard !self.cancelled.withLock({ $0 }) else { return }

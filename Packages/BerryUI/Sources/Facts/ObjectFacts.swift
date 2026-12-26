@@ -1,0 +1,133 @@
+import BerryAI
+import BerryDriverKit
+import Foundation
+
+extension TabFacts {
+    /// What a table, view, routine or trigger is, and its definition. The
+    /// source of a function or procedure is left out, as `get_schema` leaves
+    /// it out.
+    init(_ tab: ObjectTabState, _ reader: TabReader) {
+        let object = tab.object, detail = tab.detail.value
+        let known = (detail?.columns ?? []).map(\.name)
+        let shown = tab.section == .overview ? "overview" : "definition"
+        var lines = ["The details of the \(object.kind.rawValue) \(Self.name(object.database, object.name)). The \(shown) is on the screen."]
+        if tab.isGone { lines.append("The database does not list it any more: it was dropped or renamed. What is given was read before.") }
+        if tab.isReading { lines.append("It is being read now.") }
+        if tab.waiting != nil {
+            lines.append("A transaction of the user is open, so it is not read again by itself. What is given may be from before a change.")
+        } else if let isIncluded = tab.includesOpenChanges {
+            lines.append("The \(shown) was read \(isIncluded ? "with" : "without") the changes of the open transaction.")
+        }
+        if let failure = tab.failure {
+            lines.append("The last reading failed: \(reader.error(failure.message, code: failure.code, knowing: known))")
+        }
+        // Each part is read on its own, so each has its own time.
+        let times: [(String, Date?)] = [
+            ("Columns and indexes", tab.detail.readAt), ("Foreign keys", tab.keys.readAt), ("Definition", tab.definition.readAt),
+        ]
+        for case (let part, let readAt?) in times { lines.append("\(part) read \(Self.time(readAt)).") }
+        if tab.driver == .dynamodb {
+            lines.append("The columns are only the attributes of keys and indexes. DynamoDB describes no others.")
+        }
+        if tab.hasOverview { lines += Self.numbers(of: tab, reader) }
+
+        var entries: [Entry] = []
+        switch object.kind {
+        case .function, .procedure: lines.append("The source of a function or procedure is not given.")
+        case .table, .view, .trigger, .index:
+            if let text = tab.definition.value, !text.isEmpty {
+                entries.append(Entry(.text, "definition") {
+                    "Definition: \(reader.own(QueryToolExecutor.withoutAccounts(text), knowing: known, limit: 12_000))"
+                })
+            }
+        }
+        for column in detail?.columns ?? [] {
+            entries.append(Entry(.column, column.name) {
+                var words = ["Column \(Self.name(column.name)) \(Self.typeName(column.declaredType))"]
+                if column.isPrimaryKey { words.append("primary key") }
+                if !column.isNullable { words.append("not null") }
+                if let value = column.defaultValue { words.append("default \(reader.own(value, knowing: known))") }
+                return words.joined(separator: ", ")
+            })
+        }
+        for index in detail?.indexes ?? [] {
+            entries.append(Entry(.index, index.name) {
+                "Index \(Self.name(index.name)) on (\(Self.names(index.columns)))" + (index.isUnique ? ", unique" : "")
+            })
+        }
+        if let keys = tab.keys.value {
+            // A key of the table to itself is in both lists.
+            let others = keys.incoming.filter { $0.source != $0.target }
+            entries += (keys.outgoing + others).map { Self.key($0) }
+        }
+        self.init(lines, entries)
+    }
+
+    private static func numbers(of tab: ObjectTabState, _ reader: TabReader) -> [String] {
+        guard let stats = tab.stats.value else { return ["The number of rows is not known: it was not counted or could not be read."] }
+        var lines: [String] = []
+        if let readAt = tab.stats.readAt { lines.append("The numbers were read \(time(readAt)).") }
+        if let partitions = stats.partitionCount {
+            lines.append("The table is partitioned. Rows and size are those of its \(partitions) partitions together.")
+        }
+        if let rows = stats.estimatedRowCount {
+            lines.append("Rows: \(rows), " + (ObjectText.countsRows(tab.driver) ? "counted." : "an estimate of the database."))
+        }
+        if let size = stats.sizeBytes { lines.append("Size: \(size) bytes.") }
+        if let engine = stats.engine { lines.append("Engine: \(engine).") }
+        // That of a table on another server can say where the server is.
+        let isRemote = QueryToolExecutor.remoteEngines.contains(stats.engine?.uppercased() ?? "")
+        if !isRemote, let comment = ObjectText.comment(of: tab.object, on: tab.driver, stats) { lines.append("Comment: \(reader.words(comment))") }
+        return lines
+    }
+
+    private static func key(_ key: ForeignKeyConstraint) -> Entry {
+        let source = name(key.source.database, key.source.name)
+        let target = key.isTargetKnown ? name(key.target.database, key.target.name) : "a table this account may not see"
+        let columns = names(key.pairs.map(\.column))
+        return Entry(.key, key.name ?? source) { "Foreign key of \(source) (\(columns)) to \(target)" }
+    }
+
+    /// What a chart is drawn from. The names of its groups and the numbers on
+    /// its axes are values of rows, so its points are left out.
+    init(_ tab: ChartTabState, _ reader: TabReader) {
+        let source = tab.source, model = tab.model, columns = model.columns
+        let statements = reader.statements(knowing: [])
+        let given = reader.keepsOwnText ? reader.own(source.statement) : statements.masked(source.statement)
+        func column(_ index: Int) -> String {
+            guard columns.indices.contains(index) else { return "a column that is gone" }
+            return Self.name(reader.label(columns[index], knowing: [], statements, of: source.statement, given: given))
+        }
+        var lines = ["A \(model.drawn.kind.rawValue) chart of \(Kind.row.count(source.rowCount)) of a query result."]
+        if let readAt = source.readAt {
+            lines.append("The rows were read \(Self.time(readAt)).")
+        } else {
+            lines.append("When the rows were read is not known.")
+        }
+        if source.isCutOff { lines.append("The query may have more rows, which are not in the chart.") }
+        lines.append("Beginning of the statement: \(Self.cut(given, to: 4_000))")
+        if model.drawn.kind == .histogram {
+            lines.append("It counts the values of \(column(model.drawn.y)).")
+        } else {
+            let combined = model.drawn.combine == .none ? "every row by itself" : "the \(model.drawn.combine.rawValue) of the rows with one X value"
+            lines.append("X: \(column(model.drawn.x)). Y: \(column(model.drawn.y)), \(combined).")
+        }
+        if let split = model.drawn.split { lines.append("Split by \(column(split)).") }
+        if let newer = tab.newerResult { lines.append(Self.words(for: tab.offer(of: newer))) }
+        if let chart = model.chart {
+            lines.append("Points: \(chart.points.count). Rows without a value, left out: \(chart.rowsLeftOut).")
+            lines.append("What the points show is not given. The query tab has the rows.")
+        } else {
+            lines.append("It is not drawn yet.")
+        }
+        self.init(lines)
+    }
+
+    private static func words(for offer: ChartOffer) -> String {
+        switch offer {
+        case .changed: "The rows of this result have changed since. The chart does not show that."
+        case .runAgain: "The query was run again since. The chart does not show the newer rows."
+        case .otherStatement: "The query tab has the result of another statement now, which the chart does not show."
+        }
+    }
+}

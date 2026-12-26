@@ -412,6 +412,120 @@ struct GraphReaderTests {
         #expect(last.nextSince == nil)
     }
 
+    /// The schema history shows one change at a time: its pages end with the
+    /// change, where the feed runs on into the next one.
+    @Test func thePagesOfOneChangeEndWithIt() throws {
+        let reader = GraphReader(store: try storeWithHistory())
+        let marks = try reader.changeMarks(profileID: profile)
+        try #require(marks.count == 3)
+        let first = try #require(marks[2].id)
+        let second = try #require(marks[1].id)
+
+        let page = try reader.changes(profileID: profile, of: first, from: nil, limit: 3)
+        #expect(page.entries.map(\.name) == ["customers", "orders", "recent_orders"])
+        let rest = try reader.changes(profileID: profile, of: first, from: page.nextSince, limit: 3)
+        #expect(rest.entries.map(\.kind) == [.relationAdded])
+        #expect(rest.nextSince == nil)
+
+        let changed = try reader.changes(profileID: profile, of: second, from: nil, limit: 50)
+        #expect(changed.entries.map(\.kind) == [.changed])
+        #expect(changed.entries.first?.diff?.columnsAdded == ["note"])
+        #expect(changed.nextSince == nil)
+        #expect(throws: GraphReader.InvalidChangeCursor.self) {
+            try reader.changes(profileID: profile, of: second, from: page.nextSince, limit: 3)
+        }
+        #expect(try reader.changes(profileID: profile, of: 9_999, from: nil, limit: 3).entries.isEmpty)
+    }
+
+    /// One table's or view's part of the history: the changes that touched
+    /// it, counted for it alone, and its entries in each.
+    @Test func theHistoryOfOneObjectLeavesTheOthersOut() throws {
+        let reader = GraphReader(store: try storeWithHistory())
+        let ids = try reader.changeMarks(profileID: profile).compactMap(\.id)
+        try #require(ids.count == 3)
+        func marks(_ name: String, _ kind: String = "table", in database: String? = "shop") throws -> [SchemaChangeRecord] {
+            try reader.changeMarks(profileID: profile, of: SchemaObjectKey(database: database, name: name, kind: kind))
+        }
+        func counts(_ marks: [SchemaChangeRecord]) -> [[Int]] {
+            marks.map { [$0.added, $0.changed, $0.removed, $0.relationsAdded, $0.relationsRemoved] }
+        }
+
+        #expect(try marks("orders").map(\.id) == ids)
+        #expect(try counts(marks("orders")) == [[0, 0, 0, 0, 1], [0, 1, 0, 0, 0], [1, 0, 0, 1, 0]])
+        // A key belongs to the table that holds it, not to the one it leads to.
+        #expect(try counts(marks("customers")) == [[1, 0, 0, 0, 0]])
+        #expect(try counts(marks("recent_orders", "view")) == [[0, 0, 1, 0, 0], [1, 0, 0, 0, 0]])
+        #expect(try marks("recent_orders").isEmpty && marks("orders", in: nil).isEmpty && marks("orders", in: "archive").isEmpty)
+
+        let orders = SchemaObjectKey(database: "shop", name: "orders", kind: "table")
+        let first = try reader.changes(profileID: profile, of: ids[2], only: orders, from: nil, limit: 1)
+        #expect(first.entries.map(\.kind) == [.added])
+        let second = try reader.changes(profileID: profile, of: ids[2], only: orders, from: first.nextSince, limit: 1)
+        #expect(second.entries.map(\.kind) == [.relationAdded])
+        #expect(second.nextSince == nil)
+        let changed = try reader.changes(profileID: profile, of: ids[1], only: orders, from: nil, limit: 50)
+        #expect(changed.entries.first?.diff?.columnsAdded == ["note"])
+        // The last change removed the view, and the key that `orders` holds.
+        let removed = try reader.changes(profileID: profile, of: ids[0], only: orders, from: nil, limit: 50)
+        #expect(removed.entries.map(\.kind) == [.relationRemoved])
+        let customers = SchemaObjectKey(database: "shop", name: "customers", kind: "table")
+        #expect(try reader.changes(profileID: profile, of: ids[0], only: customers, from: nil, limit: 50).entries.isEmpty)
+        let view = SchemaObjectKey(database: "shop", name: "recent_orders", kind: "view")
+        #expect(try reader.changes(profileID: profile, of: ids[0], only: view, from: nil, limit: 50).entries.map(\.kind) == [.removed])
+        #expect(try reader.changes(profileID: profile, of: ids[1], only: view, from: nil, limit: 50).entries.isEmpty)
+    }
+
+    /// Also when a page starts between two of its keys, and when the entry
+    /// the page starts at is no longer kept.
+    @Test func tablesOfOneNameInTwoSchemasHaveAHistoryEach() throws {
+        let store = try BerryStore(path: ":memory:")
+        let schemas = ["archive", "shop"]
+        let relations = schemas.flatMap { schema in
+            ["a_id", "b_id", "c_id"].map {
+                SchemaListedRelation(srcDatabase: schema, srcName: "orders", srcColumn: $0,
+                                     dstDatabase: schema, dstName: "customers", dstColumn: "id", constraintName: nil)
+            }
+        }
+        _ = try store.applySchemaListing(profileID: profile, objects: schemas.flatMap { schema in
+            ["customers", "orders"].map { SchemaListedObject(database: schema, name: $0, kind: "table", fingerprint: nil) }
+        }, relations: relations, now: t1)
+        try store.updateSchemaGraphState(profileID: profile) { $0.lastCheckedAt = t1 }
+        let reader = GraphReader(store: store)
+        let change = try #require(try reader.changeMarks(profileID: profile).first?.id)
+
+        for schema in schemas {
+            let orders = SchemaObjectKey(database: schema, name: "orders", kind: "table")
+            var (entries, cursor): ([GraphReader.ChangeEntry], String?) = ([], nil)
+            repeat {
+                let page = try reader.changes(profileID: profile, of: change, only: orders, from: cursor, limit: 1)
+                #expect(page.entries.count == 1)
+                entries += page.entries
+                cursor = page.nextSince
+            } while cursor != nil
+            #expect(entries.map(\.kind) == [.added, .relationAdded, .relationAdded, .relationAdded])
+            #expect(entries.allSatisfy { $0.database == schema && $0.name == "orders" })
+        }
+
+        let shop = SchemaObjectKey(database: "shop", name: "orders", kind: "table")
+        let page = try reader.changes(profileID: profile, of: change, only: shop, from: nil, limit: 2)
+        let next = try #require(page.nextSince)
+        try store.write { try $0.execute(sql: "DELETE FROM schema_relation WHERE srcDatabase = 'shop' AND srcColumn = 'b_id'") }
+        let rest = try reader.changes(profileID: profile, of: change, only: shop, from: next, limit: 2)
+        #expect(rest.entries.map(\.relation) == ["shop.orders.c_id -> shop.customers.id"])
+    }
+
+    /// The names to choose from are those of the history, so a table that was
+    /// removed is among them.
+    @Test func removedObjectsAreAmongTheRecordedOnes() throws {
+        let reader = GraphReader(store: try storeWithHistory())
+        #expect(try reader.recordedObjects(profileID: profile) == [
+            SchemaObjectKey(database: "shop", name: "customers", kind: "table"),
+            SchemaObjectKey(database: "shop", name: "orders", kind: "table"),
+            SchemaObjectKey(database: "shop", name: "recent_orders", kind: "view"),
+        ])
+        #expect(try reader.recordedObjects(profileID: UUID()).isEmpty)
+    }
+
     /// A first pass records every object under one change; its entries come
     /// back a page at a time instead of in one response.
     @Test func aFirstHarvestIsPagedByEntries() throws {
@@ -493,6 +607,27 @@ struct GraphReaderTests {
         #expect(whole.nextSince == nil)
         #expect(pages.flatMap(\.entries) == whole.entries)
         #expect(whole.entries.map(\.name).suffix(1) == ["invoices"])
+    }
+
+    /// Between two instants, of the asked tables only, and never what the
+    /// first check found.
+    @Test func changesOfNamedTables() throws {
+        let store = try seeded()
+        try Self.seed(store, profileID: profile, objects: Self.objects, details: [Self.customers, Self.ordersWithNote], at: t2)
+        try store.updateSchemaGraphState(profileID: profile) { $0.lastCheckedAt = t3 }
+        let reader = GraphReader(store: store)
+        func names(_ tables: [(database: String?, name: String)], from: Date, through: Date) throws -> [String] {
+            let found = try reader.changes(profileID: profile, of: tables, from: from, through: through)
+            #expect(found.isWhole)
+            return found.entries.map { "\($0.name) \($0.kind.rawValue)" }
+        }
+        let early = Date(timeIntervalSince1970: 0)
+        #expect(try names([(nil, "ORDERS"), (nil, "customers")], from: early, through: t3) == ["orders changed"])
+        #expect(try names([("shop", "orders")], from: t1, through: t2) == ["orders changed"])
+        #expect(try names([("other", "orders")], from: t1, through: t2).isEmpty)
+        #expect(try names([(nil, "customers")], from: t1, through: t2).isEmpty)
+        #expect(try names([(nil, "orders")], from: t2, through: t3).isEmpty)
+        #expect(try names([], from: early, through: t3).isEmpty)
     }
 
     /// The marks follow the change feed's gate: a change stamped after the
@@ -930,7 +1065,7 @@ struct GraphReaderTests {
         let row = try #require(try store.currentSchemaObjects(profileID: profile).last)
         let keys = try store.currentSchemaRelations(profileID: profile)
         #expect(GraphReader.estimatedSize(of: row, foreignKeys: keys)
-            == 160 + "b".count + "shop".count + "a_id".count + "shop".count + "a".count + "id".count + 90)
+            == 160 + "b".count + "shop".count + "a_id".count + "shop".count + "a".count + "id".count + 120)
     }
 
     @Test func theCurrentGraphReadsNoPageCount() throws {
@@ -954,7 +1089,7 @@ struct GraphReaderTests {
         #expect(Set(graph.nodes.keys) == ["table:shop.customers", "table:shop.orders", "view:shop.recent_orders"])
         #expect(graph.edges == [GraphEdge(
             src: "table:shop.orders", dst: "table:shop.customers", kind: .references,
-            attrs: ["column": "customer_id", "referencedColumn": "id"]
+            pairs: [ColumnPair(column: "customer_id", referencedColumn: "id")]
         )])
         #expect(graph.nodes.values.allSatisfy { $0.attrs.isEmpty })
         #expect(graph.nodes["view:shop.recent_orders"]?.kind == .view)
@@ -1101,5 +1236,84 @@ struct GraphReaderTests {
             profileID: profile, objects: [(database: "shop", name: "customers"), (database: "shop", name: "orders")]
         )
         #expect(rows.map(\.name).sorted() == ["customers", "orders"])
+    }
+
+    // MARK: - Keys and views
+
+    private func pair(
+        _ column: String, to target: String, _ referenced: String, name: String? = nil, key: String = "", position: Int = 0
+    ) -> SchemaListedRelation {
+        SchemaListedRelation(
+            srcDatabase: "shop", srcName: "lines", srcColumn: column, dstDatabase: "shop", dstName: target, dstColumn: referenced,
+            constraintName: name, keyID: key, position: position
+        )
+    }
+
+    private func names(_ store: BerryStore, _ objects: [(String, String)]) throws {
+        _ = try store.applySchemaListing(
+            profileID: profile,
+            objects: objects.map { SchemaListedObject(database: "shop", name: $0.0, kind: $0.1, fingerprint: nil) }, relations: nil, now: t1
+        )
+    }
+
+    /// Two keys to one table are two edges and one neighbour. Pairs an
+    /// earlier version stored without a key id stay a key each, beside the
+    /// ones that have it.
+    @Test func aKeyIsOneEdgeWithItsColumnsInOrder() throws {
+        let store = try BerryStore(path: ":memory:")
+        try names(store, [("lines", "table"), ("orders", "table")])
+        _ = try store.applySchemaRelations(profileID: profile, relations: [
+            pair("tenant_id", to: "orders", "tenant_id", key: "a", position: 0), pair("order_id", to: "orders", "id", key: "a", position: 1),
+            pair("tenant_id", to: "orders", "tenant_id", key: "b"), pair("first_id", to: "orders", "id"), pair("next_id", to: "orders", "id"),
+        ], now: t1, changeID: nil)
+        for graph in [
+            try GraphReader(store: store).tableGraph(profileID: profile), try GraphReader(store: store).fullGraph(profileID: profile, asOf: nil),
+        ] {
+            #expect(Set(graph.edges.map(\.pairs)) == [
+                [ColumnPair(column: "tenant_id", referencedColumn: "tenant_id"), ColumnPair(column: "order_id", referencedColumn: "id")],
+                [ColumnPair(column: "tenant_id", referencedColumn: "tenant_id")],
+                [ColumnPair(column: "first_id", referencedColumn: "id")], [ColumnPair(column: "next_id", referencedColumn: "id")],
+            ])
+            #expect(graph.edgeCount == 4)
+            #expect(graph.dependencies(of: "table:shop.orders", direction: .incoming).map(\.name) == ["lines"])
+        }
+    }
+
+    @Test func aChainOfViewsIsFollowedToItsEnd() throws {
+        let store = try BerryStore(path: ":memory:")
+        try names(store, [("orders", "table"), ("recent", "view"), ("top", "view"), ("hidden", "view")])
+        func source(_ name: String) -> SchemaViewSources.Name { .init(database: "shop", name: name) }
+        _ = try store.applySchemaViewSources(profileID: profile, views: [
+            SchemaViewSources(view: source("recent"), sources: [source("orders")]),
+            SchemaViewSources(view: source("top"), sources: [source("recent"), .init(database: "other", name: "rates")]),
+            // Dropped since it was read, so it is not brought back.
+            SchemaViewSources(view: source("dropped"), sources: [source("orders")]),
+        ])
+        let graph = try GraphReader(store: store).tableGraph(profileID: profile)
+        #expect(graph.blastRadius(of: "table:shop.orders") == ["view:shop.recent", "view:shop.top"])
+        #expect(graph.dependencies(of: "view:shop.top", direction: .outgoing).map(\.id) == ["table:other.rates", "view:shop.recent"])
+        #expect(graph.viewsWithUnknownSources == ["view:shop.hidden"])
+        #expect(!graph.nodes.keys.contains { $0.hasSuffix("dropped") })
+        let past = try GraphReader(store: store).fullGraph(profileID: profile, asOf: t1)
+        #expect(past.viewsWithUnknownSources.count == 3)
+    }
+
+    @Test func dependencyAnswersCountATableOnceAndSayWhatIsNotKnown() throws {
+        let store = try BerryStore(path: ":memory:")
+        try names(store, [("lines", "table"), ("orders", "table"), ("hidden", "view")])
+        _ = try store.applySchemaRelations(profileID: profile, relations: [
+            pair("tenant_id", to: "orders", "tenant_id", key: "a"), pair("order_id", to: "orders", "id", key: "a", position: 1),
+            pair("other_id", to: "orders", "id", key: "b"),
+        ], now: t1, changeID: nil)
+        let service = BerryGraphQueryService(reader: GraphReader(store: store))
+        let orders = try service.neighbors(profileID: profile, node: "orders")
+        #expect(orders.dependedOnBy == ["lines"] && orders.dependedOnByObjects.map(\.database) == ["shop"])
+        #expect(orders.dependsOnKnown && orders.viewsNotKnown == 1)
+        let hidden = try service.neighbors(profileID: profile, node: "hidden")
+        #expect(!hidden.dependsOnKnown && hidden.viewsNotKnown == 0)
+        #expect(try service.blastRadius(profileID: profile, node: "orders").viewsNotKnown == 1)
+        #expect(try service.topCentrality(profileID: profile, limit: 1).map(\.inDegree) == [2])
+        let listing = try service.schema(profileID: profile, objectNames: ["lines"], detail: .full, offset: 0, limit: 1, maxBytes: 9_999)
+        #expect(listing.objects.first?.detailPending == true)
     }
 }

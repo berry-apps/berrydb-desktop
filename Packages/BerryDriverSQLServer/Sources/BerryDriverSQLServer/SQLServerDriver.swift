@@ -3,7 +3,7 @@ import Foundation
 
 /// `DatabaseDriver` for SQL Server via FreeTDS DB-Library
 /// V2⚠️) — the one deliberate exception to this app's pure-Swift/no-FFI
-/// rule (Q8). Bridges to FreeTDS (LGPL, dynamically linked) because TDS has no
+/// rule. Bridges to FreeTDS (LGPL, dynamically linked) because TDS has no
 /// REST/JSON surface to reuse the way DynamoDB/Qdrant do, and no
 /// production-viable pure-Swift TDS implementation exists yet — see
 /// for the researched alternatives and why
@@ -12,28 +12,12 @@ public struct SQLServerDriver: DatabaseDriver {
     public static let id: DriverID = .sqlserver
     public static let displayName = "SQL Server"
 
- // Capability matrix: "SQL Server (V2⚠️)" column
-    // kept in lockstep with that table EXCEPT cancelQuery, which the table
-    // assumed (✅ "attention signal") before this driver actually existed.
     public static let capabilities = Capabilities(
         transactions: true,
- // ❌, contradicting's original assumption
-        // a real finding, not a guess. FreeTDS DB-Library's `execute()` runs
-        // fully BLOCKING calls (no async I/O to suspend/interrupt), and the
-        // one candidate mechanism (a secondary connection issuing
-        // `KILL <spid>`, the same pattern `PostgresDriverConnection` uses)
-        // was implemented, tested against a real Dockerized SQL Server, and
-        // reproducibly DEADLOCKED the process every time — confirmed via a
-        // minimal standalone repro outside the test suite, not just a flaky
-        // test. See `SQLServerConnection.cancelCurrentQuery()`'s doc comment
-        // for the full investigation. Revisit only with real evidence a safe
-        // mechanism exists — this doc comment is exactly the kind of
-        // Record of reasoning before re-attempting
-        // something already tried and reverted.
-        cancelQuery: false,
+        cancelQuery: true,          // TDS attention, sent by the thread that reads
         multipleDatabases: true,    // USE <db> on the same connection
         schemas: true,
-        explain: true,              // SET SHOWPLAN_XML ON — see SQLServerDialect.explainPrefix
+        explain: true,
         processList: true,
         serverSideCursor: true,
         keyValueBrowser: false,
@@ -53,7 +37,7 @@ public struct SQLServerDialect: SQLDialect {
     public init() {}
 
     public func quoteIdentifier(_ identifier: String) -> String {
-        "[" + identifier.replacingOccurrences(of: "]", with: "]]") + "]"
+        SQLQuoting.quoted(identifier, open: "[", close: "]")
     }
 
     /// `OFFSET...FETCH` (SQL Server 2012+), not `TOP N` — `TOP` is a PREFIX
@@ -68,41 +52,212 @@ public struct SQLServerDialect: SQLDialect {
 
     public func requiresOrderByForLimit() -> Bool { true }
 
+    /// TOP excludes OFFSET, FOR and OPTION come after it, and NEXT VALUE FOR
+    /// excludes ORDER BY
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/queries/select-order-by-clause-transact-sql,
+    /// https://learn.microsoft.com/en-us/sql/t-sql/functions/next-value-for-transact-sql).
+    public var limitBlockers: Set<String> {
+        ["TOP", "INTO", "OFFSET ROW", "OFFSET ROWS", "FOR JSON", "FOR XML", "FOR BROWSE", "OPTION", "NEXT VALUE"]
+    }
+
+    public var transactions: TransactionDialect { .transactSQL }
+
+    /// `%`, `_` and `[` each wrapped in brackets, with no escape character.
+    /// The T-SQL `LIKE` reference
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql)
+    /// applies to SQL Server, Azure SQL and Azure Synapse Analytics; its
+    /// Syntax section states that `ESCAPE` is not supported in Azure Synapse
+    /// Analytics, which connects through this dialect, so an `ESCAPE` clause
+    /// would fail there. Its section "Use wildcard characters as literals"
+    /// gives `[%]`, `[_]` and `[[]` as the literal forms of the three
+    /// wildcards. The other characters stay as typed: the same table lists
+    /// `LIKE ']'` as matching `]`, so `]` outside a set is ordinary, and the
+    /// reference gives `^` a meaning only as the first character inside
+    /// brackets, the negated set `[^]` of its Arguments table. A set written
+    /// here holds exactly one wildcard, so no `^`, `-` or `]` ever lands
+    /// inside one. `!` is ordinary too, since no `ESCAPE` clause names it.
+    ///
+    /// A set holds the wildcard together with the combining marks after it,
+    /// the whole `Character`. A mark written after the closing bracket
+    /// attaches to the `]` instead: against SQL Server 2022 (16.0.4335.5,
+    /// `SQL_Latin1_General_CP1_CI_AS`), `[%]` followed by U+0301 matched
+    /// `%` and not `%` followed by U+0301, while `[%` U+0301 `]` matched
+    /// only the latter, as `ESCAPE` does.
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+        var pattern = ""
+        for character in value {
+            if let first = character.unicodeScalars.first, first == "%" || first == "_" || first == "[" {
+                pattern.unicodeScalars.append("[")
+                pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
+                pattern.unicodeScalars.append("]")
+            } else {
+                pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
+            }
+        }
+        return stringLiteral(match.pattern(around: pattern))
+    }
+
     public func blobLiteral(_ data: Data) -> String {
-        "0x" + data.map { String(format: "%02x", $0) }.joined()
+        SQLQuoting.hex(data, prefix: "0x")
     }
 
-    /// `SET SHOWPLAN_XML ON` is a session-state toggle applied BEFORE the
-    /// statement, not a text prefix on the statement itself the way
-    /// `EXPLAIN`/`EXPLAIN ANALYZE` are for Postgres/MySQL/SQLite — SQL
-    /// Server's actual plan-XML output requires running that SET, then the
-    /// original statement, THEN `SET SHOWPLAN_XML OFF` (the statement does
-    /// NOT execute while SHOWPLAN_XML is on — it returns the plan instead of
-    /// results). This doesn't fit `explainPrefix(analyze:) -> String`'s
-    /// single-string-prefix shape at all; returning a prefix here would
-    /// silently produce a broken/no-op EXPLAIN rather than a real plan.
-    /// `capabilities.explain` stays `true` per the architecture doc's matrix,
- /// but the UI-level EXPLAIN feature needs its own SQL-Server-aware
-    /// multi-statement path — tracked as a known v1 gap, not implemented here.
-    public func explainPrefix(analyze: Bool) -> String {
-        "SET SHOWPLAN_XML ON;\n-- BerryDB: SQL Server's plan output needs a multi-statement SET/run/SET sequence, not a text prefix — see SQLServerDialect.explainPrefix's doc comment. This EXPLAIN is a known v1 gap."
+    /// A string constant, written as a Unicode constant `N'...'` when the
+    /// text holds a character outside ASCII and as a plain `'...'` otherwise.
+    ///
+    /// T-SQL types a literal without the `N` as non-Unicode text in the code
+    /// page of the database's collation, so a character outside that code
+    /// page is replaced before the value reaches an `NVARCHAR` column or is
+    /// compared with a catalog name
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/nchar-and-nvarchar-transact-sql).
+    /// Observed against SQL Server 2022 with the collation
+    /// `SQL_Latin1_General_CP1_CI_AS`: Vietnamese letters written without the
+    /// prefix were stored as "?", and a schema name holding them equalled no
+    /// schema name.
+    ///
+    /// The prefix is not written on every string because an `nvarchar`
+    /// constant changes how a `varchar` column compares with it: `nvarchar`
+    /// has the higher data type precedence, so the column is converted
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-type-precedence-transact-sql),
+    /// and under a SQL collation such as `SQL_Latin1_General_CP1_CI_AS` that
+    /// conversion turns an index seek on the column into a scan
+    /// (https://sqlquantumleap.com/2017/07/10/impact-on-indexes-when-mixing-varchar-and-nvarchar-types/).
+    /// Primary-key matches of grid edits and foreign-key navigation compare
+    /// such columns, mostly with ASCII values. A plain literal loses nothing
+    /// for ASCII text: every Windows and OEM code page encodes 0x00 through
+    /// 0x7F as ASCII (https://learn.microsoft.com/en-us/windows/win32/intl/code-pages),
+    /// and so does UTF-8, the encoding of the UTF-8 collations
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support).
+    public func stringLiteral(_ s: String) -> String {
+        let quoted = SQLQuoting.quoted(s, open: "'", close: "'")
+        return s.utf8.allSatisfy { $0 < 0x80 } ? quoted : "N" + quoted
     }
 
- /// Normalized columns: pid, user, db, state, query, seconds.
-    /// Excludes our own session so the user never kills the viewing
-    /// connection. `sys.dm_exec_sql_text` needs `CROSS APPLY` since it's a
-    /// table-valued function keyed by `sql_handle`, not a plain join column.
-    public func processListSQL() -> String? {
-        """
-        SELECT r.session_id AS pid, s.login_name AS user, DB_NAME(r.database_id) AS db,
-               r.status AS state, t.text AS query,
-               DATEDIFF(SECOND, r.start_time, GETDATE()) AS seconds
-        FROM sys.dm_exec_requests r
-        JOIN sys.dm_exec_sessions s ON s.session_id = r.session_id
-        CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t
-        WHERE r.session_id <> @@SPID AND t.text IS NOT NULL
-        ORDER BY r.start_time DESC
-        """
+    /// `literal(_:)`, and outside ASCII a comparison by code point unless the
+    /// catalog says the column is Unicode.
+    ///
+    /// `N'...'` converts a `char` or `varchar` column to `nvarchar`, and the
+    /// comparison then follows the Unicode rules of the column's collation.
+    /// Under a SQL collation those are not the rules the column's own unique
+    /// index follows. Observed on SQL Server 2022 with
+    /// `SQL_Latin1_General_CP1_CI_AS`: a primary key held both `Strasse` and
+    /// `Straße`, and `= N'Straße'` matched the two rows, so one edited row
+    /// changed or deleted another. Leaving the prefix out is no way around it:
+    /// the literal then passes through the code page of the database's
+    /// collation, and on a `varchar` column with a UTF-8 collation a
+    /// Vietnamese name matched the row that held `?` in place of its letters.
+    ///
+    /// An explicit binary collation decides the comparison whatever the
+    /// column's own is
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/collation-precedence-transact-sql),
+    /// and a `_BIN2` one compares code points
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support),
+    /// so only the value the driver read matches. The server scans the key
+    /// instead of seeking it, as it does under a SQL collation for `N'...'`
+    /// alone. A type that is not known to be Unicode, an alias type
+    /// included, takes this form too: it is never wrong there, only slower.
+    public func literal(_ value: BerryValue, catalogType: String?) -> String {
+        let rendered = literal(value)
+        guard rendered.utf8.starts(with: "N'".utf8) else { return rendered }
+        switch catalogType?.lowercased() {
+        case "nchar", "nvarchar", "sysname": return rendered
+        default: return rendered + " COLLATE Latin1_General_100_BIN2"
+        }
+    }
+
+    /// Only for types the server compares by the very value the driver read.
+    /// Left out: `text`, `ntext` and `xml`, which `=` does not take, `float`
+    /// and `real`, and the types the driver hands on undecoded, such as
+    /// `sql_variant`. `money` beside a `decimal` literal is compared as one
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-type-precedence-transact-sql).
+    /// Two values of `datetimeoffset` are equal when they are the same
+    /// moment, so the offset is compared as well
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetimeoffset-transact-sql).
+    /// Text is compared by code point whatever the
+    /// column's collation is, as in `literal(_:catalogType:)`, so that a
+    /// change of letter case counts as one. Trailing spaces never do
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/string-comparison-assignment).
+    /// The literal is Unicode for ASCII text too: compared with a plain one,
+    /// a `varchar` column is converted to code page 1252, that of the binary
+    /// collation, and on SQL Server 2022 U+01A1, an "o" with a horn, in a
+    /// column of another code page then equalled a plain "o".
+    public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
+        let name = quoteIdentifier(column)
+        if value.isNull { return "\(name) IS NULL" }
+        guard let type = catalogType?.lowercased() else { return nil }
+        if case .text(let text) = value, ["time", "datetime2", "datetimeoffset"].contains(type) {
+            let isEqual = "\(name) = \(stringLiteral(text))"
+            return type == "datetimeoffset" ? "\(isEqual) AND DATENAME(tz, \(name)) = '\(text.suffix(6))'" : isEqual
+        }
+        let isComparable = switch value {
+        case .int: ["tinyint", "smallint", "int", "bigint"].contains(type)
+        case .bool: type == "bit"
+        case .decimal: ["decimal", "numeric", "money", "smallmoney"].contains(type)
+        case .timestamp(let date, _): ["datetime", "smalldatetime"].contains(type) && ReadValueExactness.isExact(date)
+        case .date: type == "date"
+        case .uuid: type == "uniqueidentifier"
+        case .text(let text):
+            ["char", "varchar", "nchar", "nvarchar", "sysname"].contains(type) && ReadValueExactness.isExact(text)
+        default: false
+        }
+        guard isComparable else { return nil }
+        guard case .text(let text) = value else { return "\(name) = \(literal(value))" }
+        return "\(name) = N\(SQLQuoting.quoted(text, open: "'", close: "'")) COLLATE Latin1_General_100_BIN2"
+    }
+
+    /// T-SQL has no `TRUE` and `FALSE` constants: `bit` takes 1 and 0
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/bit-transact-sql).
+    /// SQL Server 2022 answered an unquoted `TRUE` with "Invalid column name".
+    public func boolLiteral(_ value: Bool) -> String {
+        value ? "1" : "0"
+    }
+
+    /// `stringLiteral` already writes a quoted string, `N'…'` outside ASCII,
+    /// which `CREATE LOGIN ... WITH PASSWORD` takes.
+    public func plainQuotedString(_ s: String) -> String {
+        stringLiteral(s)
+    }
+
+    /// `'yyyyMMdd'`, which every date type reads the same whatever
+    /// `SET DATEFORMAT` and `SET LANGUAGE` say. `'yyyy-MM-dd'` is not: SQL
+    /// Server 2022 read `'2024-03-04'` into a `datetime` as 3 April under
+    /// `SET DATEFORMAT dmy`.
+    public func dateLiteral(_ components: DateComponents) -> String {
+        let y = components.year ?? 0, m = components.month ?? 0, d = components.day ?? 0
+        return stringLiteral(String(format: "%04d%02d%02d", y, m, d))
+    }
+
+    /// `'yyyy-MM-ddTHH:mm:ss.fff'` in UTC, without an offset: `datetime` and
+    /// `smalldatetime`, the types the driver decodes to a timestamp, store
+    /// none. The `T` makes it the ISO 8601 form, which does not depend on
+    /// `SET DATEFORMAT` or `SET LANGUAGE`; with a space in its place, SQL
+    /// Server 2022 swapped day and month under `SET LANGUAGE British`.
+    ///
+    /// Three fraction digits: `datetime` holds no more, and a literal with
+    /// more fails to convert to it
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetime-transact-sql).
+    /// Rounded to the millisecond, the precision `datetime` itself rounds
+    /// from to its ticks of .000, .003 and .007 seconds, so a value read back
+    /// and written again lands on the same tick.
+    public func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String {
+        stringLiteral(SQLTimestampText.utc(date, fractionDigits: 3, separator: "T"))
+    }
+
+    /// A measured plan needs `SET STATISTICS XML ON`, with which the
+    /// statement runs
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-statistics-xml-transact-sql),
+    /// and this driver has no connection the server keeps read-only.
+    public var planSupport: PlanSupport { PlanSupport(estimated: true, actualForReads: false) }
+
+    /// Three batches: `SET SHOWPLAN_XML` must be the only statement of its
+    /// batch, and while it is on the server answers every statement with its
+    /// plan instead of running it
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-showplan-xml-transact-sql).
+    public func planSteps(for request: PlanRequest) throws -> PlanSteps {
+        guard request.kind == .estimated else { throw PlanRequestRefused.unsupported(request.kind) }
+        return PlanSteps(
+            setup: ["SET SHOWPLAN_XML ON"], plan: request.statement, cleanup: ["SET SHOWPLAN_XML OFF"],
+            format: .sqlServerShowplanXML
+        )
     }
 
     public func killSessionSQL(id: String) -> String? {
@@ -110,35 +265,56 @@ public struct SQLServerDialect: SQLDialect {
         return "KILL \(id)"
     }
 
+    /// Nil without a schema, which the server would then take from the
+    /// user's default schema. A trigger on a table is named by its schema
+    /// alone
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-trigger-transact-sql).
+    /// Nil for an index, which `DROP INDEX` finds only with its table
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-index-transact-sql).
+    /// `DROP VIEW` and the routine statements take no database name, so the
+    /// statement acts on the session's current database.
+    public func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String? {
+        guard ref.database != nil else { return nil }
+        switch kind {
+        case .table, .view, .function, .procedure, .trigger: return dropStatement(kind: kind, ref: ref)
+        case .index: return nil
+        }
+    }
+
  // MARK: User management — SQL Server logins are server-level
     // (like Postgres roles, not host-scoped like MySQL) — `host` is ignored.
 
-    public func listUsersSQL() -> String? {
-        """
-        SELECT name AS user, NULL AS host, IS_SRVROLEMEMBER('sysadmin', name) AS superuser,
-               CASE WHEN is_disabled = 0 THEN 1 ELSE 0 END AS can_login
-        FROM sys.sql_logins
-        WHERE name NOT LIKE '##%'
-        ORDER BY name
-        """
-    }
-
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
-        "CREATE LOGIN \(quoteIdentifier(username)) WITH PASSWORD = \(stringLiteral(password))"
+        "CREATE LOGIN \(quoteIdentifier(username)) WITH PASSWORD = \(plainQuotedString(password))"
     }
 
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? {
-        "ALTER LOGIN \(quoteIdentifier(username)) WITH PASSWORD = \(stringLiteral(password))"
+        "ALTER LOGIN \(quoteIdentifier(username)) WITH PASSWORD = \(plainQuotedString(password))"
     }
 
     public func dropUserSQL(username: String, host: String?) -> String? {
         "DROP LOGIN \(quoteIdentifier(username))"
     }
 
-    /// v1 grant scope, matching Postgres/MySQL's own curated common-grant
- /// set: server-level roles only
-    /// (`sysadmin`, `dbcreator`, etc. — `privilege` here IS the role name),
-    /// not per-database/per-table GRANT statements.
+    /// The fixed server roles of every release this driver connects to
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/authentication-access/server-level-roles).
+    /// `public` is left out because its membership cannot be changed, and
+    /// the `##MS_...##` roles because releases before SQL Server 2022 do not
+    /// have them. Marked as high privilege: `sysadmin`, which can do
+    /// anything; `securityadmin`, which that page says to treat as equal to
+    /// it; `serveradmin`, which changes the server's configuration and shuts
+    /// it down; `setupadmin`, which adds linked servers.
+    public func grantOptions() -> [GrantOption] {
+        ["dbcreator", "processadmin", "diskadmin", "bulkadmin"].map { GrantOption($0, scope: .serverRole) }
+            + ["setupadmin", "serveradmin", "securityadmin", "sysadmin"].map {
+                GrantOption($0, scope: .serverRole, isHighPrivilege: true)
+            }
+    }
+
+    /// `privilege` is the name of a server role; `target` is ignored. A
+    /// database role needs a database user made for the login first
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-user-transact-sql),
+    /// which `createUserSQL` does not create.
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? {
         "ALTER SERVER ROLE \(quoteIdentifier(privilege)) ADD MEMBER \(quoteIdentifier(username))"
     }
@@ -157,4 +333,10 @@ public struct SQLServerDialect: SQLDialect {
         ORDER BY sr.name
         """
     }
+}
+
+extension SQLServerDialect: GeneratedKeyReading {
+    /// Unlike `@@IDENTITY` it leaves out what a trigger inserted
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/scope-identity-transact-sql).
+    public func generatedKeySQL(of column: String, in table: TableRef) -> String { "SELECT CAST(SCOPE_IDENTITY() AS bigint)" }
 }

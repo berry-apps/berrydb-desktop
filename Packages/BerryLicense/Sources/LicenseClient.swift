@@ -27,6 +27,120 @@ public struct TopupResponse: Decodable, Sendable {
 public struct APIError: Error, Equatable, Sendable, Decodable {
     public let code: String
     public let message: String
+    /// Unix time at which an account pending deletion is purged. Sent only
+    /// with `code == "account_pending_deletion"`.
+    public let purgeAt: Int64?
+
+    public init(code: String, message: String, purgeAt: Int64? = nil) {
+        self.code = code
+        self.message = message
+        self.purgeAt = purgeAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case code, error, message
+        case purgeAt = "purge_at"
+    }
+
+    /// Older routes send the stable code as `code`; the sign-in routes send
+    /// it only as `error`. Either one is the code the client renders by.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let code = try container.decodeIfPresent(String.self, forKey: .code) {
+            self.code = code
+        } else {
+            self.code = try container.decode(String.self, forKey: .error)
+        }
+        message = try container.decodeIfPresent(String.self, forKey: .message) ?? ""
+        purgeAt = try container.decodeIfPresent(Int64.self, forKey: .purgeAt)
+    }
+
+    /// Code of the answer every bearer route gives while the token's account
+    /// waits to be purged. The token is suspended, not revoked for good: a
+    /// cancelled deletion makes it valid again.
+    public static let accountPendingDeletion = "account_pending_deletion"
+
+    public var isAccountPendingDeletion: Bool { code == Self.accountPendingDeletion }
+
+    public var purgeDate: Date? {
+        purgeAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+    }
+}
+
+/// Answer to a request for an emailed confirmation code.
+public struct EmailCodeResponse: Decodable, Sendable, Equatable {
+    public let status: String
+}
+
+/// Answer to a request for a sign-in code. The server gives the same answer
+/// for every well-formed address, so it never tells whether an account exists.
+public struct SignInCodeResponse: Decodable, Sendable, Equatable {
+    public let status: String
+    public let expiresInSeconds: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case expiresInSeconds = "expires_in_seconds"
+    }
+}
+
+/// The part of `GET /v1/ai/balance` the license layer reads: enough to tell
+/// when bought credit has landed, and whether this device has proved its
+/// email.
+public struct AICreditBalance: Decodable, Sendable, Equatable {
+    public let balanceMicros: Int64
+    /// Credit ever paid into the account: the paid wallet's `limit`. Nil
+    /// from a server that sends no wallets, or for an account that never paid.
+    public let paidCreditMicros: Int64?
+    /// False while this device has not confirmed its email with a code; the
+    /// server then reports no paid balance for it. A server that predates
+    /// the field never makes that distinction, so its absence reads as true.
+    public let verified: Bool
+
+    public init(balanceMicros: Int64, paidCreditMicros: Int64?, verified: Bool) {
+        self.balanceMicros = balanceMicros
+        self.paidCreditMicros = paidCreditMicros
+        self.verified = verified
+    }
+
+    private struct Wallet: Decodable {
+        let kind: String
+        let limit: Int64
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case balanceMicros = "balance_micros"
+        case wallets, verified
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        balanceMicros = try container.decode(Int64.self, forKey: .balanceMicros)
+        let wallets = (try? container.decodeIfPresent([Wallet].self, forKey: .wallets)) ?? []
+        paidCreditMicros = wallets.first { $0.kind == "paid" }?.limit
+        verified = try container.decodeIfPresent(Bool.self, forKey: .verified) ?? true
+    }
+}
+
+/// Answer to a confirmed deletion: the account is suspended now and purged
+/// at `purgeAfter` unless the deletion is cancelled first.
+public struct AccountDeletionResponse: Decodable, Sendable, Equatable {
+    public let status: String
+    public let requestedAt: Int64
+    public let purgeAfter: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case requestedAt = "requested_at"
+        case purgeAfter = "purge_after"
+    }
+
+    public var purgeDate: Date { Date(timeIntervalSince1970: TimeInterval(purgeAfter)) }
+}
+
+/// Answer to a cancelled deletion.
+public struct AccountRestoreResponse: Decodable, Sendable, Equatable {
+    public let status: String
 }
 
 public enum LicenseClientError: Error, Equatable {
@@ -71,15 +185,6 @@ public struct LicenseClient: Sendable {
         ])
     }
 
-    /// `email` is required server-side (`email_required`) — trial usage/cost
-    /// needs to be attributable, and it's the only way admin can disable/cap
-    /// a specific trial account.
-    public func trial(deviceHash: String, email: String, appVersion: String) async throws -> ActivationResponse {
-        try await post("/v1/licenses/trial", body: [
-            "device_hash": deviceHash, "email": email, "app_version": appVersion,
-        ])
-    }
-
     /// After a Paddle checkout, fetch the license the webhook granted this
  /// device. Throws `no_subscription` (404) until
     /// the payment webhook has landed.
@@ -110,6 +215,80 @@ public struct LicenseClient: Sendable {
         try await post("/v1/ai/topup", body: ["amount_cents": amountCents], bearer: token)
     }
 
+    /// Mails a sign-in code to `email`. Confirming it binds this device to
+    /// the account for that email, or starts a trial for an address the
+    /// server has not seen.
+    public func requestSignInCode(email: String, deviceHash: String) async throws -> SignInCodeResponse {
+        try await post("/v1/account/signin/code", body: ["email": email, "device_hash": deviceHash])
+    }
+
+    /// Exchanges the mailed code for the account's license, in the same
+    /// shape activation and trial return. The plan can be "trial", "topup"
+    /// or a key's plan.
+    public func confirmSignIn(email: String, code: String, deviceHash: String) async throws -> ActivationResponse {
+        try await post("/v1/account/signin/confirm", body: [
+            "email": email, "device_hash": deviceHash, "code": code,
+        ])
+    }
+
+    /// The AI balance of the token's account, read by the top-up poll to
+    /// see a payment land. Bearer-authenticated; an unconfirmed device is
+    /// answered with no paid balance and `verified: false`.
+    public func aiBalance(token: String) async throws -> AICreditBalance {
+        try await get("/v1/ai/balance", bearer: token)
+    }
+
+    /// Mails a deletion code to the token's email. Bearer-authenticated.
+    public func requestDeletionCode(token: String) async throws -> EmailCodeResponse {
+        try await post("/v1/account/deletion/code", body: [:], bearer: token)
+    }
+
+    /// Confirms the deletion with the mailed code. Every token of the account
+    /// stops working once this succeeds.
+    public func confirmDeletion(code: String, token: String) async throws -> AccountDeletionResponse {
+        try await post("/v1/account/deletion/confirm", body: ["code": code], bearer: token)
+    }
+
+    /// Asks for a cancel code. Sent without a token, because the account's
+    /// tokens are suspended while the deletion is pending. The answer is the
+    /// same whether or not a deletion is pending for `email`.
+    public func requestCancelDeletionCode(email: String) async throws -> EmailCodeResponse {
+        try await post("/v1/account/deletion/cancel/code", body: ["email": email])
+    }
+
+    /// Cancels a pending deletion with the mailed code; the suspended tokens
+    /// work again.
+    public func confirmCancelDeletion(email: String, code: String) async throws -> AccountRestoreResponse {
+        try await post("/v1/account/deletion/cancel/confirm", body: ["email": email, "code": code])
+    }
+
+    /// The `appAccountToken` StoreKit attaches to a purchase, so the server
+    /// can tell which BerryDB account bought it. Bearer-authenticated; a
+    /// signed-out device gets `plan_required`, an account without an email
+    /// `email_required`.
+    public func appStoreAccountToken(token: String) async throws -> UUID {
+        let response: AppStoreAccountTokenResponse = try await get("/v1/ai/appstore/account-token", bearer: token)
+        guard let uuid = UUID(uuidString: response.token) else { throw LicenseClientError.badResponse }
+        return uuid
+    }
+
+    /// Hands a StoreKit signed transaction (its JWS) to the server, which
+    /// verifies it with Apple's certificate chain and credits its pack once.
+    /// `AppStoreRedeemOutcome.from` turns the answer into whether the
+    /// transaction may be finished.
+    public func redeemAppStore(signedTransaction: String, token: String) async throws -> AppStoreRedeemResponse {
+        try await post("/v1/ai/topup/appstore", body: ["signed_transaction": signedTransaction], bearer: token)
+    }
+
+    private func get<T: Decodable>(_ path: String, bearer: String? = nil) async throws -> T {
+        var request = URLRequest(url: baseURL.appendingPathComponent(String(path.dropFirst())))
+        request.httpMethod = "GET"
+        if let bearer {
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        }
+        return try await send(request)
+    }
+
     private func post<T: Decodable>(_ path: String, body: [String: Any], bearer: String? = nil) async throws -> T {
         var request = URLRequest(url: baseURL.appendingPathComponent(String(path.dropFirst())))
         request.httpMethod = "POST"
@@ -118,7 +297,10 @@ public struct LicenseClient: Sendable {
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return try await send(request)
+    }
 
+    private func send<T: Decodable>(_ request: URLRequest) async throws -> T {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: request)
@@ -129,7 +311,8 @@ public struct LicenseClient: Sendable {
         if (200..<300).contains(http.statusCode) {
             return try JSONDecoder().decode(T.self, from: data)
         }
-        // Non-2xx carries a stable { code, message } body.
+        // Non-2xx carries a stable { code, message } body; the pending-deletion
+        // answer adds `purge_at`.
         if let apiError = try? JSONDecoder().decode(APIError.self, from: data) {
             throw apiError
         }

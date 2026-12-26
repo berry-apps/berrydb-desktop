@@ -2,9 +2,11 @@ import BerryAI
 @testable import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import BerryGraph
 @testable import BerryStore
 import Foundation
+import SQLite3
 import Testing
 
 @testable import BerryUI
@@ -80,12 +82,12 @@ struct WorkspaceGraphTests {
         try await vm.refreshObjects()
         await vm.harvestGraphNow()
 
-        let insights = await vm.analyzeInsights()
+        let insights = await vm.analyzeInsights().insights
         #expect(insights.contains { $0.id == "schema.missing_pk.logs" })
         #expect(insights.contains { $0.id == "schema.all_nullable.logs" })
 
         // Reveal selects the object in the sidebar.
-        vm.revealObject(named: "logs")
+        vm.reveal(SchemaObjectKey(database: nil, name: "logs", kind: "table"))
         #expect(vm.selectedObjectID != nil)
 
         vm.disconnect()
@@ -93,7 +95,7 @@ struct WorkspaceGraphTests {
 
     @Test func analyzeInsightsEmptyWithoutHarvest() async throws {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
-        let empty = await vm.analyzeInsights()
+        let empty = await vm.analyzeInsights().insights
         #expect(empty.isEmpty)
     }
 
@@ -148,12 +150,12 @@ struct WorkspaceGraphTests {
         try await vm.refreshObjects()
         await vm.harvestGraphNow()
 
-        let before = await vm.analyzeInsights()
+        let before = await vm.analyzeInsights().insights
         #expect(before.contains { $0.id == "schema.missing_pk.logs" })
 
         vm.recordInsightDismissed("schema.missing_pk.logs")
 
-        let after = await vm.analyzeInsights()
+        let after = await vm.analyzeInsights().insights
         #expect(!after.contains { $0.id == "schema.missing_pk.logs" })
         // A different, non-dismissed insight on the same table still shows.
         #expect(after.contains { $0.id == "schema.all_nullable.logs" })
@@ -176,11 +178,11 @@ struct WorkspaceGraphTests {
         try await vm.refreshObjects()
         await vm.harvestGraphNow()
 
-        #expect(Set(await vm.harvestedTableNames()) == ["customers", "orders"])
+        #expect(Set(await vm.graphObjects().map(\.name)) == ["customers", "orders"])
         // orders → customers (FK out); customers ← orders (blast radius).
-        #expect(await vm.graphOverview("orders").dependsOn.contains("customers"))
-        #expect(await vm.graphOverview("customers").blastRadius.contains("orders"))
-        #expect(await vm.graphOverview("customers").dependents.contains("orders"))
+        #expect(await vm.graphOverview(of: "table:.orders")?.dependsOn.map(\.object.name) == ["customers"])
+        #expect(await vm.graphOverview(of: "table:.customers")?.blastRadius.map(\.name) == ["orders"])
+        #expect(await vm.graphOverview(of: "table:.customers")?.dependents.map(\.object.name) == ["orders"])
 
         vm.disconnect()
     }
@@ -203,10 +205,16 @@ struct WorkspaceGraphTests {
         try await vm.refreshObjects()
         await vm.harvestGraphNow()
 
-        // A real SELECT against `orders`, run through the actual history-sink
-        // path (not the raw connection the other tests use), so it lands in
-        // query_history the same way a user's query would.
-        for try await _ in QueryService.execute("SELECT * FROM orders", on: session) {}
+        // A SELECT against `orders`, recorded through the history sink of this
+        // view model's own store rather than `QueryService.historySink`. That
+        // sink is process-wide, and every `WorkspaceViewModel` replaces it
+        // when it is created. Tests in other suites create view models in
+        // parallel, so on CI the statement sometimes landed in another test's
+        // store and this report counted no call.
+        StoreHistorySink(store: try #require(vm.store)).record(ExecutedStatement(
+            profileID: session.profileID, sql: "SELECT * FROM orders", startedAt: Date(), duration: .milliseconds(1),
+            status: .success, rowCount: 0, errorMessage: nil
+        ))
 
         let report = try #require(await vm.simulateImpact("customers"))
 
@@ -222,50 +230,528 @@ struct WorkspaceGraphTests {
         #expect(await vm.simulateImpact("customers") == nil)
     }
 
- /// "Save for Replay" reuses the duration
-    /// already measured by the run that just finished — the first save has
-    /// nothing to compare against; the second reports the delta.
-    @Test func saveQueryReplayComparesAgainstThePreviousSnapshot() async throws {
+    // MARK: Save for Replay
+
+    /// A workspace whose session connection is a real SQLite connection that
+    /// records the statements it is given.
+    private func recordedWorkspace() async throws -> (WorkspaceViewModel, Session, StatementRecordingConnection) {
+        let path = makeSQLiteDB()
+        DriverRegistry.register(StatementRecordingDriver.self)
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
-        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
-        await vm.connect(profile: profile)
-        _ = try #require(vm.session)
-        let sql = "SELECT * FROM orders"
+        await vm.connect(profile: ConnectionProfile(
+            driverID: StatementRecordingDriver.id.rawValue, name: "recorded", filePath: path
+        ))
+        let session = try #require(vm.session, "connect failed: \(vm.errorMessage ?? "no error message")")
+        let recorded = try #require(session.connection as? StatementRecordingConnection)
+        return (vm, session, recorded)
+    }
 
-        let firstSave = await vm.saveQueryReplay(sql: sql, durationMS: 420)
-        #expect(firstSave == nil)
+    private func replaySnapshots(of sql: String, in vm: WorkspaceViewModel) throws -> [QueryReplaySnapshotRecord] {
+        try #require(vm.store).queryReplaySnapshots(
+            profileID: try #require(vm.activeProfileID), queryHash: QueryReplayRecord.hash(of: sql)
+        )
+    }
 
-        let secondSave = try #require(await vm.saveQueryReplay(sql: sql, durationMS: 63))
-        #expect(secondSave.earlier.durationMS == 420)
-        #expect(secondSave.later.durationMS == 63)
-        #expect(secondSave.improved)
-        #expect(secondSave.deltaMS == -357)
+    private func balance(on session: Session) async throws -> BerryValue? {
+        var value: BerryValue?
+        for try await event in session.connection.execute("SELECT balance FROM replay_accounts WHERE id = 1") {
+            if case .rows(let rows) = event { value = rows.first?.first }
+        }
+        return value
+    }
+
+    /// Saving a finished `UPDATE … WHERE` keeps what its run measured and the
+    /// plan of the statement, made on another connection: the session's
+    /// connection is given nothing, the row keeps the value the run left, and
+    /// history gains no entry.
+    @Test func saveForReplaySendsNothingToSessionConnection() async throws {
+        let (vm, session, recorded) = try await recordedWorkspace()
+        let store = try #require(vm.store)
+        let profileID = try #require(vm.activeProfileID)
+        try await exec("CREATE TABLE replay_accounts (id INTEGER PRIMARY KEY, balance INTEGER)", on: session)
+        try await exec("INSERT INTO replay_accounts VALUES (1, 100)", on: session)
+        let sql = "UPDATE replay_accounts SET balance = balance + 10 WHERE id = 1"
+
+        // `QueryService.historySink` is process-wide and every view model a
+        // suite creates replaces it, so it is pointed at this store again
+        // right before the run. A run recorded elsewhere can only make the
+        // history comparison below pass; the statements the connection
+        // recorded are what decides this test.
+        QueryService.historySink = StoreHistorySink(store: store)
+        let document = EditorDocument(title: "Replay", text: sql)
+        document.run(.all, on: session)
+        while document.isRunning { try await Task.sleep(nanoseconds: 10_000_000) }
+        let result = try #require(document.results.last)
+        #expect(result.offersSaveForReplay)
+        #expect(try await balance(on: session) == .int(110))
+        let historyBefore = try store.history(for: .profile(profileID)).count
+
+        let outcome = await vm.saveQueryReplay(sql: result.sql, durationMS: 37, origin: result.origin, database: .none)
+
+        #expect(outcome == .saved(comparison: nil, plan: .estimated))
+        // Statements carrying the saved statement's own expression, so a
+        // schema read running in the background is not counted.
+        #expect(recorded.statements.filter { $0.contains("balance + 10") } == [sql])
+        #expect(try await balance(on: session) == .int(110))
+        #expect(try store.history(for: .profile(profileID)).count == historyBefore)
 
         vm.disconnect()
     }
 
-    @Test func saveQueryReplayReturnsNilWithoutAnActiveProfile() async throws {
-        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
-        #expect(await vm.saveQueryReplay(sql: "SELECT 1", durationMS: 10) == nil)
-    }
-
-    /// Query Replay's saved snapshot now also captures a fresh EXPLAIN QUERY
- /// PLAN — this exercises real capture
-    /// end-to-end against SQLite (the only dialect available without an
-    /// external server in this test environment).
-    @Test func saveQueryReplayCapturesAPlanForAnExistingTable() async throws {
-        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+    /// SQLite's plan is a forecast, also of a read.
+    @Test func saveForReplayStoresTheMeasuredTimeAndAnEstimatedPlan() async throws {
         let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
-        await vm.connect(profile: profile)
-        let session = try #require(vm.session)
+        let (vm, session) = try await connectedWorkspace(profile)
         try await exec("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: session)
         let sql = "SELECT * FROM orders"
 
-        _ = await vm.saveQueryReplay(sql: sql, durationMS: 100)
-        let comparison = try #require(await vm.saveQueryReplay(sql: sql, durationMS: 80))
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 420.5, origin: .run, database: .none)
 
-        let planJSON = try #require(comparison.later.planJSON)
-        #expect(planJSON.contains("\"text\""))
+        #expect(outcome == .saved(comparison: nil, plan: .estimated))
+        let stored = try replaySnapshots(of: sql, in: vm)
+        #expect(stored.map(\.durationMS) == [420.5])
+        #expect(stored.first?.keptPlan?.contains("SCAN orders") == true)
+        #expect(stored.map(\.planKind) == [.estimated])
+        #expect(stored.map(\.sql) == [sql])
+
+        vm.disconnect()
+    }
+
+    /// The first save has nothing to compare against; the second reports
+    /// the change from the first. The table does not exist, so neither has a
+    /// plan.
+    @Test func saveForReplayComparesAgainstThePreviousSnapshot() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await connectedWorkspace(profile)
+        let sql = "SELECT * FROM orders"
+
+        let firstSave = await vm.saveQueryReplay(sql: sql, durationMS: 420, origin: .run, database: .none)
+        guard case .saved(nil, .unavailable) = firstSave else {
+            Issue.record("the first save reported \(firstSave)")
+            return
+        }
+
+        let secondSave = await vm.saveQueryReplay(sql: sql, durationMS: 63, origin: .run, database: .none)
+        guard case .saved(let saved?, .unavailable) = secondSave else {
+            Issue.record("the second save reported \(secondSave)")
+            return
+        }
+        #expect(saved.earlier.durationMS == 420)
+        #expect(saved.later.durationMS == 63)
+        #expect(saved.improved)
+        #expect(saved.deltaMS == -357)
+        #expect(saved.plans == .missing)
+        #expect(try replaySnapshots(of: sql, in: vm).count == 2)
+
+        vm.disconnect()
+    }
+
+    /// The store refuses the insert, through a trigger added on a second
+    /// connection to the store's file: the save reports the store's error
+    /// and the button gets no check mark.
+    @Test func saveForReplayReportsFailedSave() async throws {
+        let storePath = tempPath("store")
+        let vm = try WorkspaceViewModel(storePath: storePath)
+        await vm.connect(profile: ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB()))
+        _ = try #require(vm.session)
+        try refuseReplayInserts(inStoreAt: storePath)
+        let sql = "SELECT 1"
+
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run, database: .none)
+
+        guard case .failed(let message) = outcome else {
+            Issue.record("the refused save reported \(outcome)")
+            return
+        }
+        #expect(message.contains("replay storage refused"))
+        #expect(!ReplaySaveFeedback(outcome).showsCheckmark)
+        #expect(try replaySnapshots(of: sql, in: vm).isEmpty)
+
+        vm.disconnect()
+    }
+
+    private func refuseReplayInserts(inStoreAt path: String) throws {
+        var database: OpaquePointer?
+        defer { sqlite3_close(database) }
+        try #require(sqlite3_open(path, &database) == SQLITE_OK)
+        sqlite3_busy_timeout(database, 5000)
+        let trigger = """
+            CREATE TRIGGER refuse_replay BEFORE INSERT ON query_replay
+            BEGIN SELECT RAISE(ABORT, 'replay storage refused'); END
+            """
+        try #require(sqlite3_exec(database, trigger, nil, nil, nil) == SQLITE_OK)
+    }
+
+    @Test func saveForReplayReportsNotSavedWithoutProfile() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+
+        let outcome = await vm.saveQueryReplay(sql: "SELECT 1", durationMS: 10, origin: .run, database: .none)
+
+        #expect(outcome == .notSaved(.noProfile))
+        #expect(!ReplaySaveFeedback(outcome).showsCheckmark)
+    }
+
+    @Test func saveForReplayReportsNotSavedWithoutTheLicensedFeature() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await connectedWorkspace(profile)
+        vm.intelligenceEntitled = false
+        let sql = "SELECT 1"
+
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run, database: .none)
+
+        #expect(outcome == .notSaved(.featureUnavailable))
+        #expect(try replaySnapshots(of: sql, in: vm).isEmpty)
+
+        vm.disconnect()
+    }
+
+    /// A result loaded from an artifact's stored rows was not run here: its
+    /// time is zero and its statement was never approved on this connection.
+    @Test func saveForReplayReportsNotSavedForASnapshotResult() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await connectedWorkspace(profile)
+        let sql = "SELECT 1"
+
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 0, origin: .snapshot, database: .none)
+
+        #expect(outcome == .notSaved(.snapshotResult))
+        #expect(try replaySnapshots(of: sql, in: vm).isEmpty)
+
+        vm.disconnect()
+    }
+
+    /// A view model whose store did not open cannot be built here without
+    /// opening the app's own store, so the missing store is given to the
+    /// function the view model calls.
+    @Test func saveForReplayReportsNotSavedWithoutAStore() async {
+        let side = RecordedConnection(matching: .contains)
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side)
+
+        let outcome = await WorkspaceViewModel.saveQueryReplay(
+            sql: "SELECT 1", durationMS: 10, origin: .run, rowLimit: nil, database: .none, entitled: true,
+            session: plans.session, router: plans.router, profileID: UUID(), store: nil
+        )
+
+        #expect(outcome == .notSaved(.noStore))
+        // A save that stores nothing asks for no plan.
+        #expect(side.calls.isEmpty)
+        await plans.router.closeAll()
+    }
+
+    // MARK: The plan of a saved run
+
+    private static let onePlan = RecordedConnection.Reply.rows(
+        "EXPLAIN", columns: ["QUERY PLAN"], rows: [[.json(#"[{"Plan": {"Node Type": "Seq Scan", "Relation Name": "t"}}]"#)]]
+    )
+
+    /// Asked for once a plan is there, to keep it with the plan.
+    private static let version = "SHOW server_version"
+
+    /// Saves `sql` as a run of a PostgreSQL session whose plans are made on
+    /// `side`, and returns the outcome and what the store then holds. The
+    /// session's own connection must be sent nothing.
+    private func savedRun(
+        of sql: String, durationMS: Double = 12, rowLimit: Int? = nil, isProduction: Bool = false,
+        side: RecordedConnection, within planBound: Duration = ReplayPlanCapture.bound
+    ) async throws -> (outcome: ReplaySaveOutcome, stored: [QueryReplaySnapshotRecord]) {
+        let main = RecordedConnection(matching: .contains)
+        let plans = SplitPlans(main: main, side: side, isProduction: isProduction)
+        let store = try BerryStore(path: ":memory:")
+        let profileID = UUID()
+
+        let outcome = await WorkspaceViewModel.saveQueryReplay(
+            sql: sql, durationMS: durationMS, origin: .run, rowLimit: rowLimit, database: .none, entitled: true,
+            session: plans.session, router: plans.router, profileID: profileID, store: store, planBound: planBound
+        )
+
+        #expect(main.calls.isEmpty)
+        #expect(main.transactionStateProbes == 0)
+        await plans.router.closeAll()
+        let masked = SQLSecretRedactor.redact(sql, driver: .postgres)
+        return (outcome, try store.queryReplaySnapshots(profileID: profileID, queryHash: QueryReplayRecord.hash(of: masked)))
+    }
+
+    /// Read from the plan that was stored.
+    private func firstTable(of stored: [QueryReplaySnapshotRecord]) throws -> String? {
+        let plan = try KeptPlan(stored: #require(stored.first?.keptPlan))
+        return try plan.read().graph.steps.first?.object?.name
+    }
+
+    private func reasonForNoPlan(_ outcome: ReplaySaveOutcome) -> String? {
+        guard case .saved(nil, .unavailable(let reason)) = outcome else { return nil }
+        return reason
+    }
+
+    @Test func saveForReplayUsesEstimatedPlanForWrite() async throws {
+        let side = RecordedConnection(matching: .contains, replies: [Self.onePlan])
+
+        let (outcome, stored) = try await savedRun(of: "UPDATE t SET a = 1 WHERE id = 1", rowLimit: 500, side: side)
+
+        #expect(outcome == .saved(comparison: nil, plan: .estimated))
+        #expect(side.statements == ["EXPLAIN (VERBOSE, FORMAT JSON) UPDATE t SET a = 1 WHERE id = 1", Self.version])
+        #expect(try firstTable(of: stored) == "t")
+        #expect(stored.map(\.planKind) == [.estimated])
+    }
+
+    /// The plan is of the text that ran, with its row limit. The snapshot is
+    /// filed under the text the user wrote, as before.
+    @Test func saveForReplayUsesActualPlanForReadOnReadOnlyConnection() async throws {
+        let side = RecordedConnection(matching: .contains, replies: [Self.onePlan])
+
+        let (outcome, stored) = try await savedRun(of: "SELECT * FROM t", rowLimit: 500, side: side)
+
+        #expect(outcome == .saved(comparison: nil, plan: .actual))
+        #expect(side.calls.map(\.entryPoint) == [.prepareReadOnly, .executeReadOnly, .executeReadOnly])
+        #expect(side.statements == ["EXPLAIN (ANALYZE, VERBOSE, BUFFERS, SETTINGS, FORMAT JSON) SELECT * FROM t LIMIT 500", Self.version])
+        #expect(stored.map(\.sql) == ["SELECT * FROM t"])
+        #expect(stored.map(\.planKind) == [.actual])
+        #expect(try firstTable(of: stored) == "t")
+    }
+
+    @Test func saveForReplayUsesEstimatedPlanOnProduction() async throws {
+        let side = RecordedConnection(matching: .contains, replies: [Self.onePlan])
+
+        let (outcome, stored) = try await savedRun(of: "SELECT * FROM t", isProduction: true, side: side)
+
+        #expect(outcome == .saved(comparison: nil, plan: .estimated))
+        #expect(side.statements == ["EXPLAIN (VERBOSE, FORMAT JSON) SELECT * FROM t", Self.version])
+        #expect(stored.map(\.planKind) == [.estimated])
+    }
+
+    /// Measuring runs the read again.
+    @Test(arguments: [(10_000.0, ReplayPlanStatus.actual), (10_000.5, .estimated)])
+    func saveForReplayDoesNotMeasureALongRun(durationMS: Double, plan: ReplayPlanStatus) async throws {
+        let side = RecordedConnection(matching: .contains, replies: [Self.onePlan])
+
+        let (outcome, _) = try await savedRun(of: "SELECT * FROM t", durationMS: durationMS, side: side)
+
+        #expect(outcome == .saved(comparison: nil, plan: plan))
+        #expect(side.statements.count == 2 && side.statements.last == Self.version)
+    }
+
+    @Test func saveForReplayStoresTheRunWhenThePlanFails() async throws {
+        let refusal = DriverError.queryFailed(message: "permission denied for table t", code: nil)
+        let side = RecordedConnection(matching: .contains, replies: [.fails("EXPLAIN", with: refusal)])
+
+        let (outcome, stored) = try await savedRun(of: "SELECT * FROM t", side: side)
+
+        #expect(reasonForNoPlan(outcome)?.contains("permission denied for table t") == true)
+        #expect(ReplaySaveFeedback(outcome).showsCheckmark)
+        #expect(stored.map(\.durationMS) == [12])
+        #expect(stored.map(\.keptPlan) == [nil])
+        #expect(stored.map(\.planKind) == [nil])
+    }
+
+    /// The plan is never answered, and the save goes on without it.
+    @Test func saveForReplayStoresTheRunWhenThePlanTakesTooLong() async throws {
+        let held = HeldStatement("EXPLAIN")
+        let side = RecordedConnection(matching: .contains, replies: [Self.onePlan], hold: held.hold)
+
+        let (outcome, stored) = try await within(hangLimit) {
+            try await self.savedRun(of: "SELECT * FROM t", side: side, within: .milliseconds(200))
+        }
+
+        #expect(reasonForNoPlan(outcome) == L("the plan took too long"))
+        #expect(stored.map(\.durationMS) == [12])
+        #expect(stored.map(\.planKind) == [nil])
+        // The cancelled measurement is not followed by another request.
+        #expect(side.statements.count <= 1)
+    }
+
+    @Test func saveForReplayStoresNoPlanForAStatementWithAPassword() async throws {
+        let side = RecordedConnection(matching: .contains, replies: [Self.onePlan])
+
+        let (outcome, stored) = try await savedRun(of: "ALTER ROLE app PASSWORD 'hunter2'", side: side)
+
+        #expect(reasonForNoPlan(outcome) == L("the statement holds a password"))
+        #expect(side.calls.isEmpty)
+        #expect(stored.map(\.sql) == ["ALTER ROLE app PASSWORD '\(SQLSecretRedactor.mask)'"])
+        #expect(stored.map(\.keptPlan) == [nil])
+    }
+
+    /// Cut short, a plan could not be read.
+    @Test func saveForReplayStoresNoPlanThatIsTooLarge() async throws {
+        let text = String(repeating: "x", count: KeptPlan.largest)
+        let side = RecordedConnection(
+            matching: .contains, replies: [.rows("EXPLAIN", columns: ["QUERY PLAN"], rows: [[.text(text)]])]
+        )
+
+        let (outcome, stored) = try await savedRun(of: "SELECT * FROM t", side: side)
+
+        #expect(reasonForNoPlan(outcome) == L("the plan is too large to keep"))
+        #expect(stored.map(\.keptPlan) == [nil])
+        #expect(stored.map(\.planKind) == [nil])
+    }
+
+    @Test func saveForReplayStoresNoPlanThatIsEmpty() async throws {
+        let (outcome, stored) = try await savedRun(
+            of: "SELECT * FROM t", side: RecordedConnection(matching: .contains)
+        )
+
+        #expect(reasonForNoPlan(outcome) == L("the server sent no plan"))
+        #expect(stored.map(\.planKind) == [nil])
+    }
+
+    // MARK: Plan probes and the session they are for
+
+    /// Runs `sql` through `QueryService`, the path that tells
+    /// `SessionStateTracker` a transaction was opened or closed; `exec`
+    /// bypasses it.
+    private func runTracked(_ sql: String, on session: Session) async throws {
+        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}
+    }
+
+    /// A harvested table without a primary key, which the offline analyzers
+    /// report, and a recent SELECT on it that only a plan probe reports as a
+    /// full scan. The statement is written to this view model's own store:
+    /// `QueryService.historySink` is process-wide and replaced by every view
+    /// model other suites create.
+    private func workspaceWithLogsWorkload(
+        _ profile: ConnectionProfile
+    ) async throws -> (WorkspaceViewModel, Session) {
+        let (vm, session) = try await connectedWorkspace(profile)
+        try await exec("CREATE TABLE logs (msg TEXT, note TEXT)", on: session)
+        try await vm.refreshObjects()
+        await vm.harvestGraphNow()
+        try recordLogsWorkload(in: vm, profileID: profile.id)
+        return (vm, session)
+    }
+
+    private func recordLogsWorkload(in vm: WorkspaceViewModel, profileID: UUID) throws {
+        StoreHistorySink(store: try #require(vm.store)).record(ExecutedStatement(
+            profileID: profileID, sql: "SELECT * FROM logs WHERE msg = 'a'", startedAt: Date(),
+            duration: .milliseconds(1), status: .success, rowCount: 0, errorMessage: nil
+        ))
+    }
+
+    /// A time at which a digest is due whatever the refresh at connect
+    /// stored in the background, which runs with the real clock.
+    private func dueLater() -> Date { Date().addingTimeInterval(21 * 3600) }
+
+    private func isSame(_ stored: Date?, as expected: Date) -> Bool {
+        stored.map { abs($0.timeIntervalSince(expected)) < 1 } ?? false
+    }
+
+    @Test func analyzeInsightsKeepsOfflineInsightsWhenProbesSkipped() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, session) = try await workspaceWithLogsWorkload(profile)
+
+        try await runTracked("BEGIN", on: session)
+        let inside = await vm.analyzeInsights()
+        #expect(inside.workloadSkipped == .sessionHoldsHiddenState)
+        #expect(inside.insights.contains { $0.id == "schema.missing_pk.logs" })
+        #expect(!inside.insights.contains { $0.id == "query.full_scan.logs" })
+
+        try await runTracked("COMMIT", on: session)
+        let after = await vm.analyzeInsights()
+        #expect(after.workloadSkipped == nil)
+        #expect(after.insights.contains { $0.id == "query.full_scan.logs" })
+
+        vm.disconnect()
+    }
+
+    /// The plans are made on a connection of the workspace's plan router, so
+    /// they neither wait for the user's statements nor run in their
+    /// transaction.
+    @Test func insightsLeaveTheSessionsConnectionAlone() async throws {
+        let (vm, session, recorded) = try await recordedWorkspace()
+        try await exec("CREATE TABLE logs (msg TEXT, note TEXT)", on: session)
+        try await vm.refreshObjects()
+        await vm.harvestGraphNow()
+        try recordLogsWorkload(in: vm, profileID: try #require(session.profileID))
+
+        let report = await vm.analyzeInsights()
+
+        #expect(report.workloadSkipped == nil)
+        #expect(report.insights.contains { $0.id == "query.full_scan.logs" })
+        #expect(!recorded.statements.contains { $0.hasPrefix("EXPLAIN") })
+
+        vm.disconnect()
+    }
+
+    @Test func dailyReviewSendsNoProbeInsideOpenTransaction() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, session) = try await workspaceWithLogsWorkload(profile)
+        let store = try #require(vm.store)
+        let due = dueLater()
+
+        try await runTracked("BEGIN", on: session)
+        await vm.maybeGenerateDailyReview(now: due)
+        // A digest stored now would hold back the full one for 20 hours.
+        #expect(!isSame(try store.latestDailyReview(profileID: profile.id)?.generatedAt, as: due))
+
+        try await runTracked("COMMIT", on: session)
+        await vm.maybeGenerateDailyReview(now: due)
+        let record = try #require(try store.latestDailyReview(profileID: profile.id))
+        #expect(isSame(record.generatedAt, as: due))
+        let summary = try #require(DailyReviewBuilder.decode(record.summaryJSON))
+        #expect(summary.workloadSkipped == nil)
+
+        vm.disconnect()
+    }
+
+    @Test func dailyReviewSendsNoProbeOnProductionProfile() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await workspaceWithLogsWorkload(profile)
+        let store = try #require(vm.store)
+        // The same profile, relabelled: production profiles are never
+        // harvested, so the graph comes from before the label changed.
+        var production = profile
+        production.envColor = "production"
+        await vm.connect(profile: production)
+        #expect(vm.session?.isProduction == true)
+        let due = dueLater()
+
+        await vm.maybeGenerateDailyReview(now: due)
+
+        let record = try #require(try store.latestDailyReview(profileID: profile.id))
+        #expect(isSame(record.generatedAt, as: due))
+        let summary = try #require(DailyReviewBuilder.decode(record.summaryJSON))
+        #expect(summary.workloadSkipped == .production)
+        #expect(summary.criticalCount + summary.warningCount + summary.infoCount > 0)
+        let report = await vm.analyzeInsights()
+        #expect(report.workloadSkipped == .production)
+        #expect(report.insights.contains { $0.id == "schema.missing_pk.logs" })
+        #expect(!report.insights.contains { $0.id == "query.full_scan.logs" })
+
+        vm.disconnect()
+    }
+
+    @Test func probeDecisionSkipsWhileTheToolbarHoldsATransaction() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, session) = try await connectedWorkspace(profile)
+        #expect(vm.probeDecision(for: session) == .run)
+
+        #expect(await vm.transaction.begin(session: session))
+        #expect(vm.transaction.isActive)
+        #expect(vm.probeDecision(for: session) == .skip(.sessionHoldsHiddenState))
+        #expect(await vm.transaction.commit(session: session))
+        #expect(vm.probeDecision(for: session) == .run)
+
+        // A session the workspace no longer shows is never probed.
+        let other = Session(
+            id: UUID(), profileID: profile.id, isProduction: false, config: session.config,
+            connection: session.connection, capabilities: session.capabilities, dialect: session.dialect,
+            driverDisplayName: session.driverDisplayName, tunnel: nil, recordHistory: false
+        )
+        #expect(vm.probeDecision(for: other) == .skip(.sessionHoldsHiddenState))
+
+        vm.disconnect()
+    }
+
+    /// The workspace's session reporting no EXPLAIN: same id, so the check
+    /// that the workspace still shows it passes and the capability decides.
+    @Test func probeDecisionSkipsWithoutExplainCapability() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, session) = try await connectedWorkspace(profile)
+        #expect(vm.probeDecision(for: session) == .run)
+
+        let withoutExplain = Session(
+            id: session.id, profileID: profile.id, isProduction: false, config: session.config,
+            connection: session.connection, capabilities: Capabilities(explain: false), dialect: session.dialect,
+            driverDisplayName: session.driverDisplayName, tunnel: nil, recordHistory: false
+        )
+        #expect(vm.probeDecision(for: withoutExplain) == .skip(.planUnsupported))
 
         vm.disconnect()
     }
@@ -302,9 +788,13 @@ struct WorkspaceGraphTests {
             """, on: session)
     }
 
+    /// Connecting asks for a pass that nobody waits for. It reads the objects
+    /// and then the foreign keys, and tables made in between would be recorded
+    /// in two changes, so this returns once that pass is over.
     private func connectedWorkspace(_ profile: ConnectionProfile) async throws -> (WorkspaceViewModel, Session) {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
         await vm.connect(profile: profile)
+        try await until { await vm.schemaCheck != nil }
         return (vm, try #require(vm.session))
     }
 
@@ -315,9 +805,9 @@ struct WorkspaceGraphTests {
 
         await vm.harvestGraphNow()
 
-        #expect(await vm.harvestedTableNames() == ["customers", "orders"])
-        #expect(await vm.graphOverview("orders").dependsOn == ["customers"])
-        #expect(await vm.timelineSnapshots().count == 1)
+        #expect(await vm.graphObjects().map(\.name) == ["customers", "orders"])
+        #expect(await vm.graphOverview(of: "table:.orders")?.dependsOn.map(\.object.name) == ["customers"])
+        #expect(try await vm.timelineSnapshots().count == 1)
         #expect(vm.graphChangedAt != nil)
         let executor = try #require(vm.graphExecutor(profileID: profile.id))
         let outcome = await executor.execute(AIToolCall(
@@ -331,12 +821,11 @@ struct WorkspaceGraphTests {
         await vm.harvestGraphNow()
 
         #expect(vm.graphChangedAt != firstChange)
-        let marks = await vm.timelineSnapshots()
+        let marks = try await vm.timelineSnapshots()
         try #require(marks.count == 2)
-        let changes = await vm.timelineChanges(from: marks[1].at, to: marks[0].at)
-        #expect(changes.map(\.name) == ["email"])
-        #expect(changes.first?.tableName == "customers")
-        #expect(changes.first?.isAdded == true)
+        let changes = try await vm.timelineEntries(of: try #require(marks[0].id), from: nil).entries
+        #expect(changes.map(\.name) == ["customers"])
+        #expect(changes.first?.diff?.columnsAdded == ["email"])
 
         vm.disconnect()
     }
@@ -365,7 +854,7 @@ struct WorkspaceGraphTests {
         try await createCustomersAndOrders(on: session)
         await vm.harvestGraphNow()
         vm.openGraphView()
-        _ = await vm.harvestedTableNames()
+        _ = await vm.graphObjects()
         #expect(await vm.metadataConnections.cachedSessionCount == 1)
 
         vm.closeWorkspace()
@@ -376,8 +865,8 @@ struct WorkspaceGraphTests {
         await vm.harvestGraphNow()
         #expect(await vm.metadataConnections.cachedSessionCount == 0)
         let before = vm.graphLoads
-        _ = await vm.harvestedTableNames()
-        _ = await vm.harvestedTableNames()
+        _ = await vm.graphObjects()
+        _ = await vm.graphObjects()
         #expect(vm.graphLoads - before == 2)
         vm.disconnect()
     }
@@ -396,7 +885,7 @@ struct WorkspaceGraphTests {
         vm.beforeClosingConnections = { await hold.wait() }
         vm.closeWorkspace()
         let quit = Task { @MainActor in
-            await WorkspaceViewModel.closeAllMetadataConnections()
+            await WorkspaceViewModel.closeMetadataConnections(of: WorkspaceViewModel.openWorkspaces.allObjects)
             await hold.markQuitReturned()
         }
         try await Task.sleep(for: .milliseconds(200))
@@ -417,7 +906,7 @@ struct WorkspaceGraphTests {
         try await createCustomersAndOrders(on: session)
         await vm.harvestGraphNow()
         vm.openGraphView()
-        #expect(Set(await vm.harvestedTableNames()) == ["customers", "orders"])
+        #expect(Set(await vm.graphObjects().map(\.name)) == ["customers", "orders"])
         let changedAt = vm.graphChangedAt
         let store = try #require(vm.store)
 
@@ -430,7 +919,7 @@ struct WorkspaceGraphTests {
         )
 
         #expect(vm.graphChangedAt == changedAt)
-        #expect(Set(await vm.harvestedTableNames()) == ["customers", "invoices", "orders"])
+        #expect(Set(await vm.graphObjects().map(\.name)) == ["customers", "invoices", "orders"])
         vm.closeGraphView()
         vm.disconnect()
     }
@@ -445,9 +934,9 @@ struct WorkspaceGraphTests {
         try await createCustomersAndOrders(on: session)
         await vm.harvestGraphNow()
         vm.openGraphView()
-        _ = await vm.harvestedTableNames()
+        _ = await vm.graphObjects()
         let loaded = vm.graphLoads
-        _ = await vm.harvestedTableNames()
+        _ = await vm.graphObjects()
         #expect(vm.graphLoads == loaded)
         let store = try #require(vm.store)
         let releases = store.releaseCount
@@ -455,11 +944,11 @@ struct WorkspaceGraphTests {
         try #require(vm.storeMemory).handleMemoryPressure()
 
         #expect(store.releaseCount > releases)
-        // A minute, not ten seconds: a parallel run on a three-core CI runner
-        // left awaiting tests unscheduled for up to 18 seconds.
-        let deadline = ContinuousClock.now + .seconds(60)
+        // Minutes, not seconds: a parallel run on a three-core CI runner left
+        // awaiting tests unscheduled for over a minute.
+        let deadline = ContinuousClock.now + .seconds(150)
         while vm.graphLoads == loaded, ContinuousClock.now < deadline {
-            _ = await vm.harvestedTableNames()
+            _ = await vm.graphObjects()
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(vm.graphLoads == loaded + 1)
@@ -490,22 +979,26 @@ struct WorkspaceGraphTests {
 
         vm.openGraphView()
         var before = vm.graphLoads
-        _ = await vm.harvestedTableNames()
-        _ = await vm.graphOverview("orders")
-        _ = await vm.analyzeInsights()
+        _ = await vm.graphObjects()
+        _ = await vm.graphOverview(of: "table:.orders")
         #expect(vm.graphLoads - before == 1)
+        // The insights need the columns too, which the list above does not
+        // wait for.
+        _ = await vm.analyzeInsights()
+        _ = await vm.analyzeInsights()
+        #expect(vm.graphLoads - before == 2)
 
         try await exec("ALTER TABLE customers ADD COLUMN email TEXT", on: session)
         await vm.harvestGraphNow()
         before = vm.graphLoads
-        _ = await vm.harvestedTableNames()
-        _ = await vm.graphOverview("orders")
+        _ = await vm.graphObjects()
+        _ = await vm.graphOverview(of: "table:.orders")
         #expect(vm.graphLoads - before == 1)
 
         vm.closeGraphView()
         before = vm.graphLoads
-        _ = await vm.harvestedTableNames()
-        _ = await vm.harvestedTableNames()
+        _ = await vm.graphObjects()
+        _ = await vm.graphObjects()
         #expect(vm.graphLoads - before == 2)
 
         vm.disconnect()
@@ -660,7 +1153,7 @@ struct WorkspaceGraphTests {
         #expect(await model.save())
 
         #expect(vm.graphChangedAt != before)
-        #expect(await vm.timelineSnapshots().count == 2)
+        #expect(try await vm.timelineSnapshots().count == 2)
         vm.disconnect()
     }
 
@@ -731,4 +1224,60 @@ private actor TeardownHold {
     }
 
     func markQuitReturned() { quitReturned = true }
+}
+
+/// The statements a `StatementRecordingConnection` was given, behind a lock
+/// so a test reads them without awaiting the connection.
+private final class StatementLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+
+    var statements: [String] { lock.withLock { entries } }
+    func append(_ sql: String) { lock.withLock { entries.append(sql) } }
+}
+
+/// A connection that hands every call to the SQLite connection it wraps and
+/// records each statement first, so a workspace test can read what its
+/// session's connection was sent while the schema and the rows stay real.
+private actor StatementRecordingConnection: DriverConnection {
+    nonisolated let id = UUID()
+    private nonisolated let inner: any DriverConnection
+    private nonisolated let log = StatementLog()
+
+    init(wrapping inner: any DriverConnection) { self.inner = inner }
+
+    nonisolated var statements: [String] { log.statements }
+
+    nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        log.append(sql)
+        return inner.execute(sql)
+    }
+
+    nonisolated func cancelCurrentQuery() { inner.cancelCurrentQuery() }
+    func setDatabase(_ name: String) async throws { try await inner.setDatabase(name) }
+    nonisolated var introspector: any Introspector { inner.introspector }
+    func ping() async -> Bool { await inner.ping() }
+    func close() async { await inner.close() }
+}
+
+/// Opens the SQLite file of a profile as a `StatementRecordingConnection`.
+/// A workspace connects through `DriverRegistry`, which has one driver per
+/// ID, and suites running at the same time register `SQLiteDriver` under
+/// `.sqlite` again and again. It registers under `.libsql`, which no test
+/// looks up, so it neither replaces a driver another suite connects with
+/// nor is replaced by one.
+private struct StatementRecordingDriver: DatabaseDriver {
+    static let id = DriverID.libsql
+    static let displayName = "Recording SQLite"
+    static let capabilities = SQLiteDriver.capabilities
+    static let dialect: any SQLDialect = SQLiteDriver.dialect
+
+    init() {}
+
+    func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
+        guard let path = config.filePath else {
+            throw DriverError.connectionFailed("StatementRecordingDriver needs the path of a SQLite file")
+        }
+        return StatementRecordingConnection(wrapping: try await SQLiteDriver().connect(.sqlite(path: path)))
+    }
 }

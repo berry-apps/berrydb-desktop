@@ -9,107 +9,37 @@ import Testing
 
 @testable import BerryGraph
 
-/// A connection that answers a statement with canned rows, chosen by a text
-/// the statement contains, and records every statement it was given.
-actor ScriptedConnection: DriverConnection, CatalogReadScoping {
-    struct Answer: Sendable {
-        let match: String
-        let columns: [String]
-        let rows: [[BerryValue]]
-    }
-
-    nonisolated let id = UUID()
-    private let answers: [Answer]
-    private let failing: Set<String>
-    private let gate: Gate?
-    private let gatedText: String?
-    private var statements: [String] = []
-    private let scopesReads: Bool
-    private var opened: [CatalogReadScope] = []
-    private(set) var ended: [Bool] = []
-    private var readScopes: [CatalogReadScope?] = []
-
-    /// `failing` names statement texts that fail, as a catalog view the user
-    /// may not read does. `gate` holds a statement, only those containing
-    /// `gatedText` when it is given, until the test opens it.
-    init(
-        answers: [Answer], failing: Set<String> = [], gate: Gate? = nil, gatedText: String? = nil, scopesReads: Bool = false
-    ) {
-        self.answers = answers
-        self.failing = failing
-        self.gate = gate
-        self.gatedText = gatedText
-        self.scopesReads = scopesReads
-    }
-
-    var openedScopes: [CatalogReadScope] { opened }
-    /// The scope each statement was run in.
-    var scopesRead: [CatalogReadScope?] { readScopes }
-
-    func beginCatalogReads() async throws -> CatalogReadScope? {
-        guard scopesReads else { return nil }
-        let scope = CatalogReadScope()
-        opened.append(scope)
-        return scope
-    }
-
-    func endCatalogReads(_ scope: CatalogReadScope, commit: Bool) async {
-        ended.append(commit)
-    }
-
-    var executed: [String] { statements }
-
-    nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let work = Task {
-                await self.record(sql, scope: CatalogReadScope.current)
-                if let gate = self.gate, self.gatedText.map({ sql.contains($0) }) ?? true { await gate.wait() }
-                if self.failing.contains(where: { sql.contains($0) }) {
-                    continuation.finish(throwing: DriverError.queryFailed(message: "permission denied", code: nil))
-                    return
-                }
-                if let answer = self.answers.first(where: { sql.contains($0.match) }) {
-                    continuation.yield(.columns(answer.columns.map { ColumnMeta(name: $0, declaredType: "") }))
-                    continuation.yield(.rows(answer.rows))
-                }
-                continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in work.cancel() }
-        }
-    }
-
-    private func record(_ sql: String, scope: CatalogReadScope?) {
-        statements.append(sql)
-        readScopes.append(scope)
-    }
-
-    nonisolated func cancelCurrentQuery() {}
-    func setDatabase(_ name: String) async throws {}
-    nonisolated var introspector: any Introspector { fatalError("statistics never introspect") }
-    func ping() async -> Bool { true }
-    func close() async {}
-}
-
 private func text(_ values: String...) -> [BerryValue] { values.map { .text($0) } }
 
-private let postgresTables = ScriptedConnection.Answer(
-    match: "pg_stat_user_tables",
-    columns: ["schemaname", "relname", "n_live_tup", "seq_scan", "idx_scan", "size_bytes"],
+private let postgresTableColumns = ["schemaname", "relname", "n_live_tup", "seq_scan", "idx_scan", "size_bytes"]
+
+private let postgresTables = RecordedConnection.Reply.rows(
+    "pg_stat_user_tables",
+    columns: postgresTableColumns,
     rows: [
         [.text("shop"), .text("orders"), .int(100), .int(7), .int(40), .int(16_384)],
         [.text("archive"), .text("orders"), .int(5), .int(1), .int(0), .int(8_192)],
     ]
 )
 
-private let postgresIndexes = ScriptedConnection.Answer(
-    match: "pg_stat_user_indexes",
+private let postgresIndexes = RecordedConnection.Reply.rows(
+    "pg_stat_user_indexes",
     columns: ["schemaname", "relname", "indexrelname", "idx_scan"],
     rows: [
         [.text("shop"), .text("orders"), .text("orders_pkey"), .int(40)],
         [.text("archive"), .text("orders"), .text("orders_pkey"), .int(0)],
     ]
 )
+
+/// A connection that answers both Postgres statistics views, each statement
+/// by the view it reads.
+private func postgresStatistics(
+    scopesReads: Bool = false, hold: (@Sendable (String) async -> Void)? = nil
+) -> RecordedConnection {
+    RecordedConnection(
+        matching: .contains, replies: [postgresTables, postgresIndexes], scopesReads: scopesReads, hold: hold
+    )
+}
 
 @Suite("Statistics mapping")
 struct StatsHarvesterTests {
@@ -204,12 +134,25 @@ struct StatsHarvesterTests {
         #expect(StatsHarvester.postgresScope(.schemas([])) == "FALSE")
     }
 
-    @Test func mysqlScopeFiltersOnTheSchemaNameAndEscapesBackslashes() {
+    /// A quote followed by a combining mark is one `Character`, which does
+    /// not equal the quote; the quote is still doubled. Compared as UTF-8
+    /// bytes, since `String` equality treats canonically equivalent
+    /// spellings as equal.
+    @Test func postgresScopeDoublesAQuoteBeforeACombiningMark() {
+        let scope = StatsHarvester.postgresScope(.schemas(["a'\u{0301}b"]))
+        #expect(Array(scope.utf8) == Array("schemaname IN ('a''\u{0301}b')".utf8))
+        let leading = StatsHarvester.postgresScope(.schemas(["\u{0301}a"]))
+        #expect(Array(leading.utf8) == Array("schemaname IN ('\u{0301}a')".utf8))
+    }
+
+    /// A name with a backslash is written as a hexadecimal utf8mb4 literal,
+    /// which MySQL reads the same with or without `NO_BACKSLASH_ESCAPES`.
+    @Test func mysqlScopeFiltersOnTheSchemaNameUnderEverySQLMode() {
         #expect(StatsHarvester.mysqlScope(.allUserSchemas, currentDatabase: nil)
             == "TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')")
         #expect(StatsHarvester.mysqlScope(.allUserSchemas, currentDatabase: "it's") == "TABLE_SCHEMA = 'it''s'")
         #expect(StatsHarvester.mysqlScope(.schemas(["shop", "a'b"]), currentDatabase: "shop") == "TABLE_SCHEMA IN ('shop', 'a''b')")
-        #expect(StatsHarvester.mysqlScope(.schemas(["back\\slash"]), currentDatabase: nil) == #"TABLE_SCHEMA IN ('back\\slash')"#)
+        #expect(StatsHarvester.mysqlScope(.schemas(["back\\slash"]), currentDatabase: nil) == "TABLE_SCHEMA IN (_utf8mb4 X'6261636b5c736c617368')")
         #expect(StatsHarvester.mysqlScope(.schemas([]), currentDatabase: nil) == "FALSE")
     }
 }
@@ -220,11 +163,11 @@ struct StatsHarvesterConnectionTests {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     @Test func postgresRunsBothViewsScopedAndMapsTheRows() async {
-        let connection = ScriptedConnection(answers: [postgresTables, postgresIndexes])
+        let connection = postgresStatistics()
         let records = await StatsHarvester.harvest(
             profileID: profile, connection: connection, driver: .postgres, scope: .schemas(["shop", "archive"]), now: now
         )
-        let statements = await connection.executed
+        let statements = connection.statements
         #expect(statements.count == 2)
         #expect(statements.allSatisfy { $0.contains("schemaname IN ('shop', 'archive')") })
         #expect(statements.first?.contains("pg_total_relation_size(relid) AS size_bytes") == true)
@@ -236,15 +179,15 @@ struct StatsHarvesterConnectionTests {
     }
 
     @Test func mysqlScopesTheTablesViewToTheListedSchemas() async {
-        let connection = ScriptedConnection(answers: [ScriptedConnection.Answer(
-            match: "information_schema.TABLES",
+        let connection = RecordedConnection(matching: .contains, replies: [RecordedConnection.Reply.rows(
+            "information_schema.TABLES",
             columns: ["table_schema", "table_name", "n_rows", "size_bytes"],
             rows: [[.text("shop"), .text("orders"), .int(12), .int(4_096)]]
         )])
         let records = await StatsHarvester.harvest(
             profileID: profile, connection: connection, driver: .mysql, scope: .schemas(["shop"]), now: now
         )
-        let statements = await connection.executed
+        let statements = connection.statements
         #expect(statements.count == 1)
         #expect(statements.first?.contains("TABLE_SCHEMA IN ('shop')") == true)
         #expect(statements.first?.contains("DATABASE()") == false)
@@ -254,50 +197,52 @@ struct StatsHarvesterConnectionTests {
     /// The default scope on MySQL is the connection's database when it has
     /// one, as the catalog listing's is, and every user database otherwise.
     @Test func mysqlReadsTheDefaultScopeFromTheConnectionsDatabase() async {
-        let tables = ScriptedConnection.Answer(
-            match: "information_schema.TABLES",
+        let tables = RecordedConnection.Reply.rows(
+            "information_schema.TABLES",
             columns: ["table_schema", "table_name", "n_rows", "size_bytes"],
             rows: [[.text("shop"), .text("orders"), .int(12), .int(4_096)]]
         )
-        let withDatabase = ScriptedConnection(answers: [
-            ScriptedConnection.Answer(match: "SELECT DATABASE()", columns: ["current_database"], rows: [[.text("shop")]]), tables,
+        let withDatabase = RecordedConnection(matching: .contains, replies: [
+            .rows("SELECT DATABASE()", columns: ["current_database"], rows: [[.text("shop")]]), tables,
         ])
         _ = await StatsHarvester.harvest(
             profileID: profile, connection: withDatabase, driver: .mysql, scope: .allUserSchemas, now: now
         )
-        #expect(await withDatabase.executed.last?.contains("TABLE_SCHEMA = 'shop'") == true)
+        #expect(withDatabase.statements.last?.contains("TABLE_SCHEMA = 'shop'") == true)
 
-        let withoutDatabase = ScriptedConnection(answers: [
-            ScriptedConnection.Answer(match: "SELECT DATABASE()", columns: ["current_database"], rows: [[.null]]), tables,
+        let withoutDatabase = RecordedConnection(matching: .contains, replies: [
+            .rows("SELECT DATABASE()", columns: ["current_database"], rows: [[.null]]), tables,
         ])
         _ = await StatsHarvester.harvest(
             profileID: profile, connection: withoutDatabase, driver: .mysql, scope: .allUserSchemas, now: now
         )
-        #expect(await withoutDatabase.executed.last?.contains("TABLE_SCHEMA NOT IN ('mysql'") == true)
+        #expect(withoutDatabase.statements.last?.contains("TABLE_SCHEMA NOT IN ('mysql'") == true)
 
         // Not knowing the database is not knowing the scope: nothing is read,
         // rather than the statistics of every database on the server.
-        let unknown = ScriptedConnection(answers: [tables], failing: ["SELECT DATABASE()"])
+        let unknown = RecordedConnection(matching: .contains, replies: [.fails("SELECT DATABASE()"), tables])
         let records = await StatsHarvester.harvest(
             profileID: profile, connection: unknown, driver: .mysql, scope: .allUserSchemas, now: now
         )
         #expect(records.isEmpty)
-        #expect(await unknown.executed.count == 1)
+        #expect(unknown.statements.count == 1)
     }
 
     @Test func anEngineWithoutStatisticsViewsRunsNothing() async {
-        let connection = ScriptedConnection(answers: [])
+        let connection = RecordedConnection(matching: .contains)
         let records = await StatsHarvester.harvest(
             profileID: profile, connection: connection, driver: .sqlite, scope: .allUserSchemas, now: now
         )
         #expect(records.isEmpty)
-        #expect(await connection.executed.isEmpty)
+        #expect(connection.statements.isEmpty)
     }
 
     /// A view the user may not read costs the numbers it holds, not the ones
     /// the other view still answers.
     @Test func aFailingQueryLeavesTheOtherQuerysRows() async {
-        let noIndexes = ScriptedConnection(answers: [postgresTables], failing: ["pg_stat_user_indexes"])
+        let noIndexes = RecordedConnection(
+            matching: .contains, replies: [.fails("pg_stat_user_indexes"), postgresTables]
+        )
         let records = await StatsHarvester.harvest(
             profileID: profile, connection: noIndexes, driver: .postgres, scope: .allUserSchemas, now: now
         )
@@ -307,11 +252,13 @@ struct StatsHarvesterConnectionTests {
     /// Index counters fold only into tables that were read, so when the tables
     /// query returns nothing the index view is not queried at all.
     @Test func noTableRowsMeanNoIndexQuery() async {
-        let noTables = ScriptedConnection(answers: [postgresIndexes], failing: ["pg_stat_user_tables"])
+        let noTables = RecordedConnection(
+            matching: .contains, replies: [.fails("pg_stat_user_tables"), postgresIndexes]
+        )
         #expect(await StatsHarvester.harvest(
             profileID: profile, connection: noTables, driver: .postgres, scope: .allUserSchemas, now: now
         ).isEmpty)
-        #expect(await noTables.executed.count == 1)
+        #expect(noTables.statements.count == 1)
     }
 }
 
@@ -330,7 +277,7 @@ struct StatsHarvesterCoordinatorTests {
     /// `finished` records its marker once the call has returned, so a test can
     /// tell that a refresh came back without awaiting one that might not.
     private func refresh(
-        _ coordinator: HarvestCoordinator, _ connection: ScriptedConnection, scope: SchemaScope = .allUserSchemas,
+        _ coordinator: HarvestCoordinator, _ connection: RecordedConnection, scope: SchemaScope = .allUserSchemas,
         finished: (log: ProviderLog, marker: UUID)? = nil
     ) -> Task<Void, Never> {
         let profile = profile
@@ -347,7 +294,7 @@ struct StatsHarvesterCoordinatorTests {
         try store.replaceSchemaStats(profileID: other, rows: [
             SchemaStatsRecord(profileID: other, database: "shop", name: "orders", rows: 1, updatedAt: clock.now),
         ])
-        let connection = ScriptedConnection(answers: [postgresTables, postgresIndexes])
+        let connection = postgresStatistics()
         await refresh(coordinator, connection).value
 
         let rows = try store.schemaStats(profileID: profile)
@@ -359,12 +306,12 @@ struct StatsHarvesterCoordinatorTests {
 
     @Test func aRefreshReplacesTheRowsOfAnEarlierOne() async throws {
         let (store, coordinator) = try make()
-        await refresh(coordinator, ScriptedConnection(answers: [postgresTables, postgresIndexes])).value
-        let shopOnly = ScriptedConnection.Answer(
-            match: "pg_stat_user_tables", columns: postgresTables.columns,
+        await refresh(coordinator, postgresStatistics()).value
+        let shopOnly = RecordedConnection.Reply.rows(
+            "pg_stat_user_tables", columns: postgresTableColumns,
             rows: [[.text("shop"), .text("orders"), .int(250), .int(9), .int(9), .int(32_768)]]
         )
-        await refresh(coordinator, ScriptedConnection(answers: [shopOnly])).value
+        await refresh(coordinator, RecordedConnection(matching: .contains, replies: [shopOnly])).value
 
         let rows = try store.schemaStats(profileID: profile)
         #expect(rows.map(\.database) == ["shop"] && rows.first?.rows == 250)
@@ -374,11 +321,11 @@ struct StatsHarvesterCoordinatorTests {
     /// erase the numbers an earlier one stored.
     @Test func aRefreshThatReadsNothingKeepsTheStoredRows() async throws {
         let (store, coordinator) = try make()
-        await refresh(coordinator, ScriptedConnection(answers: [postgresTables, postgresIndexes])).value
-        let denied = ScriptedConnection(answers: [], failing: ["pg_stat_user"])
+        await refresh(coordinator, postgresStatistics()).value
+        let denied = RecordedConnection(matching: .contains, replies: [.fails("pg_stat_user")])
         await refresh(coordinator, denied).value
 
-        #expect(await denied.executed.count == 1)
+        #expect(denied.statements.count == 1)
         #expect(try store.schemaStats(profileID: profile).count == 2)
     }
 
@@ -388,15 +335,15 @@ struct StatsHarvesterCoordinatorTests {
         let (_, coordinator) = try make()
         let profile = profile
         let wrote = await coordinator.requestStatistics(
-            for: profile, connection: ScriptedConnection(answers: [postgresTables, postgresIndexes]),
+            for: profile, connection: postgresStatistics(),
             driver: .postgres, scope: .allUserSchemas
         )
         let denied = await coordinator.requestStatistics(
-            for: profile, connection: ScriptedConnection(answers: [], failing: ["pg_stat_user"]),
+            for: profile, connection: RecordedConnection(matching: .contains, replies: [.fails("pg_stat_user")]),
             driver: .postgres, scope: .allUserSchemas
         )
         let unsupported = await coordinator.requestStatistics(
-            for: profile, connection: ScriptedConnection(answers: []), driver: .sqlite, scope: .allUserSchemas
+            for: profile, connection: RecordedConnection(matching: .contains), driver: .sqlite, scope: .allUserSchemas
         )
         #expect(wrote)
         #expect(!denied)
@@ -409,16 +356,16 @@ struct StatsHarvesterCoordinatorTests {
             SchemaStatsRecord(profileID: profile, database: "shop", name: "orders", rows: 1, updatedAt: Date()),
         ])
         let gate = Gate()
-        let connection = ScriptedConnection(answers: [postgresTables, postgresIndexes], gate: gate)
+        let connection = postgresStatistics(hold: { _ in await gate.wait() })
         let running = refresh(coordinator, connection)
-        try await waitUntil { await connection.executed.count == 1 }
+        try await waitUntil { connection.statements.count == 1 }
         running.cancel()
         await running.value
         await gate.open()
 
-        #expect(await connection.executed.count == 1)
+        #expect(connection.statements.count == 1)
         #expect(try store.schemaStats(profileID: profile).map(\.rows) == [1])
-        let next = ScriptedConnection(answers: [postgresTables, postgresIndexes])
+        let next = postgresStatistics()
         await refresh(coordinator, next).value
         #expect(try store.schemaStats(profileID: profile).count == 2)
     }
@@ -428,11 +375,12 @@ struct StatsHarvesterCoordinatorTests {
     @Test func aCancelWhileReadingTheIndexesWritesNothing() async throws {
         let (store, coordinator) = try make()
         let gate = Gate()
-        let connection = ScriptedConnection(
-            answers: [postgresTables, postgresIndexes], gate: gate, gatedText: "pg_stat_user_indexes"
+        let connection = RecordedConnection(
+            matching: .contains, replies: [postgresTables, postgresIndexes],
+            hold: { sql in if sql.contains("pg_stat_user_indexes") { await gate.wait() } }
         )
         let running = refresh(coordinator, connection)
-        try await waitUntil { await connection.executed.count == 2 }
+        try await waitUntil { connection.statements.count == 2 }
         running.cancel()
         await running.value
         await gate.open()
@@ -455,16 +403,16 @@ struct StatsHarvesterCoordinatorTests {
         let running = passes.map { id in Task { await coordinator.request(.userAction, for: id) } }
         try await waitUntil { log.profiles.count == 2 }
 
-        let connection = ScriptedConnection(answers: [postgresTables, postgresIndexes])
+        let connection = postgresStatistics()
         let refreshing = refresh(coordinator, connection)
         try await waitUntil { await coordinator.waitingCount == 1 }
-        #expect(await connection.executed.isEmpty)
+        #expect(connection.statements.isEmpty)
         #expect(try store.schemaStats(profileID: profile).isEmpty)
 
         await gate.open()
         for pass in running { _ = await pass.value }
         await refreshing.value
-        #expect(await connection.executed.count == 2)
+        #expect(connection.statements.count == 2)
         #expect(try store.schemaStats(profileID: profile).count == 2)
     }
 
@@ -480,9 +428,9 @@ struct StatsHarvesterCoordinatorTests {
             return fake
         })
         let statisticsGate = Gate()
-        let connection = ScriptedConnection(answers: [postgresTables, postgresIndexes], gate: statisticsGate)
+        let connection = postgresStatistics(hold: { _ in await statisticsGate.wait() })
         let refreshing = refresh(coordinator, connection)
-        try await waitUntil { await connection.executed.count == 1 }
+        try await waitUntil { connection.statements.count == 1 }
 
         let passes = (0..<2).map { _ in UUID() }
         let running = passes.map { id in Task { await coordinator.request(.userAction, for: id) } }
@@ -511,7 +459,7 @@ struct StatsHarvesterCoordinatorTests {
         let holding = (0..<2).map { _ in Task { await coordinator.request(.userAction, for: UUID()) } }
         try await waitUntil { log.profiles.count == 2 }
 
-        let connection = ScriptedConnection(answers: [postgresTables, postgresIndexes])
+        let connection = postgresStatistics()
         let finished = ProviderLog()
         let marker = UUID()
         let refreshing = refresh(coordinator, connection, finished: (finished, marker))
@@ -520,10 +468,10 @@ struct StatsHarvesterCoordinatorTests {
         try await waitUntil { finished.profiles == [marker] }
 
         #expect(await coordinator.waitingCount == 0)
-        #expect(await connection.executed.isEmpty)
+        #expect(connection.statements.isEmpty)
         await gate.open()
         for pass in holding { _ = await pass.value }
-        #expect(await connection.executed.isEmpty)
+        #expect(connection.statements.isEmpty)
         #expect(try store.schemaStats(profileID: profile).isEmpty)
     }
 
@@ -545,7 +493,7 @@ struct StatsHarvesterCoordinatorTests {
 
         let finished = ProviderLog()
         let waitingMarker = UUID()
-        let waitingConnection = ScriptedConnection(answers: [postgresTables, postgresIndexes])
+        let waitingConnection = postgresStatistics()
         let waiting = refresh(coordinator, waitingConnection, finished: (finished, waitingMarker))
         try await waitUntil { await coordinator.waitingCount == 1 }
         waiting.cancel()
@@ -555,9 +503,9 @@ struct StatsHarvesterCoordinatorTests {
         _ = await holding.value
 
         let readingGate = Gate()
-        let readingConnection = ScriptedConnection(answers: [postgresTables, postgresIndexes], gate: readingGate)
+        let readingConnection = postgresStatistics(hold: { _ in await readingGate.wait() })
         let reading = refresh(coordinator, readingConnection)
-        try await waitUntil { await readingConnection.executed.count == 1 }
+        try await waitUntil { readingConnection.statements.count == 1 }
         reading.cancel()
         await reading.value
         await readingGate.open()
@@ -569,12 +517,12 @@ struct StatsHarvesterCoordinatorTests {
             passFinished.append(following)
         }
         try await waitUntil { passFinished.profiles == [following] }
-        let lastConnection = ScriptedConnection(answers: [postgresTables, postgresIndexes])
+        let lastConnection = postgresStatistics()
         let lastMarker = UUID()
         _ = refresh(coordinator, lastConnection, finished: (finished, lastMarker))
         try await waitUntil { finished.profiles.contains(lastMarker) }
 
-        #expect(await waitingConnection.executed.isEmpty)
+        #expect(waitingConnection.statements.isEmpty)
         #expect(try store.schemaStats(profileID: profile).count == 2)
     }
 
@@ -583,7 +531,7 @@ struct StatsHarvesterCoordinatorTests {
     @Test func aRefreshCancelledBeforeItsGrantReleasesTheSlot() async throws {
         let fake = ScriptedIntrospector(); fake.seed(tables: 1)
         let (store, coordinator) = try make(maxConcurrent: 1, provider: { _ in fake })
-        let connection = ScriptedConnection(answers: [postgresTables, postgresIndexes])
+        let connection = postgresStatistics()
         let profile = profile
         let finished = ProviderLog()
         let marker = UUID()
@@ -594,7 +542,7 @@ struct StatsHarvesterCoordinatorTests {
         }
         refreshing.cancel()
         try await waitUntil { finished.profiles == [marker] }
-        #expect(await connection.executed.isEmpty)
+        #expect(connection.statements.isEmpty)
 
         let following = UUID()
         let passFinished = ProviderLog()
@@ -603,7 +551,7 @@ struct StatsHarvesterCoordinatorTests {
             passFinished.append(following)
         }
         try await waitUntil { passFinished.profiles == [following] }
-        let last = ScriptedConnection(answers: [postgresTables, postgresIndexes])
+        let last = postgresStatistics()
         let lastMarker = UUID()
         _ = refresh(coordinator, last, finished: (finished, lastMarker))
         try await waitUntil { finished.profiles.contains(lastMarker) }
@@ -615,15 +563,15 @@ struct StatsHarvesterCoordinatorTests {
     /// is committed when the refresh ends.
     @Test func aRefreshReadsInOneScopeAndCommitsIt() async throws {
         let (_, coordinator) = try make(maxConcurrent: 1, provider: { _ in ScriptedIntrospector() })
-        let connection = ScriptedConnection(answers: [postgresTables, postgresIndexes], scopesReads: true)
+        let connection = postgresStatistics(scopesReads: true)
 
         await refresh(coordinator, connection).value
 
-        let opened = await connection.openedScopes
+        let opened = connection.openedScopes
         #expect(opened.count == 1)
-        #expect(await connection.ended == [true])
-        #expect(await connection.executed.count == 2)
-        #expect(await connection.scopesRead.allSatisfy { $0 != nil && $0 == opened.first })
+        #expect(connection.endedScopes.map(\.commit) == [true])
+        #expect(connection.statements.count == 2)
+        #expect(connection.calls.allSatisfy { $0.scope != nil && $0.scope == opened.first })
     }
 
     /// A refresh ranks as `.statistics`, below every reason a pass is asked
@@ -643,7 +591,7 @@ struct StatsHarvesterCoordinatorTests {
         let holding = Task { await coordinator.request(.ownDDL, for: holder) }
         try await waitUntil { log.profiles == [holder] }
 
-        let connection = ScriptedConnection(answers: [postgresTables, postgresIndexes])
+        let connection = postgresStatistics()
         let refreshing = refresh(coordinator, connection)
         try await waitUntil { await coordinator.waitingCount == 1 }
         let latePass = Task { await coordinator.request(.ownDDL, for: late) }
@@ -651,11 +599,11 @@ struct StatsHarvesterCoordinatorTests {
 
         await holderGate.open()
         try await waitUntil { log.profiles == [holder, late] }
-        #expect(await connection.executed.isEmpty)
+        #expect(connection.statements.isEmpty)
         await lateGate.open()
         _ = await (holding.value, latePass.value)
         await refreshing.value
-        #expect(await connection.executed.count == 2)
+        #expect(connection.statements.count == 2)
     }
 }
 

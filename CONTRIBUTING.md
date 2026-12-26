@@ -68,6 +68,38 @@ make test
 3. **Keychain-Only Secrets**: Never store raw credentials, passwords, or private keys on disk. Use the macOS Keychain via `BerryCore` / `BerryTunnel`.
 4. **Performance First**: Virtualized lists (`NSTableView`), lazy loading, and streaming data feeds are preferred over loading massive datasets directly into memory.
 
+### Website (`webapp/`)
+
+The website loads nothing from another origin. Its stylesheet is compiled ahead of time, so a page edit that adds or changes a Tailwind class, or a new page, needs the stylesheet rebuilt and committed with it. The build needs the Node.js version in `webapp/deploy/.node-version`; `npm ci` refuses any other, so that the stylesheet rebuilds byte for byte.
+
+```sh
+cd webapp/deploy
+npm ci                      # pinned tools from package-lock.json; install scripts are disabled
+node build-assets.mjs       # writes public/css/site.<hash>.css, points every page at it, copies GSAP
+bash test-third-party-assets.sh --rebuild
+bash test-third-party-assets-mutations.sh   # when changing the checks themselves
+```
+
+GSAP is not open source and is not committed (see `THIRD-PARTY-NOTICES.md`). `node build-assets.mjs` copies it from the npm package, or `bash webapp/deploy/fetch-vendored.sh` downloads it without Node.js. The pages load their assets from the site root (`/public/...`), so preview them through a local web server, not as files: `python3 -m http.server --directory webapp`.
+
+The pages name the app version only as `{{BERRYDB_VERSION}}`; `webapp/deploy/deploy.sh` fills in the released version at deploy, so a local preview shows the placeholder. Use the placeholder for a new version label too: `webapp/deploy/test-deploy-version.sh` fails on a literal `v<x.y.z>` or `softwareVersion` in a committed page.
+
+`webapp/deploy/build-fonts.py` rebuilds the self-hosted fonts with the Python version in `webapp/deploy/.python-version`; its header explains how. `webapp/deploy/third-party-assets.tsv` records the source and sha256 of every third-party file the site serves.
+
+### Dependencies and third-party notices
+
+The app ships `THIRD-PARTY-NOTICES.md` and the license text of every component. They are generated. After a change of a Swift package, including a Dependabot pull request, run one command and commit what it changes:
+
+```sh
+make notices
+```
+
+It resolves the packages, reads the license, notice and copyright lines of each pinned version, and writes the notices. CI fails until that is done. It needs the Swift toolchain of Xcode 26 or later, because older ones rewrite `Package.resolved`.
+
+The command stops, and writes nothing, when a person has to read something first: a license text nobody has read before, a new copyright holder or a link to another project's code in a package's sources, or a package from a new repository. The message names the file and the entry to change in `deploy/third-party/manifest.json`. Never enter a license that the files do not state.
+
+After `scripts/vendor-mermaid.py`, run `python3 -I scripts/third-party/generate-notices.py --update-mermaid`. For the embedded libraries, see "Third-party notices" in [`deploy/README.md`](deploy/README.md). The header of [`scripts/third-party/generate-notices.py`](scripts/third-party/generate-notices.py) explains every mode.
+
 ### Git & Pull Request Workflow
 
 1. Create a descriptive feature branch from `main`:

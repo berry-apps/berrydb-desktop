@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryStore
 import Foundation
 
@@ -27,6 +28,8 @@ public struct GraphReader: Sendable {
         /// The current foreign keys whose source is one of `objects`, ordered
         /// by source and target.
         public let relations: [SchemaRelationRecord]
+        /// Those of `objects` whose rules have been read, when asked for.
+        let rules: [ObjectKey: TableRules]
         public let total: Int
         public let nextOffset: Int?
     }
@@ -62,6 +65,8 @@ public struct GraphReader: Sendable {
         /// `"selectSchemas"` when the catalog is too large to harvest whole.
         public let hint: String?
         public let lastErrorCode: String?
+        /// When rules were read for the first time.
+        public var rulesFrom: Date?
     }
 
     /// A page of current objects. `names` narrows it to objects whose name
@@ -75,10 +80,12 @@ public struct GraphReader: Sendable {
     /// but it always holds at least one object when any remains: a definition
     /// larger than the whole budget still makes progress, one page at a time.
     ///
-    /// With `includeRelations` false the foreign keys are neither read nor
-    /// counted in the estimate, for a listing that shows none.
+    /// With `includeRelations` or `includeRules` false the foreign keys or
+    /// the rules are neither read nor counted in the estimate, for a listing
+    /// that shows none.
     public func objects(
-        profileID: UUID, names: [String]?, offset: Int, limit: Int, maxBytes: Int, includeRelations: Bool = true
+        profileID: UUID, names: [String]?, offset: Int, limit: Int, maxBytes: Int, includeRelations: Bool = true,
+        includeRules: Bool = false
     ) throws -> ObjectPage {
         let start = max(0, offset)
         let page = try store.currentSchemaObjects(
@@ -88,10 +95,12 @@ public struct GraphReader: Sendable {
             profileID: profileID, sources: page.rows.map { (database: $0.database, name: $0.name) }
         ) : []
         let bySource = Dictionary(grouping: relations) { ObjectKey(database: $0.srcDatabase, name: $0.srcName) }
+        let rules = includeRules ? try storedRules(profileID: profileID, names: page.rows.map(\.name)) : [:]
         var objects: [SchemaObjectRecord] = []
         var bytes = 0
         for row in page.rows {
             let size = Self.estimatedSize(of: row, foreignKeys: bySource[ObjectKey(row)] ?? [])
+                + (rules[ObjectKey(row)]?.size ?? 0)
             if !objects.isEmpty, bytes + size > maxBytes { break }
             objects.append(row)
             bytes += size
@@ -101,24 +110,47 @@ public struct GraphReader: Sendable {
         return ObjectPage(
             objects: objects,
             relations: relations.filter { kept.contains(ObjectKey(database: $0.srcDatabase, name: $0.srcName)) },
-            total: page.total, nextOffset: next < page.total ? next : nil
+            rules: rules.mapValues(\.rules).filter { kept.contains($0.key) }, total: page.total, nextOffset: next < page.total ? next : nil
         )
+    }
+
+    /// Rules that do not decode count as not read, like a definition.
+    private func storedRules(profileID: UUID, names: [String]?) throws -> [ObjectKey: (rules: TableRules, size: Int)] {
+        var result: [ObjectKey: (rules: TableRules, size: Int)] = [:]
+        for record in try store.schemaRules(profileID: profileID, names: names) {
+            guard let rules = TableRules(json: record.rules) else { continue }
+            result[ObjectKey(database: record.database, name: record.name)] = (rules, record.rules.utf8.count)
+        }
+        return result
+    }
+
+    /// The rules of every current table and view, by namespace and name.
+    public func rules(profileID: UUID) throws -> [(ref: TableRef, rules: TableRules)] {
+        try storedRules(profileID: profileID, names: nil).map { key, entry in
+            (TableRef(database: key.database, name: key.name), entry.rules)
+        }
+    }
+
+    /// The rules of one table or view, nil when they have not been read.
+    public func rules(profileID: UUID, of ref: TableRef) throws -> TableRules? {
+        try storedRules(profileID: profileID, names: [ref.name])[ObjectKey(database: ref.database, name: ref.name)]?.rules
     }
 
     /// What one object adds to a full listing, estimated high: its definition
     /// as text, not the compressed form the store keeps, its name and
     /// namespace, 160 bytes for its kind, its pending flag and the keys and
     /// punctuation around them, and for each foreign key its four
-    /// identifiers plus 90 bytes of keys and punctuation. The
+    /// identifiers plus 120 bytes of keys, numbers and punctuation. The
     /// definition's JSON holds every column and index field the listing
     /// serialises and the column defaults besides, so the estimate does not
     /// fall below the compact JSON the MCP layer writes, even for a pending
-    /// row that is little more than its names.
+    /// row that is little more than its names. The rules are added by their
+    /// own text, which the listing holds as it is.
     static func estimatedSize(of row: SchemaObjectRecord, foreignKeys: [SchemaRelationRecord]) -> Int {
         var keys = 0
         for key in foreignKeys {
             let target: Int = key.dstDatabase?.utf8.count ?? 0
-            keys += key.srcColumn.utf8.count + target + key.dstName.utf8.count + key.dstColumn.utf8.count + 90
+            keys += key.srcColumn.utf8.count + target + key.dstName.utf8.count + key.dstColumn.utf8.count + 120
         }
         let namespace: Int = row.database?.utf8.count ?? 0
         let definition: Int = row.definition?.utf8.count ?? 0
@@ -242,13 +274,15 @@ public struct GraphReader: Sendable {
                 try? JSONDecoder().decode([String].self, from: Data($0.utf8))
             },
             hint: record?.hint,
-            lastErrorCode: record?.lastErrorCode
+            lastErrorCode: record?.lastErrorCode,
+            rulesFrom: record?.rulesFrom
         )
     }
 
-    /// Current tables and views joined by the foreign keys between them: the
-    /// graph that dependency queries traverse, without the column and index
-    /// nodes they never visit, built from names alone.
+    /// Current tables and views joined by the foreign keys between them and
+    /// by what each view reads: the graph that dependency queries traverse,
+    /// without the column and index nodes they never visit, built from names
+    /// alone.
     ///
     /// The nodes carry no statistics. A statistics refresh replaces the rows
     /// without changing the schema, so a graph kept between refreshes, as the
@@ -256,13 +290,15 @@ public struct GraphReader: Sendable {
     /// them from `stats(profileID:objects:)` instead.
     public func tableGraph(profileID: UUID) throws -> SchemaGraph {
         let objects = try store.currentSchemaObjectNames(profileID: profileID)
-        let relations = try store.currentSchemaRelationEnds(profileID: profileID)
+        let relations = try store.currentSchemaKeyPairs(profileID: profileID)
+        let views = try store.schemaViewSources(profileID: profileID)
         var builder = GraphAssembly()
-        builder.graph.reserveCapacity(nodes: objects.count, edges: relations.count)
+        builder.graph.reserveCapacity(nodes: objects.count, edges: relations.count + views.count)
         for object in objects {
             builder.addObject(database: object.database, name: object.name, kind: object.kind)
         }
-        for relation in relations { builder.addRelation(relation) }
+        builder.addKeys(relations)
+        builder.addViewSources(views)
         return builder.graph
     }
 
@@ -270,7 +306,8 @@ public struct GraphReader: Sendable {
     /// were at `asOf`, or now when it is nil: the shape `SchemaGraphBuilder`
     /// produces from a live catalog, so the analyzers read either alike.
     /// The store keeps only the latest statistics, so a graph of the past
-    /// carries today's counters.
+    /// carries today's counters. What a view read is kept only for the
+    /// present, so in a graph of the past it is not known.
     public func fullGraph(profileID: UUID, asOf: Date?) throws -> SchemaGraph {
         let objects: [SchemaObjectRecord]
         let relations: [SchemaRelationRecord]
@@ -286,7 +323,8 @@ public struct GraphReader: Sendable {
             builder.addObject(database: object.database, name: object.name, kind: object.kind)
             if let definition = Self.definition(of: object) { builder.addDefinition(definition, of: object) }
         }
-        for relation in relations { builder.addRelation(relation.ends) }
+        builder.addKeys(relations.map(\.keyPair))
+        builder.addViewSources(asOf == nil ? try store.schemaViewSources(profileID: profileID) : [])
         builder.addStatistics(try store.schemaStats(profileID: profileID))
         return builder.graph
     }

@@ -31,4 +31,18 @@ struct ConnectionTestReportTests {
         #expect(!report.succeeded)
         #expect(report.steps.isEmpty)
     }
+
+    /// A test has a name of its own on the server. It belongs to no session
+    /// and to no saved profile, so nothing could look it up in the registry.
+    @Test func aConnectionTestIsNamedAndNotRegistered() async throws {
+        let server = OwnConnectionServer(), registry = OwnServerSessions()
+        let manager = ConnectionManager(ownSessions: registry, driverType: OwnConnectionServer.driverType)
+
+        let report = await manager.testReport(server.config(.postgres))
+
+        #expect(report.succeeded)
+        #expect(server.configs.map(\.applicationName) == ["BerryDB connection test"])
+        #expect(server.connections.map(\.isClosed) == [true])
+        #expect(await registry.registeredCount == 0)
+    }
 }

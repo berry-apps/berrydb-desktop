@@ -1,0 +1,17 @@
+{
+ "id": "GHSA-xcj9-5m2h-648r",
+ "aliases": [
+  "CVE-2026-41148"
+ ],
+ "summary": "Mermaid: Improper sanitization of `classDefs` in diagrams leads to CSS injection",
+ "modified": "2026-09-10T03:51:07.282173986Z",
+ "database_specific": {
+  "severity": "MODERATE",
+  "github_reviewed": true,
+  "github_reviewed_at": "2026-05-11T19:36:41Z",
+  "nvd_published_at": "2026-05-22T23:16:53Z",
+  "cwe_ids": [
+   "CWE-94"
+  ]
+ }
+}

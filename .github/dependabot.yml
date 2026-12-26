@@ -1,0 +1,61 @@
+# Weekly version updates for the Swift packages in Package.resolved, the
+# actions the workflows pin by commit SHA and the Python packages the release
+# upload locks in deploy/requirements.txt, each ecosystem grouped into one pull
+# request. The groups apply to version updates only, and the cooldown below
+# does not apply to security updates ("The cooldown option is only available
+# for version updates, not security updates",
+# https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference).
+#
+# A version update can bring in a transitive package that deploy/upstreams.json
+# does not list yet; scripts/check-dependency-sources.sh then fails that pull
+# request until the package and its canonical upstream are added. Every update
+# of a Swift package also needs its third-party notices: run `make notices` on
+# the pull request's branch and commit what it changes.
+version: 2
+updates:
+  - package-ecosystem: swift
+    directory: "/"
+    schedule:
+      interval: weekly
+    # A release is proposed once it is a week old, so a broken or compromised
+    # release is more likely to have been withdrawn upstream first.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      swift-packages:
+        applies-to: version-updates
+        patterns:
+          - "*"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns:
+          - "*"
+
+  # deploy/requirements.txt is pip-compile's hash-locked output for
+  # deploy/requirements.in; Dependabot regenerates it with the options its
+  # header records.
+  - package-ecosystem: pip
+    directory: "/deploy"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      python-packages:
+        applies-to: version-updates
+        patterns:
+          - "*"

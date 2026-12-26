@@ -1,0 +1,77 @@
+PostgreSQL 19.0
+SELECT * FROM small_table WHERE id < 10
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "Seq Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "small_table",
+      "Schema": "shop",
+      "Alias": "small_table",
+      "Startup Cost": 0.00,
+      "Total Cost": 1.50,
+      "Plan Rows": 8,
+      "Plan Width": 10,
+      "Disabled": false,
+      "Output": ["id", "name"],
+      "Filter": "(small_table.id < 10)"
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "Seq Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "small_table",
+      "Schema": "shop",
+      "Alias": "small_table",
+      "Startup Cost": 0.00,
+      "Total Cost": 1.50,
+      "Plan Rows": 8,
+      "Plan Width": 10,
+      "Actual Startup Time": 0.011,
+      "Actual Total Time": 0.013,
+      "Actual Rows": 9.00,
+      "Actual Loops": 1,
+      "Disabled": false,
+      "Output": ["id", "name"],
+      "Filter": "(small_table.id < 10)",
+      "Rows Removed by Filter": 31,
+      "Shared Hit Blocks": 1,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.034,
+    "Triggers": [
+    ],
+    "Execution Time": 0.022
+  }
+]

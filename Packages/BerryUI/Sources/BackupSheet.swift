@@ -8,7 +8,9 @@ import SwiftUI
 struct BackupSheet: View {
     let session: Session
     let objects: [SchemaObject]
-    let directory: URL
+    /// Nil when the folder is fixed.
+    let locations: BackupLocations?
+    let running: RunningWorkList
     var onCreated: () -> Void
     var onCancel: () -> Void
 
@@ -17,20 +19,43 @@ struct BackupSheet: View {
     @State private var includeStructure = true
     @State private var includeData = true
     @State private var isRunning = false
+    @State private var work: RunningWorkList.Work?
     @State private var status: String?
     @State private var progress = BackupProgress()
+    /// Nil until there is one that something has to be said about.
+    @State private var finished: FinishedBackup?
+    @State private var reading: BackupReadingModel
+    @State private var isCompressed = false
+    @State private var location: BackupLocation
 
-    init(session: Session, objects: [SchemaObject], directory: URL, onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
+    init(
+        session: Session, objects: [SchemaObject], location: BackupLocation, locations: BackupLocations? = nil,
+        running: RunningWorkList, reading: BackupReadingModel = BackupReadingModel(),
+        onCreated: @escaping () -> Void, onCancel: @escaping () -> Void
+    ) {
         self.session = session
         self.objects = objects
-        self.directory = directory
+        self.locations = locations
+        _location = State(initialValue: location)
+        self.running = running
         self.onCreated = onCreated
         self.onCancel = onCancel
-        _name = State(initialValue: "\(session.displayName)")
+        _name = State(initialValue: BackupsFolder.freeName(
+            BackupsFolder.proposedName(session.databaseTitle(), connection: session.displayName), isBundle: false, in: location.url
+        ))
         _selected = State(initialValue: Set(objects.map(\.id)))
+        _reading = State(initialValue: reading)
     }
 
     var body: some View {
+        if let finished {
+            IncompleteBackupView(missing: finished.missing, otherName: finished.otherName, onDone: onCreated)
+        } else {
+            form
+        }
+    }
+
+    private var form: some View {
         VStack(spacing: 0) {
             HStack {
                 Label(L("New Backup"), systemImage: "plus.rectangle.on.folder").font(.headline)
@@ -40,13 +65,18 @@ struct BackupSheet: View {
             Divider()
 
             Form {
-                TextField(L("Name"), text: $name)
+                BackupDestinationFields(name: $name, isCompressed: $isCompressed, location: $location, locations: locations)
                 HStack(spacing: 16) {
                     Toggle(L("Structure"), isOn: $includeStructure)
                     Toggle(L("Data"), isOn: $includeData)
                 }
             }
+            .disabled(isRunning)
             .padding(.horizontal, 12).padding(.top, 8)
+
+            BackupReadingView(model: reading)
+                .disabled(isRunning)
+                .padding(.horizontal, 12).padding(.top, 8)
 
             HStack {
                 Text(L("Objects")).font(.caption).foregroundStyle(.secondary)
@@ -60,7 +90,7 @@ struct BackupSheet: View {
                 ForEach(objects) { object in
                     Toggle(isOn: binding(for: object.id)) {
                         HStack(spacing: 6) {
-                            Image(systemName: icon(object.kind)).foregroundStyle(.secondary).frame(width: 16)
+                            Image(systemName: icon(object.kind)).accessibilityHidden(true).foregroundStyle(.secondary).frame(width: 16)
                             Text(object.name)
                             Text(object.kind.rawValue).font(.caption2).foregroundStyle(.secondary)
                         }
@@ -74,18 +104,25 @@ struct BackupSheet: View {
                 if isRunning {
                     progressIndicator
                 } else if let status {
-                    Text(status).font(.caption).foregroundStyle(.red).lineLimit(2)
+                    Text(status).font(.caption).foregroundStyle(.red).lineLimit(3)
                 }
                 Spacer()
-                Button(L("Cancel"), action: onCancel).keyboardShortcut(.cancelAction)
+                Button(L("Cancel")) {
+                    work?.stop()
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
                 Button(L("Create"), action: create)
                     .buttonStyle(.borderedProminent)
-                    .disabled(isRunning || name.trimmingCharacters(in: .whitespaces).isEmpty
+                    .disabled(isRunning || reading.way == nil || name.trimmingCharacters(in: .whitespaces).isEmpty
                         || selected.isEmpty || (!includeStructure && !includeData))
             }
             .padding(12)
         }
-        .frame(width: 500, height: 480)
+        .connectionWaitBanner(session)
+        .quittingAsks(while: isRunning)
+        .frame(width: 500, height: 600)
+        .task { if reading.state == .checking { await reading.check(session) } }
     }
 
     @ViewBuilder
@@ -117,27 +154,43 @@ struct BackupSheet: View {
         }
     }
 
-    private func create() {
-        let chosen = objects.filter { selected.contains($0.id) }
-        let url = directory.appendingPathComponent("\(name.trimmingCharacters(in: .whitespaces)).sql")
+    func create() {
+        // All of them stand for the whole database, with what the list does
+        // not show, such as types and other schemas.
+        let chosen = objects.allSatisfy { selected.contains($0.id) } ? nil : objects.filter { selected.contains($0.id) }
+        let url = BackupsFolder.url(for: name, isBundle: false, isCompressed: isCompressed, in: location.url)
+        let location = location
+        let way = reading.way ?? .ownConnection(promised: nil)
         isRunning = true
         status = nil
         progress.reset()
         let progress = progress
-        Task {
+        work = running.start(.runningBackup(of: url.lastPathComponent)) { _ in
+            // Keeps the folder open for the app.
+            defer { withExtendedLifetime(location) {} }
             do {
-                try await BackupService.backupSQL(
-                    session: session,
+                let place = BackupPlace(url)
+                guard try await ReplaceBackupAlert.mayWrite(to: url, progress: progress) else { return isRunning = false }
+                let result = try await BackupService.backUp(
+                    session,
                     objects: chosen,
-                    options: .init(includeStructure: includeStructure, includeData: includeData),
+                    options: .init(includeStructure: includeStructure, includeData: includeData, isCompressed: isCompressed),
+                    way: way,
                     to: url,
+                    makingRoom: { place.makeRoom(at: $0) },
                     progress: { done, total, label in
                         Task { @MainActor in progress.update(done: done, total: total, label: label) }
                     }
                 )
-                onCreated()
+                let missing = result.leftOut.map { BackupDetails.Missing(name: "\($0.kind) \($0.name)", reason: leftOutReason($0)) }
+                finished = FinishedBackup(missing: missing, otherName: place.savedInstead?.lastPathComponent)
+                if finished == nil { onCreated() }
+            } catch is PartialFile.AlreadyBeingWritten {
+                status = L("Another backup is being written under this name. Choose another name.")
+            } catch let error as PartialFile.FolderNotWritable {
+                status = L("BerryDB is not allowed to save in “\(error.folder)”. Choose another folder, or change its permissions in the Finder.")
             } catch {
-                status = error.localizedDescription
+                if !reading.take(error) { status = BackupReadingModel.message(for: error) }
             }
             isRunning = false
         }

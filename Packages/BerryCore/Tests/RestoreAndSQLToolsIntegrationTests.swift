@@ -16,10 +16,39 @@ struct RestoreAndSQLToolsIntegrationTests {
 
     private func exec(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
         var rows: [[BerryValue]] = []
-        for try await event in QueryService.execute(sql, on: session, autoLimit: nil, dangerPreconfirmed: true) {
+        for try await event in QueryService.execute(sql, on: session, autoLimit: nil) {
             if case .rows(let batch) = event { rows += batch }
         }
         return rows
+    }
+
+    /// The script is what `.dump` of sqlite3 3.54.0 writes for these
+    /// tables, a value ending in a backslash, and a trigger.
+    @Test("A sqlite3 .dump with a trigger and a backslash value restores and the trigger fires")
+    func sqlite3DumpWithTriggerRestores() async throws {
+        let script = #"""
+        PRAGMA foreign_keys=OFF;
+        BEGIN TRANSACTION;
+        CREATE TABLE t(a);
+        INSERT INTO t VALUES('C:\');
+        CREATE TABLE log(m);
+        CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES ('a; b'); UPDATE log SET m = CASE WHEN m IS NULL THEN 'x' ELSE m END; END;
+        COMMIT;
+
+        """#
+        let dumpURL = FileManager.default.temporaryDirectory.appendingPathComponent("sqlite3-dump-\(UUID().uuidString).sql")
+        try Data(script.utf8).write(to: dumpURL)
+        defer { try? FileManager.default.removeItem(at: dumpURL) }
+
+        let (session, path) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        for try await stmt in SQLStreamReader.statements(from: dumpURL, syntax: .sqlite, chunkSize: 5) {
+            _ = try await exec(stmt.sql, on: session)
+        }
+        _ = try await exec("INSERT INTO t VALUES ('y');", on: session)
+
+        #expect(try await exec("SELECT a FROM t ORDER BY rowid;", on: session) == [[.text(#"C:\"#)], [.text("y")]])
+        #expect(try await exec("SELECT m FROM log;", on: session) == [[.text("a; b")]])
     }
 
     @Test("Round-trip: Dump database, inspect dump format, and stream restore into fresh DB")
@@ -33,8 +62,8 @@ struct RestoreAndSQLToolsIntegrationTests {
         let dumpURL = FileManager.default.temporaryDirectory.appendingPathComponent("integ_dump_\(UUID().uuidString).sql")
         defer { try? FileManager.default.removeItem(at: dumpURL) }
 
-        let objectCount = try await BackupService.backupSQL(session: sourceSession, to: dumpURL)
-        #expect(objectCount == 1)
+        let backup = try await BackupService.backupSQL(session: sourceSession, to: dumpURL)
+        #expect(backup.objectCount == 1)
 
         // Pre-flight inspection
         let inspection = try DumpInspector.inspect(url: dumpURL)
@@ -46,8 +75,8 @@ struct RestoreAndSQLToolsIntegrationTests {
         defer { try? FileManager.default.removeItem(atPath: targetPath) }
 
         var statementCount = 0
-        for try await stmt in SQLStreamReader.statements(from: dumpURL) {
-            for try await _ in QueryService.execute(stmt.sql, on: targetSession, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
+        for try await stmt in SQLStreamReader.statements(from: dumpURL, syntax: .sqlite) {
+            for try await _ in QueryService.execute(stmt.sql, on: targetSession, autoLimit: nil, recordHistory: false) {}
             statementCount += 1
         }
         #expect(statementCount >= 2)
@@ -84,7 +113,7 @@ struct RestoreAndSQLToolsIntegrationTests {
             database: "/tmp/test.db",
             user: nil
         )
-        #expect(sqliteArgs == ["/tmp/test.db"])
+        #expect(sqliteArgs == ["-bail", "/tmp/test.db"])
 
         let pgRestoreArgs = SQLCLIImporter.buildArguments(
             for: .pg_restore,

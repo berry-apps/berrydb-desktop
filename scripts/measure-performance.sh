@@ -28,7 +28,14 @@ PATTERN='BerryDB.app/Contents/MacOS/BerryDB'
 
 # Resident memory depends heavily on how much local data has accumulated, so
 # report the store size next to it. Without this the RAM figure means nothing.
-STORE="$HOME/Library/Application Support/BerryDB/store.sqlite"
+# A release build keeps its data in the application group container once it
+# has migrated it there, and a debug build in Application Support.
+GROUP_DATA="$HOME/Library/Group Containers/CAJ8TACZKD.dev.berrydb"
+if [ -f "$GROUP_DATA/.migrated-from-legacy" ]; then
+  STORE="$GROUP_DATA/store.sqlite"
+else
+  STORE="$HOME/Library/Application Support/BerryDB/store.sqlite"
+fi
 STORE_MB=0
 [ -f "$STORE" ] && STORE_MB=$(( $(stat -f%z "$STORE") / 1048576 ))
 

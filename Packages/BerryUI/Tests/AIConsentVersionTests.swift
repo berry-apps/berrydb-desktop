@@ -78,6 +78,47 @@ struct AIConsentVersionTests {
         }
     }
 
+    /// The text of an older version put less under the switch.
+    @Test func rowsAreAskedForAgainWithANewText() async throws {
+        try await withProfile { profileID in
+            var saved = Self.accepted
+            saved.allowSampleRows = true
+            let key = AIPanelController.consentVersionKey(profileID), saves = SavedSettings()
+            UserDefaults.standard.set(AIPanelController.consentVersion - 1, forKey: key)
+            let controller = try await makeController(profileID: profileID, saved: saved, saves: saves)
+            #expect(!controller.allowSampleRows)
+            controller.giveConsentAndEnable()
+            #expect(!controller.allowSampleRows && saves.value?.allowSampleRows == false)
+
+            // Turned on beside the text that is agreed to now.
+            controller.allowSampleRows = true
+            let reopened = try await makeController(profileID: profileID, saved: saves.value)
+            #expect(reopened.allowSampleRows)
+        }
+    }
+
+    /// Two windows can show one connection.
+    @Test func everyWindowOfAConnectionHasItsSettings() async throws {
+        try await withProfile { profileID in
+            UserDefaults.standard.set(AIPanelController.consentVersion, forKey: AIPanelController.consentVersionKey(profileID))
+            let saves = SavedSettings()
+            let one = try await makeController(profileID: profileID, saved: Self.accepted)
+            let two = try await makeController(profileID: profileID, saved: Self.accepted, saves: saves)
+            let other = try await makeController(profileID: UUID(), saved: Self.accepted)
+            #expect(two.availability == .ready)
+
+            one.enabledForConnection = false
+            #expect(two.availability == .disabledForConnection)
+            #expect(saves.value == nil, "one save is enough")
+            #expect(other.enabledForConnection)
+
+            // Another setting does not turn it on again.
+            two.allowSampleRows = true
+            #expect(saves.value?.enabled == false && saves.value?.allowSampleRows == true)
+            #expect(!one.enabledForConnection && one.allowSampleRows)
+        }
+    }
+
     @Test func acceptingAgainRecordsTheCurrentVersion() async throws {
         try await withProfile { profileID in
             let saves = SavedSettings()

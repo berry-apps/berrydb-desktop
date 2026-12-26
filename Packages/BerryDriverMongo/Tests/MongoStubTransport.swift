@@ -11,10 +11,10 @@ import Foundation
 /// decodes the outgoing command straight into a `BerryDocument` instead of
 /// scripting raw bytes by hand.
 ///
-/// Safe as a plain class (not an actor): `MongoWireClient` is itself an
-/// actor and only ever has one `send`/`receive` round trip in flight at a
-/// time, so the lock only guards against the test's own assertions reading
-/// `sentCommands` concurrently with the actor.
+/// Safe as a plain class (not an actor): `MongoWireClient` runs one
+/// `send`/`receive` round trip at a time (`beginRoundTrip`), so the lock
+/// only guards against the test's own assertions reading `sentCommands`
+/// concurrently with the client.
 final class MongoStubTransport: MongoTransport, @unchecked Sendable {
     typealias Handler = @Sendable (BerryDocument) throws -> BerryDocument
 
@@ -23,6 +23,7 @@ final class MongoStubTransport: MongoTransport, @unchecked Sendable {
     private var handlerIndex = 0
     private var replyBuffer: [UInt8] = []
     private var _sentCommands: [BerryDocument] = []
+    private var _closeCount = 0
     var connectError: Error?
 
     /// One handler per expected round trip, consumed in order; the last
@@ -36,11 +37,22 @@ final class MongoStubTransport: MongoTransport, @unchecked Sendable {
         return _sentCommands
     }
 
+    var closeCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _closeCount
+    }
+
     func connect() async throws {
         if let connectError { throw connectError }
     }
 
     func send(_ data: Data) async throws {
+        // A real socket suspends on every round trip. Without a suspension
+        // point here, a cursor loop fed by this stub never gives up its
+        // pool thread: under LIBDISPATCH_COOPERATIVE_POOL_STRICT=1, which
+        // leaves one thread, cancelStopsAnInFlightGetMoreLoop never ended,
+        // and in a full CI run it keeps one of three threads until cancelled.
+        await Task.yield()
         let requestBody = try MongoOpMsg.decodeReply([UInt8](data))
         let handler = recordSent(requestBody)
         let replyBody = try handler(requestBody)
@@ -52,7 +64,9 @@ final class MongoStubTransport: MongoTransport, @unchecked Sendable {
         try takeReply(count)
     }
 
-    func close() async {}
+    func close() async {
+        recordClose()
+    }
 
     // MARK: - Locked sections split into plain (non-async) methods — NSLock's
     // lock()/unlock() are flagged as unavailable directly inside an `async`
@@ -65,6 +79,11 @@ final class MongoStubTransport: MongoTransport, @unchecked Sendable {
         let handler = handlers[min(handlerIndex, handlers.count - 1)]
         handlerIndex += 1
         return handler
+    }
+
+    private func recordClose() {
+        lock.lock(); defer { lock.unlock() }
+        _closeCount += 1
     }
 
     private func appendReply(_ bytes: [UInt8]) {
@@ -89,6 +108,12 @@ func okReply(_ extra: [(String, BerryDocument)] = []) -> BerryDocument {
     .object([("ok", .double(1))] + extra)
 }
 
-/// A `hello` handshake reply — the first thing every `MongoWireClient.connect()`
+/// A handshake reply for a user that can sign in with SCRAM-SHA-256.
+/// Without the list a client has to use SCRAM-SHA-1.
+let scramSHA256HelloHandler: MongoStubTransport.Handler = { _ in
+    okReply([("saslSupportedMechs", .array([.string("SCRAM-SHA-256")]))])
+}
+
+/// A handshake reply — the first thing every `MongoWireClient.connect()`
 /// sends, regardless of the test's actual focus.
 let helloHandler: MongoStubTransport.Handler = { _ in okReply() }

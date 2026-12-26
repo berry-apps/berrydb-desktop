@@ -142,9 +142,36 @@ struct HranaStatement: Encodable, Sendable {
     let want_rows: Bool?
 }
 
-struct HranaBatchCondition: Encodable, Sendable {
-    let type: String
-    let step: Int?
+/// A Hrana 3 batch step condition, encoded as the `BatchCond` object of
+/// https://github.com/tursodatabase/libsql/blob/main/docs/HRANA_3_SPEC.md
+/// ("Conditions"). Only the forms the driver sends exist here.
+indirect enum HranaBatchCondition: Encodable, Sendable, Equatable {
+    /// Step `step` ran and did not fail.
+    case ok(step: Int)
+    case and([HranaBatchCondition])
+    /// The connection is in autocommit mode when the step is reached, that
+    /// is, no transaction is open.
+    case isAutocommit
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case step
+        case conds
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .ok(let step):
+            try container.encode("ok", forKey: .type)
+            try container.encode(step, forKey: .step)
+        case .and(let conditions):
+            try container.encode("and", forKey: .type)
+            try container.encode(conditions, forKey: .conds)
+        case .isAutocommit:
+            try container.encode("is_autocommit", forKey: .type)
+        }
+    }
 }
 
 struct HranaBatchStep: Encodable, Sendable {
@@ -364,14 +391,7 @@ private final class PipelineSessionDelegate: NSObject, URLSessionDataDelegate, S
             return
         }
         if let error {
-            if let urlError = error as? URLError, urlError.code == .cancelled {
-                state.continuation.resume(throwing: DriverError.cancelled)
-            } else if (error as NSError).domain == NSURLErrorDomain,
-                      (error as NSError).code == NSURLErrorCancelled {
-                state.continuation.resume(throwing: DriverError.cancelled)
-            } else {
-                state.continuation.resume(throwing: DriverError.connectionFailed(error.localizedDescription))
-            }
+            state.continuation.resume(throwing: error)
             return
         }
         guard let response = state.response ?? task.response else {
@@ -391,8 +411,10 @@ private final class PipelineSessionDelegate: NSObject, URLSessionDataDelegate, S
 
 private struct InFlightTaskState: @unchecked Sendable {
     var isInvalidated = false
-    var tasksByID: [Int: URLSessionDataTask] = [:]
-    var userQueryTaskIDs: Set<Int> = []
+    /// By object: `taskIdentifier` repeats across URLSessions, and a request
+    /// sent again runs in a session of its own.
+    var tasksByID: [ObjectIdentifier: URLSessionDataTask] = [:]
+    var userQueryTaskIDs: Set<ObjectIdentifier> = []
 }
 
 private final class RequestCancellationBox: @unchecked Sendable {
@@ -515,6 +537,7 @@ final class LibSQLHTTPClient: Sendable {
         _ requests: [HranaStreamRequest],
         baton: String?,
         stickyBaseURL: URL?,
+        effect: HTTPRequestEffect,
         timeoutOverride: TimeInterval? = nil,
         isUserQuery: Bool = false,
         ignoreTaskCancellation: Bool = false
@@ -537,11 +560,21 @@ final class LibSQLHTTPClient: Sendable {
         let payload = HranaPipelineRequest(baton: baton, requests: requests)
         urlRequest.httpBody = try JSONEncoder().encode(payload)
 
-        let (data, response) = try await performDataRequest(
-            urlRequest,
-            isUserQuery: isUserQuery,
-            ignoreTaskCancellation: ignoreTaskCancellation
-        )
+        let (data, response) = try await effect.send(urlRequest) { request, onNewConnection in
+            guard onNewConnection else {
+                return try await performDataRequest(
+                    request, in: session, delegate: delegate,
+                    isUserQuery: isUserQuery, ignoreTaskCancellation: ignoreTaskCancellation
+                )
+            }
+            let ownDelegate = PipelineSessionDelegate()
+            let ownSession = URLSession(configuration: session.configuration, delegate: ownDelegate, delegateQueue: nil)
+            defer { ownSession.finishTasksAndInvalidate() }
+            return try await performDataRequest(
+                request, in: ownSession, delegate: ownDelegate,
+                isUserQuery: isUserQuery, ignoreTaskCancellation: ignoreTaskCancellation
+            )
+        }
         guard let http = response as? HTTPURLResponse else {
             throw DriverError.connectionFailed("Invalid non-HTTP response from libSQL server")
         }
@@ -614,23 +647,47 @@ final class LibSQLHTTPClient: Sendable {
         session.invalidateAndCancel()
     }
 
+    /// The server ends a message with the place, in bytes, when SQLite knows it
+    /// (https://github.com/tursodatabase/libsql/blob/main/libsql-server/src/hrana/stmt.rs).
+    private static func place(in message: String) -> ErrorPlace? {
+        guard message.hasSuffix(")"), let start = message.range(of: " (at offset ", options: .backwards)?.upperBound,
+              let offset = Int(message[start...].dropLast())
+        else { return ErrorPlace(sqliteMessage: message) }
+        return .utf8(offset)
+    }
+
     static func mapHranaError(_ payload: HranaErrorPayload) -> DriverError {
         if isStreamExpiredError(code: payload.code, message: payload.message) {
             return streamExpiredError()
         }
+        var fields = ServerErrorFields()
+        fields.code = payload.code
+        fields.place = place(in: payload.message)
         let rawCode = payload.code?.uppercased() ?? ""
+        if rawCode == "TRANSACTION_TIMEOUT" {
+            fields.isStop = true
+            return .queryFailed(message: transactionTimeLimit, code: nil, fields: fields)
+        }
         let lowerMsg = payload.message.lowercased()
         if rawCode.contains("READONLY")
             || lowerMsg.contains("readonly")
             || lowerMsg.contains("read-only")
             || lowerMsg.contains("unauthorized") && rawCode == "AUTHORIZATION" {
-            return .queryFailed(message: payload.message, code: 8)
+            return .queryFailed(message: payload.message, code: 8, fields: fields)
         }
         if rawCode == "SQL_AUTH_ERROR" || rawCode == "AUTH_ERROR" {
             return .connectionFailed("Authentication failed: \(payload.message)")
         }
-        return .queryFailed(message: payload.message, code: nil)
+        return .queryFailed(message: payload.message, code: nil, fields: fields)
     }
+
+    /// sqld lets a transaction hold the write lock for 5 seconds. It ends one
+    /// that is older once another connection waits to write, and answers its
+    /// next statement with "Transaction timed out" (`TXN_TIMEOUT` and `acquire`
+    /// in https://github.com/tursodatabase/libsql/tree/libsql-server-v0.24.33/libsql-server/src/connection).
+    /// A server can be set to another limit.
+    static let transactionTimeLimit = "The server rolled back the transaction: it was open for longer than the server allows, "
+        + "usually 5 seconds, while another connection waited to write. Do less in one transaction, or send more rows with each statement."
 
     static func isStreamError(code: String?, message: String) -> Bool {
         if isStreamExpiredError(code: code, message: message) {
@@ -659,6 +716,8 @@ final class LibSQLHTTPClient: Sendable {
 
     private func performDataRequest(
         _ request: URLRequest,
+        in session: URLSession,
+        delegate: PipelineSessionDelegate,
         isUserQuery: Bool,
         ignoreTaskCancellation: Bool
     ) async throws -> (Data, URLResponse) {
@@ -666,6 +725,8 @@ final class LibSQLHTTPClient: Sendable {
         if ignoreTaskCancellation {
             return try await startDataTask(
                 request,
+                in: session,
+                delegate: delegate,
                 isUserQuery: isUserQuery,
                 ignoreTaskCancellation: true,
                 cancellationBox: cancellationBox
@@ -674,6 +735,8 @@ final class LibSQLHTTPClient: Sendable {
         return try await withTaskCancellationHandler {
             try await startDataTask(
                 request,
+                in: session,
+                delegate: delegate,
                 isUserQuery: isUserQuery,
                 ignoreTaskCancellation: false,
                 cancellationBox: cancellationBox
@@ -685,15 +748,17 @@ final class LibSQLHTTPClient: Sendable {
 
     private func startDataTask(
         _ request: URLRequest,
+        in session: URLSession,
+        delegate: PipelineSessionDelegate,
         isUserQuery: Bool,
         ignoreTaskCancellation: Bool,
         cancellationBox: RequestCancellationBox
     ) async throws -> (Data, URLResponse) {
         try await withCheckedThrowingContinuation { continuation in
-            let registeredTask: (task: URLSessionDataTask, id: Int)? = taskState.withLock { state in
+            let registeredTask: (task: URLSessionDataTask, id: ObjectIdentifier)? = taskState.withLock { state in
                 guard !state.isInvalidated else { return nil }
                 let task = session.dataTask(with: request)
-                let taskID = task.taskIdentifier
+                let taskID = ObjectIdentifier(task)
                 state.tasksByID[taskID] = task
                 if isUserQuery {
                     state.userQueryTaskIDs.insert(taskID)
@@ -707,7 +772,7 @@ final class LibSQLHTTPClient: Sendable {
 
             cancellationBox.set(task)
             delegate.register(
-                taskID: taskID,
+                taskID: task.taskIdentifier,
                 maxBytes: maxResponseBytes,
                 continuation: continuation,
                 onComplete: { [weak self] in

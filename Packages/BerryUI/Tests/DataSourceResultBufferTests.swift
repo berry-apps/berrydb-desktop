@@ -4,13 +4,19 @@ import Testing
 
 @testable import BerryUI
 
-/// Pure batching/column-union logic (N3) — drives
+/// Pure batching/column-union logic — drives
 /// the buffer with hand-built streams, no Docker.
 @MainActor
 @Suite("DataSourceResultBuffer")
 struct DataSourceResultBufferTests {
     private func stream(_ build: @escaping (AsyncThrowingStream<DataSourceEvent, Error>.Continuation) -> Void) -> AsyncThrowingStream<DataSourceEvent, Error> {
         AsyncThrowingStream { continuation in build(continuation) }
+    }
+
+    /// Every driver that hands out pages says so with the next one.
+    @Test func aPageWithAnotherBehindItIsCutShort() {
+        #expect(DataSourceStats(itemsReturned: 500, duration: .zero, nextPageToken: "next").isCutShort)
+        #expect(!DataSourceStats(itemsReturned: 500, duration: .zero).isCutShort)
     }
 
     @Test func columnsComeOnlyFromTheFirstNonEmptyBatch() async {

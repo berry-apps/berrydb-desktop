@@ -40,10 +40,12 @@ struct RowTargetTests {
         })
         #expect(edited.fields[0].value == .text("edited"))
         #expect(edited.fields[1].value == .bytes(Data([0, 255])))
-        let inserted = try #require(RowTarget.from(buffer: buffer, row: 1, appendedRowCount: 1) { column in
-            column == 0 ? .text("new") : .null
-        })
+        let inserted = try #require(RowTarget.from(
+            buffer: buffer, row: 1, appendedRowCount: 1, overlay: { $0 == 0 ? .text("new") : .null },
+            unsetText: { $0 == 2 ? "DEFAULT" : nil }
+        ))
         #expect(inserted.fields.map(\.value) == [.text("new"), .null, .null])
+        #expect(inserted.fields.map(\.unsetText) == [nil, nil, "DEFAULT"])
     }
 
     @Test func invalidRowsDoNotOpenDetails() async {

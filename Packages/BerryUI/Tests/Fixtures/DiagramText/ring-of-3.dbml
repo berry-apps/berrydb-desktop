@@ -1,0 +1,20 @@
+Table "t000" {
+  "id" INTEGER [pk, not null]
+  "t002_id" INTEGER [not null]
+}
+
+Table "t001" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+}
+
+Table "t002" {
+  "id" INTEGER [pk, not null]
+  "t001_id" INTEGER [not null]
+}
+
+Ref: "t002"."id" <? "t000"."t002_id"
+
+Ref: "t000"."id" <? "t001"."t000_id"
+
+Ref: "t001"."id" <? "t002"."t001_id"

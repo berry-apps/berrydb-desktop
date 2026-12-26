@@ -1,4 +1,6 @@
 import AppKit
+import BerryCore
+import BerryDriverKit
 import SwiftUI
 
 /// Renders an assistant message as native views — headings, paragraphs with
@@ -11,13 +13,19 @@ struct MarkdownMessageView: View {
     var isStreaming: Bool = false
  /// opens a mermaid block's diagram as its own zoomable tab.
     var onOpenMermaidInTab: (String) -> Void = { _ in }
+    /// Forwarded to each mermaid block, whose height changes after layout
+    /// when its diagram finishes rendering.
+    var onLayoutChange: () -> Void = {}
+    /// The names to turn into links once the text is whole. While it streams
+    /// it has none: each part of it would be searched again.
+    var links: ScreenLinks?
     // Cached so `body` re-evaluating for reasons unrelated to THIS message's
     // text (e.g. another turn streaming in — @Observable invalidates the
     // whole transcript array on every token) doesn't re-run the full parse.
     // Without this, every token in a long reply re-parsed every message in
     // the conversation from scratch, which reads as the reply lagging behind
     // the incoming text the longer the conversation gets.
-    @State private var blocks: [ChatBlock] = []
+    @State private var blocks: [RenderedChatBlock] = []
     // Coalesces the re-parse triggered by each streamed delta so a long reply
     // doesn't re-parse its whole accumulated text from scratch on every
     // token (quadratic in the final message length). The first parse (empty
@@ -43,9 +51,24 @@ struct MarkdownMessageView: View {
     @State private var pendingParse: Task<Void, Never>?
     @State private var latestText: String = ""
 
+    /// `blocks` is still empty in the first `body` of a newly created view,
+    /// since `onChange(initial:)` fills it only after that. Rendering from
+    /// the cache then gives the row its final height on the first pass
+    /// instead of a near-zero one that grows once the blocks arrive.
+    private var shownBlocks: [RenderedChatBlock] {
+        guard blocks.isEmpty, !text.isEmpty else { return blocks }
+        return isStreaming ? MarkdownRenderCache.blocks(for: text, cacheable: false) : settledBlocks(of: text)
+    }
+
+    private func settledBlocks(of text: String) -> [RenderedChatBlock] {
+        let settled = MarkdownRenderCache.blocks(for: text, cacheable: true)
+        guard let links else { return settled }
+        return settled.map { $0.linked(by: links) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+            ForEach(Array(shownBlocks.enumerated()), id: \.offset) { _, block in
                 blockView(block)
             }
         }
@@ -55,11 +78,11 @@ struct MarkdownMessageView: View {
             guard isStreaming else {
                 pendingParse?.cancel()
                 pendingParse = nil
-                blocks = ChatMarkdown.parse(newText)
+                blocks = settledBlocks(of: newText)
                 return
             }
             guard !blocks.isEmpty else {
-                blocks = ChatMarkdown.parse(newText)
+                blocks = RenderedChatBlock.render(newText)
                 return
             }
             guard pendingParse == nil else { return }
@@ -76,43 +99,47 @@ struct MarkdownMessageView: View {
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 pendingParse = nil
                 guard !Task.isCancelled else { return }
-                blocks = ChatMarkdown.parse(latestText)
+                blocks = RenderedChatBlock.render(latestText)
             }
         }
         // The throttle above only ever *schedules* a reparse of whatever
         // `text` was at the time of the last delta — it never guarantees one
         // lands with the true final text (e.g. a coalesced SwiftUI update
         // cycle right at the end of the stream). The moment streaming ends is
-        // an unambiguous signal that `text` is final (`isStreaming` only flips
-        // false in AISession.runTurn's defer, after every delta has been
-        // applied), so force an immediate reparse here rather than trusting
-        // the timer — this is what previously read as "the bubble doesn't show
-        // the whole reply, but Copy has it all" (Copy reads `turn.text`
-        // directly, bypassing `blocks`).
+        // an unambiguous signal that `text` is final (`AISession` clears
+        // `isStreaming` only after every delta has been applied), so force an
+        // immediate reparse here rather than trusting the timer — this is what
+        // previously read as "the bubble doesn't show the whole reply, but
+        // Copy has it all" (Copy reads `turn.text` directly, bypassing
+        // `blocks`).
         .onChange(of: isStreaming) { _, streaming in
             guard !streaming else { return }
             pendingParse?.cancel()
-            blocks = ChatMarkdown.parse(text)
+            blocks = settledBlocks(of: text)
+        }
+        // They are there only after the whole answer is.
+        .onChange(of: links.map { ObjectIdentifier($0) }) {
+            if !isStreaming { blocks = settledBlocks(of: text) }
         }
     }
 
     @ViewBuilder
-    private func blockView(_ block: ChatBlock) -> some View {
+    private func blockView(_ block: RenderedChatBlock) -> some View {
         switch block {
         case let .heading(level, text):
-            Text(inline(text))
+            Text(text)
                 .font(.system(size: headingSize(level), weight: .semibold))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case let .paragraph(text):
-            Text(inline(text))
+            Text(text)
                 .font(.callout)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case let .code(language, code):
             CodeBlockView(language: language, code: code)
         case let .mermaid(source):
-            MermaidBlock(source: source, onOpenInTab: onOpenMermaidInTab)
+            MermaidBlock(source: source, onOpenInTab: onOpenMermaidInTab, onHeightChange: onLayoutChange)
         case let .bulletList(items):
             listView(items) { _ in Text("•").foregroundStyle(.secondary) }
         case let .orderedList(startIndex, items):
@@ -127,12 +154,12 @@ struct MarkdownMessageView: View {
         }
     }
 
-    private func listView(_ items: [String], marker: @escaping (Int) -> some View) -> some View {
+    private func listView(_ items: [AttributedString], marker: @escaping (Int) -> some View) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     marker(index).font(.callout)
-                    Text(inline(item)).font(.callout).textSelection(.enabled)
+                    Text(item).font(.callout).textSelection(.enabled)
                     Spacer(minLength: 0)
                 }
             }
@@ -146,15 +173,6 @@ struct MarkdownMessageView: View {
         case 2: 15
         default: 13
         }
-    }
-
-    /// Inline-only markdown so a paragraph's **bold**/`code`/links render but its
-    /// line breaks survive; falls back to plain text on a parse error.
-    private func inline(_ markdown: String) -> AttributedString {
-        (try? AttributedString(
-            markdown: markdown,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(markdown)
     }
 }
 
@@ -197,15 +215,25 @@ struct MarkdownTableView: View {
     let header: [String]
     let rows: [[String]]
 
-    private var tsv: String {
-        ([header] + rows).map { $0.joined(separator: "\t") }.joined(separator: "\n")
+    private var tsv: String { Self.tsv(header: header, rows: rows) }
+
+    /// The table's cells come from model output that can quote database
+    /// values, and the text is meant for a spreadsheet, so a cell starting
+    /// with a formula character gets the apostrophe a CSV export adds
+    /// (`CSVFormulaProtection`). Every cell is text here, so a cell that
+    /// reads as a plain number, such as `-5`, is left alone to stay a number.
+    static func tsv(header: [String], rows: [[String]]) -> String {
+        func cell(_ text: String) -> String {
+            SQLNumericLiteral.isValid(text) ? text : CSVFormulaProtection.protect(text)
+        }
+        return ([header] + rows).map { $0.map(cell).joined(separator: "\t") }.joined(separator: "\n")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Spacer()
-                CopyButton(text: tsv, help: L("Copy table"))
+                CopyButton(text: tsv, help: L("Copy table"), formulaProtected: true)
             }
             .padding(.horizontal, 8)
             .padding(.top, 5)
@@ -242,13 +270,16 @@ struct MarkdownTableView: View {
 struct CopyButton: View {
     let text: String
     var help: String = ""
+    /// The text carries `CSVFormulaProtection`; the clipboard says so, and a
+    /// paste into a grid removes it (`GridCopy.pasteText`).
+    var formulaProtected = false
+    /// Shown beside the symbol, where the button stands on its own.
+    var title: String?
     @State private var copied = false
 
     var body: some View {
         Button {
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            GridCopy.write(text, formulaProtected: formulaProtected)
             copied = true
             Task {
                 // nanoseconds, not Task.sleep(for:) — see the throttle Task
@@ -258,10 +289,13 @@ struct CopyButton: View {
                 copied = false
             }
         } label: {
-            Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 10))
+            HStack(spacing: BerryTheme.Space.xs) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 10))
+                if let title { Text(title).font(.caption) }
+            }
         }
         .buttonStyle(.plain)
         .foregroundStyle(copied ? Color.green : .secondary)
-        .help(help.isEmpty ? L("Copy") : help)
+        .iconName(help.isEmpty ? L("Copy") : help)
     }
 }

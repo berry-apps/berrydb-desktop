@@ -2,6 +2,7 @@ import BerryCore
 import BerryCredentials
 import BerryDriverKit
 import BerryStore
+import BerryTunnel
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -41,7 +42,15 @@ public struct ConnectionSheet: View {
     @State private var driverID: DriverID
     @State private var name: String
     @State private var groupName: String
-    @State private var isProduction: Bool
+    @State private var environment: EnvironmentDraft
+    @State private var confirmation: WriteConfirmation?
+    @State private var isReadOnly: Bool
+    @State private var asksForOwner: Bool
+    /// The connection is being saved, which can wait for the owner of the Mac.
+    @State private var isSaving = false
+    @State private var question: ProtectionQuestion?
+    /// The last test was the one the Production label offers.
+    @State private var testedCertificate = false
     @State private var historyEnabled: Bool
     @State private var filePath: String
     @State private var host: String
@@ -57,17 +66,57 @@ public struct ConnectionSheet: View {
  /// v1) — comma-separated "host:port" entries.
     @State private var mongoAdditionalHosts: String
     @State private var mongoReplicaSetName: String
+    /// A `MongoAuthMechanism` name, or empty to negotiate one.
+    @State private var mongoAuthMechanism: String
+    @State private var mongoAppName: String
+    @State private var mongoAuthDatabase: String
     @State private var elasticsearchAuthMode: ElasticsearchAuthMode
     @State private var elasticsearchAPIKey: String
     @State private var sshEnabled: Bool
+    @State private var sshAcceptsNewHostKeys: Bool
     @State private var sshHost: String
     @State private var sshPort: String
     @State private var sshUsername: String
     @State private var sshPassword: String
     @State private var sshKeyPath: String
+    @State private var sshCertificatePath: String
+    /// Why the chosen certificate cannot go with the key.
+    @State private var sshCertificateRefusal: String?
     @State private var sshPassphrase: String
+    /// Whether the SSH values come from the person's OpenSSH configuration.
+    @State private var usesSSHConfig: Bool
+    @State private var sshConfigHost: String
+    @State private var sshConfigLookup: SSHConfigLookup = .none
+    @State private var isSSHAgentReachable = false
+    @State private var usesSSHAgent: Bool
+    /// The fingerprint of the key in the SSH agent.
+    @State private var sshAgentKey: String
+    /// The servers the tunnel passes through before the SSH host, in order.
+    @State private var jumpHosts: [SSHJumpHostProfile]
+    /// The servers of the route with an outdated algorithm allowed, read
+    /// from the known-hosts store.
+    @State private var legacyAlgorithmGrants: [SSHLegacyAlgorithmGrant] = []
+    /// Secrets typed in the jump host editor, by host; stored ones are
+    /// merged in only when saving or testing.
+    @State private var typedJumpHostSecrets: [UUID: SSHJumpHostSecret] = [:]
+    /// The jump hosts' secrets stored for `existing`, read from the
+    /// Keychain once, when first needed.
+    @State private var storedJumpHostSecretsCache: [UUID: SSHJumpHostSecret]?
+    @State private var jumpHostDraft: SSHJumpHostDraft?
     @State private var testState: TestState = .idle
+    @State private var testTask: Task<Void, Never>?
+    /// The host key question the last test ended with.
+    @State private var hostKeyQuestion: SSHHostKeyQuestion?
+    /// What was typed for the test in progress, until it ends without
+    /// another question.
+    @State private var typedForTest = SSHTypedSecrets()
+    /// The password or passphrase the last test ended without.
+    @State private var sshSecretQuestion: SSHSecretNeeded?
+    @State private var sshAsksForSecrets: Bool
+    /// Bookmarks made when a file was picked, with the path each was made for.
+    @State private var pickedBookmarks: [ProfileFileField: (path: String, bookmark: Data?)] = [:]
     @State private var step: SheetStep
+    @State private var configTab: ConfigTab
  /// Mongo-only "paste a URI" convenience (task 3, ``)
     /// — unidirectional: parsing fills Host/Port/Username/Password/Database/TLS
     /// once, it doesn't keep syncing with them afterwards.
@@ -76,15 +125,21 @@ public struct ConnectionSheet: View {
 
     private let existing: ConnectionProfile?
     private let availableDrivers: [DriverID]
-    private let onTest: (ConnectionConfig) async -> ConnectionTestReport
-    private let onSave: (ConnectionProfile, ConnectionSecrets) -> Void
+    private let onTest: (ConnectionConfig, SSHTypedSecrets) async -> ConnectionTestReport
+    private let onSave: @MainActor (ConnectionProfile, ConnectionSecrets) async -> Bool
 
-    public init(
+    /// - Parameters:
+    ///   - onSave: false when the connection was not saved, for which the
+    ///     sheet stays open with what was entered.
+    ///   - tab: the tab to begin on.
+    init(
         profile: ConnectionProfile? = nil,
         availableDrivers: [DriverID],
-        onTest: @escaping (ConnectionConfig) async -> ConnectionTestReport,
-        onSave: @escaping (ConnectionProfile, ConnectionSecrets) -> Void
+        onTest: @escaping (ConnectionConfig, SSHTypedSecrets) async -> ConnectionTestReport,
+        onSave: @escaping @MainActor (ConnectionProfile, ConnectionSecrets) async -> Bool,
+        tab: ConfigTab = .general
     ) {
+        _configTab = State(initialValue: tab)
         self.existing = profile
         let preferredOrder: [DriverID] = [.mysql, .postgres]
         let sorted = availableDrivers.sorted { a, b in
@@ -99,7 +154,10 @@ public struct ConnectionSheet: View {
         _driverID = State(initialValue: profile?.driver ?? sorted.first ?? .mysql)
         _name = State(initialValue: profile?.name ?? "")
         _groupName = State(initialValue: profile?.groupName ?? "")
-        _isProduction = State(initialValue: profile?.envColor == "production")
+        _confirmation = State(initialValue: profile?.protection.chosenConfirmation)
+        _isReadOnly = State(initialValue: profile?.isReadOnly ?? false)
+        _asksForOwner = State(initialValue: profile?.asksForOwner ?? false)
+        _environment = State(initialValue: EnvironmentDraft(profile?.environment))
         _historyEnabled = State(initialValue: profile?.historyEnabled ?? true)
         _filePath = State(initialValue: profile?.filePath ?? "")
         _host = State(initialValue: profile?.host ?? "localhost")
@@ -113,6 +171,9 @@ public struct ConnectionSheet: View {
         _tlsClientKeyPath = State(initialValue: profile?.tlsClientKeyPath ?? "")
         _mongoAdditionalHosts = State(initialValue: profile?.mongoAdditionalHosts ?? "")
         _mongoReplicaSetName = State(initialValue: profile?.mongoReplicaSet ?? "")
+        _mongoAuthMechanism = State(initialValue: profile?.mongoAuthMechanism ?? "")
+        _mongoAppName = State(initialValue: profile?.mongoAppName ?? "")
+        _mongoAuthDatabase = State(initialValue: profile?.mongoAuthDatabase ?? "")
         // Never pre-filled (like `password` above) — "empty means keep
         // stored". The MODE, unlike the secret, is a real persisted profile
         // field (`elasticsearchAPIKeyEnabled`, same pattern as `sshEnabled`),
@@ -120,16 +181,71 @@ public struct ConnectionSheet: View {
         _elasticsearchAPIKey = State(initialValue: "")
         _elasticsearchAuthMode = State(initialValue: (profile?.elasticsearchAPIKeyEnabled ?? false) ? .apiKey : .basic)
         _sshEnabled = State(initialValue: profile?.sshEnabled ?? false)
+        _sshAcceptsNewHostKeys = State(initialValue: profile?.sshAcceptsNewHostKeys ?? false)
         _sshHost = State(initialValue: profile?.sshHost ?? "")
         _sshPort = State(initialValue: profile?.sshPort.map(String.init) ?? "")
         _sshUsername = State(initialValue: profile?.sshUsername ?? "")
         _sshPassword = State(initialValue: "")
         _sshKeyPath = State(initialValue: profile?.sshKeyPath ?? "")
+        _sshCertificatePath = State(initialValue: profile?.sshCertificatePath ?? "")
         _sshPassphrase = State(initialValue: "")
+        _usesSSHConfig = State(initialValue: profile?.sshConfigHost != nil)
+        _sshConfigHost = State(initialValue: profile?.sshConfigHost ?? "")
+        _sshAsksForSecrets = State(initialValue: profile?.sshAsksForSecrets ?? false)
+        _usesSSHAgent = State(initialValue: profile?.sshAgentKey != nil)
+        _sshAgentKey = State(initialValue: profile?.sshAgentKey ?? "")
+        _jumpHosts = State(initialValue: profile?.sshJumpHosts ?? [])
         _step = State(initialValue: profile == nil ? .chooseType : .configure)
     }
 
     private var isFileBased: Bool { driverID == .sqlite }
+
+    enum ConfigTab: Hashable, CaseIterable {
+        case general, advanced, tls, sshTunnel
+
+        var title: String {
+            switch self {
+            case .general: L("General")
+            case .advanced: L("Advanced")
+            case .tls: L("TLS")
+            case .sshTunnel: L("SSH Tunnel")
+            }
+        }
+    }
+
+    /// File-based drivers have no network hop to encrypt or tunnel, and
+    /// libSQL takes TLS from its URL scheme, so neither shows TLS or SSH.
+    private var availableConfigTabs: [ConfigTab] {
+        if isFileBased || driverID == .libsql { return [.general, .advanced] }
+        return ConfigTab.allCases
+    }
+
+    /// The driver is picked on the previous step, so a selection the new
+    /// driver does not offer (TLS after switching to SQLite) is read as
+    /// General rather than reset by an observer that is not on screen.
+    private var visibleConfigTab: ConfigTab {
+        availableConfigTabs.contains(configTab) ? configTab : .general
+    }
+
+    /// A segmented picker instead of `TabView`: on macOS 27 a `TabView`
+    /// inside a sheet draws its tabs as a compact capsule that cuts longer
+    /// labels to one letter ("G… A… TLS S…"), reproduced on 27.2.1 with a
+    /// plain 540pt sheet. A segmented control sizes each segment to its
+    /// label.
+    private var configTabPicker: some View {
+        Picker(L("Section"), selection: Binding(
+            get: { visibleConfigTab },
+            set: { configTab = $0 }
+        )) {
+            ForEach(availableConfigTabs, id: \.self) { tab in
+                Text(tab.title).tag(tab)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .padding(.vertical, 8)
+    }
 
     private var defaultPort: Int {
         switch driverID {
@@ -182,7 +298,7 @@ public struct ConnectionSheet: View {
                         step = .configure
                     } label: {
                         VStack(spacing: 8) {
-                            Image(systemName: systemImage(for: id))
+                            Image(systemName: systemImage(for: id)).accessibilityHidden(true)
                                 .font(.title2)
                                 .frame(height: 26)
                             Text(displayName(for: id))
@@ -230,9 +346,9 @@ public struct ConnectionSheet: View {
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
-                .help(L("Change connection type"))
+                .iconName(L("Change connection type"))
             }
-            Image(systemName: systemImage(for: driverID))
+            Image(systemName: systemImage(for: driverID)).accessibilityHidden(true)
                 .foregroundStyle(.secondary)
             Text(displayName(for: driverID)).fontWeight(.medium)
             Spacer()
@@ -246,192 +362,233 @@ public struct ConnectionSheet: View {
         VStack(spacing: 0) {
             typeHeader
             Divider()
-            TabView {
-                Form {
-                    Section {
-                        TextField(L("Connection name"), text: $name, prompt: Text(placeholderName))
-                        TextField(L("Group (optional)"), text: $groupName, prompt: Text(L("e.g. Production, Staging")))
-                    }
-
-                if isFileBased {
-                    Section(L("File")) {
-                        HStack {
-                            TextField(L("File path"), text: $filePath)
-                                .truncationMode(.middle)
-                            Button(L("Choose…")) { pickFile(into: $filePath, updateName: true) }
+            configTabPicker
+            Group {
+                switch visibleConfigTab {
+                case .general:
+                    Form {
+                        Section {
+                            TextField(L("Connection name"), text: $name, prompt: Text(placeholderName))
+                            TextField(L("Group (optional)"), text: $groupName, prompt: Text(L("e.g. Production, Staging")))
                         }
-                    }
-                } else {
-                    Section(L("Server")) {
-                        if driverID == .libsql {
-                            TextField(
-                                L("Database URL or Host"),
-                                text: $host,
-                                prompt: Text(verbatim: "libsql://your-db.turso.io")
-                            )
-                            .onChange(of: host) { _, newValue in
-                                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let lower = trimmed.lowercased()
-                                if lower.hasPrefix("http://") {
-                                    tlsMode = .disable
-                                } else if lower.hasPrefix("libsql://") || lower.hasPrefix("https://") {
-                                    if tlsMode == .disable {
-                                        tlsMode = .require
-                                    }
-                                }
-                                if let parsed = ConnectionConfig.parseLibSQLEndpoint(host: trimmed, tlsMode: tlsMode),
-                                   let tokenFromURL = parsed.authToken, !tokenFromURL.isEmpty {
-                                    password = tokenFromURL
-                                    host = parsed.sanitizedHost
-                                }
-                            }
-                            TextField(L("Port"), text: $port, prompt: Text(verbatim: "\(defaultPort)"))
-                            SecureField(
-                                L("Auth Token"),
-                                text: $password,
-                                prompt: existing == nil
-                                    ? Text(L("Optional for local sqld"))
-                                    : Text(L("(keep saved token)"))
-                            )
-                        } else {
-                            // Paste a mongodb:// URI to fill the fields below in
-                            // one shot — unidirectional, not a live sync.
-                            if driverID == .mongodb {
+
+                        if isFileBased {
+                            Section(L("File")) {
                                 HStack {
+                                    TextField(L("File path"), text: $filePath)
+                                        .truncationMode(.middle)
+                                    Button(L("Choose…")) { pickFile(into: $filePath, updateName: true, field: .file) }
+                                }
+                            }
+                        } else {
+                            Section(L("Server")) {
+                                if driverID == .libsql {
                                     TextField(
-                                        L("Connection URI"), text: $mongoURIInput,
-                                        prompt: Text(verbatim: "mongodb://user:pass@host:port/database")
+                                        L("Database URL or Host"),
+                                        text: $host,
+                                        prompt: Text(verbatim: "libsql://your-db.turso.io")
                                     )
-                                    Button(L("Parse")) { parseMongoURI() }
-                                        .disabled(mongoURIInput.trimmingCharacters(in: .whitespaces).isEmpty)
-                                }
-                                if let mongoURIError {
-                                    Label(mongoURIError, systemImage: "exclamationmark.triangle")
+                                    .onChange(of: host) { _, newValue in
+                                        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        let lower = trimmed.lowercased()
+                                        if lower.hasPrefix("http://") {
+                                            tlsMode = .disable
+                                        } else if lower.hasPrefix("libsql://") || lower.hasPrefix("https://") {
+                                            if tlsMode == .disable {
+                                                tlsMode = .require
+                                            }
+                                        }
+                                        if let parsed = ConnectionConfig.parseLibSQLEndpoint(host: trimmed, tlsMode: tlsMode),
+                                           let tokenFromURL = parsed.authToken, !tokenFromURL.isEmpty {
+                                            password = tokenFromURL
+                                            host = parsed.sanitizedHost
+                                        }
+                                    }
+                                    TextField(L("Port"), text: $port, prompt: Text(verbatim: "\(defaultPort)"))
+                                    SecureField(
+                                        L("Auth Token"),
+                                        text: $password,
+                                        prompt: existing == nil
+                                            ? Text(L("Optional for local sqld"))
+                                            : Text(L("(keep saved token)"))
+                                    )
+                                } else {
+                                    // Paste a mongodb:// URI to fill the fields below in
+                                    // one shot — unidirectional, not a live sync.
+                                    if driverID == .mongodb {
+                                        HStack {
+                                            TextField(
+                                                L("Connection URI"), text: $mongoURIInput,
+                                                prompt: Text(verbatim: "mongodb://user:pass@host:port/database")
+                                            )
+                                            Button(L("Parse")) { parseMongoURI() }
+                                                .disabled(mongoURIInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                                        }
+                                        if let mongoURIError {
+                                            Label(mongoURIError, systemImage: "exclamationmark.triangle")
+                                                .font(.caption)
+                                                .foregroundStyle(.red)
+                                        }
+                                    }
+                                    TextField(L("Host"), text: $host)
+                                    TextField(L("Port"), text: $port, prompt: Text(verbatim: "\(defaultPort)"))
+                                    // Elasticsearch genuinely needs a mode switch, not a
+                                    // password-reuse hack: self-hosted defaults to Basic,
+                                    // Elastic Cloud/Serverless pushes/requires API keys
+                                    if driverID == .elasticsearch {
+                                        Picker(L("Authentication"), selection: $elasticsearchAuthMode) {
+                                            Text(L("Username & Password")).tag(ElasticsearchAuthMode.basic)
+                                            Text(L("API Key")).tag(ElasticsearchAuthMode.apiKey)
+                                        }
+                                        .pickerStyle(.segmented)
+                                    }
+                                    if driverID == .elasticsearch && elasticsearchAuthMode == .apiKey {
+                                        SecureField(
+                                            L("API Key"), text: $elasticsearchAPIKey,
+                                            prompt: existing == nil ? nil : Text(L("(keep saved API key)"))
+                                        )
+                                        Label(
+                                            L("An already-encoded key, e.g. the \"encoded\" field from Elastic's Create API key response — sent as \"Authorization: ApiKey <value>\"."),
+                                            systemImage: "info.circle"
+                                        )
                                         .font(.caption)
-                                        .foregroundStyle(.red)
-                                }
-                            }
-                            TextField(L("Host"), text: $host)
-                            TextField(L("Port"), text: $port, prompt: Text(verbatim: "\(defaultPort)"))
-                            // Elasticsearch genuinely needs a mode switch, not a
-                            // password-reuse hack: self-hosted defaults to Basic,
-                            // Elastic Cloud/Serverless pushes/requires API keys
-                            if driverID == .elasticsearch {
-                                Picker(L("Authentication"), selection: $elasticsearchAuthMode) {
-                                    Text(L("Username & Password")).tag(ElasticsearchAuthMode.basic)
-                                    Text(L("API Key")).tag(ElasticsearchAuthMode.apiKey)
-                                }
-                                .pickerStyle(.segmented)
-                            }
-                            if driverID == .elasticsearch && elasticsearchAuthMode == .apiKey {
-                                SecureField(
-                                    L("API Key"), text: $elasticsearchAPIKey,
-                                    prompt: existing == nil ? nil : Text(L("(keep saved API key)"))
-                                )
-                                Label(
-                                    L("An already-encoded key, e.g. the \"encoded\" field from Elastic's Create API key response — sent as \"Authorization: ApiKey <value>\"."),
-                                    systemImage: "info.circle"
-                                )
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            } else {
-                                // DynamoDB has no username/password/database — reuses these
-                                // same three fields (relabeled) for AWS SigV4 credentials
-                                // instead of adding a parallel set of Keychain/profile
-                                // columns just for one driver
-                                // ConnectionProfile.makeConfig does the field mapping).
-                                TextField(driverID == .dynamodb ? L("Access Key ID") : L("Username"), text: $username)
-                                // Qdrant auth is a single API-key header, not a
-                                // user/password pair — reuses the Password field
-                                // (relabeled) rather than adding a parallel secret
-                                // shape for one driver
-                                // `QdrantHTTPClient` reads `config.password` as the key).
-                                SecureField(
-                                    driverID == .dynamodb ? L("Secret Access Key")
-                                        : (driverID == .qdrant ? L("API Key") : L("Password")),
-                                    text: $password,
-                                    prompt: existing == nil ? nil : Text(L("(keep saved password)"))
-                                )
-                            }
-                            // Redis has no free-text database name — a numbered
-                            // index 0-15. Still just the
-                            // `database` String field underneath (`RedisConnection`
-                            // already parses it as `Int`) — only the control
-                            // differs, matching the relabel-not-duplicate pattern
-                            // this file already uses for DynamoDB/Qdrant.
-                            if driverID == .redis {
-                                Picker(L("Database"), selection: $database) {
-                                    ForEach(0..<16, id: \.self) { index in
-                                        Text(verbatim: "\(index)").tag(String(index))
+                                        .foregroundStyle(.secondary)
+                                    } else {
+                                        // DynamoDB has no username/password/database — reuses these
+                                        // same three fields (relabeled) for AWS SigV4 credentials
+                                        // instead of adding a parallel set of Keychain/profile
+                                        // columns just for one driver
+                                        // ConnectionProfile.makeConfig does the field mapping).
+                                        TextField(driverID == .dynamodb ? L("Access Key ID") : L("Username"), text: $username)
+                                        // Qdrant auth is a single API-key header, not a
+                                        // user/password pair — reuses the Password field
+                                        // (relabeled) rather than adding a parallel secret
+                                        // shape for one driver
+                                        // `QdrantHTTPClient` reads `config.password` as the key).
+                                        SecureField(
+                                            driverID == .dynamodb ? L("Secret Access Key")
+                                                : (driverID == .qdrant ? L("API Key") : L("Password")),
+                                            text: $password,
+                                            prompt: existing == nil ? nil : Text(L("(keep saved password)"))
+                                        )
+                                    }
+                                    // Redis has no free-text database name — a numbered
+                                    // index 0-15. Still just the
+                                    // `database` String field underneath (`RedisConnection`
+                                    // already parses it as `Int`) — only the control
+                                    // differs, matching the relabel-not-duplicate pattern
+                                    // this file already uses for DynamoDB/Qdrant.
+                                    if driverID == .redis {
+                                        Picker(L("Database"), selection: $database) {
+                                            ForEach(0..<16, id: \.self) { index in
+                                                Text(verbatim: "\(index)").tag(String(index))
+                                            }
+                                        }
+                                    } else {
+                                        TextField(driverID == .dynamodb ? L("Region (optional, default us-east-1)") : L("Database"), text: $database)
                                     }
                                 }
-                            } else {
-                                TextField(driverID == .dynamodb ? L("Region (optional, default us-east-1)") : L("Database"), text: $database)
-                            }
-                        }
-                        if driverID == .dynamodb {
-                            Label(
-                                L("For dynamodb-local or a self-hosted endpoint, set Host/Port (any non-empty access key/secret works). For real AWS, leave Host empty and set Region."),
-                                systemImage: "info.circle"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
-                        if driverID == .redis {
-                            Label(
-                                L("Username/Password are optional ACL credentials (Redis 6+). Leave both empty for a server with no auth."),
-                                systemImage: "info.circle"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
- // Replica set v1: Host/Port
-                        // above stay the primary seed; these add seed members
-                        // 2+. All reads/writes still go to the primary the
-                        // driver finds at connect time — no secondary routing.
-                        if driverID == .mongodb {
-                            TextField(
-                                L("Additional hosts (comma-separated host:port, optional)"),
-                                text: $mongoAdditionalHosts,
-                                prompt: Text(verbatim: "host2:27017, host3:27017")
-                            )
-                            TextField(L("Replica Set name (optional)"), text: $mongoReplicaSetName)
-                        }
-                    }
-                    }
-
-                    Section {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 10) {
-                                Button(L("Test Connection")) {
-                                    guard testState != .testing else { return }
-                                    testState = .testing
-                                    Task { await runTest() }
+                                if driverID == .dynamodb {
+                                    Label(
+                                        L("For dynamodb-local or a self-hosted endpoint, set Host/Port (any non-empty access key/secret works). For real AWS, leave Host empty and set Region."),
+                                        systemImage: "info.circle"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 }
-                                .disabled(testState == .testing)
-                                if testState == .testing {
-                                    ProgressView().controlSize(.small)
+                                if driverID == .redis {
+                                    Label(
+                                        L("Username/Password are optional ACL credentials (Redis 6+). Leave both empty for a server with no auth."),
+                                        systemImage: "info.circle"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 }
-                                Spacer()
+                                // Replica set v1: Host/Port
+                                // above stay the primary seed; these add seed members
+                                // 2+. All reads/writes still go to the primary the
+                                // driver finds at connect time — no secondary routing.
+                                if driverID == .mongodb {
+                                    TextField(L("Authentication database (optional)"), text: $mongoAuthDatabase)
+                                    Label(
+                                        L("The database that holds the user, often “admin”. Leave empty to use the database above."),
+                                        systemImage: "info.circle"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    Picker(L("Authentication mechanism"), selection: $mongoAuthMechanism) {
+                                        Text(L("Automatic")).tag("")
+                                        ForEach(Self.mongoAuthMechanismNames(including: mongoAuthMechanism), id: \.self) { name in
+                                            Text(verbatim: name).tag(name)
+                                        }
+                                    }
+                                    TextField(
+                                        L("Additional hosts (comma-separated host:port, optional)"),
+                                        text: $mongoAdditionalHosts,
+                                        prompt: Text(verbatim: "host2:27017, host3:27017")
+                                    )
+                                    TextField(L("Replica Set name (optional)"), text: $mongoReplicaSetName)
+                                    TextField(L("Application name (optional)"), text: $mongoAppName)
+                                }
                             }
-                            if case .done(let report) = testState {
-                                testBreakdown(report)
+                        }
+
+                        Section {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 10) {
+                                    Button(L("Test Connection")) {
+                                        guard testState != .testing else { return }
+                                        testedCertificate = false
+                                        typedForTest = SSHTypedSecrets()
+                                        startTest()
+                                    }
+                                    .disabled(testState == .testing)
+                                    .sheet(item: $hostKeyQuestion) { question in
+                                        SSHHostKeySheet(question: question, isTest: true) {
+                                            SSHTrust.trust(question)
+                                            hostKeyQuestion = nil
+                                            startTest()
+                                        }
+                                    }
+                                    if testState == .testing {
+                                        ProgressView().controlSize(.small)
+                                        Button(L("Stop")) {
+                                            testTask?.cancel()
+                                            testState = .idle
+                                            typedForTest = SSHTypedSecrets()
+                                        }
+                                        .accessibilityLabel(L("Stop testing the connection"))
+                                    }
+                                    Spacer()
+                                        .sheet(item: $sshSecretQuestion, onDismiss: {
+                                            if testState != .testing { typedForTest = SSHTypedSecrets() }
+                                        }) { question in
+                                            SSHSecretSheet(question: question) { secret in
+                                                typedForTest.set(secret, for: question)
+                                                sshSecretQuestion = nil
+                                                startTest()
+                                            }
+                                        }
+                                }
+                                if case .done(let report) = testState {
+                                    testBreakdown(report)
+                                }
                             }
                         }
                     }
-                }
-                .formStyle(.grouped)
-                .tabItem { Text(L("General")) }
-                Form {
-                    Section(L("Behavior")) {
-                        Toggle(L("Production environment (warn on writes)"), isOn: $isProduction)
-                        Toggle(L("Log queries to history"), isOn: $historyEnabled)
+                    .formStyle(.grouped)
+                case .advanced:
+                    Form {
+                        ConnectionProtectionSection(
+                            environment: $environment, confirmation: $confirmation, isReadOnly: $isReadOnly,
+                            asksForOwner: $asksForOwner, driver: driverID
+                        ) { certificateCheck }
+                        Section(L("Behavior")) {
+                            Toggle(L("Log queries to history"), isOn: $historyEnabled)
+                        }
                     }
-                }
-                .formStyle(.grouped)
-                .tabItem { Text(L("Advanced")) }
-
-                if !isFileBased && driverID != .libsql {
+                    .formStyle(.grouped)
+                case .tls:
  // Split out of General (sheets never scroll) — the
                     // TLS block alone can run to 7 rows once Verify
                     // Certificate is picked (mode + warning + CA row + CA
@@ -452,7 +609,9 @@ public struct ConnectionSheet: View {
                             // for "secure".
                             if tlsMode == .prefer || tlsMode == .require {
                                 Label(
-                                    L("Encrypted, but the server's certificate isn't checked. Use “Verify certificate” for production."),
+                                    tlsMode == .prefer
+                                        ? L("Encrypted only when the server offers TLS, and its certificate isn't checked. Use “Verify certificate” for production.")
+                                        : L("Encrypted, but the server's certificate isn't checked. Use “Verify certificate” for production."),
                                     systemImage: "exclamationmark.shield"
                                 )
                                 .font(.caption)
@@ -480,46 +639,91 @@ public struct ConnectionSheet: View {
                                 HStack {
                                     TextField(L("Client certificate (optional)"), text: $tlsClientCertPath)
                                         .truncationMode(.middle)
-                                    Button(L("Choose…")) { pickPEM(into: $tlsClientCertPath) }
+                                    Button(L("Choose…")) { pickPEM(into: $tlsClientCertPath, field: .clientCert) }
                                 }
                                 if !tlsClientCertPath.isEmpty {
                                     HStack {
                                         TextField(L("Client key"), text: $tlsClientKeyPath)
                                             .truncationMode(.middle)
-                                        Button(L("Choose…")) { pickPEM(into: $tlsClientKeyPath) }
+                                        Button(L("Choose…")) { pickPEM(into: $tlsClientKeyPath, field: .clientKey) }
                                     }
                                 }
                             }
                         }
                     }
                     .formStyle(.grouped)
-                    .tabItem { Text(L("TLS")) }
-
+                case .sshTunnel:
                     Form {
                         Section(L("SSH Configuration")) {
                             Toggle(L("Connect through SSH tunnel"), isOn: $sshEnabled)
-                            TextField(L("SSH host"), text: $sshHost)
+                            if existing?.sshEnabled == true, !sshEnabled {
+                                Text(L("Saving with the tunnel off removes the SSH server, the jump hosts and their saved passwords from this connection."))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Picker(L("SSH settings"), selection: $usesSSHConfig) {
+                                Text(L("Enter by hand")).tag(false)
+                                Text(L("From SSH config file")).tag(true)
+                            }
+                        }
+                        if usesSSHConfig {
+                            SSHConfigHostSection(name: $sshConfigHost, lookup: $sshConfigLookup, typed: typedSSHValues)
+                        }
+                        Section(usesSSHConfig ? L("Values Used Instead of the File's") : L("SSH Server")) {
+                            TextField(L("SSH host"), text: $sshHost, prompt: fromFile(\.host))
                                 .onChange(of: sshHost) { _, newValue in
                                     if !newValue.isEmpty && !sshEnabled {
                                         sshEnabled = true
                                     }
                                 }
-                            TextField(L("SSH port"), text: $sshPort, prompt: Text(verbatim: "22"))
-                            TextField(L("SSH username"), text: $sshUsername)
-                            SecureField(L("SSH password"), text: $sshPassword,
-                                        prompt: existing == nil ? nil : Text(L("(keep saved password)")))
-                            HStack {
-                                TextField(L("Private key (optional)"), text: $sshKeyPath)
-                                    .truncationMode(.middle)
-                                Button(L("Choose…")) { pickKeyFile() }
+                            TextField(
+                                L("SSH port"), text: $sshPort,
+                                prompt: Text(verbatim: "\(linkedRoute?.server.port ?? 22)"))
+                            TextField(L("SSH username"), text: $sshUsername, prompt: fromFile(\.username))
+                            if isSSHAgentReachable || usesSSHAgent {
+                                SSHSignInPicker(usesAgent: $usesSSHAgent)
                             }
-                            if !sshKeyPath.isEmpty {
-                                SecureField(L("Key passphrase"), text: $sshPassphrase)
+                            if usesSSHAgent {
+                                SSHAgentKeyPicker(fingerprint: $sshAgentKey, socket: linkedRoute?.server.agentSocket)
+                            } else {
+                                if !sshAsksForSecrets {
+                                    SecureField(L("SSH password"), text: $sshPassword, prompt: savedSSHPasswordPrompt)
+                                }
+                                HStack {
+                                    TextField(L("Private key (optional)"), text: $sshKeyPath)
+                                        .truncationMode(.middle)
+                                    Button(L("Choose…")) { pickKeyFile() }
+                                }
+                                if !sshAsksForSecrets, !sshKeyPath.isEmpty || linkedRoute?.server.keyPath != nil {
+                                    SecureField(L("Key passphrase"), text: $sshPassphrase)
+                                }
+                                sshCertificateField
                             }
                         }
+                        jumpHostSection
+                        Section {
+                            Picker(L("Passwords and passphrases"), selection: $sshAsksForSecrets) {
+                                Text(L("Save in the Keychain")).tag(false)
+                                Text(L("Ask at every connection")).tag(true)
+                            }
+                        } footer: {
+                            Text(L("Applies to the SSH host and every jump host. With “Ask at every connection”, those saved before are removed from the Keychain. A connection that drops then waits until you sign in again. Other windows and coding agents use a connection that is open without a question."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Section {
+                            Toggle(L("Trust new servers without asking"), isOn: $sshAcceptsNewHostKeys)
+                        } footer: {
+                            Text(L("Off, BerryDB shows the key of each new server and asks. A key that changed is always asked about."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        legacyAlgorithmSection
                     }
                     .formStyle(.grouped)
-                    .tabItem { Text(L("SSH Tunnel")) }
+                    .sheet(item: $jumpHostDraft) { draft in
+                        SSHJumpHostEditor(draft: draft, asksForSecrets: sshAsksForSecrets) { saveJumpHost($0) }
+                    }
                 }
             }
             .focusable(false)
@@ -532,14 +736,36 @@ public struct ConnectionSheet: View {
                 Spacer()
                 Button(L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
                 Button(existing == nil ? L("Save Connection") : L("Update")) {
-                    onSave(builtProfile(), typedSecrets())
-                    dismiss()
+                    let profile = builtProfile()
+                    question = ProtectionQuestion(saved: existing, changed: profile)
+                    if question == nil { save(profile) }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!isValid)
+                .disabled(!isValid || isSaving)
             }
             .padding(12)
+        }
+        .alert(
+            question?.title ?? "",
+            isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
+            presenting: question
+        ) { question in
+            switch question {
+            case .loosens:
+                Button(L("Make Less Strict"), role: .destructive) { save(builtProfile()) }
+            case .offersProduction:
+                Button(L("Label as Production")) {
+                    var profile = builtProfile()
+                    profile.environment = .production
+                    save(profile)
+                }
+                Button(L("Save Without Label")) { save(builtProfile()) }
+            }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: { question in
+            Text(question.message)
         }
  // Fixed size on the outer `body` (sheets never scroll) — even
         // after splitting TLS into its own tab, General's tallest driver
@@ -548,7 +774,262 @@ public struct ConnectionSheet: View {
         // by roughly a row, confirmed visually rather than assumed.
     }
 
+    /// The jump hosts, each on one row with its controls, and the button
+    /// that adds one. Reordering is by buttons rather than dragging, so it
+    /// works the same from the keyboard and VoiceOver.
+    @ViewBuilder
+    private var jumpHostSection: some View {
+        Section {
+            ForEach(Array(jumpHosts.enumerated()), id: \.element.id) { index, host in
+                jumpHostRow(host, index: index)
+            }
+            Button(L("Add Jump Host…")) { jumpHostDraft = SSHJumpHostDraft() }
+                .accessibilityLabel(L("Add a jump host"))
+        } header: {
+            Text(L("Jump Hosts"))
+        } footer: {
+            Text(L("The tunnel connects to each jump host in order, then to the SSH host."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// The servers of this route for which outdated algorithms were
+    /// allowed, each with a button that withdraws the consent. Shown only
+    /// when there is one.
+    @ViewBuilder
+    private var legacyAlgorithmSection: some View {
+        Group {
+            if !legacyAlgorithmGrants.isEmpty {
+                Section {
+                    ForEach(legacyAlgorithmGrants) { grant in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(verbatim: grant.id)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text(verbatim: grant.algorithms.joined(separator: ", "))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(L("Revoke")) {
+                                SSHTrust.revokeLegacyAlgorithms(host: grant.host, port: grant.port)
+                                loadLegacyAlgorithmGrants()
+                            }
+                            .accessibilityLabel(L("Revoke the outdated algorithms allowed for \(grant.id)"))
+                        }
+                    }
+                } header: {
+                    Text(L("Outdated Algorithms"))
+                } footer: {
+                    Text(L("These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onAppear { loadLegacyAlgorithmGrants() }
+        .onChange(of: sshHost) { _, _ in loadLegacyAlgorithmGrants() }
+        .onChange(of: sshPort) { _, _ in loadLegacyAlgorithmGrants() }
+        .onChange(of: jumpHosts) { _, _ in loadLegacyAlgorithmGrants() }
+        .onChange(of: sshConfigLookup) { _, _ in loadLegacyAlgorithmGrants() }
+        .onChange(of: usesSSHConfig) { _, _ in loadLegacyAlgorithmGrants() }
+        .checksSSHAgent(at: linkedRoute?.server.agentSocket, $isSSHAgentReachable)
+        .onDisappear { testTask?.cancel() }
+    }
+
+    /// What the SSH config file says of the chosen host, nil for a connection
+    /// entered by hand.
+    private var linkedRoute: SSHConfigRoute? { usesSSHConfig ? sshConfigLookup.route : nil }
+
+    /// The SSH server the sheet shows for the chosen host, as
+    /// `ConnectionProfile.sshPasswordServer` names it.
+    private var linkedServer: String? {
+        guard let server = linkedRoute?.server else { return nil }
+        return SSHSecretNeeded.address(username: server.username, host: server.host, port: server.port)
+    }
+
+    private func fromFile(_ value: KeyPath<SSHConfigRoute.Server, String>) -> Text? {
+        linkedRoute.map { Text(verbatim: $0.server[keyPath: value]) }
+    }
+
+    /// The certificate and the key it goes with, which the SSH config file
+    /// can name.
+    private var sshCertificateFiles: SSHCertificateReview.Files {
+        let fileKey = linkedRoute?.server.keyPath ?? ""
+        let keyPath = sshKeyPath.isEmpty ? fileKey : sshKeyPath
+        return SSHCertificateReview.Files(
+            path: sshCertificatePath, bookmark: bookmark(for: .sshCertificate, path: sshCertificatePath),
+            keyPath: keyPath, keyBookmark: bookmark(for: .sshKey, path: keyPath))
+    }
+
+    /// Whether the certificate is saved. Without a key it signs in nothing.
+    private var keepsSSHCertificate: Bool {
+        !usesSSHAgent && !sshCertificatePath.isEmpty && (usesSSHConfig || !sshKeyPath.isEmpty)
+    }
+
+    @ViewBuilder
+    private var sshCertificateField: some View {
+        let files = sshCertificateFiles
+        if !files.keyPath.isEmpty || !files.path.isEmpty {
+            let typed = Self.savedSSHUsername(sshUsername)
+            let fromFile = linkedRoute?.server.username ?? ""
+            SSHCertificateField(
+                path: $sshCertificatePath, refusal: $sshCertificateRefusal, files: files,
+                username: typed.isEmpty ? fromFile : typed, chooseLabel: L("Choose a certificate for the SSH host")
+            ) { url in
+                sshCertificatePath = url.path
+                rememberBookmark(for: url, field: .sshCertificate)
+            }
+        }
+    }
+
+    private var typedSSHValues: SSHConfigTyped {
+        SSHConfigTyped(
+            host: sshHost.trimmingCharacters(in: .whitespaces), port: Int(sshPort) ?? 0,
+            username: Self.savedSSHUsername(sshUsername), hasJumpHosts: !jumpHosts.isEmpty)
+    }
+
+    /// Reads the store when the route changes, not on every redraw.
+    private func loadLegacyAlgorithmGrants() {
+        var (host, port, jumps) = (sshHost, sshPort, jumpHosts)
+        if let linkedRoute {
+            host = linkedRoute.server.host
+            port = String(linkedRoute.server.port)
+            if jumps.isEmpty {
+                jumps = linkedRoute.jumpHosts.map {
+                    SSHJumpHostProfile(host: $0.host, port: $0.port, username: $0.username)
+                }
+            }
+        }
+        legacyAlgorithmGrants = SSHLegacyAlgorithmGrant.grants(
+            sshHost: host, sshPort: port, jumpHosts: jumps, lookup: SSHTrust.legacyAlgorithms)
+    }
+
+    private func jumpHostRow(_ host: SSHJumpHostProfile, index: Int) -> some View {
+        let number = index + 1
+        let signIn = SSHJumpHostDraft.signIn(of: host)
+        return HStack(spacing: 8) {
+            Text(verbatim: "\(number).")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: SSHJumpHostDraft.address(of: host))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(signIn)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L("Jump host \(number): \(SSHJumpHostDraft.address(of: host)), \(signIn)"))
+            Spacer()
+            Button { moveJumpHost(at: index, by: -1) } label: { Image(systemName: "chevron.up") }
+                .disabled(index == 0)
+                .help(L("Move up"))
+                .accessibilityLabel(L("Move jump host \(number) up"))
+            Button { moveJumpHost(at: index, by: 1) } label: { Image(systemName: "chevron.down") }
+                .disabled(index == jumpHosts.count - 1)
+                .help(L("Move down"))
+                .accessibilityLabel(L("Move jump host \(number) down"))
+            Button { editJumpHost(host) } label: { Image(systemName: "pencil") }
+                .help(L("Edit"))
+                .accessibilityLabel(L("Edit jump host \(number)"))
+            Button { removeJumpHost(at: index) } label: { Image(systemName: "minus.circle") }
+                .help(L("Remove"))
+                .accessibilityLabel(L("Remove jump host \(number)"))
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func editJumpHost(_ host: SSHJumpHostProfile) {
+        // Not one that saving drops, because the host was changed before.
+        let hasPassword = mergedJumpHostSecrets(for: builtProfile()).merged[host.id]?.password != nil
+        jumpHostDraft = SSHJumpHostDraft(editing: host, hasStoredPassword: hasPassword)
+    }
+
+    /// Whether the password saved for the SSH host is meant for the one that
+    /// the sheet names now.
+    private var keepsSSHPassword: Bool {
+        guard let existing else { return false }
+        return builtProfile().keepsSSHPassword(of: existing)
+    }
+
+    /// What an empty password field stands for. A password that was saved for
+    /// another server than the SSH config file names now is not sent.
+    private var savedSSHPasswordPrompt: Text? {
+        guard keepsSSHPassword else { return nil }
+        if let linkedServer, linkedServer != existing?.sshPasswordServer {
+            return Text(L("(none saved for this server)"))
+        }
+        return Text(L("(keep saved password)"))
+    }
+
+    private func storedJumpHostSecrets() -> [UUID: SSHJumpHostSecret] {
+        if let storedJumpHostSecretsCache { return storedJumpHostSecretsCache }
+        var stored: [UUID: SSHJumpHostSecret] = [:]
+        // What a connection that asks each time still has is left over.
+        if let existing, !existing.sshAsksForSecrets {
+            stored = SSHJumpHostSecret.decode(KeychainService.readPassword(kind: .sshJumpHosts, profileID: existing.id))
+        }
+        storedJumpHostSecretsCache = stored
+        return stored
+    }
+
+    private func saveJumpHost(_ draft: SSHJumpHostDraft) {
+        let host = draft.jumpHost
+        if let index = jumpHosts.firstIndex(where: { $0.id == host.id }) {
+            if !host.isSameServer(as: jumpHosts[index]) { typedJumpHostSecrets[host.id]?.password = nil }
+            jumpHosts[index] = host
+        } else {
+            jumpHosts.append(host)
+        }
+        let typed = draft.typedSecret
+        if typed.password != nil || typed.keyPassphrase != nil {
+            var merged = typedJumpHostSecrets[host.id] ?? SSHJumpHostSecret()
+            if let password = typed.password { merged.password = password }
+            if let passphrase = typed.keyPassphrase { merged.keyPassphrase = passphrase }
+            typedJumpHostSecrets[host.id] = merged
+        }
+        if let picked = draft.pickedBookmark {
+            pickedBookmarks[.jumpHostKey(host.id)] = picked
+        }
+        if let picked = draft.pickedCertificateBookmark {
+            pickedBookmarks[.jumpHostCertificate(host.id)] = picked
+        }
+        if !sshEnabled { sshEnabled = true }
+    }
+
+    private func moveJumpHost(at index: Int, by offset: Int) {
+        let destination = index + offset
+        guard jumpHosts.indices.contains(index), jumpHosts.indices.contains(destination) else { return }
+        jumpHosts.swapAt(index, destination)
+    }
+
+    private func removeJumpHost(at index: Int) {
+        guard jumpHosts.indices.contains(index) else { return }
+        let removed = jumpHosts.remove(at: index)
+        typedJumpHostSecrets[removed.id] = nil
+        pickedBookmarks[.jumpHostKey(removed.id)] = nil
+        pickedBookmarks[.jumpHostCertificate(removed.id)] = nil
+    }
+
+    /// The jump hosts' secrets with those typed in this sheet merged into
+    /// the stored ones, for the hosts still in the list.
+    private func mergedJumpHostSecrets(for profile: ConnectionProfile)
+        -> (merged: [UUID: SSHJumpHostSecret], stored: [UUID: SSHJumpHostSecret])
+    {
+        let stored = storedJumpHostSecrets()
+        let kept = SSHJumpHostSecret.ofUnchangedServers(
+            stored, before: existing?.sshJumpHosts ?? [], now: profile.sshJumpHosts)
+        let merged = SSHJumpHostSecret.merged(
+            stored: kept, typed: typedJumpHostSecrets, keeping: Set(profile.sshJumpHosts.map(\.id)))
+        return (merged, stored)
+    }
+
     private var isValid: Bool {
+        guard environment.isComplete else { return false }
         if isFileBased { return !filePath.isEmpty }
         if driverID == .libsql {
             let explicitPort = Int(port.trimmingCharacters(in: .whitespaces))
@@ -558,7 +1039,12 @@ public struct ConnectionSheet: View {
         } else if host.isEmpty {
             return false
         }
-        if driverID != .libsql && sshEnabled && (sshHost.isEmpty || sshUsername.isEmpty) { return false }
+        if driverID != .libsql && sshEnabled {
+            if usesSSHAgent && sshAgentKey.isEmpty { return false }
+            if keepsSSHCertificate && sshCertificateRefusal != nil { return false }
+            if usesSSHConfig { return !sshConfigHost.isEmpty }
+            return !sshHost.isEmpty && !Self.savedSSHUsername(sshUsername).isEmpty
+        }
         return true
     }
 
@@ -618,6 +1104,14 @@ public struct ConnectionSheet: View {
         }
     }
 
+    /// The SSH user name as the profile stores it, without white space
+    /// around it. Both SSH engines send the name byte for byte, so a space
+    /// pasted at either end would reach the server as part of the name.
+    /// White space inside the name is kept.
+    nonisolated static func savedSSHUsername(_ typed: String) -> String {
+        typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Splits "host:port" apart when the Host field's suffix after its LAST
     /// colon is purely numeric — always a port, never a valid hostname/IPv4
     /// octet. Doesn't attempt to handle bracket-less IPv6 literals (also not
@@ -643,13 +1137,26 @@ public struct ConnectionSheet: View {
             if let parsedUsername = fields.username { username = parsedUsername }
             if let parsedPassword = fields.password { password = parsedPassword }
             if let parsedDatabase = fields.database { database = parsedDatabase }
+            // A URI with a user also says where the user is kept, if only by
+            // leaving `authSource` out.
+            if fields.username != nil || fields.authDatabase != nil { mongoAuthDatabase = fields.authDatabase ?? "" }
             if let parsedTLSMode = fields.tlsMode { tlsMode = parsedTLSMode }
             if !fields.additionalHosts.isEmpty { mongoAdditionalHosts = fields.additionalHosts.joined(separator: ", ") }
             if let parsedReplicaSet = fields.replicaSet { mongoReplicaSetName = parsedReplicaSet }
+            if let parsedMechanism = fields.authMechanism { mongoAuthMechanism = parsedMechanism.rawValue }
+            if let parsedAppName = fields.appName { mongoAppName = parsedAppName }
             mongoURIError = nil
         case .failure(let error):
             mongoURIError = error.message
         }
+    }
+
+    /// The mechanisms to offer. A stored name this build does not know stays
+    /// in the list: without a matching option the picker would show nothing
+    /// selected, and the driver refuses the name with a clear message.
+    nonisolated static func mongoAuthMechanismNames(including current: String) -> [String] {
+        let known = MongoAuthMechanism.allCases.map(\.rawValue)
+        return current.isEmpty || known.contains(current) ? known : known + [current]
     }
 
     private func builtProfile() -> ConnectionProfile {
@@ -658,7 +1165,10 @@ public struct ConnectionSheet: View {
         profile.name = name.isEmpty ? placeholderName : name
         profile.groupName = groupName.trimmingCharacters(in: .whitespaces).isEmpty
             ? nil : groupName.trimmingCharacters(in: .whitespaces)
-        profile.envColor = isProduction ? "production" : nil
+        profile.environment = environment.label
+        profile.writeConfirmation = confirmation?.rawValue
+        profile.isReadOnly = isReadOnly
+        profile.asksForOwner = asksForOwner
         profile.historyEnabled = historyEnabled
         profile.filePath = isFileBased ? filePath : nil
         // A combined "host:port" pasted into Host (e.g. copied from a
@@ -706,14 +1216,89 @@ public struct ConnectionSheet: View {
         let trimmedReplicaSet = mongoReplicaSetName.trimmingCharacters(in: .whitespaces)
         profile.mongoAdditionalHosts = (driverID == .mongodb && !trimmedAdditionalHosts.isEmpty) ? trimmedAdditionalHosts : nil
         profile.mongoReplicaSet = (driverID == .mongodb && !trimmedReplicaSet.isEmpty) ? trimmedReplicaSet : nil
+        let trimmedAppName = mongoAppName.trimmingCharacters(in: .whitespaces)
+        let trimmedAuthDatabase = mongoAuthDatabase.trimmingCharacters(in: .whitespaces)
+        profile.mongoAuthMechanism = (driverID == .mongodb && !mongoAuthMechanism.isEmpty) ? mongoAuthMechanism : nil
+        profile.mongoAppName = (driverID == .mongodb && !trimmedAppName.isEmpty) ? trimmedAppName : nil
+        profile.mongoAuthDatabase = (driverID == .mongodb && !trimmedAuthDatabase.isEmpty) ? trimmedAuthDatabase : nil
         profile.elasticsearchAPIKeyEnabled = driverID == .elasticsearch && elasticsearchAuthMode == .apiKey
         let allowsSSH = !isFileBased && driverID != .libsql && sshEnabled
         profile.sshEnabled = allowsSSH
         profile.sshHost = allowsSSH ? sshHost : nil
         profile.sshPort = allowsSSH ? (Int(sshPort) ?? 22) : nil
-        profile.sshUsername = allowsSSH ? sshUsername : nil
-        profile.sshKeyPath = allowsSSH && !sshKeyPath.isEmpty ? sshKeyPath : nil
+        profile.sshUsername = allowsSSH ? Self.savedSSHUsername(sshUsername) : nil
+        profile.sshConfigHost = allowsSSH && usesSSHConfig && !sshConfigHost.isEmpty ? sshConfigHost : nil
+        if profile.sshConfigHost != nil {
+            // Only what was typed is kept, so that the file decides the rest.
+            let typed = typedSSHValues
+            profile.sshHost = typed.host.isEmpty ? nil : typed.host
+            profile.sshPort = typed.port > 0 ? typed.port : nil
+            profile.sshUsername = typed.username.isEmpty ? nil : typed.username
+        }
+        profile.sshAgentKey = allowsSSH && usesSSHAgent && !sshAgentKey.isEmpty ? sshAgentKey : nil
+        profile.sshKeyPath = allowsSSH && !usesSSHAgent && !sshKeyPath.isEmpty ? sshKeyPath : nil
+        profile.sshCertificatePath = allowsSSH && keepsSSHCertificate ? sshCertificatePath : nil
+        profile.sshJumpHosts = allowsSSH ? jumpHosts : []
+        profile.sshAcceptsNewHostKeys = allowsSSH && sshAcceptsNewHostKeys
+        profile.sshAsksForSecrets = allowsSSH && sshAsksForSecrets
+        profile.bindSSHPassword(isNew: !sshPassword.isEmpty, to: linkedServer, replacing: existing)
+        // A bookmark is only valid for the path it was made for, so one
+        // survives only while its path is unchanged. A path edited by hand
+        // gets its bookmark the first time it connects.
+        for field in ProfileFileField.fields(of: profile) {
+            profile[keyPath: field.bookmark] = bookmark(for: field, path: profile[keyPath: field.path])
+        }
         return profile
+    }
+
+    private func bookmark(for field: ProfileFileField, path: String?) -> Data? {
+        guard let path else { return nil }
+        if let picked = pickedBookmarks[field], picked.path == path { return picked.bookmark }
+        guard let existing, existing[keyPath: field.path] == path else { return nil }
+        return existing[keyPath: field.bookmark]
+    }
+
+    private func save(_ profile: ConnectionProfile) {
+        let secrets = typedSecrets(for: profile)
+        isSaving = true
+        Task {
+            let isSaved = await onSave(profile, secrets)
+            isSaving = false
+            if isSaved { dismiss() }
+        }
+    }
+
+    /// A production server should prove who it is. The offer changes the TLS
+    /// setting only when a connection with it works, so accepting it cannot
+    /// leave a connection that no longer opens.
+    @ViewBuilder
+    private var certificateCheck: some View {
+        if availableConfigTabs.contains(.tls) {
+            if !tlsMode.verifiesCertificate {
+                Label(L("The server's certificate is not checked."), systemImage: "exclamationmark.shield")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button(L("Verify Certificate and Test")) { Task { await verifyCertificate() } }
+                    .disabled(testState == .testing)
+            }
+            if testedCertificate, case .done(let report) = testState {
+                testBreakdown(report)
+                if report.errorMessage != nil {
+                    Text(L("The TLS setting was not changed. With a private certificate authority, choose its file in the TLS tab."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func verifyCertificate() async {
+        let before = tlsMode
+        tlsMode = .verifyFull
+        testedCertificate = true
+        testState = .testing
+        await runTest()
+        if case .done(let report) = testState, report.errorMessage != nil, tlsMode == .verifyFull { tlsMode = before }
     }
 
     private var effectivePassword: String {
@@ -725,18 +1310,28 @@ public struct ConnectionSheet: View {
         return ""
     }
 
-    private func typedSecrets() -> ConnectionSecrets {
+    /// `profile` is the one being saved. The jump hosts' item is written
+    /// whole, so it is written only when a secret was typed or a host that
+    /// had one was removed, turning the tunnel off included, which empties
+    /// the list. After a jump host was changed to another server, saving
+    /// drops the stored item, so what is kept of it is written again.
+    private func typedSecrets(for profile: ConnectionProfile) -> ConnectionSecrets {
         let dbSecret = effectivePassword
         let allowsSSH = !isFileBased && driverID != .libsql && sshEnabled
+        var jumpHostText: String?
+        let (merged, stored) = mergedJumpHostSecrets(for: profile)
+        let isDropped = existing.map { profile.hasMovedJumpHost(since: $0) } ?? false
+        if merged != stored || (isDropped && !merged.isEmpty) { jumpHostText = try? SSHJumpHostSecret.encode(merged) }
         return ConnectionSecrets(
             dbPassword: dbSecret.isEmpty ? nil : dbSecret,
             sshPassword: (allowsSSH && !sshPassword.isEmpty) ? sshPassword : nil,
             sshPassphrase: (allowsSSH && !sshPassphrase.isEmpty) ? sshPassphrase : nil,
-            elasticsearchAPIKey: elasticsearchAPIKey.isEmpty ? nil : elasticsearchAPIKey
+            elasticsearchAPIKey: elasticsearchAPIKey.isEmpty ? nil : elasticsearchAPIKey,
+            sshJumpHosts: jumpHostText
         )
     }
 
-    private func builtConfig() -> ConnectionConfig {
+    private func builtConfig(from profile: ConnectionProfile) -> ConnectionConfig {
         // Prefer freshly typed secrets; fall back to stored ones when editing
  // (Keychain stays the single access point).
         func effective(_ typed: String, _ kind: KeychainService.SecretKind) -> String? {
@@ -748,16 +1343,38 @@ public struct ConnectionSheet: View {
         // `builtProfile()` above from the current mode), same as it gates
         // `SSHConfig` on `sshEnabled` — switching back to Basic actually
         // stops sending a previously stored key, not just hiding the field.
-        return builtProfile().makeConfig(
+        return profile.makeConfig(
             password: effective(effectivePassword, .database),
-            sshPassword: effective(sshPassword, .ssh),
+            sshPassword: keepsSSHPassword ? effective(sshPassword, .ssh) : (sshPassword.isEmpty ? nil : sshPassword),
             sshPassphrase: effective(sshPassphrase, .sshPassphrase),
-            elasticsearchAPIKey: effective(elasticsearchAPIKey, .elasticsearchAPIKey)
+            elasticsearchAPIKey: effective(elasticsearchAPIKey, .elasticsearchAPIKey),
+            jumpHostSecrets: profile.sshJumpHosts.isEmpty ? [:] : mergedJumpHostSecrets(for: profile).merged
         )
     }
 
+    private func startTest() {
+        testState = .testing
+        testTask = Task { await runTest() }
+    }
+
     private func runTest() async {
-        testState = .done(await onTest(builtConfig()))
+        // The test opens the same files a connect would, so a saved profile is
+        // tested through its bookmarks and not only through the paths.
+        switch ProfileFileAccess.open(builtProfile()) {
+        case let .success(access):
+            let report = await onTest(builtConfig(from: access.effective), typedForTest)
+            withExtendedLifetime(access.tokens) {}
+            guard !Task.isCancelled else { return }
+            testState = .done(report)
+            hostKeyQuestion = report.hostKey
+            sshSecretQuestion = report.sshSecret
+            if report.hostKey == nil, report.sshSecret == nil { typedForTest = SSHTypedSecrets() }
+        case let .failure(needed):
+            testState = .done(ConnectionTestReport(
+                steps: [],
+                errorMessage: L("BerryDB needs permission to open \(needed.lastPath). Choose the file again.")
+            ))
+        }
     }
 
  /// Per-step result list for the last test.
@@ -768,6 +1385,7 @@ public struct ConnectionSheet: View {
                 HStack(spacing: 6) {
                     Image(systemName: result.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
                         .foregroundStyle(result.passed ? .green : .red)
+                    .accessibilityLabel(result.passed ? L("Passed") : L("Failed"))
                     Text(stepLabel(result.step))
                     Spacer()
                     Text(verbatim: String(format: "%.0f ms", result.seconds * 1000))
@@ -799,7 +1417,7 @@ public struct ConnectionSheet: View {
     }
 
     @MainActor
-    private func pickFile(into binding: Binding<String>, updateName: Bool) {
+    private func pickFile(into binding: Binding<String>, updateName: Bool, field: ProfileFileField) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -809,6 +1427,7 @@ public struct ConnectionSheet: View {
         ].compactMap(\.self)
         if panel.runModal() == .OK, let url = panel.url {
             binding.wrappedValue = url.path
+            rememberBookmark(for: url, field: field)
             if updateName && name.isEmpty { name = url.lastPathComponent }
         }
     }
@@ -821,18 +1440,20 @@ public struct ConnectionSheet: View {
         panel.showsHiddenFiles = true
         if panel.runModal() == .OK, let url = panel.url {
             sshKeyPath = url.path
+            rememberBookmark(for: url, field: .sshKey)
             if !sshEnabled { sshEnabled = true }
         }
     }
 
     @MainActor
-    private func pickPEM(into binding: Binding<String>) {
+    private func pickPEM(into binding: Binding<String>, field: ProfileFileField) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = true
         if panel.runModal() == .OK, let url = panel.url {
             binding.wrappedValue = url.path
+            rememberBookmark(for: url, field: field)
         }
     }
 
@@ -849,6 +1470,15 @@ public struct ConnectionSheet: View {
         ].compactMap(\.self)
         if panel.runModal() == .OK, let url = panel.url {
             tlsCACertPath = url.path
+            rememberBookmark(for: url, field: .caCert)
         }
+    }
+
+    /// Keeps the bookmark made while the panel's grant is fresh, together with
+    /// the path it was made for. `builtProfile` drops it again if the path is
+    /// edited afterwards.
+    @MainActor
+    private func rememberBookmark(for url: URL, field: ProfileFileField) {
+        pickedBookmarks[field] = (url.path, try? FileBookmark.make(for: url))
     }
 }

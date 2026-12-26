@@ -1,3 +1,4 @@
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -17,17 +18,18 @@ struct ConnectionTurnTests {
         func raise() { lock.withLock { raised = true } }
     }
 
-    /// Whether `body` finishes within a minute. A turn that is never given
-    /// back leaves its waiters suspended for good, and a waiting test would
-    /// hang the run instead of failing.
+    /// Whether `body` finishes within 150 seconds; a stalled machine can take
+    /// more than 60. A turn that is never given back leaves its waiters
+    /// suspended for good, and a waiting test would hang the run instead of
+    /// failing.
     private func finishes(_ body: @escaping @Sendable () async -> Void) async -> Bool {
         let done = Flag()
         Task {
             await body()
             done.raise()
         }
-        let deadline = ContinuousClock.now + .seconds(60)
-        while !done.isRaised, ContinuousClock.now < deadline {
+        let deadline = ContinuousClock.now + .seconds(150)
+        while !done.isRaised, ContinuousClock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(10))
         }
         return done.isRaised
@@ -78,28 +80,79 @@ struct ConnectionTurnTests {
     }
 }
 
-@Suite("Read-only statement turn")
-struct ReadOnlyTurnTests {
+@Suite("Statement turn")
+struct StatementTurnTests {
     @Test func aStatementCancelledWhileItWaitsNeverRunsAndSendsNoCancel() {
-        let turn = ReadOnlyTurn()
+        let turn = StatementTurn()
 
         #expect(turn.cancel() == false)
         #expect(turn.begin() == false)
     }
 
     @Test func aCancelReachesTheStatementHoldingTheTurn() {
-        let turn = ReadOnlyTurn()
+        let turn = StatementTurn()
 
         #expect(turn.begin())
         #expect(turn.cancel())
     }
 
     @Test func aCancelAfterTheStatementEndedSendsNothing() {
-        let turn = ReadOnlyTurn()
+        let turn = StatementTurn()
 
         #expect(turn.begin())
         turn.end()
         #expect(turn.cancel() == false)
+    }
+
+    /// What a driver sends of its own from the same task is not the user's.
+    @Test func onlyTheFirstStreamTakesTheOfferedTurn() {
+        let offered = StatementTurn()
+        #expect(!offered.isUnsent)
+        let turns = StatementTurn.$offered.withValue(offered) { [StatementTurn.next(), StatementTurn.next()] }
+        #expect(turns[0] === offered)
+        #expect(turns[1] !== offered)
+        #expect(offered.isUnsent)
+        #expect(offered.begin())
+        #expect(!offered.isUnsent)
+    }
+
+    enum Moment: CaseIterable { case waiting, running, over }
+
+    /// The reader stays and hears it from the stream: at once when the
+    /// statement had not started, and otherwise once the driver ends it.
+    @Test(arguments: Moment.allCases)
+    func aCancelEndsTheStreamOfItsStatement(moment: Moment) async throws {
+        let (turn, body, asked) = (StatementTurn(), HeldStatement(), HeldStatement())
+        if moment == .over {
+            #expect(turn.begin())
+            turn.end()
+        }
+        let stream = StatementTurn.$offered.withValue(turn) {
+            StatementTurn.stream(stop: { _ in asked.release() }) { statement, continuation in
+                if moment == .running, statement.begin() {
+                    await asked.hold("")
+                    continuation.finish(throwing: DriverError.notConnected)
+                }
+                await body.hold("")
+                continuation.finish()
+            }
+        }
+        defer { body.release() }
+        if moment == .running { try await until { turn.wasSent } }
+        turn.cancel()
+        if moment == .over { body.release() }
+        var ending: String?
+        do {
+            try await within { for try await _ in stream {} }
+        } catch {
+            ending = error.localizedDescription
+        }
+        let expected: DriverError? = switch moment {
+        case .waiting: .cancelled
+        case .running: .notConnected
+        case .over: nil
+        }
+        #expect(ending == expected?.localizedDescription)
     }
 }
 

@@ -15,7 +15,18 @@ extension Artifact.Kind {
         case .trigger: "bolt"
         case .function: "function"
         case .other: "shippingbox"
+        case .unknown: "questionmark.square.dashed"
         }
+    }
+
+    /// The caption of an artifact in the library.
+    var listLabel: String {
+        isKnown ? rawValue : L("Created by a newer version")
+    }
+
+    /// The tooltip of a button that opens an artifact of this kind.
+    func openHelp(_ title: String) -> String {
+        isKnown ? L("Open \(title)") : L("Created by a newer version")
     }
 }
 
@@ -81,7 +92,7 @@ struct ArtifactsView: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: "shippingbox")
+            Image(systemName: "shippingbox").accessibilityHidden(true)
             Text(L("Artifacts")).font(.headline)
             Spacer()
             TextField(L("Search artifacts"), text: $search)
@@ -110,12 +121,12 @@ struct ArtifactsView: View {
 
     private func row(_ artifact: Artifact) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: artifact.kind.systemImage)
+            Image(systemName: artifact.kind.systemImage).accessibilityHidden(true)
                 .foregroundStyle(.secondary)
                 .padding(.top, 3)
             VStack(alignment: .leading, spacing: 3) {
                 Text(artifact.title).fontWeight(.medium)
-                Text(artifact.kind.rawValue)
+                Text(artifact.kind.listLabel)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -127,7 +138,9 @@ struct ArtifactsView: View {
                 Image(systemName: "arrow.up.right.square")
             }
             .buttonStyle(.borderless)
-            .help(L("Open"))
+            .help(artifact.kind.isKnown ? L("Open") : L("Created by a newer version"))
+            .accessibilityLabel(L("Open artifact \(artifact.title)"))
+            .disabled(!artifact.kind.isKnown)
             Button(role: .destructive) {
                 onDelete(artifact.id)
                 artifacts = reload()
@@ -135,7 +148,7 @@ struct ArtifactsView: View {
                 Image(systemName: "trash")
             }
             .buttonStyle(.borderless)
-            .help(L("Delete"))
+            .iconName(L("Delete"), spoken: L("Delete artifact \(artifact.title)"))
         }
         .padding(.vertical, 2)
     }

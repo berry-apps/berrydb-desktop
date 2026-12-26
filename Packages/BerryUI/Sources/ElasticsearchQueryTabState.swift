@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import Foundation
 import Observation
 
@@ -8,28 +9,52 @@ import Observation
 /// Form/JSON hybrid — Elasticsearch's Query DSL has no vector-shaped field
 /// awkward to represent as JSON the way Qdrant's raw vector array is, so a
 /// form surface adds no value here). `rawJSON` is the canonical, runnable
-/// form used for run/history/save.
+/// form used for run/history/save. The editor also takes ES|QL, whose answer
+/// has columns and is kept in `rows`.
 @MainActor
 @Observable
 public final class ElasticsearchQueryTabState: Identifiable {
     public let id: UUID
     public var title: String
     public let buffer = DataSourceResultBuffer()
+    let rows = ResultBuffer()
+    /// Whether the last run was ES|QL, so that `rows` has its result.
+    private(set) var ranESQL = false
 
-    /// Canonical query text (the Elasticsearch query script format). Source
-    /// of truth for `run()`.
+    /// Canonical query text (the Elasticsearch query script format or ES|QL).
+    /// Source of truth for `run()`.
     public var rawJSON: String
+
+    enum ResultPart: Hashable { case documents, aggregations }
+    /// Nil until the user chooses one.
+    var chosenPart: ResultPart?
+    /// A search with `size: 0` has nothing but aggregations to show.
+    var shownPart: ResultPart {
+        guard buffer.stats?.aggregations != nil else { return .documents }
+        return chosenPart ?? (buffer.items.isEmpty ? .aggregations : .documents)
+    }
 
     public private(set) var isRunning = false
     /// Parse/apply error to surface without running (e.g. malformed JSON).
     public private(set) var lastError: String?
+    /// The text the last run read, which an error is about.
+    private(set) var ranText = ""
+    /// Another one for each run, also of the same text.
+    private(set) var runID = UUID()
+    /// Why the last run failed, whether or not it was sent.
+    var failure: QueryFailure? { lastError.map { QueryFailure(message: $0) } ?? (ranESQL ? rows.failure : buffer.failure) }
     public var pendingFocus = false
+    /// See `EditorDocument.pendingEdit`.
+    var pendingEdit: PendingEdit?
     /// Linked saved query (mirrors `EditorDocument.savedQueryID`).
     public var savedQueryID: UUID?
  /// Linked artifact, mirrors `EditorDocument.artifactID`.
     public var artifactID: UUID?
 
     private var lastSession: DataSourceSession?
+    /// Cancelled by Stop. The writes ask for that before each document.
+    private var writeTask: Task<Void, Never>?
+    private var rowsTask: Task<Void, Never>?
 
     public init(id: UUID = UUID(), title: String, rawJSON: String = "", index: String = "") {
         self.id = id
@@ -43,18 +68,45 @@ public final class ElasticsearchQueryTabState: Identifiable {
         } else {
             self.rawJSON = rawJSON
         }
+        initialText = self.rawJSON
+    }
+
+    /// The text as a saved query or an artifact holds it, or as the tab was
+    /// opened with.
+    var initialText = ""
+    /// Whether closing the tab loses text: nothing else keeps it.
+    var isDirty: Bool { rawJSON != initialText && !rawJSON.allSatisfy(\.isWhitespace) }
+
+    /// Whether the text is still the one a new tab starts with.
+    var canStartESQL: Bool {
+        savedQueryID == nil && artifactID == nil && !isRunning && rawJSON == initialText && !ESQL.isQuery(rawJSON)
+    }
+
+    /// Replaces the text with ES|QL that reads the same index.
+    func startESQL() {
+        let index = (try? ElasticsearchQueryScript.parse(rawJSON))?.index ?? ""
+        rawJSON = ESQL.query(reading: index)
+        initialText = rawJSON
+        pendingFocus = true
     }
 
     // MARK: - Run
 
     public func run(
         session: DataSourceSession,
-        applyWrite: @escaping (DataSourceChangeSet) async -> DataSourceWriteOutcome,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
+        applyWrites: @escaping ([DataSourceChangeSet]) async -> DataSourceBatchOutcome,
         onComplete: (() -> Void)? = nil
     ) {
         guard !isRunning else { return }
         lastError = nil
+        ranText = rawJSON
+        runID = UUID()
         lastSession = session
+        // The next answer can have no documents.
+        if chosenPart == .documents { chosenPart = nil }
+        ranESQL = ESQL.isQuery(rawJSON)
+        if ranESQL { return readRows(on: session, presenter: presenter, onComplete: onComplete) }
 
         let query: ElasticsearchQuery
         do {
@@ -70,7 +122,7 @@ public final class ElasticsearchQueryTabState: Identifiable {
         let began = clock.now
 
         if let readQuery = query.readQuery {
-            buffer.consume(session.connection.query(readQuery))
+            buffer.consume(session.query(readQuery))
             Task { [weak self] in
                 guard let self else { return }
                 await self.buffer.waitUntilFinished()
@@ -79,24 +131,10 @@ public final class ElasticsearchQueryTabState: Identifiable {
                 onComplete?()
             }
         } else if let changes = query.changeSets {
-            Task { [weak self] in
+            writeTask = Task { [weak self] in
                 guard let self else { return }
-                var succeeded = 0
-                var outcome: DataSourceWriteOutcome = .succeeded
-                for change in changes {
-                    outcome = await applyWrite(change)
-                    guard case .succeeded = outcome else { break }
-                    succeeded += 1
-                }
-                switch outcome {
-                case .succeeded:
-                    self.buffer.consume(Self.ackStream(count: succeeded))
-                case .cancelled:
-                    self.buffer.consume(Self.ackStream(count: succeeded, cancelled: true, total: changes.count))
-                case .failed(let message):
-                    self.buffer.consume(Self.failedStream(message))
-                }
-                await self.buffer.waitUntilFinished()
+                // One approval for every change of the script.
+                self.buffer.show(await applyWrites(changes), of: changes.count)
                 self.record(startedAt: startedAt, duration: clock.now - began, session: session)
                 self.isRunning = false
                 onComplete?()
@@ -106,7 +144,32 @@ public final class ElasticsearchQueryTabState: Identifiable {
         }
     }
 
+    private func readRows(on session: DataSourceSession, presenter: (any WritePrompter)?, onComplete: (() -> Void)?) {
+        isRunning = true
+        let query = ranText
+        let startedAt = Date()
+        let began = ContinuousClock.now
+        rowsTask = Task { [weak self] in
+            var stream = await DataSourceWriteGate.rows(of: query, on: session, presenter: presenter)
+            guard let self else { return }
+            // Stop before there was a stream to end.
+            if Task.isCancelled { stream = nil }
+            self.rows.consume(stream ?? AsyncThrowingStream { $0.finish(throwing: DriverError.cancelled) })
+            await self.rows.waitUntilFinished()
+            self.record(startedAt: startedAt, duration: ContinuousClock.now - began, session: session)
+            self.isRunning = false
+            onComplete?()
+        }
+    }
+
     public func cancel() {
+        if isRunning, ranESQL {
+            rowsTask?.cancel()
+            // Ends the stream, and with it the query on the server.
+            rows.cancel()
+            return
+        }
+        writeTask?.cancel()
         lastSession?.connection.cancelCurrentQuery()
         buffer.cancel()
     }
@@ -114,40 +177,25 @@ public final class ElasticsearchQueryTabState: Identifiable {
     private func record(startedAt: Date, duration: Duration, session: DataSourceSession) {
         let status: ExecutedStatement.Status
         var errorMessage: String?
-        switch buffer.state {
-        case .complete: status = .success
-        case .cancelled: status = .cancelled
-        case .failed(let message): status = .failed; errorMessage = message
-        case .running: return
+        if ranESQL {
+            switch rows.state {
+            case .complete: status = .success
+            case .cancelled: status = rows.cancellation
+            case .failed(let message): status = .failed; errorMessage = message
+            case .running: return
+            }
+        } else {
+            switch buffer.state {
+            case .complete: status = .success
+            case .cancelled: status = .cancelled
+            case .failed(let message): status = .failed; errorMessage = message
+            case .running: return
+            }
         }
-        // Record the canonical JSON verbatim so history/replay runs the exact query.
+        // The text that ran, verbatim, so that history runs the same query.
         QueryService.historySink?.record(ExecutedStatement(
-            profileID: session.profileID, sql: rawJSON, startedAt: startedAt, duration: duration,
-            status: status, rowCount: buffer.itemCount, errorMessage: errorMessage
+            profileID: session.profileID, sql: ranText, startedAt: startedAt, duration: duration,
+            status: status, rowCount: ranESQL ? rows.rowCount : buffer.itemCount, errorMessage: errorMessage
         ))
-    }
-
-    private struct PlainMessageError: Error, LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
-    }
-
-    private static func failedStream(_ message: String) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        AsyncThrowingStream { $0.finish(throwing: PlainMessageError(message: message)) }
-    }
-
-    /// One-row synthetic acknowledgement, reusing the grid rendering path
-    /// (mirrors `QdrantQueryTabState.ackStream`).
-    private static func ackStream(count: Int, cancelled: Bool = false, total: Int? = nil) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        AsyncThrowingStream { continuation in
-            var fields: [(String, BerryDocument)] = [
-                ("acknowledged", .bool(!cancelled)),
-                ("count", .int(Int64(count))),
-            ]
-            if cancelled { fields.append(("cancelled", .bool(true))); fields.append(("total", .int(Int64(total ?? count)))) }
-            continuation.yield(.items([.object(fields)]))
-            continuation.yield(.complete(DataSourceStats(itemsReturned: 1, duration: .zero)))
-            continuation.finish()
-        }
     }
 }

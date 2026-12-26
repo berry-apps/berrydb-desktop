@@ -1,0 +1,208 @@
+PostgreSQL 16.16
+SELECT o.id FROM products p JOIN orders o ON o.customer_id = p.id WHERE p.name = 'none'
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "Nested Loop",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Inner",
+      "Startup Cost": 4.68,
+      "Total Cost": 191.87,
+      "Plan Rows": 50,
+      "Plan Width": 4,
+      "Output": ["o.id"],
+      "Inner Unique": false,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "products",
+          "Schema": "shop",
+          "Alias": "p",
+          "Startup Cost": 0.00,
+          "Total Cost": 10.25,
+          "Plan Rows": 1,
+          "Plan Width": 4,
+          "Output": ["p.id", "p.name", "p.price"],
+          "Filter": "(p.name = 'none'::text)"
+        },
+        {
+          "Node Type": "Bitmap Heap Scan",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "o",
+          "Startup Cost": 4.68,
+          "Total Cost": 181.12,
+          "Plan Rows": 50,
+          "Plan Width": 8,
+          "Output": ["o.id", "o.customer_id", "o.product_id", "o.status", "o.total", "o.note"],
+          "Recheck Cond": "(p.id = o.customer_id)",
+          "Plans": [
+            {
+              "Node Type": "Bitmap Index Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Index Name": "orders_customer_id",
+              "Startup Cost": 0.00,
+              "Total Cost": 4.67,
+              "Plan Rows": 50,
+              "Plan Width": 0,
+              "Index Cond": "(o.customer_id = p.id)"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "Nested Loop",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Inner",
+      "Startup Cost": 4.68,
+      "Total Cost": 191.87,
+      "Plan Rows": 50,
+      "Plan Width": 4,
+      "Actual Startup Time": 0.025,
+      "Actual Total Time": 0.025,
+      "Actual Rows": 0,
+      "Actual Loops": 1,
+      "Output": ["o.id"],
+      "Inner Unique": false,
+      "Shared Hit Blocks": 4,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "products",
+          "Schema": "shop",
+          "Alias": "p",
+          "Startup Cost": 0.00,
+          "Total Cost": 10.25,
+          "Plan Rows": 1,
+          "Plan Width": 4,
+          "Actual Startup Time": 0.025,
+          "Actual Total Time": 0.025,
+          "Actual Rows": 0,
+          "Actual Loops": 1,
+          "Output": ["p.id", "p.name", "p.price"],
+          "Filter": "(p.name = 'none'::text)",
+          "Rows Removed by Filter": 500,
+          "Shared Hit Blocks": 4,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Heap Scan",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "o",
+          "Startup Cost": 4.68,
+          "Total Cost": 181.12,
+          "Plan Rows": 50,
+          "Plan Width": 8,
+          "Actual Startup Time": 0.000,
+          "Actual Total Time": 0.000,
+          "Actual Rows": 0,
+          "Actual Loops": 0,
+          "Output": ["o.id", "o.customer_id", "o.product_id", "o.status", "o.total", "o.note"],
+          "Recheck Cond": "(p.id = o.customer_id)",
+          "Rows Removed by Index Recheck": 0,
+          "Exact Heap Blocks": 0,
+          "Lossy Heap Blocks": 0,
+          "Shared Hit Blocks": 0,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0,
+          "Plans": [
+            {
+              "Node Type": "Bitmap Index Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Index Name": "orders_customer_id",
+              "Startup Cost": 0.00,
+              "Total Cost": 4.67,
+              "Plan Rows": 50,
+              "Plan Width": 0,
+              "Actual Startup Time": 0.000,
+              "Actual Total Time": 0.000,
+              "Actual Rows": 0,
+              "Actual Loops": 0,
+              "Index Cond": "(o.customer_id = p.id)",
+              "Shared Hit Blocks": 0,
+              "Shared Read Blocks": 0,
+              "Shared Dirtied Blocks": 0,
+              "Shared Written Blocks": 0,
+              "Local Hit Blocks": 0,
+              "Local Read Blocks": 0,
+              "Local Dirtied Blocks": 0,
+              "Local Written Blocks": 0,
+              "Temp Read Blocks": 0,
+              "Temp Written Blocks": 0
+            }
+          ]
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 9,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.103,
+    "Triggers": [
+    ],
+    "Execution Time": 0.040
+  }
+]

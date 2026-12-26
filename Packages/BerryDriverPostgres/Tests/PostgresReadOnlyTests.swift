@@ -32,7 +32,7 @@ struct PostgresReadOnlyStatementTests {
         #expect(PostgresDriverConnection.text(of: -3.0) == "-3")
         #expect(PostgresDriverConnection.text(of: 9_007_199_254_740_992) == "9007199254740992")
         #expect(PostgresDriverConnection.text(of: 18_014_398_509_481_984) == "18014398509481984")
-        #expect(PostgresDriverConnection.text(of: 1_152_921_504_606_846_977) == "1.152921504606847e+18")
+        #expect(PostgresDriverConnection.text(of: 1_152_921_504_606_846_976) == "1.152921504606847e+18")
         #expect(PostgresDriverConnection.text(of: -0.0) == "-0.0")
         #expect(PostgresDriverConnection.text(of: 2.5) == "2.5")
     }
@@ -72,7 +72,7 @@ struct PostgresReadOnlyStatementTests {
 /// Runs against a real PostgreSQL from `BERRYDB_TEST_POSTGRES`; skipped when
 /// the variable is unset. Each test makes its own table, sequence and
 /// function, named after a fresh UUID, and drops them.
-@Suite("Postgres read-only connection", .serialized, .enabled(if: TestServer.postgres != nil))
+@Suite("Postgres read-only connection", .serialized, .enabled(if: TestServer.postgres != nil), .timeLimit(.minutes(2)))
 struct PostgresReadOnlyLiveTests {
     private struct Opened {
         let main: PostgresDriverConnection
@@ -131,7 +131,7 @@ struct PostgresReadOnlyLiveTests {
     /// The message of a statement that failed; nil when it was cancelled,
     /// was not run, or did not fail.
     private func refusal(_ error: DriverError?) -> String? {
-        if case .queryFailed(let message, _)? = error { return message }
+        if case .queryFailed(let message, _, _)? = error { return message }
         return nil
     }
 
@@ -336,6 +336,67 @@ struct PostgresReadOnlyLiveTests {
         #expect(flipped == [[.text("off")]])
         #expect(refusal(error)?.contains("in a read-only transaction") == true, "\(String(describing: error))")
         #expect(try await rowCount(opened) == [[.int(0)]])
+    }
+
+    /// The placeholders stay in the plan, where a value would take their
+    /// place, and what is planned does not run.
+    @Test func aStatementIsPlannedWithoutTheValuesOfItsPlaceholders() async throws {
+        let opened = try await open()
+        defer { Task { await close(opened) } }
+
+        let read = try await readOnly(
+            "\(PostgresDialect.genericPlan) SELECT id FROM \(opened.table) WHERE id = $1 AND id < $2", on: opened
+        )
+        let write = try await readOnly("\(PostgresDialect.genericPlan) INSERT INTO \(opened.table) VALUES ($1)", on: opened)
+        await #expect(throws: DriverError.self) {
+            try await readOnly("\(PostgresDialect.genericPlan) SELECT $1; DROP TABLE \(opened.table)", on: opened)
+        }
+
+        let plan = try #require(read.first?.first?.displayString)
+        #expect(plan.contains(".id = $1)") && plan.contains(".id < $2)"), "\(plan)")
+        #expect(write.first?.first?.displayString?.contains("\"Insert\"") == true, "\(write)")
+        #expect(try await rowCount(opened) == [[.int(0)]])
+        #expect(try await readOnly(preparedPlans, on: opened) == [[.int(0)]])
+    }
+
+    private let preparedPlans = "SELECT count(*) FROM pg_prepared_statements WHERE name LIKE 'berrydb%'"
+
+    /// A prepared statement stays after the transaction that made it, so
+    /// each plan that failed or was stopped would leave one.
+    @Test func aPlanThatFailsOrIsStoppedLeavesNoPreparedStatement() async throws {
+        let opened = try await open()
+        defer { Task { await close(opened) } }
+        // The planner works out what is constant, and fails or waits there.
+        for refused in ["SELECT 1 / 0 WHERE $1 = 1", "SELECT FROM nowhere WHERE id = $1", "SELECT ("] {
+            await #expect(throws: DriverError.self, "\(refused)") {
+                try await readOnly("\(PostgresDialect.genericPlan) \(refused)", on: opened)
+            }
+            #expect(try await readOnly(preparedPlans, on: opened) == [[.int(0)]], "\(refused)")
+        }
+
+        let slow = "\(opened.table)_slow"
+        try await drain(opened.main.execute(
+            "CREATE FUNCTION \(slow)() RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(60); RETURN 1; END $$"
+        ))
+        let planning = Task { try await readOnly("\(PostgresDialect.genericPlan) SELECT \(slow)() WHERE $1 = 1", on: opened) }
+        let isPlanning = "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE 'EXPLAIN%EXECUTE berrydb_plan_%'"
+        var waits = 0
+        while waits < 200, try await drain(opened.main.execute(isPlanning)) == [[.int(0)]] {
+            waits += 1
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(waits < 200, "the plan was never asked for")
+        planning.cancel()
+        _ = await planning.result
+        // Long before the time limit of the read, 30 seconds.
+        waits = 0
+        while waits < 200, try await drain(opened.main.execute(isPlanning)) != [[.int(0)]] {
+            waits += 1
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(waits < 200, "the server went on planning")
+        #expect(try await readOnly(preparedPlans, on: opened) == [[.int(0)]])
+        try await drain(opened.main.execute("DROP FUNCTION \(slow)()"))
     }
 
     /// `DO` and `CALL` run procedural code, which can try to change the

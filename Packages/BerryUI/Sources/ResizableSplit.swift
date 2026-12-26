@@ -142,3 +142,55 @@ struct ResizableSplit<Content: View>: View {
             }
     }
 }
+
+extension View {
+    /// Scrolls sideways where there is less room than `width`, instead of
+    /// taking it from the parts beside this one.
+    func scrollsSideways(under width: CGFloat) -> some View {
+        GeometryReader { room in
+            // A scroll bar that always shows takes its height from the content.
+            let isLegacy = NSScroller.preferredScrollerStyle == .legacy && room.size.width < width
+            let bar = isLegacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+            ScrollView(.horizontal) {
+                frame(width: max(width, room.size.width), height: max(0, room.size.height - bar))
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            // The edge may fall between two controls, and then nothing else
+            // shows that there is more.
+            .scrollIndicatorsFlash(onAppear: true)
+        }
+    }
+
+    /// Fills the room there is with a message in its middle, and scrolls it
+    /// where the room is too low. A `ContentUnavailableView` asks for its
+    /// whole height, which makes its pane cover the one below.
+    func scrollsWhereLow() -> some View {
+        GeometryReader { room in
+            ScrollView {
+                frame(maxWidth: .infinity, minHeight: room.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicatorsFlash(onAppear: true)
+        }
+    }
+
+    /// The same for a message with buttons below it. Where the room is too
+    /// low for both, the message alone scrolls and the buttons stay in sight.
+    func scrollsWhereLow(@ViewBuilder above buttons: () -> some View) -> some View {
+        let buttons = buttons()
+        return ViewThatFits(in: .vertical) {
+            VStack(spacing: BerryTheme.Space.md) {
+                fixedSize(horizontal: false, vertical: true)
+                buttons
+            }
+            .padding(.vertical, BerryTheme.Space.md)
+            VStack(spacing: BerryTheme.Space.sm) {
+                ScrollView { frame(maxWidth: .infinity) }
+                    .scrollIndicatorsFlash(onAppear: true)
+                buttons
+            }
+            .padding(.bottom, BerryTheme.Space.sm)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}

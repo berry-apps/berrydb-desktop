@@ -39,7 +39,7 @@ struct SQLiteConformanceTests {
             "CREATE TABLE t (i INTEGER, r REAL, s TEXT, b BLOB, n TEXT)"
         ))
         _ = try await drain(conn.execute(
-            "INSERT INTO t VALUES (42, 3.5, 'xin chào', x'DEADBEEF', NULL)"
+            "INSERT INTO t VALUES (42, 3.5, 'xin chào' || char(0) || 'b', x'DEADBEEF', NULL)"
         ))
         let result = try await drain(conn.execute("SELECT i, r, s, b, n FROM t"))
 
@@ -47,7 +47,7 @@ struct SQLiteConformanceTests {
         let row = result.rows[0]
         #expect(row[0] == .int(42))
         #expect(row[1] == .double(3.5))
-        #expect(row[2] == .text("xin chào"))
+        #expect(row[2] == .text("xin chào\0b"))
         #expect(row[3] == .bytes(Data([0xDE, 0xAD, 0xBE, 0xEF])))
         #expect(row[4] == .null)
         await conn.close()
@@ -180,7 +180,9 @@ struct SQLiteConformanceTests {
 
         let postsDetail = try await introspector.tableDetail(TableRef(name: "posts"))
         #expect(postsDetail.foreignKeys == [
-            ForeignKeyInfo(column: "user_id", referencedTable: "users", referencedColumn: "id")
+            ForeignKeyInfo(
+                column: "user_id", referencedTable: "users", referencedColumn: "id", onDelete: .noAction, onUpdate: .noAction
+            )
         ])
 
         let ddl = try await introspector.ddl(of: SchemaObject(kind: .table, name: "users"))

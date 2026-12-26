@@ -12,12 +12,20 @@ public struct DailyReviewSummary: Codable, Sendable, Equatable {
     public let infoCount: Int
     /// Up to 5 titles, most severe first — same ordering InsightEngine.analyze already returns.
     public let topInsightTitles: [String]
+    /// Why the recent workload was not planned, so the counts cover only the
+    /// offline analyzers. Optional, so digests stored before it existed still
+    /// decode, with nil.
+    public let workloadSkipped: ProbeSkipReason?
 
-    public init(criticalCount: Int, warningCount: Int, infoCount: Int, topInsightTitles: [String]) {
+    public init(
+        criticalCount: Int, warningCount: Int, infoCount: Int, topInsightTitles: [String],
+        workloadSkipped: ProbeSkipReason? = nil
+    ) {
         self.criticalCount = criticalCount
         self.warningCount = warningCount
         self.infoCount = infoCount
         self.topInsightTitles = topInsightTitles
+        self.workloadSkipped = workloadSkipped
     }
 }
 
@@ -37,12 +45,15 @@ public enum DailyReviewBuilder {
     /// `InsightEngine.analyze`/`WorkspaceViewModel.analyzeInsights`). Assumes
     /// `insights` is already sorted most-severe-first (InsightEngine's
     /// convention) for `topInsightTitles`.
-    public static func summarize(_ insights: [Insight]) -> DailyReviewSummary {
+    public static func summarize(
+        _ insights: [Insight], workloadSkipped: ProbeSkipReason? = nil
+    ) -> DailyReviewSummary {
         DailyReviewSummary(
             criticalCount: insights.filter { $0.severity == .critical }.count,
             warningCount: insights.filter { $0.severity == .warning }.count,
             infoCount: insights.filter { $0.severity == .info }.count,
-            topInsightTitles: Array(insights.prefix(5).map(\.title))
+            topInsightTitles: Array(insights.prefix(5).map(\.title)),
+            workloadSkipped: workloadSkipped
         )
     }
 

@@ -9,9 +9,9 @@ private func makeStore() -> BerryStore {
 }
 
 /// this file's tests seed a thread's messages directly via
-/// `appendAIMessage`, bypassing the real send/persistTurn flow that
+/// `appendAIMessage`, bypassing the real send/appendAITurnAsync flow that
 /// maintains the message tree — this chains each message's `parentID` and
-/// advances the thread's `activeLeafMessageID` the same way `persistTurn`
+/// advances the thread's `activeLeafMessageID` the same way `appendAITurnAsync`
 /// does, so `buildContext`/`openThread`/`recentReportContext` (which now
 /// read the ACTIVE path only) see them.
 @discardableResult
@@ -406,7 +406,21 @@ private func submissionProofFixture(
     #expect(AIEvent.decode(event: "message.delta", data: Data(#"{"text":"hello"}"#.utf8)) == .delta("hello"))
     #expect(AIEvent.decode(event: "plan.delta", data: Data(#"{"text":"planning"}"#.utf8)) == .plan("planning"))
     #expect(AIEvent.decode(event: "message.complete", data: Data(#"{"usage":{"total_tokens":42}}"#.utf8)) == .complete(totalTokens: 42))
+    #expect(
+        AIEvent.decode(event: "message.complete", data: Data(#"{"usage":{"total_tokens":42},"sell_micros":1250}"#.utf8))
+            == .complete(totalTokens: 42, sellMicros: 1_250)
+    )
+    #expect(
+        AIEvent.decode(event: "message.complete", data: Data(#"{"usage":{"total_tokens":42},"sell_micros":-1}"#.utf8))
+            == .complete(totalTokens: 42), "a price below zero would add credit"
+    )
     #expect(AIEvent.decode(event: "error", data: Data(#"{"code":"quota_exceeded","message":"over limit"}"#.utf8)) == .error(code: "quota_exceeded", message: "over limit"))
+    #expect(
+        AIEvent.decode(event: "error", data: Data(
+            #"{"code":"turn_cancelled","message":"The answer was stopped.","sell_micros":120,"estimated":true}"#.utf8
+        )) == .turnCancelled
+    )
+    #expect(AIEvent.decode(event: "error", data: Data(#"{"code":"turn_budget_exhausted","message":"cap"}"#.utf8)) == .error(code: "turn_budget_exhausted", message: "cap"))
 }
 
 /// Task 13: the backend now sends round/segment_id/provisional additively
@@ -742,7 +756,7 @@ private final class MockTransport: AITransport, @unchecked Sendable {
     let beforeToolResult: [AIEvent]
     let afterToolResult: [AIEvent]
     private var continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation?
-    /// The thread id `postMessage` was actually called with (Q17: now a local
+    /// The thread id `postMessage` was actually called with (now a local
     /// UUID minted by `AISession.ensureThread`, not transport-issued) — events
     /// echo it back, same as the real gateway echoing whatever `thread_id`
     /// came in on the request.
@@ -1215,7 +1229,7 @@ private final class PausableExecutor: AIToolExecutor {
 
 /// a tool result carrying artifact_id/artifact_version
 /// ('s create_debug_tab/run_sql/etc.) attaches an ArtifactRef to the live
-/// turn, and that ref survives persistTurn + a fresh openThread reload from the
+/// turn, and that ref survives appendAITurnAsync + a fresh openThread reload from the
 /// same BerryStore — the bubble's link must still resolve after a history
 /// reload/app restart, not just within the live session.
 @MainActor
@@ -2194,6 +2208,26 @@ private func sessionWithRejectedMCPTool() -> (AISession, MockTransport, AIReject
 }
 
 @MainActor
+@Test func proxyErrorPageIsNotShownAsTheSessionError() async throws {
+    let transport = MockTransport(before: [], after: [])
+    transport.responseError = AITransportError.badResponse(statusCode: 500, message: nginxErrorPage)
+    let session = AISession(
+        transport: transport,
+        executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres",
+        schemaDigest: "x",
+        store: makeStore()
+    )
+
+    await session.send("inspect this schema")
+
+    let error = try #require(session.lastError)
+    #expect(!error.contains("<html>"))
+    #expect(!error.contains("script"))
+    #expect(AISession.serverUnavailableStatus(in: error) == 500)
+}
+
+@MainActor
 @Test func preservesPartialAssistantTextAfterProviderError() async {
     let transport = MockTransport(
         before: [
@@ -2641,7 +2675,7 @@ private func sessionWithRejectedMCPTool() -> (AISession, MockTransport, AIReject
     #expect(session.transcript.last?.text == "Round one final answer.")
 }
 
-/// Persistence: `persistTurn` must have received only the committed
+/// Persistence: `appendAITurnAsync` must have received only the committed
 /// answer, not the discarded provisional narration — reload the thread
 /// from local storage and confirm the same.
 @MainActor
@@ -3318,21 +3352,24 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     let firstTask = Task { await session.runLocal(session.admitSendLocal("first", provider: localProvider)) }
     await localProvider.waitUntilEntered()
 
+    // The merged turn runs on the last provider given, which is held so the
+    // turn can be observed before its reply.
+    let mergedProvider = PausableLocalProvider(finalText: "merged reply")
     _ = session.admitSendLocal("second", provider: localProvider)
-    _ = session.admitSendLocal("third", provider: localProvider)
+    _ = session.admitSendLocal("third", provider: mergedProvider)
     _ = session.admitSend("fourth")
     #expect(session.queuedMessages == ["second", "third", "fourth"])
 
     localProvider.resume()
     await firstTask.value
+    await mergedProvider.waitUntilEntered()
 
-    // The merge for "second"+"third" fires synchronously in the same defer
-    // that closes "first" out — observable immediately, before its own
-    // reply streams, and before "fourth" (a different destination) ever
-    // gets a chance to also drain.
+    // "second" and "third" run as one turn once "first" is saved, and
+    // "fourth", which goes elsewhere, waits for a turn of its own.
     #expect(session.transcript.map(\.text) == ["first", "local reply", "1) second\n2) third", ""])
     #expect(session.queuedMessages == ["fourth"], "the backend-destined item stays queued for its own drain")
     #expect(session.isStreaming == true)
+    mergedProvider.resume()
 }
 
 @MainActor
@@ -3477,10 +3514,12 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
         )
         weakSession = session
     }
-    #expect(weakSession == nil)
+    // The monitor's first report comes on a queue of its own and can hold the
+    // session for a moment.
+    #expect(await eventually { weakSession == nil })
 }
 
-// MARK: - Q17: client-authoritative chat history
+// MARK: - Client-authoritative chat history
 
 @MainActor
 @Test func availableThreadsReturnsLocallySavedThreadsNewestUpdatedFirst() async throws {
@@ -3550,7 +3589,7 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     let now = Date()
     try store.saveAIThread(AIThreadRecord(id: threadID, dialect: "postgres", title: "Test", createdAt: now, updatedAt: now))
  // openThread reads the ACTIVE path — chain parentID + advance the
-    // thread's leaf the same way persistTurn does, not just flat inserts.
+    // thread's leaf the same way appendAITurnAsync does, not just flat inserts.
     var previous: UUID?
     for message in [
         AIMessageRecord(threadID: threadID, seq: 0, role: "user", content: "What tables exist?", createdAt: now),
@@ -4066,10 +4105,10 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     #expect(try store.aiThread(id: threadID)?.summaryThroughSeq == 191)
 }
 
-/// perf plan (item A1): `buildContext`'s SQLite read must
-/// overlap with a slow `resolveTools`/skill-rank round trip instead of
-/// waiting for it — otherwise every send pays both latencies back to back
-/// instead of just the slower of the two.
+/// `buildContext`'s SQLite read must overlap with a slow
+/// `resolveTools`/skill-rank round trip instead of waiting for it —
+/// otherwise every send pays both latencies back to back instead of just the
+/// slower of the two.
 @MainActor
 @Test func buildContextOverlapsWithSlowSkillRanking() async throws {
     let transport = MockTransport(before: [.delta("answer"), .complete(totalTokens: 1)], after: [])
@@ -4175,7 +4214,7 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     })
     let session = AISession(
         transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
-        dialect: "postgres", schemaDigest: "d", store: store
+        dialect: "postgres", schemaDigest: "d", store: store, watchesNetwork: false
     )
     session.loadThread(id: threadID.uuidString, turns: [])
 
@@ -6072,14 +6111,15 @@ private func makeSessionWithConfirmedReport(
 }
 
 /// A session whose cloud turn failed offline, so a retry is queued for when
-/// connectivity returns. The transport answers normally from here on.
+/// connectivity returns. The transport answers normally from here on. The
+/// session does not watch the network of this Mac, which would resend at once.
 @MainActor
 private func sessionWaitingForNetwork(_ transport: MockTransport) async throws -> AISession {
     transport.responseError = URLError(.notConnectedToInternet)
     let session = AISession(
         transport: transport,
         executor: LocalCapabilityHost(executor: CapabilityExecutor(toolSpecs: [])),
-        dialect: "postgres", schemaDigest: "d", store: makeStore()
+        dialect: "postgres", schemaDigest: "d", store: makeStore(), watchesNetwork: false
     )
     await session.send("cloud question")
     transport.responseError = nil
@@ -6201,3 +6241,140 @@ private func sessionWaitingForNetwork(_ transport: MockTransport) async throws -
 }
 
 
+
+// MARK: - Sibling map
+
+/// The panel reads every user turn's versions on each render, and a render
+/// happens per streamed token, so the session keeps the map instead of
+/// reading the store per lookup. It must still agree with `siblings(of:)`
+/// after every change to the thread's saved user messages.
+@MainActor
+@Test func siblingIDsByMessageMatchesSiblingsOfAfterEachThreadChange() async throws {
+    let transport = MockTransport(before: [.delta("Hi there!"), .complete(totalTokens: 3)], after: [])
+    let session = AISession(
+        transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres", schemaDigest: "d", store: makeStore()
+    )
+    func expectMatchesStore() {
+        for messageID in session.transcript.compactMap(\.messageID) {
+            #expect(session.siblingIDsByMessage[messageID] ?? [] == session.siblings(of: messageID))
+        }
+    }
+    #expect(session.siblingIDsByMessage.isEmpty)
+
+    await session.send("first")
+    let originalID = try #require(session.transcript[0].messageID)
+    #expect(session.siblingIDsByMessage[originalID] == [originalID])
+    expectMatchesStore()
+
+    let admission = try #require(session.prepareEdit(messageID: originalID, newText: "first-edited"))
+    await session.run(admission)
+    let editedID = try #require(session.transcript[0].messageID)
+    #expect(Set(session.siblingIDsByMessage[editedID] ?? []) == Set([originalID, editedID]))
+    expectMatchesStore()
+
+    await session.selectSibling(messageID: originalID)
+    #expect(session.transcript.first?.messageID == originalID)
+    expectMatchesStore()
+
+    let threadID = try #require(session.currentThreadID)
+    session.startNewThread()
+    #expect(session.siblingIDsByMessage.isEmpty)
+
+    await session.openThread(threadID)
+    #expect(Set(session.siblingIDsByMessage[originalID] ?? []) == Set([originalID, editedID]))
+    expectMatchesStore()
+}
+
+/// Reading the map does not touch the store: a version written behind the
+/// session's back shows up only once the session itself changes the
+/// thread's saved user messages.
+@MainActor
+@Test func siblingIDsByMessageIsNotReReadFromTheStoreOnAccess() async throws {
+    let transport = MockTransport(before: [.delta("Hi there!"), .complete(totalTokens: 3)], after: [])
+    let store = makeStore()
+    let session = AISession(
+        transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres", schemaDigest: "d", store: store
+    )
+    await session.send("first")
+    let originalID = try #require(session.transcript[0].messageID)
+    let threadID = try #require(session.currentThreadID.flatMap(UUID.init(uuidString:)))
+    let original = try #require(try store.aiMessage(id: originalID))
+    let outOfBand = AIMessageRecord(
+        threadID: threadID, seq: 100, role: "user", content: "written elsewhere",
+        createdAt: Date(), parentID: original.parentID
+    )
+    try store.appendAIMessage(outOfBand)
+
+    #expect(session.siblingIDsByMessage[originalID] == [originalID])
+    #expect(Set(session.siblings(of: originalID)) == Set([originalID, outOfBand.id]))
+
+    await session.openThread(threadID.uuidString)
+    #expect(Set(session.siblingIDsByMessage[originalID] ?? []) == Set([originalID, outOfBand.id]))
+}
+
+// MARK: - Thread switch identity
+
+/// The AI panel's scroll view keeps its offset when the transcript is
+/// replaced, which left a newly opened conversation showing blank space
+/// until the next send. The panel resets on `threadSwitchID`.
+@MainActor
+@Test func openingAnotherThreadOrStartingANewChatChangesTheThreadSwitchID() async throws {
+    let transport = MockTransport(before: [.delta("Hi there!"), .complete(totalTokens: 3)], after: [])
+    let session = AISession(
+        transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres", schemaDigest: "d", store: makeStore()
+    )
+
+    let initial = session.threadSwitchID
+    await session.send("hello")
+    // The first send of a new chat mints its thread id; nothing was switched.
+    #expect(session.threadSwitchID == initial)
+    let threadID = try #require(session.currentThreadID)
+
+    session.startNewThread()
+    let afterNewChat = session.threadSwitchID
+    #expect(afterNewChat != initial)
+
+    await session.openThread(threadID)
+    #expect(session.transcript.map(\.text) == ["hello", "Hi there!"])
+    let afterOpen = session.threadSwitchID
+    #expect(afterOpen != afterNewChat)
+
+    // Reopening the same thread still replaces the transcript.
+    await session.openThread(threadID)
+    #expect(session.threadSwitchID != afterOpen)
+}
+
+/// A rebuilt session that grafts the previous transcript is a fresh scroll
+/// context even though the thread id is unchanged.
+@MainActor
+@Test func loadingATranscriptChangesTheThreadSwitchID() {
+    let session = AISession(
+        transport: MockTransport(before: [], after: []), executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres", schemaDigest: "d", store: makeStore()
+    )
+    let before = session.threadSwitchID
+    session.loadThread(id: UUID().uuidString, turns: [AITurn(role: .user, text: "q")])
+    #expect(session.threadSwitchID != before)
+}
+
+/// Switching branches at a fork point keeps the reader where they were.
+@MainActor
+@Test func selectingASiblingKeepsTheThreadSwitchID() async throws {
+    let transport = MockTransport(before: [.delta("Hi there!"), .complete(totalTokens: 3)], after: [])
+    let session = AISession(
+        transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres", schemaDigest: "d", store: makeStore()
+    )
+    await session.send("first")
+    let originalID = try #require(session.transcript[0].messageID)
+    let admission = try #require(session.prepareEdit(messageID: originalID, newText: "first-edited"))
+    await session.run(admission)
+
+    let before = session.threadSwitchID
+    await session.selectSibling(messageID: originalID)
+    #expect(session.transcript.first?.text == "first")
+    #expect(session.threadSwitchID == before)
+}

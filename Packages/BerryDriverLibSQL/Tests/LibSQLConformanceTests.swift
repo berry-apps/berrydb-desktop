@@ -26,6 +26,27 @@ struct LibSQLConformanceTests {
         }
     }
 
+    /// The offset is one into the statement as it was sent. While another
+    /// connection changes the schema, as the other suites do, the server can
+    /// leave it out: libSQL server 0.24.33 did so in 4 of 130,000 answers.
+    /// It is asked again then.
+    @Test func aMissingColumnHasItsPlace() async throws {
+        let conn = try await harness.makeConnection()
+        defer { Task { await conn.close() } }
+        let before = "SELECT 'Hà Nội',\n "
+        let sql = before + "nmae FROM sqlite_master"
+        var place: ErrorPlace?
+        for _ in 0 ..< 20 where place == nil {
+            let error = await #expect(throws: DriverError.self) { _ = try await harness.drain(conn.execute(sql)) }
+            guard case .queryFailed(_, _, let fields)? = error else {
+                Issue.record("\(String(describing: error))")
+                return
+            }
+            place = fields?.place
+        }
+        #expect(place == .utf8(before.utf8.count))
+    }
+
     @Test func typeRoundTrip() async throws {
         let table = "berry_types_\(String(UUID().uuidString.prefix(8)).lowercased())"
         let conn = try await harness.makeConnection()
@@ -124,6 +145,44 @@ struct LibSQLConformanceTests {
         try await harness.exec(conn, ["DROP TABLE IF EXISTS \(table)"])
     }
 
+    /// The statements an import that goes on past errors sends: a savepoint
+    /// around every statement, released after a success, rolled back to and
+    /// then released after a failure. The second table row proves that the
+    /// failure undid only its own statement, and the last `ROLLBACK` that the
+    /// releases before it did not commit.
+    @Test func savepointPerStatementStaysInOneTransaction() async throws {
+        let table = "berry_spstmt_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let conn = try await harness.makeConnection()
+        defer { Task { await conn.close() } }
+        let transactions = LibSQLDriver.dialect.transactions
+        let begin = try #require(transactions.begin)
+        let commit = try #require(transactions.commit)
+        let rollback = try #require(transactions.rollback)
+        let savepoint = try #require(transactions.savepoint("sp"))
+        let rollbackTo = try #require(transactions.rollbackToSavepoint("sp"))
+        let release = try #require(transactions.releaseSavepoint("sp"))
+
+        try await harness.exec(conn, ["CREATE TABLE \(table) (id INTEGER PRIMARY KEY)"])
+        do {
+            for (end, first) in [(commit, 1), (rollback, 11)] {
+                try await harness.exec(conn, [begin, savepoint, "INSERT INTO \(table) VALUES (\(first))", release, savepoint])
+                await #expect(throws: DriverError.self) {
+                    try await harness.exec(conn, ["INSERT INTO \(table) VALUES (\(first))"])
+                }
+                try await harness.exec(conn, [
+                    rollbackTo, release, savepoint, "INSERT INTO \(table) VALUES (\(first + 1))", release, end,
+                ])
+            }
+            let rows = try await harness.drain(conn.execute("SELECT id FROM \(table) ORDER BY id"))
+            #expect(rows.rows == [[.int(1)], [.int(2)]])
+        } catch {
+            _ = try? await harness.exec(conn, ["ROLLBACK"])
+            _ = try? await harness.exec(conn, ["DROP TABLE IF EXISTS \(table)"])
+            throw error
+        }
+        try await harness.exec(conn, ["DROP TABLE IF EXISTS \(table)"])
+    }
+
     @Test func multiStatementScriptStopsOnFirstError() async throws {
         let table = "berry_batch_\(String(UUID().uuidString.prefix(8)).lowercased())"
         let conn = try await harness.makeConnection()
@@ -185,8 +244,10 @@ struct LibSQLConformanceTests {
                     && $0.referencedColumn == "id"
             })
 
-            let explainSQL = "\(LibSQLDriver.dialect.explainPrefix(analyze: true)) SELECT * FROM \(parent)"
-            let explainRes = try await harness.drain(conn.execute(explainSQL))
+            let plan = try LibSQLDriver.dialect.planSteps(
+                for: PlanRequest(statement: "SELECT * FROM \(parent)", kind: .estimated)
+            )
+            let explainRes = try await harness.drain(conn.execute(plan.plan))
             #expect(!explainRes.rows.isEmpty)
 
             let truncateSQL = LibSQLDriver.dialect.truncateSQL(TableRef(name: log))
@@ -356,7 +417,7 @@ struct LibSQLConformanceTests {
             """))
             Issue.record("Expected cancelled query error inside transaction")
         } catch let error as DriverError {
-            guard case .queryFailed(let message, _) = error else {
+            guard case .queryFailed(let message, _, _) = error else {
                 Issue.record("Expected queryFailed with rollback notice, got \(error)")
                 return
             }
@@ -373,5 +434,47 @@ struct LibSQLConformanceTests {
         try await harness.exec(cancelConn, ["ROLLBACK"])
         let countAfterCancel = try await harness.drain(observer.execute("SELECT COUNT(*) FROM \(table)"))
         #expect(countAfterCancel.rows == [[.int(0)]])
+    }
+
+    /// A script step whose `ROLLBACK` conflict clause rolls back the open
+    /// transaction (https://www.sqlite.org/lang_conflict.html) reports the
+    /// rollback, refuses the next write until `ROLLBACK`, and leaves no row
+    /// committed behind the user's back.
+    @Test func scriptStepRollbackInsideTransactionBlocksUntilRollback() async throws {
+        let table = "berry_script_rb_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let observer = try await harness.makeConnection()
+        let conn = try await LibSQLDriver.connect(makeConfig())
+        defer {
+            Task {
+                await conn.close()
+                _ = try? await harness.exec(observer, ["DROP TABLE IF EXISTS \(table)"])
+                await observer.close()
+            }
+        }
+
+        try await harness.exec(observer, ["CREATE TABLE \(table) (v INTEGER PRIMARY KEY)"])
+        try await harness.exec(conn, ["BEGIN", "INSERT INTO \(table) VALUES (1)"])
+        #expect(await conn.serverTransactionState() == .open)
+
+        do {
+            _ = try await harness.drain(conn.execute("INSERT OR ROLLBACK INTO \(table) VALUES (1); SELECT 1"))
+            Issue.record("Expected the UNIQUE constraint to fail the script")
+        } catch let error as DriverError {
+            #expect(error.detail.contains("UNIQUE"))
+            #expect(error.detail.localizedCaseInsensitiveContains("rolled back"))
+        }
+        #expect(await conn.serverTransactionState() == .open)
+
+        do {
+            _ = try await harness.drain(conn.execute("INSERT INTO \(table) VALUES (2)"))
+            Issue.record("Expected the write after the lost transaction to be refused")
+        } catch let error as DriverError {
+            #expect(error.detail.contains("ROLLBACK"))
+        }
+
+        try await harness.exec(conn, ["ROLLBACK"])
+        #expect(await conn.serverTransactionState() == ServerTransactionState.none)
+        let rows = try await harness.drain(observer.execute("SELECT v FROM \(table)"))
+        #expect(rows.rows.isEmpty)
     }
 }

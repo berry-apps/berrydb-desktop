@@ -2,6 +2,7 @@ import BerryCore
 import BerryStore
 import Foundation
 import Network
+import os
 
 /// `Task.sleep(for:)` (generic over `Clock`) crashes in release builds when
 /// multiple modules in the same binary generate different specializations of
@@ -48,6 +49,8 @@ public struct ArtifactRef: Sendable, Equatable, Codable {
 public struct AIToolAction: Sendable, Equatable {
     public enum Status: Sendable, Equatable {
         case running, completed, denied, failed
+        /// The turn was stopped while the tool ran.
+        case stopped
     }
 
     public var name: String
@@ -98,6 +101,7 @@ public struct AIToolAction: Sendable, Equatable {
         case .completed: return "Completed"
         case .denied: return "Denied"
         case .failed: return "Failed"
+        case .stopped: return "Stopped"
         }
     }
 }
@@ -108,7 +112,7 @@ public struct AITurn: Identifiable, Sendable, Equatable {
     public let id: UUID
     public let role: Role
  /// The persisted `ai_message` row this turn corresponds to — nil
-    /// until `persistTurn` writes it back, or for a turn that never made it
+    /// until the saved turn writes it back, or for a turn that never made it
     /// to disk (e.g. still streaming). Distinct from `id` above, which stays
     /// a fresh random UUID minted for SwiftUI identity / `subThreads(for:)`
     /// keying and is re-minted on every reload; `messageID` is the stable
@@ -127,6 +131,9 @@ public struct AITurn: Identifiable, Sendable, Equatable {
  /// Artifacts a tool call produced during this turn — empty for
     /// user turns and for any assistant turn that didn't touch one.
     public var artifactRefs: [ArtifactRef]
+    /// The turn was stopped before its answer was complete, so `text` holds
+    /// only what had arrived by then, possibly nothing.
+    public var isStopped: Bool
 
     /// Completed prior rounds of this turn's own narration plus which
  /// tool(s) ran during that round (Task 13 round boundaries,
@@ -185,7 +192,8 @@ public struct AITurn: Identifiable, Sendable, Equatable {
     public init(
         id: UUID = UUID(), role: Role, text: String, plan: String = "",
         workSteps: [AIWorkStep] = [], hadToolCall: Bool = false, workDuration: TimeInterval? = nil,
-        workStartedAt: Date? = nil, artifactRefs: [ArtifactRef] = [], messageID: UUID? = nil
+        workStartedAt: Date? = nil, artifactRefs: [ArtifactRef] = [], messageID: UUID? = nil,
+        isStopped: Bool = false
     ) {
         self.id = id
         self.role = role
@@ -197,7 +205,18 @@ public struct AITurn: Identifiable, Sendable, Equatable {
             hadToolCall: hadToolCall
         )
         self.artifactRefs = artifactRefs
+        self.isStopped = isStopped
     }
+}
+
+/// What the panel has to take care of after a turn was stopped.
+public struct AIStoppedTurn: Sendable {
+    /// Messages that waited for the turn to end, in the order they were
+    /// written. The session no longer holds them.
+    public let unsentMessages: [String]
+    /// Ends when the turn's stream is closed. Nil when no request was made
+    /// to the AI service, so nothing was charged either.
+    public let streamClosed: Task<Void, Never>?
 }
 
 /// A sub-agent's activity, rendered as a nested card.
@@ -257,7 +276,31 @@ public enum AISkillRankPolicy {
 @Observable
 public final class AISession {
     public private(set) var transcript: [AITurn] = []
+    /// Changes each time a different conversation replaces the transcript:
+    /// a saved thread opened, a new chat started, or a transcript carried
+    /// into a rebuilt session. The panel's scroll view keeps its offset
+    /// across such a swap, so it watches this to start the new conversation
+    /// at its newest message. `currentThreadID` cannot serve: reopening the
+    /// same thread and a rebuilt session both keep the id, and the first send
+    /// of a new chat changes it without switching anything. Switching
+    /// branches with `selectSibling` keeps this value on purpose.
+    public private(set) var threadSwitchID = UUID()
+    /// `siblings(of:)` for every message of the current thread. The panel
+    /// reads it for each user turn on every render, and a render happens per
+    /// streamed token, so it is kept here and re-read from the store only
+    /// when the thread's saved user messages change, never per lookup.
+    public private(set) var siblingIDsByMessage: [UUID: [UUID]] = [:]
+    /// True from the moment a turn is admitted until its answer is complete:
+    /// at the root agent's `message.complete`, without waiting for the
+    /// gateway to close the stream or for the turn to be saved.
     public private(set) var isStreaming = false
+    /// True while a turn that is over on screen is being saved. A message
+    /// sent now is queued, because the next turn's context is read from the
+    /// store and its messages are chained onto the saved ones.
+    public private(set) var isFinishingTurn = false
+    /// A turn is running or being saved, so the transcript must not be
+    /// replaced or cut.
+    public var isTurnInProgress: Bool { isStreaming || isFinishingTurn }
     public private(set) var lastError: String?
     public private(set) var requiresClientUpdate = false
     /// Localization key for a bounded capability-protocol error. Raw backend
@@ -312,6 +355,31 @@ public final class AISession {
     /// treatment, only ever catching up later via the slower reactive
     /// `onChange` path.
     public var onTurnAdmitted: (() -> Void)?
+    /// Called when an answer is complete, with the turn's price when the
+    /// gateway sent one. Covers sent, queued and resumed turns alike.
+    public var onAnswerCompleted: (@MainActor (_ sellMicros: Int?) -> Void)?
+    /// Called once after each `onAnswerCompleted`, when the turn's stream has
+    /// ended: `reachedEnd` is true when the gateway closed it, false when it
+    /// broke or this session stopped reading it.
+    public var onCompletedStreamEnded: (@MainActor (_ reachedEnd: Bool, _ sellMicros: Int?) -> Void)?
+    /// Called when a turn was stopped, by `stopTurn` or by the gateway, once
+    /// the transcript shows it.
+    public var onTurnStopped: (@MainActor (AIStoppedTurn) -> Void)?
+
+    /// Set exactly while `isStreaming` is true.
+    @ObservationIgnored private var runningTurn: RunningTurn?
+    /// Every session that still exists, for the app's termination.
+    static let sessions = NSHashTable<AISession>.weakObjects()
+    /// The streams of stopped turns that are still being closed, for the
+    /// app's termination: a session can be gone before its stream is.
+    private static var closingStreams: [UUID: Task<Void, Never>] = [:]
+
+    @ObservationIgnored private var turnSave: Task<Void, Never>?
+    /// The saves of every session, for the app's termination: a session can
+    /// be gone, after a change of connection, while its last turn is saved.
+    private static var turnSaves: [UUID: Task<Void, Never>] = [:]
+    /// Reads what is left of the last completed turn's stream.
+    @ObservationIgnored private var completedStream: CompletedStreamReader?
 
     /// Throttles `streamPropose` dispatch during `.toolArgDelta` — see
     /// `streamTurn`. Instance properties (not locals inside `streamTurn`)
@@ -335,6 +403,11 @@ public final class AISession {
     /// notices and retypes it by hand.
     public private(set) var isWaitingForNetwork = false
     private var pendingNetworkRetryText: String?
+    /// The last answer that arrived whole.
+    private var completedAnswerID: UUID?
+    /// What a conversation is called that begins with a question of
+    /// `admitAlone`, whose own first words are the same for all of them.
+    private var standaloneTitle: (answerID: UUID, text: String)?
     /// Asked when connectivity returns, before the queued retry is sent. The
     /// retry goes to BerryDB's AI service, which may no longer be where this
     /// conversation's prompts go (the on-device model chosen meanwhile, AI
@@ -628,7 +701,12 @@ public final class AISession {
         activeInteraction?.isResolving ?? false
     }
     public var canChangeThread: Bool {
-        !isStreaming && activeInteraction == nil && pendingReportDraft == nil
+        !isTurnInProgress && activeInteraction == nil && pendingReportDraft == nil
+    }
+    /// The thread can change once the turn in progress is stopped and saved.
+    /// Only an undecided question or report review keeps the user in it.
+    public var canLeaveThread: Bool {
+        (isStreaming || activeInteraction == nil) && pendingReportDraft == nil
     }
     /// Sub-agents spawned by a given assistant turn, in a stable order.
     ///
@@ -664,6 +742,7 @@ public final class AISession {
     private let embeddingIndexer: ConversationEmbeddingIndexer
     private let now: () -> Date
     private var threadID: String?
+    private let saves: ConversationSaves
     private let skillRankTimeout: Duration
     /// Successful `rankSkills` results, keyed by skill content/version plus
     /// the normalized query (Task 7.2) — see `resolveTools`. Never holds a
@@ -678,8 +757,10 @@ public final class AISession {
         connectionKey: String? = nil,
         schemaDigest: String,
         store: BerryStore,
+        saves: ConversationSaves? = nil,
         skills: (any SkillRanking)? = nil,
         skillRankTimeout: Duration = AISkillRankPolicy.rankTimeout,
+        watchesNetwork: Bool = true,
         now: @escaping () -> Date = Date.init
     ) {
         self.transport = transport
@@ -689,10 +770,12 @@ public final class AISession {
         self.connectionKey = connectionKey
         self.schemaDigest = schemaDigest
         self.store = store
+        self.saves = saves ?? ConversationSaves(store: store)
         self.embeddingIndexer = ConversationEmbeddingIndexer(store: store, transport: transport)
         self.now = now
         self.skillRankTimeout = skillRankTimeout
-        startNetworkMonitor()
+        if watchesNetwork { startNetworkMonitor() }
+        Self.sessions.add(self)
     }
 
     /// A started `NWPathMonitor` runs until explicitly cancelled — dropping
@@ -729,7 +812,7 @@ public final class AISession {
     /// `.satisfied` update with nothing pending (the common case: most path
     /// updates aren't a recovery from an outage) is a no-op.
     func retryAfterNetworkRestored() async {
-        guard let text = pendingNetworkRetryText, !isStreaming else { return }
+        guard let text = pendingNetworkRetryText, !isTurnInProgress else { return }
         dropNetworkRetry()
         guard allowsNetworkRetry?() ?? true else { return }
         await send(text)
@@ -801,7 +884,7 @@ public final class AISession {
         // activeInteraction branch above, so a queued send only shows up in
         // the composer's queued-messages strip until it actually dequeues
         // and runs (drainQueuedMessageIfReady appends the bubble then).
-        guard !isStreaming else {
+        guard !isTurnInProgress else {
             queuedMessages.append(trimmed)
             queuedMessageWasDisplayed.append(false)
             queuedMessageRunsLocally.append(false)
@@ -810,7 +893,7 @@ public final class AISession {
         // Nothing queued ahead of it — show both bubbles right away, it's
         // about to run.
         transcript.append(AITurn(role: .user, text: trimmed))
-        let (assistant, assistantTurnID) = beginTurn()
+        let (assistant, assistantTurnID) = beginTurn(stoppedAs: .cloud(trimmed))
         return .run(text: trimmed, assistantIndex: assistant, assistantTurnID: assistantTurnID)
     }
 
@@ -843,30 +926,79 @@ public final class AISession {
         await run(admitSend(text))
     }
 
+    /// A question that stands alone: the model gets nothing but its text, so
+    /// what the user was shown beforehand is all that is sent. It has no
+    /// tools, no earlier messages, and is not sent again by itself.
+    public struct StandaloneQuestion: Sendable {
+        fileprivate let text: String
+        /// What the conversation keeps, and sends along with later messages.
+        fileprivate let keptAs: String
+        fileprivate let assistantIndex: Int
+        fileprivate let assistantTurnID: UUID
+        /// Nil for BerryDB's AI service.
+        fileprivate let provider: (any LocalCompletionProvider)?
+    }
+
+    /// Nil while another turn runs or waits for an answer: a queued message
+    /// is sent like any other.
+    public func admitAlone(
+        _ text: String, keptAs: String, title: String, provider: (any LocalCompletionProvider)? = nil
+    ) -> StandaloneQuestion? {
+        guard activeInteraction == nil, pendingReportDraft == nil, !isTurnInProgress else { return nil }
+        if let provider {
+            dropNetworkRetry()
+            lastLocalProvider = provider
+        }
+        transcript.append(AITurn(role: .user, text: keptAs))
+        let (index, id) = beginTurn(stoppedAs: provider == nil ? .cloud(keptAs) : .onDevice(keptAs))
+        standaloneTitle = (id, title)
+        return StandaloneQuestion(text: text, keptAs: keptAs, assistantIndex: index, assistantTurnID: id, provider: provider)
+    }
+
+    /// The answer, and nil when it did not arrive whole.
+    public func run(_ question: StandaloneQuestion) async -> AITurn? {
+        if let provider = question.provider {
+            await runLocalTurn(
+                question.text, provider: provider, assistant: question.assistantIndex,
+                assistantTurnID: question.assistantTurnID, keptAs: question.keptAs
+            )
+        } else {
+            await runTurn(
+                question.text, assistant: question.assistantIndex, assistantTurnID: question.assistantTurnID,
+                keptAs: question.keptAs
+            )
+        }
+        guard lastError == nil, completedAnswerID == question.assistantTurnID else { return nil }
+        return transcript.last { $0.id == question.assistantTurnID && !$0.isStopped }
+    }
+
  /// Sync half of editing an already-sent message — mirrors
     /// `admitSend`'s split and must run on the same MainActor call stack as
     /// the Edit/Send action, for the same reason documented there. Truncates
     /// `transcript` back to before the edited turn, retargets the thread's
     /// active tip to the message's ORIGINAL parent (not wherever the current
     /// leaf happens to be), then hands off to `admitSend` — which reuses the
-    /// entire normal send path unchanged, since `persistTurn` reads
-    /// `activeLeafMessageID` fresh at persist time. No new parameters needed
-    /// on `persistTurn`/`runTurn`/`SendAdmission`. Scoped to plain user
+    /// entire normal send path unchanged, since the store reads
+    /// `activeLeafMessageID` fresh when the turn is saved. No new parameters
+    /// needed on `runTurn`/`SendAdmission`. Scoped to plain user
     /// turns only — `local:interaction` rows (clarify answers, report
     /// drafts) carry resume-token/capability-host state editing would need
     /// to reconcile separately, not part of this feature.
+    ///
+    /// Nil also when the store does not take the new path, or still misses
+    /// messages of the old one: the edited message would then be stored
+    /// behind the wrong one. The transcript is left as it is, and what waits
+    /// is tried again, so that the edit can go through when sent once more.
     public func prepareEdit(messageID: UUID, newText: String) -> SendAdmission? {
-        guard !isStreaming, activeInteraction == nil, pendingReportDraft == nil else { return nil }
+        guard !isTurnInProgress, activeInteraction == nil, pendingReportDraft == nil else { return nil }
         guard let target = try? store.aiMessage(id: messageID), target.role == "user",
               target.toolCalls != "local:interaction",
               let turnIndex = transcript.firstIndex(where: { $0.messageID == messageID })
         else { return nil }
-        for removed in transcript[turnIndex...] {
-            if let childIDs = subThreadIDsByParentTurn.removeValue(forKey: removed.id) {
-                for childID in childIDs { subThreads.removeValue(forKey: childID) }
-            }
+        guard saves.waitingMessages(in: target.threadID).isEmpty else {
+            Task { await saves.save() }
+            return nil
         }
-        transcript.removeSubrange(turnIndex...)
         guard var thread = try? store.aiThread(id: target.threadID) else { return nil }
         // The stored rolling summary can describe content no longer on the
         // active path after this edit — no way to "un-fold" it, so reset
@@ -875,7 +1007,18 @@ public final class AISession {
         thread.summary = ""
         thread.summaryThroughSeq = nil
         thread.activeLeafMessageID = target.parentID
-        try? store.saveAIThread(thread)
+        do {
+            try store.saveAIThread(thread)
+        } catch {
+            lastError = Self.describe(error)
+            return nil
+        }
+        for removed in transcript[turnIndex...] {
+            if let childIDs = subThreadIDsByParentTurn.removeValue(forKey: removed.id) {
+                for childID in childIDs { subThreads.removeValue(forKey: childID) }
+            }
+        }
+        transcript.removeSubrange(turnIndex...)
         return admitSend(newText)
     }
 
@@ -884,9 +1027,13 @@ public final class AISession {
     /// own current tip (it may itself have been edited further since) and
     /// reloads the transcript for that path.
     public func selectSibling(messageID: UUID) async {
-        guard !isStreaming, activeInteraction == nil, pendingReportDraft == nil,
-              let id = threadID, let uuid = UUID(uuidString: id)
-        else { return }
+        guard let id = threadID, let uuid = UUID(uuidString: id) else { return }
+        await turnSaved()
+        await saves.save()
+        // Another conversation can have been opened meanwhile.
+        guard canChangeThread, threadID == id else { return }
+        // Saved later, they would be stored behind the other version.
+        guard saves.waitingMessages(in: uuid).isEmpty else { return }
         guard let tip = try? store.resolveTip(threadID: uuid, from: messageID),
               var thread = try? store.aiThread(id: uuid)
         else { return }
@@ -895,7 +1042,30 @@ public final class AISession {
         thread.activeLeafMessageID = tip
         try? store.saveAIThread(thread)
         guard let turns = try? activeTurns(threadID: uuid) else { return }
-        loadThread(id: id, turns: turns)
+        // The same conversation along another branch: `threadSwitchID` stays,
+        // so the panel keeps the reader at the fork they navigated from.
+        replaceTranscript(id: id, turns: turns)
+    }
+
+    /// Re-reads `siblingIDsByMessage` from the store when the transcript is
+    /// replaced. A saved turn updates it too, with a read off the main actor
+    /// (`save`).
+    private func refreshSiblingIDs() {
+        guard let id = threadID, let uuid = UUID(uuidString: id),
+              let groups = try? store.siblingGroups(threadID: uuid)
+        else {
+            siblingIDsByMessage = [:]
+            return
+        }
+        siblingIDsByMessage = Self.siblingIDsByMessage(groups)
+    }
+
+    private nonisolated static func siblingIDsByMessage(_ groups: [UUID?: [UUID]]) -> [UUID: [UUID]] {
+        var byMessage: [UUID: [UUID]] = [:]
+        for group in groups.values {
+            for messageID in group { byMessage[messageID] = group }
+        }
+        return byMessage
     }
 
     /// Every version of `messageID`'s message (siblings sharing its parent),
@@ -915,7 +1085,7 @@ public final class AISession {
     /// (`admitSend`, and the two call sites below that already run
     /// synchronously up to their own `Task`/`await runTurn`) can show that
     /// cue immediately instead of waiting for `runTurn` itself to start.
-    private func beginTurn() -> (index: Int, id: UUID) {
+    private func beginTurn(stoppedAs record: StoppedRecord?) -> (index: Int, id: UUID) {
         lastError = nil
         requiresClientUpdate = false
         capabilityErrorLocalizationKey = nil
@@ -923,13 +1093,13 @@ public final class AISession {
         rejectedCapabilities = []
         transcript.append(AITurn(role: .assistant, text: ""))
         let assistant = transcript.count - 1
-        isStreaming = true
+        startStreaming(RunningTurn(assistantTurnID: transcript[assistant].id, record: record))
         onTurnAdmitted?()
         return (assistant, transcript[assistant].id)
     }
 
-    /// Runs one turn against the gateway. Only ever called when `isStreaming`
-    /// is false — either directly from `send`, or from the queue drain below.
+    /// Runs one turn against the gateway. Only ever called when no turn is in
+    /// progress — either directly from `send`, or from the queue drain below.
     /// `assistant`/`assistantTurnID` must come from a `beginTurn()` the
     /// caller already ran (see call sites) — `runTurn` itself no longer
     /// appends the placeholder, so that cue can show up before this
@@ -943,32 +1113,25 @@ public final class AISession {
     /// the normal, unsuppressed behavior.
     private func runTurn(
         _ trimmed: String, assistant: Int, assistantTurnID: UUID,
-        persist: Bool = true, contextOverride: AITurnContext? = nil
+        persist: Bool = true, contextOverride: AITurnContext? = nil, keptAs: String? = nil
     ) async {
-        defer {
-            isStreaming = false
-            runningTool = nil
-            if lastError != nil || capabilityErrorLocalizationKey != nil
-                || controlDeliveryErrorLocalizationKey != nil || isWaitingForNetwork,
-               transcript.indices.contains(assistant),
-               transcript[assistant].id == assistantTurnID,
-               transcript[assistant].text.isEmpty,
-               transcript[assistant].plan.isEmpty,
-               // A turn that did real work (narrated, called a tool, or
-               // reasoned) must survive even with empty `text` — a provider
-               // error before any committed answer arrived is exactly the
-               // case `streamTurn`'s turn-end `defer` (`settleWork`) exists
-               // to settle, not silently discard. Only a turn that never did
-               // anything at all is dead weight worth removing.
-               !transcript[assistant].hadToolCall,
-               !transcript[assistant].hadReasoning,
-               transcript[assistant].workSteps.isEmpty,
-               !subThreads.values.contains(where: { $0.parentTurnID == assistantTurnID }) {
-                transcript.remove(at: assistant)
-            }
-            drainQueuedMessageIfReady()
+        // Stopped before its first step.
+        guard let turn = runningTurn, turn.assistantTurnID == assistantTurnID else { return await turnSaved() }
+        _ = try? await perform(turn) { [self] in
+            await runTurn(
+                turn, text: trimmed, assistant: assistant, persist: persist, contextOverride: contextOverride, keptAs: keptAs
+            )
         }
+    }
 
+    private func runTurn(
+        _ turn: RunningTurn, text trimmed: String, assistant: Int, persist: Bool, contextOverride: AITurnContext?,
+        keptAs: String?
+    ) async {
+        let assistantTurnID = turn.assistantTurnID
+        // Only a question that stands alone is kept as another text.
+        let isAlone = keptAs != nil
+        let contextOverride = isAlone ? AITurnContext(summary: "", recentMessages: []) : contextOverride
         do {
             // Independent of each other (resolveTools doesn't need the
             // thread, ensureThread doesn't need the tool list) — run them
@@ -983,7 +1146,7 @@ public final class AISession {
             // callback by 32s) — no behavior change.
             let preStreamStart = Date()
             async let threadTask = ensureThread()
-            async let toolsTask = resolveTools(for: trimmed)
+            async let toolsTask = isAlone ? [] : resolveTools(for: trimmed)
             var thread = try await threadTask
             DiagnosticLog.default.event(
                 "runTurn: ensureThread done", detail: "elapsed=\(Int(-preStreamStart.timeIntervalSinceNow * 1000))ms"
@@ -1002,45 +1165,51 @@ public final class AISession {
             DiagnosticLog.default.event(
                 "runTurn: resolveTools done", detail: "elapsed=\(Int(-preStreamStart.timeIntervalSinceNow * 1000))ms"
             )
+            try turn.checkRunning()
             let capabilities = try (executor as? LocalCapabilityHost)?.beginTurn(with: tools)
             let (context, pendingSummaryFold) = await contextTask
+            try turn.checkRunning()
             DiagnosticLog.default.event(
                 "runTurn: contextForTurn done, about to call streamTurn",
                 detail: "elapsed=\(Int(-preStreamStart.timeIntervalSinceNow * 1000))ms"
             )
             do {
-                try await streamTurn(threadID: thread, text: trimmed, tools: tools, capabilities: capabilities, context: context, resume: nil, assistantIndex: assistant, assistantTurnID: assistantTurnID)
-            } catch AITransportError.badResponse(let code, _) where code == 404 {
+                try await streamTurn(turn, threadID: thread, text: trimmed, tools: tools, capabilities: capabilities, context: context, resume: nil, assistantIndex: assistant)
+            } catch AITransportError.badResponse(let code, _) where code == 404 && !turn.isStopped {
                 threadID = nil
+                siblingIDsByMessage = [:]
                 thread = try await ensureThread()
+                try turn.checkRunning()
                 let retryCapabilities = try (executor as? LocalCapabilityHost)?
                     .beginTurn(with: tools)
-                try await streamTurn(threadID: thread, text: trimmed, tools: tools, capabilities: retryCapabilities, context: context, resume: nil, assistantIndex: assistant, assistantTurnID: assistantTurnID)
+                try await streamTurn(turn, threadID: thread, text: trimmed, tools: tools, capabilities: retryCapabilities, context: context, resume: nil, assistantIndex: assistant)
             }
-            if persist {
-                let interactionMarker = pendingClarification != nil || pendingReport != nil
-                    ? "local:interaction" : nil
-                let persisted = await persistTurn(
-                    threadID: thread, userText: trimmed,
-                    assistantText: transcript[assistant].text,
-                    assistantMetadata: interactionMarker,
-                    assistantArtifactRefs: transcript[assistant].artifactRefs
-                )
-                applyPersistedMessageIDs(persisted, assistant: assistant)
+            try turn.checkRunning()
+            guard persist else {
+                stopStreaming()
+                removeEmptyFailedAnswer(at: assistant, id: assistantTurnID)
+                drainQueuedMessageIfReady()
+                return
+            }
+            let finished = finishedTurn(
+                threadID: thread, userText: keptAs ?? trimmed, assistant: assistant,
+                assistantMetadata: pendingClarification != nil || pendingReport != nil ? "local:interaction" : nil
+            )
+            stopStreaming()
+            removeEmptyFailedAnswer(at: assistant, id: assistantTurnID)
+            await save(finished) { [embeddingIndexer, store, transport] persisted in
                 if !persisted.isEmpty {
-                    let indexer = embeddingIndexer
-                    Task { await indexer.index(persisted) }
+                    Task { await embeddingIndexer.index(persisted) }
                 }
-                // Only after this turn is safely persisted (Task 7.1) — never
-                // delays the postMessage that just completed above, and never
-                // runs at all for a turn that failed to persist.
+                // Only once the turn is saved, so that it delays neither the
+                // answer nor the save.
                 if let pendingSummaryFold {
-                    let sessionStore = store
-                    let sessionTransport = transport
-                    Task { await Self.applySummaryFold(pendingSummaryFold, store: sessionStore, transport: sessionTransport) }
+                    Task { await Self.applySummaryFold(pendingSummaryFold, store: store, transport: transport) }
                 }
             }
         } catch {
+            // `stopTurn` has settled everything this would report.
+            guard !turn.isStopped else { return }
             if case AITransportError.clientUpdateRequired = error {
                 requiresClientUpdate = true
             } else if case AITransportError.capabilityNegotiationFailed = error {
@@ -1055,6 +1224,7 @@ public final class AISession {
             }
             if case let AITransportError.badResponse(code, _) = error, code == 404 {
                 threadID = nil
+                siblingIDsByMessage = [:]
             }
             if case let AITransportError.protocolViolation(code) = error {
                 lastError = code
@@ -1065,7 +1235,7 @@ public final class AISession {
             } else if case AITransportError.toolResultDeliveryAmbiguous = error {
                 controlDeliveryErrorLocalizationKey =
                     "The result may have been received, so BerryDB stopped safely instead of sending it twice."
-            } else if Self.isConnectivityError(error) {
+            } else if !isAlone, Self.isConnectivityError(error) {
                 // No point surfacing a dead-end error for something that
                 // will very likely resolve itself — queue this exact text
                 // for a silent one-shot retry once the network monitor
@@ -1076,7 +1246,226 @@ public final class AISession {
             } else if capabilityErrorLocalizationKey == nil {
                 lastError = Self.describe(error)
             }
+            stopStreaming()
+            removeEmptyFailedAnswer(at: assistant, id: assistantTurnID)
+            drainQueuedMessageIfReady()
         }
+    }
+
+    private func startStreaming(_ turn: RunningTurn) {
+        // The previous turn's answer is complete, so nothing in the rest of
+        // its stream matters; the gateway bills it in full either way.
+        completedStream = nil
+        runningTurn = turn
+        isStreaming = true
+    }
+
+    private func stopStreaming() {
+        runningTurn = nil
+        isStreaming = false
+        runningTool = nil
+    }
+
+    // MARK: - Stopping a turn
+
+    /// What the store gets of a turn that is stopped.
+    private struct StoppedRecord {
+        let userText: String?
+        var userMetadata: String?
+        let assistantMetadata: String
+
+        static func cloud(_ text: String) -> StoppedRecord {
+            StoppedRecord(userText: text, assistantMetadata: AIMessageRecord.stoppedMarker)
+        }
+
+        /// Keeps the marker that holds the messages back from the AI service,
+        /// so after a reload the answer no longer shows that it was stopped.
+        static func onDevice(_ text: String) -> StoppedRecord {
+            StoppedRecord(
+                userText: text, userMetadata: AIMessageRecord.onDeviceMarker,
+                assistantMetadata: AIMessageRecord.onDeviceMarker
+            )
+        }
+
+        static func interaction(_ text: String?) -> StoppedRecord {
+            StoppedRecord(
+                userText: text, userMetadata: "local:interaction", assistantMetadata: "local:interaction"
+            )
+        }
+    }
+
+    /// The turn an answer belongs to, from the moment its empty bubble shows.
+    /// It outlives a stop: the calls the turn was suspended in return later,
+    /// perhaps when another turn or another thread is on screen, and ask it
+    /// whether they may still change anything.
+    @MainActor
+    private final class RunningTurn {
+        let assistantTurnID: UUID
+        /// Nil for a turn that is never saved.
+        let record: StoppedRecord?
+        /// The question or review the turn answers.
+        let resumedInteractionID: String?
+        /// Whether the answer to it was handed over. It can be given only
+        /// once, so until then a stop puts the question back.
+        var isAnswerSpent = false
+        /// A report review the turn has stored but not shown yet.
+        var unshownInteractionID: String?
+        /// The thread the message request was made on, once it was made.
+        var requestedThreadID: String?
+        var work: Task<Void, Error>?
+        private(set) var isStopped = false
+
+        init(assistantTurnID: UUID, record: StoppedRecord?, resumedInteractionID: String? = nil) {
+            self.assistantTurnID = assistantTurnID
+            self.record = record
+            self.resumedInteractionID = resumedInteractionID
+        }
+
+        func stop() {
+            isStopped = true
+            work?.cancel()
+        }
+
+        func checkRunning() throws {
+            if isStopped { throw CancellationError() }
+        }
+    }
+
+    /// Runs a turn's work in a task of its own, which a stop cancels.
+    /// Cancelling the caller stops the turn too. Returns false when the turn
+    /// was stopped; whatever its work then threw means nothing.
+    private func perform(_ turn: RunningTurn, _ work: @escaping @MainActor () async throws -> Void) async throws -> Bool {
+        let task = Task {
+            try turn.checkRunning()
+            try await work()
+        }
+        turn.work = task
+        let result = await withTaskCancellationHandler {
+            await task.result
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, runningTurn === turn else { return }
+                stopTurn()
+            }
+        }
+        guard !turn.isStopped else {
+            await turnSaved()
+            return false
+        }
+        try result.get()
+        return true
+    }
+
+    /// Ends the running turn now, without waiting for anything: what has
+    /// arrived of the answer stays, marked as stopped, and is saved. The
+    /// gateway is asked to stop the turn in the background.
+    ///
+    /// A turn whose answer is complete is over and is left alone. Messages
+    /// queued behind the turn are handed back through `onTurnStopped` instead
+    /// of being sent: each would start another paid turn right after the stop.
+    /// That includes messages queued while a finished turn is still being
+    /// saved.
+    ///
+    /// Returns a task that ends when the turn's stream is closed, or nil when
+    /// there is none.
+    @discardableResult
+    public func stopTurn() -> Task<Void, Never>? {
+        guard isTurnInProgress else { return nil }
+        let unsent = queuedMessages
+        clearQueue()
+        guard let turn = runningTurn else {
+            if !unsent.isEmpty { onTurnStopped?(AIStoppedTurn(unsentMessages: unsent, streamClosed: nil)) }
+            return nil
+        }
+        // Before the work is cancelled, so that the request goes out before
+        // the end of the task that reads the stream closes it.
+        let streamClosed = turn.requestedThreadID.map { Self.closing(transport.stopTurn(threadID: $0)) }
+        turn.stop()
+        (executor as? LocalCapabilityHost)?.abandonTurn()
+        pendingProposeTask?.cancel()
+        pendingProposeTask = nil
+        latestPartialProposal = nil
+        stopStreaming()
+        settleStoppedTurn(turn)
+        onTurnStopped?(AIStoppedTurn(unsentMessages: unsent, streamClosed: streamClosed))
+        return streamClosed
+    }
+
+    private func settleStoppedTurn(_ turn: RunningTurn) {
+        guard let index = transcript.lastIndex(where: { $0.id == turn.assistantTurnID }) else { return }
+        if let id = turn.resumedInteractionID {
+            guard turn.isAnswerSpent else {
+                // The question shows again, so the unsent answer to it goes.
+                transcript.removeSubrange((turn.record?.userText == nil ? index : index - 1)...)
+                activeInteraction?.isResolving = false
+                return
+            }
+            activeInteraction = nil
+            removePersistedInteraction(id: id)
+        }
+        if let id = turn.unshownInteractionID { removePersistedInteraction(id: id) }
+        settleWork(assistantIndex: index, assistantTurnID: turn.assistantTurnID)
+        transcript[index].work.stopRunningActions()
+        transcript[index].isStopped = true
+        guard let record = turn.record else { return }
+        beginSave(finishedTurn(
+            threadID: currentOrNewThread(), userText: record.userText, assistant: index,
+            userMetadata: record.userMetadata, assistantMetadata: record.assistantMetadata
+        ))
+    }
+
+    /// Keeps `stream` until it is closed. Nil is one that is closed already.
+    private static func closing(_ stream: Task<Void, Never>?) -> Task<Void, Never> {
+        guard let stream else { return Task {} }
+        let id = UUID()
+        let task = Task {
+            await stream.value
+            closingStreams[id] = nil
+        }
+        closingStreams[id] = task
+        return task
+    }
+
+    /// Stops the running turn of every session and returns once the streams
+    /// of all stopped turns are closed. The app calls this before it quits.
+    /// That includes turns stopped earlier: closing the last window stops its
+    /// turn and quits the app right after.
+    public static func stopRunningTurns() async {
+        await stopRunningTurns(of: sessions.allObjects)
+    }
+
+    static func stopRunningTurns(of sessions: [AISession]) async {
+        for session in sessions { session.stopTurn() }
+        for stream in Array(closingStreams.values) { await stream.value }
+    }
+
+    private func clearQueue() {
+        queuedMessages = []
+        queuedMessageWasDisplayed = []
+        queuedMessageRunsLocally = []
+    }
+
+    /// Stops reading the stream of a completed turn, for a panel that closes.
+    /// A turn still answering is left alone.
+    public func stopReadingCompletedStream() {
+        completedStream = nil
+    }
+
+    /// Removes the answer of a turn that failed before it did anything. A
+    /// turn that did real work (narrated, called a tool, or reasoned) stays
+    /// even with empty `text`: a provider error before any committed answer
+    /// is the case `streamTurn`'s `settleWork` exists to settle, not to
+    /// discard.
+    private func removeEmptyFailedAnswer(at index: Int, id: UUID) {
+        let failed = lastError != nil || capabilityErrorLocalizationKey != nil
+            || controlDeliveryErrorLocalizationKey != nil || isWaitingForNetwork
+        guard failed, transcript.indices.contains(index), transcript[index].id == id else { return }
+        let answer = transcript[index]
+        guard answer.text.isEmpty, answer.plan.isEmpty, !answer.hadToolCall, !answer.hadReasoning,
+              answer.workSteps.isEmpty
+        else { return }
+        guard !subThreads.values.contains(where: { $0.parentTurnID == id }) else { return }
+        transcript.remove(at: index)
     }
 
     /// `/report` interception (Task 4.1): the rough-local state. Ensuring the
@@ -1148,7 +1537,7 @@ public final class AISession {
     /// already showed this text's bubble itself); a merged run is never
     /// already displayed, by construction.
     private func drainQueuedMessageIfReady() {
-        guard !isStreaming, activeInteraction == nil,
+        guard !isTurnInProgress, activeInteraction == nil,
               !queuedMessages.isEmpty else { return }
         let run = drainMergeableRun()
         let text: String
@@ -1163,10 +1552,13 @@ public final class AISession {
                 transcript.append(AITurn(role: .user, text: text))
             }
         }
-        let (assistant, assistantTurnID) = beginTurn()
-        if run.runsLocally, let provider = lastLocalProvider {
+        let localProvider = run.runsLocally ? lastLocalProvider : nil
+        let (assistant, assistantTurnID) = beginTurn(stoppedAs: localProvider == nil ? .cloud(text) : .onDevice(text))
+        if let localProvider {
             Task { [weak self] in
-                await self?.runLocalTurn(text, provider: provider, assistant: assistant)
+                await self?.runLocalTurn(
+                    text, provider: localProvider, assistant: assistant, assistantTurnID: assistantTurnID
+                )
             }
         } else {
             Task { [weak self] in
@@ -1187,10 +1579,10 @@ public final class AISession {
         let newCursor: Int?
     }
 
- /// Client-built turn context (Q17): the last `recentWindow` local
+    /// Client-built turn context: the last `recentWindow` local
     /// messages, plus the last *successfully persisted* rolling summary and
     /// whatever hasn't been folded into it yet, sent as raw messages instead
-    /// of waiting on a fresh fold (Task 7.1) — no network call happens here.
+    /// of waiting on a fresh fold — no network call happens here.
     /// The actual fold (`applySummaryFold`) runs in the background after this
     /// turn persists; `summaryThroughSeq` only ever advances there, and only
     /// after a successful response, so a slow/failed fold just leaves later
@@ -1218,7 +1610,10 @@ public final class AISession {
  // active path only, throughout — an edited-away message must
         // not leak into the model's own context.
         let probeLimit = AIConversationPolicy.summaryThreshold + 1
-        let probe = (try? await store.activeAIRecentMessagesAsync(threadID: id, limit: probeLimit)) ?? []
+        // Read before the store, so that a save in between hides none.
+        let waiting = waitingContext(threadID: id)
+        let storedProbe = (try? await store.activeAIRecentMessagesAsync(threadID: id, limit: probeLimit)) ?? []
+        let probe = storedProbe + Self.missing(waiting, from: storedProbe)
         guard probe.count > AIConversationPolicy.summaryThreshold else {
             return (
                 AITurnContext(
@@ -1228,9 +1623,11 @@ public final class AISession {
                 nil
             )
         }
-        let recentRecords = (try? await store.activeAIRecentMessagesAsync(
+        let storedRecent = (try? await store.activeAIRecentMessagesAsync(
             threadID: id, limit: AIConversationPolicy.recentWindow
         )) ?? []
+        let recentRecords = (storedRecent + Self.missing(waiting, from: storedRecent))
+            .suffix(AIConversationPolicy.recentWindow)
         let recent = recentRecords.map { AIContextMessage(role: $0.role, content: $0.content) }
         let recentIDs = Set(recentRecords.map(\.id))
         let storedThread = try? await store.aiThreadAsync(id: id)
@@ -1248,16 +1645,20 @@ public final class AISession {
                 .filter { $0.toolCalls != "local:interaction" }
         }
         let delta = sinceCursor.filter { !recentIDs.contains($0.id) }
-        guard !delta.isEmpty else {
+        let older = Self.missing(waiting, from: recentRecords + delta)
+        guard !delta.isEmpty || !older.isEmpty else {
             return (AITurnContext(summary: previous, recentMessages: recent), nil)
         }
-        let tail = delta.map { AIContextMessage(role: $0.role, content: $0.content) }
-        let fold = PendingSummaryFold(
-            threadID: threadID,
-            previous: cursor == nil ? "" : previous,
-            delta: tail,
-            newCursor: delta.last?.seq
-        )
+        // Without the waiting messages: the cursor counts stored ones.
+        let fold = delta.last.map { last in
+            PendingSummaryFold(
+                threadID: threadID,
+                previous: cursor == nil ? "" : previous,
+                delta: delta.map { AIContextMessage(role: $0.role, content: $0.content) },
+                newCursor: last.seq
+            )
+        }
+        let tail = (delta + older).map { AIContextMessage(role: $0.role, content: $0.content) }
         let (boundedTail, droppedCount) = Self.boundedTail(tail, recent: recent)
         guard droppedCount > 0 else {
             return (AITurnContext(summary: previous, recentMessages: boundedTail + recent), fold)
@@ -1270,7 +1671,7 @@ public final class AISession {
         let notice = "[\(droppedCount) older message(s) omitted from this turn's context — a summary refresh is in progress.]"
         let sessionStore = store
         let sessionTransport = transport
-        Task { await Self.applySummaryFold(fold, store: sessionStore, transport: sessionTransport) }
+        if let fold { Task { await Self.applySummaryFold(fold, store: sessionStore, transport: sessionTransport) } }
         return (
             AITurnContext(
                 summary: previous.isEmpty ? notice : "\(previous)\n\n\(notice)",
@@ -1278,6 +1679,18 @@ public final class AISession {
             ),
             nil
         )
+    }
+
+    /// The messages the store has not taken yet that belong in the context,
+    /// by the rule `activeAIRecentMessagesAsync` applies to stored ones.
+    private func waitingContext(threadID: UUID) -> [AIMessageRecord] {
+        saves.waitingMessages(in: threadID).filter { $0.toolCalls != "local:interaction" }
+    }
+
+    private static func missing(_ waiting: [AIMessageRecord], from others: [AIMessageRecord]) -> [AIMessageRecord] {
+        guard !waiting.isEmpty else { return [] }
+        let known = Set(others.map(\.id))
+        return waiting.filter { !known.contains($0.id) }
     }
 
     /// Wraps the contextOverride/buildContext choice so `runTurn` can start it
@@ -1326,98 +1739,145 @@ public final class AISession {
     /// via `self` — the same `Task { ... }`-without-`self` shape `runTurn`
     /// already uses to kick off `embeddingIndexer.index` — so this keeps
     /// running to completion even if the session that scheduled it is gone
-    /// (app close) or the caller's own task was cancelled. Re-reads the
-    /// thread's cursor immediately before writing so an outdated result
-    /// racing a newer fold (e.g. from an overlapping later turn) can't move
-    /// `summaryThroughSeq` backward.
+    /// (app close) or the caller's own task was cancelled. The store drops
+    /// an outdated result that races a newer fold (e.g. from an overlapping
+    /// later turn), so `summaryThroughSeq` never moves backward.
     private static func applySummaryFold(
         _ job: PendingSummaryFold, store: BerryStore, transport: AITransport
     ) async {
         guard let id = UUID(uuidString: job.threadID) else { return }
         let summary = await transport.summarize(previous: job.previous, messages: job.delta)
         guard !summary.isEmpty, let newCursor = job.newCursor else { return }
-        guard var thread = try? store.aiThread(id: id) else { return }
-        if let existingCursor = thread.summaryThroughSeq, existingCursor >= newCursor {
-            return
-        }
-        thread.summary = summary
-        thread.summaryThroughSeq = newCursor
-        thread.updatedAt = Date()
-        try? store.saveAIThread(thread)
+        try? await store.saveAISummaryAsync(summary, throughSeq: newCursor, threadID: id, updatedAt: Date())
     }
 
- /// Persists the turn locally (Q17) — the backend no longer does this
- /// (stateless `post_message`). Only the display-level user/assistant
-    /// text is kept, not intermediate tool-call/tool-result messages (unlike
-    /// the old backend's full raw history) — the next turn's context is
-    /// slightly less detailed there, but display/summary continuity holds.
-    private func persistTurn(
-        threadID: String, userText: String?, assistantText: String,
-        userMetadata: String? = nil, assistantMetadata: String? = nil,
-        assistantArtifactRefs: [ArtifactRef] = []
-    ) async -> [AIMessageRecord] {
-        guard let id = UUID(uuidString: threadID) else { return [] }
-        guard var thread = try? await store.aiThreadAsync(id: id) else { return [] }
-        var seq = (try? await store.aiMessagesAsync(threadID: id).count) ?? 0
+    /// What is saved of a turn, read from the transcript the moment the turn
+    /// ends, so nothing that changes the transcript afterwards can change it.
+    ///
+    /// Every turn puts the user's message right before its answer, except a
+    /// resumed one without a message of its own (`userText` nil).
+    private func finishedTurn(
+        threadID: String, userText: String?, assistant: Int,
+        userMetadata: String? = nil, assistantMetadata: String? = nil
+    ) -> ConversationSaves.Turn? {
+        guard let id = UUID(uuidString: threadID) else { return nil }
+        let answer = transcript[assistant]
+        let userTurnID = userText != nil && assistant > 0 ? transcript[assistant - 1].id : nil
         let now = Date()
-        var persisted: [AIMessageRecord] = []
- // every write chains onto the thread's current active tip and
-        // advances it, so the message tree never has a gap — this applies
-        // uniformly to normal sends, interaction resolution, and report
-        // turns (every `persistTurn` call site), even though only normal
-        // sends are user-editable today.
-        var cursor = thread.activeLeafMessageID
+        var messages: [AIMessageRecord] = []
         if let userText, !userText.isEmpty {
-            let user = AIMessageRecord(
-                threadID: id, seq: seq, role: "user",
-                content: userText, toolCalls: userMetadata, createdAt: now, parentID: cursor
+            messages.append(AIMessageRecord(
+                threadID: id, seq: 0, role: "user", content: userText, toolCalls: userMetadata, createdAt: now
+            ))
+        }
+        if !answer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            messages.append(AIMessageRecord(
+                threadID: id, seq: 0, role: "assistant", content: answer.text,
+                toolCalls: assistantMetadata, createdAt: now,
+                artifactsJSON: Self.encodeArtifactRefs(answer.artifactRefs)
+            ))
+        }
+        guard !messages.isEmpty else { return nil }
+        let title = standaloneTitle?.answerID == answer.id ? standaloneTitle?.text : userText
+        return ConversationSaves.Turn(
+            threadID: id, messages: messages, title: title.map { String($0.prefix(48)) }
+        ) { [weak self] records, siblings in
+            self?.show(
+                records, siblings: siblings, threadID: threadID, userTurnID: userTurnID, assistantTurnID: answer.id
             )
-            if (try? await store.appendAIMessageAsync(user)) != nil {
-                persisted.append(user)
-                cursor = user.id
-            }
-            seq += 1
         }
-        let trimmedAssistant = assistantText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedAssistant.isEmpty {
-            let assistant = AIMessageRecord(
-                threadID: id, seq: seq, role: "assistant",
-                content: assistantText, toolCalls: assistantMetadata, createdAt: now,
-                artifactsJSON: Self.encodeArtifactRefs(assistantArtifactRefs), parentID: cursor
-            )
-            if (try? await store.appendAIMessageAsync(assistant)) != nil {
-                persisted.append(assistant)
-                cursor = assistant.id
-            }
-        }
-        if thread.title == nil {
-            thread.title = userText.map { String($0.prefix(48)) }
-        }
-        thread.updatedAt = now
-        thread.activeLeafMessageID = cursor
-        try? await store.saveAIThreadAsync(thread)
-        return persisted
     }
 
-    /// Writes `persistTurn`'s returned records' ids back onto the transcript
- /// entries they came from — every call site appends the user
-    /// turn immediately before `assistant`'s empty placeholder (`admitSend`/
-    /// `beginTurn` and this file's other turn-starting call sites all follow
-    /// that same shape), so matching by role against those two fixed
-    /// positions is enough; `persistTurn`'s return value used to be handed
-    /// only to the embedding indexer and otherwise discarded, leaving every
-    /// `AITurn` with no stable link back to its DB row.
-    private func applyPersistedMessageIDs(_ persisted: [AIMessageRecord], assistant: Int) {
-        for record in persisted {
-            switch record.role {
-            case "user" where transcript.indices.contains(assistant - 1):
-                transcript[assistant - 1].messageID = record.id
-            case "assistant" where transcript.indices.contains(assistant):
-                transcript[assistant].messageID = record.id
-            default:
-                break
+    /// Saves a turn that is already over on screen, runs `onSaved`, and then
+    /// starts the next queued message. Returns when that is done.
+    ///
+    /// The work runs in a task of its own: GRDB drops a write whose task was
+    /// cancelled, and the sender giving up must not lose an answer the user
+    /// has read. The queue is drained inside that task because a message
+    /// sent between its end and this function resuming would otherwise
+    /// overtake the queued ones.
+    private func save(
+        _ turn: ConversationSaves.Turn?,
+        onSaved: @escaping @MainActor @Sendable ([AIMessageRecord]) -> Void = { _ in }
+    ) async {
+        await beginSave(turn, onSaved: onSaved).value
+    }
+
+    @discardableResult
+    private func beginSave(
+        _ turn: ConversationSaves.Turn?,
+        onSaved: @escaping @MainActor @Sendable ([AIMessageRecord]) -> Void = { _ in }
+    ) -> Task<Void, Never> {
+        let id = UUID()
+        isFinishingTurn = true
+        if let turn { saves.add(turn) }
+        let task = Task { [self] in
+            onSaved(await saves.save())
+            isFinishingTurn = false
+            turnSave = nil
+            Self.turnSaves[id] = nil
+            drainQueuedMessageIfReady()
+        }
+        turnSave = task
+        Self.turnSaves[id] = task
+        return task
+    }
+
+    /// Returns once the turn that ended last is saved.
+    public func turnSaved() async {
+        while let turnSave { await turnSave.value }
+    }
+
+    /// Returns once every turn that is over is in the store, whichever
+    /// session it ran in. The app waits for this before it quits.
+    public static func waitForTurnSaves() async {
+        while let save = turnSaves.values.first { await save.value }
+        await ConversationSaves.saveAllBehind()
+    }
+
+    /// Links the turn's transcript entries to the rows they were saved as,
+    /// which editing a message needs. Looked up by turn id: a failed turn's
+    /// empty answer may have left the transcript since.
+    private func show(
+        _ records: [AIMessageRecord], siblings: [UUID?: [UUID]]?, threadID savedThreadID: String,
+        userTurnID: UUID?, assistantTurnID: UUID
+    ) {
+        if let siblings, threadID == savedThreadID { siblingIDsByMessage = Self.siblingIDsByMessage(siblings) }
+        for record in records {
+            let turnID = record.role == "user" ? userTurnID : assistantTurnID
+            guard let index = transcript.lastIndex(where: { $0.id == turnID }) else { continue }
+            transcript[index].messageID = record.id
+        }
+    }
+
+    /// Reads what is left of a completed turn's stream, off the main actor,
+    /// until the gateway closes it or the reader is released. Nothing in it
+    /// can change the turn, and an error is only logged.
+    private final class CompletedStreamReader: Sendable {
+        private let task: Task<Void, Never>
+
+        init(
+            _ events: AsyncThrowingStream<AIStreamEvent, Error>, threadID: String,
+            onEnd: @escaping @MainActor @Sendable (_ reachedEnd: Bool) -> Void
+        ) {
+            task = Task.detached {
+                var reachedEnd = false
+                do {
+                    for try await _ in events {}
+                    reachedEnd = !Task.isCancelled
+                    DiagnosticLog.default.event(
+                        "completed turn's stream \(reachedEnd ? "EOF" : "abandoned")", detail: "thread=\(threadID)"
+                    )
+                } catch {
+                    DiagnosticLog.default.event(
+                        "completed turn's stream threw", detail: "thread=\(threadID) error=\(error)"
+                    )
+                }
+                await onEnd(reachedEnd)
             }
         }
+
+        deinit { task.cancel() }
     }
 
     /// Tracks round/segment boundaries for one stream of assistant text
@@ -1451,15 +1911,16 @@ public final class AISession {
     }
 
     private func streamTurn(
+        _ turn: RunningTurn,
         threadID: String,
         text: String,
         tools: [AIToolSpec],
         capabilities: AICapabilityAdvertisement?,
         context: AITurnContext,
         resume: AIInteractionResume?,
-        assistantIndex: Int,
-        assistantTurnID: UUID
+        assistantIndex: Int
     ) async throws {
+        let assistantTurnID = turn.assistantTurnID
         let rootID = threadID
         // Accumulate streaming sql arg fragments from propose_sql / create_debug_tab
         // so we can mirror them to the editor tab progressively.
@@ -1496,8 +1957,11 @@ public final class AISession {
         // an early return here would stop pulling from the stream and the
         // preview would never be read.
         var pendingSuspendedInteraction: (prepared: ActiveInteraction, assistantIndex: Int)?
-        // Settle the working block on EVERY exit from this turn, not just the
-        // `message.complete` handler below. `gateway.rs` ends a turn with an
+        var reportPreviewVerified = false
+        var isAnswerComplete = false
+        var sellMicros: Int?
+        // Settle the working block on EVERY exit from this turn, not just on
+        // `message.complete`. `gateway.rs` ends a turn with an
         // `error` event and no `message.complete` on several real paths (a
         // provider failure mid-round, an unauthorized tool, the step-limit
         // dead end), and this function can also return early on a suspended
@@ -1509,13 +1973,9 @@ public final class AISession {
         // unsettled block would also hide whatever partial answer did arrive.
         //
         // Guarded on the turn still being the one we started (same index and
-        // id — `runTurn`'s own `defer` can remove an errored empty turn) and
+        // id — `removeEmptyFailedAnswer` can take an errored empty turn) and
         // on it actually having had a working block to settle.
         defer {
-            // The safety net for every exit path OTHER than `message.complete`
-            // (which already called this eagerly, above) — error, thrown
-            // transport failure, cancellation, interaction suspension.
-            // `settleWork` is idempotent, so this is a no-op on the happy path.
             settleWork(assistantIndex: assistantIndex, assistantTurnID: assistantTurnID)
         }
         do {
@@ -1533,20 +1993,34 @@ public final class AISession {
             // expired by the time the client got back to it). `streamTurn`
             // only has 3 call sites total, all in this file, so this is
             // enough to tell them apart on the next repro without guessing.
+            var sequence = 0
             DiagnosticLog.default.startSection(
                 "turn start thread=\(threadID) resume=\(resume != nil) action=\(resume?.action.rawValue ?? "-")"
             )
-            for try await stream in transport.postMessage(
+            turn.requestedThreadID = threadID
+            let events = transport.postMessage(
                 threadID: threadID, text: text, tools: tools,
                 capabilities: capabilities, context: context, dialect: dialect,
                 resume: resume
-            ) {
+            )
+            events: for try await stream in events {
+            try turn.checkRunning()
             // Coalesced: this is the consumer side of the same per-token
             // firehose. Pairing its counts/spans against the producer's
             // ("producer: …" in the same file) is what makes the client
-            // falling behind visible — a burst with the same count taking
-            // longer here than there is the signal.
+            // falling behind visible — the same burst taking longer here
+            // than there is the signal. Fewer deltas arrive here than there,
+            // since `DeltaCoalescer` joins the ones that come close together.
             DiagnosticLog.default.tick("consumer: \(stream.event.diagnosticKind)")
+            sequence += 1
+            AIStreamSignposts.signposter.emitEvent(
+                "event consumed", "\(sequence) \(stream.event.diagnosticKind, privacy: .public)"
+            )
+            let handling = AIStreamSignposts.signposter.beginInterval(
+                "handle event", id: AIStreamSignposts.signposter.makeSignpostID(),
+                "\(stream.event.diagnosticKind, privacy: .public)"
+            )
+            defer { AIStreamSignposts.signposter.endInterval("handle event", handling) }
             let tid = stream.threadID ?? rootID
             let isRoot = tid == rootID
             if !validatedResumeReceipt {
@@ -1778,6 +2252,8 @@ public final class AISession {
                     detail: "name=\(call.name) round=\(transcript[assistantIndex].toolCallCount)"
                 )
                 let outcome = await executor.execute(call)
+                // The gateway no longer waits for the result.
+                try turn.checkRunning()
                 DiagnosticLog.default.event(
                     "tool end", detail: "name=\(call.name) status=\(outcome.status)"
                 )
@@ -1805,6 +2281,7 @@ public final class AISession {
                     status: outcome.status,
                     resultJSON: outcome.resultJSON
                 )
+                try turn.checkRunning()
                 DiagnosticLog.default.event("deliver result end", detail: "call=\(call.id)")
             case let .interactionRequired(interaction):
                 // A child agent may be the requester, but the root chat owns
@@ -1825,6 +2302,7 @@ public final class AISession {
                     interaction, threadID: rootID
                 )
                 try persistPendingInteraction(interaction, threadID: rootID)
+                turn.unshownInteractionID = interaction.id
                 do {
                     try capabilityHost?.suspendTurn()
                 } catch {
@@ -1848,6 +2326,7 @@ public final class AISession {
                     removePersistedInteraction(id: interactionID(suspended.prepared.payload))
                     throw AITransportError.protocolViolation(code: "report_draft_digest_mismatch")
                 }
+                reportPreviewVerified = true
             case let .reportReady(grant):
                 guard isRoot else { break }
                 lastReportReadyGrant = grant
@@ -1855,24 +2334,44 @@ public final class AISession {
                 break
             case let .protocolError(code):
                 throw AITransportError.protocolViolation(code: code)
-            case let .complete(tokens):
-                if isRoot {
-                    totalTokens += tokens
-                    // Settle immediately rather than waiting for this
-                    // function to return (the turn-end `defer` below is the
-                    // safety net for every OTHER exit path — error, thrown
-                    // transport failure, cancellation, interaction
-                    // suspension — where there is no `message.complete` to
-                    // hook). `settleWork` is idempotent, so the defer's own
-                    // call becomes a no-op here.
-                    settleWork(assistantIndex: assistantIndex, assistantTurnID: assistantTurnID)
-                }
+            case let .complete(tokens, price):
+                // A sub-agent's completion only ends its own part.
+                guard isRoot else { break }
+                totalTokens += tokens
+                // The preview of a suspended report draft still has to be
+                // read, so such a turn goes on to the end of its stream.
+                guard pendingSuspendedInteraction == nil || reportPreviewVerified else { break }
+                // The gateway sends nothing after the root agent's
+                // completion, but it can take long to close the stream, and
+                // a turn that waited for that kept its answer hidden.
+                isAnswerComplete = true
+                completedAnswerID = assistantTurnID
+                sellMicros = price
+                break events
             case let .error(code, message):
+                // Not the end of the turn: the gateway also reports a
+                // sub-agent's refused interaction here, on the root thread,
+                // and the root agent then goes on.
                 if isRoot { lastError = message.isEmpty ? code : message }
+            case .turnCancelled:
+                guard isRoot else { break }
+                stopTurn()
+                throw CancellationError()
             }
             }
-            DiagnosticLog.default.event("turn end (stream EOF)", detail: "thread=\(threadID)")
-            DiagnosticLog.default.flush()
+            // A cancelled reader sees the stream end like any other.
+            try turn.checkRunning()
+            DiagnosticLog.default.event(
+                "turn end (\(isAnswerComplete ? "message.complete" : "stream EOF"))", detail: "thread=\(threadID)"
+            )
+            DiagnosticLog.default.scheduleFlush()
+            if isAnswerComplete {
+                onAnswerCompleted?(sellMicros)
+                completedStream = CompletedStreamReader(
+                    events, threadID: threadID,
+                    onEnd: { [onCompletedStreamEnded, sellMicros] in onCompletedStreamEnded?($0, sellMicros) }
+                )
+            }
             if let suspended = pendingSuspendedInteraction {
                 publishInteraction(suspended.prepared, assistantIndex: suspended.assistantIndex)
                 return
@@ -1884,10 +2383,15 @@ public final class AISession {
             }
             try capabilityHost?.finishTurn()
         } catch {
+            guard !turn.isStopped else {
+                DiagnosticLog.default.event("turn end (stopped)")
+                DiagnosticLog.default.scheduleFlush()
+                throw error
+            }
             DiagnosticLog.default.event(
                 "turn end (threw)", detail: "thread=\(threadID) error=\(error)"
             )
-            DiagnosticLog.default.flush()
+            DiagnosticLog.default.scheduleFlush()
             capabilityHost?.abandonTurn()
             if resume != nil, validatedResumeReceipt {
                 // Once the authenticated receipt has arrived, any later
@@ -2065,13 +2569,13 @@ public final class AISession {
     /// would otherwise never settle — including a narrate-then-answer turn
     /// whose only step is that narration) and promotes any leftover
     /// un-narrated preview text into the answer, now that the turn is
-    /// confirmed to have no more rounds. Idempotent — safe to call once
-    /// eagerly from `.complete` and again from the turn-end `defer`, and
-    /// safe against the 404-retry path calling `streamTurn` twice for one
-    /// logical turn. Guarded on the turn still being the one this call
-    /// started (same index and id — `runTurn`'s own `defer` can remove an
-    /// errored empty turn).
+    /// confirmed to have no more rounds. Idempotent, since the 404-retry
+    /// path calls `streamTurn` twice for one logical turn. Guarded on the
+    /// turn still being the one this call started (same index and id —
+    /// `removeEmptyFailedAnswer` can take an errored empty turn).
     private func settleWork(assistantIndex: Int, assistantTurnID: UUID) {
+        let interval = AIStreamSignposts.signposter.beginInterval("settle work")
+        defer { AIStreamSignposts.signposter.endInterval("settle work", interval) }
         guard transcript.indices.contains(assistantIndex),
               transcript[assistantIndex].id == assistantTurnID else { return }
         guard transcript[assistantIndex].work.finish(now: Date()) else { return }
@@ -2081,8 +2585,8 @@ public final class AISession {
         // promote it. Reached from every exit path via the turn-end `defer`,
         // so a round still buffering when the stream ends on a provider
         // error still surfaces its partial text as the response, instead of
-        // leaving `text` empty and tripping `runTurn`'s own defer that
-        // removes an empty errored turn outright.
+        // leaving `text` empty for `removeEmptyFailedAnswer` to remove the
+        // turn outright.
         transcript[assistantIndex].text += transcript[assistantIndex].work.promoteProvisionalText()
     }
 
@@ -2238,7 +2742,7 @@ public final class AISession {
     public enum SendLocalAdmission: Sendable {
         case ignored
         case queued
-        case run(text: String, assistantIndex: Int, provider: any LocalCompletionProvider)
+        case run(text: String, assistantIndex: Int, assistantTurnID: UUID, provider: any LocalCompletionProvider)
     }
 
     /// Synchronous half of `sendLocal`, mirroring `admitSend`'s split: decides
@@ -2256,15 +2760,15 @@ public final class AISession {
         guard !trimmed.isEmpty else { return .ignored }
         dropNetworkRetry()
         lastLocalProvider = provider
-        guard activeInteraction == nil, pendingReportDraft == nil, !isStreaming else {
+        guard activeInteraction == nil, pendingReportDraft == nil, !isTurnInProgress else {
             queuedMessages.append(trimmed)
             queuedMessageWasDisplayed.append(false)
             queuedMessageRunsLocally.append(true)
             return .queued
         }
         transcript.append(AITurn(role: .user, text: trimmed))
-        let (assistant, _) = beginTurn()
-        return .run(text: trimmed, assistantIndex: assistant, provider: provider)
+        let (assistant, assistantTurnID) = beginTurn(stoppedAs: .onDevice(trimmed))
+        return .run(text: trimmed, assistantIndex: assistant, assistantTurnID: assistantTurnID, provider: provider)
     }
 
     /// Runs the async continuation for an admission already decided by
@@ -2273,8 +2777,10 @@ public final class AISession {
         switch admission {
         case .ignored, .queued:
             return
-        case let .run(text, assistantIndex, provider):
-            await runLocalTurn(text, provider: provider, assistant: assistantIndex)
+        case let .run(text, assistantIndex, assistantTurnID, provider):
+            await runLocalTurn(
+                text, provider: provider, assistant: assistantIndex, assistantTurnID: assistantTurnID
+            )
         }
     }
 
@@ -2286,19 +2792,26 @@ public final class AISession {
     /// the transcript (via `beginTurn()`) — mirrors `runTurn`'s role for the
     /// backend path. Called from `sendLocal` directly for an immediate
     /// send, and from `drainQueuedMessageIfReady` for a queued one.
-    private func runLocalTurn(_ trimmed: String, provider: any LocalCompletionProvider, assistant: Int) async {
-        let priorTranscript = localPromptTranscript()
-        let transcriptCount = transcript.count - 1
-        defer {
-            isStreaming = false
-            runningTool = nil
-            drainQueuedMessageIfReady()
+    private func runLocalTurn(
+        _ trimmed: String, provider: any LocalCompletionProvider, assistant: Int, assistantTurnID: UUID,
+        keptAs: String? = nil
+    ) async {
+        guard let turn = runningTurn, turn.assistantTurnID == assistantTurnID else { return await turnSaved() }
+        _ = try? await perform(turn) { [self] in
+            await runLocalTurn(turn, text: trimmed, provider: provider, assistant: assistant, keptAs: keptAs)
         }
+    }
 
-        let tools = localTurnTools()
+    private func runLocalTurn(
+        _ turn: RunningTurn, text trimmed: String, provider: any LocalCompletionProvider, assistant: Int, keptAs: String?
+    ) async {
+        let priorTranscript = keptAs == nil ? localPromptTranscript() : ""
+        let transcriptCount = transcript.count - 1
+        let tools = keptAs == nil ? localTurnTools() : []
         let capabilityHost = executor as? LocalCapabilityHost
         do {
             let thread = try await ensureThread()
+            try turn.checkRunning()
             try capabilityHost?.beginLocalTurn(with: tools)
             let loop = LocalAgentLoop(provider: provider, executor: executor)
             let outcome = await loop.runUntilInteraction(
@@ -2310,24 +2823,27 @@ public final class AISession {
                 // reference to the same buffer defeats the uniqueness
                 // check, forcing a full COW copy of every turn on every
                 // single token (see the backend `.delta` case's own note).
+                guard !turn.isStopped else { return }
                 self.transcript[assistant].text += piece
             }
+            try turn.checkRunning()
             switch outcome {
             case let .completed(answer):
                 try capabilityHost?.finishTurn()
                 if answer.isEmpty, transcript[assistant].text.isEmpty {
                     lastError = "The on-device model didn't return an answer."
                 }
+                completedAnswerID = turn.assistantTurnID
                 // Not handed to the embedding indexer: it would send both
                 // messages to BerryDB's AI service. The marker also keeps a
                 // later backfill from embedding them.
-                let persisted = await persistTurn(
-                    threadID: thread, userText: trimmed,
-                    assistantText: transcript[assistant].text,
+                let finished = finishedTurn(
+                    threadID: thread, userText: keptAs ?? trimmed, assistant: assistant,
                     userMetadata: AIMessageRecord.onDeviceMarker,
                     assistantMetadata: AIMessageRecord.onDeviceMarker
                 )
-                applyPersistedMessageIDs(persisted, assistant: assistant)
+                stopStreaming()
+                await save(finished)
             case let .clarification(clarification):
                 let pending = try prepareLocalInteraction(
                     clarification, threadID: thread, provider: provider
@@ -2335,15 +2851,16 @@ public final class AISession {
                 try capabilityHost?.suspendTurn()
                 transcript[assistant].text = clarification.question
                 activeInteraction = pending
-                let persisted = await persistTurn(
-                    threadID: thread, userText: trimmed,
-                    assistantText: clarification.question,
+                let finished = finishedTurn(
+                    threadID: thread, userText: trimmed, assistant: assistant,
                     userMetadata: AIMessageRecord.onDeviceMarker,
                     assistantMetadata: "local:interaction"
                 )
-                applyPersistedMessageIDs(persisted, assistant: assistant)
+                stopStreaming()
+                await save(finished)
             }
         } catch {
+            guard !turn.isStopped else { return }
             capabilityHost?.abandonTurn()
             if case LocalCapabilityError.snapshotInvalidated = error {
                 capabilityErrorLocalizationKey = Self.capabilitiesChangedMidTurnKey
@@ -2354,6 +2871,8 @@ public final class AISession {
             if transcript.count > transcriptCount {
                 transcript.removeLast(transcript.count - transcriptCount)
             }
+            stopStreaming()
+            drainQueuedMessageIfReady()
         }
     }
 
@@ -2376,7 +2895,9 @@ public final class AISession {
     /// New chat: forget the current thread so the next send() opens a fresh one.
     public func startNewThread() {
         guard canChangeThread else { return }
+        threadSwitchID = UUID()
         threadID = nil
+        siblingIDsByMessage = [:]
         transcript = []
         subThreads = [:]
         subThreadIDsByParentTurn = [:]
@@ -2385,9 +2906,7 @@ public final class AISession {
         confirmedReportDraft = nil
         clearReportContextReview()
         reportSubmissionState = .idle
-        queuedMessages = []
-        queuedMessageWasDisplayed = []
-        queuedMessageRunsLocally = []
+        clearQueue()
         lastError = nil
         requiresClientUpdate = false
         capabilityErrorLocalizationKey = nil
@@ -2408,8 +2927,16 @@ public final class AISession {
  /// Open a saved conversation for display + continuation.
     public func loadThread(id: String, turns: [AITurn]) {
         guard canChangeThread else { return }
+        threadSwitchID = UUID()
+        replaceTranscript(id: id, turns: turns)
+    }
+
+    /// Callers check `canChangeThread` first: `loadThread` before it changes
+    /// `threadSwitchID`, `selectSibling` once what waits is saved.
+    private func replaceTranscript(id: String, turns: [AITurn]) {
         threadID = id
         transcript = turns
+        refreshSiblingIDs()
         subThreads = [:]
         subThreadIDsByParentTurn = [:]
         lastError = nil
@@ -2436,8 +2963,9 @@ public final class AISession {
     public var currentConnectionKey: String? { connectionKey }
 
     /// The device's saved conversations for this dialect + connection, most-recent
- /// first (Q17,, connectionKey per v28). No real
-    /// pagination needed locally; prefix to limit while preserving public signature.
+    /// first. No pagination is needed locally: `beforeUpdatedAt` and
+    /// `beforeID` stay in the signature for source compatibility and are
+    /// ignored; the result is cut to `limit`.
     public func availableThreads(limit: Int = 50, beforeUpdatedAt: Int? = nil, beforeID: String? = nil) async -> [AIThreadSummary] {
         let records = (try? store.aiThreads(dialect: dialect, connectionKey: connectionKey)) ?? []
         return Array(records.prefix(limit).map { record in
@@ -2476,7 +3004,10 @@ public final class AISession {
     /// `openThread` and `selectSibling` so both rebuild the transcript the
     /// same way.
     private func activeTurns(threadID uuid: UUID) throws -> [AITurn] {
-        try store.activeAIMessages(threadID: uuid).compactMap { record -> AITurn? in
+        let stored = try store.activeAIMessages(threadID: uuid)
+        // A save under way can have stored some that still count as waiting.
+        let records = stored + Self.missing(saves.waitingMessages(in: uuid), from: stored)
+        return records.compactMap { record -> AITurn? in
             let text = record.content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             switch record.role {
@@ -2489,7 +3020,8 @@ public final class AISession {
                 return AITurn(
                     role: .assistant, text: text,
                     artifactRefs: Self.decodeArtifactRefs(record.artifactsJSON),
-                    messageID: record.id
+                    messageID: record.id,
+                    isStopped: record.toolCalls == AIMessageRecord.stoppedMarker
                 )
             default: return nil
             }
@@ -2498,8 +3030,10 @@ public final class AISession {
 
     /// Delete a saved conversation from local store; if it was the open one, start fresh.
     public func deleteThread(_ id: String) async {
-        guard canChangeThread else { return }
+        // A turn or a question only concerns the thread it is in.
+        guard canChangeThread || threadID != id else { return }
         if let uuid = UUID(uuidString: id) {
+            saves.forget(threadID: uuid)
             try? store.deleteAIThread(id: uuid)
         }
         if threadID == id { startNewThread() }
@@ -2580,7 +3114,7 @@ public final class AISession {
                     contextDigest: consentedSummary.map(AIRequestIntegrity.contentDigest)
                 )
             }
-            try await resumeInteraction(
+            let isAnswered = try await resumeInteraction(
                 threadID: active.threadID,
                 interactionID: report.id,
                 token: interaction.resumeToken,
@@ -2589,6 +3123,7 @@ public final class AISession {
                 displayText: nil,
                 report: reportBlock
             )
+            guard isAnswered else { return }
             if confirmed, let grant = lastReportReadyGrant, grant.callID == report.id {
                 confirmedReportDraft = ConfirmedReportDraft(
                     text: report.description,
@@ -2763,6 +3298,7 @@ public final class AISession {
     /// local draft and makes no network call at all.
     public func resolveReportDraft(confirmed: Bool, attachContext: Bool) async {
         updateReportDraftAttachContext(attachContext)
+        await turnSaved()
         guard let draft = pendingReportDraft, activeInteraction == nil, !isStreaming else { return }
         pendingReportDraft = nil
         if let id = UUID(uuidString: draft.id) {
@@ -2774,7 +3310,7 @@ public final class AISession {
         let context: AITurnContext? = draft.attachContext
             ? nil : AITurnContext(summary: "", recentMessages: [])
         transcript.append(AITurn(role: .user, text: draft.text))
-        let (assistant, assistantTurnID) = beginTurn()
+        let (assistant, assistantTurnID) = beginTurn(stoppedAs: nil)
         await runTurn(
             draft.text, assistant: assistant, assistantTurnID: assistantTurnID,
             persist: false, contextOverride: context
@@ -2819,9 +3355,10 @@ public final class AISession {
         }
 
         do {
+            let isAnswered: Bool
             switch active.origin {
             case let .backend(interaction):
-                try await resumeInteraction(
+                isAnswered = try await resumeInteraction(
                     threadID: active.threadID,
                     interactionID: clarification.id,
                     token: interaction.resumeToken,
@@ -2830,14 +3367,16 @@ public final class AISession {
                     displayText: displayText
                 )
             case let .local(provider):
-                try await resumeLocalInteraction(
+                isAnswered = try await resumeLocalInteraction(
                     threadID: active.threadID,
+                    interactionID: clarification.id,
                     provider: provider,
                     action: action,
                     protocolText: protocolText,
                     displayText: displayText
                 )
             }
+            guard isAnswered else { return }
             finishResolution(of: clarification.id)
         } catch {
             failResolution(of: clarification.id, error: error)
@@ -2850,6 +3389,7 @@ public final class AISession {
         guard attach, let threadID, let id = UUID(uuidString: threadID),
               let all = try? store.activeAIMessages(threadID: id) else { return [] }
         let reportable = all.filter { $0.toolCalls != "local:interaction" }
+            + Self.missing(waitingContext(threadID: id), from: all)
         let cutoff = max(0, reportable.count - AIConversationPolicy.recentWindow)
         return Array(reportable[cutoff...].map {
             AIContextMessage(role: $0.role, content: $0.content)
@@ -3158,6 +3698,8 @@ public final class AISession {
         lastError = Self.describe(error)
     }
 
+    /// Returns false when the resumed turn was stopped, which settles the
+    /// interaction as well.
     private func resumeInteraction(
         threadID expectedThreadID: String,
         interactionID: String,
@@ -3166,7 +3708,9 @@ public final class AISession {
         protocolText: String,
         displayText: String?,
         report: AIReportConfirmation? = nil
-    ) async throws {
+    ) async throws -> Bool {
+        // The question shows while the turn that asked it is being saved.
+        await turnSaved()
         guard !isStreaming else {
             throw SessionInteractionError.conflictingInteraction
         }
@@ -3185,17 +3729,31 @@ public final class AISession {
             transcript.append(AITurn(role: .user, text: userText))
         }
         transcript.append(AITurn(role: .assistant, text: ""))
-        let assistant = transcript.count - 1
-        let assistantTurnID = transcript[assistant].id
-        isStreaming = true
-        defer {
-            isStreaming = false
-            runningTool = nil
+        let turn = RunningTurn(
+            assistantTurnID: transcript[transcript.count - 1].id, record: .interaction(userText),
+            resumedInteractionID: interactionID
+        )
+        startStreaming(turn)
+        return try await perform(turn) { [self] in
+            try await runResumedTurn(
+                turn, threadID: expectedThreadID, interactionID: interactionID, token: token, action: action,
+                protocolText: protocolText, userText: userText, report: report, transcriptCount: transcriptCount
+            )
         }
+    }
+
+    private func runResumedTurn(
+        _ turn: RunningTurn, threadID expectedThreadID: String, interactionID: String, token: String,
+        action: AIInteractionResume.Action, protocolText: String, userText: String?,
+        report: AIReportConfirmation?, transcriptCount: Int
+    ) async throws {
+        let assistant = transcript.count - 1
         do {
             let tools = await resolveTools(for: protocolText)
+            try turn.checkRunning()
             let capabilities = try (executor as? LocalCapabilityHost)?.beginTurn(with: tools)
             let (context, pendingSummaryFold) = await buildContext(threadID: expectedThreadID)
+            try turn.checkRunning()
             let candidateResume = try AIRequestIntegrity.interactionResume(
                 token: token,
                 action: action,
@@ -3237,27 +3795,28 @@ public final class AISession {
             ) else {
                 throw SessionInteractionError.invalidPayload
             }
+            turn.isAnswerSpent = true
             try await streamTurn(
-                threadID: expectedThreadID, text: protocolText, tools: tools,
+                turn, threadID: expectedThreadID, text: protocolText, tools: tools,
                 capabilities: capabilities, context: context,
-                resume: resume,
-                assistantIndex: assistant, assistantTurnID: assistantTurnID
+                resume: resume, assistantIndex: assistant
             )
-            let persistedRecords = await persistTurn(
-                threadID: expectedThreadID, userText: userText,
-                assistantText: transcript[assistant].text,
+            try turn.checkRunning()
+            let finished = finishedTurn(
+                threadID: expectedThreadID, userText: userText, assistant: assistant,
                 userMetadata: "local:interaction",
-                assistantMetadata: "local:interaction",
-                assistantArtifactRefs: transcript[assistant].artifactRefs
+                assistantMetadata: "local:interaction"
             )
-            applyPersistedMessageIDs(persistedRecords, assistant: assistant)
-            if let pendingSummaryFold {
-                let sessionStore = store
-                let sessionTransport = transport
-                Task { await Self.applySummaryFold(pendingSummaryFold, store: sessionStore, transport: sessionTransport) }
+            stopStreaming()
+            await save(finished) { [self, store, transport] _ in
+                if let pendingSummaryFold {
+                    Task { await Self.applySummaryFold(pendingSummaryFold, store: store, transport: transport) }
+                }
+                removePersistedInteraction(id: interactionID)
             }
-            removePersistedInteraction(id: interactionID)
         } catch {
+            guard !turn.isStopped else { throw error }
+            stopStreaming()
             if transcript.count > transcriptCount {
                 transcript.removeLast(transcript.count - transcriptCount)
             }
@@ -3282,11 +3841,13 @@ public final class AISession {
 
     private func resumeLocalInteraction(
         threadID expectedThreadID: String,
+        interactionID: String,
         provider: any LocalCompletionProvider,
         action: AIInteractionResume.Action,
         protocolText: String,
         displayText: String
-    ) async throws {
+    ) async throws -> Bool {
+        await turnSaved()
         guard !isStreaming else {
             throw SessionInteractionError.conflictingInteraction
         }
@@ -3297,13 +3858,26 @@ public final class AISession {
         let transcriptCount = transcript.count
         transcript.append(AITurn(role: .user, text: displayText))
         transcript.append(AITurn(role: .assistant, text: ""))
-        let assistant = transcript.count - 1
-        isStreaming = true
-        defer {
-            isStreaming = false
-            runningTool = nil
+        let turn = RunningTurn(
+            assistantTurnID: transcript[transcript.count - 1].id, record: .interaction(displayText),
+            resumedInteractionID: interactionID
+        )
+        turn.isAnswerSpent = true
+        startStreaming(turn)
+        return try await perform(turn) { [self] in
+            try await runResumedLocalTurn(
+                turn, threadID: expectedThreadID, provider: provider, action: action, protocolText: protocolText,
+                displayText: displayText, priorTranscript: priorTranscript, transcriptCount: transcriptCount
+            )
         }
+    }
 
+    private func runResumedLocalTurn(
+        _ turn: RunningTurn, threadID expectedThreadID: String, provider: any LocalCompletionProvider,
+        action: AIInteractionResume.Action, protocolText: String, displayText: String,
+        priorTranscript: String, transcriptCount: Int
+    ) async throws {
+        let assistant = transcript.count - 1
         let tools = localTurnTools()
         let capabilityHost = executor as? LocalCapabilityHost
         do {
@@ -3313,18 +3887,20 @@ public final class AISession {
                 userText: protocolText, tools: tools,
                 priorTranscript: priorTranscript, resumeAction: action
             ) { piece in
+                guard !turn.isStopped else { return }
                 self.transcript[assistant].text += piece
             }
+            try turn.checkRunning()
             switch outcome {
             case .completed:
                 try capabilityHost?.finishTurn()
-                let persisted = await persistTurn(
-                    threadID: expectedThreadID, userText: displayText,
-                    assistantText: transcript[assistant].text,
+                let finished = finishedTurn(
+                    threadID: expectedThreadID, userText: displayText, assistant: assistant,
                     userMetadata: "local:interaction",
                     assistantMetadata: "local:interaction"
                 )
-                applyPersistedMessageIDs(persisted, assistant: assistant)
+                stopStreaming()
+                await save(finished)
             case let .clarification(clarification):
                 let next = try prepareLocalInteraction(
                     clarification,
@@ -3334,19 +3910,21 @@ public final class AISession {
                 try capabilityHost?.suspendTurn()
                 transcript[assistant].text = clarification.question
                 activeInteraction = next
-                let persisted = await persistTurn(
-                    threadID: expectedThreadID, userText: displayText,
-                    assistantText: clarification.question,
+                let finished = finishedTurn(
+                    threadID: expectedThreadID, userText: displayText, assistant: assistant,
                     userMetadata: "local:interaction",
                     assistantMetadata: "local:interaction"
                 )
-                applyPersistedMessageIDs(persisted, assistant: assistant)
+                stopStreaming()
+                await save(finished)
             }
         } catch {
+            guard !turn.isStopped else { throw error }
             capabilityHost?.abandonTurn()
             if transcript.count > transcriptCount {
                 transcript.removeLast(transcript.count - transcriptCount)
             }
+            stopStreaming()
             throw error
         }
     }
@@ -3373,16 +3951,29 @@ public final class AISession {
         )
     }
 
- /// The thread id is now purely local (Q17) — a fresh UUID, saved to
-    /// `BerryStore` right away so the first `appendAIMessage` in
-    /// `persistTurn` has a parent row to attach to. No backend round trip:
+    /// The thread id is now purely local — a fresh UUID, saved to
+    /// `BerryStore` right away so the first turn saved in it
+    /// has a parent row to attach to. What the store refused before is
+    /// tried again here, before the turn's context is read. No backend round
+    /// trip:
     /// `schemaDigest` (still accepted for API-source compatibility) is
     /// unused now — the backend never learns about a thread's existence.
     private func ensureThread() async throws -> String {
+        let id = currentOrNewThread()
+        await saves.save()
+        return id
+    }
+
+    /// Takes the id at once and leaves the row to the next save: a turn can be
+    /// stopped before the row is written, and must then neither lose it nor
+    /// set the id of a conversation the user has left meanwhile.
+    private func currentOrNewThread() -> String {
         if let threadID { return threadID }
         let id = UUID()
         let now = Date()
-        try? await store.saveAIThreadAsync(AIThreadRecord(id: id, dialect: dialect, connectionKey: connectionKey, createdAt: now, updatedAt: now))
+        saves.add(AIThreadRecord(
+            id: id, dialect: dialect, connectionKey: connectionKey, createdAt: now, updatedAt: now
+        ))
         threadID = id.uuidString
         return id.uuidString
     }
@@ -3479,17 +4070,57 @@ public final class AISession {
         }
     }
 
+    /// The 403 the AI routes give a device that has not confirmed its
+    /// account's email with a mailed code.
+    public nonisolated static let signInRequiredCode = "signin_required"
+
+    /// What `describe` gives a 5xx response with no message a person can
+    /// read, such as a reverse proxy's error page, followed by the status.
+    /// A code rather than a sentence, because BerryAI has no translations:
+    /// the panel turns it into a translated sentence with the status in it.
+    public nonisolated static let serverUnavailableCodePrefix = "ai_server_unavailable:"
+
+    /// The same as `serverUnavailableCodePrefix`, for any other status.
+    public nonisolated static let unexpectedStatusCodePrefix = "ai_server_unexpected_status:"
+
+    /// The HTTP status in a `serverUnavailableCodePrefix` code, or nil when
+    /// `error` is any other text.
+    public nonisolated static func serverUnavailableStatus(in error: String) -> Int? {
+        status(in: error, after: serverUnavailableCodePrefix)
+    }
+
+    /// The HTTP status in an `unexpectedStatusCodePrefix` code, or nil when
+    /// `error` is any other text.
+    public nonisolated static func unexpectedStatus(in error: String) -> Int? {
+        status(in: error, after: unexpectedStatusCodePrefix)
+    }
+
+    private nonisolated static func status(in error: String, after prefix: String) -> Int? {
+        guard error.hasPrefix(prefix) else { return nil }
+        return Int(error.dropFirst(prefix.count))
+    }
+
     static func describe(_ error: Error) -> String {
         if let transport = error as? AITransportError {
             switch transport {
             case let .badResponse(code, message):
-                if let message, !message.isEmpty {
+                // `AIClient` already drops an HTML body; this also covers a
+                // message from any other source that is a whole page. Only a
+                // page start counts, so a backend message such as
+                // "<thread_id> is invalid" is still shown.
+                if let message, !message.isEmpty, !AIErrorBody.looksLikePage(message) {
+                    // The bare code, so the panel can offer sign-in rather
+                    // than show a raw server error.
+                    if message == signInRequiredCode { return message }
                     if message.contains("control_token_expired") || message.contains("control_token_unknown") {
                         return "The tool execution timed out on the AI Server (exceeded time limit). Please ask again to retry."
                     }
                     return "AI Server error (HTTP \(code)): \(message)"
                 }
-                return "AI Server returned an unexpected status (HTTP \(code))."
+                if (500...599).contains(code) {
+                    return serverUnavailableCodePrefix + String(code)
+                }
+                return unexpectedStatusCodePrefix + String(code)
             case .notAuthorized:
                 return "Your session has expired or is not authorized (401)."
             case .clientUpdateRequired:

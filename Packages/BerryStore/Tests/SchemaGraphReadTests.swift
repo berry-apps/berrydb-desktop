@@ -45,7 +45,7 @@ struct SchemaGraphReadTests {
 
     func expectOtherProfileIntact(in store: BerryStore) throws {
         #expect(try store.currentSchemaObjects(profileID: other).map { "\($0.name):\($0.definition != nil)" } == ["keep:true"])
-        #expect(try store.currentSchemaRelationEnds(profileID: other).count == 1)
+        #expect(try store.currentSchemaKeyPairs(profileID: other).count == 1)
         #expect(try store.schemaChangeMarks(profileID: other).count == 1)
         #expect(try store.schemaStats(profileID: other).count == 1)
         #expect(try store.schemaGraphState(profileID: other) != nil)
@@ -231,7 +231,7 @@ struct SchemaGraphReadTests {
         try store.embed("keep", profileID: other, vector: Array(repeating: 0.1, count: BerryStore.schemaObjectEmbeddingDimension))
         try store.deleteProfile(id: profile)
         #expect(try store.currentSchemaObjectNames(profileID: profile).isEmpty)
-        #expect(try store.currentSchemaRelationEnds(profileID: profile).isEmpty)
+        #expect(try store.currentSchemaKeyPairs(profileID: profile).isEmpty)
         #expect(try store.schemaGraphState(profileID: profile) == nil)
         let keys = try store.read { try String.fetchAll($0, sql: "SELECT objectKey FROM schema_object_embedding") }
         #expect(keys == ["\(other.uuidString)#keep"])
@@ -269,7 +269,7 @@ struct SchemaGraphReadTests {
             }
             let folded = try plan(BerryStore.foldedNameLookupSQL, [profile, "t1"])
             #expect(folded.contains("schema_object_folded_name (profileID=? AND searchName=?)"), "folded name: \(folded)")
-            let relationEnds = try plan(BerryStore.currentRelationEndsSQL, [profile])
+            let relationEnds = try plan(BerryStore.currentKeyPairsSQL, [profile])
             #expect(relationEnds.contains("schema_relation_current (profileID=?)")
                         && !relationEnds.contains("TEMP B-TREE"), "relation ends: \(relationEnds)")
             let currentNames = try plan(BerryStore.currentObjectNamesSQL, [profile])
@@ -312,7 +312,30 @@ struct SchemaGraphReadTests {
                 #expect(relations.contains("schema_relation_change (profileID=? AND changeID=?")
                             && relations.contains("schema_relation_removed_change (profileID=? AND removedByChangeID=?")
                             && !relations.contains("TEMP B-TREE"), "relation entries after \(String(describing: after)): \(relations)")
+                // Of one object, a page seeks that object's entries alone.
+                let ofOne = try plan(
+                    BerryStore.objectChangeEntriesSQL(from: after, ofOne: true), [profile, 1] + keyset + [10, 0, "shop", "t1", "table"]
+                )
+                #expect(ofOne.contains("schema_object_change (profileID=? AND changeID=? AND database=? AND name=? AND kind=?")
+                            && ofOne.contains("schema_object_dropped_change (profileID=? AND removedByChangeID=? AND database=? AND name=? AND kind=?"),
+                        "entries of one object: \(ofOne)")
+                let keysOfOne = try plan(
+                    BerryStore.relationChangeEntriesSQL(from: after, ofOne: true), [profile, 1] + ends + [10, 0, "shop", "t1"]
+                )
+                #expect(keysOfOne.contains("schema_relation_change (profileID=? AND changeID=? AND srcDatabase=? AND srcName=?")
+                            && keysOfOne.contains("schema_relation_removed_change (profileID=? AND removedByChangeID=? AND srcDatabase=? AND srcName=?"),
+                        "relations of one object: \(keysOfOne)")
             }
+            let recorded = try plan(BerryStore.recordedObjectsSQL, [profile])
+            #expect(recorded.contains("USING COVERING INDEX schema_object_change (profileID=?)"), "recorded objects: \(recorded)")
+            // Per recorded change, one seek for each thing it can have done.
+            let marks = try plan(BerryStore.changeMarksOfOneSQL, [profile, "shop", "t1", "table"])
+            #expect(marks.contains("schema_change_profile (profileID=?)")
+                        && marks.contains("schema_object_change (profileID=? AND changeID=? AND database=? AND name=? AND kind=?)")
+                        && marks.contains("schema_object_dropped_change (profileID=? AND removedByChangeID=? AND database=? AND name=? AND kind=?)")
+                        && marks.contains("schema_relation_change (profileID=? AND changeID=? AND srcDatabase=? AND srcName=?)")
+                        && marks.contains("schema_relation_removed_change (profileID=? AND removedByChangeID=? AND srcDatabase=? AND srcName=?)")
+                        && !marks.contains("SCAN schema"), "marks of one object: \(marks)")
         }
     }
 
@@ -407,17 +430,17 @@ struct SchemaGraphReadTests {
     @Test func currentRelationEndsAreReadFromTheIndexAlone() throws {
         let store = try seeded()
         try store.read { db in
-            let program = try Row.fetchAll(db, sql: "EXPLAIN " + BerryStore.currentRelationEndsSQL, arguments: [profile])
+            let program = try Row.fetchAll(db, sql: "EXPLAIN " + BerryStore.currentKeyPairsSQL, arguments: [profile])
             let indexRoot = try Int.fetchOne(db, sql: "SELECT rootpage FROM sqlite_master WHERE name = 'schema_relation_current'")
             var readsIndex: [Int: Bool] = [:]
             for op in program where (op["opcode"] as String) == "OpenRead" {
                 readsIndex[op["p1"] as Int] = (op["p2"] as Int) == indexRoot
             }
             let columnReads = program.filter { ($0["opcode"] as String) == "Column" }.map { readsIndex[$0["p1"] as Int] }
-            #expect(columnReads.count == 6)
+            #expect(columnReads.count == 8)
             #expect(columnReads.allSatisfy { $0 == true }, "a column is read from the table: \(program)")
         }
-        #expect(try store.currentSchemaRelationEnds(profileID: profile) == [SchemaRelationEnds(
+        #expect(try store.currentSchemaKeyPairs(profileID: profile).map(\.ends) == [SchemaRelationEnds(
             srcDatabase: "shop", srcName: "t1", srcColumn: "t0_id", dstDatabase: "shop", dstName: "t0", dstColumn: "id"
         )])
     }
@@ -633,7 +656,7 @@ struct SchemaGraphReadTests {
         try store.deleteProfile(id: profile)
         #expect(try store.allProfiles().isEmpty)
         #expect(try store.currentSchemaObjectNames(profileID: profile).isEmpty)
-        #expect(try store.currentSchemaRelationEnds(profileID: profile).isEmpty)
+        #expect(try store.currentSchemaKeyPairs(profileID: profile).isEmpty)
         #expect(try store.schemaGraphState(profileID: profile) == nil)
         #expect(try store.schemaChangeMarks(profileID: profile).isEmpty)
         try expectOtherProfileIntact(in: store)

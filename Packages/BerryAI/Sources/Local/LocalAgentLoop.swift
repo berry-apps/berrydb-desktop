@@ -15,7 +15,7 @@ public protocol LocalCompletionProvider: Sendable {
 public extension LocalCompletionProvider {
     func stream(prompt: String) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let task = Task {
                 do {
                     continuation.yield(try await complete(prompt: prompt))
                     continuation.finish()
@@ -23,6 +23,7 @@ public extension LocalCompletionProvider {
                     continuation.finish(throwing: error)
                 }
             }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 }
@@ -46,9 +47,9 @@ public enum LocalAgentOutcome: Sendable, Equatable {
 /// **prompt-based tool-calling**: the tools are described in the prompt and the
 /// model replies with a bare `{"tool","args"}` object we dispatch — the same
 /// shape the backend's `parse_tool_call` fallback understands. Reuses the
-/// existing `AIToolExecutor`s, so tools still run locally under approval (N1).
+/// existing `AIToolExecutor`s, so tools still run locally under approval.
 ///
-/// This is a first pass (P3): single tool per round, no planner/sub-agent.
+/// This is a first pass: single tool per round, no planner/sub-agent.
 @MainActor
 public final class LocalAgentLoop {
     public static let maxRounds = 6
@@ -113,6 +114,9 @@ public final class LocalAgentLoop {
                 }
                 return .completed(shown)
             }
+            // A cancelled reader sees the stream end like any other, and what
+            // it has read must not be taken for a finished tool call.
+            if Task.isCancelled { return .completed(shown) }
 
             // The gate held everything from the first `{`/``` onward; a tool call
             // (pure or trailing a preamble) lives there.
@@ -145,6 +149,7 @@ public final class LocalAgentLoop {
                     args: Self.flatten(call.args)
                 )
                 let outcome = await executor.execute(toolCall)
+                if Task.isCancelled { return .completed(shown) }
                 let resultText = Self.truncatedForLocalContext(outcome.resultJSON ?? outcome.status)
                 transcript += "Assistant used tool \(call.name); result: \(resultText)\n"
                 continue
@@ -197,8 +202,8 @@ public final class LocalAgentLoop {
         write a normal reply — do NOT output JSON. Follow the language of the current \
         user turn; never force a fixed output language.
 
-        ONLY when the request genuinely needs a database tool, reply with a SINGLE JSON \
-        object and nothing else: {"tool":"<name>","args":{...}}. Never wrap a normal \
+        ONLY when the request genuinely needs a tool, for the database or for what is open \
+        on the screen, reply with a SINGLE JSON object and nothing else: {"tool":"<name>","args":{...}}. Never wrap a normal \
         answer in JSON.
 
         Tools:
@@ -256,7 +261,7 @@ public final class LocalAgentLoop {
     /// on-device model didn't return an answer" (`AISession.sendLocal`), so
     /// this caps what a single tool result contributes rather than trusting
     /// every tool's output to already be on-device-sized.
-    nonisolated private static let maxToolResultChars = 2000
+    nonisolated package static let maxToolResultChars = 2000
 
     nonisolated static func truncatedForLocalContext(_ text: String) -> String {
         guard text.count > maxToolResultChars else { return text }

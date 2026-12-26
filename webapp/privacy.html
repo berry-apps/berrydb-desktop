@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — BerryDB</title>
+  <meta name="description" content="What the BerryDB macOS app and its AI service handle, what is stored, and how to delete your account." />
+  <meta name="author" content="Berry Apps" />
+  <meta name="theme-color" content="#05070B" />
+
+  <link rel="icon" type="image/png" href="/public/images/favicon.png" />
+  <link rel="apple-touch-icon" href="/public/images/berrydb-logo.png" />
+  <link rel="canonical" href="https://db.berryhub.app/privacy" />
+
+  <!-- Restore saved Light/Dark theme before first paint (matches index.html) -->
+  <script>
+    (function() {
+      const theme = localStorage.getItem('berry_theme');
+      if (theme === 'light') {
+        document.documentElement.classList.remove('dark');
+      } else {
+        document.documentElement.classList.add('dark');
+      }
+    })();
+  </script>
+
+  <style>
+    /* Machined Titanium & Single-Hue Optical Cobalt Design System */
+    :root {
+      --bg-canvas: #F4F6FA;
+      --bg-surface: #FFFFFF;
+      --bg-elevated: #EAEFF6;
+      --bg-recessed: #E2E8F2;
+      --bg-nav: rgba(244, 246, 250, 0.90);
+      --bg-code: #EFF3F9;
+
+      --fg-primary: #090D16;
+      --fg-secondary: #1E293B;
+      --fg-muted: #475569;
+      --fg-code: #0F172A;
+
+      --border-subtle: rgba(15, 23, 42, 0.08);
+      --border-strong: rgba(15, 23, 42, 0.16);
+      --border-table-head: rgba(15, 23, 42, 0.08);
+      --border-table-row: rgba(15, 23, 42, 0.05);
+      --row-hover: rgba(15, 23, 42, 0.025);
+
+      --accent: #0055B3;
+      --accent-hover: #00418A;
+      --accent-soft: rgba(0, 85, 179, 0.09);
+      --accent-border: rgba(0, 85, 179, 0.28);
+
+      --emerald: #047857;
+      --emerald-soft: rgba(4, 120, 87, 0.10);
+      --emerald-border: rgba(4, 120, 87, 0.28);
+
+      --danger: #B91C1C;
+      --danger-soft: rgba(185, 28, 28, 0.10);
+      --danger-border: rgba(185, 28, 28, 0.28);
+
+      --amber: #B45309;
+      --amber-soft: rgba(180, 83, 9, 0.10);
+      --amber-border: rgba(180, 83, 9, 0.28);
+
+      --grid-line: rgba(15, 23, 42, 0.055);
+      --shadow-card: 0 4px 20px -4px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.90);
+      --shadow-window: 0 24px 64px -16px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.10);
+    }
+
+    html.dark {
+      --bg-canvas: #05070B;
+      --bg-surface: #0B0F17;
+      --bg-elevated: #121824;
+      --bg-recessed: #080B11;
+      --bg-nav: rgba(5, 7, 11, 0.88);
+      --bg-code: #070A10;
+
+      --fg-primary: #F8FAFC;
+      --fg-secondary: #CBD5E1;
+      --fg-muted: #94A3B8;
+      --fg-code: #E2E8F0;
+
+      --border-subtle: rgba(255, 255, 255, 0.07);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --border-table-head: rgba(255, 255, 255, 0.07);
+      --border-table-row: rgba(255, 255, 255, 0.042);
+      --row-hover: rgba(255, 255, 255, 0.024);
+
+      --accent: #0A84FF;
+      --accent-hover: #3B9EFF;
+      --accent-soft: rgba(10, 132, 255, 0.14);
+      --accent-border: rgba(10, 132, 255, 0.34);
+
+      --emerald: #34D399;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --emerald-border: rgba(16, 185, 129, 0.34);
+
+      --danger: #F87171;
+      --danger-soft: rgba(239, 68, 68, 0.14);
+      --danger-border: rgba(239, 68, 68, 0.34);
+
+      --amber: #FBBF24;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(245, 158, 11, 0.34);
+
+      --grid-line: rgba(148, 163, 184, 0.055);
+      --shadow-card: 0 12px 32px -10px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      --shadow-window: 0 36px 90px -20px rgba(0, 0, 0, 0.88), 0 0 0 1px rgba(255, 255, 255, 0.10);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background-color: var(--bg-canvas);
+      color: var(--fg-primary);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      transition: background-color 220ms ease, color 220ms ease;
+      overflow-x: hidden;
+    }
+
+    .s-card     { background-color: var(--bg-surface); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-card); }
+    .s-elevated { background-color: var(--bg-elevated); border: 1px solid var(--border-subtle); }
+    .s-recessed { background-color: var(--bg-recessed); border: 1px solid var(--border-subtle); }
+    .s-code     { background-color: var(--bg-code); border: 1px solid var(--border-subtle); color: var(--fg-code); }
+    .s-window   { background-color: var(--bg-surface); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-window); }
+
+    .t-primary   { color: var(--fg-primary); }
+    .t-secondary { color: var(--fg-secondary); }
+    .t-muted     { color: var(--fg-muted); }
+    .t-accent    { color: var(--accent); }
+    .t-emerald   { color: var(--emerald); }
+    .t-danger    { color: var(--danger); }
+    .t-amber     { color: var(--amber); }
+
+    *, ::before, ::after { border-color: var(--border-subtle); }
+    .b-subtle { border-color: var(--border-subtle) !important; }
+    .b-strong { border-color: var(--border-strong) !important; }
+    .divide-y > :not([hidden]) ~ :not([hidden]),
+    .divide-x > :not([hidden]) ~ :not([hidden]) {
+      border-color: var(--border-table-row) !important;
+    }
+    table { border-collapse: collapse; }
+    table thead, table thead tr { border-bottom: 1px solid var(--border-table-head) !important; }
+    table tbody tr + tr { border-top: 1px solid var(--border-table-row) !important; }
+    table th, table td { border-color: var(--border-table-row) !important; }
+    table tbody tr { transition: background-color 140ms ease; }
+    table tbody tr:hover { background-color: var(--row-hover); }
+
+    .hover\:s-elevated:hover { background-color: var(--bg-elevated); }
+    .hover\:t-primary:hover  { color: var(--fg-primary); }
+    .hover\:t-accent:hover   { color: var(--accent); }
+    .hover\:b-strong:hover   { border-color: var(--border-strong); }
+
+    .badge-accent  { background-color: var(--accent-soft);  color: var(--accent);  border: 1px solid var(--accent-border); }
+    .badge-emerald { background-color: var(--emerald-soft); color: var(--emerald); border: 1px solid var(--emerald-border); }
+    .badge-danger  { background-color: var(--danger-soft);  color: var(--danger);  border: 1px solid var(--danger-border); }
+    .badge-amber   { background-color: var(--amber-soft);   color: var(--amber);   border: 1px solid var(--amber-border); }
+
+    .btn-primary {
+      background-color: var(--accent);
+      color: #FFFFFF;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 0 4px 14px -2px rgba(10, 132, 255, 0.35);
+      transition: background-color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
+    }
+    .btn-primary:hover { background-color: var(--accent-hover); transform: translateY(-1px); }
+
+    .blueprint-grid {
+      background-image:
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 56px 56px;
+    }
+
+    .active-doc-link {
+      color: var(--accent) !important;
+      font-weight: 600;
+      border-left: 2px solid var(--accent);
+      background: var(--accent-soft);
+    }
+
+    section[id] { scroll-margin-top: 5.5rem; }
+
+    /* Custom scrollbar for sidebar TOC and code blocks */
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
+  </style>
+  <!-- Fonts and Tailwind utilities, compiled ahead of time by
+       webapp/deploy/build-assets.mjs. Linked after the inline style so that
+       utilities win ties with it, as they did when Tailwind's in-browser
+       compiler appended its style element to the end of the head. -->
+  <link rel="stylesheet" href="/public/css/site.01d76bfdcb1cdcb0.css" />
+</head>
+<body class="antialiased selection:bg-blue-600 selection:text-white">
+  <header class="sticky top-0 z-40 border-b b-subtle backdrop-blur-xl" style="background-color: var(--bg-nav);">
+    <div class="max-w-3xl mx-auto px-4 sm:px-6 h-16 flex items-center">
+      <a href="index.html" class="flex items-center gap-2.5">
+        <img src="/public/images/berrydb-logo.png" alt="BerryDB" class="w-9 h-9 rounded-xl object-contain" />
+        <span class="font-display font-bold text-lg tracking-tight t-primary">BerryDB</span>
+      </a>
+    </div>
+  </header>
+  <main class="relative z-10 max-w-3xl mx-auto px-4 sm:px-6 py-12 space-y-8 text-[15px] leading-relaxed t-secondary">
+    <div class="space-y-2">
+      <h1 class="font-display text-3xl font-bold t-primary">Privacy Policy</h1>
+      <p class="t-muted">Last updated: December 15, 2026</p>
+      <p>BerryDB is a database client for macOS made by Berry Apps. This policy explains what the app and BerryDB&rsquo;s servers handle.</p>
+    </div>
+    <section class="space-y-3">
+      <h2 class="font-display text-xl font-semibold t-primary">On your Mac</h2>
+      <p>Connection settings, query history, saved queries and AI conversations are stored on your Mac. Passwords, API keys and SSH key passphrases are stored in the macOS Keychain.</p>
+      <p>BerryDB&rsquo;s servers never receive your passwords or the contents of your databases, except what the AI assistant sends when you use it, as described below.</p>
+    </section>
+    <section class="space-y-3">
+      <h2 class="font-display text-xl font-semibold t-primary">Account</h2>
+      <p>To sign in, you enter an email address and a one-time code sent to it. We store the email address, a hashed identifier of your Mac (used for the free trial and to link the Mac to your account) and your AI credit balance.</p>
+    </section>
+    <section class="space-y-3">
+      <h2 class="font-display text-xl font-semibold t-primary">Purchases</h2>
+      <p>AI credit is sold through the Mac App Store, or through our payment provider Paddle in the version downloaded from this site. We store the transaction identifiers and amounts needed to add credit to your account. We never receive your card details.</p>
+    </section>
+    <section class="space-y-3">
+      <h2 class="font-display text-xl font-semibold t-primary">AI assistant</h2>
+      <p>When you use the AI assistant in cloud mode, the app sends your question, the database type, your schema (table and column names) and the results of queries the assistant runs (up to 100 rows each) to BerryDB&rsquo;s AI service. If the assistant reads your open editor tabs or your query history, the SQL in those tabs, or the SQL of recent queries on that connection with details such as their duration, row count or how often they ran, is included. Sample rows from your tables are sent only if you turn that on.</p>
+      <p>BerryDB&rsquo;s AI service passes the request to a third-party AI model provider, currently Anthropic, DeepSeek or OpenRouter, which generates the answer, and returns the answer to the app. The service does not store your conversations: it keeps what a request needs in memory only while the request runs, and records the number of tokens and the cost of each request to charge AI credit. AI model providers process requests under their own API terms, which can include keeping a request for a limited time for abuse monitoring.</p>
+      <p>On macOS 26 with Apple Intelligence, you can choose Apple&rsquo;s on-device model. Those requests are not sent to BerryDB.</p>
+    </section>
+    <section class="space-y-3">
+      <h2 class="font-display text-xl font-semibold t-primary">Reports</h2>
+      <p>If you send a report from the app, we store its text, a summary of the conversation if you choose to include one, and your account&rsquo;s email address, so that we can answer it.</p>
+    </section>
+    <section class="space-y-3">
+      <h2 class="font-display text-xl font-semibold t-primary">Coding agents (MCP)</h2>
+      <p>If you connect a coding agent such as Claude Code or Codex to BerryDB, what the agent reads goes to that agent and its model provider under their own terms.</p>
+    </section>
+    <section class="space-y-3">
+      <h2 class="font-display text-xl font-semibold t-primary">No tracking</h2>
+      <p>BerryDB has no advertising and no analytics SDK, and it does not track you across apps or websites.</p>
+    </section>
+    <section class="space-y-3">
+      <h2 class="font-display text-xl font-semibold t-primary">Deleting your data</h2>
+      <p>You can delete your account in the app: open the BerryDB Account window (called License in the version downloaded from this site) and choose Delete Account. The deletion is confirmed with a code sent to your email address. Data on your Mac is removed when you delete the app and its data.</p>
+    </section>
+    <section class="space-y-3">
+      <h2 class="font-display text-xl font-semibold t-primary">Changes</h2>
+      <p>When this policy changes, the date above changes with it.</p>
+    </section>
+    <section class="space-y-3">
+      <h2 class="font-display text-xl font-semibold t-primary">Contact</h2>
+      <p>Questions about privacy: <a class="underline" href="mailto:info@berryhub.app">info@berryhub.app</a>.</p>
+    </section>
+  </main>
+  <footer class="relative z-10 border-t b-subtle s-card py-8 mt-8">
+    <div class="max-w-3xl mx-auto px-4 sm:px-6 flex flex-wrap gap-5 text-xs t-muted font-medium">
+      <a href="index.html" class="hover:t-primary transition">Home</a>
+      <a href="docs.html" class="hover:t-primary transition">Documentation</a>
+      <a href="https://github.com/berry-apps/berrydb-desktop" target="_blank" rel="noopener" class="hover:t-primary transition">GitHub</a>
+    </div>
+  </footer>
+</body>
+</html>

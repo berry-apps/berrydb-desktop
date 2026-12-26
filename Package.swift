@@ -3,6 +3,22 @@
 // Pure Swift 6, AppKit & SwiftUI native architecture.
 import PackageDescription
 
+// BERRYDB_APP_STORE=1 selects the Mac App Store variant: no Sparkle package or
+// product, and the APP_STORE compilation condition on the targets that branch
+// on it. The store distributes updates itself, and a bundle embedding another
+// updater is rejected at review. SwiftPM caches the evaluated manifest, so a
+// build that flips the variable needs its own `--scratch-path` (or a
+// `swift package reset`) to pick the change up.
+let appStore = Context.environment["BERRYDB_APP_STORE"] == "1"
+
+// The Info.plist linked into berrydb-mcp. A release passes a copy stamped
+// with its version (scripts/stamp-helper-info-plist.sh); any other build
+// embeds the committed file, which carries no version, so the helper
+// reports "dev".
+let helperInfoPlist = Context.environment["BERRYDB_HELPER_INFO_PLIST"]
+    ?? Context.packageDirectory + "/MCP/Info.plist"
+let appStoreSettings: [SwiftSetting] = appStore ? [.define("APP_STORE")] : []
+
 let package = Package(
     name: "BerryDB",
     defaultLocalization: "en",
@@ -10,21 +26,30 @@ let package = Package(
     products: [
         .executable(name: "BerryApp", targets: ["BerryApp"]),
         .executable(name: "berrydb-mcp", targets: ["BerryDBMCP"]),
+        .executable(name: "berrydb-ssh-supervisor", targets: ["BerrySSHSupervisor"]),
         .library(name: "BerryDriverKit", targets: ["BerryDriverKit"]),
         .library(name: "BerryDataSourceKit", targets: ["BerryDataSourceKit"]),
         .library(name: "BerryCore", targets: ["BerryCore"]),
         .library(name: "BerryCredentials", targets: ["BerryCredentials"]),
         .library(name: "BerryMCP", targets: ["BerryMCP"]),
         .library(name: "BerryMCPServer", targets: ["BerryMCPServer"]),
+        .library(name: "BerryMCPRelay", targets: ["BerryMCPRelay"]),
+        .library(name: "BerryAppGroup", targets: ["BerryAppGroup"]),
+        .library(name: "BerryMCPTransport", targets: ["BerryMCPTransport"]),
         .library(name: "BerryDriverBootstrap", targets: ["BerryDriverBootstrap"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
         .package(url: "https://github.com/vapor/postgres-nio.git", from: "1.21.0"),
-        .package(url: "https://github.com/vapor/mysql-nio.git", from: "1.7.0"),
- // Redis/Valkey driver (KV-*). RediStack (the design
-        // doc's original pick) is deprecated by the Swift Server Workgroup in
-        // favor of this: https://forums.swift.org/t/deprecating-redistack-
+        // 1.10.0 is the first release whose `MySQLConnection.connect` takes
+        // `enforceTLS`: with it set, a server greeting that lacks CLIENT_SSL
+        // fails the handshake with `MySQLError.secureConnectionRequired`
+        // before the login is written
+        // (https://github.com/vapor/mysql-nio/pull/140). Earlier releases
+        // answer such a greeting with a plaintext login.
+        .package(url: "https://github.com/vapor/mysql-nio.git", from: "1.10.0"),
+        // Redis/Valkey driver. RediStack (the original pick) is deprecated by
+        // the Swift Server Workgroup in favor of this: https://forums.swift.org/t/deprecating-redistack-
         // transitioning-to-valkey-swift/86172. Valkey is the Linux Foundation's
         // wire-compatible fork of Redis (post relicensing); valkey-swift is 1.0,
         // Swift 6 native, and connects to real Redis servers too (compatible up
@@ -32,32 +57,68 @@ let package = Package(
         // — BerryDriverRedis is @available(macOS 15, *) throughout; the app's own
  // minimum is macOS 15 as well.
         .package(url: "https://github.com/valkey-io/valkey-swift.git", from: "1.0.0"),
-        // Forked from orlandos-nl/Citadel at ae8562f (the tip when forked) with
-        // upstream PR #135 (RFC 8332 rsa-sha2-256/512) cherry-picked on top —
-        // needed because OpenSSH 8.8+ servers reject Citadel's SHA-1-only
- // `ssh-rsa` by default. Re-point at upstream once that PR
-        // merges and a release including it ships.
-        .package(url: "https://github.com/quangtaned/Citadel.git", revision: "aef7eebf90860a6abca4580c31e85b88ab9ce832"),
-        // Sparkle auto-update — unconditional, like every other dependency
-        // here. `canImport(Sparkle)` in AppUpdater.swift is therefore true
-        // for every ordinary build (`swift build`/`swift test`/`swift run`),
-        // not only a packaged release. scripts/check-size.sh's runtime-
-        // dependency guard already sanctions Sparkle.framework as a permanent
-        // embedded exception (see its own comment) and deploy/release.sh
-        // embeds and signs it unconditionally too, so there is no
-        // dependency-free build variant to preserve here. See deploy/README.md.
-        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.6.0"),
+        // Already in the graph through the database drivers; named here so
+        // BerryDriverTestKit can run a TLS stub server for their tests.
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
+        // Already in the graph through the SSH transport; named here for two
+        // products. `_CryptoExtras` has the ChaCha20 keystream that reads
+        // private keys encrypted with chacha20-poly1305@openssh.com, and the
+        // RSA keys the ssh-agent of BerryTunnel signs and checks signatures
+        // with. `Crypto` has the Ed25519 and ECDSA keys that BerryTunnel and
+        // the test SSH server sign with.
+        // `Insecure.ChaCha20CTR` first shipped in 2.5.0; the floor follows
+        // the 3.x line the SSH transport already resolves.
+        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0"),
+        // The SSH transport of the in-process engine, from a fork in the
+        // project owner's account: apple/swift-nio-ssh 0.15.5 plus fixes
+        // written for this project, which THIRD-PARTY-NOTICES.md lists. The
+        // tunnel needs them: without them a write made during a key exchange
+        // is lost, and a channel cannot send its EOF after the server's.
+        // 0.15.5 includes the fix for
+        // GHSA-998x-vgvp-xwpc, first released in 0.14.1
+        // (https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc).
+        // Switch back to apple/swift-nio-ssh once a release fixes the same.
+        .package(
+            url: "https://github.com/quangtaned/swift-nio-ssh.git",
+            revision: "6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5"
+        ),
+        // Sparkle auto-update — present in every ordinary build
+        // (`swift build`/`swift test`/`swift run`), so `canImport(Sparkle)` in
+        // AppUpdater.swift is true there, not only in a packaged release.
+        // scripts/check-size.sh's runtime-dependency guard sanctions
+        // Sparkle.framework as a permanent embedded exception and
+        // deploy/release.sh embeds and signs it. Only the App Store variant
+        // (BERRYDB_APP_STORE=1) leaves it out. See deploy/README.md.
+        // It is appended after this list, conditionally.
+        //
+        // The floor is 2.11.0 because an update is installed by the Sparkle
+        // inside the copy already on the user's machine, not by the one in
+        // the new release (the installer launcher takes the installer tool
+        // from its own bundle, SUInstallerLauncher.m in Sparkle 2.11.0), so
+        // every release has to carry the fixes the next update relies on.
+        // 2.11.0 is the first stable release that fixes GHSA-rw5q-p75w-q253,
+        // a sandboxed app directing the installer to launch a bundle
+        // validated only against a key it supplies
+        // (https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-rw5q-p75w-q253),
+        // and it includes the earlier fixes for GHSA-gmj2-gq3j-vqmj (2.9.5),
+        // GHSA-3x7w-j75x-ppq5 and GHSA-4v99-qgq9-6pxp (2.9.6). The direct
+        // download build is sandboxed and enables the installer launcher
+        // service, the configuration GHSA-rw5q-p75w-q253 concerns.
         // Official Model Context Protocol Swift SDK. Pre-1.0 releases are
         // pinned exactly so a protocol or API change cannot enter implicitly.
         .package(
             url: "https://github.com/modelcontextprotocol/swift-sdk.git",
             exact: "0.12.1"
         ),
-    ],
+    ] + (appStore ? [] : [
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.11.0"),
+    ]),
     targets: [
         // MARK: Credential storage — Security.framework only, no UI dependencies
         .target(
             name: "BerryCredentials",
+            dependencies: ["BerryAppGroup"],
             path: "Packages/BerryCredentials/Sources"
         ),
 
@@ -166,15 +227,14 @@ let package = Package(
             path: "Packages/BerryDriverDynamoDB/Sources"
         ),
 
- // MARK: SQL Server driver (V2⚠️) — the one
-        // deliberate exception to this app's pure-Swift/no-FFI rule (Q8): TDS
+        // MARK: SQL Server driver
+        // The one deliberate exception to this app's pure-Swift/no-FFI rule: TDS
         // has no REST/JSON surface to reuse the way DynamoDB/Qdrant do, and no
         // production-viable pure-Swift TDS implementation exists yet (both
         // candidates found in research are alpha-stage, evaluated and
- // rejected). Bridges to
-        // FreeTDS's DB-Library C API (`-lsybdb`), LGPL, must stay dynamically
- // linked (NOTICE requirement). Homebrew's
-        // freetds formula ships no pkg-config file, hence the explicit
+        // rejected). Bridges to FreeTDS's DB-Library C API (`-lsybdb`), which
+        // is LGPL and must stay dynamically linked (NOTICE requirement).
+        // Homebrew's freetds formula ships no pkg-config file, hence the explicit
         // include/library search paths instead of `pkgConfig:`.
         .systemLibrary(name: "CFreeTDS", path: "Packages/BerryDriverSQLServer/Sources/CFreeTDS"),
         .target(
@@ -198,9 +258,9 @@ let package = Package(
             ]
         ),
 
- // MARK: Redis/Valkey driver (KV-*) — implements
-        // KeyValueDriver (BerryKeyValueKit), the third contract family, on top
-        // of valkey-swift. @available(macOS 15, *) throughout (see
+        // MARK: Redis/Valkey driver
+        // Implements KeyValueDriver (BerryKeyValueKit), the third contract
+        // family, on top of valkey-swift. @available(macOS 15, *) throughout (see
         // RedisDriver.swift's doc comment).
         .target(
             name: "BerryDriverRedis",
@@ -232,28 +292,91 @@ let package = Package(
             path: "Packages/BerryDriverBootstrap/Sources"
         ),
 
- // MARK: SSH tunnel — local forwarder over Citadel
+        // MARK: SSH tunnel — local forwarder over SwiftNIO SSH or the system ssh
         .target(
             name: "BerryTunnel",
             dependencies: [
+                "BerryAppGroup",
                 "BerryDriverKit",
-                .product(name: "Citadel", package: "Citadel"),
+                "BerrySSHSupervisorCore",
+                "CBcryptPBKDF",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "_CryptoExtras", package: "swift-crypto"),
             ],
-            path: "Packages/BerryTunnel/Sources"
+            path: "Packages/BerryTunnel/Sources",
+            exclude: ["CBcryptPBKDF"],
+            // libbsm: `audit_token_to_pid`, for the peer check of the
+            // ssh-agent socket the system SSH engine serves.
+            linkerSettings: [.linkedLibrary("bsm")]
+        ),
+
+        // MARK: ssh supervisor — runs /usr/bin/ssh for the system SSH engine
+        // The helper the app starts for each tunnel on the system engine:
+        // it binds the agent sockets the app serves, runs ssh, answers
+        // ssh's host key question as its askpass program, and ends ssh
+        // when the app goes away. It runs in the app's sandbox (the inherit
+        // entitlement), so it links nothing but the system libraries and
+        // this core, which BerryTunnel shares for the parts both sides of
+        // the pipe between them must agree on.
+        .target(
+            name: "BerrySSHSupervisorCore",
+            path: "Packages/BerrySSHSupervisor/Sources/BerrySSHSupervisorCore"
+        ),
+        .executableTarget(
+            name: "BerrySSHSupervisor",
+            dependencies: ["BerrySSHSupervisorCore"],
+            path: "Packages/BerrySSHSupervisor/Sources/BerrySSHSupervisor"
+        ),
+
+        // MARK: sandbox gate — a test tool, never packaged
+        // Opens a tunnel from inside the App Sandbox so scripts/sandbox-gate.sh
+        // can check the signed, sandboxed system ssh engine: see
+        // Tests/sandbox-gate/README.md. A target of this package, not a
+        // package of its own, so it resolves the same pins and CI compiles it;
+        // scripts/make_app.sh copies only the executables it names.
+        .executableTarget(
+            name: "BerryDBSandboxGate",
+            dependencies: ["BerryTunnel", "BerryDriverKit"],
+            path: "Tests/sandbox-gate/Sources"
+        ),
+
+        // MARK: SQL Server probe — a test tool, never packaged
+        // DB-Library ends the process it runs in when an error handler tells
+        // it to, or when none is installed. SQLServerLostConnectionTests runs
+        // the driver in this process instead of its own, so such an end is a
+        // failed test and not a test run without a summary.
+        .executableTarget(
+            name: "SQLServerProbe",
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverSQLServer", "BerryDriverKit", "CFreeTDS"],
+            path: "Tests/sqlserver-probe"
+        ),
+
+        // MARK: bcrypt_pbkdf (vendored C from OpenSSH 10.6p2)
+        // The key derivation function of passphrase-protected OpenSSH
+        // private keys. Provenance, file hashes and licences:
+        // Packages/BerryTunnel/Sources/CBcryptPBKDF/README.md.
+        .target(
+            name: "CBcryptPBKDF",
+            path: "Packages/BerryTunnel/Sources/CBcryptPBKDF",
+            exclude: ["README.md"]
         ),
 
         // MARK: Business logic — no UI, no concrete drivers
         .target(
             name: "BerryCore",
-            dependencies: ["BerryDriverKit", "BerryTunnel"],
+            dependencies: ["BerryAppGroup", "BerryDriverKit", "BerryTunnel"],
             path: "Packages/BerryCore/Sources"
         ),
 
-        // MARK: sqlite-vec (vendored C amalgamation, v0.1.9) — statically linked
- // vector-search SQLite extension for local chat-message RAG
- // architecture). SQLITE_CORE links it directly against the
+        // MARK: sqlite-vec (vendored C amalgamation, v0.1.9)
+        // Statically linked vector-search SQLite extension for local
+        // chat-message RAG. SQLITE_CORE links it directly against the
         // system libsqlite3 symbols instead of the loadable-extension API, so
- // it can be registered once via sqlite3_auto_extension without
+        // it can be registered once via sqlite3_auto_extension without
         // shipping/loading a separate .dylib.
         .target(
             name: "CSQLiteVec",
@@ -262,10 +385,11 @@ let package = Package(
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
 
- // MARK: Local persistence — profiles/history/prefs
+        // MARK: Local persistence — profiles/history/prefs
         .target(
             name: "BerryStore",
             dependencies: [
+                "BerryAppGroup",
                 "BerryDriverKit",
                 "CSQLiteVec",
                 .product(name: "GRDB", package: "GRDB.swift"),
@@ -274,32 +398,43 @@ let package = Package(
             exclude: ["CSQLiteVec"]
         ),
 
- // MARK: Licensing & commercialization client
+        // MARK: Licensing & commercialization client
         // Offline Ed25519 verification + activation/trial/pricing against
         // berrydb-backend. No driver/UI dependencies.
         .target(
             name: "BerryLicense",
-            path: "Packages/BerryLicense/Sources"
+            dependencies: ["BerryAppGroup", "BerryCredentials"],
+            path: "Packages/BerryLicense/Sources",
+            swiftSettings: appStoreSettings
         ),
 
- // MARK: Database Intelligence graph — in-memory
-        // DSG + pure-Swift algorithms. Depends only on the driver contracts for
-        // schema types; no module depends on BerryGraph (removing V1.5 leaves
-        // 1.0 intact). Store persistence + harvesters land in later chunks.
+        // MARK: Database Intelligence graph
+        // In-memory schema graph, pure-Swift algorithms over it, and the
+        // harvesters that fill it. Depends on the driver contracts for schema
+        // types, on BerryStore, which persists the graph, and on BerryCore.
         .target(
             name: "BerryGraph",
-            dependencies: ["BerryDriverKit", "BerryStore", "BerryCore"],
+            dependencies: ["BerryDriverKit", "BerryStore", "BerryCore", "BerryDiagram"],
             path: "Packages/BerryGraph/Sources"
         ),
 
- // MARK: AI agent client — SSE consumer + tool
-        // executor. Tools run through BerryCore (QueryService/SchemaCatalog);
-        // Bearer token comes from BerryLicense. BerryGraph backs the local
- // graph_query tool. BerryStore: local chat history + sqlite-vec
- // RAG (Q17) — already reachable
-        // transitively via BerryGraph, this just makes the edge direct since
-        // AISession/search_conversation use it directly. No module depends on
-        // BerryAI.
+        // MARK: Entity relationship diagram
+        // The model, layout and drawing of a diagram. Core Graphics and Core
+        // Text only, no AppKit and no store: a process without a user
+        // interface can use it, and its tests need no database.
+        .target(
+            name: "BerryDiagram",
+            dependencies: ["BerryDriverKit"],
+            path: "Packages/BerryDiagram/Sources"
+        ),
+
+        // MARK: AI agent client
+        // SSE consumer + tool executor. Tools run through BerryCore
+        // (QueryService/SchemaCatalog); the Bearer token comes from
+        // BerryLicense. BerryGraph backs the local graph_query tool.
+        // BerryStore holds the local chat history and the sqlite-vec RAG
+        // index. It is already reachable through BerryGraph; the direct edge
+        // is there because AISession and search_conversation use it directly.
         .target(
             name: "BerryAI",
             dependencies: ["BerryCore", "BerryDriverKit", "BerryLicense", "BerryGraph", "BerryStore"],
@@ -308,7 +443,7 @@ let package = Package(
         ),
 
         // MARK: UI (SwiftUI + AppKit) — never imports drivers directly.
- // BerryGraph backs harvest-on-refresh + the graph_query tool.
+        // BerryGraph backs harvest-on-refresh + the graph_query tool.
         .target(
             name: "BerryUI",
             // BerryDataSourceKit: the Mongo/Qdrant sidebar/tab/grid path
@@ -326,30 +461,43 @@ let package = Package(
             // read as a project ID with the same functions the berrydb-mcp
             // helper selects projects by (`MCPProjectSelector.canonicalPath`,
             // `MCPProjectSelector.namesMatch`, `MCPProjectReference`); it adds
-            // no module the UI did not already link.
+            // no module the UI did not already link. BerryAppGroup: the pane
+            // writes the relay settings the helper reads.
             dependencies: [
                 "BerryCore", "BerryCredentials", "BerryStore", "BerryLicense", "BerryAI", "BerryGraph",
-                "BerryDataSourceKit", "BerryKeyValueKit", "BerryTunnel", "BerryMCP",
+                "BerryDataSourceKit", "BerryKeyValueKit", "BerryTunnel", "BerryMCP", "BerryAppGroup",
+                "BerryDiagram",
             ],
             path: "Packages/BerryUI/Sources",
-            resources: [.process("Resources")]
+            // Resources include mermaid-version.txt, the provenance record of
+            // the vendored mermaid.min.js: `MermaidRenderer` reads its SHA-256
+            // line and refuses to run a script that differs.
+            resources: [.process("Resources")],
+            swiftSettings: appStoreSettings
         ),
 
         // MARK: App target — the only place that wires drivers into the registry
         .executableTarget(
             name: "BerryApp",
+            // BerryMCPRelay serves MCP sessions to the berrydb-mcp helper over
+            // a local socket; BerryMCP and BerryStore compose those sessions;
+            // BerryAppGroup locates the socket the helper connects to.
+            // BerryLicense: the App Store build redeems purchases from launch.
             dependencies: [
-                "BerryUI", "BerryCore", "BerryDriverBootstrap",
-                // Sparkle product — unconditional, see the dependency
-                // comment above.
+                "BerryUI", "BerryCore", "BerryDriverBootstrap", "BerryMCP", "BerryMCPRelay", "BerryStore",
+                "BerryAppGroup", "BerryLicense",
+            ] + (appStore ? [] : [
+                // See the Sparkle dependency comment above.
                 .product(name: "Sparkle", package: "Sparkle"),
-            ],
-            path: "App/Sources"
+            ]),
+            path: "App/Sources",
+            swiftSettings: appStoreSettings
         ),
         .target(
             name: "BerryMCP",
             dependencies: [
-                "BerryCredentials", "BerryCore", "BerryDriverKit", "BerryGraph", "BerryStore", "BerryTunnel",
+                "BerryAppGroup", "BerryCredentials", "BerryCore", "BerryDiagram", "BerryDriverKit", "BerryGraph", "BerryStore",
+                "BerryTunnel",
             ],
             path: "Packages/BerryMCP/Sources"
         ),
@@ -359,19 +507,60 @@ let package = Package(
         .target(
             name: "BerryMCPServer",
             dependencies: [
-                "BerryMCP", "BerryStore", "BerryGraph", "BerryDriverKit",
+                "BerryMCP", "BerryStore", "BerryGraph", "BerryDiagram", "BerryDriverKit", "BerryMCPTransport",
                 .product(name: "MCP", package: "swift-sdk"),
             ],
             path: "Packages/BerryMCPServer/Sources"
         ),
+        // Serves MCP sessions inside the app to helpers that connect over a
+        // Unix socket, and holds the per-session composition of each.
+        .target(
+            name: "BerryMCPRelay",
+            dependencies: [
+                "BerryAppGroup", "BerryCredentials", "BerryMCP", "BerryMCPServer", "BerryMCPTransport", "BerryStore",
+                .product(name: "MCP", package: "swift-sdk"),
+            ],
+            path: "Packages/BerryMCPRelay/Sources"
+        ),
+        // What the app and the berrydb-mcp helper share through the
+        // application group: its identifier, and the relay's socket and
+        // settings files. Foundation and Security only, because the helper
+        // links it.
+        .target(
+            name: "BerryAppGroup",
+            path: "Packages/BerryAppGroup/Sources"
+        ),
+        // Transports that make the pinned MCP SDK accept every supported
+        // host's messages. Depends on the SDK only, so the helper can serve
+        // its fallback session with them.
+        .target(
+            name: "BerryMCPTransport",
+            dependencies: [
+                .product(name: "MCP", package: "swift-sdk"),
+            ],
+            path: "Packages/BerryMCPTransport/Sources"
+        ),
+        // The helper coding agents launch. It only relays bytes between its
+        // standard streams and the app's socket, so it links no driver, no
+        // store and no Keychain code, and its sandbox needs nothing beyond
+        // the group container. A sandboxed executable outside a bundle
+        // carries its Info.plist in a __TEXT,__info_plist section; signed
+        // with the sandbox entitlement but without one, the helper was
+        // killed during sandbox setup before main (exit status 133,
+        // observed on macOS 27.2).
         .executableTarget(
             name: "BerryDBMCP",
             dependencies: [
-                "BerryCredentials", "BerryDriverBootstrap", "BerryMCP", "BerryMCPServer", "BerryStore",
-                .product(name: "GRDB", package: "GRDB.swift"),
+                "BerryAppGroup", "BerryMCPTransport",
                 .product(name: "MCP", package: "swift-sdk"),
             ],
-            path: "MCP/Sources"
+            path: "MCP/Sources",
+            linkerSettings: [
+                .unsafeFlags([
+                    "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
+                    "-Xlinker", helperInfoPlist,
+                ]),
+            ]
         ),
         // BerryApp has no other consumer to exercise its launch-time
         // scheduling logic (UpdaterAutoStart) against — Sparkle itself can't
@@ -382,49 +571,66 @@ let package = Package(
         // Packages/*/Tests directory.
         .testTarget(
             name: "BerryAppTests",
-            dependencies: ["BerryApp", "BerryDriverBootstrap", "BerryUI", "BerryCore"],
+            dependencies: ["TestBrokenPipeGuard", "BerryApp", "BerryDriverBootstrap", "BerryUI", "BerryCore"],
             path: "App/Tests"
         ),
 
         // MARK: Tests
+        // A SIGPIPE handler that every test bundle links. Each test target
+        // lists it first in its dependencies; TestProcessBrokenPipeTests
+        // fails when one does not. BrokenPipeGuard.c says why.
+        .target(name: "TestBrokenPipeGuard", path: "Tests/broken-pipe-guard"),
         .target(
             name: "BerryDriverTestKit",
-            dependencies: ["BerryDriverKit"],
+            dependencies: [
+                "BerryDriverKit",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "NIOTLS", package: "swift-nio"),
+                // LoopbackSSHServer, the in-process SSH server of the tunnel tests.
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "Crypto", package: "swift-crypto"),
+            ],
             path: "Packages/BerryDriverTestKit/Sources"
         ),
         .testTarget(
             name: "BerryCredentialsTests",
-            dependencies: ["BerryCredentials"],
+            dependencies: ["TestBrokenPipeGuard", "BerryCredentials"],
             path: "Packages/BerryCredentials/Tests"
         ),
         .testTarget(
             name: "BerryDriverKitTests",
-            dependencies: ["BerryDriverKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverKit", "BerryDriverTestKit"],
             path: "Packages/BerryDriverKit/Tests"
         ),
         .testTarget(
             name: "BerryDataSourceKitTests",
-            dependencies: ["BerryDataSourceKit", "BerryDriverKit"],
+            // BerryCore: the tests hold each classification to what the
+            // protection policy asks for it.
+            dependencies: ["TestBrokenPipeGuard", "BerryDataSourceKit", "BerryDriverKit", "BerryCore"],
             path: "Packages/BerryDataSourceKit/Tests/BerryDataSourceKitTests"
         ),
         .testTarget(
             name: "BerryKeyValueKitTests",
-            dependencies: ["BerryKeyValueKit", "BerryDriverKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryKeyValueKit", "BerryDriverKit", "BerryCore"],
             path: "Packages/BerryKeyValueKit/Tests"
         ),
         .testTarget(
             name: "BerryDriverSQLiteTests",
-            dependencies: ["BerryDriverSQLite", "BerryDriverKit", "BerryDriverTestKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverSQLite", "BerryDriverKit", "BerryDriverTestKit"],
             path: "Packages/BerryDriverSQLite/Tests"
         ),
         .testTarget(
             name: "BerryDriverLibSQLTests",
-            dependencies: ["BerryDriverLibSQL", "BerryDriverKit", "BerryDriverTestKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverLibSQL", "BerryDriverKit", "BerryDriverTestKit"],
             path: "Packages/BerryDriverLibSQL/Tests"
         ),
         .testTarget(
             name: "BerryDriverPostgresTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDriverPostgres", "BerryDriverKit", "BerryDriverTestKit",
                 .product(name: "PostgresNIO", package: "postgres-nio"),
             ],
@@ -432,7 +638,10 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryDriverSQLServerTests",
-            dependencies: ["BerryDriverSQLServer", "BerryDriverKit", "BerryDriverTestKit"],
+            // SQLServerProbe: built for the lost connection tests, which run it.
+            dependencies: [
+                "TestBrokenPipeGuard", "BerryDriverSQLServer", "BerryDriverKit", "BerryDriverTestKit", "SQLServerProbe",
+            ],
             path: "Packages/BerryDriverSQLServer/Tests",
             cSettings: [.unsafeFlags([
                 "-I/opt/homebrew/opt/freetds/include",
@@ -453,6 +662,7 @@ let package = Package(
         .testTarget(
             name: "BerryDriverMySQLTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDriverMySQL", "BerryDriverKit", "BerryDriverTestKit",
                 .product(name: "MySQLNIO", package: "mysql-nio"),
             ],
@@ -461,6 +671,7 @@ let package = Package(
         .testTarget(
             name: "BerryDriverQdrantTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDriverQdrant", "BerryDataSourceKit", "BerryDriverKit", "BerryDriverTestKit",
             ],
             path: "Packages/BerryDriverQdrant/Tests"
@@ -468,34 +679,58 @@ let package = Package(
         .testTarget(
             name: "BerryDriverElasticsearchTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDriverElasticsearch", "BerryDataSourceKit", "BerryDriverKit", "BerryDriverTestKit",
             ],
             path: "Packages/BerryDriverElasticsearch/Tests"
         ),
         .testTarget(
             name: "BerryDriverDynamoDBTests",
-            dependencies: ["BerryDriverDynamoDB", "BerryDriverKit", "BerryDriverTestKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverDynamoDB", "BerryDriverKit", "BerryDriverTestKit"],
             path: "Packages/BerryDriverDynamoDB/Tests"
         ),
         .testTarget(
             name: "BerryDriverRedisTests",
-            dependencies: ["BerryDriverRedis", "BerryKeyValueKit", "BerryDriverKit", "BerryDriverTestKit"],
+            dependencies: [
+                "TestBrokenPipeGuard",
+                "BerryDriverRedis", "BerryKeyValueKit", "BerryDriverKit", "BerryDriverTestKit",
+                .product(name: "Valkey", package: "valkey-swift"),
+            ],
             path: "Packages/BerryDriverRedis/Tests"
         ),
         .testTarget(
             name: "BerryDriverMongoTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDriverMongo", "BerryDataSourceKit", "BerryDriverKit", "BerryDriverTestKit",
             ],
             path: "Packages/BerryDriverMongo/Tests"
         ),
         .testTarget(
+            name: "BerrySSHSupervisorTests",
+            // The executable is a dependency so that `swift test` builds
+            // the binary the lifecycle tests run.
+            dependencies: ["TestBrokenPipeGuard", "BerrySSHSupervisorCore", "BerrySSHSupervisor"],
+            path: "Packages/BerrySSHSupervisor/Tests"
+        ),
+        .testTarget(
             name: "BerryTunnelTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryTunnel", "BerryDriverKit", "BerryDriverTestKit",
+                // Built for the suites that run the system SSH engine.
+                "BerrySSHSupervisor",
                 "BerryDriverPostgres",
+                .product(name: "NIOEmbedded", package: "swift-nio"),
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "_CryptoExtras", package: "swift-crypto"),
             ],
-            path: "Packages/BerryTunnel/Tests"
+            path: "Packages/BerryTunnel/Tests",
+            // Private keys written by ssh-keygen, read from the source tree
+            // through #filePath. Not a resource: make_app.sh copies every
+            // resource bundle in the build directory into the app, and test
+            // keys must never ship.
+            exclude: ["Fixtures"]
         ),
         .testTarget(
             name: "BerryCoreTests",
@@ -503,15 +738,33 @@ let package = Package(
             // in-process database.
             // BerryDriverPostgres, BerryDriverMySQL, BerryDriverTestKit: tests read the statement bound of a
             // metadata connection from a real server.
+            // BerryTunnel: a session's client tool invocation is checked
+            // against a real SSH tunnel, opened through BerryDriverTestKit's
+            // LoopbackSSHServer, so it needs no docker bastion.
+            // BerryDriverRedis: TLS through a real SSH tunnel is checked for
+            // the key-value driver too.
+            // BerryDriverSQLServer: the SQL Server session smoke test opens a
+            // BerryCore session on a real server. A dependency of this target
+            // rather than a new test target, so CI builds no extra target.
+            // BerryDriverDynamoDB: PartiQLDialect is the one dialect without
+            // a LIMIT clause, which decides how QueryService bounds a read.
+            // BerryDriverLibSQL: a table's design is altered on a real sqld.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
-                "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverTestKit",
+                "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
+                "BerryDriverSQLServer", "BerryDriverDynamoDB", "BerryDriverLibSQL",
             ],
-            path: "Packages/BerryCore/Tests"
+            path: "Packages/BerryCore/Tests",
+            // Plans recorded from PostgreSQL, read from the source tree
+            // through #filePath. Not a resource: make_app.sh copies every
+            // resource bundle in the build directory into the app.
+            exclude: ["Plans/Fixtures"]
         ),
         .testTarget(
             name: "BerryStoreTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryStore", "BerryDriverKit",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
@@ -519,8 +772,13 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryLicenseTests",
-            dependencies: ["BerryLicense"],
-            path: "Packages/BerryLicense/Tests"
+            dependencies: ["TestBrokenPipeGuard", "BerryLicense"],
+            path: "Packages/BerryLicense/Tests",
+            // StoreKit configuration for trying purchases in Xcode. It is
+            // not a test resource: `SKTestSession(contentsOf:)` aborts in
+            // `-[SKTestSession bundleID]` inside a SwiftPM xctest bundle,
+            // which has no host app (observed with Swift 6.4 on macOS 27.2).
+            exclude: ["Resources/Credit.storekit"]
         ),
         .testTarget(
             name: "BerryGraphTests",
@@ -529,13 +787,21 @@ let package = Package(
  // BerryDriverSQLite: the Query Analyzer plans EXPLAIN output
             // against an in-process SQLite database — deterministic, no Docker.
             // GRDB: the reader tests record the statements the store runs.
+            // BerryDriverSQLServer: the plan harvester runs on a real SQL
+            // Server session.
             dependencies: [
-                "BerryGraph", "BerryDriverKit", "BerryStore", "BerryCore",
+                "TestBrokenPipeGuard",
+                "BerryGraph", "BerryDriverKit", "BerryStore", "BerryCore", "BerryDiagram",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverSQLite",
-                "BerryDriverTestKit",
+                "BerryDriverTestKit", "BerryDriverSQLServer",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Packages/BerryGraph/Tests"
+        ),
+        .testTarget(
+            name: "BerryDiagramTests",
+            dependencies: ["TestBrokenPipeGuard", "BerryDiagram", "BerryDriverKit"],
+            path: "Packages/BerryDiagram/Tests"
         ),
         .testTarget(
             name: "BerryUITests",
@@ -550,21 +816,45 @@ let package = Package(
             // conformance suite here too, same pattern as Mongo/Qdrant above.
             // BerryLicense: the schema embedding consent rule takes a licence
             // status.
+            // BerryDriverPostgres: Save for Replay runs through the
+            // workspace on a real PostgreSQL server.
+            // BerryDriverDynamoDB: a table tab and an editor result load
+            // more rows after the row limit, the dialect without a LIMIT
+            // clause being DynamoDB's.
+            // BerryDriverMySQL, BerryDriverSQLServer: what the sidebar, the table
+            // tabs and the designers do after a USE in the editor.
+            // BerryDriverLibSQL: a diagram read from a real server.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryUI", "BerryCore", "BerryCredentials", "BerryStore", "BerryGraph", "BerryAI", "BerryLicense",
-                "BerryDriverKit", "BerryDriverSQLite", "BerryDriverPostgres", "BerryDriverMySQL",
-                "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
-                "BerryKeyValueKit", "BerryDriverRedis",
+                "BerryDriverKit", "BerryDriverSQLite", "BerryAppGroup",
+                "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverElasticsearch",
+                "BerryDriverTestKit",
+                "BerryKeyValueKit", "BerryDriverRedis", "BerryDriverPostgres", "BerryDriverDynamoDB",
+                "BerryDriverMySQL", "BerryDriverSQLServer", "BerryDriverLibSQL",
             ],
-            path: "Packages/BerryUI/Tests"
+            path: "Packages/BerryUI/Tests",
+            // Fixtures/Mermaid: the diagram sources `MermaidCorpusTests`
+            // draws, each with the outcome it expects.
+            resources: [.copy("Fixtures")],
+            // The tests that tell the two builds apart branch on APP_STORE
+            // the same way BerryUI does.
+            swiftSettings: appStoreSettings
         ),
         .testTarget(
             name: "BerryAITests",
             // BerryDriverSQLite: the tool executor runs SQL against a real
             // in-process database through QueryService. BerryStore/BerryGraph:
             // the graph_query tool reads a persisted DSG.
+            // BerryDriverPostgres, BerryDriverMySQL, BerryDriverTestKit: only
+            // these engines run the statement an EXPLAIN analyzes, so the
+            // explain tool is checked with their dialects and servers.
+            // BerryDriverSQLServer: its dialect asks for a plan in several
+            // batches.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryAI", "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
+                "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverSQLServer", "BerryDriverTestKit",
                 "BerryStore", "BerryGraph",
             ],
             path: "Packages/BerryAI/Tests"
@@ -574,19 +864,49 @@ let package = Package(
             // GRDB: a test breaks a store's tables to make every read fail.
             // BerryDriverKit: a scripted read-only connection serves live reads.
             dependencies: [
-                "BerryMCPServer", "BerryMCP", "BerryCredentials", "BerryStore", "BerryGraph", "BerryDriverKit",
+                "TestBrokenPipeGuard",
+                "BerryMCPServer", "BerryMCP", "BerryCredentials", "BerryStore", "BerryGraph", "BerryDiagram", "BerryDriverKit",
                 .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Packages/BerryMCPServer/Tests"
         ),
         .testTarget(
+            name: "BerryAppGroupTests",
+            dependencies: ["TestBrokenPipeGuard", "BerryAppGroup"],
+            path: "Packages/BerryAppGroup/Tests"
+        ),
+        .testTarget(
+            name: "BerryMCPTransportTests",
+            dependencies: [
+                "TestBrokenPipeGuard",
+                "BerryMCPTransport",
+                .product(name: "MCP", package: "swift-sdk"),
+            ],
+            path: "Packages/BerryMCPTransport/Tests"
+        ),
+        .testTarget(
+            name: "BerryMCPRelayTests",
+            // BerryCredentials: key stores that never touch the login Keychain.
+            dependencies: [
+                "TestBrokenPipeGuard",
+                "BerryMCPRelay", "BerryMCPServer", "BerryMCP", "BerryCredentials", "BerryStore",
+            ],
+            path: "Packages/BerryMCPRelay/Tests"
+        ),
+        .testTarget(
             name: "BerryMCPTests",
             // GRDB: a test breaks a store's tables to make every read fail.
             // BerryDriverDynamoDB: the live suite drives the real DynamoDB
             // driver through the helper's services.
+            // BerryCore: a test reads the registry of the app's own server
+            // sessions, which the SQL factory writes to.
+            // BerryTunnel: a test makes the error of a missing SSH password.
             dependencies: [
-                "BerryMCP", "BerryCredentials", "BerryDriverKit", "BerryGraph", "BerryStore", "BerryDriverSQLite",
+                "TestBrokenPipeGuard",
+                "BerryMCP", "BerryCore", "BerryCredentials", "BerryDriverKit", "BerryGraph", "BerryStore",
+                "BerryTunnel",
+                "BerryDriverSQLite",
                 "BerryDriverTestKit", "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverDynamoDB",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
@@ -594,29 +914,33 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryDBMCPTests",
-            // BerryStore/GRDB: the stdio tests write the store files the
-            // helper subprocess reads. BerryMCP: `HelperArguments` returns
-            // its `MCPProjectReference`.
+            // The stdio tests run the built helper against a relay served in
+            // the test process: BerryMCPRelay serves it, BerryStore and
+            // BerryMCP write the store it reads, and BerryCredentials gives
+            // it key stores that never touch the login Keychain.
             dependencies: [
-                "BerryDBMCP", "BerryDriverBootstrap", "BerryMCP", "BerryStore",
-                .product(name: "GRDB", package: "GRDB.swift"),
+                "TestBrokenPipeGuard",
+                "BerryDBMCP", "BerryAppGroup", "BerryCredentials", "BerryMCP", "BerryMCPRelay", "BerryStore",
             ],
             path: "MCP/Tests"
         ),
 
- // MARK: Performance benchmarks (M7) — opt-in
-        // via `make bench` (BERRYDB_BENCH=1 + Docker matrix); skipped otherwise.
+        // MARK: Performance benchmarks
+        // Opt-in via `make bench` (BERRYDB_BENCH=1 + Docker matrix); skipped
+        // otherwise.
         .testTarget(
             name: "BerryBenchmarks",
             // GRDB: the schema graph scale suite writes a store in an earlier
             // schema version and runs the store's migrator on it.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryCore", "BerryDriverKit", "BerryDriverTestKit",
                 "BerryDriverPostgres", "BerryDriverMySQL",
-                "BerryStore", "BerryGraph", "BerryMCP",
+                "BerryStore", "BerryGraph", "BerryMCP", "BerryDiagram",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Benchmarks"
         ),
     ]
 )
+

@@ -1,30 +1,77 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import SwiftUI
 
+/// Names a tab in a window of its own together with its workspace, since
+/// several windows can each have detached tabs.
 public struct DetachedTabTarget: Codable, Hashable, Sendable {
     let workspaceID: UUID
     let tabID: String
 }
 
+extension WorkspaceViewModel {
+    static func workspace(for target: DetachedTabTarget) -> WorkspaceViewModel? {
+        openWorkspaces.allObjects.first { $0.workspaceID == target.workspaceID }
+    }
+
+    /// Names a tab that is in a window of its own for that window.
+    func detachedTarget(_ tabID: String) -> DetachedTabTarget {
+        DetachedTabTarget(workspaceID: workspaceID, tabID: tabID)
+    }
+
+    func showDetachedTabs(with openWindow: OpenWindowAction) {
+        showDetachedTab = { [weak self] tabID in
+            guard let self else { return }
+            openWindow(id: "detached-tab", value: self.detachedTarget(tabID))
+        }
+    }
+}
+
 /// One tab moved into its own independent window (D1). The content
 /// is backed by the SAME document/session as the main window — it's the tab
-/// relocated, not a copy. Closing the window closes the tab.
+/// relocated, not a copy. Closing the window closes the tab, after the same
+/// question about unsaved work.
 public struct DetachedTabWindow: View {
+    /// The smallest content of the window. Every tab has to fit it.
+    static let minimumSize = CGSize(width: 640, height: 420)
+
     public let target: DetachedTabTarget?
+    /// Holds on to the workspace, whose main window can close first.
     @State private var owner: WorkspaceViewModel?
+    @Environment(\.openWindow) private var openWindow
 
     public init(target: DetachedTabTarget?) {
         self.target = target
     }
 
+    private var tabID: String { target?.tabID ?? "" }
+
     public var body: some View {
         if let target, let viewModel = owner ?? WorkspaceViewModel.workspace(for: target),
            let tab = viewModel.tab(for: target.tabID) {
             content(tab, viewModel: viewModel)
+                .tunnelBanner(viewModel.tunnelWatch)
+                .environment(viewModel)
+                .connectionWaitBanner(viewModel.session)
+                .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
+                .safeAreaInset(edge: .top, spacing: 0) { ConnectionStrip(name: viewModel.connectionTitle) }
+                .environment(\.connectionEnvironment, viewModel.openProtection?.label)
+                .environment(\.isReadOnlyConnection, viewModel.isReadOnlySession)
                 .navigationTitle(tab.title)
-                .frame(minWidth: 640, minHeight: 420)
-                .onAppear { owner = viewModel }
+                .navigationSubtitle(viewModel.protectionSubtitle)
+                .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
+                .background(WindowCloseObserver(
+                    mayClose: { window, close in
+                        viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs, window: window, then: close)
+                    },
+                    onOpen: { viewModel.detachedWindows.add($0, of: target.tabID) }
+                ))
+                // The one of the main window may be gone with it.
+                .onAppear {
+                    owner = viewModel
+                    if viewModel.isClosed { viewModel.showDetachedTabs(with: openWindow) }
+                }
                 .onDisappear {
                     viewModel.closeDetachedTab(target.tabID)
                 }
@@ -44,42 +91,41 @@ public struct DetachedTabWindow: View {
             EditorTabView(
                 document: document,
                 session: viewModel.session,
-                isProduction: viewModel.isProductionSession,
                 objects: viewModel.objects,
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
+                planRouter: viewModel.planRouter,
+                confirmReread: { viewModel.confirmingReread(of: .editor(document), then: $0) },
                 onPersist: { viewModel.persistEditor(document) },
+                listedDatabase: viewModel.listedDatabase,
+                onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
                 availableProfiles: viewModel.profiles,
-                onAttachProfile: { profile in Task { await viewModel.connect(profile: profile) } },
-                onSaveQueryReplay: { sql, durationMS in await viewModel.saveQueryReplay(sql: sql, durationMS: durationMS) }
+                onAttachProfile: { profile in
+                    viewModel.confirmingConnect { await viewModel.connect(profile: profile, alreadyBegun: true) }
+                },
+                onSaveQueryReplay: { sql, durationMS, origin, rowLimit, database, note in
+                    await viewModel.saveQueryReplay(
+                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note
+                    )
+                },
+                onVisualize: { result in viewModel.open(from: tabID) { viewModel.openChart(of: result, in: document) } },
+                planLibrary: viewModel.planLibrary
             )
         case .table(let state):
             TableTabView(
                 state: state,
                 session: viewModel.session,
-                isProduction: viewModel.isProductionSession,
-                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value) }
+                onOpenReference: { fk, value in
+                    viewModel.open(from: tabID) { viewModel.jumpToReference(fk, value: value, from: state.object) }
+                },
+                references: { viewModel.referenceSource(of: $0, in: state.object) },
+                confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
+                onOpenDiagram: { viewModel.open(from: tabID) { viewModel.openDiagram(of: state.object) } },
+                reviewsWithShortcut: true
             )
-        case .alterTable(let original):
-            TableDesignerSheet(
-                preview: { edited in
-                    viewModel.alterStatements(original: original, edited: edited)
-                },
-                onApply: { edited in
-                    await viewModel.applyAlteration(original: original, edited: edited)
-                },
-                onClose: {
-                    viewModel.closeDetachedTab("alter:\(original.database ?? "").\(original.name)")
-                },
-                editingExisting: original,
-                alterWarnings: { edited in
-                    viewModel.alterWarnings(original: original, edited: edited)
-                },
-                migrationPreview: { edited in
-                    await viewModel.migrationPreview(editing: edited)
-                },
-                driver: viewModel.session?.config.driver ?? .sqlite
-            )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session)
+        case .alterTable(let draft):
+            AlterTableTabView(viewModel: viewModel, draft: draft, onClose: { viewModel.closeDetachedTab(tab.id) })
         case .tool:
             // Tools are singleton tabs tied to the main window's chrome.
             ContentUnavailableView(
@@ -90,35 +136,96 @@ public struct DetachedTabWindow: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
-                onWrite: { change in await viewModel.applyDataSourceWrite(change) }
+                onWrite: { changes, prompter in await viewModel.applyCollectionWrites(changes, presenter: prompter) },
+                onFindSimilar: { point, vector, name in
+                    viewModel.open(from: tabID) { viewModel.findSimilar(to: point, by: vector, in: name) }
+                },
+                onOpenQuery: { text in
+                    viewModel.open(from: tabID) { viewModel.newQueryTab(text: text, title: state.ref.name) }
+                }
             )
         case .mongoShell(let state):
             MongoShellTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) }
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
         case .qdrantQuery(let state):
             QdrantQueryTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) }
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
+                onFindSimilar: { point, vector, name in
+                    viewModel.open(from: tabID) { viewModel.findSimilar(to: point, by: vector, in: name) }
+                }
             )
         case .elasticsearchQuery(let state):
             ElasticsearchQueryTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) }
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
+        case .dynamoDBQuery(let state):
+            DynamoDBQueryTabView(state: state, session: viewModel.session, tables: viewModel.itemTables)
+                .id(ObjectIdentifier(state))
+        case .diagram(let state):
+            WorkspaceDiagramTab(viewModel: viewModel, state: state)
+        case .object(let state):
+            WorkspaceObjectTab(viewModel: viewModel, state: state)
+        case .chart(let state):
+            ChartTabView(state: state)
         case .mermaidDiagram(let state):
-            MermaidTabView(source: state.source)
+            MermaidTabView(source: state.source, title: state.title)
+        }
+    }
+}
+
+/// The windows of the tabs that have one of their own.
+@MainActor
+final class DetachedWindows {
+    private struct Entry {
+        weak var window: NSWindow?
+    }
+
+    private var windows: [String: Entry] = [:]
+    /// The tab in whose window another one is to open, by the other's ID.
+    private var hosts: [String: String] = [:]
+
+    func open(_ tabID: String, beside host: String) { hosts[tabID] = host }
+
+    /// Called when the window of a tab is there. It joins the window it was
+    /// opened from as one of its tabs.
+    func add(_ window: NSWindow, of tabID: String) {
+        windows = windows.filter { $0.value.window != nil }
+        windows[tabID] = Entry(window: window)
+        guard let host = hosts.removeValue(forKey: tabID).flatMap({ windows[$0]?.window }), host !== window else { return }
+        host.addTabbedWindow(window, ordered: .above)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func window(of tabID: String) -> NSWindow? { windows[tabID]?.window }
+}
+
+/// Names the connection of a window that has no sidebar, once the connection
+/// has a label or is read-only.
+struct ConnectionStrip: View {
+    let name: String
+    @Environment(\.connectionEnvironment) private var label
+    @Environment(\.isReadOnlyConnection) private var isReadOnly
+
+    var body: some View {
+        if label != nil || isReadOnly {
+            HStack(spacing: 6) {
+                Text(verbatim: name).font(.caption).lineLimit(1).truncationMode(.middle).help(name)
+                WindowEnvironmentBadge()
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(.bar)
         }
     }
 }

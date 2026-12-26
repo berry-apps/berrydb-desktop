@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryGraph
 import BerryStore
 import Foundation
@@ -80,6 +81,91 @@ struct GraphToolExecutorTests {
 
     private func call(_ args: [String: String]) -> AIToolCall {
         AIToolCall(id: "c", name: "graph_query", args: args)
+    }
+
+    @Test func rulesAreThoseOfTheStore() async throws {
+        let store = try BerryStore(path: ":memory:")
+        _ = try store.applySchemaListing(
+            profileID: profile, objects: [table("orders", in: "shop"), table("items", in: "shop")], relations: [],
+            now: Date(timeIntervalSince1970: 1000)
+        )
+        let detail = SchemaDetailWrite(
+            database: "shop", name: "orders", kind: "table", fingerprint: nil, definitionHash: "h",
+            definition: #"{"columns":[],"indexes":[]}"#, columnText: "", indexText: ""
+        )
+        _ = try store.applySchemaDetails(profileID: profile, details: [detail], now: Date(), changeID: nil)
+        let json = #"{"columns":[],"constraints":[{"definition":"total > 0","kind":"check"}],"foreign_keys":[],"indexes":[]}"#
+        let rules = SchemaRulesRecord(database: "shop", name: "orders", kind: "table", rules: json)
+        try store.applySchemaRules(profileID: profile, rules: [rules], scope: nil)
+        let executor = GraphToolExecutor(reader: GraphReader(store: store), profileID: profile)
+        let read = await executor.execute(call(["op": "rules", "table": "orders"]))
+        #expect(read.resultJSON == #"[{"rules":\#(json),"rules_pending":false,"table":"shop.orders"}]"#)
+        let pending = await executor.execute(call(["op": "rules", "table": "shop.items"]))
+        #expect(pending.resultJSON == #"[{"rules_pending":true,"table":"shop.items"}]"#)
+        let missing = decode(await executor.execute(call(["op": "rules", "table": "nothing"])))
+        #expect(missing["error"] != nil)
+    }
+
+    /// The server did not give the actions of this key, which the Graph
+    /// Explorer says too.
+    @Test func whatTheServerDidNotGiveOfAKeyIsNamed() async throws {
+        let store = try BerryStore(path: ":memory:")
+        _ = try store.applySchemaListing(
+            profileID: profile, objects: [table("orders", in: "shop")], relations: [], now: Date(timeIntervalSince1970: 1000)
+        )
+        let detail = SchemaDetailWrite(
+            database: "shop", name: "orders", kind: "table", fingerprint: nil, definitionHash: "h",
+            definition: #"{"columns":[],"indexes":[]}"#, columnText: "", indexText: ""
+        )
+        _ = try store.applySchemaDetails(profileID: profile, details: [detail], now: Date(), changeID: nil)
+        let json = #"{"columns":[],"constraints":[],"foreign_keys":[{"columns":["a"],"referenced_columns":["id"],"referenced_table":"p"}],"indexes":[]}"#
+        let record = SchemaRulesRecord(database: "shop", name: "orders", kind: "table", rules: json)
+        try store.applySchemaRules(profileID: profile, rules: [record], scope: nil)
+        let executor = GraphToolExecutor(reader: GraphReader(store: store), profileID: profile)
+        let read = try #require(await executor.execute(call(["op": "rules", "table": "orders"])).resultJSON)
+        #expect(read.contains(#""unknown":["on_delete","on_update"]"#), "\(read)")
+    }
+
+    /// A conversation that left values out leaves them out of the rules too.
+    @Test func rulesGiveNoValueWhereTheyAreLeftOut() async throws {
+        let store = try BerryStore(path: ":memory:")
+        _ = try store.applySchemaListing(
+            profileID: profile, objects: [table("orders", in: "shop")], relations: [], now: Date(timeIntervalSince1970: 1000)
+        )
+        let detail = SchemaDetailWrite(
+            database: "shop", name: "orders", kind: "table", fingerprint: nil, definitionHash: "h",
+            definition: #"{"columns":[],"indexes":[]}"#, columnText: "", indexText: ""
+        )
+        _ = try store.applySchemaDetails(profileID: profile, details: [detail], now: Date(), changeID: nil)
+        var rules = TableRules(viewText: "SELECT 'secretq'")
+        rules.constraints = [.init(name: "vip", kind: .check, definition: "note <> 'secretq'")]
+        rules.columns = [.init(name: "note"), .init(name: "source")]
+        rules.columns[1].comment = "password=hunter2"
+        rules.columns[0].expression = "concat('secretq')"
+        rules.columns[0].comment = "zqann asked for it"
+        rules.indexes = [.init(name: "part", method: nil, isUnique: false, parts: [.init("(note = 'secretq')", isExpression: true)])]
+        rules.indexes.append(.init(name: "zqindex", method: nil, isUnique: false, parts: [.init("note")]))
+        rules.indexes[1].properties = ["COMMENT 'the password is hunter3'"]
+        rules.indexes[0].filter = "note = 'secretq'"
+        rules.indexes[0].properties = ["COMMENT 'secretq'"]
+        let record = SchemaRulesRecord(database: "shop", name: "orders", kind: "table", rules: try rules.json())
+        try store.applySchemaRules(profileID: profile, rules: [record], scope: nil)
+        let executor = GraphToolExecutor(reader: GraphReader(store: store), profileID: profile)
+        let open = try #require(await executor.execute(call(["op": "rules", "table": "orders"])).resultJSON)
+        #expect(open.contains("zqann asked for it"))
+        #expect(!open.contains("hunter") && open.contains("(kept back)"), "\(open)")
+        #expect(open.contains("zqindex"), "\(open)")
+
+        executor.withoutValues = { _ in "'VALUE_1'" }
+        let kept = try #require(await executor.execute(call(["op": "rules", "table": "orders"])).resultJSON)
+        #expect(!kept.contains("secretq") && !kept.contains("zqann") && kept.contains("VALUE_1") && kept.contains("vip"), "\(kept)")
+    }
+
+    /// The tool declares its argument as `table`.
+    @Test func theOtherOperationsTakeTheDeclaredArgument() async throws {
+        let executor = GraphToolExecutor(reader: try seededReader(), profileID: profile)
+        let result = decode(await executor.execute(call(["op": "neighbors", "table": "orders"])))
+        #expect(result["depends_on"] as? [String] == ["customers"])
     }
 
     @Test func blastRadiusListsEverythingThatDependsOnATable() async throws {

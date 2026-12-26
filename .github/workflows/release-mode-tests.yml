@@ -1,0 +1,201 @@
+name: Release-Mode Tests
+
+# The shipped app is built with optimization, while ci.yml builds and tests
+# in debug, so an optimizer miscompile passes every pull request and first
+# shows up in a release. This workflow runs the test suite built in release
+# configuration (`-enable-testing` keeps `@testable import` working), and
+# launches the App Store variant built in release configuration as
+# app-store.yml builds it, where ci.yml launches a debug build.
+#
+# It runs on main once a day and on demand, not in release.yml, whose job
+# stops at 90 minutes, and not on every pull request, where a second full
+# release build would add its time to every run. No required check waits on
+# it; a failed run is the signal. GitHub's documentation for the schedule
+# event
+# (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+# states that scheduled workflows run on the latest commit of the default
+# branch only, that notifications go to the user who last modified the cron
+# syntax in this file, and that in a public repository they are disabled
+# automatically after 60 days without repository activity. The start of
+# every hour is a high-load time, hence the minute below.
+#
+# A pull request that changes this file runs it, so a change to the job is
+# seen working before it lands.
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/release-mode-tests.yml"
+
+# Read-only: the jobs read the repository and the Actions cache.
+permissions:
+  contents: read
+
+# The event name keeps a run started by hand on main from cancelling the
+# scheduled run on main, and the reverse; a newer push to a pull request
+# still cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: "Release-mode tests (${{ matrix.toolchain }})"
+    runs-on: macos-15
+    # A debug build and test took about 12 of ci.yml's 21 minutes. A release
+    # build optimizes each module as a whole and takes longer; the limit
+    # leaves room for that and still stops a hang the watchdog misses.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # runner-default: the toolchain ci.yml and release.yml test with.
+        # xcode-26: the toolchain release.yml and app-store.yml package with,
+        # so the one whose optimizer produces the shipped binary. A failure
+        # on one only tells the toolchain apart from the code.
+        toolchain: [runner-default, xcode-26]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Dependency sources
+        # The same check ci.yml runs, before any brew or swift command.
+        run: scripts/check-dependency-sources.sh
+
+      - name: Install FreeTDS dependency
+        # Same FreeTDS as the release build; see the matching step in
+        # release.yml for why `brew update` comes first.
+        run: |
+          brew update
+          brew install freetds
+          brew list --versions freetds
+
+      - name: Select Xcode 26
+        # Bounded to major 26 as in release.yml.
+        if: matrix.toolchain == 'xcode-26'
+        run: |
+          set -eu
+          SELECTED=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$SELECTED" ] || { echo "no Xcode 26 on this image" >&2; exit 1; }
+          sudo xcode-select -s "$SELECTED"
+          echo "selected $SELECTED"
+          xcodebuild -version
+
+      - name: Check Swift toolchain
+        run: swift --version
+
+      - name: Setup CI Keychain
+        # The same keychain ci.yml sets up for the suite.
+        run: |
+          security create-keychain -p "" ci.keychain 2>/dev/null || true
+          security set-keychain-settings -lut 21600 ci.keychain
+          security unlock-keychain -p "" ci.keychain
+          security list-keychains -d user -s ci.keychain $(security list-keychains -d user | tr -d '"' | tr '\n' ' ')
+
+      - name: Check the package pins
+        # The tests compile only the revisions Package.resolved pins. The
+        # script's header says why it stands in for --force-resolved-versions.
+        run: scripts/check-resolved-pins.sh
+
+      - name: Build the tests in release configuration
+        # A step of its own: an optimized build can compile one module for
+        # minutes without printing a line, which the test step's watchdog
+        # would report as a hang. The options match the test step's, so that
+        # step builds nothing.
+        run: swift build --build-tests -c release -Xswiftc -enable-testing
+
+      - name: Run the test suite in release configuration
+        # The script's header says why the tests run in several
+        # processes, and how a hang is sampled and fails the step instead of
+        # ending silently at the job timeout.
+        shell: bash
+        env:
+          TEST_CRASH_REPORTS_COPY: crash-reports
+        run: scripts/run-test-suite.sh test-output.log -c release -Xswiftc -enable-testing
+
+      - name: Upload the crash reports of a failed run
+        # The step log prints only the faulting thread of each report; the
+        # whole report has every thread and the loaded images' addresses.
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-reports-${{ matrix.toolchain }}
+          path: crash-reports
+          if-no-files-found: ignore
+          # A public repository's artifacts are downloadable by anyone, and a
+          # crash report holds nothing that outlives the investigation.
+          retention-days: 7
+
+  app-store-launch:
+    name: "Launch the App Store variant built in release configuration"
+    runs-on: macos-15
+    # app-store.yml builds this variant within its 90-minute job, notarytool
+    # aside; the PostgreSQL tools come from the cache ci.yml fills.
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Dependency sources
+        run: scripts/check-dependency-sources.sh
+
+      - name: Install FreeTDS dependency
+        run: |
+          brew update
+          brew install freetds
+          brew list --versions freetds
+
+      - name: "Install lz4 and zstd for the PostgreSQL tools"
+        run: brew install lz4 zstd
+
+      - name: "Resolve the PostgreSQL tools build inputs"
+        # The same inputs and cache key as ci.yml, so this job restores the
+        # prefix ci.yml saved on main instead of building PostgreSQL again.
+        id: pg_inputs
+        run: echo "hash=$(scripts/build-pg-tools.sh --inputs | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: "Cache the PostgreSQL client tools"
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build-pg-tools
+          key: pg-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/postgresql-version.txt', 'scripts/build-pg-tools.sh') }}-${{ steps.pg_inputs.outputs.hash }}
+
+      - name: "Build the PostgreSQL client tools"
+        run: scripts/build-pg-tools.sh
+
+      - name: Select Xcode 26
+        # The toolchain app-store.yml packages with.
+        run: |
+          set -eu
+          SELECTED=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$SELECTED" ] || { echo "no Xcode 26 on this image" >&2; exit 1; }
+          sudo xcode-select -s "$SELECTED"
+          echo "selected $SELECTED"
+          xcodebuild -version
+          swift --version
+
+      - name: Build the App Store variant in release configuration
+        # The commands deploy/app-store.sh runs before signing, in its own
+        # scratch path for the reason given at ci.yml's App Store step.
+        run: |
+          export BERRYDB_APP_STORE=1 BERRYDB_BUILD_DIR=.build-app-store
+          scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-removed sparkle
+          swift build -c release --scratch-path "$BERRYDB_BUILD_DIR"
+          sh scripts/make_app.sh release
+          sh scripts/check-app-store-bundle.sh dist/BerryDB.app
+
+      - name: Launch the App Store variant
+        # As in ci.yml: the runner has no BerryDB data, so the app starts as
+        # it would on a first install.
+        run: sh scripts/launch-smoke.sh dist/BerryDB.app 30

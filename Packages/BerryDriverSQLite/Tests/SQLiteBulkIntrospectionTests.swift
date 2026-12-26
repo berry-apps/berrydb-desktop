@@ -240,6 +240,7 @@ struct SQLiteBulkIntrospectionTests {
             }
             #expect(pairs(from: "b") == [["a_id", "a", "id"]])
             #expect(pairs(from: "c") == [["x", "d", "p"], ["y", "d", "q"]])
+            #expect(found.filter { $0.source.name == "c" }.map(\.position) == [0, 1])
             #expect(found.count == 3)
             #expect(found.allSatisfy { $0.source.database == nil && $0.target.database == nil })
             #expect(found.allSatisfy { $0.constraintName == nil })
@@ -267,6 +268,15 @@ struct SQLiteBulkIntrospectionTests {
             // column to name, so the pair is left out.
             #expect(pairs(from: "g").isEmpty)
             #expect(pairs(from: "h").isEmpty)
+            // The details of one table resolve the key the same way, and
+            // still list a key that has no column to name.
+            func detailed(_ table: String) async throws -> [[String]] {
+                try await connection.introspector.tableDetail(TableRef(name: table)).foreignKeys
+                    .map { [$0.column, $0.referencedTable, $0.referencedColumn] }
+            }
+            #expect(try await detailed("e") == [["a_id", "a", "id"]])
+            #expect(Set(try await detailed("f")) == [["x", "d", "q"], ["y", "d", "p"]])
+            #expect(try await detailed("g") == [["z", "nowhere", ""]])
         }
     }
 
@@ -333,7 +343,7 @@ struct SQLiteBulkIntrospectionTests {
             #expect(summaries.contains { $0.ref == quoted && $0.kind == .table && $0.fingerprint != nil })
 
             #expect(try await relations(connection).contains(
-                ForeignKeyRelation(source: quoted, column: "parent", target: quoted, referencedColumn: "id")
+                ForeignKeyRelation(source: quoted, column: "parent", target: quoted, referencedColumn: "id", position: 0)
             ))
 
             let details = try await introspector.tableDetails([quoted])

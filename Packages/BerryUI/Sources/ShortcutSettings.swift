@@ -1,5 +1,4 @@
 import AppKit
-import BerryStore
 import SwiftUI
 
 /// Customizable menu shortcuts: every remappable action, its default
@@ -10,13 +9,16 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case format
     case saveSQL
     case toggleComment
+    case goToLine
     case newSQLTab
     case splitEditor
     case history
     case savedQueries
     case refreshSchema
     case aiAssistant
+    case askAboutScreen
     case goToTable
+    case openDiagram
     case commandPalette
 
     public var id: String { rawValue }
@@ -27,13 +29,16 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .format: L("Format")
         case .saveSQL: L("Save SQL")
         case .toggleComment: L("Toggle Comment")
+        case .goToLine: L("Go to Line…")
         case .newSQLTab: L("New SQL Tab")
         case .splitEditor: L("Split Editor")
         case .history: L("History")
         case .savedQueries: L("Saved Queries")
         case .refreshSchema: L("Refresh Schema")
         case .aiAssistant: L("AI Assistant")
+        case .askAboutScreen: L("Ask About This Screen…")
         case .goToTable: L("Go to Table…")
+        case .openDiagram: L("Open Diagram")
         case .commandPalette: L("Command Palette")
         }
     }
@@ -44,13 +49,16 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .format: StoredShortcut(key: "f", modifiers: ["cmd", "ctrl"])
         case .saveSQL: StoredShortcut(key: "s", modifiers: ["cmd"])
         case .toggleComment: StoredShortcut(key: "/", modifiers: ["cmd"])
+        case .goToLine: StoredShortcut(key: "l", modifiers: ["cmd"])
         case .newSQLTab: StoredShortcut(key: "t", modifiers: ["cmd"])
         case .splitEditor: StoredShortcut(key: "\\", modifiers: ["cmd"])
         case .history: StoredShortcut(key: "y", modifiers: ["cmd"])
         case .savedQueries: StoredShortcut(key: "b", modifiers: ["cmd"])
         case .refreshSchema: StoredShortcut(key: "r", modifiers: ["cmd", "shift"])
         case .aiAssistant: StoredShortcut(key: "j", modifiers: ["cmd"])
+        case .askAboutScreen: StoredShortcut(key: "j", modifiers: ["cmd", "shift"])
         case .goToTable: StoredShortcut(key: "p", modifiers: ["cmd"])
+        case .openDiagram: StoredShortcut(key: "d", modifiers: ["cmd", "shift"])
         case .commandPalette: StoredShortcut(key: "k", modifiers: ["cmd"])
         }
     }
@@ -60,6 +68,20 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
 public struct StoredShortcut: Codable, Equatable, Sendable {
     public var key: String
     public var modifiers: [String]
+
+    init(key: String, modifiers: [String]) {
+        self.key = key
+        self.modifiers = modifiers
+    }
+
+    /// The keys of a key press.
+    init(_ event: NSEvent) {
+        let names: [(NSEvent.ModifierFlags, String)] = [(.command, "cmd"), (.shift, "shift"), (.option, "opt"), (.control, "ctrl")]
+        self.init(
+            key: event.charactersIgnoringModifiers?.lowercased() ?? "",
+            modifiers: names.filter { event.modifierFlags.contains($0.0) }.map(\.1)
+        )
+    }
 
     var eventModifiers: EventModifiers {
         var result: EventModifiers = []
@@ -112,6 +134,20 @@ public final class ShortcutStore {
         overrides[action.rawValue] ?? action.defaultShortcut
     }
 
+    /// The combination as SwiftUI takes it. A stored one without a key falls
+    /// back to the default.
+    func keyboardShortcut(for action: ShortcutAction) -> KeyboardShortcut {
+        shortcut(for: action).keyboardShortcut ?? action.defaultShortcut.keyboardShortcut!
+    }
+
+    /// Whether a command that can be given another key has this one.
+    func isTaken(_ shortcut: StoredShortcut) -> Bool {
+        ShortcutAction.allCases.contains {
+            let other = self.shortcut(for: $0)
+            return other.key == shortcut.key && other.eventModifiers == shortcut.eventModifiers
+        }
+    }
+
     public func isCustomized(_ action: ShortcutAction) -> Bool {
         overrides[action.rawValue] != nil
     }
@@ -139,8 +175,6 @@ public struct ShortcutSettingsView: View {
     @AppStorage("berry.shortcutsRev") private var revision = 0
     @State private var recordingAction: ShortcutAction?
     @State private var monitor: Any?
-    @State private var showResetDataConfirm = false
-    @State private var resetDataError: String?
 
     public init() {}
 
@@ -162,6 +196,10 @@ public struct ShortcutSettingsView: View {
                                 .frame(minWidth: 76)
                         }
                         .tint(recordingAction == action ? .orange : nil)
+                        .accessibilityLabel(L("Shortcut of \(action.title)"))
+                        .accessibilityValue(
+                            recordingAction == action ? L("Press keys…") : ShortcutStore.shared.shortcut(for: action).display
+                        )
                         Button {
                             ShortcutStore.shared.reset(action)
                             revision += 0 // @AppStorage already bumped by the store
@@ -170,7 +208,7 @@ public struct ShortcutSettingsView: View {
                         }
                         .buttonStyle(.borderless)
                         .disabled(!ShortcutStore.shared.isCustomized(action))
-                        .help(L("Reset to default"))
+                        .iconName(L("Reset to default"), spoken: L("Reset the shortcut of \(action.title)"))
                     }
                 }
             }
@@ -182,60 +220,12 @@ public struct ShortcutSettingsView: View {
                 Spacer()
                 Button(L("Reset All")) { ShortcutStore.shared.resetAll() }
             }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(L("Local Data")).font(.subheadline).fontWeight(.semibold)
-                HStack(alignment: .top) {
-                    Text(L("Deletes all saved queries, connection profiles, and AI chat history stored on this Mac. BerryDB will quit — reopen it to start fresh."))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button(L("Reset Local Data…"), role: .destructive) { showResetDataConfirm = true }
-                        .controlSize(.small)
-                }
-                if let resetDataError {
-                    Text(resetDataError).font(.caption).foregroundStyle(.red)
-                }
-            }
         }
         .padding(16)
         .frame(width: SettingsPaneLayout.width, height: SettingsPaneLayout.height)
         .onDisappear { stopRecording() }
         // Reading `revision` keeps this view refreshing on store changes.
         .id(revision)
-        .confirmationDialog(
-            L("Reset local data?"),
-            isPresented: $showResetDataConfirm,
-            titleVisibility: .visible
-        ) {
-            Button(L("Reset & Quit"), role: .destructive) { resetLocalData() }
-            Button(L("Cancel"), role: .cancel) {}
-        } message: {
-            Text(L("This permanently deletes all saved queries, connection profiles, and AI chat history on this Mac. This cannot be undone."))
-        }
-    }
-
-    /// Deletes `store.sqlite` (+ WAL sidecar files) and quits — the running
-    /// process's already-open connections keep working against the now-
-    /// unlinked file until they close as part of quitting; a fresh
-    /// `store.sqlite` is created the next time the app launches
-    /// (`BerryStore.open()`). Does not touch `known_hosts`, `license.blob`,
-    /// `backups/`, or Keychain secrets — those are separate concerns.
-    private func resetLocalData() {
-        do {
-            let storeURL = try BerryStore.defaultStoreURL()
-            let fm = FileManager.default
-            for suffix in ["", "-wal", "-shm"] {
-                let path = storeURL.path + suffix
-                if fm.fileExists(atPath: path) {
-                    try fm.removeItem(atPath: path)
-                }
-            }
-            NSApplication.shared.terminate(nil)
-        } catch {
-            resetDataError = error.localizedDescription
-        }
     }
 
     private func startRecording(_ action: ShortcutAction) {
@@ -244,19 +234,11 @@ public struct ShortcutSettingsView: View {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             defer { stopRecording() }
             if event.keyCode == 53 { return nil } // Esc cancels
-            guard let raw = event.charactersIgnoringModifiers?.lowercased(),
-                  let character = raw.first, !character.isWhitespace else { return nil }
-            var modifiers: [String] = []
-            if event.modifierFlags.contains(.command) { modifiers.append("cmd") }
-            if event.modifierFlags.contains(.shift) { modifiers.append("shift") }
-            if event.modifierFlags.contains(.option) { modifiers.append("opt") }
-            if event.modifierFlags.contains(.control) { modifiers.append("ctrl") }
+            var shortcut = StoredShortcut(event)
             // Menu shortcuts need at least one chording modifier.
-            guard !modifiers.isEmpty else { return nil }
-            ShortcutStore.shared.set(
-                StoredShortcut(key: String(character), modifiers: modifiers),
-                for: action
-            )
+            guard let character = shortcut.key.first, !character.isWhitespace, !shortcut.modifiers.isEmpty else { return nil }
+            shortcut.key = String(character)
+            ShortcutStore.shared.set(shortcut, for: action)
             return nil
         }
     }

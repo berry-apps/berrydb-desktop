@@ -119,6 +119,23 @@ struct SchemaSearchToolExecutorTests {
         #expect(matches?.first == "users")
     }
 
+    /// The connection's databases share its vectors, which are made from the
+    /// names alone.
+    @MainActor
+    @Test func tablesOfAnotherDatabaseTakeNoPlaceInTheResult() async throws {
+        let store = makeStore(), profileID = UUID()
+        var vectors = Dictionary(uniqueKeysWithValues: (0..<12).map { ("customers_\($0)", unitVector(0)) })
+        vectors["people"] = unitVector(1)
+        try embed(vectors, profileID: profileID, in: store)
+        let transport = StubTransport()
+        transport.embedReply = unitVector(0)
+        let executor = SchemaSearchToolExecutor(
+            store: store, transport: transport, profileID: { profileID }, candidateNames: { ["people"] }
+        )
+        let outcome = await executor.execute(AIToolCall(id: "c1", name: "search_schema", args: ["query": "customer"]))
+        #expect(try matches(outcome) == ["people"])
+    }
+
     private func unitVector(_ index: Int, sign: Float = 1) -> [Float] {
         var vector = Array(repeating: Float(0), count: BerryStore.schemaObjectEmbeddingDimension)
         vector[index] = sign

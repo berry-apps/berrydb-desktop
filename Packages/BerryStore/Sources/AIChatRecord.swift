@@ -1,10 +1,10 @@
 import Foundation
 import GRDB
 
-/// A locally-owned chat thread — client is the source of truth (Q17,
-/// scoped by dialect + `connectionKey`
-/// (v28) so switching between two connections that share a dialect (e.g. two
-/// Postgres servers) can't surface one connection's history under another's.
+/// A locally-owned chat thread; the client is the source of truth. Scoped by
+/// dialect + `connectionKey` (store migration v28) so switching between two
+/// connections that share a dialect (e.g. two Postgres servers) can't surface
+/// one connection's history under another's.
 public struct AIThreadRecord: Codable, Sendable, Equatable, FetchableRecord, PersistableRecord, Identifiable {
     public var id: UUID
     public var dialect: String
@@ -77,6 +77,11 @@ public struct AIMessageRecord: Codable, Sendable, Equatable, FetchableRecord, Pe
     /// They stay ordinary conversation otherwise: shown in history, editable,
     /// and part of the context of a later cloud turn in the same thread.
     public static let onDeviceMarker = "local:on-device"
+
+    /// `toolCalls` value of an answer whose turn was stopped before it was
+    /// complete, so that the conversation still says so after it was closed.
+    /// The answer is ordinary conversation otherwise.
+    public static let stoppedMarker = "local:stopped"
 
     public init(
         id: UUID = UUID(), threadID: UUID, seq: Int, role: String, content: String,

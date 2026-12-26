@@ -145,10 +145,10 @@ struct DynamoDBConformanceTests {
         defer { Task { await deleteTable(name: table) } }
 
         let config = makeConfig()
-        let client = try DynamoDBHTTPClient(config: config, session: URLSession(configuration: .ephemeral))
+        let client = try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
         for i in 0..<5 {
             _ = try await client.executeStatement(
-                "INSERT INTO \"\(table)\" VALUE {'ID': '\(i)'}", nextToken: nil, limit: nil
+                "INSERT INTO \"\(table)\" VALUE {'ID': '\(i)'}", nextToken: nil, limit: nil, effect: .writes
             )
         }
 
@@ -157,7 +157,7 @@ struct DynamoDBConformanceTests {
         var pages = 0
         repeat {
             let page = try await client.executeStatement(
-                "SELECT * FROM \"\(table)\"", nextToken: nextToken, limit: 2
+                "SELECT * FROM \"\(table)\"", nextToken: nextToken, limit: 2, effect: .reads
             )
             allItems += page.items
             nextToken = page.nextToken
@@ -165,6 +165,43 @@ struct DynamoDBConformanceTests {
         } while nextToken != nil
         #expect(allItems.count == 5)
         #expect(pages >= 3) // 5 items at 2/page -> at least 3 pages
+    }
+
+    /// Every page boundary of a paged read goes through a token the server
+    /// made, with and without items filtered out of the pages, and the pages
+    /// add up to what `execute` reads in one go.
+    @Test(arguments: ["", #" WHERE "n" < 2000"#])
+    func pagedReadsOfALargeTableAddUpToTheWholeResult(filter: String) async throws {
+        let table = "berry_conf_\(UUID().uuidString.prefix(8))"
+        try await createTable(name: table, partitionKey: "ID")
+        defer { Task { await deleteTable(name: table) } }
+        try await fixtures.putNumberedItems(table: table, partitionKey: "ID", count: 5000)
+        let connection = try await makeConnection()
+        defer { Task { await connection.close() } }
+        let sql = "SELECT * FROM \"\(table)\"\(filter)"
+
+        let whole = try await drain(connection.execute(sql))
+        #expect(whole.rows.count == (filter.isEmpty ? 5000 : 2000))
+        #expect(whole.stats?.resume == nil)
+
+        // 700 is no divisor of the page size, so a read also starts in the
+        // middle of a page.
+        var paged: [[BerryValue]] = []
+        var resume: PageCursor?
+        var reads = 0
+        repeat {
+            let page = try await drain(connection.executePage(sql, rowBudget: 700, resume: resume))
+            if reads == 0 {
+                #expect(page.rows.count == 700)
+                #expect(page.stats?.resume != nil)
+            }
+            #expect(page.rows.count <= 700)
+            paged += page.rows
+            resume = page.stats?.resume
+            reads += 1
+        } while resume != nil && reads < 20
+        #expect(resume == nil)
+        #expect(paged == whole.rows)
     }
 
     // MARK: Introspection against a real DescribeTable/ListTables
@@ -189,15 +226,25 @@ struct DynamoDBConformanceTests {
         #expect(ddl.contains("SORT KEY"))
     }
 
- // MARK: Transaction-control no-op
+    // MARK: Transaction statements
 
-    @Test func beginCommitRollbackAreAcceptedAsNoOpsByARealConnection() async throws {
+    /// A write before a refused ROLLBACK stays, which is what the refusal
+    /// tells the user.
+    @Test func transactionStatementsAreRefusedAndUndoNothing() async throws {
+        let table = "berry_conf_\(UUID().uuidString.prefix(8))"
+        try await createTable(name: table, partitionKey: "Artist")
+        defer { Task { await deleteTable(name: table) } }
         let connection = try await makeConnection()
         defer { Task { await connection.close() } }
-        for sql in ["BEGIN", "COMMIT", "ROLLBACK"] {
-            let result = try await drain(connection.execute(sql))
-            #expect(result.stats != nil)
+
+        await #expect(throws: DriverError.self) { try await drain(connection.execute("BEGIN")) }
+        _ = try await drain(connection.execute("INSERT INTO \"\(table)\" (\"Artist\") VALUES ('Acme Band')"))
+        for sql in ["ROLLBACK", "COMMIT"] {
+            await #expect(throws: DriverError.self) { try await drain(connection.execute(sql)) }
         }
+
+        let rows = try await drain(connection.execute("SELECT * FROM \"\(table)\"")).rows
+        #expect(rows == [[.text("Acme Band")]])
     }
 
     // MARK: ping/close
@@ -216,7 +263,7 @@ struct DynamoDBConformanceTests {
     // directly and compare each outcome with the PartiQL statement it replaces.
 
     private func makeClient() throws -> DynamoDBHTTPClient {
-        try DynamoDBHTTPClient(config: makeConfig(), session: URLSession(configuration: .ephemeral))
+        try DynamoDBHTTPClient(config: makeConfig(), session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
     }
 
     /// nil on success; otherwise the DynamoDB exception type (the text before ":").
@@ -224,7 +271,7 @@ struct DynamoDBConformanceTests {
         do {
             try await body()
             return nil
-        } catch DriverError.queryFailed(let message, _) {
+        } catch DriverError.queryFailed(let message, _, _) {
             return String(message.prefix { $0 != ":" })
         } catch {
             return "\(error)"
@@ -266,6 +313,31 @@ struct DynamoDBConformanceTests {
             #expect(native == "ConditionalCheckFailedException")
             // Neither path may have created the item (an UpdateItem upsert would).
             #expect(try await drain(connection.execute("SELECT * FROM \(table)")).rows.isEmpty)
+        }
+    }
+
+    /// Several edited attributes of one item in one statement, one of them a
+    /// reserved word, through either path.
+    @Test func severalAttributesAreUpdatedInOneStatement() async throws {
+        try await withMusicTable { name, table, connection in
+            for artist in ["PartiQL", "Native"] {
+                _ = try await drain(connection.execute(
+                    "INSERT INTO \(table) VALUE {'Artist': '\(artist)', 'SongTitle': 'Hit', 'Awards': 1}"
+                ))
+                let clause = PartiQLDialect().setClause([("Status", .text("live")), ("Awards", .int(2))])
+                let update = "UPDATE \(table) \(clause) WHERE \"Artist\" = '\(artist)' AND \"SongTitle\" = 'Hit'"
+                if artist == "Native" {
+                    try await connection.performNative(try #require(PartiQLNativeTranslation.write(update)))
+                } else {
+                    _ = try await drain(connection.execute(update))
+                }
+                let read = try await drain(connection.execute(
+                    "SELECT * FROM \(table) WHERE \"Artist\" = '\(artist)' AND \"SongTitle\" = 'Hit'"
+                ))
+                let item = Dictionary(uniqueKeysWithValues: zip(read.columns.map(\.name), try #require(read.rows.first)))
+                #expect(item["Status"] == .text("live"), "\(artist)")
+                #expect(item["Awards"] == .int(2), "\(artist)")
+            }
         }
     }
 

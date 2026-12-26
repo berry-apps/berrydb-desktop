@@ -3,79 +3,109 @@ import BerryDriverKit
 import Foundation
 import Observation
 
-/// State of one table tab: streamed rows + staged edits
-/// Edits stay local (ChangeSet + display overlay)
-/// until the user reviews the SQL preview and applies.
+/// State of one table tab: streamed rows + staged edits.
+/// Edits stay local (`GridEditStaging`) until the user commits them in the
+/// sheet that shows their SQL.
 @MainActor
 @Observable
-public final class TableTabState: @preconcurrency Identifiable {
+public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     public let object: SchemaObject
     public let buffer = ResultBuffer()
+    var isRowInspectorOpen = false
 
-    public private(set) var pkColumns: [String] = []
+    public var pkColumns: [String] { staging.pkColumns }
  /// Foreign keys of this table — drives the grid's "jump to
     /// referenced row" action.
     public private(set) var foreignKeys: [ForeignKeyInfo] = []
  /// Full introspected detail, kept for the SQL-export DDL header.
     public private(set) var detail: TableDetail?
     public private(set) var detailLoaded = false
-    public private(set) var changeSet: ChangeSet
-    /// Display overlay for staged edits: row → column index → new value.
-    public private(set) var pendingDisplay: [Int: [Int: BerryValue]] = [:]
-    public private(set) var deletedRowIndexes: Set<Int> = []
- /// Locally staged NEW rows, appended below the buffer rows in the
-    /// grid; values are keyed by column index, NULL until edited.
-    public private(set) var insertedRows: [[BerryValue]] = []
-    public private(set) var isApplying = false
-    public var applyError: String?
+    /// The edits staged on the rows and how they are saved.
+    let staging = GridEditStaging()
 
  /// Server-side sort & filter.
     public private(set) var sortColumn: String?
     public private(set) var sortAscending = true
     public var filterClause: String = ""
+    /// The filter and the sort `buffer` was loaded with. `filterClause`
+    /// follows the text field, which can hold text not submitted yet, and an
+    /// export must cover the rows the grid shows.
+    private(set) var loadedFilter: String?
+    private(set) var loadedSort: (column: String, ascending: Bool)?
 
     public var id: String { object.id }
  /// Editing EXISTING rows requires a discovered primary key (06 safety).
-    public var canEdit: Bool { detailLoaded && changeSet.canEdit }
+    public var canEdit: Bool { detailLoaded && !pkColumns.isEmpty && !isReadOnlyConnection }
     /// Inserting needs no primary key — an INSERT has no row identity to match —
     /// so an empty table is always insertable, enabling quick data entry on
  /// fresh tables (D4b).
     public var canInsert: Bool {
-        detailLoaded && !buffer.columns.isEmpty && (canEdit || buffer.rowCount == 0)
+        detailLoaded && !buffer.columns.isEmpty && !isReadOnlyConnection && (canEdit || buffer.rowCount == 0)
     }
-    /// Count of inserted rows that have actual edited (non-null) values.
-    public var realInsertedRowCount: Int {
-        insertedRows.filter { row in
-            row.contains(where: { !$0.isNull })
-        }.count
-    }
-    public var pendingCount: Int { changeSet.count + realInsertedRowCount }
+
+    private var session: Session?
+    var isReadOnlyConnection: Bool { session?.protection.isReadOnly == true }
 
     public init(object: SchemaObject) {
         self.object = object
-        self.changeSet = ChangeSet(
-            table: TableRef(database: object.database, name: object.name),
-            pkColumns: []
-        )
+        staging.open(ChangeSet(table: object.ref, pkColumns: []), pkColumns: [], buffer: buffer)
+    }
+
+    /// The tab of `state` for a table that has another name now, with the same
+    /// filter and order. `sortColumn` is what the column it is ordered by is
+    /// called now, nil when that is gone.
+    convenience init(following state: TableTabState, as object: SchemaObject, sortColumn: String?) {
+        self.init(object: object)
+        filterClause = state.filterClause
+        self.sortColumn = sortColumn
+        sortAscending = state.sortAscending
     }
 
     // MARK: - Loading
 
+    /// Where the table's columns are read, once `load` was called.
+    private var catalog: SchemaCatalog?
+
     public func load(session: Session, catalog: SchemaCatalog?) {
+        self.catalog = catalog
+        self.session = session
         reload(session: session)
+    }
+
+    private func readDetail(from catalog: SchemaCatalog) {
         Task { [weak self] in
-            guard let self, let catalog else { return }
+            guard let self else { return }
             // Wait for the actual row data before introspecting: driver
             // connections have no pool, so tableDetail's pg_catalog/information_
             // schema round trips would otherwise contend with the SELECT for the
             // same connection and delay rows appearing, even for a tiny table.
             await self.buffer.waitUntilFinished()
-            let ref = TableRef(database: object.database, name: object.name)
-            if let detail = try? await catalog.tableDetail(ref) {
-                self.pkColumns = detail.columns.filter(\.isPrimaryKey).map(\.name)
+            let ref = object.ref
+            let read: Result<TableDetail, any Error>
+            var inputs: (byName: [String: ColumnInput], isComplete: Bool) = ([:], true)
+            do {
+                let detail = try await catalog.tableDetail(ref)
+                inputs = try await catalog.columnInputs(of: detail)
+                read = .success(detail)
+            } catch DriverError.databaseChanged {
+                // The next reload may find the connection back in the
+                // table's database, and then reads the columns too.
+                return
+            } catch DriverError.cancelled {
+                // The wait for the connection was given up, which says
+                // nothing about the table. The next reload reads them.
+                return
+            } catch {
+                read = .failure(error)
+            }
+            // Another reload can have read them first, and edits be staged.
+            guard !self.detailLoaded else { return }
+            if case .success(let detail) = read {
                 self.foreignKeys = detail.foreignKeys
                 self.detail = detail
-                self.changeSet = ChangeSet(table: ref, pkColumns: self.pkColumns)
+                let changeSet = ChangeSet(table: ref, columns: detail.columns)
+                self.staging.open(changeSet, pkColumns: changeSet.pkColumns, inputs: inputs.byName, buffer: self.buffer)
+                if !inputs.isComplete { self.staging.editError = GridEditStaging.unreadTypes }
                 self.detailLoaded = true
             } else {
                 self.detailLoaded = true   // stays read-only (pkColumns empty)
@@ -90,41 +120,63 @@ public final class TableTabState: @preconcurrency Identifiable {
                     ColumnMeta(name: $0.name, declaredType: $0.declaredType)
                 })
             }
-            if self.canInsert, self.buffer.rowCount == 0, self.insertedRows.isEmpty {
-                self.addInsertRow()
+            // A read that found nothing before it stopped says nothing about
+            // the table being empty, and the blank row would hold back
+            // loading more.
+            if self.canInsert, self.buffer.rowCount == 0, self.insertedRows.isEmpty, self.buffer.stats?.resume == nil {
+                self.staging.openWithBlankRow()
             }
         }
     }
 
+    /// Ignored while edits are applied: it would drop those not saved yet, and
+    /// the save reads the rows it touched itself.
     public func reload(session: Session) {
-        discard()
-        buffer.consume(QueryService.selectAll(
-            table: TableRef(database: object.database, name: object.name),
-            on: session,
-            whereClause: filterClause.isEmpty ? nil : filterClause,
-            orderBy: sortColumn.map { ($0, sortAscending) }
-        ))
+        guard !isApplying else { return }
+        loadedFilter = filterClause.isEmpty ? nil : filterClause
+        loadedSort = sortColumn.map { ($0, sortAscending) }
+        readAgain(session: session)
     }
 
- /// Column-header sort. Ignored while edits are pending — a reload
-    /// would silently drop them.
+    /// Reads with the filter and the sort of the rows shown, once `check`
+    /// allows it.
+    private func readAgain(session: Session, check: (@Sendable () async throws -> Void)? = nil) {
+        readOwedOn = nil
+        staging.reset()
+        let run = StatementRun()
+        buffer.consume(QueryService.selectAll(
+            table: object.ref,
+            on: session,
+            whereClause: loadedFilter,
+            orderBy: loadedSort,
+            run: run,
+            check: check
+        ), run: run)
+        if !detailLoaded, let catalog { readDetail(from: catalog) }
+    }
+
+    /// True when the read stopped at its row limit and nothing is staged.
+    public var canLoadMore: Bool {
+        buffer.canLoadMore && !holdsBackLoadingMore
+    }
+
+    /// Adds the next rows below the loaded ones, for the filter and sort
+    /// that produced those.
+    public func loadMore(session: Session) {
+        guard canLoadMore else { return }
+        buffer.loadMore(on: session)
+    }
+
+    /// Column-header sort. Like every read, it drops the staged edits, so a
+    /// person is asked first (`WorkspaceViewModel.confirmingReread`).
     public func sort(by column: String, ascending: Bool, session: Session) {
-        guard pendingCount == 0 else { return }
         sortColumn = column
         sortAscending = ascending
         reload(session: session)
     }
 
- /// Applies the user's WHERE fragment; same guard as sorting.
-    public func applyFilter(session: Session) {
-        guard pendingCount == 0 else { return }
-        reload(session: session)
-    }
-
- /// Retargets the WHERE filter and reloads (FK jump). Skips when edits
-    /// are pending so they are never silently dropped.
+    /// Retargets the WHERE filter and reloads (FK jump).
     public func setFilterAndReload(_ clause: String, session: Session) {
-        guard pendingCount == 0 else { return }
         filterClause = clause
         sortColumn = nil
         reload(session: session)
@@ -139,207 +191,138 @@ public final class TableTabState: @preconcurrency Identifiable {
         }
     }
 
- // MARK: - Staging
-
-    /// Primary-key values of a row, read from the ORIGINAL buffer content —
-    /// never from the overlay, so a staged edit cannot corrupt its own WHERE.
-    private func pkValues(forRow row: Int) -> ChangeSet.RowKey? {
-        guard !pkColumns.isEmpty, row < buffer.rowCount else { return nil }
-        var key: ChangeSet.RowKey = [:]
-        for pkColumn in pkColumns {
-            guard let index = buffer.columns.firstIndex(where: {
-                $0.name.caseInsensitiveCompare(pkColumn) == .orderedSame
-            }) else { return nil }
-            key[pkColumn] = buffer.rows[row][index]
-        }
-        return key
-    }
-
- /// Rows shown by the grid = streamed rows + locally inserted rows.
-    public var totalRowCount: Int { buffer.rowCount + insertedRows.count }
-
-    private func isInsertedRow(_ row: Int) -> Bool {
-        row >= buffer.rowCount
-    }
-
-    public func displayValue(row: Int, column: Int) -> BerryValue? {
-        if isInsertedRow(row) {
-            let insertIndex = row - buffer.rowCount
-            guard insertIndex < insertedRows.count, column < insertedRows[insertIndex].count else {
-                return .null
-            }
-            return insertedRows[insertIndex][column]
-        }
-        return pendingDisplay[row]?[column]
-    }
-
-    public func isRowDeleted(_ row: Int) -> Bool {
-        deletedRowIndexes.contains(row)
-    }
-
- /// Appends a staged new row — all NULL until edited, so column
- /// DEFAULTs apply for anything the user leaves untouched.
-    public func addInsertRow() {
-        guard canInsert, !buffer.columns.isEmpty else { return }
-        insertedRows.append(Array(repeating: .null, count: buffer.columns.count))
-    }
-
-    /// Paste-into-grid: parse clipboard text as TSV (Excel/Numbers/Sheets copy
-    /// a cell range as tab-separated) or CSV (matches BerryDB's own "Copy as
-    /// CSV", ClipboardFormatter.csv) and stage each line as an inserted row,
- /// same mechanism as `addInsertRow`. Reuses CSVParser (already the
-    /// import parser) rather than a new one. Only guards on having columns to
-    /// pad/truncate against — the "is this table insertable right now" check
-    /// (canInsert) is the view layer's job (DataGridView only wires the Paste
-    /// menu item when isEditable), same trust boundary ChangeSet itself uses.
-    public func pasteRows(_ text: String) {
-        guard !buffer.columns.isEmpty else { return }
-        let delimiter: Character = text.contains("\t") ? "\t" : ","
-        let columnCount = buffer.columns.count
-        for record in CSVParser.parse(text, delimiter: delimiter) {
-            var row = record.fields.map { field in
-                field.isEmpty ? BerryValue.null : BerryValue.text(field)
-            }
-            if row.count > columnCount {
-                row = Array(row.prefix(columnCount))
-            } else if row.count < columnCount {
-                row.append(contentsOf: Array(repeating: .null, count: columnCount - row.count))
-            }
-            insertedRows.append(row)
-        }
-    }
-
-    /// Stages a cell edit typed as text; the new value is parsed against the
- /// ORIGINAL value's type so numbers stay numbers.
-    public func stageEdit(row: Int, column: Int, text: String) {
-        guard canInsert, column < buffer.columns.count else { return }
-        if isInsertedRow(row) {
-            let insertIndex = row - buffer.rowCount
-            guard insertIndex < insertedRows.count else { return }
-            insertedRows[insertIndex][column] = Self.parse(text: text, like: .null)
-            return
-        }
-        guard let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
-        let original = buffer.rows[row][column]
-        let newValue = Self.parse(text: text, like: original)
-        guard newValue != original else { return }
-        changeSet.stageUpdate(pk: pk, column: buffer.columns[column].name, value: newValue)
-        pendingDisplay[row, default: [:]][column] = newValue
-    }
-
- /// Explicit NULL — distinct from an empty string.
-    public func stageNull(row: Int, column: Int) {
-        guard canInsert, column < buffer.columns.count else { return }
-        if isInsertedRow(row) {
-            let insertIndex = row - buffer.rowCount
-            guard insertIndex < insertedRows.count else { return }
-            insertedRows[insertIndex][column] = .null
-            return
-        }
-        guard let pk = pkValues(forRow: row) else { return }
-        changeSet.stageUpdate(pk: pk, column: buffer.columns[column].name, value: .null)
-        pendingDisplay[row, default: [:]][column] = .null
-    }
-
-    public func stageDeleteRows(_ rows: [Int]) {
-        guard canInsert else { return }
-        // Inserted rows are removed locally (descending order keeps indexes
-        // stable); real rows stage a DELETE.
-        for row in rows.filter(isInsertedRow).sorted(by: >) {
-            let insertIndex = row - buffer.rowCount
-            if insertIndex < insertedRows.count {
-                insertedRows.remove(at: insertIndex)
-            }
-        }
-        for row in rows where !isInsertedRow(row) {
-            guard let pk = pkValues(forRow: row) else { continue }
-            changeSet.stageDelete(pk: pk)
-            deletedRowIndexes.insert(row)
-            pendingDisplay[row] = nil
-        }
-    }
-
+    /// Reads nothing unless a read was waiting for it, so that the discarded
+    /// edits can be brought back.
     public func discard() {
-        changeSet.clear()
-        pendingDisplay = [:]
-        deletedRowIndexes = []
-        insertedRows = []
-        applyError = nil
+        staging.discard()
+        payOwedRead()
     }
 
-    /// ChangeSet + staged inserts combined — the exact statements previewed
- /// and applied (06). NULL cells are omitted from INSERTs so column
-    /// DEFAULTs take effect.
-    private func combinedChangeSet() -> ChangeSet {
-        var combined = changeSet
-        for rowValues in insertedRows {
-            var values: ChangeSet.RowKey = [:]
-            for (index, value) in rowValues.enumerated() where !value.isNull {
-                guard index < buffer.columns.count else { continue }
-                values[buffer.columns[index].name] = value
-            }
-            if !values.isEmpty {
-                combined.stageInsert(values: values)
-            }
+    // MARK: - Review and save
+
+    /// Edits applied here joined a transaction that was still open then.
+    private var awaitsCommit = false
+
+    /// Reads the table again when a rollback undid edits applied here. Going
+    /// back to a savepoint leaves the transaction open, and with it the edits
+    /// before the savepoint, which the rollback that ends it undoes as well.
+    ///
+    /// During a save it cannot be told yet whether the save was undone too,
+    /// and an extra read does no harm.
+    func transactionRolledBack(session: Session) {
+        guard awaitsCommit || isApplying else { return }
+        staging.forgetLastSave()
+        awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
+        readOnceNothingIsStaged(session: session)
+    }
+
+    /// The session whose rollback or import the rows do not show yet: a read
+    /// discards staged edits, so it waits until they are saved or discarded.
+    private var readOwedOn: Session?
+
+    private func payOwedRead() {
+        if let readOwedOn { readOnceNothingIsStaged(session: readOwedOn) }
+    }
+
+    /// Reads the rows again for a change that was not made in this tab.
+    func readOnceNothingIsStaged(session: Session) {
+        guard pendingCount == 0, !isApplying else {
+            readOwedOn = session
+            return
         }
-        return combined
-    }
-
- /// SQL preview content (06 — always shown before writing).
-    public func previewStatements(session: Session) -> [String] {
-        combinedChangeSet().statements(dialect: session.dialect)
-    }
-
- // MARK: - Apply (06)
-
-    /// Must be called directly from the tap handler, before any `Task` is
-    /// created — this is what makes `isApplying` (and the spinner/disabled
-    /// state it drives, `BufferStatusBar`) flip instantly on tap instead of
-    /// waiting for a `Task`'s turn on a possibly-busy MainActor, which
-    /// otherwise reads as "the Apply button needs multiple clicks." Returns
-    /// false (caller should not proceed) if there's nothing staged or a
-    /// previous apply is still in flight.
-    public func beginApply() -> Bool {
-        guard !combinedChangeSet().isEmpty, !isApplying else { return false }
-        isApplying = true
-        applyError = nil
-        return true
-    }
-
-    /// The async continuation of `beginApply()` — call only after it
-    /// returns true, from inside a `Task`.
-    public func finishApply(session: Session) async {
-        do {
-            try await combinedChangeSet().apply(on: session)
-            reload(session: session)
-        } catch {
-            applyError = error.localizedDescription
+        guard session.dialect.transactions.failedStatementBlocksTransaction else {
+            return readAgain(session: session)
         }
-        isApplying = false
+        guard !isWaitingToRead else { return }
+        isWaitingToRead = true
+        Task { [weak self] in await self?.readAgainWithoutFailing(session: session) }
     }
 
-    // MARK: - Text → BerryValue
+    private var isWaitingToRead = false
 
-    static func parse(text: String, like original: BerryValue) -> BerryValue {
-        switch original {
-        case .int:
-            return Int64(text).map(BerryValue.int) ?? .text(text)
-        case .double:
-            return Double(text).map(BerryValue.double) ?? .text(text)
-        case .decimal:
-            return .decimal(text)
-        case .bool:
-            let lowered = text.lowercased()
-            if ["1", "true", "t", "yes"].contains(lowered) { return .bool(true) }
-            if ["0", "false", "f", "no"].contains(lowered) { return .bool(false) }
-            return .text(text)
-        case .null:
-            // Typing into a NULL cell: numbers stay numeric, rest is text.
-            if let int = Int64(text) { return .int(int) }
-            if let double = Double(text) { return .double(double) }
-            return .text(text)
-        default:
-            return .text(text)
+    /// Reads the table again in a way that does not fail because of what was
+    /// rolled back. The user did not ask for this read, and where a failure
+    /// blocks the transaction it would cost the work that a ROLLBACK TO
+    /// SAVEPOINT kept. So it waits for the read in progress, which it would
+    /// otherwise cancel, and asks the catalog first, whose queries do not
+    /// fail for a table that is not there. Nothing else runs on the
+    /// connection between the question and the read. A savepoint around the
+    /// read would not do: a ROLLBACK TO an older one, sent by the editor
+    /// meanwhile, removes it
+    /// (https://www.postgresql.org/docs/current/sql-rollback-to.html),
+    /// and releasing it then fails.
+    private func readAgainWithoutFailing(session: Session) async {
+        while buffer.state == .running || buffer.isAppending { await buffer.waitUntilFinished() }
+        isWaitingToRead = false
+        guard pendingCount == 0, !isApplying else {
+            readOwedOn = session
+            return
         }
+        let table = TableRef(database: object.database, name: object.name)
+        let needed = columnsNeeded
+        readAgain(session: session) {
+            // Without an answer the connection or the transaction is of no
+            // use anyway, and the read says why.
+            guard let found = try? await session.connection.introspector.tableDetails([table]) else { return }
+            if let table = found.first, needed.isSubset(of: table.columns.map(\.name)) { return }
+            let message = L("The rollback removed this table or columns that were shown here.")
+            throw DriverError.queryFailed(message: message, code: nil)
+        }
+    }
+
+    /// The columns that reading the rows shown again can name. The filter is
+    /// free text, so with one it is every column shown.
+    private var columnsNeeded: Set<String> {
+        guard loadedFilter != nil || loadedSort != nil else { return [] }
+        // A read that found no rows brought no columns, so the ones the table
+        // had when it was opened count too.
+        return Set(buffer.columns.map(\.name) + (detail?.columns.map(\.name) ?? []))
+    }
+
+    /// Whether there is anything to review and no review or save going on.
+    var canReview: Bool { pendingCount > 0 && !isApplying && staging.review == nil }
+
+    /// Opens the SQL of the staged edits for review. Nothing runs before the
+    /// sheet's Commit.
+    func openReview(session: Session) {
+        guard canReview else { return }
+        staging.openReview(
+            on: session, facts: undoFacts(),
+            readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
+            onSaved: { [weak self] in self?.noteOpenTransaction(session) }, onEnded: { [weak self] in self?.payOwedRead() }
+        )
+    }
+
+    /// Opens the statements that take the last save back.
+    @discardableResult
+    func openUndo(session: Session) -> Task<Void, Never>? {
+        guard staging.canUndoSave else { return nil }
+        return staging.openUndo(
+            on: session, facts: undoFacts, readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
+            onSaved: { [weak self] in self?.noteOpenTransaction(session) }, onEnded: { [weak self] in self?.payOwedRead() }
+        )
+    }
+
+    /// Reads them each time it is called.
+    private var undoFacts: @MainActor () -> Task<UndoFacts?, Never> {
+        return { [catalog, table = object.ref] in Task { await catalog?.undoFacts(of: table) } }
+    }
+
+    private func noteOpenTransaction(_ session: Session) {
+        awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
+    }
+
+    /// The table read again as it was loaded, at least as many rows as are
+    /// shown; nil when the user's filter is not proven to do nothing but read.
+    /// Not recorded in the history, since the user did not ask for it.
+    private func everyRow(session: Session, run: StatementRun) -> AsyncThrowingStream<ResultEvent, Error>? {
+        if let loadedFilter {
+            let sql = session.dialect.select(from: object.ref, whereClause: loadedFilter, orderBy: nil, limit: nil)
+            guard EditableSelect.editableTable(for: sql, driver: session.config.driver) != nil else { return nil }
+        }
+        return QueryService.selectAll(
+            table: object.ref, on: session, whereClause: loadedFilter, orderBy: loadedSort,
+            limit: max(QueryService.defaultAutoLimit, buffer.rowCount), recordHistory: false, run: run
+        )
     }
 }

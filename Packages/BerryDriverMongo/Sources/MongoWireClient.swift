@@ -2,26 +2,38 @@ import BerryDataSourceKit
 import BerryDriverKit
 import Foundation
 
-/// Drives one MongoDB wire-protocol connection: handshake (`hello`), optional
-/// SCRAM-SHA-256 auth, and command round trips over OP_MSG — plus the
-/// command-builder helpers (find/aggregate/getMore/insert/update/delete/
+/// Drives one MongoDB wire-protocol connection: handshake
+/// (`MongoHandshake`), optional SCRAM auth, and command round trips over
+/// OP_MSG — plus the command-builder helpers (find/aggregate/getMore/insert/update/delete/
 /// listCollections) that turn driver-level requests into wire commands.
 /// Everything above this (query routing, write model, introspection) talks
 /// to this actor, not the transport directly — same layering as
 /// `QdrantHTTPClient` sitting under `QdrantConnection`
 /// just over a socket instead of REST. An actor (not a plain struct
-/// like `QdrantHTTPClient`) because a raw TCP connection can only run one
-/// request/response round trip at a time — concurrent `runCommand` calls
-/// would interleave bytes and corrupt framing.
+/// like `QdrantHTTPClient`) for the counters and the transport it swaps
+/// while it looks for the primary. Being an actor does not keep two
+/// commands apart: a second caller enters at every `await` of the first,
+/// so `runCommand` hands out turns itself (`beginRoundTrip`).
 actor MongoWireClient {
     private var transport: MongoTransport
     /// Seed members to try, in order — `config.host`/`.port` first, then
  /// `config.additionalHosts` (replica-set v1).
     private let seeds: [(host: String, port: Int)]
-    private let useTLS: Bool
+    /// Whether the profile's mode asks for TLS at all.
+    private let wantsTLS: Bool
+    /// Whether the next host is dialed with TLS. Under "prefer" it is off
+    /// from a server that turned out not to speak TLS until the next seed.
+    private var useTLS: Bool
+    /// "Prefer": a server that does not speak TLS is dialed again without
+    /// it. Every other mode that asks for TLS fails there.
+    private let fallsBackToPlaintext: Bool
     /// `replicaSet=<name>`, verified against each candidate's `hello`
     /// `setName` — `nil` skips the check.
     private let replicaSetName: String?
+    private let throughSSHTunnel: Bool
+    /// The profile, kept for the certificate check of every host dialed and
+    /// for the password, which can change while the connection is open.
+    private let tlsConfig: ConnectionConfig
     /// Test-only hook for connecting to a *second* host during primary
     /// discovery (e.g. "seed reports it isn't primary, reconnect to the host
     /// it names") without a real socket — mirrors the `transport:` param's
@@ -33,15 +45,24 @@ actor MongoWireClient {
     /// *working* database used for find/collections, which defaults to
     /// `"test"` — see `MongoConnection.database`).
     private let authDatabase: String
-    private let username: String?
-    private let password: String?
+    private let credentials: MongoCredentials?
+    private let appName: String?
+    /// Makes the client's part of the SCRAM nonce; a test passes a
+    /// published conversation's.
+    private let makeNonce: @Sendable () -> String
     private var requestIDCounter: Int32 = 0
+    /// Whether a request is on the socket whose reply has not been read to
+    /// its end, and the callers waiting for that, oldest first.
+    private var roundTripInFlight = false
+    private var roundTripWaiters: [CheckedContinuation<Void, Never>] = []
     private var isConnected = false
-    private var objectIDCounter = UInt32.random(in: 0...0xFFFFFF)
+    /// What the server said of itself when the connection was made.
+    private(set) var server: MongoHelloResponse?
 
     init(
         config: ConnectionConfig, transport: MongoTransport? = nil,
-        transportFactory: (@Sendable (String, Int, Bool) -> MongoTransport)? = nil
+        transportFactory: (@Sendable (String, Int, Bool) -> MongoTransport)? = nil,
+        makeNonce: @escaping @Sendable () -> String = { SCRAM.generateNonce() }
     ) throws {
         guard let host = config.host, !host.isEmpty else {
             throw DataSourceError.connectionFailed("Missing host")
@@ -54,29 +75,82 @@ actor MongoWireClient {
             seedList.append((extraHost, extraPort ?? 27017))
         }
         let resolvedUseTLS = config.tlsMode != .disable
-        self.transport = transport ?? MongoSocketTransport(host: host, port: port, useTLS: resolvedUseTLS)
+        self.transport = try transport ?? Self.seedTransport(config: config, host: host, port: port, useTLS: resolvedUseTLS)
         self.seeds = seedList
+        self.wantsTLS = resolvedUseTLS
         self.useTLS = resolvedUseTLS
+        self.fallsBackToPlaintext = config.tlsMode == .prefer
         self.replicaSetName = config.mongoReplicaSet
+        self.throughSSHTunnel = config.throughSSHTunnel
+        self.tlsConfig = config
         self.transportFactory = transportFactory
-        self.authDatabase = (config.database?.isEmpty == false) ? config.database! : "admin"
-        self.username = config.username
-        self.password = config.password
+        let named: [String?] = [config.mongoAuthDatabase, config.database]
+        let authDatabase = named.compactMap { $0 }.first { !$0.isEmpty } ?? "admin"
+        self.authDatabase = authDatabase
+        self.credentials = try Self.credentials(config: config, authDatabase: authDatabase)
+        self.appName = config.mongoAppName ?? config.applicationName
+        self.makeNonce = makeNonce
     }
 
-    func connect() async throws {
-        try await connectToPrimary()
-        isConnected = true
-        if let username, !username.isEmpty {
-            try await authenticateSCRAM(username: username, password: password ?? "")
+    /// Nil signs in as nobody. A mechanism the driver does not have, or one
+    /// named without a user, fails here, before anything is sent.
+    private static func credentials(config: ConnectionConfig, authDatabase: String) throws -> MongoCredentials? {
+        let mechanism: MongoAuthMechanism?
+        do {
+            mechanism = try config.mongoAuthMechanism.map { try MongoAuthMechanism(named: $0) }
+        } catch MongoAuthMechanism.NameError.unsupported(let name) {
+            throw DataSourceError.unsupported("the authentication mechanism \(name). \(supportedMechanisms)")
+        } catch {
+            throw DataSourceError.unsupported("the connection names an unknown authentication mechanism. \(supportedMechanisms)")
         }
+        guard let username = config.username, !username.isEmpty else {
+            if let mechanism {
+                throw DataSourceError.connectionFailed("\(mechanism.rawValue) needs a username")
+            }
+            return nil
+        }
+        return MongoCredentials(username: username, authDatabase: authDatabase, mechanism: mechanism)
+    }
+
+    private static let supportedMechanisms =
+        "BerryDB signs in to MongoDB with \(MongoAuthMechanism.allCases.map(\.rawValue).joined(separator: " or "))."
+
+    func connect() async throws {
+        let reply = try await connectToPrimary()
+        if let credentials {
+            do {
+                try await authenticate(credentials, mechanism: MongoHandshake.mechanism(for: credentials, reply: reply))
+            } catch {
+                await transport.close()
+                let reason: String
+                switch error {
+                case DataSourceError.queryFailed(let message), DataSourceError.notAllowed(let message): reason = message
+                default: throw error
+                }
+                throw DataSourceError.connectionFailed(
+                    "The server refused the sign-in with the authentication database “\(authDatabase)”, "
+                        + "which has to be the one that holds the user. \(reason)"
+                )
+            }
+        }
+        server = reply
+        isConnected = true
+    }
+
+    /// The first command on a socket. The reply is that of the server the
+    /// socket reaches, `saslSupportedMechs` included.
+    private func handshake() async throws -> MongoHelloResponse {
+        MongoHelloResponse(try await runCommand(
+            MongoHandshake.initialCommand(credentials: credentials, appName: appName), database: "admin"
+        ))
     }
 
  // MARK: - Seeds -> primary (replica-set v1)
 
-    /// Tries each seed in order for a TCP-reachable host, reads its `hello`
-    /// response, and — if that node reports it isn't the primary — reconnects
-    /// once to whatever host:port its `primary` field names. `hello` also
+    /// Tries each seed in order for a TCP-reachable host, reads its handshake
+    /// reply, and — if that node reports it isn't the primary — reconnects
+    /// once to whatever host:port its `primary` field names. Returns the
+    /// reply of the server it stays on. The handshake also
     /// confirms the server speaks OP_MSG correctly; beyond `isWritablePrimary`
     /// /`primary`/`setName` this driver still does not gate on
     /// `maxWireVersion` or any other capability field (documented scope
@@ -88,24 +162,31 @@ actor MongoWireClient {
     /// any other driver) — a session-level reconnect is a separate, larger
     /// feature. All reads AND writes go to whatever node this function lands
     /// on; there is no secondary read routing.
-    private func connectToPrimary() async throws {
+    ///
+    /// Through an SSH tunnel (`throughSSHTunnel`) it never follows `primary`
+    /// and fails instead; `tunnelTargetIsNotPrimary` explains why.
+    private func connectToPrimary() async throws -> MongoHelloResponse {
         var lastError: Error?
+        var seedsWithoutTLS = 0
         for (index, seed) in seeds.enumerated() {
-            let candidate = index == 0 ? transport : makeTransport(host: seed.host, port: seed.port)
+            // Every host is asked for TLS first, whatever the one before it
+            // answered: a replica set gets TLS member by member.
+            useTLS = wantsTLS
+            let candidate = index == 0 ? transport : try makeTransport(host: seed.host, port: seed.port)
             do {
-                try await candidate.connect()
+                transport = try await connected(candidate, host: seed.host, port: seed.port)
             } catch {
-                lastError = error
+                if error is ServerWithoutTLS { seedsWithoutTLS += 1 }
+                lastError = Self.named(error, host: seed.host, port: seed.port)
                 continue
             }
-            transport = candidate
 
             let info: MongoHelloResponse
             do {
-                info = MongoHelloResponse(try await runCommand(.object([("hello", .int(1))]), database: "admin"))
+                info = try await handshake()
             } catch {
                 await transport.close()
-                lastError = error
+                lastError = afterFallback(error)
                 continue
             }
             // A replica-set-name mismatch is a real misconfiguration (wrong
@@ -115,7 +196,11 @@ actor MongoWireClient {
             try checkReplicaSetName(info, reportedBy: "\(seed.host):\(seed.port)")
 
             if info.isWritablePrimary != false {
-                return // primary, a standalone server, or one that didn't opine — proceed as before
+                return info // primary, a standalone server, or one that didn't opine — proceed as before
+            }
+            if throughSSHTunnel {
+                await transport.close()
+                throw Self.tunnelTargetIsNotPrimary(reportedPrimary: info.primary)
             }
             guard let primaryAddress = info.primary else {
                 await transport.close()
@@ -131,21 +216,22 @@ actor MongoWireClient {
                 lastError = DataSourceError.connectionFailed("Malformed primary address \"\(primaryAddress)\" reported by \(seed.host):\(seed.port)")
                 continue
             }
-            let primaryTransport = makeTransport(host: primaryHost, port: primaryPort ?? 27017)
+            useTLS = wantsTLS
+            let primaryTransport = try makeTransport(host: primaryHost, port: primaryPort ?? 27017)
             do {
-                try await primaryTransport.connect()
+                transport = try await connected(primaryTransport, host: primaryHost, port: primaryPort ?? 27017)
             } catch {
-                lastError = error
+                if error is ServerWithoutTLS { seedsWithoutTLS += 1 }
+                lastError = Self.named(error, host: primaryHost, port: primaryPort ?? 27017)
                 continue
             }
-            transport = primaryTransport
 
             let primaryInfo: MongoHelloResponse
             do {
-                primaryInfo = MongoHelloResponse(try await runCommand(.object([("hello", .int(1))]), database: "admin"))
+                primaryInfo = try await handshake()
             } catch {
                 await transport.close()
-                lastError = error
+                lastError = afterFallback(error)
                 continue
             }
             try checkReplicaSetName(primaryInfo, reportedBy: primaryAddress)
@@ -156,7 +242,16 @@ actor MongoWireClient {
                 )
                 continue
             }
-            return
+            return primaryInfo
+        }
+        // The sentence advises to change the TLS mode, so it stands only
+        // where nothing else failed: with one seed that failed another way,
+        // or with a tunnel that may not have reached the server, the advice
+        // would give up encryption for a host that is not reachable.
+        if seedsWithoutTLS == seeds.count {
+            throw DataSourceError.connectionFailed(
+                throughSSHTunnel ? TLSMode.closedHandshakeThroughTunnelMessage : TLSMode.serverWithoutTLSMessage
+            )
         }
         throw DataSourceError.connectionFailed(
             "Could not find a primary among seed hosts (\(seeds.map { "\($0.host):\($0.port)" }.joined(separator: ", "))): "
@@ -164,9 +259,103 @@ actor MongoWireClient {
         )
     }
 
-    private func makeTransport(host: String, port: Int) -> MongoTransport {
+    /// `candidate` once it is connected. Under "prefer", a server that does
+    /// not speak TLS gets a second transport without it instead. The first
+    /// dial fails as soon as the server has closed the handshake, so the
+    /// second follows without a wait. A certificate that is refused, a
+    /// timeout and a failed login are other errors and never lead here.
+    ///
+    /// A transport whose connect failed is closed here: nothing else refers
+    /// to it afterwards, and an `NWConnection` that failed stays alive
+    /// until it is cancelled.
+    private func connected(_ candidate: MongoTransport, host: String, port: Int) async throws -> MongoTransport {
+        do {
+            try await candidate.connect()
+            return candidate
+        } catch {
+            await candidate.close()
+            guard error is ServerWithoutTLS, useTLS, fallsBackToPlaintext else { throw error }
+            useTLS = false
+            let plain = try makeTransport(host: host, port: port)
+            do {
+                try await plain.connect()
+                return plain
+            } catch {
+                await plain.close()
+                throw Self.failureWithoutTLS(error)
+            }
+        }
+    }
+
+    /// `error` as the message names it when another seed failed in another
+    /// way: `ServerWithoutTLS` has no text of its own.
+    private static func named(_ error: Error, host: String, port: Int) -> Error {
+        guard error is ServerWithoutTLS else { return error }
+        return DataSourceError.connectionFailed(
+            "\(host):\(port) closed the TLS handshake the way a server without TLS does"
+        )
+    }
+
+    /// `error`, with the fallback named when it came from a server reached
+    /// without TLS under "prefer". A server that closed the TLS handshake
+    /// for a reason of its own fails without TLS as well, and that failure
+    /// alone would hide why TLS was given up.
+    private func afterFallback(_ error: Error) -> Error {
+        useTLS == wantsTLS ? error : Self.failureWithoutTLS(error)
+    }
+
+    private static func failureWithoutTLS(_ error: Error) -> DataSourceError {
+        .connectionFailed(
+            "The server closed the TLS handshake the way a server without TLS does, "
+                + "and the connection without TLS failed too: \(error.localizedDescription)"
+        )
+    }
+
+    /// Through an SSH tunnel the connection fails instead of following the
+    /// `primary` the member reports: that address resolves from the bastion,
+    /// so dialing it from this machine bypasses the tunnel and can reach an
+    /// unrelated host of the same name. Staying on the secondary as a direct
+    /// connection is not an option either: this client sends no
+    /// `$readPreference`, and drivers on a single-server connection must send
+    /// `primaryPreferred` precisely so a non-primary member accepts reads
+    /// (https://github.com/mongodb/specifications/blob/master/source/server-selection/server-selection.md#topology-type-single).
+    private static func tunnelTargetIsNotPrimary(reportedPrimary: String?) -> DataSourceError {
+        let fix = "Point the SSH tunnel at the primary by setting the connection's host to the primary's address."
+        guard let reportedPrimary else {
+            return .connectionFailed(
+                "The server behind the SSH tunnel is not the replica-set primary and reported no primary. " + fix
+            )
+        }
+        return .connectionFailed(
+            "The server behind the SSH tunnel is not the replica-set primary; it reports \(reportedPrimary) as primary. "
+                + fix
+        )
+    }
+
+    /// The first seed is the only address that can be the local end of an
+    /// SSH tunnel, so it alone checks the certificate against the profile's
+    /// host. Other seeds and a reported primary are dialed by their own
+    /// names, which their certificates list. Every host is checked against
+    /// the profile's CA file in the verifying modes.
+    static func seedTransport(config: ConnectionConfig, host: String, port: Int, useTLS: Bool) throws -> MongoSocketTransport {
+        MongoSocketTransport(
+            host: host, port: port, useTLS: useTLS, serverName: config.tlsServerName,
+            trust: useTLS ? try ServerTrust.custom(for: config, dialedHost: host) : nil
+        )
+    }
+
+    /// A transport to another seed or a reported primary, dialed directly:
+    /// through a tunnel the client never dials one.
+    static func memberTransport(config: ConnectionConfig, host: String, port: Int, useTLS: Bool) throws -> MongoSocketTransport {
+        MongoSocketTransport(
+            host: host, port: port, useTLS: useTLS,
+            trust: useTLS ? try ServerTrust.custom(for: config, dialedHost: host) : nil
+        )
+    }
+
+    private func makeTransport(host: String, port: Int) throws -> MongoTransport {
         if let transportFactory { return transportFactory(host, port, useTLS) }
-        return MongoSocketTransport(host: host, port: port, useTLS: useTLS)
+        return try Self.memberTransport(config: tlsConfig, host: host, port: port, useTLS: useTLS)
     }
 
     private func checkReplicaSetName(_ info: MongoHelloResponse, reportedBy source: String) throws {
@@ -201,29 +390,48 @@ actor MongoWireClient {
         await transport.close()
     }
 
+    /// `CommandNotFound` and `CommandNotSupported`
+    /// (https://github.com/mongodb/mongo/blob/v8.0/src/mongo/base/error_codes.yml).
+    private static let unknownCommandCodes: Set<Int64> = [59, 115]
+
+    /// A server that says it has no `ping` has answered too. Azure Cosmos DB
+    /// for MongoDB does not list the command among those it supports
+    /// (https://learn.microsoft.com/en-us/azure/cosmos-db/mongodb/feature-support-70).
     func ping() async -> Bool {
         guard isConnected else { return false }
-        return (try? await runCommand(.object([("ping", .int(1))]), database: "admin")) != nil
+        guard let answer = try? await reply(to: .object([("ping", .int(1))]), database: "admin") else { return false }
+        guard Self.refusal(in: answer) != nil else { return true }
+        guard let code = answer["code"]?.integer else { return false }
+        return Self.unknownCommandCodes.contains(code)
     }
 
- // MARK: - SCRAM-SHA-256 auth
+    // MARK: - SCRAM auth
 
-    private func authenticateSCRAM(username: String, password: String) async throws {
-        let nonce = SCRAM.generateNonce()
-        let clientFirst = SCRAM.clientFirst(username: username, nonce: nonce)
+    /// Signs in with `mechanism` alone. A refusal is final: trying another
+    /// mechanism after it would let a server in the middle pick the weaker.
+    private func authenticate(_ credentials: MongoCredentials, mechanism: MongoAuthMechanism) async throws {
+        let preparedPassword = try SCRAM.preparedPassword(
+            tlsConfig.password ?? "", username: credentials.username, mechanism: mechanism
+        )
+        let clientFirst = SCRAM.clientFirst(username: credentials.username, nonce: makeNonce())
 
         let startReply = try await runCommand(.object([
             ("saslStart", .int(1)),
-            ("mechanism", .string("SCRAM-SHA-256")),
+            ("mechanism", .string(mechanism.rawValue)),
             ("payload", .binary(Data(clientFirst.message.utf8))),
+            // Ends the conversation with the server's signature. A server
+            // that ignores it asks for the empty round trip below.
+            ("options", .object([("skipEmptyExchange", .bool(true))])),
         ]), database: authDatabase)
 
-        guard case .int(let conversationId)? = startReply["conversationId"],
+        guard let conversationId = startReply["conversationId"]?.integer,
               case .binary(let payload1)? = startReply["payload"] else {
             throw DataSourceError.connectionFailed("Malformed saslStart reply")
         }
         let serverFirst = try SCRAM.parseServerFirst(String(decoding: payload1, as: UTF8.self))
-        let clientFinal = try SCRAM.clientFinal(password: password, clientFirst: clientFirst, serverFirst: serverFirst)
+        let clientFinal = try SCRAM.clientFinal(
+            password: preparedPassword, clientFirst: clientFirst, serverFirst: serverFirst, mechanism: mechanism
+        )
 
         var continueReply = try await runCommand(.object([
             ("saslContinue", .int(1)),
@@ -257,10 +465,53 @@ actor MongoWireClient {
 
     // MARK: - Command round trip
 
+    /// Waits until no other command is between its request and the end of
+    /// its reply. The socket is one byte stream and a reply is read in two
+    /// steps, the 16-byte header and then the rest, so two commands in
+    /// flight take each other's bytes. Observed against MongoDB 7.0.50 with
+    /// `listCollections` and `find` started together on one connection:
+    /// one failed with "Malformed message length" and the other while
+    /// decoding its reply's BSON. The first is what a header read returns
+    /// when it gets the 16 bytes after another reply's header, which begin
+    /// with that reply's flag bits, all zero.
+    ///
+    /// The turn passes straight to the oldest waiter, so a caller arriving
+    /// in between cannot take it. A cancelled caller keeps its place and
+    /// runs its command as it would without a wait: neither the send nor
+    /// the reads observe cancellation.
+    private func beginRoundTrip() async {
+        guard roundTripInFlight else {
+            roundTripInFlight = true
+            return
+        }
+        await withCheckedContinuation { roundTripWaiters.append($0) }
+    }
+
+    private func endRoundTrip() {
+        if roundTripWaiters.isEmpty {
+            roundTripInFlight = false
+        } else {
+            roundTripWaiters.removeFirst().resume()
+        }
+    }
+
     func runCommand(_ body: BerryDocument, database: String) async throws -> BerryDocument {
+        let answer = try await reply(to: body, database: database)
+        if let reason = Self.refusal(in: answer) {
+            // Unauthorized
+            // (https://www.mongodb.com/docs/manual/reference/error-codes/).
+            throw answer["code"]?.integer == 13 ? DataSourceError.notAllowed(reason) : .queryFailed(reason)
+        }
+        return answer
+    }
+
+    /// What the server answered, be it a refusal.
+    func reply(to body: BerryDocument, database: String) async throws -> BerryDocument {
         guard case .object(let fields) = body else {
             throw DataSourceError.queryFailed("Command body must be a document")
         }
+        await beginRoundTrip()
+        defer { endRoundTrip() }
         requestIDCounter += 1
         let requestID = requestIDCounter
         let requestData = MongoOpMsg.encodeRequest(requestID: requestID, body: .object(fields + [("$db", .string(database))]))
@@ -273,9 +524,7 @@ actor MongoWireClient {
                 throw DataSourceError.connectionLost("Malformed message length")
             }
             let rest = try await transport.receive(exactly: Int(header.messageLength) - 16)
-            let reply = try MongoOpMsg.decodeReply(headerBytes + [UInt8](rest))
-            try Self.checkOK(reply)
-            return reply
+            return try MongoOpMsg.decodeReply(headerBytes + [UInt8](rest))
         } catch let error as DataSourceError {
             throw error
         } catch is CancellationError {
@@ -285,18 +534,17 @@ actor MongoWireClient {
         }
     }
 
-    private static func checkOK(_ reply: BerryDocument) throws {
+    /// Why the server refused the command. Nil when it did not.
+    static func refusal(in reply: BerryDocument) -> String? {
         let ok: Double?
-        switch reply["ok"] {
-        case .double(let d)?: ok = d
-        case .int(let i)?: ok = Double(i)
-        default: ok = nil
+        if case .double(let value)? = reply["ok"] {
+            ok = value
+        } else {
+            ok = reply["ok"]?.integer.map(Double.init)
         }
-        guard ok == 1.0 else {
-            var message = "Command failed"
-            if case .string(let s)? = reply["errmsg"] { message = s }
-            throw DataSourceError.queryFailed(message)
-        }
+        guard ok != 1.0 else { return nil }
+        if case .string(let message)? = reply["errmsg"] { return message }
+        return "Command failed"
     }
 
     // MARK: - Collections
@@ -315,13 +563,40 @@ actor MongoWireClient {
 
     /// The `create` admin command — explicit collection creation, matching
     /// what a real Mongo admin UI would do rather than relying on Mongo's
-    /// implicit creation-via-insert. `options` from the protocol layer is
-    /// ignored for v1 (see `DataSourceConnection.createCollection`).
-    func createCollection(database: String, collection: String) async throws {
-        _ = try await runCommand(.object([("create", .string(collection))]), database: database)
+    /// implicit creation-via-insert. `options` are the other fields of the
+    /// command.
+    func createCollection(
+        database: String, collection: String, options: [(String, BerryDocument)] = []
+    ) async throws {
+        _ = try await runCommand(.object([("create", .string(collection))] + options), database: database)
     }
 
-    // MARK: - find / aggregate (cursor iteration, N3 batching)
+    /// The type, the options and the indexes of a collection. A view has no
+    /// indexes to ask for.
+    func definition(database: String, collection: String) async throws -> BerryDocument {
+        let filter = BerryDocument.object([("name", .string(collection))])
+        let reply = try await runCommand(.object([("listCollections", .int(1)), ("filter", filter)]), database: database)
+        guard let entry = try Self.cursorPage(from: reply).documents.first else {
+            throw DataSourceError.queryFailed("The collection does not exist")
+        }
+        let type = entry["type"] ?? .string("collection")
+        var indexes: [BerryDocument] = []
+        if type != .string("view") {
+            var page = try await listIndexes(database: database, collection: collection, batchSize: 100)
+            indexes = page.documents
+            while page.cursorID != 0 {
+                page = try await getMore(database: database, collection: collection, cursorID: page.cursorID, batchSize: 100)
+                indexes += page.documents
+            }
+        }
+        return .object([("type", type), ("options", entry["options"] ?? .object([])), ("indexes", .array(indexes))])
+    }
+
+    func changeCollection(database: String, collection: String, options: [(String, BerryDocument)]) async throws {
+        _ = try await runCommand(.object([("collMod", .string(collection))] + options), database: database)
+    }
+
+    // MARK: - find / aggregate (cursor iteration, batched)
 
     struct CursorPage: Sendable {
         let documents: [BerryDocument]
@@ -332,26 +607,32 @@ actor MongoWireClient {
         database: String, collection: String, filter: BerryDocument, projection: BerryDocument?,
         sort: BerryDocument? = nil, limit: Int?, batchSize: Int
     ) async throws -> CursorPage {
-        var fields: [(String, BerryDocument)] = [
-            ("find", .string(collection)),
-            ("filter", filter),
-            ("batchSize", .int(Int64(batchSize))),
-        ]
+        let command = Self.findCommand(
+            collection: collection, filter: filter, projection: projection, sort: sort, limit: limit, batchSize: batchSize
+        )
+        return try Self.cursorPage(from: await runCommand(command, database: database))
+    }
+
+    static func findCommand(
+        collection: String, filter: BerryDocument, projection: BerryDocument?, sort: BerryDocument? = nil, limit: Int?, batchSize: Int? = nil
+    ) -> BerryDocument {
+        var fields: [(String, BerryDocument)] = [("find", .string(collection)), ("filter", filter)]
+        if let batchSize { fields.append(("batchSize", .int(Int64(batchSize)))) }
         if let projection { fields.append(("projection", projection)) }
         if let sort { fields.append(("sort", sort)) }
         if let limit { fields.append(("limit", .int(Int64(limit)))) }
-        let reply = try await runCommand(.object(fields), database: database)
-        return try Self.cursorPage(from: reply)
+        return .object(fields)
     }
 
     func aggregate(database: String, collection: String, pipeline: [BerryDocument], batchSize: Int) async throws -> CursorPage {
-        let fields: [(String, BerryDocument)] = [
-            ("aggregate", .string(collection)),
-            ("pipeline", .array(pipeline)),
-            ("cursor", .object([("batchSize", .int(Int64(batchSize)))])),
-        ]
-        let reply = try await runCommand(.object(fields), database: database)
-        return try Self.cursorPage(from: reply)
+        let command = Self.aggregateCommand(collection: collection, pipeline: pipeline, batchSize: batchSize)
+        return try Self.cursorPage(from: await runCommand(command, database: database))
+    }
+
+    static func aggregateCommand(collection: String, pipeline: [BerryDocument], batchSize: Int? = nil) -> BerryDocument {
+        var cursor: [(String, BerryDocument)] = []
+        if let batchSize { cursor.append(("batchSize", .int(Int64(batchSize)))) }
+        return .object([("aggregate", .string(collection)), ("pipeline", .array(pipeline)), ("cursor", .object(cursor))])
     }
 
     func listIndexes(database: String, collection: String, batchSize: Int) async throws -> CursorPage {
@@ -386,9 +667,7 @@ actor MongoWireClient {
         } else {
             batchDocs = []
         }
-        var cursorID: Int64 = 0
-        if case .int(let id)? = cursor["id"] { cursorID = id }
-        return CursorPage(documents: batchDocs, cursorID: cursorID)
+        return CursorPage(documents: batchDocs, cursorID: cursor["id"]?.integer ?? 0)
     }
 
  // MARK: - Write
@@ -405,7 +684,7 @@ actor MongoWireClient {
         if let existing = document["_id"] {
             insertedID = existing
         } else {
-            let generated = BerryDocument.objectID(generateObjectIDHex())
+            let generated = BerryDocument.newObjectID()
             docFields.append(("_id", generated))
             insertedID = generated
         }
@@ -413,18 +692,41 @@ actor MongoWireClient {
             ("insert", .string(collection)),
             ("documents", .array([.object(docFields)])),
         ]), database: database)
-        var n = 0
-        if case .int(let count)? = reply["n"] { n = Int(count) }
-        return (n, insertedID)
+        return (try Self.writtenCount(reply), insertedID)
     }
 
-    func update(database: String, collection: String, filter: BerryDocument, update: BerryDocument, multi: Bool) async throws -> Int {
+    /// How many documents a write command matched or wrote. The server
+    /// answers `ok: 1` also when it refused a document, for instance for a
+    /// duplicate `_id` or a failed validation, and says why in `writeErrors`
+    /// (https://www.mongodb.com/docs/manual/reference/command/insert/#output).
+    /// With a `writeConcernError` the write was applied, but a change of
+    /// primary can still undo it, so it is not reported as done either.
+    private static func writtenCount(_ reply: BerryDocument) throws -> Int {
+        if case .array(let errors)? = reply["writeErrors"], let first = errors.first {
+            guard case .string(let message)? = first["errmsg"] else {
+                throw DataSourceError.queryFailed("The server refused the write")
+            }
+            throw DataSourceError.queryFailed(message)
+        }
+        if let error = reply["writeConcernError"] {
+            var message = "The write was applied, but the server did not confirm that it will be kept"
+            if case .string(let reason)? = error["errmsg"] { message += ": \(reason)" }
+            throw DataSourceError.queryFailed(message)
+        }
+        return Int(reply["n"]?.integer ?? 0)
+    }
+
+    func update(
+        database: String, collection: String, filter: BerryDocument, update: BerryDocument, multi: Bool,
+        collation: BerryDocument? = nil
+    ) async throws -> Int {
+        var statement: [(String, BerryDocument)] = [("q", filter), ("u", update), ("multi", .bool(multi))]
+        if let collation { statement.append(("collation", collation)) }
         let reply = try await runCommand(.object([
             ("update", .string(collection)),
-            ("updates", .array([.object([("q", filter), ("u", update), ("multi", .bool(multi))])])),
+            ("updates", .array([.object(statement)])),
         ]), database: database)
-        if case .int(let n)? = reply["n"] { return Int(n) }
-        return 0
+        return try Self.writtenCount(reply)
     }
 
     func delete(database: String, collection: String, filter: BerryDocument, multi: Bool) async throws -> Int {
@@ -432,8 +734,7 @@ actor MongoWireClient {
             ("delete", .string(collection)),
             ("deletes", .array([.object([("q", filter), ("limit", .int(multi ? 0 : 1))])])),
         ]), database: database)
-        if case .int(let n)? = reply["n"] { return Int(n) }
-        return 0
+        return try Self.writtenCount(reply)
     }
 
     func drop(database: String, collection: String) async throws {
@@ -470,25 +771,27 @@ actor MongoWireClient {
     /// `renameCollection` is an admin-level command — it must run against
     /// the `admin` database (not `database`) using fully-qualified names,
     /// per MongoDB's wire protocol, regardless of which database the
-    /// collection actually lives in. `dropTarget: false` always, so a name
-    /// collision fails loudly instead of silently destroying a pre-existing
-    /// target (this is what keeps the operation classifiable as `.safe` at
-    /// the danger-guard layer).
-    func renameCollection(database: String, collection: String, newName: String) async throws {
+    /// collection actually lives in. Without `dropsTarget` a name collision
+    /// fails loudly instead of silently destroying a pre-existing target
+    /// (this is what keeps a rename classifiable as `.safe` at the
+    /// danger-guard layer).
+    func renameCollection(database: String, collection: String, newName: String, dropsTarget: Bool = false) async throws {
         _ = try await runCommand(.object([
             ("renameCollection", .string("\(database).\(collection)")),
             ("to", .string("\(database).\(newName)")),
-            ("dropTarget", .bool(false)),
+            ("dropTarget", .bool(dropsTarget)),
         ]), database: "admin")
     }
 
- // MARK: - User management (Phase C)
+    // MARK: - User management
 
     /// `usersInfo: 1` lists every user scoped to `database` — real MongoDB
     /// admin command, roles come back as `{role, db}` pairs; role names only
     /// are kept (v1: every role is scoped to the connection's own working
  /// database).
-    func usersInfo(database: String) async throws -> [DataSourceUserInfo] {
+    /// With `roleDatabase`, a role of any other database is listed as
+    /// `role@database`.
+    func usersInfo(database: String, roleDatabase: String? = nil) async throws -> [DataSourceUserInfo] {
         let reply = try await runCommand(.object([("usersInfo", .int(1))]), database: database)
         guard case .array(let users)? = reply["users"] else { return [] }
         return users.compactMap { doc -> DataSourceUserInfo? in
@@ -497,28 +800,56 @@ actor MongoWireClient {
             if case .array(let roleDocs)? = doc["roles"] {
                 roles = roleDocs.compactMap { roleDoc -> String? in
                     guard case .string(let role)? = roleDoc["role"] else { return nil }
-                    return role
+                    guard let roleDatabase, case .string(let owner)? = roleDoc["db"], owner != roleDatabase else { return role }
+                    return "\(role)@\(owner)"
                 }
             }
             return DataSourceUserInfo(username: username, roles: roles)
         }
     }
 
-    /// `roles` are plain role-name strings — MongoDB defaults each role's
-    /// `db` to the command's own database when given this shape, so no
-    /// `{role, db}` document wrapping is needed for the v1 single-database
-    /// scope.
-    func createUser(database: String, username: String, password: String, roles: [String]) async throws {
+    /// A role given as a plain name belongs to the database the command runs
+    /// in (https://www.mongodb.com/docs/manual/reference/command/createUser/#roles),
+    /// so an account kept elsewhere than its roles names `roleDatabase`.
+    func createUser(
+        database: String, username: String, password: String, roles: [String], roleDatabase: String? = nil
+    ) async throws {
+        let roleDocuments = roles.map { role -> BerryDocument in
+            guard let roleDatabase else { return .string(role) }
+            return .object([("role", .string(role)), ("db", .string(roleDatabase))])
+        }
         _ = try await runCommand(.object([
             ("createUser", .string(username)),
             ("pwd", .string(password)),
-            ("roles", .array(roles.map { .string($0) })),
+            ("roles", .array(roleDocuments)),
         ]), database: database)
     }
 
     func dropUser(database: String, username: String) async throws {
         _ = try await runCommand(.object([("dropUser", .string(username))]), database: database)
     }
+
+    /// `updateUser` leaves what it is not given, the roles among it, as it
+    /// is (https://www.mongodb.com/docs/manual/reference/command/updateUser/).
+    /// The server calculates what it stores from the password itself, for
+    /// each SCRAM mechanism it is told. The user's own are named, so that one
+    /// who was limited to SCRAM-SHA-256 stays so. A server before version 4.0
+    /// lists none and has only one.
+    func changePassword(database: String, username: String, password: String) async throws {
+        let asked = BerryDocument.object([("user", .string(username)), ("db", .string(database))])
+        let reply = try await runCommand(.object([("usersInfo", asked)]), database: database)
+        var command: [(String, BerryDocument)] = [("updateUser", .string(username)), ("pwd", .string(password))]
+        if case .array(let users)? = reply["users"], let mechanisms = users.first?["mechanisms"] {
+            command.append(("mechanisms", mechanisms))
+        }
+        _ = try await runCommand(.object(command), database: database)
+    }
+
+    nonisolated func signsIn(as username: String, database: String) -> Bool {
+        credentials?.username == username && authDatabase == database
+    }
+
+    nonisolated func useFromNowOn(password: String) { tlsConfig.changePassword(to: password) }
 
     private static func defaultIndexName(for keys: BerryDocument) -> String {
         guard case .object(let fields) = keys else { return "index" }
@@ -532,27 +863,5 @@ actor MongoWireClient {
             }
             return "\(key)_\(direction)"
         }.joined(separator: "_")
-    }
-
-    // MARK: - ObjectId generation (insert without a caller-supplied `_id`)
-
-    /// A best-effort 12-byte ObjectId (4-byte unix-seconds timestamp + 5
-    /// random bytes + 3-byte rolling counter) — not the exact MongoDB
-    /// driver-spec algorithm (which also mixes in a process identifier), but
-    /// globally-unique enough for a client-generated `_id`; same pragmatic
- /// bar as Qdrant's UUID-when-missing.
-    /// `objectIDCounter` is actor-isolated state, so no separate lock is
-    /// needed for the rolling counter.
-    private func generateObjectIDHex() -> String {
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(12)
-        let seconds = UInt32(Date().timeIntervalSince1970)
-        bytes.append(contentsOf: withUnsafeBytes(of: seconds.bigEndian) { Array($0) })
-        for _ in 0..<5 { bytes.append(UInt8.random(in: 0...255)) }
-        objectIDCounter = (objectIDCounter + 1) & 0xFFFFFF
-        bytes.append(UInt8((objectIDCounter >> 16) & 0xFF))
-        bytes.append(UInt8((objectIDCounter >> 8) & 0xFF))
-        bytes.append(UInt8(objectIDCounter & 0xFF))
-        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 }

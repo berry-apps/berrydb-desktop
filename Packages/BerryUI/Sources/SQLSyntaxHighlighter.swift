@@ -8,47 +8,13 @@ import Foundation
 public enum SQLSyntaxHighlighter {
     // MARK: - Dynamic Theme Colors
 
-    public static let keywordColor = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0x5C/255.0, green: 0x9C/255.0, blue: 1.0, alpha: 1.0)
-            : NSColor(srgbRed: 0x00/255.0, green: 0x33/255.0, blue: 0xB3/255.0, alpha: 1.0)
-    }
-
-    public static let functionColor = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0x4E/255.0, green: 0xC9/255.0, blue: 0xB0/255.0, alpha: 1.0)
-            : NSColor(srgbRed: 0x00/255.0, green: 0x7A/255.0, blue: 0x87/255.0, alpha: 1.0)
-    }
-
-    public static let typeColor = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0xE5/255.0, green: 0xB5/255.0, blue: 0x67/255.0, alpha: 1.0)
-            : NSColor(srgbRed: 0x9C/255.0, green: 0x5B/255.0, blue: 0x00/255.0, alpha: 1.0)
-    }
-
-    public static let quotedIdentifierColor = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0x9C/255.0, green: 0xDC/255.0, blue: 0xFE/255.0, alpha: 1.0)
-            : NSColor(srgbRed: 0x2E/255.0, green: 0x5B/255.0, blue: 0x88/255.0, alpha: 1.0)
-    }
-
-    public static let stringColor = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0xCE/255.0, green: 0x91/255.0, blue: 0x78/255.0, alpha: 1.0)
-            : NSColor(srgbRed: 0xA3/255.0, green: 0x15/255.0, blue: 0x15/255.0, alpha: 1.0)
-    }
-
-    public static let numberColor = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0xB5/255.0, green: 0xCE/255.0, blue: 0xA8/255.0, alpha: 1.0)
-            : NSColor(srgbRed: 0x78/255.0, green: 0x2E/255.0, blue: 0x9E/255.0, alpha: 1.0)
-    }
-
-    public static let commentColor = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0x6A/255.0, green: 0x99/255.0, blue: 0x55/255.0, alpha: 1.0)
-            : NSColor(srgbRed: 0x5C/255.0, green: 0x63/255.0, blue: 0x70/255.0, alpha: 1.0)
-    }
+    public static let keywordColor = EditorColors.text(light: 0x0033B3, dark: 0x5C9CFF)
+    public static let functionColor = EditorColors.text(light: 0x007A87, dark: 0x4EC9B0)
+    public static let typeColor = EditorColors.text(light: 0x9C5B00, dark: 0xE5B567)
+    public static let quotedIdentifierColor = EditorColors.text(light: 0x2E5B88, dark: 0x9CDCFE)
+    public static let stringColor = EditorColors.text(light: 0xA31515, dark: 0xCE9178)
+    public static let numberColor = EditorColors.text(light: 0x782E9E, dark: 0xB5CEA8)
+    public static let commentColor = EditorColors.text(light: 0x5C6370, dark: 0x6A9955)
 
     // MARK: - Token Definitions
 

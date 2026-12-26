@@ -1,0 +1,25 @@
+erDiagram
+    authors {
+        INTEGER id PK
+    }
+    bookings {
+        INTEGER id PK
+        INTEGER rooms_id FK
+    }
+    books {
+        INTEGER id PK
+        INTEGER authors_id FK
+    }
+    loans {
+        INTEGER id PK
+        INTEGER books_id FK
+    }
+    rooms {
+        INTEGER id PK
+    }
+    settings {
+        INTEGER id PK
+    }
+    rooms ||--o{ bookings : "rooms_id"
+    authors ||--o{ books : "authors_id"
+    books ||--o{ loans : "books_id"

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements of the Mac App Store build. The same set as
+  deploy/BerryDB.entitlements, which explains each one, without the mach-lookup
+  exception: the store build ships no Sparkle and updates through the store.
+  deploy/sign.sh signs with this file when BERRYDB_APP_STORE is 1.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.application-identifier</key>
+	<string>CAJ8TACZKD.dev.berrydb.app</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>CAJ8TACZKD</string>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>CAJ8TACZKD.dev.berrydb</string>
+	</array>
+	<key>com.apple.security.files.bookmarks.app-scope</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.network.server</key>
+	<true/>
+	<key>com.apple.security.print</key>
+	<true/>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>CAJ8TACZKD.dev.berrydb</string>
+	</array>
+</dict>
+</plist>

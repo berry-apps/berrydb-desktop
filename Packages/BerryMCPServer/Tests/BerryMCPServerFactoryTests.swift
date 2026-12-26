@@ -574,10 +574,10 @@ struct BerryMCPServerFactoryTests {
         let tracker = live.tracker
         try await withSession(store: liveStore(), roots: .declared(["file:///work/b"]), liveReads: live.liveReads) { client in
             let call = try await client.send(Self.readCall(billingID, sql: "SELECT n FROM numbers"))
-            try await withDeadline(.seconds(10)) { await log.waitForStatement() }
+            try await withDeadline(.seconds(60)) { await log.waitForStatement() }
             try await client.cancelRequest(call.requestID, reason: "stopped")
-            try await withDeadline(.seconds(10)) { await log.waitForCancellations(1) }
-            try await withDeadline(.seconds(10)) { await tracker.waitForCloses(1) }
+            try await withDeadline(.seconds(60)) { await log.waitForCancellations(1) }
+            try await withDeadline(.seconds(60)) { await tracker.waitForCloses(1) }
             // `cancelRequest` resumes the client's own pending request with
             // `CancellationError` before it sends the notification, so this
             // shows only that the client stopped waiting, not that the
@@ -594,6 +594,10 @@ struct BerryMCPServerFactoryTests {
     /// 0.12.1), so a cancelled live read must end that way, not as a tool
     /// result.
     @Test func aCancelledToolCallThrowsCancellation() async throws {
+        // The waits below are hang guards, not performance bounds. The whole
+        // suite runs in parallel on shared CI runners, where a 10 s guard
+        // fired after about 28 s of scheduler delay, so they match the 60 s
+        // guards used across the suite.
         let connection = ScriptedReadOnlyConnection(
             events: [.columns([ColumnMeta(name: "n", declaredType: "INTEGER")])], finishes: false
         )
@@ -607,9 +611,9 @@ struct BerryMCPServerFactoryTests {
         let arguments: [String: Value] = ["connection_id": .string(billing.id.uuidString), "sql": "SELECT n FROM numbers"]
         let task = Task { try await tool.call(arguments, context: context, metadata: metadata) }
         let log = connection.log
-        try await withDeadline(.seconds(10)) { await log.waitForStatement() }
+        try await withDeadline(.seconds(60)) { await log.waitForStatement() }
         task.cancel()
-        let outcome = try await withDeadline(.seconds(10)) { () -> String in
+        let outcome = try await withDeadline(.seconds(60)) { () -> String in
             do {
                 let result = try await task.value
                 return "returned \(result)"
@@ -621,7 +625,7 @@ struct BerryMCPServerFactoryTests {
         }
         #expect(outcome == "cancelled")
         let tracker = live.tracker
-        try await withDeadline(.seconds(10)) { await tracker.waitForCloses(1) }
+        try await withDeadline(.seconds(60)) { await tracker.waitForCloses(1) }
     }
 
     // MARK: DynamoDB queries
@@ -810,6 +814,10 @@ struct BerryMCPServerFactoryTests {
     /// As `aCancelledToolCallThrowsCancellation`, for a DynamoDB query still
     /// waiting on the database.
     @Test func aCancelledDynamoDBCallGetsNoResponse() async throws {
+        // The waits below are hang guards, not performance bounds. The whole
+        // suite runs in parallel on shared CI runners, where a 10 s guard
+        // fired after about 28 s of scheduler delay, so they match the 60 s
+        // guards used across the suite.
         let connection = ScriptedPartitionConnection(pages: [], delay: .seconds(60))
         let live = PartitionHarness(connection: connection, dynamoID: orders.id)
         let context = MCPProjectContext.selected(
@@ -820,9 +828,9 @@ struct BerryMCPServerFactoryTests {
         let metadata = try metadata()
         let arguments: [String: Value] = ["connection_id": .string(orders.id.uuidString), "table": "orders", "partition_key": "c1"]
         let task = Task { try await tool.call(arguments, context: context, metadata: metadata) }
-        try await withDeadline(.seconds(10)) { await connection.waitForQuery() }
+        try await withDeadline(.seconds(60)) { await connection.waitForQuery() }
         task.cancel()
-        let outcome = try await withDeadline(.seconds(10)) { () -> String in
+        let outcome = try await withDeadline(.seconds(60)) { () -> String in
             do {
                 let result = try await task.value
                 return "returned \(result)"
@@ -834,7 +842,7 @@ struct BerryMCPServerFactoryTests {
         }
         #expect(outcome == "cancelled")
         let tracker = live.tracker
-        try await withDeadline(.seconds(10)) { await tracker.waitForCloses(1) }
+        try await withDeadline(.seconds(60)) { await tracker.waitForCloses(1) }
     }
 
     // MARK: Audit log
@@ -960,9 +968,9 @@ struct BerryMCPServerFactoryTests {
             store: liveStore(), roots: .declared(["file:///work/b"]), liveReads: live.liveReads, audit: audit
         ) { client in
             let call = try await client.send(Self.readCall(billingID, sql: "SELECT n FROM numbers"))
-            try await withDeadline(.seconds(10)) { await log.waitForStatement() }
+            try await withDeadline(.seconds(60)) { await log.waitForStatement() }
             try await client.cancelRequest(call.requestID, reason: "stopped")
-            try await withDeadline(.seconds(10)) {
+            try await withDeadline(.seconds(60)) {
                 while MCPAuditLog.read(from: url).isEmpty {
                     try await Task.sleep(for: .milliseconds(5))
                 }
@@ -1149,20 +1157,33 @@ struct BerryMCPServerFactoryTests {
         let dir = try Self.makeTempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent(MCPAuditLog.fileName)
         let keyData = Self.auditKeyData
+        let keyReadBegan = Locked<Date?>(nil)
+        // The sleep stands in for a Keychain read that blocks its thread. The
+        // digester runs it on its own dispatch queue, so it holds no
+        // cooperative-pool thread.
         let audit = MCPAudit(
             writer: MCPAuditWriter(url: url, diagnostics: { _ in }),
             digester: MCPAuditDigester(
-                keyStore: MCPAuditKeyStore(read: { Thread.sleep(forTimeInterval: 1.0); return keyData }, write: { _ in false }),
+                keyStore: MCPAuditKeyStore(
+                    read: {
+                        keyReadBegan.update { $0 = $0 ?? Date() }
+                        Thread.sleep(forTimeInterval: 3)
+                        return keyData
+                    },
+                    write: { _ in false }
+                ),
                 diagnostics: { _ in }
             )
         )
         let live = LiveReadHarness(connection: ScriptedReadOnlyConnection(events: []))
         let billingID = billing.id
+        let sent = Locked(Date.distantFuture)
         try await withSession(
             store: liveStore(), roots: .declared(["file:///work/b"]), liveReads: live.liveReads, audit: audit
         ) { client in
             // The read policy refuses a write before any connection opens, and
             // the refusal still carries the query, so the digester runs.
+            sent.update { $0 = Date() }
             let refused = try await client.send(
                 Self.readCall(billingID, sql: "DELETE FROM vault_entries WHERE ledger_note = 'quartz'")
             ).value
@@ -1170,11 +1191,16 @@ struct BerryMCPServerFactoryTests {
         }
         let record = try #require(MCPAuditLog.read(from: url).first)
         #expect(record.digest != nil)
-        // The refused call itself takes milliseconds and the key read sleeps
-        // 1 s (a Keychain dialog can wait on the user; that wait is not the
-        // call's duration). With a 500 ms allowance this holds under load and
-        // fails by at least 500 ms if the duration is taken after the digest.
-        #expect(record.durationMs < 500, "durationMs \(record.durationMs) includes the key read")
+        // A Keychain dialog can wait on the user, and that wait is not the
+        // call's duration. Both values are compared with the moment the key
+        // read began, not with a fixed bound: the refused call takes
+        // milliseconds alone, but was observed to take over 2 s on a busy CI
+        // runner. The margin of one second covers the rounding of the written
+        // values. Values taken after the read would be past it by 2 s.
+        let began = try #require(keyReadBegan.value)
+        let untilKeyRead = began.timeIntervalSince(sent.value)
+        #expect(Double(record.durationMs) / 1_000 < untilKeyRead + 1, "durationMs \(record.durationMs) includes the key read")
+        #expect(record.at < began.addingTimeInterval(1), "timestamp \(record.at) was taken after the key read")
     }
 
     /// The status result of a session that selects project A, with `audit`.

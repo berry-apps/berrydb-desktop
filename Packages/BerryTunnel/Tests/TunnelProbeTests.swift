@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
+import NIOPosix
 import Testing
 
 @testable import BerryTunnel
@@ -15,7 +16,7 @@ struct TunnelProbeTests {
         let server = TestServer.ssh!
         let tunnel = try await SSHTunnel.open(
             SSHConfig(host: server.host, port: server.port,
-                      username: server.username, password: server.password),
+                      username: server.username, password: server.password, acceptsNewHostKeys: true),
             targetHost: "postgres16",
             targetPort: 5432,
             knownHosts: makeIsolatedKnownHosts()
@@ -26,6 +27,12 @@ struct TunnelProbeTests {
         #expect(fd >= 0)
         defer { close(fd) }
 
+        // A tunnel that closed its side fails the write with EPIPE instead
+        // of raising SIGPIPE in the test process. Set before connect, since
+        // setsockopt(2) refuses it with EINVAL once the connection has
+        // been reset (observed on macOS 27.3).
+        var on: Int32 = 1
+        #expect(setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0)
         var timeout = timeval(tv_sec: 8, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -51,5 +58,82 @@ struct TunnelProbeTests {
         #expect(received == 1, "no answer through tunnel (errno \(errno)) — bytes not flowing")
         #expect(answer == UInt8(ascii: "S") || answer == UInt8(ascii: "N"),
                 "unexpected SSLRequest answer: \(answer)")
+    }
+}
+
+/// A tunnel from the `sshd` bastion to its own sshd, so it needs no other
+/// server: the greeting comes back through the local port and through the
+/// local socket, after keepalives have gone out and been answered.
+@Suite("SSH tunnel to the bastion itself", .enabled(if: TestServer.ssh != nil), .timeLimit(.minutes(1)))
+struct TunnelToTheBastionTests {
+    /// The SSH connection runs on an event loop group of its own. A loop of
+    /// the shared singleton group runs every task that is due before it
+    /// reads its sockets again (`SelectableEventLoop.runOneLoopTick` in
+    /// SwiftNIO 2), so tasks that other tests keep queueing there can run
+    /// the keepalive's checks while OpenSSH's replies wait unread. With 20 ms
+    /// tasks queued one after another on every shared loop for 2.5 s, the
+    /// engine closed this connection in 3 of 3 runs while `maxMissed` was 2;
+    /// one 2.5 s task on every loop left it up in 3 of 3.
+    @Test func greetingArrivesThroughThePortAndTheSocketAfterKeepalives() async throws {
+        let server = TestServer.ssh!
+        let config = SSHConfig(host: server.host, port: server.port, username: server.username, password: server.password, acceptsNewHostKeys: true)
+        var hop = try await SSHTunnel.hop(for: config, knownHosts: makeIsolatedKnownHosts())
+        hop.keepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 15)
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let tunnel: SSHTunnel
+        do {
+            tunnel = try await SSHTunnel.open(
+                hop: hop, targetHost: "127.0.0.1", targetPort: 2222,
+                engine: AgreeingEngine(NIOSSHEngine(eventLoopGroup: group)))
+        } catch {
+            try? await group.shutdownGracefully()
+            throw error
+        }
+        // The group shuts down only after the tunnel has closed its channels.
+        defer {
+            Task {
+                await tunnel.close()
+                try? await group.shutdownGracefully()
+            }
+        }
+
+        // Nothing else uses the connection for 5 s. A server that answers none
+        // of the probes has lost it by then, 16 intervals (3.2 s) after the
+        // connect. The count is high because a busy machine can hold replies
+        // back for longer than two or three intervals.
+        try await Task.sleep(for: .seconds(5))
+        #expect(tunnel.transport.isConnected)
+
+        let throughPort = try await readGreeting(port: tunnel.localPort)
+        #expect(throughPort.hasPrefix("SSH-2.0-OpenSSH_"), "read through the port: \(throughPort)")
+        let throughSocket = try readSocketGreeting(atPath: tunnel.localSocketPath)
+        #expect(throughSocket.hasPrefix("SSH-2.0-OpenSSH_"), "read through the socket: \(throughSocket)")
+        #expect(tunnel.transport.isConnected)
+        await tunnel.close()
+    }
+
+    /// The first line read from the Unix domain socket at `path`.
+    private func readSocketGreeting(atPath path: String) throws -> String {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var timeout = timeval(tv_sec: 8, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            path.utf8CString.withUnsafeBytes { buffer.copyBytes(from: $0.prefix(buffer.count - 1)) }
+        }
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connected == 0 else { throw DriverError.connectionFailed("connect to the socket: errno \(errno)") }
+        var line: [UInt8] = []
+        var byte: UInt8 = 0
+        while line.count < 255, read(fd, &byte, 1) == 1, byte != UInt8(ascii: "\n") {
+            line.append(byte)
+        }
+        return String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

@@ -29,18 +29,24 @@ struct SchemaEmbeddingPartitionMigrationTests {
         configuration.prepareDatabase { db in try SQLiteVecExtension.install(into: db) }
         let queue = try DatabaseQueue(configuration: configuration)
         try BerryStore.migrator.migrate(queue, upTo: "v34-schema-object-versions")
-        let store = BerryStore(dbQueue: queue)
-        for (profile, names) in [
-            (first, ["orders", "customers", "reports#2024"]),
-            // "audit_log" has a vector, but only the first connection's.
-            (second, ["orders", "customers", "audit_log"]),
-        ] {
-            _ = try store.applySchemaListing(profileID: profile, objects: names.map {
-                SchemaListedObject(database: nil, name: $0, kind: "table", fingerprint: "f")
-            }, relations: nil, now: now)
-        }
         try queue.write { db in
-            try db.execute(sql: "UPDATE schema_object SET needsEmbedding = 0")
+            for (profile, names) in [
+                (first, ["orders", "customers", "reports#2024"]),
+                // "audit_log" has a vector, but only the first connection's.
+                (second, ["orders", "customers", "audit_log"]),
+            ] {
+                for name in names {
+                    // Written as SQL: the records of today name columns that
+                    // later migrations add.
+                    try db.execute(
+                        sql: """
+                            INSERT INTO schema_object (profileID, name, kind, fingerprint, searchName, firstSeen, needsEmbedding)
+                            VALUES (?, ?, 'table', 'f', ?, ?, 0)
+                            """,
+                        arguments: [profile, name, name, now]
+                    )
+                }
+            }
             for (profile, name, tilt) in [
                 (first, "orders", Float(0.5)), (first, "audit_log", 4), (first, "reports#2024", 2), (second, "orders", 1),
             ] {

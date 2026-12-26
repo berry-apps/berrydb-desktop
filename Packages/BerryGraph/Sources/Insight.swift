@@ -4,7 +4,7 @@ import Foundation
 /// A finding produced by an analyzer over the DSG
 /// Deterministic and offline — no LLM, no DBMS access; it reads
 /// only the harvested graph + stats. Applying a `suggestedSQL` still goes
-/// through SQL preview + DangerGuard like any statement (N1).
+/// through SQL preview + DangerGuard like any statement.
 public struct Insight: Sendable, Equatable, Identifiable, Codable {
     public enum Severity: Int, Sendable, Comparable, Codable {
         case info = 0, warning = 1, critical = 2
@@ -36,14 +36,24 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
     /// Human name of the table to reveal for this finding (the sidebar/tab jump
     /// target) — the owning table for index findings.
     public let targetName: String?
+    /// The schema of that table, by which it is told from another one of the
+    /// same name. Nil when the database has no schemas, or when nothing says
+    /// which it is: a query plan names the table alone.
+    public let targetSchema: String?
+    /// The index it is about, which belongs to that table.
+    public let targetIndex: String?
     /// A starting-point fix, or nil when the fix needs human judgement / more
  /// data (e.g. which column to index — that needs the workload).
     public let suggestedSQL: String?
+    /// The statement `detail` quotes the start of. It is one the user ran, so
+    /// it can hold values.
+    public let exampleSQL: String?
 
     public init(
         id: String, severity: Severity, category: Category,
         title: String, detail: String,
-        targetNode: String? = nil, targetName: String? = nil, suggestedSQL: String? = nil
+        targetNode: String? = nil, targetName: String? = nil, targetSchema: String? = nil, targetIndex: String? = nil,
+        suggestedSQL: String? = nil, exampleSQL: String? = nil
     ) {
         self.id = id
         self.severity = severity
@@ -52,7 +62,19 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
         self.detail = detail
         self.targetNode = targetNode
         self.targetName = targetName
+        self.targetSchema = targetSchema
+        self.targetIndex = targetIndex
         self.suggestedSQL = suggestedSQL
+        self.exampleSQL = exampleSQL
+    }
+
+    /// What `detail` puts before the statement it quotes.
+    static let exampleMark = " Example: "
+
+    /// `detail` without the statement it quotes.
+    public var reason: String {
+        guard exampleSQL != nil, let mark = detail.range(of: Self.exampleMark) else { return detail }
+        return String(detail[..<mark.lowerBound])
     }
 }
 
@@ -63,6 +85,13 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
 /// dialect, so a Qdrant or Redis connection doesn't get warned for missing a
 /// primary key it was never meant to have.
 public enum InsightEngine {
+    /// The findings that need `TableRules`. A table whose rules have not been
+    /// read has none.
+    public static func analyze(rules: [(ref: TableRef, rules: TableRules)], dialect: DriverID) -> [Insight] {
+        guard DatabasePersona.persona(for: dialect) == .relational else { return [] }
+        return IndexAdvisor.unindexedForeignKeys(rules)
+    }
+
     public static func analyze(_ graph: SchemaGraph, dialect: DriverID) -> [Insight] {
         DatabasePersona.persona(for: dialect).analyzers
             .flatMap { $0.analyze(graph, dialect: dialect) }

@@ -4,7 +4,7 @@ import Foundation
 /// Introspection via pg_catalog — faster and more accurate than
 /// information_schema. For Postgres, SchemaObject's
 /// `database` field means SCHEMA (namespace).
-public struct PostgresIntrospector: Introspector, CatalogReadScoping {
+public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, CatalogReadScoping {
     let connection: PostgresDriverConnection
     private let dialect = PostgresDialect()
 
@@ -17,22 +17,24 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
         await connection.endCatalogReads(scope, commit: commit)
     }
 
+    /// The databases this account can connect to.
     public func databases() async throws -> [DatabaseInfo] {
         let rows = try await connection.queryAll(
             """
-            SELECT datname FROM pg_database
-            WHERE NOT datistemplate AND datallowconn AND has_database_privilege(oid, 'CONNECT')
+            SELECT datname, datistemplate FROM pg_database
+            WHERE datallowconn AND has_database_privilege(oid, 'CONNECT')
             ORDER BY datname
             """
         )
-        return rows.compactMap {
-            if case .text(let name) = $0[0] { DatabaseInfo(name: name) } else { nil }
+        return rows.compactMap { row in
+            guard case .text(let name) = row[0] else { return nil }
+            return DatabaseInfo(name: name, isSystem: row[1] == .bool(true))
         }
     }
 
     public func objects(in database: String?) async throws -> [SchemaObject] {
         let filter = database.map { schema in
-            "AND n.nspname = '\(schema.replacingOccurrences(of: "'", with: "''"))'"
+            "AND n.nspname = \(dialect.stringLiteral(schema))"
         } ?? "AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')"
 
         let relRows = try await connection.queryAll(
@@ -97,14 +99,158 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
         return result
     }
 
+    /// The events are bits of `tgtype`
+    /// (https://github.com/postgres/postgres/blob/REL_18_STABLE/src/include/catalog/pg_trigger.h).
+    /// A trigger that is enabled for replicas alone does not run here. Those
+    /// of a partition run for the rows it holds, and those it has from its
+    /// table are marked as internal by PostgreSQL 11 to 14, which their
+    /// dependence on another trigger tells from the others
+    /// (https://github.com/postgres/postgres/blob/REL_16_STABLE/src/bin/psql/describe.c).
+    /// A rule can write to other tables as a trigger does; the numbers of its
+    /// events are in
+    /// https://www.postgresql.org/docs/current/catalog-pg-rewrite.html.
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] {
+        let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
+        return TableTrigger.reading(try await connection.queryAll(
+            """
+            WITH RECURSIVE held AS (
+                SELECT \(name)::regclass::oid AS id
+                UNION ALL
+                SELECT i.inhrelid FROM pg_inherits i JOIN held h ON i.inhparent = h.id
+            )
+            SELECT t.tgname::text, e.name
+            FROM pg_trigger t JOIN held h ON h.id = t.tgrelid
+            JOIN (VALUES (4, 'INSERT'), (8, 'DELETE'), (16, 'UPDATE')) AS e(bit, name) ON t.tgtype::int & e.bit <> 0
+            WHERE t.tgenabled NOT IN ('D', 'R') AND (NOT t.tgisinternal OR (
+                current_setting('server_version_num')::int < 150000 AND EXISTS (
+                    SELECT 1 FROM pg_depend d
+                    WHERE d.classid = 'pg_trigger'::regclass AND d.objid = t.oid AND d.refclassid = 'pg_trigger'::regclass
+                )
+            ))
+            UNION
+            SELECT r.rulename::text, e.name
+            FROM pg_rewrite r
+            JOIN (VALUES ('2', 'UPDATE'), ('3', 'INSERT'), ('4', 'DELETE')) AS e(type, name) ON r.ev_type::text = e.type
+            WHERE r.ev_class = \(name)::regclass AND r.ev_enabled NOT IN ('D', 'R')
+            """
+        ))
+    }
+
+    /// The actions of a foreign key pass row security
+    /// (https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
+    public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
+        let tables = [table] + others
+        let names = tables.enumerated().map { index, table in
+            "(\(index), \(dialect.stringLiteral(table.database ?? "public")), \(dialect.stringLiteral(table.name)))"
+        }
+        let rows = try await connection.queryAll(
+            """
+            SELECT v.place FROM (VALUES \(names.joined(separator: ", "))) AS v(place, home, title)
+            JOIN pg_namespace n ON n.nspname = v.home JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = v.title
+            WHERE row_security_active(c.oid)
+            """
+        )
+        var limits = RowLimits()
+        limits.filteredTables = Set(rows.compactMap { row in row.integer(0).map { tables[Int($0)] } })
+        let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
+        limits.tablesBelow = try await tablesBelow(name)
+        if limits.tablesBelow != .none { limits.keysBelow = try await keysBelow(name) }
+        return limits
+    }
+
+    /// Partitions have the columns of their table and no others
+    /// (https://www.postgresql.org/docs/current/ddl-partitioning.html), a
+    /// table that inherits can add some, and an INSERT is not routed to it
+    /// (https://www.postgresql.org/docs/current/ddl-inherit.html).
+    private func tablesBelow(_ name: String) async throws -> RowLimits.TablesBelow {
+        let rows = try await connection.queryAll(
+            """
+            SELECT c.relkind = 'p' FROM pg_class c
+            WHERE c.oid = \(name)::regclass AND EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhparent = c.oid)
+            """
+        )
+        guard let row = rows.first else { return .none }
+        return row.flag(0) ? .partitions : .inheriting
+    }
+
+    /// Without the copies that PostgreSQL makes for the partitions of the
+    /// table a foreign key names, see `foreignKeyConstraints`.
+    private func keysBelow(_ name: String) async throws -> [RowLimits.KeyBelow] {
+        let rows = try await connection.queryAll(
+            """
+            WITH RECURSIVE held AS (
+                SELECT i.inhrelid AS id FROM pg_inherits i WHERE i.inhparent = \(name)::regclass
+                UNION
+                SELECT i.inhrelid FROM pg_inherits i JOIN held h ON i.inhparent = h.id
+            ), candidate AS (
+                SELECT d.objid FROM pg_depend d JOIN held h ON h.id = d.refobjid
+                WHERE d.refclassid = 'pg_class'::regclass AND d.classid = 'pg_constraint'::regclass
+            )
+            SELECT n.nspname::text, c.relname::text, \(Self.columnNames("con.confkey", of: "con.confrelid")),
+                   con.confdeltype NOT IN ('a', 'r')
+            FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE con.oid IN (SELECT objid FROM candidate) AND con.confrelid IN (SELECT id FROM held)
+              AND con.contype = 'f' AND con.conparentid = 0
+              AND (con.confdeltype NOT IN ('a', 'r') OR con.confupdtype NOT IN ('a', 'r'))
+            ORDER BY con.oid
+            """
+        )
+        return try rows.compactMap { row in
+            guard let schema = row.text(0), let source = row.text(1), let columns = try Self.names(row[2]) else { return nil }
+            return RowLimits.KeyBelow(
+                source: TableRef(database: schema, name: source), columns: columns, changesRowsOnDelete: row.flag(3)
+            )
+        }
+    }
+
+    /// A domain can be one over another domain, and only the innermost has the
+    /// precision.
+    public func valueTypes(in table: TableRef) async throws -> [String: ColumnValueType] {
+        let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
+        let rows = try await connection.queryAll(
+            """
+            WITH RECURSIVE held AS (
+                SELECT a.attname, a.atttypid AS type, a.atttypmod AS modifier FROM pg_attribute a
+                WHERE a.attrelid = \(name)::regclass AND a.attnum > 0 AND NOT a.attisdropped
+                UNION ALL
+                SELECT h.attname, d.typbasetype, d.typtypmod FROM held h JOIN pg_type d ON d.oid = h.type WHERE d.typtype = 'd'
+            )
+            SELECT h.attname, format_type(h.type, h.modifier),
+                   CASE WHEN t.typtype = 'e' THEN to_json(ARRAY(
+                       SELECT e.enumlabel::text FROM pg_enum e WHERE e.enumtypid = t.oid ORDER BY e.enumsortorder
+                   ))::text END
+            FROM held h JOIN pg_type t ON t.oid = h.type WHERE t.typtype <> 'd'
+            """
+        )
+        var types: [String: ColumnValueType] = [:]
+        for row in rows {
+            guard case .text(let column) = row[0], case .text(var type) = row[1] else { continue }
+            if type == "money" { type += try await moneyDigits() }
+            var labels: [String]?
+            if case .text(let json) = row[2] { labels = try JSONDecoder().decode([String].self, from: Data(json.utf8)) }
+            types[column] = ColumnValueType(name: type, labels: labels)
+        }
+        return types
+    }
+
+    /// How many digits `money` keeps after the point, in brackets.
+    /// `lc_monetary` decides, and no function tells
+    /// (https://www.postgresql.org/docs/current/datatype-money.html).
+    private func moneyDigits() async throws -> String {
+        let kept = "SELECT count(*) FROM generate_series(1, 6) AS place WHERE (10::numeric ^ -place)::money <> 0::money"
+        let rows = try await connection.queryAll(kept)
+        guard let digits = rows.first?.first?.displayString else { return "" }
+        return "(\(digits))"
+    }
+
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {
         // regclass downcases UNQUOTED identifiers, so a PascalCase or
         // reserved-word table (e.g. "User") wouldn't resolve — double-quote both
         // parts inside the literal so the exact name is used. The whole thing is
         // a single-quoted SQL literal, so single quotes are still escaped.
-        let qualified = "'" + escaped(
-            quotedIdentifier(ref.database ?? "public") + "." + quotedIdentifier(ref.name)
-        ) + "'"
+        let qualified = dialect.stringLiteral(
+            dialect.quoteIdentifier(ref.database ?? "public") + "." + dialect.quoteIdentifier(ref.name)
+        )
 
         let columnRows = try await connection.queryAll(
             """
@@ -160,7 +306,7 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
 
         let fkRows = try await connection.queryAll(
             """
-            SELECT att.attname, fn.nspname, ft.relname, fatt.attname
+            SELECT att.attname, fn.nspname, ft.relname, fatt.attname, c.confdeltype::text, c.confupdtype::text
             FROM pg_constraint c
             JOIN pg_class ft ON ft.oid = c.confrelid
             JOIN pg_namespace fn ON fn.oid = ft.relnamespace
@@ -180,54 +326,88 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 column: column,
                 referencedSchema: refSchema,
                 referencedTable: refTable,
-                referencedColumn: refColumn
+                referencedColumn: refColumn,
+                onDelete: Self.foreignKeyAction(row[4]),
+                onUpdate: Self.foreignKeyAction(row[5])
             )
         }
 
         return TableDetail(ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys)
     }
 
- /// `pg_stat_user_tables.n_live_tup` (autovacuum's estimate, cheap
-    /// no table scan), `pg_total_relation_size` (table + indexes + TOAST),
-    /// `obj_description` for any `COMMENT ON TABLE`. Postgres has no storage
-    /// engine concept, so `engine` is always nil. `n_live_tup` is 0 (not null)
-    /// until autovacuum's first pass on a freshly-populated table — that's a
-    /// real "0 rows counted yet" state, distinct from "no stats row exists at
-    /// all" (a table with zero rows ever inserted), so it's surfaced as-is.
+    /// `confdeltype` and `confupdtype`
+    /// (https://www.postgresql.org/docs/16/catalog-pg-constraint.html).
+    private static func foreignKeyAction(_ code: BerryValue) -> ForeignKeyAction? {
+        switch code {
+        case .text("a"): .noAction
+        case .text("r"): .restrict
+        case .text("c"): .cascade
+        case .text("n"): .setNull
+        case .text("d"): .setDefault
+        default: nil
+        }
+    }
+
+    /// The server's own estimate of the live rows, `pg_total_relation_size`
+    /// (table, indexes and TOAST) and the comment, without a scan of the
+    /// table. PostgreSQL has no storage engine, so `engine` is always nil.
+    /// The estimate of a table that has no statistics yet is 0 and not nil,
+    /// and is given as it is.
+    ///
+    /// It is read with the function behind `pg_stat_user_tables` and not from
+    /// that view, which groups over every table of the database
+    /// (https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/catalog/system_views.sql):
+    /// only a constant `relid` reaches into the groups, and a join with
+    /// `parts` does not. Reasoned from the definition, not measured. The
+    /// function answers 0 for what stores no rows, which the view leaves out,
+    /// so only tables and materialized views are asked.
+    ///
+    /// A partitioned table has no rows and no size of its own, so its numbers
+    /// are those of its partitions together, at any depth. They are found
+    /// through `pg_inherits`, since `pg_partition_tree` came with version 12
+    /// and partitioned tables with 10. The children of an ordinary table are
+    /// tables of their own and are not counted.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
-        let qualified = "'" + escaped(
-            quotedIdentifier(ref.database ?? "public") + "." + quotedIdentifier(ref.name)
-        ) + "'"
+        let qualified = dialect.stringLiteral(
+            dialect.quoteIdentifier(ref.database ?? "public") + "." + dialect.quoteIdentifier(ref.name)
+        )
         let rows = try await connection.queryAll(
             """
+            WITH RECURSIVE parts(id, kind) AS (
+                SELECT c.oid, c.relkind::text FROM pg_catalog.pg_class c WHERE c.oid = \(qualified)::regclass
+                UNION ALL
+                SELECT c.oid, c.relkind::text
+                FROM parts p
+                JOIN pg_catalog.pg_inherits i ON i.inhparent = p.id AND p.kind = 'p'
+                JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+            )
             SELECT
-                (SELECT n_live_tup FROM pg_stat_user_tables WHERE relid = \(qualified)::regclass),
-                pg_total_relation_size(\(qualified)::regclass),
-                obj_description(\(qualified)::regclass, 'pg_class')
+                (SELECT sum(pg_stat_get_live_tuples(p.id))::bigint FROM parts p WHERE p.kind IN ('r', 'm')),
+                (SELECT sum(pg_total_relation_size(p.id))::bigint FROM parts p),
+                obj_description(\(qualified)::regclass, 'pg_class'),
+                (SELECT CASE WHEN bool_or(p.kind = 'p') THEN count(*) FILTER (WHERE p.kind <> 'p') END FROM parts p)
             """
         )
         guard let row = rows.first else {
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
-        let rowCount: Int64? = if case .int(let n) = row[0] { n } else { nil }
+        let counted: Int64? = if case .int(let n) = row[0] { n } else { nil }
         let size: Int64? = if case .int(let n) = row[1] { n } else { nil }
         let comment: String? = if case .text(let c) = row[2] { c } else { nil }
-        return TableStats(estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment)
+        let partitions: Int64? = if case .int(let n) = row[3] { n } else { nil }
+        // Without a partition no row can be stored.
+        let rowCount = partitions == 0 ? 0 : counted
+        return TableStats(estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment, partitionCount: partitions)
     }
 
     public func ddl(of object: SchemaObject) async throws -> String {
         let schema = object.database ?? "public"
         switch object.kind {
         case .view:
-            let rows = try await connection.queryAll(
-                "SELECT pg_get_viewdef('" + escaped(
-                    quotedIdentifier(schema) + "." + quotedIdentifier(object.name)
-                ) + "'::regclass, true)"
-            )
-            if case .text(let def)? = rows.first?.first {
-                return "CREATE VIEW \(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(object.name)) AS\n\(def)"
+            guard let view = try await table(TableRef(database: schema, name: object.name)).relations.first, view.isView else {
+                throw DriverError.queryFailed(message: "Cannot fetch view definition", code: nil)
             }
-            throw DriverError.queryFailed(message: "Cannot fetch view definition", code: nil)
+            return PostgresCatalog.createView(view)
         case .function, .procedure:
             // Match by schema + full signature OR bare proname
             let rows = try await connection.queryAll(
@@ -235,10 +415,10 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 SELECT pg_get_functiondef(p.oid)
                 FROM pg_proc p
                 JOIN pg_namespace n ON n.oid = p.pronamespace
-                WHERE n.nspname = '\(escaped(schema))'
+                WHERE n.nspname = \(dialect.stringLiteral(schema))
                   AND (
-                    (p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')') = '\(escaped(object.name))'
-                    OR p.proname = '\(escaped(object.name))'
+                    (p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')') = \(dialect.stringLiteral(object.name))
+                    OR p.proname = \(dialect.stringLiteral(object.name))
                   )
                   AND p.prokind IN ('f', 'p')
                 ORDER BY p.oid
@@ -259,8 +439,8 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 JOIN pg_class c ON c.oid = t.tgrelid
                 JOIN pg_namespace n ON n.oid = c.relnamespace
                 WHERE NOT t.tgisinternal
-                  AND t.tgname = '\(escaped(object.name))'
-                  AND n.nspname = '\(escaped(schema))'
+                  AND t.tgname = \(dialect.stringLiteral(object.name))
+                  AND n.nspname = \(dialect.stringLiteral(schema))
                 """
             )
             let defs = rows.compactMap { row -> String? in
@@ -271,22 +451,11 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
             }
             return defs.joined(separator: ";\n\n") + ";"
         default:
-            // Postgres has no SHOW CREATE TABLE — rebuild basic DDL from the catalog.
- // Enough for (view/copy); the full version (constraints, storage) is's job.
-            let detail = try await tableDetail(TableRef(database: schema, name: object.name))
-            var lines: [String] = []
-            for column in detail.columns {
-                var line = "    \(dialect.quoteIdentifier(column.name)) \(column.declaredType)"
-                if !column.isNullable { line += " NOT NULL" }
-                if let def = column.defaultValue { line += " DEFAULT \(def)" }
-                lines.append(line)
+            let catalog = try await table(TableRef(database: schema, name: object.name))
+            guard let table = catalog.relations.first else {
+                throw DriverError.queryFailed(message: "Cannot fetch definition for \(object.name)", code: nil)
             }
-            let pkCols = detail.columns.filter(\.isPrimaryKey).map { dialect.quoteIdentifier($0.name) }
-            if !pkCols.isEmpty {
-                lines.append("    PRIMARY KEY (\(pkCols.joined(separator: ", ")))")
-            }
-            let qualified = "\(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(object.name))"
-            return "CREATE TABLE \(qualified) (\n\(lines.joined(separator: ",\n"))\n)"
+            return catalog.text(of: table)
         }
     }
 
@@ -408,16 +577,204 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
         }
     }
 
+    /// PostgreSQL records what the query of a view refers to as dependencies
+    /// of the view's `SELECT` rule, and shows them to every role
+    /// (https://www.postgresql.org/docs/16/catalog-pg-depend.html,
+    /// https://www.postgresql.org/docs/16/rules-views.html). Every view has that
+    /// rule, so a view a compatible server lists without one is left out
+    /// rather than reported as reading nothing.
+    public func viewSources(scope: SchemaScope) async throws -> [ViewSources] {
+        let rows = try await connection.queryAll(
+            """
+            SELECT DISTINCT n.nspname, c.relname, s.nspname, s.relname
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_rewrite r ON r.ev_class = c.oid AND r.ev_type = '1'
+            LEFT JOIN (
+                SELECT d.objid, sc.oid, sn.nspname, sc.relname
+                FROM pg_depend d
+                JOIN pg_class sc ON sc.oid = d.refobjid AND sc.relkind IN ('r', 'p', 'v', 'm', 'f')
+                JOIN pg_namespace sn ON sn.oid = sc.relnamespace
+                WHERE d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass
+            ) s ON s.objid = r.oid AND s.oid <> c.oid
+            WHERE c.relkind IN ('v', 'm') AND \(scopeFilter(scope))
+            """
+        )
+        return ViewSources.grouped(rows.compactMap { row in
+            guard let schema = row.text(0), let name = row.text(1) else { return nil }
+            return (TableRef(database: schema, name: name), row.text(3).map { TableRef(database: row.text(2), name: $0) })
+        })
+    }
+
+    // MARK: - Whole keys
+
+    /// `pg_catalog` hides nothing from a role: one without a privilege on
+    /// either table, or on their schema, reads the same keys as the owner
+    /// (checked with PostgreSQL 16.16 and 19.0). The tables are found by name
+    /// and not with a cast to `regclass`, which fails without USAGE on the
+    /// schema.
+    ///
+    /// PostgreSQL copies a key for partitions and links each copy to the key
+    /// it came from through `conparentid`: from every partition of the
+    /// child to the whole parent, and from the whole child to every
+    /// partition of the parent. A table that was asked for gets the copy that
+    /// is its own when it is a partition, and the key as it was declared
+    /// otherwise. A copy of the second kind has a name PostgreSQL made up,
+    /// such as `orders_customer_id_fkey1`.
+    ///
+    /// Keys that point at a table are found through `pg_depend`, which has an
+    /// index on what is depended upon
+    /// (https://www.postgresql.org/docs/current/catalog-pg-depend.html);
+    /// `pg_constraint` has none on `confrelid` and would be read whole.
+    ///
+    /// A key works through triggers on both tables, and `ALTER TABLE ...
+    /// DISABLE TRIGGER ALL` on either one stops them while `convalidated`
+    /// stays true. `tgenabled` is then `D`, or `R` for a trigger that fires
+    /// only while a replica applies changes
+    /// (https://www.postgresql.org/docs/current/catalog-pg-trigger.html).
+    /// Whether the rows still match is not known from then on.
+    public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        let ownCopy = "(up.oid IS NULL OR up.conrelid <> con.conrelid)"
+        let ownKeys = "SELECT c.oid FROM pg_constraint c WHERE c.contype = 'f' AND c.conrelid = ANY (ARRAY(SELECT oid FROM asked))"
+        // An array is read once. Joined instead, a server that has not
+        // analyzed its catalog since the tables came looks for the keys again
+        // for every key it has: 18 s for 500 of 2,000 tables
+        // (PostgreSQL 16.16).
+        let isCandidate = "con.oid = ANY (ARRAY(SELECT oid FROM candidate))"
+        let source: String, condition: String
+        switch reach {
+        case .touching(let tables):
+            guard !tables.isEmpty else { return [] }
+            source = """
+                WITH asked AS (\(oids(of: tables))), candidate AS (
+                    \(ownKeys)
+                    UNION
+                    SELECT d.objid FROM pg_depend d
+                    WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid IN (SELECT oid FROM asked)
+                      AND d.classid = 'pg_constraint'::regclass
+                )
+                """
+            condition = """
+                \(isCandidate)
+                  AND ((con.conrelid IN (SELECT oid FROM asked) AND \(ownCopy))
+                       OR (con.confrelid IN (SELECT oid FROM asked) AND (up.oid IS NULL OR up.confrelid <> con.confrelid)))
+                """
+        case .from(let tables):
+            guard !tables.isEmpty else { return [] }
+            source = "WITH asked AS (\(oids(of: tables))), candidate AS (\(ownKeys))"
+            condition = "\(isCandidate) AND \(ownCopy)"
+        case .inScope(let scope):
+            source = ""
+            condition = "con.conparentid = 0 AND \(scopeFilter(scope, namespace: "sn.nspname"))"
+        }
+        // `conperiod` and `conenforced` are new in PostgreSQL 18 and
+        // `confdelsetcols` in 15. Read through JSON, a column the server does
+        // not have is NULL instead of an error.
+        let rows = try await connection.queryAll(
+            """
+            \(source)
+            SELECT sn.nspname, sc.relname, tn.nspname, tc.relname, con.conname,
+                   \(Self.columnNames("con.conkey", of: "con.conrelid")),
+                   \(Self.columnNames("con.confkey", of: "con.confrelid")),
+                   con.confdeltype::text, con.confupdtype::text,
+                   CASE WHEN jsonb_typeof(all_columns.value -> 'confdelsetcols') = 'array' THEN (
+                       SELECT json_agg(a.attname ORDER BY s.ord)::text
+                       FROM jsonb_array_elements_text(all_columns.value -> 'confdelsetcols') WITH ORDINALITY s(attnum, ord)
+                       JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = s.attnum::int2
+                   ) END,
+                   COALESCE((all_columns.value ->> 'conenforced')::boolean, TRUE) AND NOT switched_off.value,
+                   CASE WHEN con.convalidated AND switched_off.value THEN NULL ELSE con.convalidated END,
+                   COALESCE((all_columns.value ->> 'conperiod')::boolean, FALSE),
+                   CASE WHEN con.confmatchtype = 'f' THEN 'MATCH FULL' END,
+                   CASE WHEN con.condeferred THEN 'DEFERRABLE INITIALLY DEFERRED' WHEN con.condeferrable THEN 'DEFERRABLE' END
+            FROM pg_constraint con
+            LEFT JOIN pg_constraint up ON up.oid = con.conparentid
+            JOIN pg_class sc ON sc.oid = con.conrelid
+            JOIN pg_namespace sn ON sn.oid = sc.relnamespace
+            JOIN pg_class tc ON tc.oid = con.confrelid
+            JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+            CROSS JOIN LATERAL (SELECT to_jsonb(con) AS value OFFSET 0) all_columns
+            CROSS JOIN LATERAL (
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_trigger t WHERE t.tgconstraint = con.oid AND t.tgenabled IN ('D', 'R')
+                ) AS value OFFSET 0
+            ) switched_off
+            WHERE con.contype = 'f' AND \(condition)
+            ORDER BY sn.nspname, sc.relname, con.conname
+            """
+        )
+        return try rows.compactMap { row in
+            guard let schema = row.text(0), let table = row.text(1),
+                  let parentSchema = row.text(2), let parent = row.text(3),
+                  let columns = try Self.names(row[5]), let referenced = try Self.names(row[6]) else { return nil }
+            return ForeignKeyConstraint(
+                source: TableRef(database: schema, name: table), target: TableRef(database: parentSchema, name: parent),
+                name: row.text(4), ordinal: 0,
+                pairs: zip(columns, referenced).map { .init(column: $0, referencedColumn: $1) },
+                onDelete: Self.foreignKeyAction(row[7]), onDeleteColumns: try Self.names(row[9]),
+                onUpdate: Self.foreignKeyAction(row[8]),
+                isEnforced: row.flag(10), isValidated: row[11].isNull ? nil : row.flag(11), matchesPeriod: row.flag(12),
+                match: row.text(13), attributes: row.text(14)
+            )
+        }
+    }
+
+    /// No partitions, as in `objectSummaries`, and no fingerprint.
+    public func tableRefs(in scope: SchemaScope) async throws -> [TableRef] {
+        let rows = try await connection.queryAll(
+            """
+            SELECT n.nspname, c.relname
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND \(scopeFilter(scope))
+            ORDER BY n.nspname, c.relname
+            """
+        )
+        return rows.compactMap { row in
+            row.text(0).flatMap { schema in row.text(1).map { TableRef(database: schema, name: $0) } }
+        }
+    }
+
+    private func oids(of tables: [TableRef]) -> String {
+        let names = tables.map { "(\(dialect.stringLiteral($0.database ?? "public")), \(dialect.stringLiteral($0.name)))" }
+        return """
+            SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE (n.nspname, c.relname) IN (\(names.joined(separator: ", ")))
+            """
+    }
+
+    /// SQL for the names of the columns whose numbers `numbers` holds, in
+    /// that order, as a JSON array: a name may contain any separator.
+    private static func columnNames(_ numbers: String, of table: String, first count: String? = nil) -> String {
+        """
+        to_json(ARRAY(
+            SELECT a.attname::text FROM unnest(\(numbers)) WITH ORDINALITY k(attnum, ord)
+            JOIN pg_attribute a ON a.attrelid = \(table) AND a.attnum = k.attnum
+            \(count.map { "WHERE k.ord <= \($0)" } ?? "") ORDER BY k.ord
+        ))::text
+        """
+    }
+
+    private static func names(_ value: BerryValue) throws -> [String]? {
+        guard case .text(let json) = value else { return nil }
+        return try JSONDecoder().decode([String].self, from: Data(json.utf8))
+    }
+
     /// Columns and indexes of `refs` in three queries, whatever their number:
     /// one resolves the oids, one reads the columns and one the indexes. Each
     /// detail carries the ref it was asked for, and an empty `foreignKeys`,
     /// because the keys of a whole scope come from `foreignKeys(scope:)`. A
     /// table that no longer exists is left out.
+    ///
+    /// A unique key is read from an index that is valid and has neither a
+    /// predicate nor an expression, and only its first `indnkeyatts` columns
+    /// are the key: the rest are those of an INCLUDE clause
+    /// (https://www.postgresql.org/docs/current/catalog-pg-index.html).
     public func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail] {
         guard !refs.isEmpty else { return [] }
         func resolved(_ ref: TableRef) -> TableRef { TableRef(database: ref.database ?? "public", name: ref.name) }
 
-        let pairs = Set(refs.map(resolved)).map { "('\(escaped($0.database ?? ""))', '\(escaped($0.name))')" }
+        let pairs = Set(refs.map(resolved)).map { "(\(dialect.stringLiteral($0.database ?? "")), \(dialect.stringLiteral($0.name)))" }
         let oidRows = try await connection.queryAll(
             """
             SELECT n.nspname, c.relname, c.oid::bigint
@@ -472,7 +829,9 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                        SELECT a.attname FROM unnest(i.indkey) WITH ORDINALITY k(attnum, ord)
                        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
                        ORDER BY k.ord
-                   ), ',')
+                   ), ','),
+                   CASE WHEN i.indisunique AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL
+                        THEN \(Self.columnNames("i.indkey", of: "i.indrelid", first: "i.indnkeyatts")) END
             FROM pg_index i
             JOIN pg_class ic ON ic.oid = i.indexrelid
             WHERE i.indrelid = ANY(\(oidList))
@@ -480,6 +839,7 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
             """
         )
         var indexesByOID: [Int64: [IndexInfo]] = [:]
+        var uniqueKeysByOID: [Int64: [UniqueKey]] = [:]
         for row in indexRows {
             guard case .int(let oid) = row[0], case .text(let name) = row[1] else { continue }
             let unique: Bool = if case .bool(let b) = row[2] { b } else { false }
@@ -487,6 +847,9 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 joined.split(separator: ",").map(String.init)
             } else { [] }
             indexesByOID[oid, default: []].append(IndexInfo(name: name, isUnique: unique, columns: columns))
+            if let key = try Self.names(row[4]) {
+                uniqueKeysByOID[oid, default: []].append(UniqueKey(name: name, columns: key))
+            }
         }
 
         var seen = Set<TableRef>()
@@ -494,7 +857,8 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
             let key = resolved(ref)
             guard let oid = oidByRef[key], seen.insert(key).inserted else { return nil }
             return TableDetail(
-                ref: ref, columns: columnsByOID[oid] ?? [], indexes: indexesByOID[oid] ?? [], foreignKeys: []
+                ref: ref, columns: columnsByOID[oid] ?? [], indexes: indexesByOID[oid] ?? [], foreignKeys: [],
+                uniqueKeys: uniqueKeysByOID[oid] ?? []
             )
         }
     }
@@ -513,17 +877,7 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 """
         case .schemas(let names):
             guard !names.isEmpty else { return "FALSE" }
-            return "\(column) IN (" + names.map { "'\(escaped($0))'" }.joined(separator: ", ") + ")"
+            return "\(column) IN (" + names.map { dialect.stringLiteral($0) }.joined(separator: ", ") + ")"
         }
-    }
-
-    private func escaped(_ identifier: String) -> String {
-        identifier.replacingOccurrences(of: "'", with: "''")
-    }
-
-    /// Double-quote an identifier (doubling any embedded quote) so PascalCase /
-    /// reserved-word names survive regclass resolution.
-    private func quotedIdentifier(_ identifier: String) -> String {
-        "\"" + identifier.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 }

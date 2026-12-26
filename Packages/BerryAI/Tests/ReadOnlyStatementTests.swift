@@ -408,17 +408,25 @@ struct ReadOnlyStatementTests {
         #expect(ReadOnlyStatement.sqlLexingSteps(select) <= 5 * select.unicodeScalars.count)
     }
 
+    /// Built one string at a time with a declared type: as one array literal
+    /// of concatenations inside the attribute, Swift 6.4.2 reports that it
+    /// cannot type-check the expression in reasonable time.
+    static let lexerLoopTexts: [String] = {
+        var texts: [String] = []
+        texts.append("SELECT " + String(repeating: "@a::", count: 3_000) + "b FROM t")
+        texts.append("SELECT " + String(repeating: "[a]", count: 3_000) + " FROM t")
+        texts.append("SELECT 1 " + String(repeating: "/* c */ -- d\n", count: 1_000))
+        texts.append("SELECT " + String(repeating: "'a''b', ", count: 1_000) + "1")
+        let nested: String = String(repeating: "f(", count: 1_000) + "1" + String(repeating: ")", count: 1_000)
+        texts.append("SELECT " + nested)
+        texts.append("SELECT " + String(repeating: "1234567890 + ", count: 1_000) + "1")
+        return texts
+    }()
+
     /// Long text of the shape each lexer loop scans. Every read of the text
     /// is counted where it happens, so a loop that rescans what it already
     /// read raises the count however it is written.
-    @Test(arguments: [
-        "SELECT " + String(repeating: "@a::", count: 3_000) + "b FROM t",
-        "SELECT " + String(repeating: "[a]", count: 3_000) + " FROM t",
-        "SELECT 1 " + String(repeating: "/* c */ -- d\n", count: 1_000),
-        "SELECT " + String(repeating: "'a''b', ", count: 1_000) + "1",
-        "SELECT " + String(repeating: "f(", count: 1_000) + "1" + String(repeating: ")", count: 1_000),
-        "SELECT " + String(repeating: "1234567890 + ", count: 1_000) + "1",
-    ])
+    @Test(arguments: lexerLoopTexts)
     func everyLexerLoopRunsInLinearSteps(_ text: String) {
         #expect(Self.sql(text))
         #expect(ReadOnlyStatement.sqlLexingSteps(text) <= 5 * text.unicodeScalars.count)

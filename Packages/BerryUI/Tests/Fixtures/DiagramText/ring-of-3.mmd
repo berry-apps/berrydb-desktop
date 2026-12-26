@@ -1,0 +1,16 @@
+erDiagram
+    t000 {
+        INTEGER id PK
+        INTEGER t002_id FK
+    }
+    t001 {
+        INTEGER id PK
+        INTEGER t000_id FK
+    }
+    t002 {
+        INTEGER id PK
+        INTEGER t001_id FK
+    }
+    t002 ||--o{ t000 : "t002_id"
+    t000 ||--o{ t001 : "t000_id"
+    t001 ||--o{ t002 : "t001_id"

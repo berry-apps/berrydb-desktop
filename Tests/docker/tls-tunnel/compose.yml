@@ -1,0 +1,132 @@
+# TLS servers behind an SSH bastion, for the suite that checks a profile
+# with SSH and Verify certificate verifies the server's own name
+# (TLSThroughSSHTunnelTests). Only the bastion is published.
+#
+# scripts/test-docker.sh loads this file together with ../compose.yml as one
+# compose project, after generating the certificates with
+# `sh Tests/docker/tls-tunnel/make-certs.sh <certs-directory>`. Every
+# compose command needs BERRYDB_TLS_CERTS=<certs-directory>, `down`
+# included, because the file cannot be read without it. The suite reads:
+#
+#   BERRYDB_TEST_TLS_SSH=127.0.0.1:27341:berry:berrypass
+#   BERRYDB_TEST_TLS_CA=<certs-directory>/ca.pem
+#
+# Each server is also reachable from the bastion as <service>-alias, a name
+# its certificate does not list. make-certs.sh issues one certificate per
+# server named exactly `postgres`, `mysql` and `valkey`, so those three keep
+# their names. A service name is never used in ../compose.yml as well:
+# Compose merges two services of the same name into one when the files are
+# loaded together (see ../compose.yml), which is why the bastion is
+# `tls-bastion`, not `sshd`.
+# A service whose image declares a VOLUME mounts a tmpfs at that path, so
+# `down` leaves no anonymous volume behind. Images are pinned as tag@digest,
+# resolved on 2026-12-18, for the reason given in ../compose.yml.
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    environment:
+      POSTGRES_USER: berry
+      POSTGRES_PASSWORD: berrypass
+      POSTGRES_DB: berrydb_test
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ${BERRYDB_TLS_CERTS:?set BERRYDB_TLS_CERTS}:/certs:ro
+    # PostgreSQL refuses a key file readable by others, so the entrypoint
+    # copies it to a postgres-owned 0600 file first.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        install -o postgres -g postgres -m 0600 /certs/postgres.key /var/lib/postgresql/server.key &&
+        install -o postgres -g postgres -m 0644 /certs/postgres.pem /var/lib/postgresql/server.pem &&
+        exec docker-entrypoint.sh postgres -c ssl=on
+        -c ssl_cert_file=/var/lib/postgresql/server.pem
+        -c ssl_key_file=/var/lib/postgresql/server.key
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U berry -d berrydb_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      tls-net:
+        aliases: [postgres-alias]
+
+  mysql:
+    image: mysql:8.4.13@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
+    environment:
+      MYSQL_ROOT_PASSWORD: berrypass
+      MYSQL_DATABASE: berrydb_test
+    tmpfs:
+      - /var/lib/mysql
+    volumes:
+      - ${BERRYDB_TLS_CERTS:?set BERRYDB_TLS_CERTS}:/certs:ro
+    command:
+      - --ssl-ca=/certs/ca.pem
+      - --ssl-cert=/certs/mysql.pem
+      - --ssl-key=/certs/mysql.key
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pberrypass"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+    networks:
+      tls-net:
+        aliases: [mysql-alias]
+
+  valkey:
+    image: valkey/valkey:8@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
+    volumes:
+      - ${BERRYDB_TLS_CERTS:?set BERRYDB_TLS_CERTS}:/certs:ro
+    command:
+      - valkey-server
+      - --port
+      - "0"
+      - --tls-port
+      - "6379"
+      - --tls-cert-file
+      - /certs/valkey.pem
+      - --tls-key-file
+      - /certs/valkey.key
+      - --tls-ca-cert-file
+      - /certs/ca.pem
+      - --tls-auth-clients
+      - "no"
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli --tls --cacert /certs/ca.pem --sni valkey -h valkey ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      tls-net:
+        aliases: [valkey-alias]
+
+  tls-bastion:
+    # Set up as `sshd` of ../compose.yml, whose comment says why: the shared
+    # entrypoint enables TCP forwarding, and the healthcheck waits for sshd's
+    # greeting. A relative path in this file resolves against the directory
+    # of ../compose.yml, the first file of the project (verified with
+    # `docker compose config`, Compose v5.5.0), so `./ssh-keys` is
+    # Tests/docker/ssh-keys.
+    image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
+    ports: ["127.0.0.1:27341:2222"]
+    environment:
+      PASSWORD_ACCESS: "true"
+      USER_NAME: berry
+      USER_PASSWORD: berrypass
+    entrypoint: ["sh", "/fixtures/provision.sh", "password"]
+    volumes:
+      - ./ssh-keys:/fixtures:ro
+    tmpfs:
+      - /config
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/2222 && head -c 7 <&3 | grep -qx SSH-2.0"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - tls-net
+
+networks:
+  tls-net:
+    driver: bridge

@@ -17,7 +17,7 @@ public protocol DriverConnection: Actor {
     nonisolated var id: UUID { get }
 
     /// ALWAYS returns a stream — even for DDL/UPDATE (stream has only `.complete`).
-    /// The single SQL execution path (principle N1). `nonisolated` because it only
+    /// The single SQL execution path. `nonisolated` because it only
     /// creates and returns the stream; the real work runs in a Task on the actor.
     nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error>
 
@@ -102,6 +102,50 @@ extension ReadOnlyExecuting {
     }
 }
 
+/// Whether the server holds a transaction open on a connection, as the
+/// server itself reports it rather than as the statements' keywords suggest.
+public enum ServerTransactionState: Sendable, Equatable {
+    /// No transaction is open.
+    case none
+    /// A transaction is open.
+    case open
+    /// The connection cannot tell, so whatever the caller has read from the
+    /// statements stands.
+    case unknown
+}
+
+/// A connection that can say whether a transaction is open on its server
+/// session. A statement can end a transaction its text does not name, as
+/// SQLite does when an error rolls the whole transaction back, so reading
+/// keywords alone can report a transaction that is gone, or miss one a
+/// failed script left open. Found with `as? any TransactionStateReporting`,
+/// like `StatementBoundingConnection`.
+public protocol TransactionStateReporting: DriverConnection {
+    /// The state after the last statement this connection finished. A
+    /// connection that keeps the state itself, as libSQL's does, answers at
+    /// once. One that has to ask its server, as SQL Server's does, waits
+    /// behind the statements already running or queued on it.
+    func serverTransactionState() async -> ServerTransactionState
+}
+
+/// A connection that finds out whether a transaction is open only by sending
+/// statements for it. PostgreSQL and MySQL send the state with every answer
+/// (https://www.postgresql.org/docs/current/protocol-message-formats.html#PROTOCOL-MESSAGE-FORMATS-READYFORQUERY,
+/// https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_ok_packet.html),
+/// but PostgresNIO 1.33.0 and MySQLNIO 1.10.0 keep it to themselves; once
+/// they hand it on, these connections can be `TransactionStateReporting`.
+///
+/// Kept apart from that contract, whose callers ask before or after ordinary
+/// statements, because each question here costs one or two round trips.
+/// `TransactionDialect.mayEndTransactionUnannounced(_:failed:)` says when it
+/// is worth them.
+public protocol TransactionStateProbing: DriverConnection {
+    /// Whether a transaction is open once the statements sent before are
+    /// done. It leaves an open transaction as it was. `.unknown` when the
+    /// answer does not tell.
+    func probeTransactionState() async -> ServerTransactionState
+}
+
 /// The catalog reads of one harvest pass or statistics refresh, which a
 /// connection can run together, in one transaction.
 public struct CatalogReadScope: Hashable, Sendable {
@@ -167,8 +211,23 @@ public protocol Introspector: Sendable {
     /// Every table and view in `scope` with its fingerprint, in one or two
     /// queries, so a caller can tell which objects to fetch in full.
     func objectSummaries(scope: SchemaScope) async throws -> [SchemaObjectSummary]
-    /// Every foreign key in `scope`, one element per column pair.
+    /// Every foreign key in `scope`, one element per column pair. The pairs
+    /// of one key follow each other in key order, with the constraint's name
+    /// or, where a key has none, with their `position`.
     func foreignKeys(scope: SchemaScope) async throws -> [ForeignKeyRelation]
+    /// What each view in `scope` reads. A view whose sources cannot be read
+    /// is left out: a caller must take it as not known, not as a view that
+    /// reads nothing.
+    func viewSources(scope: SchemaScope) async throws -> [ViewSources]
+    /// Whole foreign keys, each with its columns in order and its actions.
+    /// A driver without them throws `DriverError.unsupported`: an empty list
+    /// means that there are none.
+    func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint]
+    /// The tables in `scope`, without a `catalog`: no views, and not the
+    /// partitions of a partitioned table. For a caller that needs only names
+    /// and a count, so a driver whose `objectSummaries` computes fingerprints
+    /// can answer with a cheaper query.
+    func tableRefs(in scope: SchemaScope) async throws -> [TableRef]
     /// Columns and indexes of `refs` (at most a few hundred per call) in a
     /// few queries; the result may omit a ref that vanished meanwhile.
     func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail]
@@ -199,6 +258,18 @@ extension Introspector {
                 )
             }
         }
+    }
+
+    public func viewSources(scope: SchemaScope) async throws -> [ViewSources] { [] }
+
+    public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        throw DriverError.unsupported("This connection does not list whole foreign keys")
+    }
+
+    public func tableRefs(in scope: SchemaScope) async throws -> [TableRef] {
+        try await objectSummaries(scope: scope)
+            .filter { $0.kind == .table }
+            .map { TableRef(database: $0.ref.database, name: $0.ref.name) }
     }
 
     public func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail] {

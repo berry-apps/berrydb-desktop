@@ -12,6 +12,8 @@ import Testing
 private final class RoutingGate: AIApprovalGate {
     var approves: Bool
     var trusts = false
+    /// Runs while a card is open.
+    var meanwhile: @MainActor () async -> Void = {}
     private(set) var cards: [String] = []
     private(set) var reasons: [ReadOnlyUnavailableReason] = []
 
@@ -19,6 +21,7 @@ private final class RoutingGate: AIApprovalGate {
 
     func approve(sql: String, danger: DangerLevel, autoApprovable: Bool) async -> Bool {
         cards.append(sql)
+        await meanwhile()
         return approves
     }
 
@@ -33,21 +36,19 @@ private final class RoutingGate: AIApprovalGate {
     }
 }
 
-/// A clock a test moves by hand, readable from any isolation.
-private final class TestClock: @unchecked Sendable {
+/// Stands in for macOS and its question for the owner of the Mac.
+private final class OwnerAnswer: OwnerCheck, @unchecked Sendable {
     private let lock = NSLock()
-    private var current = Date()
+    private var asked: [OwnerQuestion] = []
+    private let isConfirmed: Bool
 
-    var now: Date {
-        lock.lock()
-        defer { lock.unlock() }
-        return current
-    }
+    init(isConfirmed: Bool) { self.isConfirmed = isConfirmed }
 
-    func advance(by seconds: TimeInterval) {
-        lock.lock()
-        defer { lock.unlock() }
-        current = current.addingTimeInterval(seconds)
+    var questions: [OwnerQuestion] { lock.withLock { asked } }
+
+    func confirms(_ question: OwnerQuestion) async -> Bool {
+        lock.withLock { asked.append(question) }
+        return isConfirmed
     }
 }
 
@@ -160,12 +161,12 @@ private final class Routing {
 @MainActor
 @Suite("QueryToolExecutor read-only routing")
 struct QueryToolExecutorReadOnlyRoutingTests {
-    private func session(main: any DriverConnection) -> Session {
+    private func session(main: any DriverConnection, capabilities: Capabilities = Capabilities()) -> Session {
         Session(
             id: UUID(), profileID: nil, isProduction: false,
             config: ConnectionConfig(driver: .sqlite, name: "scripted"),
             connection: main,
-            capabilities: Capabilities(), dialect: SQLiteDialect(),
+            capabilities: capabilities, dialect: SQLiteDialect(),
             driverDisplayName: "Scripted", tunnel: nil, recordHistory: false
         )
     }
@@ -195,14 +196,44 @@ struct QueryToolExecutorReadOnlyRoutingTests {
     /// suite runs in parallel on a loaded machine; it only costs time when
     /// the condition never holds.
     private func waitUntil(_ condition: () async -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(150)
         while await !condition() {
-            guard ContinuousClock.now < deadline else {
-                Issue.record("condition not met within 60 seconds")
+            guard ContinuousClock.now < deadline, !Task.isCancelled else {
+                Issue.record("condition not met in time")
                 return
             }
             try? await Task.sleep(for: .milliseconds(1))
         }
+    }
+
+    /// The connection is lost and replaced while the card is open, and the
+    /// person is told what went with it at another statement.
+    @Test(arguments: ["run_sql", "run_tab_statements"])
+    func aCardApprovedForALostConnectionSendsNothing(tool: String) async {
+        let main = RecordingConnection()
+        let session = self.session(main: main, capabilities: Capabilities(transactions: true))
+        let sql = "UPDATE t SET name = 'b' WHERE id = 1"
+        let gate = RoutingGate(approves: true)
+        gate.meanwhile = {
+            _ = session.suspend()
+            session.gate.resume(refusingNext: [.transactionLost])
+            let told = await #expect(throws: DriverError.self) {
+                for try await _ in QueryService.execute("SELECT 1", on: session) {}
+            }
+            #expect(told?.localizedDescription == DriverError.notSent(.transactionLost).localizedDescription)
+        }
+        let executor = self.executor(session, gate: gate, routing: nil, tab: [sql])
+        let call = AIToolCall(id: "c", name: tool, args: ["sql": sql])
+        let refused = await executor.execute(call)
+        let reason = DriverError.notSent(.connectionDown).localizedDescription
+        #expect(refused.resultJSON?.contains(reason) == true, "\(String(describing: refused.resultJSON))")
+        #expect(gate.cards == [sql])
+        #expect(await main.onSessionPath.isEmpty)
+
+        gate.meanwhile = {}
+        _ = await executor.execute(call)
+        #expect(await main.onSessionPath == [sql])
+        SessionStateTracker.shared.forget(sessionID: session.id)
     }
 
     @Test func anAutomaticRunGoesToTheReadOnlyConnection() async {
@@ -249,15 +280,20 @@ struct QueryToolExecutorReadOnlyRoutingTests {
     @Test func aWriteTheServerRefusedIsNeverRetriedOnTheSessionConnection() async {
         let main = RecordingConnection()
         let gate = RoutingGate(approves: true)
+        var fields = ServerErrorFields()
+        fields.code = "25006"
+        fields.detail = "Failing row contains (7, ann@example.com)."
         let refusing = RecordingConnection(readOnlyFailure: .queryFailed(
-            message: "cannot execute INSERT in a read-only transaction", code: nil
+            message: "cannot execute INSERT in a read-only transaction", code: nil, fields: fields
         ))
         let routing = Routing(.readOnly, readOnly: refusing)
 
         let outcome = await runSQL(executor(session(main: main), gate: gate, routing: routing), "SELECT write_audit_row()")
 
         #expect(outcome.status == "error")
-        #expect(outcome.resultJSON?.contains("read-only transaction") == true)
+        #expect(outcome.resultJSON?.contains("(25006): cannot execute INSERT in a read-only transaction") == true)
+        // The model does not get the row the server names.
+        #expect(outcome.resultJSON?.contains("example.com") == false)
         #expect(gate.cards.isEmpty)
         #expect(await main.onSessionPath.isEmpty)
     }
@@ -325,6 +361,39 @@ struct QueryToolExecutorReadOnlyRoutingTests {
         #expect(gate.cards.isEmpty)
         #expect(await viaRouting.onSessionPath == ["SELECT id FROM t LIMIT 1000"])
         #expect(await withoutRouting.onSessionPath == ["SELECT id FROM t LIMIT 1000"])
+    }
+
+    /// The person's next statement is held back once after a lost
+    /// transaction. A read they did not start takes nothing of that away.
+    @Test func anAutomaticRunLeavesTheRefusalToThePersonsNextStatement() async {
+        let main = PlainRecordingConnection()
+        let gate = RoutingGate(approves: true)
+        let opened = session(main: main, capabilities: Capabilities(transactions: true))
+        opened.gate.resume(refusingNext: [.transactionLost])
+
+        let read = await runSQL(executor(opened, gate: gate, routing: Routing(.notSupported)), "SELECT id FROM t")
+        #expect(read.status == "ok")
+        #expect(gate.cards.isEmpty)
+        #expect(await main.onSessionPath == ["SELECT id FROM t LIMIT 1000"])
+
+        let error = await #expect(throws: DriverError.self) {
+            for try await _ in QueryService.execute("UPDATE t SET id = 2 WHERE id = 1", on: opened) {}
+        }
+        #expect(error?.localizedDescription == DriverError.notSent(.transactionLost).localizedDescription)
+        #expect(await main.onSessionPath.count == 1)
+    }
+
+    /// One the person approved is their statement.
+    @Test func anApprovedStatementTakesTheRefusal() async {
+        let main = PlainRecordingConnection()
+        let gate = RoutingGate(approves: true)
+        let opened = session(main: main, capabilities: Capabilities(transactions: true))
+        opened.gate.resume(refusingNext: [.transactionLost])
+
+        let write = await runSQL(executor(opened, gate: gate, routing: nil), "UPDATE t SET id = 2 WHERE id = 1")
+        #expect(write.status == "error")
+        #expect(gate.cards == ["UPDATE t SET id = 2 WHERE id = 1"])
+        #expect(await main.onSessionPath.isEmpty)
     }
 
     /// A route that says an engine with the contract has no read-only
@@ -489,7 +558,7 @@ struct QueryToolExecutorReadOnlyRoutingTests {
         let executor = QueryToolExecutor(
             gate: gate,
             onPropose: { _, _ in },
-            executeStatement: { sql, _, autoRun in
+            executeStatement: { sql, _, autoRun, _ in
                 calls.append((sql, autoRun))
                 return .payload(["executed": true])
             }
@@ -518,5 +587,53 @@ struct QueryToolExecutorReadOnlyRoutingTests {
         await waitUntil { healthy.handedBack.count == 1 && refusing.handedBack.count == 1 }
         #expect(healthy.handedBack == [false])
         #expect(refusing.handedBack == [true])
+    }
+
+    /// The card approves the statement, and macOS confirms who approved it.
+    @Test(arguments: [true, false])
+    func aWriteNeedsItsCardAndTheOwnerOfTheMac(isConfirmed: Bool) async {
+        let main = RecordingConnection()
+        let session = Session(
+            id: UUID(), profileID: nil, protection: ConnectionProtection(asksForOwner: true),
+            config: ConnectionConfig(driver: .sqlite, name: "scripted"), connection: main,
+            capabilities: Capabilities(), dialect: SQLiteDialect(),
+            driverDisplayName: "Scripted", tunnel: nil, recordHistory: false
+        )
+        let gate = RoutingGate(approves: true), owner = OwnerAnswer(isConfirmed: isConfirmed)
+        let tools = executor(session, gate: gate, routing: nil)
+        _ = await OwnerAuthentication.$standIn.withValue(owner) {
+            await runSQL(tools, "DELETE FROM t WHERE id = 1")
+        }
+        #expect(gate.cards == ["DELETE FROM t WHERE id = 1"])
+        #expect(owner.questions == [OwnerQuestion(connectionName: "scripted", action: .deleteData)])
+        let sent = await main.onSessionPath
+        #expect(sent.contains("DELETE FROM t WHERE id = 1") == isConfirmed)
+    }
+
+    /// An approval could not make a write run there, so nobody is asked and
+    /// the model is told why.
+    @Test func aWriteOnAReadOnlyConnectionGetsNoCard() async {
+        let main = RecordingConnection()
+        let session = Session(
+            id: UUID(), profileID: nil, protection: ConnectionProtection(isReadOnly: true),
+            config: ConnectionConfig(driver: .sqlite, name: "scripted"), connection: main,
+            capabilities: Capabilities(), dialect: SQLiteDialect(),
+            driverDisplayName: "Scripted", tunnel: nil, recordHistory: false
+        )
+        let gate = RoutingGate(approves: true)
+        let executor = executor(session, gate: gate, routing: nil, tab: ["SELECT 1", "DROP TABLE t", "SELECT 2"])
+
+        let refused = await runSQL(executor, "DELETE FROM t WHERE id = 1")
+        #expect(refused.status == "error")
+        #expect(refused.resultJSON?.contains("read-only mode") == true)
+        #expect(gate.cards.isEmpty)
+
+        let script = await executor.execute(AIToolCall(id: "c", name: "run_tab_statements", args: ["which": "all"]))
+        #expect(script.status == "ok")
+        #expect(script.resultJSON?.contains("read-only mode") == true)
+        #expect(gate.cards == ["SELECT 1"])
+        #expect(await main.onSessionPath.contains { $0.contains("DROP") } == false)
+        let proposed = await executor.execute(AIToolCall(id: "c", name: "propose_sql", args: ["sql": "SELECT 1"]))
+        #expect(proposed.resultJSON?.contains("read-only mode") == true)
     }
 }

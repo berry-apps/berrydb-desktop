@@ -275,6 +275,16 @@ public struct AIWorkBlock: Sendable, Equatable {
         return true
     }
 
+    /// Marks the actions still in progress as cut short, for a turn that was
+    /// stopped: no result of theirs is shown any more.
+    public mutating func stopRunningActions() {
+        for step in steps.indices {
+            for action in steps[step].actions.indices where steps[step].actions[action].status == .running {
+                steps[step].actions[action].status = .stopped
+            }
+        }
+    }
+
     /// Moves the last step's leftover `provisionalText` (un-narrated
     /// `message.delta` prose that was buffered because a tool had run and
     /// this round hadn't narrated — see `AnswerChannel`) into the returned

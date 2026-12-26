@@ -1,0 +1,554 @@
+Table "t000" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "t001" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+  "t020_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t002" {
+  "id" INTEGER [pk, not null]
+  "t001_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t003" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t004" {
+  "id" INTEGER [pk, not null]
+  "t002_id" INTEGER [not null]
+  "t053_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t005" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+  "t004_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t006" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t007" {
+  "id" INTEGER [pk, not null]
+  "t003_id" INTEGER [not null]
+  "t000_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t008" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+  "t003_id" INTEGER [not null]
+  "t048_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t009" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+  "t007_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t010" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t011" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+  "t040_id" INTEGER [not null]
+  "t006_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t012" {
+  "id" INTEGER [pk, not null]
+  "t001_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t013" {
+  "id" INTEGER [pk, not null]
+  "t004_id" INTEGER [not null]
+  "t000_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t014" {
+  "id" INTEGER [pk, not null]
+  "t003_id" INTEGER [not null]
+  "t000_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t015" {
+  "id" INTEGER [pk, not null]
+  "t001_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t016" {
+  "id" INTEGER [pk, not null]
+  "t012_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t017" {
+  "id" INTEGER [pk, not null]
+  "t002_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t018" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+  "t009_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t019" {
+  "id" INTEGER [pk, not null]
+  "t015_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t020" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "t021" {
+  "id" INTEGER [pk, not null]
+  "t001_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t022" {
+  "id" INTEGER [pk, not null]
+  "t014_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t023" {
+  "id" INTEGER [pk, not null]
+  "t010_id" INTEGER [not null]
+  "t001_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t024" {
+  "id" INTEGER [pk, not null]
+  "t002_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t025" {
+  "id" INTEGER [pk, not null]
+  "t021_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t026" {
+  "id" INTEGER [pk, not null]
+  "t024_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t027" {
+  "id" INTEGER [pk, not null]
+  "t020_id" INTEGER [not null]
+  "t007_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t028" {
+  "id" INTEGER [pk, not null]
+  "t003_id" INTEGER [not null]
+  "t000_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t029" {
+  "id" INTEGER [pk, not null]
+  "t004_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t030" {
+  "id" INTEGER [pk, not null]
+  "t024_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t031" {
+  "id" INTEGER [pk, not null]
+  "t028_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t032" {
+  "id" INTEGER [pk, not null]
+  "t024_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t033" {
+  "id" INTEGER [pk, not null]
+  "t002_id" INTEGER [not null]
+  "t032_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t034" {
+  "id" INTEGER [pk, not null]
+  "t001_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t035" {
+  "id" INTEGER [pk, not null]
+  "t001_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t036" {
+  "id" INTEGER [pk, not null]
+  "t017_id" INTEGER [not null]
+  "t035_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t037" {
+  "id" INTEGER [pk, not null]
+  "t027_id" INTEGER [not null]
+  "t005_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t038" {
+  "id" INTEGER [pk, not null]
+  "t025_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t039" {
+  "id" INTEGER [pk, not null]
+  "t022_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t040" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "t041" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t042" {
+  "id" INTEGER [pk, not null]
+  "t004_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t043" {
+  "id" INTEGER [pk, not null]
+  "t025_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t044" {
+  "id" INTEGER [pk, not null]
+  "t013_id" INTEGER [not null]
+  "t024_id" INTEGER [not null]
+  "t000_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t045" {
+  "id" INTEGER [pk, not null]
+  "t026_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t046" {
+  "id" INTEGER [pk, not null]
+  "t019_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t047" {
+  "id" INTEGER [pk, not null]
+  "t004_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t048" {
+  "id" INTEGER [pk, not null]
+  "t006_id" INTEGER [not null]
+  "t036_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t049" {
+  "id" INTEGER [pk, not null]
+  "t019_id" INTEGER [not null]
+  "t022_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t050" {
+  "id" INTEGER [pk, not null]
+  "t043_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t051" {
+  "id" INTEGER [pk, not null]
+  "t007_id" INTEGER [not null]
+  "t013_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t052" {
+  "id" INTEGER [pk, not null]
+  "t033_id" INTEGER [not null]
+  "t015_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t053" {
+  "id" INTEGER [pk, not null]
+  "t046_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t054" {
+  "id" INTEGER [pk, not null]
+  "t017_id" INTEGER [not null]
+  "t000_id" INTEGER [not null]
+  "t004_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t055" {
+  "id" INTEGER [pk, not null]
+  "t038_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t056" {
+  "id" INTEGER [pk, not null]
+  "t026_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t057" {
+  "id" INTEGER [pk, not null]
+  "t052_id" INTEGER [not null]
+  "t001_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t058" {
+  "id" INTEGER [pk, not null]
+  "t000_id" INTEGER [not null]
+  "t002_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "t059" {
+  "id" INTEGER [pk, not null]
+  "t001_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Ref: "t000"."id" <? "t001"."t000_id"
+
+Ref: "t020"."id" <? "t001"."t020_id"
+
+Ref: "t001"."id" <? "t002"."t001_id"
+
+Ref: "t000"."id" <? "t003"."t000_id"
+
+Ref: "t002"."id" <? "t004"."t002_id"
+
+Ref: "t053"."id" <? "t004"."t053_id"
+
+Ref: "t000"."id" <? "t005"."t000_id"
+
+Ref: "t004"."id" <? "t005"."t004_id"
+
+Ref: "t000"."id" <? "t006"."t000_id"
+
+Ref: "t000"."id" <? "t007"."t000_id"
+
+Ref: "t003"."id" <? "t007"."t003_id"
+
+Ref: "t000"."id" <? "t008"."t000_id"
+
+Ref: "t003"."id" <? "t008"."t003_id"
+
+Ref: "t048"."id" <? "t008"."t048_id"
+
+Ref: "t000"."id" <? "t009"."t000_id"
+
+Ref: "t007"."id" <? "t009"."t007_id"
+
+Ref: "t000"."id" <? "t010"."t000_id"
+
+Ref: "t000"."id" <? "t011"."t000_id"
+
+Ref: "t006"."id" <? "t011"."t006_id"
+
+Ref: "t040"."id" <? "t011"."t040_id"
+
+Ref: "t001"."id" <? "t012"."t001_id"
+
+Ref: "t000"."id" <? "t013"."t000_id"
+
+Ref: "t004"."id" <? "t013"."t004_id"
+
+Ref: "t000"."id" <? "t014"."t000_id"
+
+Ref: "t003"."id" <? "t014"."t003_id"
+
+Ref: "t001"."id" <? "t015"."t001_id"
+
+Ref: "t012"."id" <? "t016"."t012_id"
+
+Ref: "t002"."id" <? "t017"."t002_id"
+
+Ref: "t000"."id" <? "t018"."t000_id"
+
+Ref: "t009"."id" <? "t018"."t009_id"
+
+Ref: "t015"."id" <? "t019"."t015_id"
+
+Ref: "t001"."id" <? "t021"."t001_id"
+
+Ref: "t014"."id" <? "t022"."t014_id"
+
+Ref: "t001"."id" <? "t023"."t001_id"
+
+Ref: "t010"."id" <? "t023"."t010_id"
+
+Ref: "t002"."id" <? "t024"."t002_id"
+
+Ref: "t021"."id" <? "t025"."t021_id"
+
+Ref: "t024"."id" <? "t026"."t024_id"
+
+Ref: "t007"."id" <? "t027"."t007_id"
+
+Ref: "t020"."id" <? "t027"."t020_id"
+
+Ref: "t000"."id" <? "t028"."t000_id"
+
+Ref: "t003"."id" <? "t028"."t003_id"
+
+Ref: "t004"."id" <? "t029"."t004_id"
+
+Ref: "t024"."id" <? "t030"."t024_id"
+
+Ref: "t028"."id" <? "t031"."t028_id"
+
+Ref: "t024"."id" <? "t032"."t024_id"
+
+Ref: "t002"."id" <? "t033"."t002_id"
+
+Ref: "t032"."id" <? "t033"."t032_id"
+
+Ref: "t001"."id" <? "t034"."t001_id"
+
+Ref: "t001"."id" <? "t035"."t001_id"
+
+Ref: "t017"."id" <? "t036"."t017_id"
+
+Ref: "t035"."id" <? "t036"."t035_id"
+
+Ref: "t005"."id" <? "t037"."t005_id"
+
+Ref: "t027"."id" <? "t037"."t027_id"
+
+Ref: "t025"."id" <? "t038"."t025_id"
+
+Ref: "t022"."id" <? "t039"."t022_id"
+
+Ref: "t000"."id" <? "t041"."t000_id"
+
+Ref: "t004"."id" <? "t042"."t004_id"
+
+Ref: "t025"."id" <? "t043"."t025_id"
+
+Ref: "t000"."id" <? "t044"."t000_id"
+
+Ref: "t013"."id" <? "t044"."t013_id"
+
+Ref: "t024"."id" <? "t044"."t024_id"
+
+Ref: "t026"."id" <? "t045"."t026_id"
+
+Ref: "t019"."id" <? "t046"."t019_id"
+
+Ref: "t004"."id" <? "t047"."t004_id"
+
+Ref: "t006"."id" <? "t048"."t006_id"
+
+Ref: "t036"."id" <? "t048"."t036_id"
+
+Ref: "t019"."id" <? "t049"."t019_id"
+
+Ref: "t022"."id" <? "t049"."t022_id"
+
+Ref: "t043"."id" <? "t050"."t043_id"
+
+Ref: "t007"."id" <? "t051"."t007_id"
+
+Ref: "t013"."id" <? "t051"."t013_id"
+
+Ref: "t015"."id" <? "t052"."t015_id"
+
+Ref: "t033"."id" <? "t052"."t033_id"
+
+Ref: "t046"."id" <? "t053"."t046_id"
+
+Ref: "t000"."id" <? "t054"."t000_id"
+
+Ref: "t004"."id" <? "t054"."t004_id"
+
+Ref: "t017"."id" <? "t054"."t017_id"
+
+Ref: "t038"."id" <? "t055"."t038_id"
+
+Ref: "t026"."id" <? "t056"."t026_id"
+
+Ref: "t001"."id" <? "t057"."t001_id"
+
+Ref: "t052"."id" <? "t057"."t052_id"
+
+Ref: "t000"."id" <? "t058"."t000_id"
+
+Ref: "t002"."id" <? "t058"."t002_id"
+
+Ref: "t001"."id" <? "t059"."t001_id"

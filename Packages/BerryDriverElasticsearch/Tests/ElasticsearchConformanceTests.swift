@@ -6,6 +6,19 @@ import Testing
 
 @testable import BerryDriverElasticsearch
 
+extension BerryDocument {
+    /// The fields of a JSON document come in no order.
+    fileprivate var sortedByName: BerryDocument {
+        switch self {
+        case .array(let items): return .array(items.map(\.sortedByName))
+        case .object(let fields):
+            let sorted = fields.sorted { $0.0 < $1.0 }
+            return .object(sorted.map { ($0.0, $0.1.sortedByName) })
+        default: return self
+        }
+    }
+}
+
 /// Runs against a real Elasticsearch from `BERRYDB_TEST_ELASTICSEARCH`
 /// (`host:port`, see Tests/docker/compose.yml); skipped when the env var is
 /// unset (see Tests/docker/compose.yml).
@@ -111,6 +124,9 @@ struct ElasticsearchConformanceTests {
             collection: name, id: .string(ids[0]), patch: .object([("label", .string("updated"))])
         ))
         #expect(updateResult.affectedCount == 1)
+        let updated = try await connection.document(.string(ids[0]), in: name)
+        #expect(updated?["_source"]?["label"] == .string("updated"))
+        #expect(updated?["_source"]?["n"] == .int(0))
 
         // Delete a single document by id.
         let deleteResult = try await connection.write(.delete(collection: name, id: .string(ids[0])))
@@ -118,6 +134,145 @@ struct ElasticsearchConformanceTests {
 
         let remaining = try await scrollAll(connection, index: name)
         #expect(remaining.count == 2)
+        #expect(try await connection.document(.string(ids[0]), in: name) == nil)
+    }
+
+    /// The edits a partial document can say, and those that take a script.
+    @Test func anEditSetsAndRemovesFieldsAndLeavesTheOthers() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8).lowercased())"
+        let connection = try makeConnection()
+        defer { Task { await connection.close(); await deleteIndex(name) } }
+        try await connection.createCollection(CollectionRef(name: name), options: .object([]))
+        let id = BerryDocument.string("edited")
+        let first = #"{"keep":{"b":1},"a":{"b":1,"c":"x"},"list":[{"y":1},{"y":2}],"n":5,"old":"gone"}"#
+        guard case .object(let fields) = try ExtendedJSON.read(first, as: .plainJSON) else { return }
+        _ = try await connection.write(.insert(collection: name, document: .object([("_id", id)] + fields)))
+
+        for text in [
+            #"{"keep":{"b":1},"a":{"b":7,"c":"x"},"list":[{"y":1},{"y":3}],"n":5,"old":"gone","new":{"in":{"deep":2}}}"#,
+            #"{"keep":{"b":1},"a":{"b":8},"list":[],"n":6,"new":{"in":{}}}"#,
+        ] {
+            let read = try #require(try await connection.document(id, in: name))
+            let opened = ElasticsearchDocumentID.withoutVersion(read)
+            let source = try ExtendedJSON.read(text, as: .plainJSON)
+            let edited = BerryDocument.object([("_id", id), ("_source", source)])
+            let edit = try #require(try DocumentEdit(of: opened, to: edited, in: name, kind: .search))
+            #expect(try await connection.write(edit.command(on: read)).affectedCount == 1)
+            // The version is another one now, so nothing is written again.
+            #expect(try await connection.write(edit.command(on: read)).affectedCount == 0)
+            let stored = try #require(try await connection.document(id, in: name))
+            #expect(stored["_source"]?.sortedByName == source.sortedByName)
+            #expect(edit.isApplied(to: stored, kind: .search))
+        }
+    }
+
+    /// A list goes to the server as a whole, so what the opened document
+    /// lacks of it would be deleted.
+    @Test func theVectorsInAListOutliveAnEditBesideThem() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8).lowercased())"
+        let connection = try makeConnection()
+        defer { Task { await connection.close(); await deleteIndex(name) } }
+        var request = URLRequest(url: try #require(URL(string: "http://\(server.host):\(server.port)/\(name)")))
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // An indexed vector is kept at unit length and comes back rounded.
+        let vector = #""embedding":{"type":"dense_vector","dims":2,"index":false}"#
+        let chunks = #""chunks":{"type":"nested","properties":{"text":{"type":"text"},\#(vector)}}"#
+        request.httpBody = Data(#"{"mappings":{"properties":{"title":{"type":"text"},\#(vector),\#(chunks)}}}"#.utf8)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+
+        let id = BerryDocument.string("1")
+        let first = #"{"title":"a","embedding":[0.5,0.25],"chunks":[{"text":"x","embedding":[0.75,0.5]},{"text":"y"}]}"#
+        guard case .object(let fields) = try ExtendedJSON.read(first, as: .plainJSON) else { return }
+        _ = try await connection.write(.insert(collection: name, document: .object([("_id", id)] + fields)))
+        // Otherwise the test shows nothing.
+        let shown = try #require(try await scrollAll(connection, index: name).first)
+        #expect(shown["_source"]?["chunks"]?.value(at: ["0", "embedding"]) == nil)
+
+        for (old, new) in [("\"x\"", "\"edited\""), ("\"a\"", "\"b\"")] {
+            let read = try #require(try await connection.document(id, in: name))
+            #expect(read["_source"]?.value(at: ["embedding", "1"]) == .double(0.25))
+            #expect(read["_source"]?.value(at: ["chunks", "0", "embedding", "0"]) == .double(0.75))
+            let opened = ElasticsearchDocumentID.withoutVersion(read)
+            let source = ExtendedJSON.text(opened["_source"] ?? .null).replacingOccurrences(of: old, with: new)
+            let edited = try BerryDocument.object([("_id", id), ("_source", ExtendedJSON.read(source, as: .plainJSON))])
+            let edit = try #require(try DocumentEdit(of: opened, to: edited, in: name, kind: .search))
+            #expect(edit.changes.count == 1)
+            #expect(try await connection.write(edit.command(on: read)).affectedCount == 1)
+            let stored = try #require(try await connection.document(id, in: name))
+            #expect(edit.isApplied(to: stored, kind: .search))
+            let others = DocumentDifference(from: opened["_source"] ?? .null, to: stored["_source"] ?? .null, kind: .search)
+            #expect(others.changes.map(\.path) == edit.changes.map(\.path))
+        }
+
+        // A page and a read of its documents leave out the same, so that a
+        // delete can compare them. The version is the one that is deleted.
+        let page = try #require(try await scrollAll(connection, index: name).first)
+        let ids = [id, .string("none")]
+        let found = try await connection.documents(ids, in: name)
+        let current = try #require(found[0])
+        #expect(found.count == 2 && found[1] == nil)
+        #expect(DocumentDifference(from: page["_source"] ?? .null, to: current["_source"] ?? .null, kind: .search).isEmpty)
+        let target = try #require(ElasticsearchDocumentID(current)).document
+        _ = try await connection.write(.update(collection: name, id: id, patch: .object([("title", .string("c"))])))
+        #expect(try await connection.write(.delete(collection: name, id: target)).affectedCount == 0)
+        let latest = try #require(try await connection.document(id, in: name))
+        let last = try #require(ElasticsearchDocumentID(latest)).document
+        #expect(try await connection.write(.delete(collection: name, id: last)).affectedCount == 1)
+        #expect(try await connection.write(.delete(collection: name, id: last)).affectedCount == 0)
+    }
+
+    @Test func aNewDocumentLeavesTheOneWithItsID() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8).lowercased())"
+        let connection = try makeConnection()
+        defer { Task { await connection.close(); await deleteIndex(name) } }
+        func insert(_ n: Int64) async throws -> Int {
+            let document = BerryDocument.object([("_id", .string("1")), ("n", .int(n))])
+            let edit = try DocumentEdit(inserting: document, into: name, kind: .search)
+            return try await connection.write(edit.command).affectedCount
+        }
+        #expect(try await insert(1) == 1)
+        #expect(try await insert(2) == 0)
+        let stored = try #require(try await connection.document(.string("1"), in: name))
+        #expect(stored["_source"] == .object([("n", .int(1))]))
+    }
+
+    /// Without its routing the server looks for the document on another shard.
+    /// With eight shards some of the ten ids are on another one than their
+    /// routing says.
+    @Test func aDocumentWithARoutingIsFoundEditedAndDeleted() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8).lowercased())"
+        let connection = try makeConnection()
+        defer { Task { await connection.close(); await deleteIndex(name) } }
+        func send(_ method: String, _ path: String, _ body: String) async throws {
+            var request = URLRequest(url: try #require(URL(string: "http://\(server.host):\(server.port)/\(name)\(path)")))
+            request.httpMethod = method
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = Data(body.utf8)
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            #expect((200..<300).contains(status))
+        }
+        try await send("PUT", "", #"{"settings":{"number_of_shards":8,"number_of_replicas":0}}"#)
+        for number in 0..<10 { try await send("PUT", "/_doc/\(number)?routing=a%2Bb&refresh=true", #"{"n":1}"#) }
+
+        let documents = try await scrollAll(connection, index: name)
+        #expect(documents.count == 10)
+        for opened in documents {
+            let id = try #require(ElasticsearchDocumentID(opened))
+            #expect(id.routing == "a+b")
+            let read = try #require(try await connection.document(id.document, in: name))
+            let edited = BerryDocument.object([
+                ("_id", .string(id.id)), ("_routing", .string("a+b")), ("_source", .object([("n", .int(2))])),
+            ])
+            let edit = try #require(try DocumentEdit(
+                of: ElasticsearchDocumentID.withoutVersion(read), to: edited, in: name, kind: .search
+            ))
+            #expect(try await connection.write(edit.command(on: read)).affectedCount == 1)
+            _ = try await connection.write(.delete(collection: name, id: id.document))
+        }
+        #expect(try await scrollAll(connection, index: name).isEmpty)
     }
 
     @Test func deleteWithoutIDDeletesWholeIndex() async throws {
@@ -130,9 +285,7 @@ struct ElasticsearchConformanceTests {
             _ = try await connection.write(.insert(collection: name, document: .object([("n", .int(Int64(i)))])))
         }
 
-        // An empty/missing id means "no filter" -> delete everything, same
-        // structural risk SQL DangerGuard flags for DELETE without WHERE.
-        let result = try await connection.write(.delete(collection: name, id: .null))
+        let result = try await connection.write(.deleteByFilter(collection: name, filter: .object([]), multi: true))
         #expect(result.affectedCount == 2)
 
         let remaining = try await scrollAll(connection, index: name)
@@ -163,9 +316,10 @@ struct ElasticsearchConformanceTests {
     @Test func scrollPaginatesAcrossMultiplePages() async throws {
         let name = "berry_conf_\(UUID().uuidString.prefix(8).lowercased())"
         defer { Task { await deleteIndex(name) } }
-        // ElasticsearchConnection.batchSize is 500 (N3 floor) — insert more
-        // than one page's worth to force real PIT + search_after continuation,
-        // not just the single-page-covers-everything path.
+        // ElasticsearchConnection.batchSize is 500 (the low end of the
+        // 500-1000 rows per batch) — insert more than one page's worth to
+        // force real PIT + search_after continuation, not just the
+        // single-page-covers-everything path.
         try await bulkIndex(name, count: 520)
 
         let connection = try makeConnection()

@@ -30,6 +30,25 @@ struct ChatMarkdownTests {
         #expect(ChatMarkdown.parse(src) == [.mermaid("erDiagram\n  A ||--o{ B : has")])
     }
 
+    /// A streamed reply carries an open mermaid fence until its closing
+    /// line arrives. Rendering that partial source loads the whole diagram
+    /// page again on every reparse, so it stays a code block until closed.
+    @Test func anUnclosedMermaidFenceIsCodeUntilItCloses() {
+        let open = "Here:\n```mermaid\nerDiagram\n  A ||--o{ B"
+        #expect(ChatMarkdown.parse(open) == [
+            .paragraph("Here:"),
+            .code(language: "mermaid", code: "erDiagram\n  A ||--o{ B"),
+        ])
+        #expect(ChatMarkdown.parse(open + " : has\n```") == [
+            .paragraph("Here:"),
+            .mermaid("erDiagram\n  A ||--o{ B : has"),
+        ])
+    }
+
+    @Test func anUnclosedCodeFenceKeepsItsLanguage() {
+        #expect(ChatMarkdown.parse("```sql\nSELECT 1") == [.code(language: "sql", code: "SELECT 1")])
+    }
+
     @Test func bulletAndOrderedListsGroup() {
         let bullets = ChatMarkdown.parse("- one\n- two")
         #expect(bullets == [.bulletList(["one", "two"])])

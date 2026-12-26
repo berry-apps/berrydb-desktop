@@ -17,10 +17,42 @@ NGINX_CONF_DST="${NGINX_CONF_DST:-/etc/nginx/sites-available/db.berryhub.app}"
 NGINX_CONF_LINK="${NGINX_CONF_LINK:-/etc/nginx/sites-enabled/db.berryhub.app}"
 SUDO_CMD="${SUDO_CMD:-sudo}"
 
+# --check runs every check below that comes before the first write (the
+# versions, the placeholders, the vendored files), then stops. The deploy
+# workflow runs it before its own nginx step, so a bad input stops the deploy
+# before nginx.conf is copied to where the next nginx reload reads it.
+CHECK_ONLY=false
+case "${1:-}" in
+    "") ;;
+    --check) CHECK_ONLY=true ;;
+    *) echo "usage: deploy.sh [--check]" >&2; exit 2 ;;
+esac
+
 echo "🫐 [BerryDB] Starting WebApp Deployment..."
 
 # ── 1. Resolve Version ────────────────────────────────────────────────────────
-# In order of authority, stopping at the first that answers:
+# Prints the string value of KEY in a version.json, or nothing. The key is
+# matched whole and in quotes, so "version" never matches "appStoreVersion"
+# whichever comes first. grep, not a JSON parser: the deploy runner is not
+# required to have Python or Node.js (webapp-assets.yml runs every check that
+# needs them on a GitHub-hosted runner), and its Perl may have no modules.
+json_string() { # file key
+    grep -oE "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$1" 2>/dev/null \
+        | head -n 1 | sed -E 's/.*:[[:space:]]*"([^"]*)"$/\1/' || true
+}
+
+# Every version is written into HTML and JSON as is, so only one to three
+# period-separated integers are allowed: the form App Store Connect requires
+# of a version (deploy/README.md), which every release tag so far has had.
+# [[ =~ ]] and not grep -x, which would pass a value whose first line matches.
+require_version() { # name value
+    if ! [[ "$2" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+        echo "✗ $1 must be one to three period-separated integers, got: $2" >&2
+        exit 1
+    fi
+}
+
+# The DMG version, in order of authority, stopping at the first that answers:
 #   1. BERRYDB_VERSION  - the release pipeline just published this version and
 #                         says so explicitly. Always right when present.
 #   2. deploy/last-release.json - a local release left this behind. Untracked,
@@ -35,13 +67,13 @@ VERSION="${BERRYDB_VERSION:-}"
 [ -n "$VERSION" ] && echo "📦 Version from the release pipeline: v$VERSION"
 
 if [ -z "$VERSION" ] && [ -f "$RELEASES_JSON" ]; then
-    VERSION=$(grep -oE '"version": "[^"]+"' "$RELEASES_JSON" | head -n 1 | awk -F'"' '{print $4}' || true)
+    VERSION="$(json_string "$RELEASES_JSON" version)"
     [ -n "$VERSION" ] && echo "📦 Version from $RELEASES_JSON: v$VERSION"
 fi
 
 LIVE_VERSION_JSON="$DEPLOY_PATH/current/version.json"
 if [ -z "$VERSION" ] && [ -f "$LIVE_VERSION_JSON" ]; then
-    VERSION=$(grep -oE '"version": "[^"]+"' "$LIVE_VERSION_JSON" | head -n 1 | awk -F'"' '{print $4}' || true)
+    VERSION="$(json_string "$LIVE_VERSION_JSON" version)"
     [ -n "$VERSION" ] && echo "ℹ️  No version supplied; keeping the deployed v$VERSION"
 fi
 
@@ -52,7 +84,55 @@ if [ -z "$VERSION" ]; then
     echo "  force_version set." >&2
     exit 1
 fi
+require_version "the DMG version" "$VERSION"
 echo "📦 Deploying BerryDB Version: v$VERSION"
+
+# The App Store version. App Review decides when a build goes live, and no
+# workflow in this repository learns that, so it is given by hand
+# (BERRYDB_APP_STORE_VERSION, the app_store_version input of the deploy
+# workflow) once a release is out. Every other deploy keeps the value already
+# live. With neither, the field is left out of version.json: no build has been
+# released on the App Store.
+APP_STORE_VERSION="${BERRYDB_APP_STORE_VERSION:-}"
+if [ -z "$APP_STORE_VERSION" ] && [ -f "$LIVE_VERSION_JSON" ]; then
+    APP_STORE_VERSION="$(json_string "$LIVE_VERSION_JSON" appStoreVersion)"
+fi
+if [ -n "$APP_STORE_VERSION" ]; then
+    require_version "the App Store version" "$APP_STORE_VERSION"
+    echo "📦 App Store version: v$APP_STORE_VERSION"
+fi
+
+# The pages carry {{BERRYDB_VERSION}} wherever they name the version, and
+# nothing else in double braces. Any other placeholder would be published as
+# literal braces, so it stops the deploy here, before anything is written.
+PAGES=("$WEBAPP_DIR"/*.html)
+UNKNOWN_PLACEHOLDERS="$(grep -oHE '\{\{[^}]*\}\}' "${PAGES[@]}" | grep -vE ':\{\{BERRYDB_VERSION\}\}$' | sort -u || true)"
+if [ -n "$UNKNOWN_PLACEHOLDERS" ]; then
+    echo "❌ Placeholders deploy.sh does not fill:" >&2
+    printf '%s\n' "$UNKNOWN_PLACEHOLDERS" >&2
+    exit 1
+fi
+
+# Every file third-party-assets.tsv records must be here. The ones git
+# ignores (GSAP, whose licence does not allow redistributing it in this
+# repository) come from fetch-vendored.sh; without them the pages would load
+# scripts that 404. Checked before anything is written: section 2 rewrites the
+# pages and section 3 copies nginx.conf to where the next nginx reload reads it.
+ASSET_MANIFEST="$WEBAPP_DIR/deploy/third-party-assets.tsv"
+if [ -f "$ASSET_MANIFEST" ]; then
+    MISSING_ASSETS="$(awk -F'\t' '$1 != "" && $1 !~ /^#/ { print $1 }' "$ASSET_MANIFEST" \
+        | while IFS= read -r asset; do [ -f "$WEBAPP_DIR/$asset" ] || printf '%s\n' "$asset"; done)"
+    if [ -n "$MISSING_ASSETS" ]; then
+        echo "❌ Missing third-party files; run webapp/deploy/fetch-vendored.sh first:"
+        printf '%s\n' "$MISSING_ASSETS"
+        exit 1
+    fi
+fi
+
+if [ "$CHECK_ONLY" = true ]; then
+    echo "✅ Checks passed; nothing written (--check)"
+    exit 0
+fi
 
 # ── 2. Update Version in HTML & Generate version.json ─────────────────────────
 RELEASE_DATE="$(date -u +"%Y-%m-%d")"
@@ -61,12 +141,17 @@ RELEASE_DATE="$(date -u +"%Y-%m-%d")"
 # next to "version" read as "1.0.3 was built from this SHA", which was false.
 COMMIT_SHA="${GITHUB_SHA:-$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo "latest")}"
 
-# Create/Update version.json
+# Create/Update version.json. "version" stays the DMG version and the first
+# field, as it always was, so readers that take the first "version" field
+# still read the DMG channel.
+APP_STORE_LINE=""
+[ -n "$APP_STORE_VERSION" ] && APP_STORE_LINE="
+  \"appStoreVersion\": \"$APP_STORE_VERSION\","
 mkdir -p "$WEBAPP_DIR/public"
 cat <<EOF > "$WEBAPP_DIR/public/version.json"
 {
   "name": "BerryDB",
-  "version": "$VERSION",
+  "version": "$VERSION",$APP_STORE_LINE
   "releaseDate": "$RELEASE_DATE",
   "webCommit": "$COMMIT_SHA",
   "downloadUrl": "https://download-db.berryhub.app/BerryDB-latest.dmg",
@@ -78,26 +163,22 @@ EOF
 cp "$WEBAPP_DIR/public/version.json" "$WEBAPP_DIR/version.json"
 echo "✅ Generated version.json (v$VERSION)"
 
-# Rewrite every version badge in the pages.
+# Fill the version into every page. The pages name it only through the
+# placeholder: a rewrite of "v<x.y.z>" literals, used before, missed the
+# structured data's softwareVersion, which has no "v", so search engines
+# were still told 1.1.0 after the 1.1.1 and 1.2.2 releases. A placeholder is
+# found whatever surrounds it.
 #
-# The pattern is deliberately "v" followed by all three semver components. It
-# used to be "BerryDB v<ver>", which matched the announcement ribbon and missed
-# the two download buttons -- they carry a bare "v1.0.2" -- so the site shipped
-# 1.0.3 in the ribbon and 1.0.2 on the button people actually click.
-#
-# Three components are required because these pages carry SVG path data full of
-# numbers like "1.36.08", and "v" is also an SVG path command. Requiring the "v"
-# prefix AND three components matches the badges and nothing else; test-deploy-
-# version.sh asserts that against the real pages on every deploy.
-#
-# No \b: BSD sed (macOS, where this test is usually run) does not implement word
-# boundaries and silently matches nothing, so the rewrite would quietly do nothing
-# there while working on the GNU-sed deploy host.
-for page in index.html docs.html; do
-    [ -f "$WEBAPP_DIR/$page" ] || continue
-    sed -i.bak -E "s/v[0-9]+\.[0-9]+\.[0-9]+/v$VERSION/g" "$WEBAPP_DIR/$page"
-    rm -f "$WEBAPP_DIR/$page.bak"
-    echo "✅ Synchronized version in $page"
+# Perl, not sed: braces are interval syntax in sed -E, and BSD and GNU sed
+# differ on in-place editing. \Q..\E takes the placeholder literally, and the
+# version is x.y.z, checked above.
+for page in "${PAGES[@]}"; do
+    V="$VERSION" perl -pi -e 's/\Q{{BERRYDB_VERSION}}\E/$ENV{V}/g' "$page"
+    if grep -q '{{BERRYDB_VERSION}}' "$page"; then
+        echo "❌ $(basename "$page") still carries the version placeholder" >&2
+        exit 1
+    fi
+    echo "✅ Synchronized version in $(basename "$page")"
 done
 
 # ── 3. Deploy & Validate Nginx Configuration ───────────────────────────────────

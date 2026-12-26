@@ -43,6 +43,14 @@ struct StoredSchema {
         self.rows[name] = rows
     }
 
+    static let rules: TableRules = {
+        var column = TableRules.Column(name: "id")
+        column.comment = "secret comment"
+        return TableRules(
+            columns: [column], constraints: [.init(name: "c", kind: .check, definition: "secret check")], viewText: "secret query"
+        )
+    }()
+
     /// A view whose columns were never read.
     mutating func view(_ name: String) {
         objects.append(SchemaListedObject(database: nil, name: name, kind: "view", fingerprint: nil))
@@ -60,6 +68,9 @@ struct StoredSchema {
     func write(to store: BerryStore, profileID: UUID, at: Date, checkedAt: Date) throws {
         let listing = try store.applySchemaListing(profileID: profileID, objects: objects, relations: relations, now: at)
         _ = try store.applySchemaDetails(profileID: profileID, details: definitions, now: at, changeID: listing.changeID)
+        try store.applySchemaRules(profileID: profileID, rules: try definitions.map {
+            SchemaRulesRecord(database: nil, name: $0.name, kind: $0.kind, rules: try Self.rules.json())
+        }, scope: nil)
         try store.replaceSchemaStats(profileID: profileID, rows: rows.map {
             SchemaStatsRecord(profileID: profileID, database: nil, name: $0.key, rows: $0.value, updatedAt: at)
         })
@@ -97,6 +108,14 @@ struct MCPToolCatalogTests {
     func selected(integrity: Bool = true, roots: [String] = [], liveRead: Bool = false) -> MCPProjectContext {
         .selected(
             project(integrity: integrity, roots: roots, liveRead: liveRead), source: .workingDirectory, workspace: "/work/shop"
+        )
+    }
+
+    /// As `selected`, with the texts of the schema of `shop` shared.
+    func sharing() -> MCPProjectContext {
+        .selected(
+            MCPVerifiedProject(project: project().project, liveReadProfileIDs: [], sharedTextProfileIDs: [shop.id]),
+            source: .workingDirectory, workspace: "/work/shop"
         )
     }
 
@@ -191,7 +210,7 @@ struct MCPToolCatalogTests {
         #expect(MCPToolName.allCases.map(\.rawValue) == [
             "berrydb_status", "berrydb_list_connections", "berrydb_get_schema",
             "berrydb_search_schema", "berrydb_graph_query", "berrydb_get_graph_stats", "berrydb_get_schema_changes",
-            "berrydb_execute_read_query", "berrydb_dynamodb_query",
+            "berrydb_get_er_diagram", "berrydb_execute_read_query", "berrydb_dynamodb_query",
         ])
     }
 
@@ -263,6 +282,13 @@ struct MCPToolCatalogTests {
         #expect(changes["limit"]?.objectValue?["maximum"]?.intValue == 200)
         #expect(changes["limit"]?.objectValue?["default"]?.intValue == 50)
         #expect(required(.getSchemaChanges) == ["connection_id"])
+
+        let diagram = try properties(.getERDiagram)
+        #expect(Set(diagram.keys) == MCPToolArguments.allowedKeys(for: .getERDiagram))
+        #expect(diagram["tables"]?.objectValue?["maxItems"]?.intValue == MCPToolArguments.maximumObjectNames)
+        #expect(diagram["distance"]?.objectValue?["maximum"]?.intValue == MCPToolArguments.distanceRange.upperBound)
+        #expect(diagram["format"]?.objectValue?["enum"]?.arrayValue?.compactMap(\.stringValue) == MCPDiagramFormat.allCases.map(\.rawValue))
+        #expect(required(.getERDiagram) == ["connection_id"])
 
         let stats = try properties(.getGraphStats)
         #expect(Set(stats.keys) == ["connection_id", "object"])
@@ -943,6 +969,42 @@ struct MCPToolCatalogTests {
         #expect(violation(structured, against: schema) == nil, "\(violation(structured, against: schema) ?? "")")
     }
 
+    /// The same leave as for `getSchemaGivesTheRulesAndTheirTextsWhereTheyAreShared`.
+    @Test func changedRulesAreNamedWithoutTheirTexts() throws {
+        let store = try BerryStore(path: ":memory:")
+        try store.save(shop)
+        try shopSchema().write(to: store, profileID: shop.id, at: Self.harvestTime, checkedAt: Self.harvestTime)
+        let later = Self.harvestTime.addingTimeInterval(120)
+        let index = TableRules.Index(name: "i", method: nil, isUnique: true, parts: [.init("id"), .init("left(code, secret)", isExpression: true)])
+        let rules = TableRules(
+            constraints: [.init(name: "c", kind: .check, definition: "secret second check")], indexes: [index], viewText: "secret second query"
+        )
+        try store.applySchemaRules(
+            profileID: shop.id, rules: [SchemaRulesRecord(database: nil, name: "orders", kind: "table", rules: try rules.json())],
+            scope: nil, history: .init(now: later, readAt: later) { _, _ in .rules }
+        )
+        try store.updateSchemaGraphState(profileID: shop.id) { $0.lastCheckedAt = later }
+
+        let result = try call(
+            .getSchemaChanges, ["connection_id": connectionID], router: MCPToolRouter(metadata: MCPMetadataService(store: store))
+        )
+        #expect(!text(result).contains("secret"))
+        let open = try call(
+            .getSchemaChanges, ["connection_id": connectionID], context: sharing(),
+            router: MCPToolRouter(metadata: MCPMetadataService(store: store))
+        )
+        #expect(text(open).contains("secret second check") && text(open).contains("secret second query"))
+        let entry = try #require(object(result)["changes"]?.arrayValue?.last?.objectValue)
+        #expect(entry["kind"]?.stringValue == "rules_changed")
+        let changes = try #require(entry["rules"]?.arrayValue).compactMap(\.objectValue)
+        #expect(Set(changes.compactMap { $0["part"]?.stringValue }) == ["check", "index", "view_query"])
+        let unique = try #require(changes.first { $0["part"]?.stringValue == "index" }?["facts"]?.arrayValue).compactMap(\.objectValue)
+        #expect(unique.contains { $0["name"]?.stringValue == "unique" && $0["after"]?.stringValue == "true" })
+        let tool = try #require(MCPToolCatalog.tools(for: selected()).first { $0.name == "berrydb_get_schema_changes" })
+        let problem = violation(try #require(result.structuredContent), against: try #require(tool.outputSchema))
+        #expect(problem == nil, "\(problem ?? "")")
+    }
+
     @Test func aSinceCursorThatDoesNotParseIsAToolErrorNotEchoed() throws {
         let result = try call(.getSchemaChanges, ["connection_id": connectionID, "since": "last tuesday"])
         #expect(result.isError == true)
@@ -966,9 +1028,10 @@ struct MCPToolCatalogTests {
         let status = object(result)
         #expect(result.isError != true)
         #expect(Set(status.keys) == [
-            "state", "reason", "project", "selected_by", "workspace", "live_reads", "integrity", "connections",
+            "state", "reason", "project", "selected_by", "workspace", "live_reads", "integrity", "connections", "hint",
         ])
         #expect(status["state"]?.stringValue == "selected")
+        #expect(status["hint"]?.isNull == true)
         #expect(status["reason"]?.isNull == true)
         #expect(status["selected_by"]?.stringValue == "working_directory")
         #expect(status["workspace"]?.stringValue == "/work/shop")
@@ -1044,6 +1107,20 @@ struct MCPToolCatalogTests {
         #expect(status["selected_by"]?.isNull == true)
         #expect(status["workspace"]?.stringValue == "/work/app")
         #expect(status["live_reads"]?.stringValue == "not_available")
+    }
+
+    /// The working directory is only the last input to selection, and a
+    /// sandboxed helper may not know it, so a session no folder matches says
+    /// how else to choose a project.
+    @Test func statusTellsHowToChooseAProjectWhenNoFolderMatches() throws {
+        let status = object(try call(.status, nil, context: .unconfigured(.noMatchingProject, workspace: "/work/app")))
+        #expect(status["reason"]?.stringValue == "no_matching_project")
+        #expect(status["hint"]?.stringValue == MCPToolRouter.noMatchingProjectHint)
+        #expect(MCPToolRouter.noMatchingProjectHint.contains("--project <name>"))
+        #expect(MCPToolRouter.noMatchingProjectHint.contains("roots"))
+
+        let ambiguous = object(try call(.status, nil, context: .unconfigured(.ambiguousProjects, workspace: "/work/app")))
+        #expect(ambiguous["hint"]?.isNull == true)
     }
 
     @Test func statusReportsNoWorkspaceForAnExplicitProject() throws {
@@ -1146,6 +1223,80 @@ struct MCPToolCatalogTests {
         let created = try #require(columns.compactMap(\.objectValue).first { $0["name"]?.stringValue == "createdAt" })
         #expect(created["nullable"] == .bool(true))
         #expect(created["primary_key"] == .bool(false))
+    }
+
+    /// The store holds checks, comments and the text of views, which an agent
+    /// gets where the project shares them and otherwise only hears of.
+    @Test(arguments: [false, true])
+    func getSchemaGivesTheRulesAndTheirTextsWhereTheyAreShared(isShared: Bool) throws {
+        let arguments: [String: Value] = ["connection_id": connectionID, "detail": "full", "object_names": ["orders"]]
+        var schema = StoredSchema()
+        try schema.table("orders", columns: [
+            SchemaDefinition.Column(name: "state", type: "text", nullable: false, defaultValue: "'open'", primaryKey: false),
+        ])
+        let full = try call(
+            .getSchema, arguments, context: isShared ? sharing() : selected(), router: try router(schema: schema)
+        )
+        expectJSONText(full)
+        let orders = try #require(object(full)["objects"]?.arrayValue?.first?.objectValue)
+        #expect(orders["rules_pending"] == .bool(false))
+        let state = try #require(orders["columns"]?.arrayValue?.first?.objectValue)
+        #expect(state["default_value"]?.stringValue == (isShared ? "'open'" : "(kept back)"))
+        let rules = try #require(orders["rules"]?.objectValue)
+        let check = try #require(rules["constraints"]?.arrayValue?.first?.objectValue)
+        #expect(check["kind"]?.stringValue == "check" && check["name"]?.stringValue == "c")
+        #expect(check["definition"]?.stringValue == (isShared ? "secret check" : "(kept back)"))
+        #expect(rules["view_text"]?.stringValue == (isShared ? "secret query" : "(kept back)"))
+        #expect(text(full).contains("secret") == isShared)
+        let tool = try #require(MCPToolCatalog.tools(for: selected()).first { $0.name == "berrydb_get_schema" })
+        #expect(tool.description?.contains("(kept back)") == true)
+        let problem = violation(try #require(full.structuredContent), against: try #require(tool.outputSchema))
+        #expect(problem == nil, "\(problem ?? "")")
+    }
+
+    /// Each fact the rules can hold has its place in the output schema.
+    @Test func theOutputSchemaOfGetSchemaDescribesEveryFactOfTheRules() throws {
+        var column = TableRules.Column(name: "a")
+        column.collation = "C"
+        column.comment = "x"
+        column.expression = "x"
+        column.generation = .virtual
+        column.identity = "x"
+        column.onUpdate = "x"
+        column.isInvisible = true
+        column.unknown = ["x"]
+        var constraint = TableRules.Constraint(name: "x", kind: .exclusion, columns: ["a"], definition: "x")
+        constraint.isEnforced = true
+        constraint.isValidated = true
+        constraint.unknown = ["x"]
+        var index = TableRules.Index(name: "x", method: "x", isUnique: true, parts: [.init("x", isExpression: true, options: "x")])
+        index.included = ["a"]
+        index.filter = "x"
+        index.properties = ["x"]
+        index.isValid = false
+        index.unknown = ["x"]
+        let key = ForeignKeyConstraint(
+            source: TableRef(name: "orders"), target: TableRef(database: "s", name: "p"), name: "k", ordinal: 0,
+            pairs: [.init(column: "a", referencedColumn: "x")], onDelete: .cascade, isEnforced: true, isValidated: true
+        )
+        var rules = TableRules(
+            columns: [column], constraints: [constraint], indexes: [index], foreignKeys: [.init(key)], viewText: "x", unknown: ["x"]
+        )
+        rules.options = ["x"]
+        rules.collation = "x"
+        let store = try BerryStore(path: ":memory:")
+        try store.save(shop)
+        try shopSchema().write(to: store, profileID: shop.id, at: Self.harvestTime, checkedAt: Self.harvestTime)
+        let record = SchemaRulesRecord(database: nil, name: "orders", kind: "table", rules: try rules.json())
+        try store.applySchemaRules(profileID: shop.id, rules: [record], scope: nil)
+        let result = try call(
+            .getSchema, ["connection_id": connectionID, "detail": "full"], context: sharing(),
+            router: MCPToolRouter(metadata: MCPMetadataService(store: store))
+        )
+        let tool = try #require(MCPToolCatalog.tools(for: selected()).first { $0.name == "berrydb_get_schema" })
+        let problem = violation(try #require(result.structuredContent), against: try #require(tool.outputSchema))
+        #expect(problem == nil, "\(problem ?? "")")
+        #expect(text(result).contains(#""unknown":["on_update"]"#))
     }
 
     @Test func searchSchemaReturnsMatches() throws {
@@ -1389,8 +1540,12 @@ struct MCPToolCatalogTests {
         #expect(Set(listingValue.objectValue?.keys.map { $0 } ?? []) == [
             "objects", "omitted_count", "harvested_at", "total", "next_offset", "checked_at", "stale",
         ])
-        let neighbors = BerryGraphQueryService.Neighbors(node: "n", dependsOn: [], dependedOnBy: [])
-        #expect(Set(try #require(MCPStructuredEncoding.value(neighbors).objectValue).keys) == ["node", "depends_on", "depended_on_by"])
+        var graph = SchemaGraph()
+        graph.addNode(GraphNode(id: "table:.n", kind: .table, name: "n"))
+        let neighbors = try BerryGraphQueryService(loadGraph: { [graph] _ in graph }).neighbors(profileID: UUID(), node: "n")
+        #expect(Set(try #require(MCPStructuredEncoding.value(neighbors).objectValue).keys) == [
+            "node", "depends_on", "depended_on_by", "depends_on_objects", "depended_on_by_objects", "depends_on_known", "views_not_known",
+        ])
     }
 
     // MARK: Resources

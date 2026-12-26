@@ -1,26 +1,33 @@
+import BerryDriverKit
 import Foundation
 
-/// `ChangeSet` (BerryCore, untouched — out of scope to modify per
-/// task scope) always generates INSERT as
-/// `INSERT INTO <table> ("col1", "col2") VALUES (<lit1>, <lit2>)` — valid
-/// generic SQL, but NOT valid DynamoDB PartiQL. Verified against
-/// dynamodb-local: that exact shape is rejected with
+/// Translates the generic `INSERT INTO <table> ("col1", "col2") VALUES
+/// (<lit1>, <lit2>)`, as SQL for the other engines spells it, into the form
+/// DynamoDB accepts. Verified against dynamodb-local: the
+/// generic form is rejected with
 /// `ValidationException: Statement wasn't well formed`. DynamoDB PartiQL only
 /// supports `INSERT INTO <table> VALUE {'col1': lit1, 'col2': lit2}`
-/// (singular VALUE, a map/tuple literal).
+/// (singular VALUE, a map/tuple literal), which grid edits write themselves
+/// (`PartiQLDialect.insertStatement`).
 ///
-/// This rewriter recognizes ChangeSet's exact deterministic shape (it fully
-/// controls what `quoteIdentifier`/`literal` produce, so the shape is known
-/// precisely) and translates it into the tuple form DynamoDB accepts. Any
-/// statement that doesn't match this exact pattern — including a
-/// hand-written `INSERT INTO t VALUE {...}` typed directly into the SQL
-/// editor — passes through completely unchanged.
+/// This rewriter recognizes the exact deterministic shape that
+/// `quoteIdentifier` and `literal` produce. Any statement that doesn't match
+/// it — including a hand-written `INSERT INTO t VALUE {...}` typed directly
+/// into the SQL editor — passes through completely unchanged.
+///
+/// The scanner reads quotes by Unicode scalar, so it finds every quote the
+/// dialect doubles (`SQLQuoting`). A quote followed by a combining mark is
+/// one `Character`, which does not equal the quote, so a scan by
+/// `Character` would take the doubled quote in `'x''` U+0301 `'` for the end
+/// of the string and split the value list in the wrong place.
 enum PartiQLInsertRewriter {
+    private typealias Scalars = Substring.UnicodeScalarView
+
     static func rewrite(_ sql: String) -> String {
         let trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.uppercased().hasPrefix("INSERT INTO ") else { return sql }
 
-        var rest = trimmed[trimmed.index(trimmed.startIndex, offsetBy: "INSERT INTO ".count)...]
+        var rest: Scalars = trimmed.unicodeScalars.dropFirst("INSERT INTO ".unicodeScalars.count)
         guard let table = consumeIdentifier(&rest) else { return sql }
         rest = consumeWhitespace(rest)
         guard rest.first == "(" else { return sql }
@@ -28,8 +35,8 @@ enum PartiQLInsertRewriter {
         guard let (columnsText, afterColumns) = consumeBalanced(rest) else { return sql }
 
         rest = consumeWhitespace(afterColumns)
-        guard rest.uppercased().hasPrefix("VALUES") else { return sql }
-        rest = consumeWhitespace(rest.dropFirst("VALUES".count))
+        guard Substring(rest).uppercased().hasPrefix("VALUES") else { return sql }
+        rest = consumeWhitespace(rest.dropFirst("VALUES".unicodeScalars.count))
         guard rest.first == "(" else { return sql }
         rest = rest.dropFirst()
         guard let (valuesText, afterValues) = consumeBalanced(rest) else { return sql }
@@ -43,18 +50,18 @@ enum PartiQLInsertRewriter {
         return "INSERT INTO \(table) VALUE {\(tuple)}"
     }
 
-    // MARK: - Small hand scanner over the deterministic ChangeSet shape
+    // MARK: - Small hand scanner over the deterministic shape
 
-    private static func consumeWhitespace(_ s: Substring) -> Substring {
+    private static func consumeWhitespace(_ s: Scalars) -> Scalars {
         var s = s
-        while let first = s.first, first.isWhitespace { s = s.dropFirst() }
+        while let first = s.first, first.properties.isWhitespace { s = s.dropFirst() }
         return s
     }
 
     /// Consumes one `"quoted identifier"` (`""` doubling for an embedded
     /// quote) from the front of `s`, returning the source text INCLUDING
     /// quotes (e.g. `"Music"`), with `s` advanced past it.
-    private static func consumeIdentifier(_ s: inout Substring) -> String? {
+    private static func consumeIdentifier(_ s: inout Scalars) -> String? {
         guard s.first == "\"" else { return nil }
         var i = s.index(after: s.startIndex)
         while i < s.endIndex {
@@ -74,7 +81,7 @@ enum PartiQLInsertRewriter {
     /// `(` the caller already stripped — tracks quote state so a `)` or `,`
     /// inside a `'...'`/`"..."` literal doesn't confuse the depth count.
     /// Returns (content before the closing paren, remainder after it).
-    private static func consumeBalanced(_ s: Substring) -> (String, Substring)? {
+    private static func consumeBalanced(_ s: Scalars) -> (String, Scalars)? {
         var depth = 1
         var inSingle = false
         var inDouble = false
@@ -115,28 +122,28 @@ enum PartiQLInsertRewriter {
     /// so a value like `'Hello, World'` is not split mid-string.
     private static func splitTopLevel(_ text: String) -> [String] {
         var parts: [String] = []
-        var current = ""
+        var current = String.UnicodeScalarView()
         var inSingle = false
         var inDouble = false
-        let chars = Array(text)
+        let scalars = Array(text.unicodeScalars)
         var i = 0
-        while i < chars.count {
-            let c = chars[i]
+        while i < scalars.count {
+            let c = scalars[i]
             if inSingle {
                 current.append(c)
                 if c == "'" {
-                    if i + 1 < chars.count, chars[i + 1] == "'" { current.append(chars[i + 1]); i += 2; continue }
+                    if i + 1 < scalars.count, scalars[i + 1] == "'" { current.append(scalars[i + 1]); i += 2; continue }
                     inSingle = false
                 }
             } else if inDouble {
                 current.append(c)
                 if c == "\"" {
-                    if i + 1 < chars.count, chars[i + 1] == "\"" { current.append(chars[i + 1]); i += 2; continue }
+                    if i + 1 < scalars.count, scalars[i + 1] == "\"" { current.append(scalars[i + 1]); i += 2; continue }
                     inDouble = false
                 }
             } else if c == "," {
-                parts.append(current.trimmingCharacters(in: .whitespaces))
-                current = ""
+                parts.append(String(current).trimmingCharacters(in: .whitespaces))
+                current = String.UnicodeScalarView()
             } else {
                 if c == "'" { inSingle = true }
                 if c == "\"" { inDouble = true }
@@ -144,18 +151,27 @@ enum PartiQLInsertRewriter {
             }
             i += 1
         }
-        parts.append(current.trimmingCharacters(in: .whitespaces))
+        parts.append(String(current).trimmingCharacters(in: .whitespaces))
         return parts
     }
 
+    /// The name inside a `"quoted identifier"`, with each doubled quote
+    /// read as one; text that is not quoted is returned as it is.
     private static func unquoteIdentifier(_ quoted: String) -> String {
-        guard quoted.hasPrefix("\""), quoted.hasSuffix("\""), quoted.count >= 2 else { return quoted }
-        return quoted.dropFirst().dropLast().replacingOccurrences(of: "\"\"", with: "\"")
+        let scalars = Array(quoted.unicodeScalars)
+        guard scalars.count >= 2, scalars.first == "\"", scalars.last == "\"" else { return quoted }
+        var name = String.UnicodeScalarView()
+        var i = 1
+        while i < scalars.count - 1 {
+            name.append(scalars[i])
+            i += scalars[i] == "\"" && scalars[i + 1] == "\"" ? 2 : 1
+        }
+        return String(name)
     }
 
- /// PartiQL tuple keys are single-quoted strings
- /// — same `''` escaping rule as PartiQL string literals generally.
+    /// PartiQL tuple keys are single-quoted strings, with the same `''`
+    /// escaping as PartiQL string literals generally.
     private static func singleQuoted(_ raw: String) -> String {
-        "'" + raw.replacingOccurrences(of: "'", with: "''") + "'"
+        SQLQuoting.quoted(raw, open: "'", close: "'")
     }
 }

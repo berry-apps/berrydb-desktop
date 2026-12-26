@@ -1,0 +1,27 @@
+Mermaid {{version}} and the code bundled into its browser build
+============================================================
+
+BerryDB embeds package/dist/mermaid.min.js from the npm registry tarball of
+mermaid {{version}} ({{source}}),
+unmodified. That one file also contains code from every package listed below.
+The list is taken from the "sources" field of dist/mermaid.min.js.map in the
+same tarball and from the source maps of @mermaid-js/parser {{parserVersion}}, whose
+prebuilt chunks the bundle includes. roughjs, vscode-uri, cytoscape and
+@upsetjs/venn.js ship builds that already contain further packages; those were
+found by reading those builds and are listed separately. Each license text
+below is copied unchanged from the package's own npm registry tarball for the
+version shown, checked against the registry's sha512 integrity value.
+DOMPurify is offered under MPL-2.0 or Apache-2.0; BerryDB uses it under
+Apache-2.0.
+
+Mermaid
+-------
+mermaid {{version}} ({{spdx}})
+    {{copyright}}
+
+{{components}}
+
+License texts
+=============
+
+{{licenses}}

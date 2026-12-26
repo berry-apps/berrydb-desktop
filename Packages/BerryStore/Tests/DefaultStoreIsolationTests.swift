@@ -63,7 +63,17 @@ struct DefaultStoreIsolationTests {
         Ban(pattern: #"defaultStoreURL\s*\("#, reason: "is the default store's path"),
         Ban(pattern: #"defaultStorePath\s*\("#, reason: "is the default store's path"),
         Ban(pattern: construction(of: "MCPProjectsSettingsView"), reason: "opens the default store when it appears"),
-        Ban(pattern: construction(of: "ShortcutSettingsView"), reason: "its reset action deletes the default store"),
+        Ban(pattern: construction(of: "SavedPlansView") + #"\s*\)"#, reason: "opens the default store; use init(model:)"),
+        Ban(
+            pattern: construction(of: "SavedPlansModel") + #"\s*\)"#,
+            reason: "opens the default store when it loads; use init(openStore:)"
+        ),
+        Ban(pattern: construction(of: "SettingsWindowView"), reason: "its reset action deletes the default store"),
+        Ban(
+            pattern: construction(of: "GeneralSettingsView"), reason: "its reset action deletes the default store",
+            allowedWithLabel: "storeURL:"
+        ),
+        Ban(pattern: #"MCPRelayLaunch\s*\.\s*start\s*\("#, reason: "serves agent sessions on the default store"),
     ] + defaultStoreBuilders
 
     /// Production files that open or locate the default store, and nothing
@@ -73,11 +83,11 @@ struct DefaultStoreIsolationTests {
         "Packages/BerryUI/Sources/WorkspaceViewModel.swift",
         "Packages/BerryUI/Sources/AIPanelController.swift",
         "Packages/BerryUI/Sources/MCPProjectsSettingsView.swift",
-        "Packages/BerryUI/Sources/ShortcutSettings.swift",
-        // The helper executable's top-level code; its tests always pass
-        // --store-path, and `defaultStorePath(` is banned in tests.
-        "MCP/Sources/main.swift",
-        "MCP/Sources/BerryDBMCPComposition.swift",
+        "Packages/BerryUI/Sources/Plans/SavedPlansView.swift",
+        "Packages/BerryUI/Sources/SettingsWindowView.swift",
+        // The app's MCP relay opens the default store for agent sessions;
+        // its tests start MCPRelayServer on a store they create.
+        "App/Sources/MCPRelayLaunch.swift",
     ]
 
     private static let openerPattern = #"BerryStore\s*\.\s*open\s*\(|defaultStoreURL\s*\(|defaultStorePath\s*\("#
@@ -91,7 +101,11 @@ struct DefaultStoreIsolationTests {
     @Test func noTestReachesTheDefaultStore() throws {
         let ownPath = URL(fileURLWithPath: #filePath).standardizedFileURL.path
         let bans = Self.bannedInTests + (try Self.typesBuildingOnTheDefaultStore()).map {
-            Ban(pattern: Self.construction(of: $0), reason: "builds a view model or a panel controller on the default store")
+            Ban(
+                pattern: Self.construction(of: $0),
+                reason: "builds a view model or a panel controller on the default store",
+                allowedWithLabel: "viewModel:"
+            )
         }
         var violations: [String] = []
         for file in try Self.swiftFiles(where: Self.isTestSource) where file.path != ownPath {
@@ -111,21 +125,28 @@ struct DefaultStoreIsolationTests {
         #expect(try Self.typesBuildingOnTheDefaultStore().contains("WorkspaceView"))
     }
 
-    /// The type declared last before each production call in
-    /// `defaultStoreBuilders`. A nested type declared between the outer type
-    /// and the call would be taken instead; none is today.
+    /// The type around each production call in `defaultStoreBuilders`: the
+    /// last one declared before it that no brace at its own indentation has
+    /// closed.
     private static func typesBuildingOnTheDefaultStore() throws -> Set<String> {
-        let declaration = #"(?m)^[ \t]*(?:(?:public|private|fileprivate|internal|open|final|nonisolated)[ \t]+)*(?:struct|class|actor|enum|extension)[ \t]+(\w+)"#
+        let declaration = #"(?m)^([ \t]*)(?:(?:public|private|fileprivate|internal|open|final|nonisolated)[ \t]+)*(?:struct|class|actor|enum|extension)[ \t]+(\w+)"#
         guard let declarations = try? NSRegularExpression(pattern: declaration) else { return [] }
         var types: Set<String> = []
         for file in try swiftFiles(where: isProductionSource) {
             let text = withoutCommentLines(try String(contentsOf: file, encoding: .utf8))
             let declared = declarations.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
-                Range(match.range(at: 1), in: text).map { (start: $0.lowerBound, name: String(text[$0])) }
+                Range(match.range(at: 1), in: text).flatMap { indent in
+                    Range(match.range(at: 2), in: text).map {
+                        (start: $0.lowerBound, end: "\n\(text[indent])}", name: String(text[$0]))
+                    }
+                }
             }
             for ban in defaultStoreBuilders {
                 for range in violations(of: ban, in: text) {
-                    if let type = declared.last(where: { $0.start < range.lowerBound })?.name { types.insert(type) }
+                    let around = declared.last {
+                        $0.start < range.lowerBound && !text[$0.start..<range.lowerBound].contains($0.end)
+                    }
+                    if let around { types.insert(around.name) }
                 }
             }
         }

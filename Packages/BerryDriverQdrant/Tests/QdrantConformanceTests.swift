@@ -90,7 +90,7 @@ struct QdrantConformanceTests {
         // Search for the vector matching point 2's axis exactly.
         var searched: [BerryDocument] = []
         for try await event in connection.query(
-            .qdrantSearch(collection: name, vector: axisVectors[2], filter: nil, topK: 1, scoreThreshold: nil)
+            .qdrantSearch(collection: name, vector: VectorQuery(.dense(axisVectors[2])), filter: nil, topK: 1, scoreThreshold: nil)
         ) {
             if case .items(let batch) = event { searched += batch }
         }
@@ -107,12 +107,73 @@ struct QdrantConformanceTests {
         ))
         #expect(updateResult.affectedCount == 1)
 
+        // An edit that sets one field, adds one and removes two.
+        let opened = try #require(try await scrollAll(connection, collection: name).first { $0["id"] == .int(1) })
+        _ = try await connection.write(.update(
+            collection: name, id: .int(1), patch: .object([("payload", .object([("a b.c", .int(1)), ("old", .int(2))]))])
+        ))
+        let filled = try #require(try await scrollAll(connection, collection: name).first { $0["id"] == .int(1) })
+        let payload = BerryDocument.object([("label", .string("edited")), ("new", .object([("deep", .null)]))])
+        let edited = BerryDocument.object([("id", .int(1)), ("vector", filled["vector"] ?? .null), ("payload", payload)])
+        let edit = try #require(try DocumentEdit(of: filled, to: edited, in: name, kind: .vector))
+        _ = try await connection.write(edit.command)
+        let stored = try #require(try await scrollAll(connection, collection: name).first { $0["id"] == .int(1) })
+        #expect(edit.isApplied(to: stored, kind: .vector))
+        #expect(stored["payload"]?["a b.c"] == nil && stored["payload"]?["old"] == nil)
+        #expect(stored["vector"] == opened["vector"])
+
         // Delete a single point by id.
         let deleteResult = try await connection.write(.delete(collection: name, id: .int(0)))
         #expect(deleteResult.affectedCount == 1)
 
         let afterDelete = try await scrollAll(connection, collection: name)
         #expect(afterDelete.count == 2)
+    }
+
+    /// Two people change two vectors of one point. Neither write takes the
+    /// other one back, and none makes a deleted point again.
+    @Test func aNamedVectorIsWrittenWithoutTheOthers() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8))"
+        var request = URLRequest(url: try #require(URL(string: "http://\(server.host):\(server.port)/collections/\(name)")))
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let named = ["image", "text"].map { #""\#($0)":{"size":2,"distance":"Dot"}"# }.joined(separator: ",")
+        request.httpBody = Data(#"{"vectors":{\#(named)}}"#.utf8)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+        defer { Task { await deleteCollection(name) } }
+        let connection = try makeConnection()
+        defer { Task { await connection.close() } }
+
+        func point(image: [Float], text: [Float]?, tag: String = "x") -> BerryDocument {
+            var vectors: [(String, BerryDocument)] = [("image", .vector(image))]
+            if let text { vectors.append(("text", .vector(text))) }
+            return .object([("id", .int(1)), ("payload", .object([("tag", .string(tag))])), ("vector", .object(vectors))])
+        }
+        func write(_ opened: BerryDocument, _ edited: BerryDocument) async throws {
+            let edit = try #require(try DocumentEdit(of: opened, to: edited, in: name, kind: .vector))
+            _ = try await connection.write(edit.command)
+        }
+        let first = point(image: [1, 0], text: [0, 1])
+        _ = try await connection.write(.insert(collection: name, document: first))
+        try await write(first, point(image: [1, 0], text: [0, 5]))
+        try await write(first, point(image: [7, 0], text: [0, 1]))
+        #expect(try await scrollAll(connection, collection: name) == [point(image: [7, 0], text: [0, 5])])
+
+        // A vector that goes, another one and the payload in one request.
+        try await write(point(image: [7, 0], text: [0, 5]), point(image: [8, 0], text: nil, tag: "y"))
+        #expect(try await scrollAll(connection, collection: name) == [point(image: [8, 0], text: nil, tag: "y")])
+
+        // A vector of another size is refused, and the payload stays.
+        let wrong = point(image: [1, 2, 3], text: nil, tag: "z")
+        await #expect(throws: DataSourceError.self) { try await write(point(image: [8, 0], text: nil, tag: "y"), wrong) }
+        #expect(try await scrollAll(connection, collection: name) == [point(image: [8, 0], text: nil, tag: "y")])
+
+        _ = try await connection.write(.delete(collection: name, id: .int(1)))
+        for edited in [point(image: [9, 0], text: [0, 1]), point(image: [1, 0], text: [0, 1], tag: "y")] {
+            await #expect(throws: DataSourceError.self) { try await write(first, edited) }
+        }
+        #expect(try await scrollAll(connection, collection: name).isEmpty)
     }
 
     @Test func deleteWithoutIDDeletesWholeCollection() async throws {
@@ -131,9 +192,7 @@ struct QdrantConformanceTests {
             _ = try await connection.write(.insert(collection: name, document: document))
         }
 
- // an empty/missing id means "no filter" -> delete everything,
-        // the same structural risk SQL DangerGuard flags for DELETE w/o WHERE.
-        let result = try await connection.write(.delete(collection: name, id: .null))
+        let result = try await connection.write(.deleteByFilter(collection: name, filter: .object([]), multi: true))
         #expect(result.affectedCount == 2)
 
         let remaining = try await scrollAll(connection, collection: name)
@@ -236,12 +295,12 @@ struct QdrantConformanceTests {
         }
     }
 
-    @Test func deleteByFilterIsRejectedAsUnsupported() async throws {
+    @Test func deleteByAFilterWithConditionsIsUnsupported() async throws {
         let connection = try makeConnection()
         defer { Task { await connection.close() } }
         await #expect(throws: DataSourceError.self) {
             _ = try await connection.write(.deleteByFilter(
-                collection: "test_collection", filter: .object([]), multi: true
+                collection: "test_collection", filter: .object([("city", .string("Hanoi"))]), multi: true
             ))
         }
     }

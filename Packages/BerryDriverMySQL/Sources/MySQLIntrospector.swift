@@ -3,8 +3,10 @@ import Foundation
 
 /// Introspection via information_schema + SHOW CREATE TABLE
 /// In MySQL, database and schema are the same thing.
-public struct MySQLIntrospector: Introspector {
+public struct MySQLIntrospector: TableTriggerReading {
     let connection: MySQLDriverConnection
+    /// Read when a call names none; nil reads the current database.
+    var defaultDatabase: String?
     private let dialect = MySQLDialect()
 
     private static let systemSchemas = ["mysql", "information_schema", "performance_schema", "sys"]
@@ -12,14 +14,13 @@ public struct MySQLIntrospector: Introspector {
     public func databases() async throws -> [DatabaseInfo] {
         let rows = try await connection.queryAll("SHOW DATABASES")
         return rows.compactMap { row in
-            guard case .text(let name) = row[0],
-                  !Self.systemSchemas.contains(name) else { return nil }
-            return DatabaseInfo(name: name)
+            guard case .text(let name) = row[0] else { return nil }
+            return DatabaseInfo(name: name, isSystem: Self.systemSchemas.contains(name.lowercased()))
         }
     }
 
     public func objects(in database: String?) async throws -> [SchemaObject] {
-        let schemaFilter = database.map { "= '\(Self.escaped($0))'" } ?? "= DATABASE()"
+        let schemaFilter = (database ?? defaultDatabase).map { "= \(MySQLStringLiteral.render($0))" } ?? "= DATABASE()"
         let tableRows = try await connection.queryAll(
             """
             SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
@@ -70,15 +71,63 @@ public struct MySQLIntrospector: Introspector {
         return result
     }
 
+    /// The server lists a trigger only to an account that may create one
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-triggers-table.html).
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] {
+        let schema = (table.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        return TableTrigger.reading(try await connection.queryAll(
+            """
+            SELECT TRIGGER_NAME, CAST(EVENT_MANIPULATION AS CHAR)
+            FROM information_schema.TRIGGERS
+            WHERE EVENT_OBJECT_SCHEMA = \(schema) AND EVENT_OBJECT_TABLE = \(MySQLStringLiteral.render(table.name))
+            """
+        ))
+    }
+
+    /// A rollback leaves the rows of MyISAM, MEMORY and Aria as they are
+    /// (https://dev.mysql.com/doc/refman/8.4/en/nontransactional-tables.html).
+    ///
+    /// Triggers are listed to an account with the TRIGGER privilege on their
+    /// table, and foreign keys to one with any privilege on theirs, which can
+    /// lie in every database. So only TRIGGER on all of them shows everything
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-user-privileges-table.html).
+    /// A right that comes from a role is not in this view, and then more is
+    /// said to be hidden than is.
+    ///
+    /// `EXTRA` says which columns have `ON UPDATE CURRENT_TIMESTAMP`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html).
+    public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
+        var limits = RowLimits()
+        limits.followsRollback = try await tableStats(table).engineSupportsTransactions == true
+        let rights = try await connection.queryAll(
+            """
+            SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES
+            WHERE PRIVILEGE_TYPE = 'TRIGGER' AND REPLACE(GRANTEE, '''', '') = CURRENT_USER()
+            """
+        )
+        limits.mayOmitEffects = (rights.first?.integer(0) ?? 0) == 0
+        let schema = (table.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        let moving = try await connection.queryAll(
+            """
+            SELECT COLUMN_NAME FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = \(schema) AND TABLE_NAME = \(MySQLStringLiteral.render(table.name))
+              AND LOWER(EXTRA) LIKE '%on update current_timestamp%'
+            ORDER BY ORDINAL_POSITION
+            """
+        )
+        limits.columnsSetOnUpdate = moving.compactMap { $0.text(0) }
+        return limits
+    }
+
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {
-        let schemaExpr = ref.database.map { "'\(Self.escaped($0))'" } ?? "DATABASE()"
-        let table = Self.escaped(ref.name)
+        let schemaExpr = (ref.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        let table = MySQLStringLiteral.render(ref.name)
 
         let columnRows = try await connection.queryAll(
             """
-            SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY
+            SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA, VERSION()
             FROM information_schema.COLUMNS
-            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = '\(table)'
+            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = \(table)
             ORDER BY ORDINAL_POSITION
             """
         )
@@ -90,7 +139,8 @@ public struct MySQLIntrospector: Introspector {
             let pk = row[4].displayString == "PRI"
             return ColumnInfo(
                 name: name, declaredType: type, isNullable: nullable,
-                defaultValue: defaultValue, isPrimaryKey: pk
+                defaultValue: defaultValue, isPrimaryKey: pk,
+                exactDefault: Self.exactDefault(defaultValue, type: type, extra: row[5].displayString, version: row[6].displayString)
             )
         }
 
@@ -98,7 +148,7 @@ public struct MySQLIntrospector: Introspector {
             """
             SELECT INDEX_NAME, NON_UNIQUE, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX)
             FROM information_schema.STATISTICS
-            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = '\(table)'
+            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = \(table)
             GROUP BY INDEX_NAME, NON_UNIQUE
             ORDER BY INDEX_NAME
             """
@@ -110,12 +160,20 @@ public struct MySQLIntrospector: Introspector {
             return IndexInfo(name: name, isUnique: !nonUnique, columns: cols)
         }
 
+        // An outer join: MariaDB lists the keys of a table to a user who may
+        // only read it and leaves them out of REFERENTIAL_CONSTRAINTS, so
+        // their actions are then not known. The table is part of the
+        // condition because MariaDB 13.1 names constraints per table. Both
+        // verified against MariaDB 11.8 and 13.1.
         let fkRows = try await connection.queryAll(
             """
-            SELECT COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
-            FROM information_schema.KEY_COLUMN_USAGE
-            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = '\(table)'
-              AND REFERENCED_TABLE_NAME IS NOT NULL
+            SELECT k.COLUMN_NAME, k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME,
+                   r.DELETE_RULE, r.UPDATE_RULE
+            FROM information_schema.KEY_COLUMN_USAGE k
+            LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+              ON r.CONSTRAINT_SCHEMA = \(schemaExpr) AND r.TABLE_NAME = \(table) AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+            WHERE k.TABLE_SCHEMA = \(schemaExpr) AND k.TABLE_NAME = \(table)
+              AND k.REFERENCED_TABLE_NAME IS NOT NULL
             """
         )
         let foreignKeys: [ForeignKeyInfo] = fkRows.compactMap { row in
@@ -127,7 +185,9 @@ public struct MySQLIntrospector: Introspector {
                 column: column,
                 referencedSchema: refSchema,
                 referencedTable: refTable,
-                referencedColumn: refColumn
+                referencedColumn: refColumn,
+                onDelete: row[4].displayString.flatMap(ForeignKeyAction.init(rawValue:)),
+                onUpdate: row[5].displayString.flatMap(ForeignKeyAction.init(rawValue:))
             )
         }
 
@@ -137,15 +197,17 @@ public struct MySQLIntrospector: Introspector {
  /// `information_schema.TABLES` carries all four fields at once
     /// `TABLE_ROWS` is InnoDB's estimate (not exact; MySQL's own docs say so),
     /// `DATA_LENGTH + INDEX_LENGTH` is on-disk size, `ENGINE` and
-    /// `TABLE_COMMENT` are exact.
+    /// `TABLE_COMMENT` are exact. `ENGINES.TRANSACTIONS` is `YES` or `NO`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-engines-table.html).
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
-        let schemaExpr = ref.database.map { "'\(Self.escaped($0))'" } ?? "DATABASE()"
-        let table = Self.escaped(ref.name)
+        let schemaExpr = (ref.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        let table = MySQLStringLiteral.render(ref.name)
         let rows = try await connection.queryAll(
             """
-            SELECT TABLE_ROWS, DATA_LENGTH + INDEX_LENGTH, ENGINE, NULLIF(TABLE_COMMENT, '')
-            FROM information_schema.TABLES
-            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = '\(table)'
+            SELECT T.TABLE_ROWS, T.DATA_LENGTH + T.INDEX_LENGTH, T.ENGINE, NULLIF(T.TABLE_COMMENT, ''),
+                (SELECT E.TRANSACTIONS FROM information_schema.ENGINES E WHERE E.ENGINE = T.ENGINE)
+            FROM information_schema.TABLES T
+            WHERE T.TABLE_SCHEMA = \(schemaExpr) AND T.TABLE_NAME = \(table)
             """
         )
         guard let row = rows.first else {
@@ -155,7 +217,11 @@ public struct MySQLIntrospector: Introspector {
         let size: Int64? = if case .int(let n) = row[1] { n } else { nil }
         let engine: String? = if case .text(let e) = row[2] { e } else { nil }
         let comment: String? = if case .text(let c) = row[3] { c } else { nil }
-        return TableStats(estimatedRowCount: rowCount, sizeBytes: size, engine: engine, comment: comment)
+        let supportsTransactions: Bool? = if case .text(let answer) = row[4] { answer.uppercased() == "YES" } else { nil }
+        return TableStats(
+            estimatedRowCount: rowCount, sizeBytes: size, engine: engine,
+            engineSupportsTransactions: supportsTransactions, comment: comment
+        )
     }
 
     public func ddl(of object: SchemaObject) async throws -> String {
@@ -222,6 +288,10 @@ public struct MySQLIntrospector: Introspector {
     /// to another client carries nothing; an older server raises it for the
     /// session.
     ///
+    /// `SHA2` and not `MD5`, which MySQL 9.7.4 answers as a function that does
+    /// not exist. A fingerprint only has to tell two definitions apart, so its
+    /// first half is enough.
+    ///
     /// MariaDB reports a system-versioned table as `SYSTEM VERSIONED`
     /// (https://mariadb.com/kb/en/information-schema-tables-table/); it has
     /// columns, indexes and keys like any table and is listed as one, verified
@@ -231,7 +301,7 @@ public struct MySQLIntrospector: Introspector {
         let rows = try await connection.queryAll(
             """
             SELECT t.TABLE_SCHEMA, t.TABLE_NAME, t.TABLE_TYPE,
-                   MD5(CONCAT(
+                   LEFT(SHA2(CONCAT(
                      COALESCE((SELECT GROUP_CONCAT(CONCAT(c.ORDINAL_POSITION, ':', c.COLUMN_NAME, ':', c.COLUMN_TYPE, ':',
                                                           c.IS_NULLABLE, ':', COALESCE(CONCAT('=', c.COLUMN_DEFAULT), ''), ':', c.COLUMN_KEY)
                                                    ORDER BY c.ORDINAL_POSITION SEPARATOR ',')
@@ -242,7 +312,7 @@ public struct MySQLIntrospector: Introspector {
                                                    ORDER BY s.INDEX_NAME, s.SEQ_IN_INDEX SEPARATOR ',')
                                  FROM information_schema.STATISTICS s
                                 WHERE s.TABLE_SCHEMA = t.TABLE_SCHEMA AND s.TABLE_NAME = t.TABLE_NAME), '')
-                   )) AS fingerprint
+                   ), 256), 32) AS fingerprint
             FROM information_schema.TABLES t
             WHERE \(try await scopeFilter(scope, schemaColumn: "t.TABLE_SCHEMA")) AND t.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')
             ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME
@@ -292,6 +362,183 @@ public struct MySQLIntrospector: Introspector {
         }
     }
 
+    /// Read from the text of each view, which both servers have. It is empty
+    /// for an account without the `SHOW VIEW` privilege on the view, whose
+    /// sources are then not known.
+    public func viewSources(scope: SchemaScope) async throws -> [ViewSources] {
+        let rows = try await connection.queryAll(
+            """
+            SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS
+            WHERE \(try await scopeFilter(scope, schemaColumn: "TABLE_SCHEMA"))
+            """
+        )
+        return rows.compactMap { row in
+            guard case .text(let schema) = row[0], case .text(let name) = row[1], case .text(let text) = row[2],
+                  let sources = MySQLViewText.sources(of: text) else { return nil }
+            return ViewSources(view: TableRef(database: schema, name: name), sources: sources)
+        }
+    }
+
+    // MARK: - Whole keys
+
+    /// Two statements, one for the columns of the keys and one for their
+    /// actions, put together by `MySQLForeignKeys`. Joined by the server,
+    /// MariaDB would compare every row of one view with every row of the
+    /// other, since neither has an index.
+    ///
+    /// Keys that point at a table are looked for in every database. MariaDB
+    /// has no data dictionary and opens the tables to answer, as MySQL 5.7 did
+    /// (https://dev.mysql.com/doc/refman/5.7/en/information-schema-optimization.html);
+    /// 5,000 tables took about 0.1 s on MariaDB 11.8 and 13.1, and about 15 ms
+    /// on MySQL 26.10, which reads its data dictionary.
+    ///
+    /// The actions are asked for by the tables the keys belong to and not by
+    /// their parents: MariaDB opens only those tables then, and it leaves the
+    /// parent's name out of `REFERENTIAL_CONSTRAINTS` for an account that has
+    /// no privilege on the parent.
+    ///
+    /// The server shows a key to an account that has a privilege on the
+    /// table the key belongs to
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-introduction.html#information-schema-privileges).
+    /// A key pointing at a table the account may read, from one it may not,
+    /// is missing from the answer without a sign that it is. With privileges
+    /// on single columns MySQL lists only those columns of a key, and MariaDB
+    /// lists no key.
+    public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        let columnCondition: String
+        var tables: [TableRef] = []
+        switch reach {
+        case .touching(let refs):
+            tables = try await resolved(refs)
+            guard !tables.isEmpty else { return [] }
+            columnCondition = """
+                (\(Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME")) \
+                OR \(Self.condition(tables, "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME", alsoInLowerCase: true)))
+                """
+        case .from(let refs):
+            tables = try await resolved(refs)
+            guard !tables.isEmpty else { return [] }
+            columnCondition = Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME")
+        case .inScope(let scope):
+            columnCondition = try await scopeFilter(scope, schemaColumn: "TABLE_SCHEMA")
+        }
+        var keys = MySQLForeignKeys(
+            columns: try await connection.queryAll(
+                """
+                SELECT TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME,
+                       REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME, @@lower_case_table_names
+                FROM information_schema.KEY_COLUMN_USAGE
+                WHERE REFERENCED_TABLE_NAME IS NOT NULL AND \(columnCondition)
+                ORDER BY TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION
+                """
+            )
+        )
+        let actionCondition: String
+        switch reach {
+        case .touching:
+            keys.keep(touching: tables)
+            actionCondition = Self.condition(keys.sources, "CONSTRAINT_SCHEMA", "TABLE_NAME")
+        case .from:
+            keys.keep(from: tables)
+            actionCondition = Self.condition(keys.sources, "CONSTRAINT_SCHEMA", "TABLE_NAME")
+        case .inScope(let scope):
+            actionCondition = try await scopeFilter(scope, schemaColumn: "CONSTRAINT_SCHEMA")
+        }
+        guard !keys.isEmpty else { return [] }
+        keys.addActions(try await connection.queryAll(
+            """
+            SELECT CONSTRAINT_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, DELETE_RULE, UPDATE_RULE
+            FROM information_schema.REFERENTIAL_CONSTRAINTS
+            WHERE \(actionCondition)
+            """
+        ))
+        if keys.mayMisspellParents {
+            // Asked for a name, MariaDB answers with the spelling it was asked
+            // with. LOWER keeps it from looking the database up by name.
+            let schemas = Set(keys.parents.map { ($0.database ?? "").lowercased() }).sorted()
+            keys.respellParents(as: try await connection.queryAll(
+                """
+                SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES
+                WHERE LOWER(TABLE_SCHEMA) IN (\(schemas.map { MySQLStringLiteral.render($0) }.joined(separator: ", ")))
+                """
+            ))
+        }
+        return keys.constraints
+    }
+
+    /// The tables `objectSummaries` lists, without a fingerprint.
+    public func tableRefs(in scope: SchemaScope) async throws -> [TableRef] {
+        let rows = try await connection.queryAll(
+            """
+            SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES
+            WHERE \(try await scopeFilter(scope, schemaColumn: "TABLE_SCHEMA")) AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
+            ORDER BY TABLE_SCHEMA, TABLE_NAME
+            """
+        )
+        return rows.compactMap { row in
+            row.text(0).flatMap { schema in row.text(1).map { TableRef(database: schema, name: $0) } }
+        }
+    }
+
+    /// `refs` with the connection's database where they name none.
+    private func resolved(_ refs: [TableRef]) async throws -> [TableRef] {
+        try await resolvedPairs(refs).map(\.table)
+    }
+
+    func resolvedPairs(_ refs: [TableRef]) async throws -> [(ref: TableRef, table: TableRef)] {
+        var current = defaultDatabase
+        if current == nil, refs.contains(where: { $0.database == nil }) {
+            current = try await connection.queryAll("SELECT DATABASE()").first?.text(0)
+        }
+        return refs.compactMap { ref in (ref.database ?? current).map { (ref, TableRef(database: $0, name: ref.name)) } }
+    }
+
+    /// The default of a MySQL column as SQL. `EXTRA` says which one is an
+    /// expression, and the server gives a text without its quotes
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html).
+    /// Nil for no default and on MariaDB, which gives SQL.
+    ///
+    /// Before 8.0 `CURRENT_TIMESTAMP` of a date is not marked. It stays as it
+    /// is, or it would differ from the same default on a newer server.
+    static func exactDefault(_ value: String?, type: String, extra: String?, version: String?) -> String? {
+        guard let value, version?.range(of: "mariadb", options: .caseInsensitive) == nil else { return nil }
+        let kind = type.lowercased()
+        let isDate = kind.hasPrefix("datetime") || kind.hasPrefix("timestamp")
+        if isDate, value.uppercased().hasPrefix("CURRENT_TIMESTAMP") { return value }
+        if extra?.uppercased().contains("DEFAULT_GENERATED") == true { return "(\(unescapedExpression(value)))" }
+        // `b'101'`
+        if kind.hasPrefix("bit") { return value }
+        let escaped = value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''")
+        return "'\(escaped)'"
+    }
+
+    /// The rows of `tables`, and on MariaDB also those of a table whose name
+    /// differs from one of theirs only in case or accents: it compares names
+    /// that way even where `p` and `P` are two tables. The reader of the rows
+    /// keeps the names it asked for.
+    ///
+    /// One table is compared with `=`, which MariaDB answers at once from that
+    /// table. It also takes `IN ('p', 'P')` for one name and answers for `p`
+    /// alone. The empty name, which no table has, makes it look through the
+    /// database and answer for both (observed with MariaDB 11.8.10 and 13.1.2).
+    ///
+    /// `alsoInLowerCase` finds what InnoDB stored in lower case, see
+    /// `MySQLForeignKeys.mayMisspellParents`.
+    static func condition(
+        _ tables: [TableRef], _ schemaColumn: String, _ nameColumn: String, alsoInLowerCase: Bool = false
+    ) -> String {
+        func isOne(of names: [String], _ column: String) -> String {
+            let spellings = Set(alsoInLowerCase ? names + names.map { $0.lowercased() } : names).sorted()
+            let list = spellings.map { MySQLStringLiteral.render($0) }
+            return list.count == 1 ? "\(column) = \(list[0])" : "\(column) IN (\(list.joined(separator: ", ")), '')"
+        }
+        let names = Dictionary(grouping: tables, by: { $0.database ?? "" }).mapValues { $0.map(\.name) }
+        let conditions = names.keys.sorted().map { schema in
+            "(\(isOne(of: [schema], schemaColumn)) AND \(isOne(of: names[schema] ?? [], nameColumn)))"
+        }
+        return conditions.count == 1 ? conditions[0] : "(\(conditions.joined(separator: " OR ")))"
+    }
+
     /// Columns and indexes of `refs` in two queries, whatever their number,
     /// plus one to learn the connection's current schema when a ref names none.
     /// Each detail carries the ref it was asked for, and an empty
@@ -300,8 +547,8 @@ public struct MySQLIntrospector: Introspector {
     public func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail] {
         guard !refs.isEmpty else { return [] }
 
-        var currentSchema: String?
-        if refs.contains(where: { $0.database == nil }),
+        var currentSchema = defaultDatabase
+        if currentSchema == nil, refs.contains(where: { $0.database == nil }),
            case .text(let name)? = try await connection.queryAll("SELECT DATABASE()").first?.first {
             currentSchema = name
         }
@@ -312,13 +559,13 @@ public struct MySQLIntrospector: Introspector {
 
         let keys = Set(refs.compactMap(resolved))
         guard !keys.isEmpty else { return [] }
-        let pairs = keys.map { "('\(Self.escaped($0.database ?? ""))', '\(Self.escaped($0.name))')" }.joined(separator: ", ")
+        let condition = Self.condition(Array(keys), "TABLE_SCHEMA", "TABLE_NAME")
 
         let columnRows = try await connection.queryAll(
             """
-            SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY
+            SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA, VERSION()
             FROM information_schema.COLUMNS
-            WHERE (TABLE_SCHEMA, TABLE_NAME) IN (\(pairs))
+            WHERE \(condition)
             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
             """
         )
@@ -327,48 +574,57 @@ public struct MySQLIntrospector: Introspector {
             guard case .text(let schema) = row[0],
                   case .text(let table) = row[1],
                   case .text(let name) = row[2] else { continue }
+            let type = row[3].displayString ?? ""
+            let defaultValue = row[5].isNull ? nil : row[5].displayString
             columnsByRef[TableRef(database: schema, name: table), default: []].append(ColumnInfo(
                 name: name,
-                declaredType: row[3].displayString ?? "",
+                declaredType: type,
                 isNullable: row[4].displayString == "YES",
-                defaultValue: row[5].isNull ? nil : row[5].displayString,
-                isPrimaryKey: row[6].displayString == "PRI"
+                defaultValue: defaultValue,
+                isPrimaryKey: row[6].displayString == "PRI",
+                exactDefault: Self.exactDefault(defaultValue, type: type, extra: row[7].displayString, version: row[8].displayString)
             ))
         }
 
         let indexRows = try await connection.queryAll(
             """
-            SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME
+            SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME, SUB_PART
             FROM information_schema.STATISTICS
-            WHERE (TABLE_SCHEMA, TABLE_NAME) IN (\(pairs))
+            WHERE \(condition)
             ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
             """
         )
         // One row per key column. The per-table query groups them in SQL, where
         // GROUP_CONCAT skips a NULL name; a functional key part has none, so it
         // is skipped here the same way and the index is still listed.
-        var indexesByRef: [TableRef: [IndexInfo]] = [:]
-        var pending: (ref: TableRef, name: String, isUnique: Bool, columns: [String])?
-        func flushPending() {
-            guard let index = pending else { return }
-            indexesByRef[index.ref, default: []].append(
-                IndexInfo(name: index.name, isUnique: index.isUnique, columns: index.columns)
-            )
-            pending = nil
-        }
+        //
+        // An index with such a part, or with one that holds a prefix of its
+        // column (`SUB_PART`,
+        // https://dev.mysql.com/doc/refman/8.4/en/information-schema-statistics-table.html),
+        // does not keep two rows from agreeing on whole columns.
+        //
+        // The rows of an index need not follow each other: MariaDB sorts the
+        // tables `p` and `P` as equal.
+        var indexes: [(ref: TableRef, name: String, isUnique: Bool, columns: [String], hasWholeColumns: Bool)] = []
+        var places: [[[UInt8]]: Int] = [:]
         for row in indexRows {
             guard case .text(let schema) = row[0],
                   case .text(let table) = row[1],
                   case .text(let name) = row[2] else { continue }
-            let ref = TableRef(database: schema, name: table)
-            if let index = pending, index.ref != ref || index.name != name { flushPending() }
-            if pending == nil {
+            let id = [schema, table, name].map { Array($0.utf8) }
+            let place = places[id] ?? indexes.count
+            if place == indexes.count {
+                places[id] = place
                 let nonUnique: Bool = if case .int(let n) = row[3] { n != 0 } else { true }
-                pending = (ref: ref, name: name, isUnique: !nonUnique, columns: [])
+                indexes.append((
+                    ref: TableRef(database: schema, name: table), name: name,
+                    isUnique: !nonUnique, columns: [], hasWholeColumns: true
+                ))
             }
-            if case .text(let column) = row[4] { pending?.columns.append(column) }
+            if row[4].isNull || !row[5].isNull { indexes[place].hasWholeColumns = false }
+            if case .text(let column) = row[4] { indexes[place].columns.append(column) }
         }
-        flushPending()
+        let indexesByRef = Dictionary(grouping: indexes, by: { $0.ref })
 
         var seen = Set<TableRef>()
         return refs.compactMap { ref in
@@ -376,7 +632,14 @@ public struct MySQLIntrospector: Introspector {
             guard let key = resolved(ref), let columns = columnsByRef[key], seen.insert(key).inserted else {
                 return nil
             }
-            return TableDetail(ref: ref, columns: columns, indexes: indexesByRef[key] ?? [], foreignKeys: [])
+            let own = indexesByRef[key] ?? []
+            return TableDetail(
+                ref: ref, columns: columns,
+                indexes: own.map { IndexInfo(name: $0.name, isUnique: $0.isUnique, columns: $0.columns) },
+                foreignKeys: [],
+                uniqueKeys: own.filter { $0.isUnique && $0.hasWholeColumns }
+                    .map { UniqueKey(name: $0.name, columns: $0.columns) }
+            )
         }
     }
 
@@ -392,10 +655,11 @@ public struct MySQLIntrospector: Introspector {
     private func scopeFilter(_ scope: SchemaScope, schemaColumn column: String) async throws -> String {
         switch scope {
         case .allUserSchemas:
+            if let defaultDatabase { return "\(column) = \(MySQLStringLiteral.render(defaultDatabase))" }
             return try Self.defaultScopeFilter(answer: try await connection.queryAll("SELECT DATABASE()"), schemaColumn: column)
         case .schemas(let names):
             guard !names.isEmpty else { return "FALSE" }
-            return "\(column) IN (" + names.map { "'\(Self.escaped($0))'" }.joined(separator: ", ") + ")"
+            return "\(column) IN (" + names.map { MySQLStringLiteral.render($0) }.joined(separator: ", ") + ")"
         }
     }
 
@@ -404,7 +668,7 @@ public struct MySQLIntrospector: Introspector {
     static func defaultScopeFilter(answer: [[BerryValue]], schemaColumn column: String) throws -> String {
         switch answer.first?.first {
         case .text(let current)?:
-            return "\(column) = '\(Self.escaped(current))'"
+            return "\(column) = \(MySQLStringLiteral.render(current))"
         case .null?:
             break
         default:
@@ -413,18 +677,5 @@ public struct MySQLIntrospector: Introspector {
             throw DriverError.queryFailed(message: "Could not read the connection's current database", code: nil)
         }
         return "\(column) NOT IN (" + Self.systemSchemas.map { "'\($0)'" }.joined(separator: ", ") + ")"
-    }
-
-    /// Escapes `value` for a single-quoted string literal. A quote is doubled,
-    /// and so is a backslash, which MySQL reads as the escape character inside
-    /// a string literal unless the `NO_BACKSLASH_ESCAPES` SQL mode is set
-    /// (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html). Without
-    /// the second step a name that ends with a backslash swallows the closing
-    /// quote and splices the next literal of the statement into itself. Under
-    /// `NO_BACKSLASH_ESCAPES` a doubled backslash is taken literally, so a name
-    /// that contains one would then not match; that is the one mode this
-    /// mis-escapes, accepted because the default mode is the common one.
-    private static func escaped(_ value: String) -> String {
-        value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''")
     }
 }

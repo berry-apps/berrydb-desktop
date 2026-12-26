@@ -1,5 +1,4 @@
 import BerryDBMCP
-import BerryMCP
 import Foundation
 import Testing
 
@@ -8,19 +7,19 @@ struct HelperArgumentsTests {
 
     @Test
     func noArgumentsSelectsNothingExplicitly() throws {
-        #expect(try HelperArguments.parse([]) == HelperArguments(project: nil, storePath: nil))
+        #expect(try HelperArguments.parse([]) == HelperArguments(project: nil, socketPath: nil))
     }
 
     @Test
-    func projectAndStorePathAreParsedInEitherOrder() throws {
-        let expected = HelperArguments(project: .id(project), storePath: "/tmp/store.sqlite")
+    func projectAndSocketPathAreParsedInEitherOrder() throws {
+        let expected = HelperArguments(project: project.uuidString, socketPath: "/tmp/mcp.sock")
 
         #expect(
-            try HelperArguments.parse(["--project", project.uuidString, "--store-path", "/tmp/store.sqlite"])
+            try HelperArguments.parse(["--project", project.uuidString, "--socket-path", "/tmp/mcp.sock"])
                 == expected
         )
         #expect(
-            try HelperArguments.parse(["--store-path", "/tmp/store.sqlite", "--project", project.uuidString])
+            try HelperArguments.parse(["--socket-path", "/tmp/mcp.sock", "--project", project.uuidString])
                 == expected
         )
     }
@@ -29,12 +28,21 @@ struct HelperArgumentsTests {
     func eachFlagIsOptional() throws {
         #expect(
             try HelperArguments.parse(["--project", project.uuidString.lowercased()])
-                == HelperArguments(project: .id(project), storePath: nil)
+                == HelperArguments(project: project.uuidString.lowercased(), socketPath: nil)
         )
         #expect(
-            try HelperArguments.parse(["--store-path", "/var/store.sqlite"])
-                == HelperArguments(project: nil, storePath: "/var/store.sqlite")
+            try HelperArguments.parse(["--socket-path", "/var/mcp.sock"])
+                == HelperArguments(project: nil, socketPath: "/var/mcp.sock")
         )
+    }
+
+    /// The app chooses the store, so the flag that once named one is now
+    /// refused like any unknown flag rather than silently ignored.
+    @Test
+    func storePathIsNoLongerAccepted() {
+        #expect(throws: HelperArgumentsError.unknown("--store-path")) {
+            try HelperArguments.parse(["--store-path", "/tmp/store.sqlite"])
+        }
     }
 
     @Test
@@ -51,11 +59,11 @@ struct HelperArgumentsTests {
     /// only the flag name, or nothing of a positional argument.
     @Test
     func rejectedArgumentsNeverCarryTheirValue() {
-        #expect(throws: HelperArgumentsError.unknown("--store-path=")) {
-            try HelperArguments.parse(["--store-path=/Users/me/store.sqlite"])
+        #expect(throws: HelperArgumentsError.unknown("--socket-path=")) {
+            try HelperArguments.parse(["--socket-path=/Users/me/mcp.sock"])
         }
         #expect(throws: HelperArgumentsError.positional) {
-            try HelperArguments.parse(["--project", project.uuidString, "/Users/me/store.sqlite"])
+            try HelperArguments.parse(["--project", project.uuidString, "/Users/me/mcp.sock"])
         }
     }
 
@@ -63,14 +71,14 @@ struct HelperArgumentsTests {
     /// off at the first character that cannot be part of a flag name.
     @Test
     func valueAttachedToAFlagIsNeverEchoed() {
-        #expect(throws: HelperArgumentsError.unknown("--store-path")) {
-            try HelperArguments.parse(["--store-path/Users/me/store.sqlite"])
+        #expect(throws: HelperArgumentsError.unknown("--socket-path")) {
+            try HelperArguments.parse(["--socket-path/Users/me/mcp.sock"])
         }
         #expect(throws: HelperArgumentsError.unknown("-s")) {
-            try HelperArguments.parse(["-s/Users/me/store.sqlite"])
+            try HelperArguments.parse(["-s/Users/me/mcp.sock"])
         }
-        #expect(throws: HelperArgumentsError.unknown("--store-path=")) {
-            try HelperArguments.parse(["--store-path=~/store.sqlite"])
+        #expect(throws: HelperArgumentsError.unknown("--socket-path=")) {
+            try HelperArguments.parse(["--socket-path=~/mcp.sock"])
         }
     }
 
@@ -79,8 +87,8 @@ struct HelperArgumentsTests {
         #expect(throws: HelperArgumentsError.missingValue("--project")) {
             try HelperArguments.parse(["--project"])
         }
-        #expect(throws: HelperArgumentsError.missingValue("--store-path")) {
-            try HelperArguments.parse(["--project", project.uuidString, "--store-path"])
+        #expect(throws: HelperArgumentsError.missingValue("--socket-path")) {
+            try HelperArguments.parse(["--project", project.uuidString, "--socket-path"])
         }
     }
 
@@ -95,24 +103,22 @@ struct HelperArgumentsTests {
         #expect(throws: HelperArgumentsError.repeated("--project")) {
             try HelperArguments.parse(["--project", "Billing", "--project", project.uuidString])
         }
-        #expect(throws: HelperArgumentsError.repeated("--store-path")) {
-            try HelperArguments.parse(["--store-path", "/a.sqlite", "--store-path", "/b.sqlite"])
+        #expect(throws: HelperArgumentsError.repeated("--socket-path")) {
+            try HelperArguments.parse(["--socket-path", "/a.sock", "--socket-path", "/b.sock"])
         }
     }
 
-    /// A value `UUID(uuidString:)` accepts is an ID, in either case and
-    /// with surrounding whitespace; anything else is a name, trimmed.
+    /// The value is passed on to the app trimmed of surrounding whitespace;
+    /// the app decides whether it names a project by ID or by name, as it
+    /// does for every helper.
     @Test
-    func projectIsAnIDWhenItParsesAsAUUIDAndANameOtherwise() throws {
-        func parsed(_ value: String) throws -> MCPProjectReference? {
+    func projectIsTrimmedAndPassedOnAsGiven() throws {
+        func parsed(_ value: String) throws -> String? {
             try HelperArguments.parse(["--project", value]).project
         }
-        #expect(try parsed(project.uuidString) == .id(project))
-        #expect(try parsed(project.uuidString.lowercased()) == .id(project))
-        #expect(try parsed(" \(project.uuidString)\n") == .id(project))
-        #expect(try parsed("shop") == .name("shop"))
-        #expect(try parsed("  Shop Ops \n") == .name("Shop Ops"))
-        #expect(try parsed("6F9619FF-8B86-D011-B42D") == .name("6F9619FF-8B86-D011-B42D"))
+        #expect(try parsed(project.uuidString) == project.uuidString)
+        #expect(try parsed(" \(project.uuidString)\n") == project.uuidString)
+        #expect(try parsed("  Shop Ops \n") == "Shop Ops")
     }
 
     @Test
@@ -130,20 +136,20 @@ struct HelperArgumentsTests {
     @Test
     func aFlagAfterProjectIsTakenAsItsValue() {
         #expect(throws: HelperArgumentsError.positional) {
-            try HelperArguments.parse(["--project", "--store-path", "/tmp/store.sqlite"])
+            try HelperArguments.parse(["--project", "--socket-path", "/tmp/mcp.sock"])
         }
     }
 
     @Test
-    func storePathMustBeAbsolute() {
-        #expect(throws: HelperArgumentsError.relativeStorePath) {
-            try HelperArguments.parse(["--store-path", "store.sqlite"])
+    func socketPathMustBeAbsolute() {
+        #expect(throws: HelperArgumentsError.relativeSocketPath) {
+            try HelperArguments.parse(["--socket-path", "mcp.sock"])
         }
-        #expect(throws: HelperArgumentsError.relativeStorePath) {
-            try HelperArguments.parse(["--store-path", "~/store.sqlite"])
+        #expect(throws: HelperArgumentsError.relativeSocketPath) {
+            try HelperArguments.parse(["--socket-path", "~/mcp.sock"])
         }
-        #expect(throws: HelperArgumentsError.relativeStorePath) {
-            try HelperArguments.parse(["--store-path", ""])
+        #expect(throws: HelperArgumentsError.relativeSocketPath) {
+            try HelperArguments.parse(["--socket-path", ""])
         }
     }
 
@@ -154,6 +160,6 @@ struct HelperArgumentsTests {
         #expect(HelperArgumentsError.missingValue("--project").description == "missing value for --project")
         #expect(HelperArgumentsError.repeated("--project").description == "--project given more than once")
         #expect(HelperArgumentsError.invalidProject.description == "--project expects a project UUID or name")
-        #expect(HelperArgumentsError.relativeStorePath.description == "--store-path expects an absolute path")
+        #expect(HelperArgumentsError.relativeSocketPath.description == "--socket-path expects an absolute path")
     }
 }

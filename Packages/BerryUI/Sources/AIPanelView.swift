@@ -7,20 +7,17 @@ import SwiftUI
 /// the switches, and token usage. All safety lives in
 /// the controller + BerryAI — this is presentation only.
 struct AIPanelView: View {
+    static let minimumWidth: CGFloat = 300
+
     @Bindable var controller: AIPanelController
     /// Opens the license sheet from the unlicensed / quota-exceeded state.
     var onUpgrade: () -> Void
     var onClose: (() -> Void)? = nil
  /// On-device model opt-in. Read by AIPanelController.send() too.
-    @AppStorage("berry.ai.onDevice") private var useOnDeviceModel = false
- /// AI Database Coach — how the assistant explains
-    /// things; empty means "let the server pick its own default register".
-    /// Read directly by `AIClient` (via `AIPanelController.bind()`) using the
-    /// same key, not routed through the controller.
-    @AppStorage("berry.ai.detailLevel") private var detailLevel = ""
+    @AppStorage(AppPreference.usesOnDeviceModel) private var useOnDeviceModel = false
  /// the user's chosen AI model ("{provider_id}/{model_id}"), or
-    /// empty to let the server pick its own default role — same pattern as
-    /// `detailLevel` above, read directly by `AIClient` via `bind()`.
+    /// empty to let the server pick its own default role; read directly by
+    /// `AIClient` via `AIPanelController.bind()`.
     @AppStorage("berry.ai.model") private var selectedModel = ""
  /// Past-conversations sidebar overlaid on the body, under the header.
     @State private var showHistory = false
@@ -37,11 +34,14 @@ struct AIPanelView: View {
     @State private var selectedMentionIndex = 0
     @State private var mentionPaletteDismissed = false
     @State private var clarificationAnswer = ""
+    /// What is typed into an approval card that asks for a name.
+    @State private var approvalTypedName = ""
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let note = controller.databaseNote?() { AssistantDatabaseNote(text: note) }
             ZStack {
                 content
                 if showHistory {
@@ -50,14 +50,14 @@ struct AIPanelView: View {
                 }
             }
         }
-        .frame(minWidth: 300)
+        .frame(minWidth: Self.minimumWidth)
         .background(.background)
-        .onChange(of: useOnDeviceModel) { controller.onDeviceModelChanged() }
+        .onDisappear { controller.panelClosed() }
     }
 
     private var header: some View {
         HStack(spacing: 6) {
-            Image(systemName: "sparkles")
+            Image(systemName: "sparkles").accessibilityHidden(true)
                 .font(.callout)
                 .foregroundStyle(.tint)
             Text(verbatim: "BerryDB Assistant")
@@ -66,13 +66,13 @@ struct AIPanelView: View {
             if controller.availability == .ready {
                 historyToggle
                 Button {
-                    controller.newChat()
+                    Task { await controller.newChat() }
                 } label: {
                     Image(systemName: "square.and.pencil")
                 }
                 .buttonStyle(.borderless)
                 .focusEffectDisabled()
-                .disabled(!controller.canChangeThread)
+                .disabled(!controller.canLeaveThread)
                 .help(L("New chat"))
                 .accessibilityLabel(L("New chat"))
                 settingsMenu
@@ -105,9 +105,9 @@ struct AIPanelView: View {
         }
         .buttonStyle(.borderless)
         .focusEffectDisabled()
-        .disabled(!controller.canChangeThread)
-        .help(L("Conversation history"))
-        .accessibilityLabel(L("Conversation history"))
+        .disabled(!controller.canLeaveThread)
+        .iconName(L("Conversation history"))
+        .accessibilityAddTraits(showHistory ? .isSelected : [])
     }
 
     private var settingsMenu: some View {
@@ -123,13 +123,7 @@ struct AIPanelView: View {
             Divider()
  // AI Database Coach — explain-level register,
             // a global preference (not per-connection).
-            Picker(L("Explain like I'm…"), selection: $detailLevel) {
-                Text(L("Default")).tag("")
-                Text(L("a beginner")).tag("beginner")
-                Text(L("an intermediate developer")).tag("intermediate")
-                Text(L("an advanced developer")).tag("advanced")
-                Text(L("a DBA")).tag("dba")
-            }
+            ExplanationLevelPicker()
             if !controller.mcpAllowlist.isEmpty {
                 Divider()
                 Menu(L("MCP servers")) {
@@ -177,8 +171,8 @@ struct AIPanelView: View {
 
     private var unlicensed: some View {
         VStack(spacing: 12) {
-            Image(systemName: "sparkles").font(.largeTitle).foregroundStyle(.tint)
-            Text(L("AI needs a trial or license")).font(.headline)
+            Image(systemName: "sparkles").accessibilityHidden(true).font(.largeTitle).foregroundStyle(.tint)
+            Text(LicenseWording.aiGateTitle()).font(.headline)
             Text(L("BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit."))
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button(L("Get started"), action: onUpgrade).buttonStyle(.borderedProminent)
@@ -188,7 +182,7 @@ struct AIPanelView: View {
 
     private var disabledForConnection: some View {
         VStack(spacing: 12) {
-            Image(systemName: "sparkles.slash").font(.largeTitle).foregroundStyle(.secondary)
+            Image(systemName: "sparkles.slash").accessibilityHidden(true).font(.largeTitle).foregroundStyle(.secondary)
             Text(L("AI is off for this connection")).font(.headline)
             if controller.isProduction {
                 Text(L("This connection is labelled production, so AI is off by default."))
@@ -200,19 +194,62 @@ struct AIPanelView: View {
         .padding(24).frame(maxHeight: .infinity)
     }
 
-    /// What the consent screen says leaves the Mac. It has to match the
-    /// executor's defaults: read-only queries run without a prompt unless
-    /// "Auto-run safe SELECTs" is off, and every query the assistant runs
-    /// returns up to 100 rows to it. A static so a test can hold the text to
-    /// those defaults; it is also the localization key.
-    static let consentMessage = "The assistant sends your schema (table and column names), the database type, and your questions to BerryDB's AI service. By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval. Sample rows are sent only if you turn them on."
+    /// What the consent screen says leaves the Mac, a paragraph each. It has
+    /// to match what the tools do, so a tool that returns something else needs
+    /// a word here and a new `AIPanelController.consentVersion`. Without a
+    /// prompt, `get_schema` returns definitions in its mode `ddl` and names in
+    /// the others, `get_stats` counts of the server, `read_current_tab` what
+    /// any open tab holds, `get_open_tabs` the text of the editors,
+    /// `get_ui_state` titles and the last actions, `get_slow_queries` the SQL,
+    /// duration and row count of the slowest successful queries in the
+    /// connection's recent history, `simulate_impact` SQL of the history with
+    /// how often each statement ran, and `get_artifact` a saved query with
+    /// the rows the assistant got for it. Read-only queries run without one
+    /// unless "Auto-run safe SELECTs" is off, and each returns up to 100 rows.
+    /// The named providers are the ones the AI service is configured with in
+    /// production. Statics so that a test can hold the text to those
+    /// defaults; each is also the key of its translation.
+    static let consentParagraphs = [
+        "The assistant sends your questions, the conversation so far, the database type and version and what it reads to BerryDB's AI service, which passes each request to third-party AI model providers, such as Anthropic, DeepSeek and OpenRouter, to generate the answer.",
+        "It reads your schema: the names of tables, views and columns, column types with the values an ENUM lists, default values, generated columns, keys, indexes, check conditions, partitions, sequences, row security policies with the roles they name, comments, the SQL of views, rules and triggers, and the server's counts for tables and indexes, such as rows and scans.",
+        "It reads what your open tabs show: the SQL in your open editor tabs and other queries, filters, errors, query plans, columns and row counts, diagrams with their titles and notes, table designs, schema history, insights, saved queries, the names of artifacts, backups and files to import, the column names in those files and the table they go to, and database users and their rights. Of the server's activity it reads each session: its number, user, database, state and progress, how long it has run, what it waits for, which sessions block it, and its statement without the values.",
+        "It also reads the titles of your tabs and what you recently did with tabs, sessions and CSV imports, with the file name, the table and the number of rows, the SQL of recent queries on this connection from query history, with details such as their duration, row count or how often they ran, saved artifacts with their results, the skills you installed, and what the MCP servers you turned on answer.",
+        "By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval.",
+        "Sample rows, and the rows that are open in a tab, are sent only if you turn on “Allow sending sample rows”.",
+    ]
+    static let consentMessage = consentParagraphs.joined(separator: "\n\n")
+
+    private var consentText: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Self.consentParagraphs, id: \.self) { paragraph in
+                Text(L(String.LocalizationValue(paragraph))).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.callout).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     private var consent: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(L("Before you start"), systemImage: "hand.raised")
                 .font(.headline)
-            Text(L(String.LocalizationValue(Self.consentMessage)))
-                .font(.callout).foregroundStyle(.secondary)
+            // In a low window the text scrolls and the button stays in reach.
+            ViewThatFits(in: .vertical) {
+                consentText
+                ScrollView { consentText }
+            }
+            .layoutPriority(1)
+            Toggle(isOn: $controller.allowSampleRows) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("Allow sending sample rows"))
+                    Text(L("The assistant then also reads rows of your tables and open tabs, up to 100 at a time. You can change this later in AI settings."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Link(L("Privacy Policy"), destination: BerryLinks.privacyPolicy)
+                .font(.caption)
             if controller.isProduction {
                 Label(L("This is a production connection — review every statement carefully."), systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
@@ -228,10 +265,8 @@ struct AIPanelView: View {
 
     // MARK: - Chat
 
-    /// True while any card with a `.keyboardShortcut(.defaultAction)` primary
-    /// action (approval/MCP-approval/report-draft/clarification/report/
-    /// confirmed-report) is showing above the composer — see the Send
-    /// button's own `.keyboardShortcut` below for why this matters.
+    /// True while a card is showing above the composer. See the Send button's
+    /// own `.keyboardShortcut` below for why this matters.
     private var hasCompetingReturnShortcutCard: Bool {
         controller.pendingApproval != nil
             || controller.pendingMCPApproval != nil
@@ -246,10 +281,10 @@ struct AIPanelView: View {
             transcript
             if let approval = controller.pendingApproval {
                 Divider()
-                approvalCard(approval)
+                approvalCard(approval).id(approval.id)
             } else if let mcp = controller.pendingMCPApproval {
                 Divider()
-                mcpApprovalCard(mcp)
+                mcpApprovalCard(mcp).id(mcp.id)
             } else if let reportDraft = controller.pendingReportDraft {
                 Divider()
                 reportDraftCard(reportDraft)
@@ -291,6 +326,11 @@ struct AIPanelView: View {
                     format: L("The AI service did not accept the tools of %@, so the assistant cannot use them."),
                     controller.mcpServersWithRejectedTools.map(\.name).joined(separator: ", ")
                 ))
+            } else if controller.balance?.verified == false, controller.balance?.isExhausted == true {
+                // An unconfirmed device sees no paid balance, so the empty
+                // balance below would wrongly ask for more credit.
+                Divider()
+                errorBar(AISession.signInRequiredCode)
             } else if controller.balance?.isExhausted == true {
                 // Surfaced proactively (not just after a failed submit) so the
                 // user isn't left guessing why Send is disabled. Passes the
@@ -298,6 +338,22 @@ struct AIPanelView: View {
                 // message/CTA are identical either way.
                 Divider()
                 errorBar(controller.balance?.tokenQuota != nil ? "quota_exceeded" : "insufficient_credit")
+            }
+            if let fix = controller.fix {
+                Divider()
+                FixCard(fix: fix) { controller.finishFix(using: $0 ? fix : nil) }
+            }
+            // Beside the bars above, not one of them: it stays true while
+            // they come and go.
+            if controller.hasUnsavedMessages {
+                Divider()
+                Label(
+                    L("Your latest messages are not saved yet. BerryDB tries again when you send the next one; if you quit first, they may be lost."),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption).foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 8)
             }
             Divider()
             composer
@@ -327,6 +383,7 @@ struct AIPanelView: View {
     /// in-progress/residual scroll tracking on an explicit submit — see
     /// `ScrollViewTracker.Coordinator.forceScrollToBottom()`.
     @State private var scrollCoordinator: ScrollViewTracker.Coordinator?
+    @State private var scrollThrottle = TranscriptScrollThrottleBox()
 
     /// Total streamed length — grows as the answer, plan, work steps, and any
     /// sub-agents stream, plus the turn count, so auto-scroll fires on every
@@ -415,6 +472,7 @@ struct AIPanelView: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     let currentTranscript = controller.aiSession?.transcript ?? []
                     let runningTool = controller.runningTool
+                    let siblingIDsByMessage = controller.aiSession?.siblingIDsByMessage ?? [:]
                     if currentTranscript.isEmpty {
                         Text(L("Ask about your schema, or ask the assistant to write a query."))
                             .font(.callout).foregroundStyle(.secondary)
@@ -422,7 +480,8 @@ struct AIPanelView: View {
                             .padding(.top, 40)
                     }
                     ForEach(currentTranscript) { turn in
-                        turnView(for: turn, in: currentTranscript)
+                        turnView(for: turn, in: currentTranscript, siblingIDsByMessage: siblingIDsByMessage)
+                            .equatable()
  // Nest each turn's sub-agents right under it.
                         ForEach(controller.aiSession?.subThreads(for: turn.id) ?? []) { sub in
                             subAgentCard(sub)
@@ -439,7 +498,15 @@ struct AIPanelView: View {
                 .padding(.vertical, 8)
                 .background(ScrollViewTracker(
                     isPinnedToBottom: $isPinnedToBottom,
-                    onCoordinatorReady: { scrollCoordinator = $0 }
+                    onCoordinatorReady: { coordinator in
+                        scrollCoordinator = coordinator
+                        // Streamed growth during the gesture was not
+                        // followed, so a gesture that ends near the bottom
+                        // closes the gap once.
+                        coordinator.onLiveScrollEndedNearBottom = {
+                            proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+                        }
+                    }
                 ))
             }
             .onAppear {
@@ -455,10 +522,32 @@ struct AIPanelView: View {
             // Gated on `isPinnedToBottom`: once the user scrolls up to read
             // something earlier, streamed tokens must not yank them back down.
             .onChange(of: scrollSignal) {
-                guard isPinnedToBottom else { return }
-                DispatchQueue.main.async {
-                    proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
-                }
+                guard canAutoScroll else { return }
+                followStream(proxy)
+            }
+            // Opening another conversation replaces the transcript, but the
+            // scroll view keeps its old offset, which can sit in estimated
+            // space past the new content: blank until something else forced
+            // a layout. A conversation always opens at its newest message,
+            // whatever its turn count, without the animated scroll a send
+            // uses: animating across a whole other conversation is noise.
+            .onChange(of: controller.aiSession?.threadSwitchID) { _, switchID in
+                DiagnosticLog.default.event("scroll: thread switched resetting isPinnedToBottom", detail: "wasAlready=\(isPinnedToBottom)")
+                // Settled messages of the previous conversation would only
+                // take room from the one now shown.
+                MarkdownRenderCache.removeAll()
+                scrollCoordinator?.forceScrollToBottom()
+                isPinnedToBottom = true
+                proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+                settleAtBottomAfterThreadSwitch(proxy, switchID: switchID)
+            }
+            // The reparse that ends a stream runs when `isStreaming` turns
+            // false, after the last throttled scroll may already have fired,
+            // and a closing mermaid fence turns a code block into a diagram
+            // then. One more scroll lands on that final layout.
+            .onChange(of: controller.aiSession?.isStreaming) { _, streaming in
+                guard streaming == false else { return }
+                scrollToBottomIfStillFollowing(proxy, after: .milliseconds(150))
             }
             // Submitting a prompt appends two turns at once (the user's and an
             // empty assistant placeholder), and the panel has to land on them.
@@ -477,27 +566,30 @@ struct AIPanelView: View {
                     "scroll: transcript.count changed",
                     detail: "count=\(newCount ?? -1) isPinnedToBottom=\(isPinnedToBottom)"
                 )
-                guard isPinnedToBottom else { return }
+                guard canAutoScroll else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     DiagnosticLog.default.event("scroll: scrollTo(bottom) fired from transcript.count")
                     proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
                 }
             }
-            // Expanding or collapsing a working block changes the content height
-            // without changing any text, so nothing in `scrollSignal` moves and
-            // the panel kept the old offset — leaving the newest content off
-            // screen after a manual toggle. `TurnWorkSummary` owns that state
-            // privately, so it reports the change up instead.
+            // Expanding or collapsing a working block, or a mermaid diagram
+            // reaching its rendered height, changes the content height without
+            // changing any text, so nothing in `scrollSignal` moves and the
+            // panel kept the old offset — leaving the newest content off
+            // screen. The views own that state privately, so they report the
+            // change up instead.
             .onChange(of: controller.workingBlockLayoutGeneration) {
-                guard isPinnedToBottom else { return }
+                guard canAutoScroll else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
                 }
             }
             // When user scrolls back down to the bottom, isPinnedToBottom flips
-            // to true -> immediately jump to bottom and resume auto-scrolling.
+            // to true -> jump to bottom and resume auto-scrolling. During a
+            // live gesture the jump waits for the gesture to end; see
+            // `onLiveScrollEndedNearBottom` above.
             .onChange(of: isPinnedToBottom) { _, pinned in
-                guard pinned else { return }
+                guard pinned, canAutoScroll else { return }
                 DispatchQueue.main.async {
                     proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
                 }
@@ -505,13 +597,93 @@ struct AIPanelView: View {
             // When thinking stream completes and response text starts arriving,
             // TurnWorkSummary collapses. Scroll to bottom after the collapse layout pass.
             .onChange(of: controller.aiSession?.transcript.last?.text.isEmpty) {
-                guard isPinnedToBottom else { return }
+                guard canAutoScroll else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
                 }
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    private var canAutoScroll: Bool {
+        TranscriptScrollThrottle.shouldAutoScroll(
+            isPinnedToBottom: isPinnedToBottom,
+            isUserScrolling: scrollCoordinator?.isUserScrolling == true
+        )
+    }
+
+    /// Scrolls to the bottom once `delay` has passed, if the view is still
+    /// pinned and no scroll gesture is in progress by then.
+    private func scrollToBottomIfStillFollowing(_ proxy: ScrollViewProxy, after delay: Duration) {
+        let pinned = $isPinnedToBottom
+        let coordinator = scrollCoordinator
+        Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard TranscriptScrollThrottle.shouldAutoScroll(
+                isPinnedToBottom: pinned.wrappedValue,
+                isUserScrolling: coordinator?.isUserScrolling == true
+            ) else { return }
+            proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+        }
+    }
+
+    /// Delays after a thread switch at which the bottom is scrolled to again.
+    /// One fixed 0.05 s retry can run before a long conversation's rows have
+    /// been laid out (the same race `scrollToBottomImmediately` describes),
+    /// so later attempts follow; each is a no-op once the view is at the
+    /// bottom.
+    private static let threadSwitchSettleDelays: [Duration] = [
+        .milliseconds(50), .milliseconds(150), .milliseconds(350),
+    ]
+
+    /// Stops early once another conversation is opened or the reader takes
+    /// over with a scroll gesture.
+    private func settleAtBottomAfterThreadSwitch(_ proxy: ScrollViewProxy, switchID: UUID?) {
+        let pinned = $isPinnedToBottom
+        let coordinator = scrollCoordinator
+        let session = controller.aiSession
+        Task { @MainActor in
+            var elapsed = Duration.zero
+            for delay in Self.threadSwitchSettleDelays {
+                try? await Task.sleep(for: delay - elapsed)
+                elapsed = delay
+                guard session?.threadSwitchID == switchID,
+                      TranscriptScrollThrottle.shouldAutoScroll(
+                          isPinnedToBottom: pinned.wrappedValue,
+                          isUserScrolling: coordinator?.isUserScrolling == true
+                      )
+                else { return }
+                proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+            }
+        }
+    }
+
+    /// Follows streamed content to the bottom through `scrollThrottle`. The
+    /// trailing scroll re-checks the pin and the gesture when it fires,
+    /// since either can change during the wait.
+    private func followStream(_ proxy: ScrollViewProxy) {
+        let box = scrollThrottle
+        switch box.throttle.request(at: ProcessInfo.processInfo.systemUptime) {
+        case .now:
+            DispatchQueue.main.async {
+                proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+            }
+        case let .after(delay):
+            let pinned = $isPinnedToBottom
+            let coordinator = scrollCoordinator
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(delay))
+                box.throttle.trailingScrollFired(at: ProcessInfo.processInfo.systemUptime)
+                guard TranscriptScrollThrottle.shouldAutoScroll(
+                    isPinnedToBottom: pinned.wrappedValue,
+                    isUserScrolling: coordinator?.isUserScrolling == true
+                ) else { return }
+                proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+            }
+        case .alreadyScheduled:
+            break
+        }
     }
 
  // MARK: - Sub-agent
@@ -543,12 +715,26 @@ struct AIPanelView: View {
     static let runAllSafeHelp = "Run this and every other read-only statement in this turn without asking again. Other statements still need your approval."
 
     private func approvalCard(_ approval: AIPanelController.PendingApproval) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(L("The assistant wants to run this SQL"), systemImage: "play.rectangle")
+        // Off until the name matches, so a typo is corrected in the card; the
+        // write gate compares the text again.
+        let isApprovable = approval.expectedTypedName.map { $0 == approvalTypedName } ?? true
+        let approve = {
+            controller.resolveApproval(true, typed: approval.expectedTypedName == nil ? nil : approvalTypedName)
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            WindowEnvironmentBadge()
+            Label(approval.title(), systemImage: approval.planOnly ? "text.magnifyingglass" : "play.rectangle")
                 .font(.subheadline.weight(.semibold))
-            if let note = dangerNote(approval.danger) {
+            if let place = controller.approvalPlace {
+                Text(verbatim: place).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = dangerNote(approval.warnedLevel) {
                 Label(note, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
+            }
+            if let line = approval.planOnlyMessage() {
+                Label(line, systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let reason = approval.notAutoRunMessage {
                 Label(reason, systemImage: "lock.open")
@@ -562,35 +748,43 @@ struct AIPanelView: View {
             }
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
             .frame(maxHeight: 120)
+            if let name = approval.expectedTypedName {
+                TextField(L("Type “\(name)” to confirm."), text: $approvalTypedName)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { if isApprovable { approve() } }
+            }
             HStack {
                 Spacer()
-                Button(L("Deny")) { controller.resolveApproval(false) }
+                CardButton(L("Deny")) { controller.resolveApproval(false) }
                     .keyboardShortcut(.cancelAction)
                 // Offered only on a statement proven read-only (e.g. a batch
                 // of SELECTs prompting one by one); writes, DDL and
                 // multi-statement text never get this shortcut.
                 if approval.offersRunAllSafe {
-                    Button(L("Run All Safe")) {
+                    CardButton(L("Run All Safe")) {
                         controller.resolveApproval(true, trustRemainingSafeThisTurn: true)
                     }
                     .help(L(String.LocalizationValue(Self.runAllSafeHelp)))
                 }
-                Button(approval.isDangerous ? L("Run anyway") : L("Run")) {
-                    controller.resolveApproval(true)
-                }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .tint(approval.isDangerous ? .red : .accentColor)
+                CardButton(approval.planOnly ? L("Explain") : approval.isDangerous ? L("Run anyway") : L("Run"), action: approve)
+                    .buttonStyle(.borderedProminent)
+                    .tint(approval.isDangerous ? .red : .accentColor)
+                    .disabled(!isApprovable)
             }
         }
+        // A card is one statement: text typed for the previous one must
+        // not carry over to the next.
+        .onAppear { approvalTypedName = "" }
         .bentoCard()
+        .modifier(ReturnInCard(title: approval.title(), isEnabled: isApprovable, action: approve))
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.bottom, BerryTheme.Space.sm)
     }
 
     private func mcpApprovalCard(_ approval: AIPanelController.PendingMCPApproval) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(L("An MCP server wants to run a tool"), systemImage: "shippingbox")
+        let title = L("An MCP server wants to run a tool")
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: "shippingbox")
                 .font(.subheadline.weight(.semibold))
             Text("\(approval.serverID) · \(approval.toolName)")
                 .font(.caption).foregroundStyle(.secondary)
@@ -604,15 +798,15 @@ struct AIPanelView: View {
             .frame(maxHeight: 120)
             HStack {
                 Spacer()
-                Button(L("Deny")) { controller.resolveMCPApproval(false) }
+                CardButton(L("Deny")) { controller.resolveMCPApproval(false) }
                     .keyboardShortcut(.cancelAction)
-                Button(L("Trust server")) { controller.resolveMCPApproval(true, trustServer: true) }
-                Button(L("Run")) { controller.resolveMCPApproval(true) }
-                    .keyboardShortcut(.defaultAction)
+                CardButton(L("Trust server")) { controller.resolveMCPApproval(true, trustServer: true) }
+                CardButton(L("Run")) { controller.resolveMCPApproval(true) }
                     .buttonStyle(.borderedProminent)
             }
         }
         .bentoCard()
+        .modifier(ReturnInCard(title: title) { controller.resolveMCPApproval(true) })
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.bottom, BerryTheme.Space.sm)
     }
@@ -651,7 +845,6 @@ struct AIPanelView: View {
                 Button(L("Refine with AI")) {
                     controller.resolveReportDraft(confirmed: true, attachContext: draft.attachContext)
                 }
-                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
             }
         }
@@ -696,7 +889,6 @@ struct AIPanelView: View {
                 Button(L("Confirm Report")) {
                     controller.resolveReport(confirmed: true, attachContext: report.attachContext)
                 }
-                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(controller.isInteractionResolving || !canConfirmReport(report))
             }
@@ -809,7 +1001,6 @@ struct AIPanelView: View {
                 Button(isSubmitting ? L("Sending…") : L("Send Report")) {
                     controller.submitConfirmedReport()
                 }
-                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(!isReady || isSubmitting)
             }
@@ -859,7 +1050,14 @@ struct AIPanelView: View {
     }
 
     private func clarificationCard(_ clarification: AISession.PendingClarification) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let isBlank = { clarificationAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let answer = {
+            guard !isBlank() else { return }
+            let text = clarificationAnswer
+            clarificationAnswer = ""
+            controller.resolveClarification(.answer(text))
+        }
+        return VStack(alignment: .leading, spacing: 8) {
             Label(L("Clarification needed"), systemImage: "questionmark.bubble")
                 .font(.subheadline.weight(.semibold))
             Text(clarification.question)
@@ -891,11 +1089,7 @@ struct AIPanelView: View {
             if clarification.allowFreeText {
                 TextField(L("Your answer"), text: $clarificationAnswer)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        let answer = clarificationAnswer
-                        clarificationAnswer = ""
-                        controller.resolveClarification(.answer(answer))
-                    }
+                    .onSubmit(answer)
                     .disabled(controller.isInteractionResolving)
             }
             HStack {
@@ -914,20 +1108,9 @@ struct AIPanelView: View {
                 .disabled(controller.isInteractionResolving)
                 Spacer()
                 if clarification.allowFreeText {
-                    Button(L("Answer")) {
-                        let answer = clarificationAnswer
-                        clarificationAnswer = ""
-                        controller.resolveClarification(.answer(answer))
-                    }
-                    .disabled(clarificationAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(
-                        controller.isInteractionResolving
-                            || clarificationAnswer
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                                .isEmpty
-                    )
+                    Button(L("Answer"), action: answer)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(controller.isInteractionResolving || isBlank())
                 }
             }
         }
@@ -936,21 +1119,42 @@ struct AIPanelView: View {
         .padding(.bottom, BerryTheme.Space.sm)
     }
 
-    private func errorBar(_ error: String) -> some View {
-        let displayError = switch error {
+    /// The text shown for `error`, a session error that is either a sentence
+    /// or one of the codes BerryAI hands over for translation. `bundle`
+    /// holds the translations; tests pass a single language's.
+    static func displayError(for error: String, bundle: Bundle = berryModuleBundle) -> String {
+        if let status = AISession.serverUnavailableStatus(in: error) {
+            return String(
+                localized: "The AI Server is temporarily unavailable (HTTP \(status)). Please try again in a moment.",
+                bundle: bundle
+            )
+        }
+        if let status = AISession.unexpectedStatus(in: error) {
+            return String(localized: "AI Server returned an unexpected status (HTTP \(status)).", bundle: bundle)
+        }
+        return switch error {
         case "agent_step_limit":
-            L("The assistant reached its tool-step limit. Try a more specific request.")
+            String(localized: "The assistant reached its tool-step limit. Try a more specific request.", bundle: bundle)
         case "invalid_interaction_contract":
-            L("The AI interaction could not be verified.")
+            String(localized: "The AI interaction could not be verified.", bundle: bundle)
         case "insufficient_credit":
-            L("Your AI credit balance is empty.")
+            String(localized: "Your AI credit balance is empty.", bundle: bundle)
         case "quota_exceeded":
-            L("AI token quota exhausted for this billing period.")
+            String(localized: "AI token quota exhausted for this billing period.", bundle: bundle)
         case "trial_reactivation_required":
-            L("Your trial predates email-based usage tracking. Sign out and start a new trial to keep using AI.")
+            String(
+                localized: "Your trial predates email-based usage tracking. Sign out and start a new trial to keep using AI.",
+                bundle: bundle
+            )
+        case AISession.signInRequiredCode:
+            String(localized: "Confirm your email with a sign-in code to use AI on this Mac.", bundle: bundle)
         default:
             error
         }
+    }
+
+    private func errorBar(_ error: String) -> some View {
+        let displayError = Self.displayError(for: error)
         return HStack(spacing: 8) {
             Label(displayError, systemImage: "xmark.octagon.fill")
                 .font(.caption).foregroundStyle(.red)
@@ -958,8 +1162,14 @@ struct AIPanelView: View {
             CopyButton(text: displayError, help: L("Copy error"))
             if error == "insufficient_credit" {
                 Button(L("Add Credit"), action: onUpgrade).controlSize(.small)
+            } else if error == AISession.signInRequiredCode {
+                Button(L("Sign In…")) {
+                    Task { await controller.requestSignIn() }
+                    onUpgrade()
+                }
+                .controlSize(.small)
             } else if error == "trial_reactivation_required" {
-                Button(L("Open License"), action: onUpgrade).controlSize(.small)
+                Button(LicenseWording.openSheetButton(), action: onUpgrade).controlSize(.small)
             } else if error.localizedCaseInsensitiveContains("quota") {
                 Button(L("Upgrade"), action: onUpgrade).controlSize(.small)
             }
@@ -1055,6 +1265,7 @@ struct AIPanelView: View {
                         // repeatedly in quick succession).
                         if !isStreaming, !promptFieldFocused { promptFieldFocused = true }
                     }
+                if controller.isStreaming { stopButton }
                 // Kept visible (not swapped for a ProgressView) while streaming:
                 // AISession.send already queues a turn typed during an active
                 // stream (shown in queuedMessagesStrip below, not as a
@@ -1093,13 +1304,9 @@ struct AIPanelView: View {
                 // acceptHighlightedMention() first when either is showing,
                 // before this would ever reach the network.
                 //
-                // Only bound while no interaction card is showing: every
-                // approval/report/clarification card below also binds its
-                // primary action to `.keyboardShortcut(.defaultAction)` (the
-                // same physical Return key), and SwiftUI doesn't define which
-                // of two live shortcuts for the same key wins — pressing
-                // Return while typing a new message could silently trigger
-                // "Run"/"Confirm Report"/"Answer" instead of sending. The
+                // Only bound while no card is showing. An approval card and the
+                // fields of the other cards take Return while they have the
+                // keyboard, and it must not send the draft as well. The
                 // TextField's .onSubmit above still covers Return in that
                 // state; only the extra shortcut fallback is withheld.
                 .keyboardShortcut(hasCompetingReturnShortcutCard ? nil : KeyboardShortcut(.return, modifiers: []))
@@ -1123,6 +1330,21 @@ struct AIPanelView: View {
         .onKeyPress(.escape) { dismissMentionPalette() }
         .onKeyPress(.return) { acceptHighlightedCommand() }
         .onKeyPress(.return) { acceptHighlightedMention() }
+    }
+
+    /// Beside Send rather than in its place, because a message can be queued
+    /// while the answer is still arriving.
+    private var stopButton: some View {
+        Button {
+            controller.stopTurn()
+        } label: {
+            Image(systemName: "stop.circle.fill").font(.title2)
+        }
+        .buttonStyle(.borderless)
+        .focusEffectDisabled()
+        .keyboardShortcut(".", modifiers: .command)
+        .help(L("Stop"))
+        .accessibilityLabel(L("Stop"))
     }
 
  /// Shown above the composer while editing a past message instead
@@ -1182,7 +1404,7 @@ struct AIPanelView: View {
                             .buttonStyle(.plain)
                             .focusable(false)
                             .focusEffectDisabled()
-                            .help(L("Remove from queue"))
+                            .iconName(L("Remove from queue"), spoken: L("Remove from queue: \(preview)"))
                         }
                     }
                 }
@@ -1271,80 +1493,14 @@ struct AIPanelView: View {
         promptFieldFocused = true
     }
 
-    /// Always present while the panel is usable — a permanent fixture, not
-    /// something that comes and goes with `controller.balance`'s load state,
-    /// so usage is never just missing from the screen. `bind()` now kicks off
-    /// an eager `refreshBalance` as soon as the session is built, so the
-    /// "Loading…" row below is normally only visible for a moment right after
-    /// connecting, not after every send.
+    /// Always present while the panel is usable, so usage is never missing
+    /// from the screen; `bind()` fetches the balance as soon as the session
+    /// is built.
     @ViewBuilder
     private var balanceFooter: some View {
         Divider()
-        HStack {
-            if let balance = controller.balance {
-                if balance.plan == "trial" {
- // Trial — same flat token-count display as the pre-
-                    // model. (Balance/models are always present now too, but
-                    // this compact footer only has room for the one bar
-                    // that's actually gating this account right now; the
-                    // License sheet shows all three together.)
-                    let tokenQuota = balance.tokenQuota
-                    Text(tokenQuota.limit > 0
-                        ? L("\(balance.plan) · \(tokenQuota.used)/\(tokenQuota.limit) tokens")
-                        : L("\(balance.plan) · Unlimited"))
-                        .font(.caption2).foregroundStyle(.secondary)
-                    Spacer()
-                    if tokenQuota.limit > 0 {
-                        ProgressView(value: Double(tokenQuota.used), total: Double(tokenQuota.limit))
-                            .frame(width: 80)
-                    }
-                } else {
-                    // Regular pay-as-you-go account — a dollar balance plus
-                    // every selectable model's estimated tokens remaining
-                    // (not just the one currently picked for the next
-                    // message), so a user can compare models before choosing.
-                    let dollars = String(format: "%.2f", Double(balance.balanceMicros) / 1_000_000)
-                    let perModel = balance.models
-                        .map { "\(AIPanelController.Balance.Model.label(for: $0, in: balance.models)): ~\($0.tokensRemaining.formatted(.number.notation(.compactName)))" }
-                        .joined(separator: " · ")
-                    HStack(spacing: 3) {
-                        if balance.lowBalance {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .help(L("Your balance is running low — add more credit soon."))
-                        }
-                        Text(perModel.isEmpty ? L("$\(dollars) credit") : L("$\(dollars) credit · \(perModel)"))
-                            .font(.caption2).foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Spacer()
-                    if !balance.models.isEmpty {
-                        // The collapsed picker shows only the selected item's
-                        // text, not its section, so each item carries the label
-                        // that names the provider when another provider offers
-                        // a model with the same name.
-                        Picker("", selection: $selectedModel) {
-                            Text(L("Default model")).tag("")
-                            ForEach(AIPanelController.Balance.groupedByProvider(balance.models)) { group in
-                                Section(group.name) {
-                                    ForEach(group.models) { model in
-                                        Text(AIPanelController.Balance.Model.label(for: model, in: balance.models)).tag(model.id)
-                                    }
-                                }
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 140)
-                    }
-                }
-            } else {
-                Text(L("Loading usage…"))
-                    .font(.caption2).foregroundStyle(.secondary)
-                Spacer()
-            }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
+        AIUsageFooter(balance: controller.balance, selectedModel: $selectedModel)
+            .equatable()
     }
 
  // plain methods (an explicitly-`TurnView`-typed builder, plus its
@@ -1353,7 +1509,9 @@ struct AIPanelView: View {
     // pushed the call past what the type checker would resolve in reasonable
     // time (SwiftUI's "too many arguments/closures in one expression" trap);
     // a plain function with a concrete return type sidesteps it.
-    private func turnView(for turn: AITurn, in currentTranscript: [AITurn]) -> TurnView {
+    private func turnView(
+        for turn: AITurn, in currentTranscript: [AITurn], siblingIDsByMessage: [UUID: [UUID]]
+    ) -> TurnView {
         TurnView(
             turn: turn,
             // Only the last turn can still be streaming; drives the
@@ -1364,29 +1522,28 @@ struct AIPanelView: View {
             ),
             onOpenArtifact: { artifactID in controller.openArtifact?(artifactID) },
             onOpenObject: { objectID in controller.openObject?(objectID) },
+            links: controller.links(in: turn.id),
+            onOpenLink: { link, origin in controller.openScreenItem?(link, origin) },
             onOpenTextInTab: { text in controller.openTextInTab?(text) },
             onOpenMermaidInTab: { source in controller.openMermaidInTab?(source) },
             onLayoutChange: { controller.noteWorkingBlockLayoutChange() },
  // edit reuses the exact composer pre-fill pattern
             // `/command`/`@mention` autocomplete already use elsewhere in
             // this file.
-            canEditMessages: controller.aiSession?.isStreaming != true,
-            siblingIDs: siblingIDs(for: turn),
+            canEditMessages: !controller.isTurnInProgress,
+            siblingIDs: turn.messageID.flatMap { siblingIDsByMessage[$0] } ?? [],
             onEditMessage: beginEditingMessage,
             onSelectSibling: selectSibling,
             mentionCandidates: { query in controller.mentionCandidates?(query) ?? [] }
         )
     }
 
-    private func siblingIDs(for turn: AITurn) -> [UUID] {
-        guard let messageID = turn.messageID else { return [] }
-        return controller.aiSession?.siblings(of: messageID) ?? []
-    }
-
     /// Loads a past message back into the composer for editing — the same
     /// pre-fill pattern `/command`/`@mention` autocomplete already use.
     private func beginEditingMessage(_ messageID: UUID) {
         guard let turn = controller.aiSession?.transcript.first(where: { $0.messageID == messageID }) else { return }
+        // Sent again it would be a message like any other, with tools.
+        guard AskedQuestion(turn.text) == nil else { return }
         controller.editingMessageID = messageID
         controller.draft = turn.text
         promptFieldFocused = true
@@ -1484,6 +1641,22 @@ struct AIPanelView: View {
         case .dropObject: L("Drops an object")
         case .truncateTable: L("Empties a table")
         case .deleteBatch(let count): L("Contains \(count) data-deleting statements")
+        case .dropColumn: L("Drops a column or constraint")
+        case .terminateSession: L("Ends another session")
+        case .stopServer: L("Stops the server, or lets another one take over")
+        case .dropAccount: L("Drops a database account")
+        case .emptyDatabase: L("Removes every key of a database")
+        case .emptyServer: L("Removes every key of all databases")
+        case .swapDatabases: L("Swaps two whole databases")
+        case .clearRecords: L("Clears a record of the server")
+        case .unrecognizedOnProduction: L("Not recognized as a read on a production database")
+        case .externalToolOnProduction(let tool, _): L("Runs \(tool) on a production database")
+        case .highPrivilegeGrant(let names): L("Grants \(names.joined(separator: ", ")) on a production server")
+        case .write, .unrecognized, .batch, .script, .importRows, .externalTool: AlertWritePrompter.message(for: reason)
+        case .batchOnProduction(let count): L("Contains \(count) statements for a production database")
+        case .scriptOnProduction(let name): L("Runs \(name) on a production database")
+        case .importOnProduction(let table): L("Imports rows into \(table) on a production database")
+        case .replaceRows(let table): L("Replaces every row of \(table)")
         }
     }
 }
@@ -1499,17 +1672,20 @@ struct TurnView: View {
  /// opens the table/view a linkified `@{Name}` mention in the
     /// user's own bubble resolved to — `WorkspaceViewModel.selectObject(id:)`.
     var onOpenObject: (String) -> Void = { _ in }
+    /// What the answer can name on the screen its question was about.
+    var links: ScreenLinks?
+    var onOpenLink: (ScreenLinks.Link, ScreenLinks.Origin) -> Void = { _, _ in }
  /// Cmd-click on a working-block action's payload.
     var onOpenTextInTab: (String) -> Void = { _ in }
  /// opens a mermaid diagram in the answer bubble (or a step's
     /// narration) as its own zoomable tab.
     var onOpenMermaidInTab: (String) -> Void = { _ in }
-    /// Forwarded from the working block when it expands/collapses.
+    /// Called when the turn's height changes without its text changing: the
+    /// working block expanding or collapsing, or a mermaid diagram reporting
+    /// its rendered height.
     var onLayoutChange: () -> Void = {}
- /// false while anything in the session is streaming — editing
-    /// truncates the transcript, which has no defined meaning mid-stream
-    /// (there's no cancellation path for the stream that's still writing to
-    /// the very turns being truncated).
+    /// False while a turn streams or is being saved: editing truncates the
+    /// transcript, and both still write to the turns it would remove.
     var canEditMessages = true
     /// Every version of this (user) turn's message, oldest first — nav shows
     /// only when this has more than one entry.
@@ -1550,6 +1726,7 @@ struct TurnView: View {
     var body: some View {
         switch turn.role {
         case .user:
+            let question = AskedQuestion(turn.text)
             VStack(alignment: .trailing, spacing: 4) {
                 HStack(spacing: 4) {
                     Spacer()
@@ -1557,7 +1734,7 @@ struct TurnView: View {
                        let index = siblingIDs.firstIndex(of: messageID) {
                         siblingNav(currentIndex: index, ids: siblingIDs)
                     }
-                    if canEditMessages, let messageID = turn.messageID {
+                    if canEditMessages, question == nil, let messageID = turn.messageID {
                         Button { onEditMessage(messageID) } label: {
                             Image(systemName: "pencil")
                         }
@@ -1565,7 +1742,7 @@ struct TurnView: View {
                         .focusEffectDisabled()
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
-                        .help(L("Edit Message"))
+                        .iconName(L("Edit Message"))
                     }
                     CopyButton(text: turn.text, help: L("Copy message"))
                     Text(L("You"))
@@ -1580,7 +1757,16 @@ struct TurnView: View {
  // turns them into real links (stays working); the
                 // openURL handler below is unchanged, just re-scoped to wrap
                 // this instead of a plain Text.
-                MarkdownMessageView(text: styledMessageMarkdown(turn.text), onOpenMermaidInTab: onOpenMermaidInTab)
+                Group {
+                    if let question {
+                        AskedQuestionMessage(title: question.title, text: turn.text, onLayoutChange: onLayoutChange)
+                    } else {
+                        MarkdownMessageView(
+                            text: styledMessageMarkdown(turn.text), onOpenMermaidInTab: onOpenMermaidInTab,
+                            onLayoutChange: onLayoutChange
+                        )
+                    }
+                }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .foregroundStyle(.white) // Always white text on accent background for high contrast
@@ -1613,7 +1799,7 @@ struct TurnView: View {
         case .assistant:
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
-                    Image(systemName: "sparkles")
+                    Image(systemName: "sparkles").accessibilityHidden(true)
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(BerryTheme.accent)
                     Text(L("Assistant"))
@@ -1687,10 +1873,25 @@ struct TurnView: View {
                         // never an empty filled bubble.
                         if isStreaming { TypingIndicator() }
                     } else {
-                        MarkdownMessageView(text: turn.text, isStreaming: isStreaming, onOpenMermaidInTab: onOpenMermaidInTab)
+                        MarkdownMessageView(
+                            text: turn.text, isStreaming: isStreaming, onOpenMermaidInTab: onOpenMermaidInTab,
+                            onLayoutChange: onLayoutChange, links: links
+                        )
+                            .environment(\.openURL, OpenURLAction { url in
+                                guard url.scheme == ScreenLinks.scheme else { return .systemAction }
+                                guard let links, let link = links.link(for: url) else { return .discarded }
+                                onOpenLink(link, links.origin)
+                                return .handled
+                            })
                             .padding(.horizontal, 4)
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        if !isStreaming, turn.text.contains(/(VALUE|NAME)_[0-9]/) {
+                            Text(L("Words such as VALUE_1 and NAME_1 stand for what was not sent."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                        }
                         // No pulse beside text that is already arriving.
                         //
                         // This used to render one here so a turn between tool rounds
@@ -1705,6 +1906,13 @@ struct TurnView: View {
                 }
                 .animation(.easeInOut(duration: 0.15), value: hasWorkingBlock)
                 .animation(.easeInOut(duration: 0.15), value: showsResponseText)
+
+                if turn.isStopped {
+                    Label(L("Stopped"), systemImage: "stop.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                }
 
                 if !turn.artifactRefs.isEmpty {
                     artifactChips
@@ -1740,7 +1948,8 @@ struct TurnView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 6).fill(BerryTheme.bento.opacity(0.5)))
-                .help(L("Open \(ref.title)"))
+                .help(ref.kind.openHelp(ref.title))
+                .disabled(!ref.kind.isKnown)
             }
         }
         .padding(.horizontal, 4)
@@ -1817,7 +2026,7 @@ struct TurnView: View {
 
     /// Same `@{Name}` resolution as `styledMessageText`, but emits markdown
     /// link syntax instead of building an `AttributedString` directly — for
-    /// `MarkdownMessageView`, whose `inline(_:)` already turns `[text](url)`
+    /// `MarkdownMessageView`, whose `RenderedChatBlock.inline(_:)` turns `[text](url)`
     /// into a real `.link` run via `AttributedString(markdown:)`. Feeding it
     /// raw `@{Name}` (rather than pre-resolving it here) would either leak
     /// the braces as literal text or need its own mention-aware parser — this
@@ -1857,6 +2066,7 @@ struct TurnView: View {
             Button { onSelectSibling(ids[max(0, currentIndex - 1)]) } label: {
                 Image(systemName: "chevron.left")
             }
+            .iconName(L("Previous version"))
             .disabled(currentIndex == 0)
 
             Text("\(currentIndex + 1)/\(ids.count)")
@@ -1865,12 +2075,36 @@ struct TurnView: View {
             Button { onSelectSibling(ids[min(ids.count - 1, currentIndex + 1)]) } label: {
                 Image(systemName: "chevron.right")
             }
+            .iconName(L("Next version"))
             .disabled(currentIndex == ids.count - 1)
         }
         .buttonStyle(.borderless)
         .focusEffectDisabled()
         .font(.system(size: 9, weight: .medium))
         .foregroundStyle(.secondary)
+    }
+}
+
+/// A streamed token rewrites only the last turn, but the panel's `body`
+/// re-runs and builds a new `TurnView` for every visible turn, each with new
+/// closures. Swift cannot compare closures, so without `==` there is no way
+/// to tell an unchanged turn from a changed one; `.equatable()` in the
+/// transcript makes SwiftUI use this comparison. The action closures only
+/// forward to the panel controller, so leaving them out of `==` loses
+/// nothing. `mentionCandidates` is called during `body`, and Observation
+/// records the `@Observable` properties a `body` reads as that view's
+/// dependencies, so a change to the workspace state it reads updates this
+/// view without going through `==`. Saved artifacts come from a store read
+/// instead, so an `@{Name}` that names an artifact saved after the message
+/// was rendered links on the turn's next change. A mention is picked from
+/// those same candidates in the composer, so it normally resolves already.
+extension TurnView: Equatable {
+    nonisolated static func == (lhs: TurnView, rhs: TurnView) -> Bool {
+        lhs.turn == rhs.turn
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.canEditMessages == rhs.canEditMessages
+            && lhs.siblingIDs == rhs.siblingIDs
+            && lhs.links === rhs.links
     }
 }
 
@@ -2124,7 +2358,8 @@ struct WorkStepRow: View {
                         .lineLimit(1)
                 }
                 .buttonStyle(.link)
-                .help(L("Open \(ref.title)"))
+                .help(ref.kind.openHelp(ref.title))
+                .disabled(!ref.kind.isKnown)
             }
         }
     }
@@ -2242,7 +2477,7 @@ struct ActionRow: View {
             Spacer()
             Text(statusText)
                 .font(.system(size: 9))
-                .foregroundStyle(action.status == .completed ? Color.secondary : Color.red)
+                .foregroundStyle([.completed, .stopped].contains(action.status) ? Color.secondary : Color.red)
         }
     }
 
@@ -2254,6 +2489,7 @@ struct ActionRow: View {
         case .completed: return L("Completed")
         case .denied: return L("Denied")
         case .failed: return L("Failed")
+        case .stopped: return L("Stopped")
         }
     }
 
@@ -2439,6 +2675,13 @@ struct ScrollViewTracker: NSViewRepresentable {
         /// headless run loop), so this defaults to the real API in
         /// production and lets a test substitute a fixed value instead.
         var currentEventType: () -> NSEvent.EventType? = { NSApp.currentEvent?.type }
+        /// Runs when a live scroll gesture ends within the pinned distance of
+        /// the bottom. The panel skips automatic scrolls while a gesture is in
+        /// progress, so content that streamed in meanwhile is still below the
+        /// view. Decided from the measured distance rather than
+        /// `isPinnedToBottom`, whose update from `checkBottomState` is only
+        /// queued at this point.
+        var onLiveScrollEndedNearBottom: () -> Void = {}
 
         func setup(scrollView: NSScrollView, tracker: ScrollViewTracker) {
             self.tracker = tracker
@@ -2493,6 +2736,9 @@ struct ScrollViewTracker: NSViewRepresentable {
         @objc private func onDidEndLiveScroll(_ notification: Notification) {
             isUserScrolling = false
             checkBottomState()
+            if let distance = distanceToBottom(), distance <= Self.pinnedDistance {
+                onLiveScrollEndedNearBottom()
+            }
         }
 
         @objc private func onScrollBoundsChanged(_ notification: Notification) {
@@ -2525,18 +2771,20 @@ struct ScrollViewTracker: NSViewRepresentable {
             checkBottomState()
         }
 
-        private func checkBottomState() {
-            guard let scrollView = scrollView,
-                  let documentView = scrollView.documentView,
-                  let tracker = tracker else { return }
+        private static let pinnedDistance: CGFloat = 45
 
+        private func distanceToBottom() -> CGFloat? {
+            guard let scrollView, let documentView = scrollView.documentView else { return nil }
             let visibleHeight = scrollView.contentView.bounds.height
             let contentHeight = documentView.bounds.height
             let currentY = scrollView.contentView.bounds.origin.y
+            return contentHeight - (currentY + visibleHeight)
+        }
 
-            let distanceToBottom = contentHeight - (currentY + visibleHeight)
+        private func checkBottomState() {
+            guard let tracker, let distanceToBottom = distanceToBottom() else { return }
 
-            if distanceToBottom <= 45 {
+            if distanceToBottom <= Self.pinnedDistance {
                 if !tracker.isPinnedToBottom {
                     // Diagnostic-only, chasing a live report that submitting
                     // a prompt doesn't scroll to the new turns — logged only
@@ -2573,5 +2821,62 @@ struct ScrollViewTracker: NSViewRepresentable {
         deinit {
             NotificationCenter.default.removeObserver(self)
         }
+    }
+}
+
+/// Lets Return approve what a card asks for, only while the card itself has
+/// the keyboard. A default button would take the key from the whole window,
+/// so that Return on Deny could approve a write.
+struct ReturnInCard: ViewModifier {
+    /// What VoiceOver says when the card gets the keyboard.
+    let title: String
+    var isEnabled = true
+    let action: () -> Void
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            // The workspace shows no focus rings, and here the focus decides
+            // what Return does.
+            .overlay {
+                if isFocused {
+                    RoundedRectangle(cornerRadius: BerryTheme.Radius.bento).strokeBorder(BerryTheme.accent, lineWidth: 2)
+                }
+            }
+            // Behind the content and not around it: around it, the key would
+            // come here first from every button and field of the card.
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .focusable(interactions: .edit)
+                    .focused($isFocused)
+                    .onKeyPress(.return, phases: .down) { _ in
+                        guard isEnabled else { return .ignored }
+                        action()
+                        return .handled
+                    }
+                    .accessibilityElement()
+                    .accessibilityLabel(title)
+            }
+    }
+}
+
+/// A button of an approval card. Return does what the button with the
+/// keyboard says, where macOS itself only takes Space.
+private struct CardButton: View {
+    let title: String
+    let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(title, action: action)
+            .onKeyPress(.return, phases: .down) { _ in
+                action()
+                return .handled
+            }
     }
 }

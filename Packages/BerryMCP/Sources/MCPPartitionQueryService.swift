@@ -168,7 +168,7 @@ public struct MCPPartitionQueryResult: Encodable, Equatable, Sendable {
 public enum MCPPartitionQueryError: Error, Equatable, Sendable, CustomStringConvertible {
     case unknownConnection, liveReadNotEnabled, liveReadExpired, noProject, unsupportedDatabase, tunnelUnsupported
     case invalidRequest(String), unknownTable, unknownIndex, invalidCursor, throttled, queryFailed(String)
-    case connectionFailed, openTimedOut(seconds: Int), timedOut(seconds: Int), resultTooLarge
+    case connectionFailed, sshServerNotTrusted, openTimedOut(seconds: Int), timedOut(seconds: Int), resultTooLarge
     case tooManyConcurrentReads(limit: Int), openStillPending(retryAfterSeconds: Int)
 
     public var description: String {
@@ -186,6 +186,8 @@ public enum MCPPartitionQueryError: Error, Equatable, Sendable, CustomStringConv
         case .throttled: "DynamoDB throttled this query; try again later, with a smaller limit or on a read replica."
         case .queryFailed(let message): "DynamoDB refused the query: \(message)"
         case .connectionFailed: "BerryDB could not connect to this database."
+        case .sshServerNotTrusted:
+            "The SSH server of this connection is not trusted yet, so BerryDB sent it nothing. The user can approve it by opening the connection in a BerryDB window."
         case .openTimedOut(let seconds): "BerryDB could not open a connection to this database within \(seconds) seconds."
         case .timedOut(let seconds): "The query did not finish within \(seconds) seconds."
         case .resultTooLarge: "Result too large; narrow the request"
@@ -214,6 +216,7 @@ extension MCPPartitionQueryError {
         case .throttled: "throttled"
         case .queryFailed: "query_failed"
         case .connectionFailed: "connection_failed"
+        case .sshServerNotTrusted: "ssh_server_not_trusted"
         case .openTimedOut: "open_timed_out"
         case .timedOut: "timed_out"
         case .resultTooLarge: "result_too_large"
@@ -583,9 +586,12 @@ public struct MCPPartitionQueryService: Sendable {
             return MCPPartitionQueryError.resultTooLarge
         case let error as DriverError:
             switch error {
-            case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged:
+            case .sshHostKeyUnknown:
+                return MCPPartitionQueryError.sshServerNotTrusted
+            case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged, .sshHostKeyRevoked,
+                 .sshLegacyAlgorithmsRequired:
                 return MCPPartitionQueryError.connectionFailed
-            case .queryFailed(let message, _) where wasRead:
+            case .queryFailed(let message, _, _) where wasRead:
                 return classified(message)
             case .unsupported(let message) where wasRead:
                 // The driver's own refusal of a key or condition this

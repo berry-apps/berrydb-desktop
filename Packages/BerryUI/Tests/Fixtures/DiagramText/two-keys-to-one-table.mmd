@@ -1,0 +1,11 @@
+erDiagram
+    addresses {
+        INTEGER id PK
+    }
+    orders {
+        INTEGER id PK
+        INTEGER shipping_id FK
+        INTEGER billing_id FK
+    }
+    addresses |o--o{ orders : "billing_id"
+    addresses ||--o{ orders : "shipping_id"

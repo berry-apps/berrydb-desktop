@@ -43,19 +43,18 @@ struct CommandPaletteEntryTests {
             userManagementSupported: false,
             focusedTabIsEditor: false,
             focusedTabIsQueryable: false,
+            saveCommand: .saveSQL(isEnabled: false),
             newConnection: { didRun.append("newConnection") },
+            openSampleDatabase: {},
             openFile: {},
             newSQLTab: { didRun.append("newSQLTab") },
             runCurrent: {},
             runAll: {},
             format: {},
             toggleComment: {},
-            saveCurrentSQL: {},
+            goToLine: { didRun.append("goToLine") },
+            save: {},
             splitEditor: {},
-            warnsOnDataDeletion: true,
-            toggleDeleteWarnings: {},
-            showsButtonLabels: false,
-            toggleButtonLabels: {},
             showHistory: {},
             showSavedQueries: {},
             showInsights: {},
@@ -65,6 +64,7 @@ struct CommandPaletteEntryTests {
             newTable: {},
             importCSV: {},
             showProcesses: {},
+            showStatements: { didRun.append("showStatements") },
             showUsers: {},
             refreshSchema: {},
             showAbout: {},
@@ -72,6 +72,8 @@ struct CommandPaletteEntryTests {
             toggleAI: {},
             backup: {},
             goToTable: {},
+            openDatabaseList: { didRun.append("openDatabaseList") },
+            openDiagram: { didRun.append("openDiagram") },
             commandPalette: {}
         )
         let built = CommandPaletteEntries.build(from: actions)
@@ -82,8 +84,40 @@ struct CommandPaletteEntryTests {
         newSQLTab?.perform()
         #expect(didRun == ["newSQLTab"])
 
+        // There is a table to open -> "Open Diagram" is enabled.
+        let openDiagram = built.first { $0.title == "Open Diagram" }
+        #expect(openDiagram?.isEnabled == true)
+        openDiagram?.perform()
+        #expect(didRun == ["newSQLTab", "openDiagram"])
+
+        // No object and no result is at hand -> disabled, but there.
+        for action in ["quick_info", "show_ddl", "visualize_result"] {
+            #expect(built.first { $0.action == action }?.isEnabled == false)
+        }
+
+        // No editor is in front -> "Go to Line…" is disabled, but there.
+        let goToLine = built.first { $0.action == "go_to_line" }
+        #expect(goToLine?.isEnabled == false)
+        goToLine?.perform()
+        #expect(didRun == ["newSQLTab", "openDiagram", "goToLine"])
+
+        // The engine has a record of its statements.
+        let statements = built.first { $0.action == "costly_statements" }
+        #expect(statements?.isEnabled == true)
+        statements?.perform()
+        #expect(didRun.last == "showStatements")
+
+        // The server has more than one database.
+        let databases = built.first { $0.action == "open_another_database" }
+        #expect(databases?.isEnabled == true)
+        databases?.perform()
+        #expect(didRun.last == "openDatabaseList")
+
         // hasSession is false -> "New Table…" is disabled.
         #expect(built.first { $0.title == "New Table…" }?.isEnabled == false)
+
+        // It starts at the open connection, so it is there once one is open.
+        #expect(built.first { $0.action == "compare_schemas" }?.isEnabled == false)
 
         // hasIntelligence is false -> "Insights"/"Graph Explorer" are disabled.
         #expect(built.first { $0.title == "Insights" }?.isEnabled == false)
@@ -100,15 +134,18 @@ struct CommandPaletteEntryTests {
         let actions = WorkspaceMenuActions(
             hasSession: true, canOpenQueryTab: true, hasAnySession: true, hasIntelligence: true,
             canImport: true, processListSupported: true, userManagementSupported: true,
-            focusedTabIsEditor: true, focusedTabIsQueryable: true,
-            newConnection: {}, openFile: {}, newSQLTab: {}, runCurrent: {}, runAll: {}, format: {},
-            toggleComment: {}, saveCurrentSQL: {}, splitEditor: {}, warnsOnDataDeletion: true,
-            toggleDeleteWarnings: {}, showsButtonLabels: false, toggleButtonLabels: {}, showHistory: {},
+            focusedTabIsEditor: true, focusedTabIsQueryable: true, saveCommand: .saveSQL(isEnabled: true),
+            newConnection: {}, openSampleDatabase: {}, openFile: {}, newSQLTab: {}, runCurrent: {}, runAll: {}, format: {},
+            toggleComment: {}, save: {}, splitEditor: {}, showHistory: {},
             showSavedQueries: {}, showInsights: {}, showGraphExplorer: {}, showTimeline: {}, unlockIntelligence: {},
             newTable: {}, importCSV: {}, showProcesses: {}, showUsers: {}, refreshSchema: {}, showAbout: {},
             disconnect: {}, toggleAI: {}, backup: {}, goToTable: {}, commandPalette: {}
         )
-        let ids = CommandPaletteEntries.build(from: actions).map(\.action)
+        let entries = CommandPaletteEntries.build(from: actions)
+        #expect(entries.first { $0.title == "Open Diagram" }?.isEnabled == false)
+        #expect(entries.first { $0.action == "costly_statements" }?.isEnabled == false)
+        #expect(entries.first { $0.action == "open_another_database" }?.isEnabled == false)
+        let ids = entries.map(\.action)
         #expect(ids.allSatisfy { !$0.isEmpty })
         #expect(Set(ids).count == ids.count)
     }

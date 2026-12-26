@@ -109,10 +109,16 @@ struct MySQLErrorMappingTests {
         ).compactMap { if case .int(let id)? = $0.first { id } else { nil } }
     }
 
-    /// Waits, at most 30 s, until the server runs a statement holding `marker`.
-    private func waitUntilRunning(_ marker: String, on watcher: MySQLDriverConnection) async throws {
+    /// Waits, at most 30 s, until the server executes a statement holding
+    /// `marker`. The process list shows the text from the prepare on, and
+    /// its command tells the two apart
+    /// (`MySQLCancelLiveTests.theProcessListShowsAStatementBeingPrepared`).
+    private func waitUntilExecuting(_ marker: String, on watcher: MySQLDriverConnection) async throws {
         let deadline = ContinuousClock.now + .seconds(30)
-        while try await statements(marked: marker, on: watcher).isEmpty {
+        while try await watcher.queryAll(
+            "SELECT ID FROM information_schema.processlist "
+                + "WHERE ID <> CONNECTION_ID() AND COMMAND = 'Execute' AND INFO LIKE '%\(marker)%'"
+        ).isEmpty {
             guard ContinuousClock.now < deadline else {
                 Issue.record("the statement never ran")
                 return
@@ -121,14 +127,12 @@ struct MySQLErrorMappingTests {
         }
     }
 
-    /// KILL QUERY ends the statement with error 1317 on both servers. It
-    /// ends only what the connection runs when it arrives; one that reaches
-    /// the connection before the statement does is lost (verified against
-    /// MySQL 8.4.11 and MariaDB 11.8.9 for a read-only statement's preamble),
-    /// so the cancel waits until the server runs the statement. The drain is
-    /// bounded, and the statement is ended on the server however the test
-    /// goes, so a regression fails the test instead of leaving the join
-    /// running for hours.
+    /// KILL QUERY ends the statement with error 1317 on both servers. The
+    /// cancel is sent once the server executes the statement, so this checks
+    /// the error and not the cancels that arrive earlier, which
+    /// `MySQLCancelLiveTests` places. The drain is bounded, and the statement
+    /// is ended on the server however the test goes, so a regression fails
+    /// the test instead of leaving the join running for hours.
     @Test func killQueryIsACancel() async throws {
         let connection = try await Self.open()
         let watcher = try await Self.open()
@@ -140,10 +144,10 @@ struct MySQLErrorMappingTests {
             let stream = connection.execute(Self.heavyQuery.replacingOccurrences(
                 of: "SELECT count(*)", with: "SELECT count(*), '\(marker)'"
             ))
-            try await waitUntilRunning(marker, on: watcher)
+            try await waitUntilExecuting(marker, on: watcher)
             connection.cancelCurrentQuery()
             let error = await #expect(throws: DriverError.self) {
-                try await within(.seconds(10)) { try await drain(stream) }
+                try await within { try await drain(stream) }
             }
             #expect(isCancel(error), "\(String(describing: error))")
         } catch {
@@ -205,18 +209,18 @@ struct MySQLErrorMappingTests {
         try await waitUntilClosed(unprepared)
 
         let executed = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await drain(connection.execute("SELECT 1")) }
+            try await within { try await drain(connection.execute("SELECT 1")) }
         }
         let listed = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await connection.queryAll("SELECT 1") }
+            try await within { try await connection.queryAll("SELECT 1") }
         }
         let read = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await drain(readOnly.executeReadOnly("SELECT 1", timeout: .seconds(5))) }
+            try await within { try await drain(readOnly.executeReadOnly("SELECT 1", timeout: .seconds(5))) }
         }
         let prepared = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await unprepared.prepareReadOnly() }
+            try await within { try await unprepared.prepareReadOnly() }
         }
-        let answered = try await within(.seconds(10)) { await connection.ping() }
+        let answered = try await within { await connection.ping() }
 
         for (path, error) in [("execute", executed), ("queryAll", listed), ("read-only", read), ("read-only setup", prepared)] {
             guard case .connectionLost? = error else {
@@ -245,5 +249,23 @@ struct MySQLErrorMappingTests {
 
         #expect(isCancel(executed), "bounded: \(String(describing: executed))")
         #expect(isCancel(read), "read-only: \(String(describing: read))")
+    }
+
+    /// A limit the user or the server's owner set stops the statement with
+    /// the same numbers, but nobody asked for that here.
+    @Test func aStatementPastALimitOfTheSessionIsAFailure() async throws {
+        let connection = try await Self.open()
+        defer { Task { await connection.close() } }
+        let version = try await drain(connection.execute("SELECT VERSION()"))
+        let isMariaDB = version.first?.first?.displayString?.contains("MariaDB") == true
+        try await drain(connection.execute(
+            isMariaDB ? "SET SESSION max_statement_time = 0.2" : "SET SESSION max_execution_time = 200"
+        ))
+
+        let executed = await #expect(throws: DriverError.self) { try await drain(connection.execute(Self.heavyQuery)) }
+        let listed = await #expect(throws: DriverError.self) { try await connection.queryAll(Self.heavyQuery) }
+
+        #expect(isFailure(executed), "execute: \(String(describing: executed))")
+        #expect(isFailure(listed), "queryAll: \(String(describing: listed))")
     }
 }

@@ -9,12 +9,13 @@ struct ElasticsearchQueryScriptTests {
         let q = try ElasticsearchQueryScript.parse("""
         { "index": "logs", "query": { "match": { "level": "error" } }, "from": 10, "size": 25 }
         """)
-        guard case let .search(index, query, from, size) = q else {
+        guard case let .search(index, query, from, size, parts) = q else {
             Issue.record("expected .search, got \(q)"); return
         }
         #expect(index == "logs")
         #expect(from == 10)
         #expect(size == 25)
+        #expect(parts == .null)
         #expect(query == .object([("match", .object([("level", .string("error"))]))]))
 
         guard case .esSearch = q.readQuery else { Issue.record("readQuery not esSearch"); return }
@@ -24,10 +25,82 @@ struct ElasticsearchQueryScriptTests {
 
     @Test func defaultsFromAndSizeWhenOmitted() throws {
         let q = try ElasticsearchQueryScript.parse(#"{ "index": "logs" }"#)
-        guard case let .search(_, query, from, size) = q else { Issue.record("expected .search"); return }
+        guard case let .search(_, query, from, size, _) = q else { Issue.record("expected .search"); return }
         #expect(from == 0)
-        #expect(size == 50)
+        #expect(size == nil)
         #expect(query == .null)
+    }
+
+    @Test func keepsTheOtherPartsOfTheBody() throws {
+        let text = #"{"index":"logs","size":0,"aggs":{"levels":{"terms":{"field":"level"}}},"sort":[{"at":"desc"}]}"#
+        let q = try ElasticsearchQueryScript.parse(text)
+        guard case let .search(_, _, _, size, parts) = q else { Issue.record("expected .search"); return }
+        #expect(size == 0)
+        #expect(parts["aggs"]?["levels"]?["terms"]?["field"] == .string("level"))
+        #expect(parts["sort"] == .array([.object([("at", .string("desc"))])]))
+        #expect(!q.isWrite)
+        #expect(try ElasticsearchQueryScript.parse(ElasticsearchQueryScript.json(for: q)) == q)
+        guard case .esSearch(_, _, _, _, let sent) = q.readQuery else { Issue.record("readQuery not esSearch"); return }
+        #expect(sent == parts)
+    }
+
+    /// Left out without a word, such a part would change what the result
+    /// means.
+    @Test func namesThePartsItDoesNotSupport() {
+        func refusal(_ text: String) -> String? {
+            do { _ = try ElasticsearchQueryScript.parse(text); return nil } catch { return error.localizedDescription }
+        }
+        let vectors = refusal(#"{"index":"i","knn":{"field":"v"},"aggs":{},"suggest":{}}"#)
+        #expect(vectors?.contains("\"knn\", \"suggest\"") == true)
+        #expect(refusal(#"{"index":"i","agg":{}}"#)?.contains("\"agg\"") == true)
+        #expect(refusal(#"{"op":"scroll","index":"i","sort":["at"]}"#)?.contains("\"sort\"") == true)
+        #expect(refusal(#"{"op":"scroll","index":"i","from":0,"size":10}"#) == nil)
+        #expect(refusal(#"{"index":"i","sort":{"a":"asc","b":"desc"}}"#)?.contains("[{") == true)
+        #expect(refusal(#"{"index":"i","sort":{"a":"asc"}}"#) == nil)
+    }
+
+    /// The size of the driver in its place would be a part left out.
+    @Test func aSizeIsAWholeNumber() throws {
+        func size(_ text: String) throws -> Int? {
+            guard case let .search(_, _, _, size, _) = try ElasticsearchQueryScript.parse(text) else { return nil }
+            return size
+        }
+        #expect(try size(#"{"index":"i","size":"20"}"#) == 20)
+        #expect(try size(#"{"index":"i","size":null}"#) == nil)
+        for wrong in ["1.5", "\"many\"", "[1]"] {
+            #expect(throws: ElasticsearchQueryError.needsWholeNumber("size")) {
+                try ElasticsearchQueryScript.parse(#"{"index":"i","size":\#(wrong)}"#)
+            }
+        }
+    }
+
+    /// Read as "every document", this would empty the index.
+    @Test func refusesAQueryThatIsNoObject() {
+        #expect(throws: ElasticsearchQueryError.queryNotObject) {
+            try ElasticsearchQueryScript.parse(#"{"op":"delete_by_query","index":"i","query":"level:debug"}"#)
+        }
+    }
+
+    @Test @MainActor func aggregationsAreShownWhenThereAreNoDocuments() async {
+        @MainActor func state(documents: [BerryDocument], aggregations: String?) async -> ElasticsearchQueryTabState {
+            let tab = ElasticsearchQueryTabState(title: "E")
+            tab.buffer.consume(AsyncThrowingStream { continuation in
+                if !documents.isEmpty { continuation.yield(.items(documents)) }
+                continuation.yield(.complete(DataSourceStats(
+                    itemsReturned: documents.count, duration: .zero, aggregations: aggregations
+                )))
+                continuation.finish()
+            })
+            await tab.buffer.waitUntilFinished()
+            return tab
+        }
+        let document = BerryDocument.object([("_id", .string("1"))])
+        #expect(await state(documents: [], aggregations: "{}").shownPart == .aggregations)
+        #expect(await state(documents: [], aggregations: nil).shownPart == .documents)
+        let both = await state(documents: [document], aggregations: "{}")
+        #expect(both.shownPart == .documents)
+        both.chosenPart = .aggregations
+        #expect(both.shownPart == .aggregations)
     }
 
     @Test func explicitScrollOp() throws {

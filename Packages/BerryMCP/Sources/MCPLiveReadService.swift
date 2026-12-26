@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryTunnel
 import Foundation
 
 public struct MCPLiveReadRequest: Sendable {
@@ -39,7 +40,8 @@ public struct MCPLiveReadResult: Encodable, Equatable, Sendable {
 
 public enum MCPLiveReadError: Error, Equatable, Sendable, CustomStringConvertible {
     case unknownConnection, liveReadNotEnabled, liveReadExpired, noProject, unsupportedDatabase
-    case policy(String), readOnlyUnavailable, connectionFailed, connectionLost, openTimedOut(seconds: Int)
+    case policy(String), readOnlyUnavailable, connectionFailed, sshServerNotTrusted, connectionLost, openTimedOut(seconds: Int)
+    case sshSecretNeeded, sshPasswordForAnotherServer
     case timedOut(seconds: Int), queryFailed(String), resultTooLarge, tooManyConcurrentReads(limit: Int), openStillPending(retryAfterSeconds: Int)
 
     public var description: String {
@@ -52,6 +54,12 @@ public enum MCPLiveReadError: Error, Equatable, Sendable, CustomStringConvertibl
         case .policy(let reason): "The query was refused before it ran: \(reason)"
         case .readOnlyUnavailable: "BerryDB could not open a read-only session on this database, so the query did not run."
         case .connectionFailed: "BerryDB could not connect to this database."
+        case .sshServerNotTrusted:
+            "The SSH server of this connection is not trusted yet, so BerryDB sent it nothing. The user can approve it by opening the connection in a BerryDB window."
+        case .sshSecretNeeded:
+            "The SSH sign-in of this connection needs a password or passphrase that is not saved, or the one it has was refused, so the query did not run. The user can save it by editing the connection in BerryDB."
+        case .sshPasswordForAnotherServer:
+            "BerryDB has no SSH password that is known to be for the server the SSH config file names for this connection, so it sent none and the query did not run. The user can save it by editing the connection in BerryDB."
         case .connectionLost: "The connection to the database was lost during the read."
         case .openTimedOut(let seconds): "BerryDB could not open a connection to this database within \(seconds) seconds."
         case .timedOut(let seconds): "The query did not finish within \(seconds) seconds."
@@ -79,6 +87,9 @@ extension MCPLiveReadError {
         case .policy: "policy"
         case .readOnlyUnavailable: "read_only_unavailable"
         case .connectionFailed: "connection_failed"
+        case .sshServerNotTrusted: "ssh_server_not_trusted"
+        case .sshSecretNeeded: "ssh_secret_needed"
+        case .sshPasswordForAnotherServer: "ssh_password_for_another_server"
         case .connectionLost: "connection_lost"
         case .openTimedOut: "open_timed_out"
         case .timedOut: "timed_out"
@@ -98,6 +109,7 @@ public struct MCPLiveReadService: Sendable {
     let coordinator: MCPConnectionCoordinator
     let openBudget: Duration
     let slots: MCPLiveReadSlots
+    let sleep: MCPRequestDeadline.Sleep
 
     /// `openBudget` bounds resolving the profile and opening its session,
     /// tunnel included; the statement then has the profile's own limit.
@@ -108,10 +120,15 @@ public struct MCPLiveReadService: Sendable {
         )
     }
 
-    init(coordinator: MCPConnectionCoordinator, openBudget: Duration, slots: MCPLiveReadSlots) {
+    /// `sleep` waits out the request's open budget and whole limit.
+    init(
+        coordinator: MCPConnectionCoordinator, openBudget: Duration, slots: MCPLiveReadSlots,
+        sleep: @escaping MCPRequestDeadline.Sleep = MCPRequestDeadline.realTime
+    ) {
         self.coordinator = coordinator
         self.openBudget = openBudget
         self.slots = slots
+        self.sleep = sleep
     }
 
     /// Checks the statement against the read policy, then resolves the
@@ -133,7 +150,7 @@ public struct MCPLiveReadService: Sendable {
         do {
             return try await MCPLiveReadAdmission.run(
                 profileID: request.profileID, slots: slots, openBudget: openBudget,
-                statementBudget: MCPResultLimits.liveRead.maximumElapsed,
+                statementBudget: MCPResultLimits.liveRead.maximumElapsed, sleep: sleep,
                 check: { profile in
                     guard profile.driverID == Self.driverID(for: request.dialect) else {
                         throw MCPLiveReadError.unsupportedDatabase
@@ -237,15 +254,22 @@ public struct MCPLiveReadService: Sendable {
             rows: keyedRows, elapsed: collected.elapsed,
             redaction: MCPRedactionPolicy(caseInsensitive: redactedKeys)
         )
+        // `displayString` shortens some values before the limiter sees them,
+        // to keep files out of the answer. The limiter keeps the first rows.
+        var metadata = bounded.metadata
+        for row in collected.rows.prefix(bounded.rows.count) {
+            metadata.truncatedCells += zip(keys, row)
+                .count { key, value in value.isShownShortened && !redactedKeys.contains(key) }
+        }
         let nameForKey = Dictionary(zip(keys, names), uniquingKeysWith: { first, _ in first })
         let rows = bounded.rows.map { row in keys.map { row[$0] ?? nil } }
         return MCPLiveReadResult(
             columns: names,
             rows: rows,
             rowCount: rows.count,
-            truncated: leftSomethingOut(hasMoreRows: collected.hasMoreRows, bounded.metadata),
+            truncated: leftSomethingOut(hasMoreRows: collected.hasMoreRows, metadata),
             hasMoreRows: collected.hasMoreRows,
-            truncatedCells: bounded.metadata.truncatedCells,
+            truncatedCells: metadata.truncatedCells,
             byteLimitReached: bounded.metadata.byteLimitReached,
             elapsedMs: milliseconds(collected.elapsed),
             redactedColumns: Set(bounded.metadata.redactedColumns.compactMap { nameForKey[$0] }).sorted()
@@ -334,6 +358,10 @@ public struct MCPLiveReadService: Sendable {
         switch underlying {
         case let error as MCPLiveReadError:
             return error
+        // Its message names the server.
+        case let needed as SSHSecretNeeded:
+            return needed.withheldPassword == nil
+                ? MCPLiveReadError.sshSecretNeeded : MCPLiveReadError.sshPasswordForAnotherServer
         case let error as MCPProjectResolutionError:
             switch error {
             case .unauthorizedProfile, .missingProfile: return MCPLiveReadError.unknownConnection
@@ -358,9 +386,12 @@ public struct MCPLiveReadService: Sendable {
             // opening, it is a connection that could not be opened.
             case .connectionLost where wasRead:
                 return MCPLiveReadError.connectionLost
-            case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged:
+            case .sshHostKeyUnknown:
+                return MCPLiveReadError.sshServerNotTrusted
+            case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged, .sshHostKeyRevoked,
+                 .sshLegacyAlgorithmsRequired:
                 return MCPLiveReadError.connectionFailed
-            case .queryFailed(let message, _) where wasRead:
+            case .queryFailed(let message, _, _) where wasRead:
                 return MCPLiveReadError.queryFailed(sanitized(message))
             case .unsupported(let message) where wasRead:
                 return MCPLiveReadError.queryFailed(sanitized(message))

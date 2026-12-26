@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryStore
 import Foundation
 
@@ -6,7 +7,8 @@ extension GraphReader {
     /// both versions have a readable definition; `relation` is set for the
     /// relation kinds, as `source.column -> target.column` with each table
     /// qualified by its namespace when it has one. A relation entry is named
-    /// after its source table.
+    /// after its source table. `rules` is set for `rulesChanged`, which is an
+    /// entry of its own beside those of the same object.
     public struct ChangeEntry: Sendable, Equatable, Codable {
         /// Raw values are snake_case, as every enumerated value the MCP tools
         /// return is.
@@ -14,6 +16,7 @@ extension GraphReader {
             case added, changed, removed
             case relationAdded = "relation_added"
             case relationRemoved = "relation_removed"
+            case rulesChanged = "rules_changed"
         }
         public let at: Date
         public let kind: Kind
@@ -22,6 +25,7 @@ extension GraphReader {
         public let objectKind: String
         public let diff: SchemaDefinitionDiff?
         public let relation: String?
+        public var rules: [TableRuleChange]?
     }
 
     /// Entries in the order their changes were written. `nextSince` is an
@@ -49,18 +53,23 @@ extension GraphReader {
     /// a pass still running, or one that stopped, is listed only after a later
     /// pass completes, when nothing can add to its change any more.
     ///
-    /// A page holds `limit` entries, clamped to 1...`maximumPageSize`, and
-    /// can stop inside a change: a first pass records every object under one
+    /// A page holds `limit` entries, clamped to 1...`maximumPageSize`, or
+    /// fewer once their rules reach `maximumRulesBytes`, and can stop
+    /// inside a change: a first pass records every object under one
     /// change, which must not come back as one response. The entries of one
     /// change are ordered by the namespace, name and kind of their object,
-    /// whatever happened to it, and its relations follow by source and target.
+    /// whatever happened to it, its relations follow by source and target, and
+    /// then the objects whose rules changed. A pass records those a moment
+    /// after the rest of its change, so a reader that asks in between finds
+    /// them only when it reads the change again.
+    ///
     /// Each side of a change is read from an index that holds only that
     /// side's entries, in that order, from where the page starts, so a page
     /// reads what it returns however large its change is.
     ///
     /// `nextSince` names the entry the next page starts at by its row and
-    /// side, objects or relations, and counts the entries before it on that
-    /// side of its change, which keeps it within the 64 characters the MCP
+    /// side, objects, relations or rules, and counts the entries before it on
+    /// the first two of these, which keeps it within the 64 characters the MCP
     /// tool accepts whatever the names are. It resumes at that entry on every
     /// read, whatever changes are written later. When retention has deleted
     /// that entry's version, the page resumes after skipping as many entries
@@ -101,16 +110,111 @@ extension GraphReader {
             }
             if batch.count < Self.maximumPageSize { break }
         }
-        let nextSince = slots.count > pageSize ? ChangeCursor.text(of: slots[pageSize].position) : nil
-        return ChangePage(entries: try entries(for: slots.prefix(pageSize)), nextSince: nextSince, checkedAt: checkedAt)
+        return try page(of: slots, pageSize: pageSize, checkedAt: checkedAt)
+    }
+
+    /// The first `pageSize` of `slots`, or fewer that hold no more than
+    /// `maximumRulesBytes` of rules, but at least one.
+    private func page(of slots: [Slot], pageSize: Int, checkedAt: Date) throws -> ChangePage {
+        var entries = try entries(for: slots.prefix(pageSize))
+        var bytes = 0
+        let end = entries.firstIndex { entry in
+            for fact in (entry.rules ?? []).flatMap(\.facts) {
+                bytes += fact.before?.utf8.count ?? 0
+                bytes += fact.after?.utf8.count ?? 0
+            }
+            return bytes > Self.maximumRulesBytes
+        }
+        if let end { entries.removeLast(entries.count - max(end, 1)) }
+        let next = entries.count < slots.count ? ChangeCursor.text(of: slots[entries.count].position) : nil
+        return ChangePage(entries: entries, nextSince: next, checkedAt: checkedAt)
+    }
+
+    /// The query of a view can be long, and a change holds two of each.
+    static let maximumRulesBytes = 512 * 1024
+
+    /// One page of the entries of change `changeID` alone, in the order
+    /// `changes` lists them. `cursor` is nil for the start of the change, or
+    /// the `nextSince` of an earlier page of the same change. `nextSince` is
+    /// nil once this change has no further entry, whatever later changes
+    /// hold, so a reader that shows one change never reads into the next. A
+    /// change the gate of `changes` hides, or one that does not exist, has no
+    /// entries. With `object`, only the entries of that table or view are
+    /// read; a cursor goes on for the same object it came from.
+    public func changes(
+        profileID: UUID, of changeID: Int64, only object: SchemaObjectKey? = nil, from cursor: String?, limit: Int
+    ) throws -> ChangePage {
+        var place: ChangeCursor.Place?
+        if let cursor {
+            guard case let .position(position) = try ChangeCursor(parsing: cursor), position.changeID == changeID else {
+                throw InvalidChangeCursor(text: cursor)
+            }
+            place = position.place
+        }
+        let pageSize = Self.clampedLimit(limit)
+        guard let checkedAt = try state(profileID: profileID).checkedAt else {
+            return ChangePage(entries: [], nextSince: nil, checkedAt: nil)
+        }
+        let change = try store.schemaChanges(
+            profileID: profileID, afterID: changeID - 1, since: nil, through: checkedAt, limit: 1
+        ).first
+        guard let change, change.id == changeID else { return ChangePage(entries: [], nextSince: nil, checkedAt: checkedAt) }
+        let found = try slots(of: change, id: changeID, profileID: profileID, only: object, from: place, limit: pageSize + 1)
+        return try page(of: found, pageSize: pageSize, checkedAt: checkedAt)
     }
 
     /// The change rows of the profile, newest first, under the same gate as
     /// `changes`: only those written at or before the last check, so a pass
-    /// still running, whose change can still grow, is not listed yet.
-    public func changeMarks(profileID: UUID) throws -> [SchemaChangeRecord] {
+    /// still running, whose change can still grow, is not listed yet. With
+    /// `object`, only those that touched that table or view, each with the
+    /// counts of what it did to it.
+    public func changeMarks(profileID: UUID, of object: SchemaObjectKey? = nil) throws -> [SchemaChangeRecord] {
         guard let checkedAt = try state(profileID: profileID).checkedAt else { return [] }
-        return try store.schemaChangeMarks(profileID: profileID).filter { $0.at <= checkedAt }
+        let marks: [SchemaChangeRecord]
+        if let object {
+            marks = try store.schemaChangeMarks(profileID: profileID, of: object)
+        } else {
+            marks = try store.schemaChangeMarks(profileID: profileID)
+        }
+        return marks.filter { $0.at <= checkedAt }
+    }
+
+    /// Every table and view that the kept history names, by name.
+    public func recordedObjects(profileID: UUID) throws -> [SchemaObjectKey] {
+        try store.recordedSchemaObjects(profileID: profileID)
+    }
+
+    /// What was recorded about `tables` after `from` and up to `through`, in
+    /// the order it was written. A table without a namespace stands for every
+    /// one of its name. The first pass over a database records what was there
+    /// already, so its entries are left out. `isWhole` is false when
+    /// `most` entries of any table were read before the end.
+    public func changes(
+        profileID: UUID, of tables: [(database: String?, name: String)], from: Date, through: Date, reading most: Int = 20_000
+    ) throws -> (entries: [ChangeEntry], isWhole: Bool) {
+        let all = try changeMarks(profileID: profileID)
+        guard !tables.isEmpty, let first = all.last?.id else { return ([], true) }
+        let names = Dictionary(grouping: tables) { $0.name.lowercased() }
+        func isAsked(_ entry: ChangeEntry) -> Bool {
+            names[entry.name.lowercased()]?.contains { table in
+                guard let wanted = table.database, let database = entry.database else { return true }
+                return wanted.lowercased() == database.lowercased()
+            } ?? false
+        }
+        var found: [ChangeEntry] = [], left = most
+        let marks = all.reversed().filter { $0.at > from && $0.at <= through && $0.id != first }
+        for mark in marks {
+            guard let id = mark.id else { continue }
+            var cursor: String?
+            repeat {
+                let page = try changes(profileID: profileID, of: id, from: cursor, limit: Self.maximumPageSize)
+                found += page.entries.filter(isAsked)
+                left -= page.entries.count
+                cursor = page.nextSince
+                if left <= 0 { return (found, cursor == nil && id == marks.last?.id) }
+            } while cursor != nil
+        }
+        return (found, true)
     }
 
     /// An entry before its diff is read, with the cursor of a page that would
@@ -119,34 +223,64 @@ extension GraphReader {
         let entry: ChangeEntry
         let position: ChangeCursor.Position
         let versions: (current: Int64, previous: Int64)?
+        var rulesID: Int64?
     }
 
     /// At most `limit` entries of one change from `place` on, or from its
     /// start when `place` is nil: its object entries, then its relation
-    /// entries. A place whose entry no longer exists is found again by the
+    /// entries, then those of rules. A place
+    /// whose entry no longer exists is found again by the
     /// number of entries of its side before it.
     private func slots(
-        of change: SchemaChangeRecord, id: Int64, profileID: UUID, from place: ChangeCursor.Place?, limit: Int
+        of change: SchemaChangeRecord, id: Int64, profileID: UUID, only object: SchemaObjectKey? = nil, from place: ChangeCursor.Place?,
+        limit: Int
     ) throws -> [Slot] {
         var slots: [Slot] = []
         var relationsFrom: (SchemaRelationChangePosition?, offset: Int) = (nil, 0)
+        var rulesFrom: Int64 = 0
         switch place {
+        case let .rules(row)?:
+            rulesFrom = row
         case let .relation(row, introduced, offset)?:
             relationsFrom = (
                 try store.schemaRelationChangePosition(profileID: profileID, changeID: id, id: row, introduced: introduced), offset
             )
         case let .object(row, introduced, offset)?:
             let from = try store.schemaObjectChangePosition(profileID: profileID, changeID: id, id: row, introduced: introduced)
-            slots = try objectSlots(of: change, id: id, profileID: profileID, from: from, offset: offset, limit: limit)
+            slots = try objectSlots(of: change, id: id, profileID: profileID, only: object, from: from, offset: offset, limit: limit)
         case nil:
-            slots = try objectSlots(of: change, id: id, profileID: profileID, from: nil, offset: 0, limit: limit)
+            slots = try objectSlots(of: change, id: id, profileID: profileID, only: object, from: nil, offset: 0, limit: limit)
+        }
+        // A view has no foreign keys, whatever a table of its name has.
+        if slots.count < limit, rulesFrom == 0, object == nil || object?.kind == "table" {
+            slots += try relationSlots(
+                of: change, id: id, profileID: profileID, only: object, from: relationsFrom, limit: limit - slots.count
+            )
         }
         guard slots.count < limit else { return slots }
-        let (from, offset) = relationsFrom
+        return slots + (try store.schemaRulesChanges(
+            profileID: profileID, changeID: id, of: object, from: rulesFrom, limit: limit - slots.count
+        ).map { rules in
+            let object = rules.object
+            return Slot(
+                entry: ChangeEntry(
+                    at: change.at, kind: .rulesChanged, database: object.database, name: object.name, objectKind: object.kind,
+                    diff: nil, relation: nil
+                ),
+                position: ChangeCursor.Position(changeID: id, place: .rules(row: rules.id)), versions: nil, rulesID: rules.id
+            )
+        })
+    }
+
+    private func relationSlots(
+        of change: SchemaChangeRecord, id: Int64, profileID: UUID, only object: SchemaObjectKey?,
+        from start: (SchemaRelationChangePosition?, offset: Int), limit: Int
+    ) throws -> [Slot] {
+        let (from, offset) = start
         let relations = try store.schemaRelationChangeEntries(
-            profileID: profileID, changeID: id, from: from, skipping: from == nil ? offset : 0, limit: limit - slots.count
+            profileID: profileID, changeID: id, of: object, from: from, skipping: from == nil ? offset : 0, limit: limit
         )
-        return slots + relations.enumerated().map { index, relation in
+        return relations.enumerated().map { index, relation in
             Slot(
                 entry: ChangeEntry(at: change.at, kind: relation.introduced ? .relationAdded : .relationRemoved, relation: relation.ends),
                 position: ChangeCursor.Position(
@@ -163,10 +297,11 @@ extension GraphReader {
     /// entries in, or from the start skipping `offset` entries when `from`
     /// is nil.
     private func objectSlots(
-        of change: SchemaChangeRecord, id: Int64, profileID: UUID, from: SchemaObjectChangePosition?, offset: Int, limit: Int
+        of change: SchemaChangeRecord, id: Int64, profileID: UUID, only object: SchemaObjectKey?, from: SchemaObjectChangePosition?, offset: Int,
+        limit: Int
     ) throws -> [Slot] {
         let objects = try store.schemaObjectChangeEntries(
-            profileID: profileID, changeID: id, from: from, skipping: from == nil ? offset : 0, limit: limit
+            profileID: profileID, changeID: id, of: object, from: from, skipping: from == nil ? offset : 0, limit: limit
         )
         return objects.enumerated().map { index, object in
             let position = object.position
@@ -193,7 +328,15 @@ extension GraphReader {
         for (id, json) in try store.schemaObjectDefinitions(ids: ids) {
             if let definition = try? SchemaDefinition.decode(json) { definitions[id] = definition }
         }
+        let rules = try store.schemaRulesTexts(ids: slots.compactMap(\.rulesID))
         return slots.map { slot in
+            if let texts = slot.rulesID.flatMap({ rules[$0] }) {
+                var entry = slot.entry
+                if let before = TableRules(json: texts.before), let after = TableRules(json: texts.after) {
+                    entry.rules = TableRuleChange.all(from: before, to: after)
+                }
+                return entry
+            }
             guard let versions = slot.versions else { return slot.entry }
             let diff = definitions[versions.previous].flatMap { old in
                 definitions[versions.current].map { SchemaDefinition.diff(from: old, to: $0) }
@@ -213,7 +356,8 @@ extension GraphReader {
 /// entry's key, which is looked up by the row. The cursor holds no name,
 /// only three numbers between fixed letters, so it stays within 64
 /// characters whatever the names are. The offset finds the place again only when the
-/// row no longer exists.
+/// row no longer exists. An entry of rules is `d<row>`: they are ordered by
+/// row, so the next one is found without an offset.
 private enum ChangeCursor {
     case date(Date)
     case position(Position)
@@ -227,6 +371,7 @@ private enum ChangeCursor {
     enum Place {
         case object(row: Int64, introduced: Bool, offset: Int)
         case relation(row: Int64, introduced: Bool, offset: Int)
+        case rules(row: Int64)
     }
 
     /// The largest offset a cursor may carry. One side of a change holds an
@@ -275,12 +420,15 @@ private enum ChangeCursor {
             return "id:\(position.changeID):o\(row)\(introduced ? "i" : "c")\(offset)"
         case let .relation(row, introduced, offset):
             return "id:\(position.changeID):r\(row)\(introduced ? "i" : "c")\(offset)"
+        case let .rules(row):
+            return "id:\(position.changeID):d\(row)"
         }
     }
 
     /// The place `text(of:)` wrote, or nil for any text it cannot have
     /// written, such as the bare entry offset an earlier build wrote.
     private static func place(parsing text: Substring) -> Place? {
+        if text.first == "d" { return Int64(text.dropFirst()).flatMap { $0 > 0 ? .rules(row: $0) : nil } }
         guard let side = text.first, side == "o" || side == "r",
               let marker = text.firstIndex(where: { $0 == "i" || $0 == "c" }),
               let row = Int64(text[text.index(after: text.startIndex)..<marker]), row >= 0,

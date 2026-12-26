@@ -1,0 +1,22 @@
+[
+ {
+  "ghsa_id": "GHSA-mp7c-mfw2-9h8h",
+  "cve_id": null,
+  "html_url": "https://github.com/lz4/lz4/security/advisories/GHSA-mp7c-mfw2-9h8h",
+  "summary": "LZ4_decompress_safe_partial() can return previous destination content as decoded data",
+  "severity": "low",
+  "published_at": "2026-12-12T06:08:03Z",
+  "updated_at": "2026-12-12T06:08:03Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "other",
+     "name": "lz4"
+    },
+    "vulnerable_version_range": ">= 1.8.3, < 1.11.0",
+    "patched_versions": "1.11.0"
+   }
+  ]
+ }
+]

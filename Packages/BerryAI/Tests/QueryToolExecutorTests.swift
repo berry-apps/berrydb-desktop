@@ -1,4 +1,4 @@
-import BerryCore
+@testable import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryStore
@@ -6,6 +6,30 @@ import Foundation
 import Testing
 
 @testable import BerryAI
+
+/// A server with one view, as MySQL describes it.
+private actor ViewConnection: DriverConnection {
+    nonisolated let id = UUID()
+
+    nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    nonisolated func cancelCurrentQuery() {}
+    func setDatabase(_ name: String) async throws {}
+    nonisolated var introspector: any Introspector { ViewIntrospector() }
+    func ping() async -> Bool { true }
+    func close() async {}
+}
+
+private struct ViewIntrospector: Introspector {
+    func databases() async throws -> [DatabaseInfo] { [] }
+    func objects(in database: String?) async throws -> [SchemaObject] { [SchemaObject(kind: .view, name: "late_orders", database: "shop")] }
+    func tableDetail(_ ref: TableRef) async throws -> TableDetail { throw DriverError.unsupported("not scripted") }
+    func tableStats(_ ref: TableRef) async throws -> TableStats { throw DriverError.unsupported("not scripted") }
+    func ddl(of object: SchemaObject) async throws -> String {
+        "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`10.0.0.1` SQL SECURITY DEFINER VIEW `\(object.name)` AS select 1"
+    }
+}
 
 /// Approval gate that records what it was asked and returns a scripted answer.
 @MainActor
@@ -113,7 +137,7 @@ struct QueryToolExecutorTests {
             gate: gate,
             options: .init(autoApproveSelects: false),
             onPropose: { _, _ in },
-            executeStatement: { _, lease, _ in
+            executeStatement: { _, lease, _, _ in
                 guard lease.isValid else { return .denied }
                 actionCount += 1
                 return .payload(["executed": true])
@@ -150,7 +174,7 @@ struct QueryToolExecutorTests {
             gate: gate,
             options: .init(autoApproveSelects: false),
             onPropose: { _, _ in },
-            executeStatement: { _, lease, _ in
+            executeStatement: { _, lease, _, _ in
                 for _ in 0..<3 {
                     guard lease.isValid else { return .denied }
                     actionCount += 1
@@ -278,6 +302,107 @@ struct QueryToolExecutorTests {
         #expect(objects.first?["name"] as? String == "t")
         let ddl = (objects.first?["ddl"] as? String ?? "").uppercased()
         #expect(ddl.contains("CREATE TABLE"))
+    }
+
+    @Test func getSchemaDDLHidesThePasswordOfAConnectionString() async throws {
+        let session = try await makeSession()
+        try await drain("CREATE VIEW remote AS SELECT 'host=db password=hunter2' AS source, name FROM t", on: session)
+        let executor = makeExecutor(session: session, gate: ScriptedGate(false))
+        let outcome = await executor.execute(
+            AIToolCall(id: "c", name: "get_schema", args: ["mode": "ddl", "tables": "remote"])
+        )
+        let entry = try #require((decode(outcome)["objects"] as? [[String: Any]])?.first)
+        let ddl = try #require(entry["ddl"] as? String)
+        #expect(!ddl.contains("hunter2"))
+        #expect(ddl.contains("host=db password=\(SQLSecretRedactor.mask)") && ddl.contains("name FROM t"))
+    }
+
+    /// SQLite keeps the text of a view as it was written, so it stands in for
+    /// the definitions of other servers.
+    @Test func getSchemaDDLHidesThePasswordOfARemoteTable() async throws {
+        let session = try await makeSession()
+        let forms = [
+            "mysql://ann:hun#ter2@db/shop/t", "jdbc:mysql://db/shop?user=ann&password=hunter2",
+            #"host "db", password "hunter2""#, "backend/t",
+        ]
+        let columns = forms.enumerated().map { "'\($1)' AS c\($0)" }.joined(separator: ", ")
+        try await drain("CREATE VIEW remote AS SELECT \(columns), name FROM t", on: session)
+        let executor = makeExecutor(session: session, gate: ScriptedGate(false))
+        let outcome = await executor.execute(
+            AIToolCall(id: "c", name: "get_schema", args: ["mode": "ddl", "tables": "remote"])
+        )
+        let entry = try #require((decode(outcome)["objects"] as? [[String: Any]])?.first)
+        let ddl = try #require(entry["ddl"] as? String)
+        #expect(!ddl.contains("hun") && !ddl.contains("ter2"))
+        #expect(ddl.contains("mysql://ann:\(SQLSecretRedactor.mask)@db/shop/t"))
+        #expect(ddl.contains(#"host "db", password "\#(SQLSecretRedactor.mask)"#))
+        #expect(ddl.contains("'backend/t' AS c3, name FROM t"))
+    }
+
+    /// A table's DDL holds all of its constraints and comments, so a wide
+    /// one must not fill the model's context, nor be cut unsaid.
+    @Test func getSchemaDDLIsBoundedAndNamesWhatIsMissing() async throws {
+        let session = try await makeSession()
+        let columns = (0..<1_000).map { "column_\($0)_\(String(repeating: "x", count: 80)) TEXT" }
+        try await drain("CREATE TABLE a_wide (\n\(columns.joined(separator: ",\n"))\n)", on: session)
+        let executor = makeExecutor(session: session, gate: ScriptedGate(false))
+        let outcome = await executor.execute(
+            AIToolCall(id: "c", name: "get_schema", args: ["mode": "ddl", "tables": "a_wide,t"])
+        )
+        let payload = decode(outcome)
+        let entry = try #require((payload["objects"] as? [[String: Any]])?.first)
+        let ddl = try #require(entry["ddl"] as? String)
+        #expect(ddl.count < QueryToolExecutor.ddlCharacterLimit + 100)
+        #expect(ddl.contains("\n-- Cut here: "))
+        #expect(payload["omitted"] as? [String] == ["t"])
+    }
+
+    /// As MySQL and MariaDB write them, with `ANSI_QUOTES` and a role too.
+    @Test(arguments: [
+        (
+            "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`10.0.0.1` SQL SECURITY DEFINER VIEW `v` AS select 'DEFINER=`a`@`b` '",
+            "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v` AS select 'DEFINER=`a`@`b` '"
+        ),
+        ("CREATE DEFINER=\"ann \"\"x\"@\"%\" VIEW v AS select 1", "CREATE VIEW v AS select 1"),
+        ("CREATE DEFINER=`a``b c`@`%` TRIGGER t", "CREATE TRIGGER t"),
+        ("CREATE DEFINER=`admins` SQL SECURITY INVOKER VIEW v", "CREATE SQL SECURITY INVOKER VIEW v"),
+        ("CREATE TABLE t (a int) COMMENT 'DEFINER=`a`@`b` '", "CREATE TABLE t (a int) COMMENT 'DEFINER=`a`@`b` '"),
+        ("CREATE VIEW v AS SELECT 1", "CREATE VIEW v AS SELECT 1"),
+        (
+            "CREATE TABLE `t` (\n  `a` int DEFAULT NULL COMMENT ') ENGINE=FEDERATED'\n) ENGINE=FEDERATED DEFAULT CHARSET=utf8mb4 CONNECTION='mysql://ann:x@10.0.0.1:3306/shop/t'",
+            "CREATE TABLE `t` (\n  `a` int DEFAULT NULL COMMENT ') ENGINE=FEDERATED'\n) ENGINE=FEDERATED\n-- The options of the table are not given."
+        ),
+        (
+            "CREATE TABLE `t` (\n  `a` int\n) ENGINE=SPIDER COMMENT='wrapper \"mysql\"'\n PARTITION BY HASH (`a`)\n(PARTITION p0 COMMENT = 'host \"10.0.0.1\"')",
+            "CREATE TABLE `t` (\n  `a` int\n) ENGINE=SPIDER\n-- The options of the table are not given."
+        ),
+        ("CREATE TABLE `t` (\n  `a` int\n) ENGINE=InnoDB COMMENT='notes'", "CREATE TABLE `t` (\n  `a` int\n) ENGINE=InnoDB COMMENT='notes'"),
+        (
+            "CREATE TABLE `t` (\n  `a` int\n) ENGINE=SPHINX CONNECTION='sphinx://10.0.0.1:9312/t'",
+            "CREATE TABLE `t` (\n  `a` int\n) ENGINE=SPHINX\n-- The options of the table are not given."
+        ),
+        (
+            "CREATE TRIGGER stamp ON orders WITH EXECUTE AS N'o''neil' AFTER INSERT AS EXEC as user = 'ann'; SELECT 'ann'",
+            "CREATE TRIGGER stamp ON orders WITH EXECUTE AS N'(left out)' AFTER INSERT AS EXEC as user = '(left out)'; SELECT 'ann'"
+        ),
+        ("CREATE TRIGGER stamp ON orders WITH EXECUTE AS OWNER AFTER INSERT AS SELECT 'a'", "CREATE TRIGGER stamp ON orders WITH EXECUTE AS OWNER AFTER INSERT AS SELECT 'a'"),
+    ])
+    func aDefinitionComesWithoutTheAccountsInIt(ddl: String, expected: String) {
+        #expect(QueryToolExecutor.withoutAccounts(ddl) == expected)
+    }
+
+    @Test func getSchemaDDLGivesNoAccount() async throws {
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: .sqlite(path: ":memory:"),
+            connection: ViewConnection(), capabilities: Capabilities(), dialect: SQLiteDialect(),
+            driverDisplayName: "MySQL", tunnel: nil, recordHistory: false
+        )
+        let executor = makeExecutor(session: session, gate: ScriptedGate(false))
+        let outcome = await executor.execute(
+            AIToolCall(id: "c", name: "get_schema", args: ["mode": "ddl", "tables": "late_orders"])
+        )
+        let entry = try #require((decode(outcome)["objects"] as? [[String: Any]])?.first)
+        #expect(entry["ddl"] as? String == "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `late_orders` AS select 1")
     }
 
     @Test func getSchemaDDLModeRequiresNonEmptyTables() async throws {
@@ -445,26 +570,34 @@ struct QueryToolExecutorTests {
         #expect(gate.asked.first?.autoApprovable == false)
     }
 
-    private struct DenyAllConfirmer: DangerConfirmer {
-        func confirm(_ level: DangerLevel, sql: String) async -> Bool { false }
+    /// Declines every prompt for one session. The prompter slot is
+    /// process-wide, so for any other session it answers as if no prompter
+    /// were installed, and suites running at the same time are unaffected.
+    private struct DeclinesPromptsFor: WritePrompter {
+        let sessionID: UUID
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            guard prompt.target.sessionID == sessionID else {
+                return prompt.isProduction ? .declined : .approved(typed: prompt.expectedTypedName)
+            }
+            return .declined
+        }
     }
 
-    /// Regression: without `dangerPreconfirmed: true` on QueryToolExecutor's
-    /// QueryService.execute calls, a soft-delete statement (DELETE with a
-    /// WHERE, non-production) already approved through the chat's own
-    /// `gate` hit a SECOND confirmation inside QueryService itself — a
-    /// blocking native alert invisible to the chat UI, which read as the
-    /// whole tool call hanging. Installing a confirmer that denies
-    /// everything proves QueryService's own gate is never consulted for
-    /// this statement: it must still succeed.
+    /// Regression: a soft-delete statement (DELETE with a WHERE,
+    /// non-production) already approved through the chat's own `gate` hit
+    /// a SECOND confirmation inside QueryService itself — a blocking native
+    /// alert invisible to the chat UI, which read as the whole tool call
+    /// hanging. Installing a prompter that declines everything proves the
+    /// write gate never shows it for this statement: it must still succeed.
     @Test func runSQLDoesNotDoubleConfirmASoftDeleteAlreadyApprovedByTheChatGate() async throws {
         let session = try await makeSession()
         let gate = ScriptedGate(true)
         let executor = makeExecutor(session: session, gate: gate)
 
-        let previousConfirmer = QueryService.dangerConfirmer
-        QueryService.dangerConfirmer = DenyAllConfirmer()
-        defer { QueryService.dangerConfirmer = previousConfirmer }
+        let previousPrompter = QueryService.writePrompter
+        QueryService.writePrompter = DeclinesPromptsFor(sessionID: session.id)
+        defer { QueryService.writePrompter = previousPrompter }
 
         let outcome = await executor.execute(
             AIToolCall(id: "c", name: "run_sql", args: ["sql": "DELETE FROM t WHERE id = 1"])
@@ -474,12 +607,189 @@ struct QueryToolExecutorTests {
         #expect(gate.asked.count == 1)
         #expect(gate.asked.first?.danger == .confirm(.deleteData))
 
-        QueryService.dangerConfirmer = previousConfirmer
+        QueryService.writePrompter = previousPrompter
         var rowCount = 0
         for try await event in session.connection.execute("SELECT id FROM t") {
             if case let .rows(batch) = event { rowCount += batch.count }
         }
         #expect(rowCount == 1, "the approved DELETE must actually have run")
+    }
+
+    /// Counts the prompts for one session. The prompter slot is
+    /// process-wide, so for any other session it answers as if no prompter
+    /// were installed.
+    private final class CountsPromptsFor: WritePrompter, @unchecked Sendable {
+        private let lock = NSLock()
+        private var asked = 0
+        let sessionID: UUID
+
+        init(sessionID: UUID) { self.sessionID = sessionID }
+
+        var count: Int { lock.withLock { asked } }
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            guard prompt.target.sessionID == sessionID else {
+                return prompt.isProduction ? .declined : .approved(typed: prompt.expectedTypedName)
+            }
+            lock.withLock { asked += 1 }
+            return .declined
+        }
+    }
+
+    /// A write on production is confirmed once, on the card: the write gate
+    /// asks the card's answer, and the installed prompter, whose native
+    /// alert the chat does not show, is never asked.
+    @Test func approvalCardPresenterReplacesInterimPresenter() async throws {
+        let session = try await makeSession(isProduction: true)
+        let gate = ScriptedGate(true)
+        let executor = makeExecutor(session: session, gate: gate)
+
+        let installed = CountsPromptsFor(sessionID: session.id)
+        let previousPrompter = QueryService.writePrompter
+        QueryService.writePrompter = installed
+        defer { QueryService.writePrompter = previousPrompter }
+
+        let outcome = await executor.execute(
+            AIToolCall(id: "c", name: "run_sql", args: ["sql": "INSERT INTO t (id, name) VALUES (3, 'cal')"])
+        )
+
+        #expect(outcome.status == "ok")
+        #expect(gate.asked.map(\.danger) == [.confirm(.writeOnProduction)])
+        #expect(installed.count == 0)
+        var rowCount = 0
+        for try await event in session.connection.execute("SELECT id FROM t") {
+            if case let .rows(batch) = event { rowCount += batch.count }
+        }
+        #expect(rowCount == 3)
+    }
+
+    private func gateApproves(
+        _ operations: [ClassifiedOperation], isProduction: Bool, card: AIApprovalCardPrompter
+    ) async -> Bool {
+        await ProtectionGate.authorize(
+            .classified(
+                operations,
+                target: WriteTarget(sessionID: UUID(), connectionName: "orders", databaseName: nil, driver: nil)
+            ),
+            policy: ProtectionPolicy(isProduction: isProduction, softDeletionConfirms: true),
+            presenter: card
+        ) != nil
+    }
+
+    /// The card answers the gate only for what it showed.
+    @Test func approvalCardAnswersOnlyThePromptItShowed() async {
+        let insert = ClassifiedOperation(
+            effect: .dataWrite(.insert, hasTopLevelWhere: true), display: "db.users.insertOne({})", typedName: nil
+        )
+        let dropUser = ClassifiedOperation(effect: .accountDrop, display: #"db.dropUser("ann")"#, typedName: "ann")
+        let clicked = AIApprovalCardPrompter(shown: .confirm(.writeOnProduction), typed: nil)
+        let dropAccount = DangerLevel.typedConfirm(objectName: "ann", reason: .dropAccount)
+
+        #expect(await gateApproves([insert], isProduction: true, card: clicked))
+        #expect(await gateApproves([insert], isProduction: true, card: .noCard) == false)
+        #expect(await gateApproves([dropUser], isProduction: true, card: clicked) == false)
+        #expect(await gateApproves(
+            [dropUser], isProduction: true, card: AIApprovalCardPrompter(shown: dropAccount, typed: "ann")
+        ))
+        #expect(await gateApproves(
+            [dropUser], isProduction: true, card: AIApprovalCardPrompter(shown: dropAccount, typed: "an")
+        ) == false)
+        // A card that asked for another name does not answer this prompt.
+        #expect(await gateApproves(
+            [dropUser], isProduction: true,
+            card: AIApprovalCardPrompter(shown: .typedConfirm(objectName: "bob", reason: .dropAccount), typed: "ann")
+        ) == false)
+        // A card that claimed the statement safe confirmed nothing.
+        #expect(await gateApproves([insert], isProduction: true, card: AIApprovalCardPrompter(shown: .safe, typed: nil)) == false)
+    }
+
+    @MainActor
+    private final class TypingGate: AIApprovalGate {
+        let typed: String?
+        private(set) var typedCards: [DangerLevel] = []
+        private(set) var clickCards = 0
+
+        init(typed: String?) { self.typed = typed }
+
+        func approve(sql: String, danger: DangerLevel, autoApprovable: Bool) async -> Bool {
+            clickCards += 1
+            return true
+        }
+
+        func approveTyped(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> String? {
+            typedCards.append(danger)
+            return typed
+        }
+    }
+
+    /// A statement for a document, vector or search store that the gate
+    /// confirms with a typed name gets a card with a field for it, and the
+    /// boundary receives the card's answer for the gate.
+    @Test func directStatementAtATypedLevelCarriesTheTypedNameToTheBoundary() async {
+        let level = DangerLevel.typedConfirm(objectName: "orders", reason: .batchOnProduction(count: 2))
+        let gate = TypingGate(typed: "orders")
+        var cards: [AIApprovalCardPrompter] = []
+        let executor = QueryToolExecutor(
+            gate: gate,
+            onPropose: { _, _ in },
+            executeStatement: { _, _, _, card in
+                cards.append(card)
+                return .payload(["executed": true])
+            },
+            directStatementDanger: { _ in level }
+        )
+
+        let outcome = await executor.execute(AIToolCall(
+            id: "c", name: "run_sql", args: ["sql": "db.users.insertMany([{a: 1}, {a: 2}])"]
+        ))
+
+        #expect(outcome.status == "ok")
+        #expect(gate.typedCards == [level])
+        #expect(gate.clickCards == 0)
+        #expect(cards == [AIApprovalCardPrompter(shown: level, typed: "orders")])
+    }
+
+    /// A gate with no field to type into denies such a statement, as it
+    /// denies a SQL statement at that level.
+    @Test func directStatementAtATypedLevelIsDeniedWithoutATypedCard() async {
+        let gate = ScriptedGate(true)
+        var executed = 0
+        let executor = QueryToolExecutor(
+            gate: gate,
+            onPropose: { _, _ in },
+            executeStatement: { _, _, _, _ in
+                executed += 1
+                return .payload(["executed": true])
+            },
+            directStatementDanger: { _ in .typedConfirm(objectName: "orders", reason: .batchOnProduction(count: 2)) }
+        )
+
+        let outcome = await executor.execute(AIToolCall(
+            id: "c", name: "run_sql", args: ["sql": "db.users.insertMany([{a: 1}, {a: 2}])"]
+        ))
+
+        #expect(outcome.status == "denied")
+        #expect(gate.asked.isEmpty)
+        #expect(executed == 0)
+    }
+
+    /// The card of a direct statement shows the level the boundary reports,
+    /// and a write the boundary's gate refused is an error the model reads.
+    @Test func directStatementShowsTheBoundaryLevelAndReportsARefusedWrite() async {
+        let gate = ScriptedGate(true)
+        let executor = QueryToolExecutor(
+            gate: gate,
+            onPropose: { _, _ in },
+            executeStatement: { _, _, _, _ in .failed("Write was not approved") },
+            directStatementDanger: { _ in .confirm(.writeOnProduction) }
+        )
+
+        let outcome = await executor.execute(AIToolCall(
+            id: "c", name: "run_sql", args: ["sql": "db.users.insertOne({a: 1})"]
+        ))
+
+        #expect(gate.asked.map(\.danger) == [.confirm(.writeOnProduction)])
+        #expect(outcome == .failed("Write was not approved"))
     }
 
     @Test func runSQLDeniedByGateDoesNotRun() async throws {
@@ -550,7 +860,7 @@ struct QueryToolExecutorTests {
         let executor = QueryToolExecutor(
             gate: gate,
             onPropose: { _, _ in },
-            executeStatement: { sql, _, _ in
+            executeStatement: { sql, _, _, _ in
                 executed.append(sql)
                 return .payload(["executed": true])
             }
@@ -587,7 +897,7 @@ struct QueryToolExecutorTests {
         let executor = QueryToolExecutor(
             gate: gate,
             onPropose: { _, _ in },
-            executeStatement: { sql, _, _ in
+            executeStatement: { sql, _, _, _ in
                 executed.append(sql)
                 return .payload(["executed": true])
             }
@@ -771,11 +1081,13 @@ struct QueryToolExecutorTests {
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: ScriptedGate(false),
             onPropose: { _, _ in },
-            readActiveTab: {
-                ActiveTabSnapshot(
+            readAnyTab: { request in
+                #expect(request == TabRequest())
+                let query = ActiveTabSnapshot(
                     tabID: "editor:tab-9", tabTitle: "Untitled", text: "SELECT 1;",
                     cursorLocation: 3, selectedRange: NSRange(location: 0, length: 0), pane: 1
                 )
+                return TabAnswer(tabID: "editor:tab-9", kind: "editor", title: "Untitled", pane: 1, query: query, facts: "One result: 3 rows.")
             }
         )
 
@@ -790,11 +1102,45 @@ struct QueryToolExecutorTests {
         #expect(obj["pane"] as? Int == 1)
         let range = obj["selected_range"] as? [String: Any]
         #expect(range?["location"] as? Int == 0)
+        #expect(obj["facts"] as? String == "One result: 3 rows.")
+        #expect(obj["note"] as? String == TabTool.isData)
+        #expect(obj["next_from"] == nil)
     }
 
-    @Test func readCurrentTabFailsWhenNoEditorActive() async throws {
+    /// A diagram has no text. The answer says how to get what it left out,
+    /// since a service can have a description of the tool that is older.
+    @Test func readCurrentTabReadsAPartOfAnyTab() async throws {
         let session = try await makeSession()
-        // Default readActiveTab returns nil.
+        var asked: [TabRequest] = []
+        let executor = QueryToolExecutor(
+            session: session, catalog: SchemaCatalog(session: session), gate: ScriptedGate(false),
+            onPropose: { _, _ in },
+            readAnyTab: { request in
+                asked.append(request)
+                return TabAnswer(tabID: "diagram:shop", kind: "diagram", title: "shop", pane: nil, facts: "Listed here: 40 of 312 tables.", next: 41)
+            }
+        )
+
+        let args = ["tab_id": " diagram:shop ", "from": "1", "find": ""]
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "read_current_tab", args: args))
+
+        #expect(asked == [TabRequest(tabID: "diagram:shop")])
+        let obj = decode(outcome)
+        #expect(obj["kind"] as? String == "diagram")
+        #expect(obj["facts"] as? String == "Listed here: 40 of 312 tables.")
+        #expect(obj["text"] == nil && obj["pane"] == nil)
+        #expect(obj["next_from"] as? Int == 41)
+        #expect((obj["more"] as? String)?.contains("tab_id diagram:shop and from 41") == true)
+        _ = await executor.execute(AIToolCall(id: "d", name: "read_current_tab", args: ["from": "41", "find": "orders"]))
+        #expect(asked.last == TabRequest(from: 41, find: "orders"))
+    }
+
+    @Test func readCurrentTabFailsWhenNoTabIsThere() async throws {
+        let session = try await makeSession()
+        // Default readAnyTab returns nil.
+        let unknown = await makeExecutor(session: session, gate: ScriptedGate(false))
+            .execute(AIToolCall(id: "c", name: "read_current_tab", args: ["tab_id": "editor:gone"]))
+        #expect(unknown.status == "error" && "\(unknown)".contains("get_ui_state"))
         let executor = makeExecutor(session: session, gate: ScriptedGate(false))
         let outcome = await executor.execute(AIToolCall(id: "c", name: "read_current_tab", args: [:]))
         #expect(outcome.status == "error")
@@ -834,6 +1180,22 @@ struct QueryToolExecutorTests {
         #expect(outcome.status == "error")
     }
 
+    @Test(arguments: [("run_tab_statements", ["which": "all"]), ("explain_query", [:])])
+    func aTabThatCannotBeCutSaysWhy(tool: String, args: [String: String]) async throws {
+        struct Refusal: LocalizedError { var errorDescription: String? { "Line 2: put DELIMITER // before it" } }
+        let session = try await makeSession()
+        let executor = QueryToolExecutor(
+            session: session,
+            catalog: SchemaCatalog(session: session),
+            gate: ScriptedGate(true),
+            onPropose: { _, _ in },
+            activeTabStatements: { _ in throw Refusal() }
+        )
+        let outcome = await executor.execute(AIToolCall(id: "c", name: tool, args: args))
+        #expect(outcome.status == "error")
+        #expect("\(outcome)".contains("put DELIMITER // before it"))
+    }
+
     @Test func runTabStatementsStopsEarlyWhenDeadlineExpires() async throws {
         let session = try await makeSession()
         let executor = QueryToolExecutor(
@@ -855,37 +1217,34 @@ struct QueryToolExecutorTests {
         #expect(stmts.first?["error"] as? String == "Execution stopped: tool deadline (110s) exceeded")
     }
 
+    /// The second approval takes longer than the whole budget on the
+    /// executor's clock, so the second statement reports the deadline.
     @Test func runTabStatementsStopsEarlyWhenCumulativeExecutionExceedsBudget() async throws {
-        final class DelayOnSecondStatementGate: AIApprovalGate {
+        final class SlowSecondApprovalGate: AIApprovalGate {
+            let clock: TestClock
             var count = 0
+            init(clock: TestClock) { self.clock = clock }
             func approve(sql: String, danger: DangerLevel, autoApprovable: Bool, timeoutSeconds: TimeInterval) async -> Bool {
-                count += 1
-                if count == 2 {
-                    try? await Task.sleep(nanoseconds: 250_000_000) // 250ms
-                }
-                return true
+                approve()
             }
             func approve(sql: String, danger: DangerLevel, autoApprovable: Bool) async -> Bool {
+                approve()
+            }
+            private func approve() -> Bool {
                 count += 1
-                if count == 2 {
-                    try? await Task.sleep(nanoseconds: 250_000_000) // 250ms
-                }
+                if count == 2 { clock.advance(by: 0.25) }
                 return true
             }
         }
-        let gate = DelayOnSecondStatementGate()
+        let clock = TestClock()
         let executor = QueryToolExecutor(
-            gate: gate,
+            gate: SlowSecondApprovalGate(clock: clock),
             options: .init(autoApproveSelects: false),
             onPropose: { _, _ in },
             activeTabStatements: { _ in ["SELECT 1", "SELECT 2"] },
-            executeStatement: { sql, lease, _ in
-                if sql == "SELECT 1" {
-                    try? await Task.sleep(nanoseconds: 30_000_000) // 30ms
-                }
-                return .payload(["rows": []])
-            },
-            executionDeadlineSeconds: 0.2 // 200ms budget
+            executeStatement: { _, _, _, _ in .payload(["rows": []]) },
+            executionDeadlineSeconds: 0.2,
+            now: { clock.now }
         )
 
         let outcome = await executor.execute(AIToolCall(id: "c", name: "run_tab_statements", args: ["which": "all"]))
@@ -894,24 +1253,29 @@ struct QueryToolExecutorTests {
         let obj = decode(outcome)
         #expect(obj["stopped_early"] as? Bool == true)
         let stmts = obj["statements"] as? [[String: Any]] ?? []
-        #expect(stmts.count == 2)
+        try #require(stmts.count == 2)
         #expect(stmts[0]["sql"] as? String == "SELECT 1")
         #expect(stmts[1]["sql"] as? String == "SELECT 2")
         #expect((stmts[1]["error"] as? String)?.contains("deadline") == true)
     }
 
+    /// The executor's clock stands still, so the second statement starts
+    /// with the whole budget left and the query's own timeout, which is
+    /// real time, ends it.
     @Test func runTabStatementsQueryTimesOutWhenRemainingBudgetIsExceeded() async throws {
+        let clock = TestClock()
         let executor = QueryToolExecutor(
             gate: ScriptedGate(true),
             onPropose: { _, _ in },
             activeTabStatements: { _ in ["SELECT 1", "SELECT 2"] },
-            executeStatement: { sql, lease, _ in
+            executeStatement: { sql, lease, _, _ in
                 if sql == "SELECT 2" {
-                    try? await Task.sleep(nanoseconds: 500_000_000) // 500ms
+                    try? await Task.sleep(for: .seconds(10))
                 }
                 return .payload(["rows": []])
             },
-            executionDeadlineSeconds: 0.15 // 150ms budget
+            executionDeadlineSeconds: 0.15,
+            now: { clock.now }
         )
 
         let outcome = await executor.execute(AIToolCall(id: "c", name: "run_tab_statements", args: ["which": "all"]))
@@ -920,7 +1284,7 @@ struct QueryToolExecutorTests {
         let obj = decode(outcome)
         #expect(obj["stopped_early"] as? Bool == true)
         let stmts = obj["statements"] as? [[String: Any]] ?? []
-        #expect(stmts.count == 2)
+        try #require(stmts.count == 2)
         #expect(stmts[0]["sql"] as? String == "SELECT 1")
         #expect(stmts[1]["sql"] as? String == "SELECT 2")
         #expect((stmts[1]["error"] as? String)?.contains("timed out") == true)
@@ -928,10 +1292,12 @@ struct QueryToolExecutorTests {
 
     @Test func explainQueryReturnsPlanTree() async throws {
         let session = try await makeSession()
+        let router = PlanRouter()
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: ScriptedGate(true),
             onPropose: { _, _ in },
-            activeTabStatements: { mode in mode == "cursor" ? ["SELECT id, name FROM t WHERE id = 1"] : [] }
+            activeTabStatements: { mode in mode == "cursor" ? ["SELECT id, name FROM t WHERE id = 1"] : [] },
+            planRouter: { router }
         )
 
         let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: [:]))
@@ -943,9 +1309,16 @@ struct QueryToolExecutorTests {
         #expect((plan?.isEmpty ?? true) == false)
     }
 
-    @Test func explainQueryAlwaysAsksAndHonorsDenial() async throws {
-        let session = try await makeSession()
-        let gate = ScriptedGate(false)
+    /// The SQLite connection runs the plan when asked; the capability the
+    /// session reports is what must stop it, before the approval card.
+    @Test func explainQueryFailsWithoutExplainCapability() async throws {
+        let sqlite = try await makeSession()
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: sqlite.config,
+            connection: sqlite.connection, capabilities: Capabilities(explain: false), dialect: sqlite.dialect,
+            driverDisplayName: sqlite.driverDisplayName, tunnel: nil, recordHistory: false
+        )
+        let gate = ScriptedGate(true)
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: gate,
             onPropose: { _, _ in },
@@ -954,8 +1327,25 @@ struct QueryToolExecutorTests {
 
         let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: [:]))
 
-        // Even a plain SELECT is asked (EXPLAIN ANALYZE can run writes), and a
-        // denial stops it.
+        #expect(outcome.status == "error")
+        #expect(outcome.resultJSON?.contains("EXPLAIN is not available for this connection") == true)
+        #expect(gate.asked.isEmpty)
+    }
+
+    @Test func explainQueryAlwaysAsksAndHonorsDenial() async throws {
+        let session = try await makeSession()
+        let gate = ScriptedGate(false)
+        let router = PlanRouter()
+        let executor = QueryToolExecutor(
+            session: session, catalog: SchemaCatalog(session: session), gate: gate,
+            onPropose: { _, _ in },
+            activeTabStatements: { _ in ["SELECT id FROM t"] },
+            planRouter: { router }
+        )
+
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: [:]))
+
+        // Even the plan of a plain SELECT is asked for, and a denial stops it.
         #expect(outcome.status == "denied")
         #expect(gate.asked.count == 1)
     }
@@ -975,6 +1365,31 @@ struct QueryToolExecutorTests {
 
         #expect(outcome.status == "denied")
         #expect(gate.asked.isEmpty)
+    }
+
+    /// On production the explain's card is its one confirmation too: the
+    /// plan of a write runs after the card, and the installed prompter is
+    /// never asked.
+    @Test func explainQueryOnProductionIsConfirmedOnTheCardAlone() async throws {
+        let session = try await makeSession(isProduction: true)
+        let gate = ScriptedGate(true)
+        let router = PlanRouter()
+        let executor = QueryToolExecutor(
+            session: session, catalog: SchemaCatalog(session: session), gate: gate,
+            onPropose: { _, _ in },
+            activeTabStatements: { _ in ["DELETE FROM t WHERE id = 1"] },
+            planRouter: { router }
+        )
+        let installed = CountsPromptsFor(sessionID: session.id)
+        let previousPrompter = QueryService.writePrompter
+        QueryService.writePrompter = installed
+        defer { QueryService.writePrompter = previousPrompter }
+
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: ["analyze": "true"]))
+
+        #expect(outcome.status == "ok")
+        #expect(gate.asked.map(\.danger) == [.confirm(.writeOnProduction)])
+        #expect(installed.count == 0)
     }
 
     @Test func drainSampleTimesOutPromptlyEvenWhenQueryIgnoresCancellation() async throws {
@@ -1018,7 +1433,7 @@ struct QueryToolExecutorTests {
         let executor = QueryToolExecutor(
             gate: ScriptedGate(true),
             onPropose: { _, _ in },
-            executeStatement: { _, _, _ in
+            executeStatement: { _, _, _, _ in
                 signal.signalStarted()
                 // Simulates a stuck thread/socket that completely ignores cancellation
                 await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -1172,22 +1587,26 @@ struct QueryToolExecutorTests {
 
     @Test func explainQueryStopsWhenExecutionDeadlineExpires() async throws {
         let session = try await makeSession()
-        final class DelayedApprovalGate: AIApprovalGate {
-            let delayNanos: UInt64
-            init(delayNanos: UInt64) { self.delayNanos = delayNanos }
+        final class SlowApprovalGate: AIApprovalGate {
+            let clock: TestClock
+            init(clock: TestClock) { self.clock = clock }
             func approve(sql: String, danger: DangerLevel, autoApprovable: Bool) async -> Bool { true }
             func approve(sql: String, danger: DangerLevel, autoApprovable: Bool, timeoutSeconds: TimeInterval) async -> Bool {
-                try? await Task.sleep(nanoseconds: delayNanos)
+                clock.advance(by: 0.15)
                 return true
             }
         }
+        let clock = TestClock()
+        let router = PlanRouter()
         let executor = QueryToolExecutor(
             session: session,
             catalog: SchemaCatalog(session: session),
-            gate: DelayedApprovalGate(delayNanos: 150_000_000),
+            gate: SlowApprovalGate(clock: clock),
             onPropose: { _, _ in },
             activeTabStatements: { _ in ["SELECT id FROM t"] },
-            executionDeadlineSeconds: 0.08
+            planRouter: { router },
+            executionDeadlineSeconds: 0.08,
+            now: { clock.now }
         )
 
         let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: [:]))
@@ -1198,12 +1617,14 @@ struct QueryToolExecutorTests {
 
     @Test func explainQueryTimesOutWhenExecutionExceedsRemainingBudget() async throws {
         let session = try await makeSession()
+        let router = PlanRouter()
         let executor = QueryToolExecutor(
             session: session,
             catalog: SchemaCatalog(session: session),
             gate: ScriptedGate(true),
             onPropose: { _, _ in },
             activeTabStatements: { _ in ["SELECT id FROM t"] },
+            planRouter: { router },
             queryTimeoutSeconds: 0
         )
 
@@ -1226,6 +1647,30 @@ struct QueryToolExecutorTests {
         // run_tab_statements exposes the which enum so the model picks a mode.
         let rts = executor.toolSpecs.first { $0.name == "run_tab_statements" }
         #expect(rts?.parametersJSON.contains("cursor") == true)
+    }
+
+    /// Both the SQL and the document tool lists describe `open_mermaid_tab`
+    /// and its `diagram` parameter with the gateway's Mermaid rule: the
+    /// version the app draws with and the seven diagram types it is told to
+    /// use, so a model that reads only the tool list writes diagrams the app
+    /// draws.
+    @Test func openMermaidTabCarriesTheMermaidGuidance() async throws {
+        let session = try await makeSession()
+        let sql = makeExecutor(session: session, gate: ScriptedGate(false))
+        let document = QueryToolExecutor(gate: ScriptedGate(false), onPropose: { _, _ in })
+        let guidance = QueryToolExecutor.mermaidGuidance
+        #expect(guidance.contains("Mermaid 11."))
+        #expect(guidance.contains("`erDiagram`, `flowchart`, `sequenceDiagram`, `classDiagram`, `stateDiagram-v2`, `gantt`, `pie`."))
+        for executor in [sql, document] {
+            let spec = try #require(executor.toolSpecs.first { $0.name == "open_mermaid_tab" })
+            #expect(spec.description.hasSuffix(guidance))
+            let schema = try #require(
+                try JSONSerialization.jsonObject(with: Data(spec.parametersJSON.utf8)) as? [String: Any]
+            )
+            let properties = try #require(schema["properties"] as? [String: [String: Any]])
+            #expect((properties["diagram"]?["description"] as? String)?.hasSuffix(guidance) == true)
+            #expect(schema["required"] as? [String] == ["diagram"])
+        }
     }
 
     /// Reported live: the model had no tool that opened a `.mermaidDiagram`
@@ -1429,6 +1874,8 @@ struct QueryToolExecutorTests {
         /// false hides the tab entirely (readActiveTab returns nil) — the
         /// "no open tab" shape run_sql's ad-hoc path handles.
         var hasActiveTab = true
+        /// What the model gets instead of `text`.
+        var textForModel: String?
 
         init(tabID: String, tabTitle: String, text: String = "") {
             self.tabID = tabID
@@ -1439,14 +1886,15 @@ struct QueryToolExecutorTests {
         func snapshot() -> ActiveTabSnapshot? {
             guard hasActiveTab else { return nil }
             return ActiveTabSnapshot(
-                tabID: tabID, tabTitle: tabTitle, text: text,
+                tabID: tabID, tabTitle: tabTitle, text: textForModel ?? text,
                 cursorLocation: 0, selectedRange: NSRange(location: 0, length: 0)
             )
         }
     }
 
     private func makeArtifactExecutor(
-        session: Session, gate: ScriptedGate, store: BerryStore, profileID: UUID, host: FakeTabHost
+        session: Session, gate: ScriptedGate, store: BerryStore, profileID: UUID, host: FakeTabHost,
+        withoutValues: @escaping (String) -> String? = { _ in nil }
     ) -> QueryToolExecutor {
         QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: gate,
@@ -1459,6 +1907,7 @@ struct QueryToolExecutorTests {
             store: store, profileID: profileID,
             resolveArtifactID: { tabID in tabID == host.tabID ? host.artifactID : nil },
             linkArtifact: { tabID, artifactID in if tabID == host.tabID { host.artifactID = artifactID } },
+            withoutValues: withoutValues,
             readOnlyRoute: sqliteReadOnlyRoute()
         )
     }
@@ -1488,6 +1937,32 @@ struct QueryToolExecutorTests {
         #expect(version.payload == "SELECT 1")
     }
 
+    /// The model can get less than the tab has. The user opens the version.
+    @Test(arguments: ["create_debug_tab", "propose_sql"])
+    func anArtifactKeepsWhatWasWrittenNotWhatTheModelReads(tool: String) async throws {
+        let store = try BerryStore(path: ":memory:"), host = FakeTabHost(tabID: "editor:tab-1", tabTitle: "One")
+        host.textForModel = "SELECT 'VALUE_1'"
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(false), store: store, profileID: UUID(), host: host
+        )
+        _ = await executor.execute(AIToolCall(id: "c", name: tool, args: ["sql": "SELECT 1"]))
+        let artifactID = try #require(host.artifactID)
+        #expect(try store.artifactVersions(artifactID: artifactID).map(\.payload) == ["SELECT 1"])
+    }
+
+    /// The title is kept back from the model alone: the user finds the
+    /// artifact by it.
+    @Test func anArtifactKeepsTheTitleThatTheModelDoesNotGet() async throws {
+        let store = try BerryStore(path: ":memory:"), host = FakeTabHost(tabID: "editor:tab-1", tabTitle: "Orders of zqann")
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(false), store: store, profileID: UUID(), host: host, withoutValues: { _ in "" }
+        )
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "propose_sql", args: ["sql": "SELECT 1"]))
+        #expect(decode(outcome)["tab_title"] as? String == "(kept back)")
+        let artifactID = try #require(host.artifactID)
+        #expect(try store.artifact(id: artifactID)?.title == "Orders of zqann")
+    }
+
     @Test func runningSQLOnALinkedTabAppendsAVersionInsteadOfANewArtifact() async throws {
         let session = try await makeSession()
         let store = try BerryStore(path: ":memory:")
@@ -1510,6 +1985,31 @@ struct QueryToolExecutorTests {
         #expect(second["artifact_version"] as? Int == 2)
         let artifactID = try #require(UUID(uuidString: artifactIDString))
         #expect(try store.artifactVersions(artifactID: artifactID).count == 2)
+    }
+
+    /// A restored tab can still be linked to an artifact a newer build wrote.
+    /// The run goes ahead, and that artifact gets no version from this build.
+    @Test func runningSQLOnATabLinkedToAnUnknownKindLeavesTheArtifactAlone() async throws {
+        let session = try await makeSession()
+        let store = try BerryStore(path: ":memory:")
+        let profileID = UUID()
+        let artifact = Artifact(profileID: profileID, kind: .unknown("notebook"), title: "Newer")
+        try store.saveArtifact(artifact)
+        try store.appendArtifactVersion(artifactID: artifact.id, payload: "{}")
+        let host = FakeTabHost(tabID: "editor:tab-3", tabTitle: "Newer", text: "SELECT 1")
+        host.artifactID = artifact.id
+        let executor = makeArtifactExecutor(
+            session: session, gate: ScriptedGate(false), store: store, profileID: profileID, host: host
+        )
+
+        let outcome = decode(await executor.execute(
+            AIToolCall(id: "c", name: "run_sql", args: ["sql": "SELECT 1 AS one"])
+        ))
+
+        #expect(outcome["columns"] as? [String] == ["one"])
+        #expect(outcome["artifact_id"] == nil)
+        #expect(try store.artifactVersions(artifactID: artifact.id).map(\.payload) == ["{}"])
+        #expect(host.artifactID == artifact.id)
     }
 
     @Test func runSQLWithNoActiveTabGroupsRepeatedAdHocRunsIntoOneArtifact() async throws {
@@ -1583,6 +2083,24 @@ struct QueryToolExecutorTests {
         let obj = decode(outcome)
         #expect(obj["version_number"] as? Int == 1)
         #expect(obj["payload"] as? String == "SELECT 1")
+    }
+
+    /// Where the model gets a tab without its values, a version of it has none
+    /// either, nor does the result, which repeats the statements.
+    @Test(arguments: ["get_artifact", "get_artifact_overview", "read_artifact_chunk"])
+    func aSavedVersionIsReadWithoutItsValues(tool: String) async throws {
+        let store = try BerryStore(path: ":memory:"), artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "Orders of zqann")
+        try store.saveArtifact(artifact)
+        try store.appendArtifactVersion(
+            artifactID: artifact.id, payload: "SELECT 'zqann'", resultSnapshotJSON: #"{"statements":[{"sql":"SELECT 'zqann'"}]}"#
+        )
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(false), store: store, profileID: artifact.profileID,
+            host: FakeTabHost(tabID: "editor:unused", tabTitle: "One"), withoutValues: { $0.replacingOccurrences(of: "zqann", with: "VALUE_1") }
+        )
+        let outcome = await executor.execute(AIToolCall(id: "c", name: tool, args: ["artifact_id": artifact.id.uuidString, "chunk_index": "0"]))
+        #expect(!"\(outcome)".contains("zqann"))
+        #expect(tool != "get_artifact" || decode(outcome)["payload"] as? String == "SELECT 'VALUE_1'")
     }
 
     @Test func getArtifactOverviewReportsSingleChunkForAFlatResult() async throws {

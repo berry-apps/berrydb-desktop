@@ -32,7 +32,7 @@ public struct Capabilities: Sendable {
     public let keyValueBrowser: Bool
  /// Whether this driver can list/create/edit database users
  /// Gate is two-part, same shape as `processList`:
-    /// `capabilities.userManagement && dialect.listUsersSQL() != nil`.
+    /// `capabilities.userManagement && dialect is any AccountReading`.
     public let userManagement: Bool
 
     public init(

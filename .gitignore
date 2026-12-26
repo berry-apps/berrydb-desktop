@@ -1,4 +1,5 @@
 .build/
+.build-app-store/
 .swiftpm/
 DerivedData/
 *.xcworkspace
@@ -17,6 +18,16 @@ deploy/*.zip
 # Generated from deploy/icon-1024.png by make_app.sh — keep the PNG source tracked.
 deploy/AppIcon.icns
 *.p12
+
+# Build tools for the website's stylesheet (webapp/deploy/package.json)
+webapp/deploy/node_modules/
+# GSAP is not open source and is not redistributed in this repository;
+# build-assets.mjs copies it from the pinned npm package.
+webapp/public/vendor/gsap/
+# Written by webapp/deploy/deploy.sh on every deploy, from the version it
+# publishes; a committed copy only goes out of date.
+webapp/version.json
+webapp/public/version.json
 
 # Python venv + bytecode cache for the release uploader (deploy/README.md)
 deploy/.venv/
@@ -41,3 +52,4 @@ image.png
 test_processed.png
 reentrancy_trace.log
 !deploy/.env.example
+.build-pg-tools/

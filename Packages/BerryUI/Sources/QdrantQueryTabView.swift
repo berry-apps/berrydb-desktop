@@ -3,21 +3,18 @@ import SwiftUI
 
 /// One Qdrant query tab: a hybrid Form/JSON editor on top, the
 /// result grid below — the vector sibling of `MongoShellTabView`. Reads stream
-/// into the grid; writes (upsert/delete points) go through `onApplyWrite` so the
+/// into the grid; writes (upsert/delete points) go through `onApplyWrites` so the
 /// danger-gate/confirm is never bypassed.
 struct QdrantQueryTabView: View {
     @Bindable var state: QdrantQueryTabState
     let session: DataSourceSession?
-    let isProduction: Bool
     let collections: [String]
-    let onApplyWrite: (DataSourceChangeSet) async -> DataSourceWriteOutcome
+    let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
     var onSave: (() -> Void)? = nil
-    /// Same reasoning as MongoShellTabView.onFocus: without this,
-    /// focusedGroupID never follows a Qdrant tab into a split pane.
-    var onFocus: (() -> Void)?
+    var onFindSimilar: ((PointID, VectorField, String) -> Void)? = nil
 
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -25,11 +22,25 @@ struct QdrantQueryTabView: View {
             Divider()
             VSplitView {
                 editor
-                    .frame(minHeight: 140, maxHeight: .infinity)
+                    .frame(minHeight: 80, maxHeight: .infinity)
                 resultsPane
-                    .frame(minHeight: 100, maxHeight: .infinity)
+                    .frame(minHeight: 80, maxHeight: .infinity)
             }
         }
+        .task(id: VectorsNeeded(collection: state.editedCollection, session: session?.id)) { await readVectors() }
+    }
+
+    private struct VectorsNeeded: Equatable {
+        let collection: String
+        let session: UUID?
+    }
+
+    /// Runs again while the name of the collection is typed, so it waits
+    /// until the user pauses.
+    private func readVectors() async {
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        guard !Task.isCancelled else { return }
+        await state.readVectorFields(on: session)
     }
 
     // MARK: - Toolbar
@@ -38,7 +49,6 @@ struct QdrantQueryTabView: View {
         QueryTabToolbar(
             canRun: session != nil && !state.isRunning,
             isRunning: state.isRunning,
-            isProduction: isProduction,
             onRun: run,
             onStop: { state.cancel() },
             leading: {
@@ -48,7 +58,7 @@ struct QdrantQueryTabView: View {
                     }
                     .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
                     .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-                    .help(L("Save query"))
+                    .iconName(L("Save query"))
                 }
             },
             trailing: {
@@ -82,21 +92,37 @@ struct QdrantQueryTabView: View {
             VStack(alignment: .leading, spacing: 10) {
                 labeled(L("Collection")) {
                     if collections.isEmpty {
-                        TextField(L("Collection name"), text: $state.collection)
+                        TextField(L("Collection name"), text: collection)
                             .textFieldStyle(.roundedBorder)
                     } else {
-                        Picker("", selection: $state.collection) {
+                        Picker("", selection: collection) {
                             Text(L("Select a collection")).tag("")
                             ForEach(collections, id: \.self) { Text($0).tag($0) }
                         }
                         .labelsHidden()
                     }
                 }
-                labeled(L("Vector")) {
-                    TextField(L("[0.1, 0.2, …] — empty browses all points"), text: $state.vectorText, axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .lineLimit(1...4)
-                        .font(.system(.callout, design: .monospaced))
+                if !state.vectorFields.isEmpty || state.vectorName != nil {
+                    labeled(L("Vector to search by")) { vectorPicker }
+                }
+                labeled(L("Compare with")) {
+                    Picker(L("Compare with"), selection: $state.comparesWithPoint) {
+                        Text(L("A vector")).tag(false)
+                        Text(L("A point")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    if state.comparesWithPoint {
+                        TextField(L("Id of the point: a whole number or a UUID"), text: $state.pointText)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.callout, design: .monospaced))
+                    } else {
+                        TextField(vectorHint, text: $state.vectorText, axis: .vertical)
+                            .textFieldStyle(.roundedBorder)
+                            .lineLimit(1...4)
+                            .font(.system(.callout, design: .monospaced))
+                    }
                 }
                 HStack(spacing: 16) {
                     labeled(L("Top K")) {
@@ -104,7 +130,7 @@ struct QdrantQueryTabView: View {
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 80)
                     }
-                    labeled(L("Score ≥")) {
+                    labeled(isNearestSmallest ? L("Distance ≤") : L("Score ≥")) {
                         TextField(L("optional"), text: $state.scoreThresholdText)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 100)
@@ -112,33 +138,66 @@ struct QdrantQueryTabView: View {
                     Spacer()
                 }
                 labeled(L("Payload filter")) {
-                    TextField(L("{ \"lang\": \"vi\" } — optional"), text: $state.payloadFilterText, axis: .vertical)
+                    TextField(filterHint, text: $state.payloadFilterText, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(1...5)
                         .font(.system(.callout, design: .monospaced))
                 }
+                Toggle(L("Load the vectors of the points"), isOn: $state.loadsVectors)
+                    .toggleStyle(.checkbox)
                 Text(L("Switch to JSON for upsert/delete (write) queries."))
                     .font(.caption2).foregroundStyle(.secondary)
             }
             .padding(12)
         }
-        // Form mode has no NSTextView to hook a first-responder callback on
-        // (unlike jsonEditor/MongoShellTextView) — notice a tap anywhere in
-        // the form without stealing it from the TextFields/Picker underneath.
-        .simultaneousGesture(TapGesture().onEnded { onFocus?() })
+    }
+
+    private var collection: Binding<String> {
+        Binding(get: { state.collection }, set: { state.choose(collection: $0) })
+    }
+
+    private var vectorPicker: some View {
+        Picker(L("Vector to search by"), selection: $state.vectorName) {
+            if state.vectorField == nil {
+                Text(state.vectorName ?? L("Select a vector")).tag(state.vectorName)
+            }
+            ForEach(state.vectorFields, id: \.self) { field in
+                Text(field.summary).tag(field.name)
+            }
+        }
+        .labelsHidden()
+    }
+
+    private var isNearestSmallest: Bool { state.vectorField?.isNearestSmallest == true }
+
+    private var vectorHint: String {
+        let example = switch state.vectorField?.kind {
+        case .sparse?: "{\"indices\": [1, 5], \"values\": [0.3, 0.8]}"
+        case .multi?: "[[0.1, 0.2], [0.3, 0.4]]"
+        case .dense?, nil: "[0.1, 0.2, …]"
+        }
+        return L("\(example) — empty browses all points")
+    }
+
+    /// The form that Qdrant takes
+    /// (https://qdrant.tech/documentation/concepts/filtering/).
+    private var filterHint: String {
+        let example = "{\"must\": [{\"key\": \"lang\", \"match\": {\"value\": \"vi\"}}]}"
+        return L("\(example) — optional")
     }
 
     private var jsonEditor: some View {
         MongoShellTextView(
             text: $state.rawJSON,
+            documentID: state.id,
             onCursorMove: { _ in },
             onRun: run,
             completionItems: { text, cursor in
-                QdrantCompletionProvider.suggestions(text: text, utf16Cursor: cursor, collections: collections)
+                QdrantCompletionProvider.suggestions(text: text, utf16Cursor: cursor, collections: collections, vectors: state.vectorFields)
             },
-            onFocus: onFocus,
             pendingFocus: state.pendingFocus,
-            onDidFocus: { state.pendingFocus = false }
+            onDidFocus: { state.pendingFocus = false },
+            pendingEdit: $state.pendingEdit
         )
     }
 
@@ -153,21 +212,49 @@ struct QdrantQueryTabView: View {
 
     @ViewBuilder
     private var resultsPane: some View {
-        if let error = state.lastError {
-            QueryErrorView(message: error)
-        } else if case .failed(let message) = state.buffer.state {
-            QueryErrorView(message: message)
+        if let failure = state.failure {
+            QueryErrorView(failure: failure, query: session?.failedQuery(
+                id: state.runID, in: state, statement: state.ranText, failure: failure,
+                collections: collections
+            ))
         } else {
             VStack(spacing: 0) {
-                DocumentGridView(buffer: state.buffer)
+                points
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                DataSourceStatusBar(buffer: state.buffer, showsProductionBadge: isProduction)
+                DataSourceStatusBar(buffer: state.buffer, writeError: state.copyError, isRunning: state.isRunning)
             }
         }
     }
 
+    private var points: DocumentGridView {
+        var grid = DocumentGridView(buffer: state.buffer)
+        grid.showsPoints = true
+        guard let session, let onFindSimilar, !state.resultFields.isEmpty else { return grid }
+        let collection = state.resultCollection
+        grid.points = PointGrid(
+            fields: state.resultFields,
+            onFindSimilar: { id, field in onFindSimilar(id, field, collection) },
+            onCopyVector: { document, field in Task { await state.copyVector(field, of: document, on: session) } },
+            loadingControl: state.mode == .json ? "with_vector" : L("Load the vectors of the points")
+        )
+        return grid
+    }
+
     private func run() {
         guard let session else { return }
-        state.run(session: session, applyWrite: onApplyWrite, onComplete: onRefreshSchema)
+        state.run(session: session, applyWrites: onApplyWrites, onComplete: onRefreshSchema)
+    }
+}
+
+extension VectorField {
+    /// E.g. "title · dense · 768 · Cosine".
+    var summary: String {
+        let kindName = switch kind {
+        case .dense: L("dense")
+        case .sparse: L("sparse")
+        case .multi: L("several lists")
+        }
+        let parts: [String?] = [name ?? L("no name"), kindName, size.map { String($0) }, distance, datatype]
+        return parts.compactMap { $0 }.joined(separator: " · ")
     }
 }

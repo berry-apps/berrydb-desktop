@@ -29,6 +29,7 @@ public struct ElasticsearchDriver: DataSourceDriver {
  // on the first query — same "Test connection" expectation as
         // the other drivers.
         guard await connection.ping() else {
+            await connection.close()
             let host = config.host ?? "?"
             let port = config.port.map(String.init) ?? "?"
             throw DataSourceError.connectionFailed("Could not reach Elasticsearch at \(host):\(port)")

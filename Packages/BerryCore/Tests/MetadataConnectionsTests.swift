@@ -211,6 +211,29 @@ struct MetadataConnectionsTests {
         #expect(await script.connects == 2)
     }
 
+    /// The next read must neither get the connection that was given up nor
+    /// wait until it is closed.
+    @Test func anAbandonedConnectionIsForgottenBeforeItIsClosed() async throws {
+        let gate = Gate()
+        let script = Script(gate: gate)
+        let session = await Self.session(driver: .mysql, script: script)
+        let pool = Self.pool()
+        defer { Task { await pool.closeAll() } }
+
+        let givenUp = Task { try await pool.connection(for: session) }
+        await gate.waitUntilReached()
+        await pool.abandon(sessionID: session.id)
+        #expect(await pool.cachedSessionCount == 0)
+        #expect(await script.closes == 0)
+
+        await gate.open()
+        await #expect(throws: CancellationError.self) { _ = try await givenUp.value }
+        await Self.waitUntil { await script.closes == 1 }
+        _ = try await pool.connection(for: session)
+        #expect(await script.connects == 2)
+        #expect(await script.closes == 1)
+    }
+
     @Test func mysqlFallsBackToMariaDBsTimeoutWhenTheFirstStatementIsRejected() async throws {
         let script = Script(rejecting: [Self.maxExecutionTime])
         let session = await Self.session(driver: .mysql, script: script)
@@ -294,6 +317,26 @@ struct MetadataConnectionsTests {
         let connection = try await pool.connection(for: session)
 
         #expect(await script.executed.isEmpty)
+        #expect(await pool.timeoutApplied(sessionID: session.id) == false)
+        for try await _ in connection.execute("SELECT 1") {}
+        #expect(await script.closes == 0)
+    }
+
+    /// The setting bounds the wait for a lock and not how long a statement
+    /// runs, so the connection does not count as one with a timeout. A
+    /// server that refuses it keeps its connection.
+    @Test(arguments: [false, true])
+    func sqlServerCatalogReadsBoundTheirLockWait(refused: Bool) async throws {
+        let setting = "SET LOCK_TIMEOUT 15000"
+        let script = Script(rejecting: refused ? [setting] : [])
+        let session = await Self.session(driver: .sqlserver, script: script)
+        let pool = Self.pool()
+        defer { Task { await pool.closeAll() } }
+
+        let connection = try await pool.connection(for: session)
+        _ = try await pool.connection(for: session)
+
+        #expect(await script.executed == [setting])
         #expect(await pool.timeoutApplied(sessionID: session.id) == false)
         for try await _ in connection.execute("SELECT 1") {}
         #expect(await script.closes == 0)

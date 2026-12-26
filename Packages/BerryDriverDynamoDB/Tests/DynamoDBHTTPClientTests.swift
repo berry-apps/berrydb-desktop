@@ -14,7 +14,7 @@ struct DynamoDBHTTPClientTests {
             driver: .dynamodb, name: "test", host: host, port: port, tlsMode: .disable,
             awsAccessKeyID: "fakeAccessKeyId", awsSecretAccessKey: "fakeSecretAccessKey", awsRegion: "us-east-1"
         )
-        return try DynamoDBHTTPClient(config: config, session: session)
+        return try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: session))
     }
 
     // MARK: Request shape
@@ -31,7 +31,7 @@ struct DynamoDBHTTPClientTests {
             return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["Items": []]))
         }
         let page = try await client.executeStatement(
-            #"SELECT * FROM "Music""#, nextToken: nil, limit: nil
+            #"SELECT * FROM "Music""#, nextToken: nil, limit: nil, effect: .reads
         )
         #expect(page.items.isEmpty)
         #expect(page.nextToken == nil)
@@ -45,7 +45,7 @@ struct DynamoDBHTTPClientTests {
             #expect(json["Limit"] as? Int == 500)
             return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["Items": []]))
         }
-        _ = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: "page-2-token", limit: 500)
+        _ = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: "page-2-token", limit: 500, effect: .reads)
     }
 
     @Test func executeStatementParsesItemsAndNextToken() async throws {
@@ -57,7 +57,7 @@ struct DynamoDBHTTPClientTests {
             ]
             return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(body))
         }
-        let page = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: nil, limit: nil)
+        let page = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: nil, limit: nil, effect: .reads)
         #expect(page.items.count == 1)
         #expect(page.nextToken == "abc123")
     }
@@ -107,9 +107,9 @@ struct DynamoDBHTTPClientTests {
             return (dynamoStubResponse(request.url!, status: 400), dynamoStubJSON(body))
         }
         do {
-            _ = try await client.executeStatement("SELECT * FROM \"Ghost\"", nextToken: nil, limit: nil)
+            _ = try await client.executeStatement("SELECT * FROM \"Ghost\"", nextToken: nil, limit: nil, effect: .reads)
             Issue.record("expected throw")
-        } catch let DriverError.queryFailed(message, code) {
+        } catch let DriverError.queryFailed(message, code, _) {
             #expect(message.contains("ResourceNotFoundException"))
             #expect(message.contains("non-existent table"))
             #expect(code == 400)
@@ -158,15 +158,81 @@ struct DynamoDBHTTPClientTests {
             driver: .dynamodb, name: "test",
             awsAccessKeyID: "AKIDEXAMPLE", awsSecretAccessKey: "secret", awsRegion: "eu-west-1"
         )
-        let client = try DynamoDBHTTPClient(config: config, session: URLSession(configuration: .ephemeral))
+        let client = try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
         #expect(client.baseURL.absoluteString == "https://dynamodb.eu-west-1.amazonaws.com")
     }
 
     @Test func missingCredentialsThrowsConnectionFailed() {
         let config = ConnectionConfig(driver: .dynamodb, name: "test", host: "127.0.0.1", port: 8000)
         #expect(throws: DriverError.self) {
-            _ = try DynamoDBHTTPClient(config: config, session: URLSession(configuration: .ephemeral))
+            _ = try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
         }
+    }
+
+    // MARK: Host header through an SSH tunnel
+
+    /// Sends one ListTables through a config swapped to a tunnel and returns
+    /// the request the stub saw. The dialed host is unique per call because
+    /// the stub routes by URL host and tests run in parallel.
+    private func tunneledRequest(
+        profileHost: String, profilePort: Int?, tlsMode: TLSMode
+    ) async throws -> URLRequest {
+        let dialed = "tunnel-\(UUID().uuidString)".lowercased()
+        let profile = ConnectionConfig(
+            driver: .dynamodb, name: "test", host: profileHost, port: profilePort, tlsMode: tlsMode,
+            awsAccessKeyID: "fakeAccessKeyId", awsSecretAccessKey: "fakeSecretAccessKey", awsRegion: "us-east-1"
+        )
+        let session = DynamoDBStubURLProtocol.session(host: dialed) { request, _ in
+            (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["TableNames": []]))
+        }
+        let client = try DynamoDBHTTPClient(
+            config: profile.replacingEndpoint(host: dialed, port: 6000),
+            session: HTTPDriverSession(session: session)
+        )
+        _ = try await client.listTables()
+        return try #require(DynamoDBStubURLProtocol.requests(for: dialed).first)
+    }
+
+    @Test func tunneledRequestDialsTheTunnelButSignsAndSendsTheProfileHost() async throws {
+        let request = try await tunneledRequest(profileHost: "db.example.test", profilePort: 8000, tlsMode: .disable)
+        #expect(request.url?.port == 6000)
+        #expect(request.url?.host?.hasPrefix("tunnel-") == true)
+        #expect(request.value(forHTTPHeaderField: "Host") == "db.example.test:8000")
+        let authorization = try #require(request.value(forHTTPHeaderField: "Authorization"))
+        #expect(authorization.contains("SignedHeaders=content-type;host;"))
+    }
+
+    @Test func tunneledHostLeavesOutTheDefaultPortOfTheScheme() async throws {
+        let https = try await tunneledRequest(profileHost: "DB.Example.Test", profilePort: 443, tlsMode: .require)
+        #expect(https.value(forHTTPHeaderField: "Host") == "db.example.test")
+        let http = try await tunneledRequest(profileHost: "db.example.test", profilePort: 80, tlsMode: .disable)
+        #expect(http.value(forHTTPHeaderField: "Host") == "db.example.test")
+        let httpOn443 = try await tunneledRequest(profileHost: "db.example.test", profilePort: 443, tlsMode: .disable)
+        #expect(httpOn443.value(forHTTPHeaderField: "Host") == "db.example.test:443")
+    }
+
+    @Test func tunneledHostWithoutAProfilePortUsesThePortTheTunnelForwardsTo() async throws {
+        let https = try await tunneledRequest(profileHost: "db.example.test", profilePort: nil, tlsMode: .require)
+        #expect(https.value(forHTTPHeaderField: "Host") == "db.example.test")
+        let http = try await tunneledRequest(profileHost: "db.example.test", profilePort: nil, tlsMode: .disable)
+        #expect(http.value(forHTTPHeaderField: "Host") == "db.example.test:443")
+    }
+
+    @Test func tunneledIPv6HostIsBracketed() async throws {
+        let request = try await tunneledRequest(profileHost: "fd00::5", profilePort: 8000, tlsMode: .disable)
+        #expect(request.value(forHTTPHeaderField: "Host") == "[fd00::5]:8000")
+        let bracketed = try await tunneledRequest(profileHost: "[fd00::5]", profilePort: 8000, tlsMode: .disable)
+        #expect(bracketed.value(forHTTPHeaderField: "Host") == "[fd00::5]:8000")
+    }
+
+    @Test func directRequestSetsNoExplicitHostHeader() async throws {
+        let host = "dynamo-\(UUID().uuidString)".lowercased()
+        let client = try makeClient(host: host) { request, _ in
+            (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["TableNames": []]))
+        }
+        _ = try await client.listTables()
+        let request = try #require(DynamoDBStubURLProtocol.requests(for: host).first)
+        #expect(request.value(forHTTPHeaderField: "Host") == nil)
     }
 
     // MARK: ping
@@ -208,10 +274,34 @@ struct DynamoDBHTTPClientTests {
         #expect((second.items.first?["Artist"] as? [String: Any])?["S"] as? String == "Band2")
         let sent = bodies.wrappedValue
         #expect(sent.count == 2)
-        #expect(NSDictionary(dictionary: sent[0]).isEqual(to: ["TableName": "Music", "Limit": 1000]))
-        #expect(NSDictionary(dictionary: sent[1]).isEqual(to: [
-            "TableName": "Music", "Limit": 1000, "ExclusiveStartKey": ["Artist": ["S": "Band1"]],
+        #expect(NSDictionary(dictionary: sent[0]).isEqual(to: [
+            "TableName": "Music", "Limit": 1000, "ReturnConsumedCapacity": "TOTAL",
         ]))
+        #expect(NSDictionary(dictionary: sent[1]).isEqual(to: [
+            "TableName": "Music", "Limit": 1000, "ReturnConsumedCapacity": "TOTAL",
+            "ExclusiveStartKey": ["Artist": ["S": "Band1"]],
+        ]))
+    }
+
+    /// The service reports the units a request consumed only when asked:
+    /// https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_ExecuteStatement.html
+    @Test func requestsTotalConsumedCapacity() async throws {
+        let host = "dynamo-\(UUID().uuidString)".lowercased()
+        let requested = Box<[String]>([])
+        let units = Box<Any>(12.5)
+        let client = try makeClient(host: host) { request, body in
+            requested.mutate { $0.append(dynamoStubBody(body)["ReturnConsumedCapacity"] as? String ?? "") }
+            return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON([
+                "Items": [], "ConsumedCapacity": ["TableName": "T", "CapacityUnits": units.wrappedValue],
+            ]))
+        }
+        let statement = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: nil, limit: 10, effect: .reads)
+        // A whole number arrives in the JSON without a fraction.
+        units.mutate { $0 = 3 }
+        let scan = try await client.scan(table: "T", limit: 10, after: nil)
+        #expect(requested.wrappedValue == ["TOTAL", "TOTAL"])
+        #expect(statement.consumedCapacity == 12.5)
+        #expect(scan.consumedCapacity == 3)
     }
 
     @Test func nativeWriteSendsTheOperationTargetAndBody() async throws {
@@ -241,13 +331,13 @@ struct DynamoDBHTTPClientTests {
             return (dynamoStubResponse(request.url!, status: 400), dynamoStubJSON(error))
         }
         let request = try NativeWriteRequest.make(
-            for: .update(table: "Music", key: ["Artist": .string("Ghost")], column: "a", value: .number("1")),
+            for: .update(table: "Music", key: ["Artist": .string("Ghost")], values: ["a": .number("1")]),
             partitionKey: nil
         )
         do {
             try await client.nativeWrite(request)
             Issue.record("expected ConditionalCheckFailedException")
-        } catch DriverError.queryFailed(let message, _) {
+        } catch DriverError.queryFailed(let message, _, _) {
             #expect(message.hasPrefix("ConditionalCheckFailedException:"))
         }
     }

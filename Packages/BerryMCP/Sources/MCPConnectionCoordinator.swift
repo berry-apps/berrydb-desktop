@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import BerryTunnel
 import Foundation
@@ -64,13 +65,7 @@ public struct MCPConnectionFactories: Sendable {
                 throw MCPConnectionCoordinatorError.wrongDriverFamily(profile.driverID)
             }
             let endpoint = try await openTunnel(profile.config)
-            let connection: any DriverConnection
-            do {
-                connection = try await driver.init().connect(endpoint.config.withApplicationName("BerryDB MCP (read-only)"))
-            } catch {
-                await endpoint.close()
-                throw error
-            }
+            let connection = try await Self.open(profile, at: endpoint, with: driver)
             let lifecycle = MCPConnectionLifecycle(
                 cancel: { connection.cancelCurrentQuery() },
                 closeConnection: { await connection.close() },
@@ -87,13 +82,7 @@ public struct MCPConnectionFactories: Sendable {
                 throw MCPConnectionCoordinatorError.wrongDriverFamily(profile.driverID)
             }
             let endpoint = try await openTunnel(profile.config)
-            let connection: any DriverConnection
-            do {
-                connection = try await driver.init().connect(endpoint.config.withApplicationName("BerryDB MCP (read-only)"))
-            } catch {
-                await endpoint.close()
-                throw error
-            }
+            let connection = try await Self.open(profile, at: endpoint, with: driver)
             let lifecycle = MCPConnectionLifecycle(
                 cancel: { connection.cancelCurrentQuery() },
                 closeConnection: { await connection.close() },
@@ -106,6 +95,25 @@ public struct MCPConnectionFactories: Sendable {
                 try? await lifecycle.close()
                 throw error
             }
+        }
+    }
+
+    /// Connects to `endpoint` and closes it when that fails. The connection
+    /// belongs to no app session, only to its profile. Inside the app that
+    /// lets the Processes view mark the relay's session as the app's own. In
+    /// the helper process nothing reads the registry, and the app knows the
+    /// session by its name.
+    private static func open(
+        _ profile: MCPConnectionProfile, at endpoint: MCPTunnelEndpoint, with driver: any DatabaseDriver.Type
+    ) async throws -> any DriverConnection {
+        do {
+            return try await OwnConnection.open(
+                endpoint.config, named: OwnServerSessions.mcpApplicationName, role: .mcpRelay,
+                sessionID: nil, profileID: profile.id, driver: driver
+            )
+        } catch {
+            await endpoint.close()
+            throw error
         }
     }
 
@@ -129,27 +137,9 @@ public struct MCPConnectionFactories: Sendable {
     /// Opens an SSH tunnel when the profile has one and returns the local
     /// endpoint to connect to; otherwise returns the profile's own endpoint.
     public static func openTunnel(_ config: ConnectionConfig) async throws -> MCPTunnelEndpoint {
-        guard let ssh = config.ssh else { return MCPTunnelEndpoint(config: config) }
-        guard let host = config.host else { throw DriverError.connectionFailed("Missing host") }
-        let tunnel = try await SSHTunnel.open(ssh, targetHost: host, targetPort: config.port ?? defaultPort(config.driver))
-        return MCPTunnelEndpoint(
-            config: config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort),
-            close: { await tunnel.close() }
-        )
-    }
-
-    private static func defaultPort(_ driver: DriverID) -> Int {
-        switch driver {
-        case .postgres: 5432
-        case .mysql: 3306
-        case .redis: 6379
-        case .sqlserver: 1433
-        case .mongodb: 27017
-        case .qdrant: 6333
-        case .elasticsearch: 9200
-        case .dynamodb, .libsql: 443
-        case .sqlite: 0
-        }
+        let (endpoint, tunnel) = try await config.openingTunnel(isAttended: false)
+        guard let tunnel else { return MCPTunnelEndpoint(config: config) }
+        return MCPTunnelEndpoint(config: endpoint, close: { await tunnel.close() })
     }
 }
 

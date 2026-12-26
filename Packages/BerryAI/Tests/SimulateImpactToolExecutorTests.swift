@@ -1,4 +1,5 @@
 import BerryGraph
+import Foundation
 import Testing
 @testable import BerryAI
 
@@ -29,6 +30,38 @@ struct SimulateImpactToolExecutorTests {
         #expect(seenTable == "orders")
         #expect(outcome.resultJSON?.contains("orders") == true)
         #expect(outcome.resultJSON?.contains("\"total_call_count\":2") == true)
+    }
+
+    /// The panel says for every text whether the conversation gets values.
+    @MainActor
+    @Test(arguments: [false, true])
+    func aStatementComesWithoutItsValuesWhereTheModelGetsNone(isMasked: Bool) async {
+        let report = realReport(table: "orders", workload: ["SELECT 'zqann' FROM orders", "SELECT 'zqann', 2 FROM orders"])
+        let executor = SimulateImpactToolExecutor(
+            simulateImpact: { _ in report },
+            withoutValues: { isMasked ? $0.replacingOccurrences(of: "zqann", with: "VALUE_1") : nil }
+        )
+
+        let outcome = await executor.execute(AIToolCall(id: "c1", name: "simulate_impact", args: ["table": "orders"]))
+
+        let json = outcome.resultJSON ?? ""
+        #expect(json.contains("SELECT 'VALUE_1' FROM orders") == isMasked)
+        #expect(json.contains("zqann") == !isMasked)
+        #expect(json.components(separatedBy: MaskedStatements.note).count == (isMasked ? 2 : 1), "said once")
+        #expect(json.contains("\"total_call_count\":2"))
+    }
+
+    @MainActor
+    @Test func givesNoRequestAndSaysSo() async {
+        let request = #"{"Operation": "GetItem", "TableName": "orders", "Key": {"id": {"S": "zqann"}}}"#
+        let report = realReport(table: "orders", workload: [request, request, "SELECT * FROM orders"])
+        let executor = SimulateImpactToolExecutor(simulateImpact: { _ in report })
+
+        let outcome = await executor.execute(AIToolCall(id: "c1", name: "simulate_impact", args: ["table": "orders"]))
+
+        let json = outcome.resultJSON ?? ""
+        #expect(!json.contains("zqann") && json.contains("SELECT * FROM orders"), "\(json)")
+        #expect(json.contains("\"total_call_count\":1") && json.contains(StoredRequest.note(1)), "\(json)")
     }
 
     @MainActor

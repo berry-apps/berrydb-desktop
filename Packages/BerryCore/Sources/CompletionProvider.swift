@@ -17,7 +17,7 @@ public enum CompletionProvider {
         /// Engine built-in function (NOW, COALESCE, …) — inserted with parens,
         /// never quoted (P1.4).
         case builtin(String)
-        /// DDL template snippet (crview, crfunc, crtrig) — inserted as full DDL text.
+        /// DDL template snippet (crview, crfunc, crproc, crtrig) — inserted as full DDL text.
         case snippet(label: String, template: String, detail: String)
 
         public static func table(_ name: String) -> Suggestion {
@@ -177,7 +177,8 @@ public enum CompletionProvider {
         tableDetails: [TableRef: TableDetail] = [:],
         columnsByTable: [String: [String]] = [:],
         builtins: [String] = [],
-        statements: [String] = []
+        statements: [String] = [],
+        driver: DriverID? = nil
     ) -> [Suggestion] {
         suggestions(
             script: script,
@@ -186,7 +187,8 @@ public enum CompletionProvider {
             columnsByTable: columnsByTable,
             tableDetails: tableDetails,
             builtins: builtins,
-            statements: statements
+            statements: statements,
+            driver: driver
         )
     }
 
@@ -197,9 +199,10 @@ public enum CompletionProvider {
         columnsByTable: [String: [String]] = [:],
         tableDetails: [TableRef: TableDetail] = [:],
         builtins: [String] = [],
-        statements: [String] = []
+        statements: [String] = [],
+        driver: DriverID? = nil
     ) -> [Suggestion] {
-        let statement = StatementSplitter.statement(at: utf16Cursor, in: script)
+        let statement = StatementSplitter.statementBeingTyped(at: utf16Cursor, in: script, driver: driver)
         let statementText = statement?.sql ?? script
         let prefix = currentTokenPrefix(script: script, utf16Cursor: utf16Cursor)
         let relationalObjects = objects.filter { $0.kind.isRelational }
@@ -251,23 +254,14 @@ public enum CompletionProvider {
         // Default: keywords + snippets + tables + routines + columns.
         var pool: [Suggestion] = keywords.map { .keyword($0) }
         pool += statements.map { .keyword($0) }
-        pool += [
-            .snippet(
-                label: "crview",
-                template: "CREATE OR REPLACE VIEW view_name AS\nSELECT * FROM table_name;",
-                detail: "CREATE VIEW template"
-            ),
-            .snippet(
-                label: "crfunc",
-                template: "CREATE OR REPLACE FUNCTION func_name()\nRETURNS void AS $$\nBEGIN\n    -- Function logic\nEND;\n$$ LANGUAGE plpgsql;",
-                detail: "CREATE FUNCTION template"
-            ),
-            .snippet(
-                label: "crtrig",
-                template: "CREATE TRIGGER trigger_name\nBEFORE INSERT ON table_name\nFOR EACH ROW\nEXECUTE FUNCTION trigger_function();",
-                detail: "CREATE TRIGGER template"
-            )
+        let snippets: [(label: String, kind: SchemaObjectKind)] = [
+            ("crview", .view), ("crfunc", .function), ("crproc", .procedure), ("crtrig", .trigger),
         ]
+        pool += snippets.compactMap { label, kind in
+            ObjectTemplate.sql(for: kind, driver: driver).map {
+                .snippet(label: label, template: $0, detail: "CREATE \(kind.rawValue.uppercased()) template")
+            }
+        }
         pool += relationalObjects.map { .table(name: $0.name, schema: $0.database) }
         pool += objects
             .filter { !$0.kind.isRelational }

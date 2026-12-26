@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// TLS behaviour for network drivers.
 public enum TLSMode: String, Sendable, CaseIterable, Codable {
@@ -23,6 +24,28 @@ public enum TLSMode: String, Sendable, CaseIterable, Codable {
     }
 }
 
+extension TLSMode {
+    /// The same finding through an SSH tunnel, whose local end closes the
+    /// same way when the SSH server cannot reach the database server. It
+    /// does not advise a change of the TLS mode: a host that is not
+    /// reachable is no reason to give up encryption.
+    public static var closedHandshakeThroughTunnelMessage: String {
+        String(
+            localized: "The server closed the TLS handshake. It may not offer TLS, or the SSH server could not reach it.",
+            bundle: driverKitModuleBundle
+        )
+    }
+
+    /// What a connection whose mode needs TLS says about a server that does
+    /// not speak it, for a driver that finds this out itself.
+    public static var serverWithoutTLSMessage: String {
+        String(
+            localized: "The server does not offer TLS, and this connection requires it. To connect without encryption, change the TLS mode of the connection.",
+            bundle: driverKitModuleBundle
+        )
+    }
+}
+
 /// SSH tunnel parameters. Secrets (password/passphrase) live in RAM
 /// only, same rule as the database password.
 public struct SSHConfig: Sendable {
@@ -33,6 +56,35 @@ public struct SSHConfig: Sendable {
     /// OpenSSH private key file path; when set it wins over password auth.
     public let privateKeyPath: String?
     public let keyPassphrase: String?
+    /// The servers the tunnel passes through before `host`, as OpenSSH's
+    /// `ProxyJump` does: the first is reached from this machine, each next
+    /// one through the one before it, and `host` through the last. Empty
+    /// connects to `host` directly.
+    public let jumpHosts: [SSHJumpHost]
+    /// Trust a server of the route the first time it is seen, without asking.
+    /// A changed key is asked about all the same.
+    public let acceptsNewHostKeys: Bool
+    /// A host of the person's OpenSSH configuration that this connection is
+    /// linked to. An empty `host` or `username`, a `port` of 0, no key and no
+    /// jump hosts then stand for what the file says at each sign-in; a value
+    /// that is set counts in its place.
+    public let configHost: String?
+    /// The fingerprint of a key in the person's ssh-agent, as `ssh-add -l`
+    /// prints it. When set it wins over a private key file and a password.
+    public let agentKey: String?
+    /// The socket of the agent `agentKey` is in, nil for the one of this
+    /// login.
+    public let agentSocket: String?
+    /// Files with OpenSSH certificates. The first that belongs to the key is
+    /// signed in with, and the key is not used without one.
+    public let certificatePaths: [String]
+    /// The key was found under one of the names ssh tries where nothing names
+    /// a key. A server that refuses it can ask for a password instead.
+    public let isUsualKey: Bool
+    /// "user@host:port" that `password` was saved for. Read only with a
+    /// `configHost`, whose server the file decides: the password is sent to
+    /// no other server, and to none where this is nil.
+    public let passwordServer: String?
 
     public init(
         host: String,
@@ -40,7 +92,15 @@ public struct SSHConfig: Sendable {
         username: String,
         password: String? = nil,
         privateKeyPath: String? = nil,
-        keyPassphrase: String? = nil
+        keyPassphrase: String? = nil,
+        jumpHosts: [SSHJumpHost] = [],
+        acceptsNewHostKeys: Bool = false,
+        configHost: String? = nil,
+        agentKey: String? = nil,
+        agentSocket: String? = nil,
+        certificatePaths: [String] = [],
+        isUsualKey: Bool = false,
+        passwordServer: String? = nil
     ) {
         self.host = host
         self.port = port
@@ -48,6 +108,54 @@ public struct SSHConfig: Sendable {
         self.password = password
         self.privateKeyPath = privateKeyPath
         self.keyPassphrase = keyPassphrase
+        self.jumpHosts = jumpHosts
+        self.passwordServer = passwordServer
+        self.acceptsNewHostKeys = acceptsNewHostKeys
+        self.configHost = configHost
+        self.agentKey = agentKey
+        self.agentSocket = agentSocket
+        self.certificatePaths = certificatePaths
+        self.isUsualKey = isUsualKey
+    }
+}
+
+/// One server of `SSHConfig.jumpHosts`, signed in to on its own: a private
+/// key wins over a password, as for `SSHConfig.host`.
+public struct SSHJumpHost: Sendable {
+    public let host: String
+    public let port: Int
+    public let username: String
+    public let password: String?
+    public let privateKeyPath: String?
+    public let keyPassphrase: String?
+    /// As in `SSHConfig`.
+    public let agentKey: String?
+    public let agentSocket: String?
+    public let certificatePaths: [String]
+    public let isUsualKey: Bool
+
+    public init(
+        host: String,
+        port: Int = 22,
+        username: String,
+        password: String? = nil,
+        privateKeyPath: String? = nil,
+        keyPassphrase: String? = nil,
+        agentKey: String? = nil,
+        agentSocket: String? = nil,
+        certificatePaths: [String] = [],
+        isUsualKey: Bool = false
+    ) {
+        self.host = host
+        self.port = port
+        self.username = username
+        self.password = password
+        self.privateKeyPath = privateKeyPath
+        self.keyPassphrase = keyPassphrase
+        self.agentKey = agentKey
+        self.agentSocket = agentSocket
+        self.certificatePaths = certificatePaths
+        self.isUsualKey = isUsualKey
     }
 }
 
@@ -64,7 +172,9 @@ public struct ConnectionConfig: Sendable {
     public let host: String?
     public let port: Int?
     public let username: String?
-    public let password: String?
+    /// See `changePassword(to:)`.
+    public var password: String? { livePassword.withLock { $0 } }
+    private var livePassword: LivePassword
     public let database: String?
     public let tlsMode: TLSMode
     /// Custom CA certificate (PEM) used to verify the server when `tlsMode`
@@ -96,6 +206,22 @@ public struct ConnectionConfig: Sendable {
     /// primary's own `hello` `setName` at connect time (mismatch is a hard
  /// connect error). `nil` skips the check.
     public let mongoReplicaSet: String?
+    /// The mechanism a MongoDB connection must sign in with, by its
+    /// `MongoAuthMechanism` name. Nil negotiates one with the server. Text,
+    /// not the enum: a name this build does not know has to reach the
+    /// driver and fail there instead of turning into nil.
+    public let mongoAuthMechanism: String?
+    /// The application name of a MongoDB connection string (`appName`),
+    /// which the server logs. It wins over `applicationName`: Azure Cosmos
+    /// DB asks for the value of its connection string unchanged
+    /// (https://learn.microsoft.com/en-us/azure/cosmos-db/mongodb/connect-account#driver-requirements).
+    public let mongoAppName: String?
+    /// The database that holds the account of a MongoDB connection
+    /// (`authSource`), `database` being the one it works in. Nil takes
+    /// `database`, else "admin", as a connection string without `authSource`
+    /// does
+    /// (https://www.mongodb.com/docs/manual/reference/connection-string-options/#mongodb-urioption-urioption.authSource).
+    public let mongoAuthDatabase: String?
 
     /// Elasticsearch only — a real auth-mode field, not another
  /// `password`-reuse hack like Qdrant's API key:
@@ -107,9 +233,49 @@ public struct ConnectionConfig: Sendable {
     /// The name the server lists the connection under, sent at connect where
     /// the driver can: Postgres takes it as the `application_name` startup
     /// parameter and shows it in `pg_stat_activity`
-    /// (https://www.postgresql.org/docs/current/runtime-config-logging.html#GUC-APPLICATION-NAME).
+    /// (https://www.postgresql.org/docs/current/runtime-config-logging.html#GUC-APPLICATION-NAME),
+    /// SQL Server as the program name, and MongoDB as the client's
+    /// application name when `mongoAppName` is nil. The MySQL driver puts it
+    /// in a comment before each statement, except `mainApplicationName`.
     /// Nil leaves the driver's default. Other drivers ignore it.
     public let applicationName: String?
+    /// The name of the connection the user's own statements run on.
+    public static let mainApplicationName = "BerryDB"
+    /// True when `host`/`port` are the local end of an SSH tunnel (set by
+    /// `replacingEndpoint`). A driver that learns other addresses from the
+    /// server, such as a Mongo secondary naming its primary, must not dial
+    /// them: they resolve on the far side of the tunnel, not on this machine.
+    public let throughSSHTunnel: Bool
+    /// The profile's own host when `host` is the local end of an SSH tunnel
+    /// (set by `replacingEndpoint`), nil on a direct connection. The server
+    /// certificate names that host, not 127.0.0.1, so a driver sends it as
+    /// the TLS server name and checks the certificate against it while still
+    /// dialing the tunnel. libpq does the same when given both PGHOST and
+    /// PGHOSTADDR (https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-HOSTADDR).
+    public let tlsServerName: String?
+    /// The profile's own port when `port` is the local end of an SSH tunnel
+    /// (set by `replacingEndpoint`), nil on a direct connection or when the
+    /// profile has no port. A driver that names the server in the request
+    /// itself, as DynamoDB does in its signed `Host` header, needs the port
+    /// the tunnel forwards to, not the local one.
+    public let tunnelTargetPort: Int?
+    /// The Unix domain socket the SSH tunnel listens on beside its TCP port
+    /// (set by `replacingEndpoint`), nil on a direct connection. The drivers
+    /// on SwiftNIO SSL dial it instead of `host`/`port`: SwiftNIO SSL
+    /// 2.37.2 accepts a certificate whose IP addresses include the address
+    /// the socket is connected to, whatever the server name
+    /// (IdentityVerification.swift, `validIdentityForService`), and through
+    /// a TCP tunnel that address is 127.0.0.1, so a trusted certificate for
+    /// 127.0.0.1 would pass for any profile host. A Unix socket has no IP
+    /// address to match. No swift-nio-ssl release up to 2.38.1 skips the IP
+    /// match when a DNS server name is set; once one does and the drivers
+    /// depend on it, the TCP port is enough and this socket can go.
+    public let tunnelSocketPath: String?
+    /// Every statement on the connection must run in a mode where the server
+    /// refuses writes, on the engines of `DriverID.enforcesReadOnlyMode`. A
+    /// driver that cannot set the mode does not connect. Kept by every copy
+    /// of the configuration, so a side connection and a reconnect have it too.
+    public var isReadOnly: Bool
 
     public init(
         driver: DriverID,
@@ -131,8 +297,16 @@ public struct ConnectionConfig: Sendable {
         awsRegion: String? = nil,
         additionalHosts: [String]? = nil,
         mongoReplicaSet: String? = nil,
+        mongoAuthMechanism: String? = nil,
+        mongoAppName: String? = nil,
+        mongoAuthDatabase: String? = nil,
         elasticsearchAPIKey: String? = nil,
-        applicationName: String? = nil
+        applicationName: String? = nil,
+        throughSSHTunnel: Bool = false,
+        tlsServerName: String? = nil,
+        tunnelTargetPort: Int? = nil,
+        tunnelSocketPath: String? = nil,
+        isReadOnly: Bool = false
     ) {
         self.driver = driver
         self.name = name
@@ -140,10 +314,13 @@ public struct ConnectionConfig: Sendable {
         self.host = host
         self.port = port
         self.username = username
-        self.password = password
+        self.livePassword = LivePassword(initialState: password)
         self.database = database
         self.tlsMode = tlsMode
-        self.caCertPath = caCertPath
+        // An empty path is no CA file. The drivers would otherwise load
+        // trust roots from "" and fail, while the client tools would fall
+        // back to the system roots; one normalization keeps both the same.
+        self.caCertPath = caCertPath?.isEmpty == true ? nil : caCertPath
         self.clientCertPath = clientCertPath
         self.clientKeyPath = clientKeyPath
         self.ssh = ssh
@@ -153,8 +330,84 @@ public struct ConnectionConfig: Sendable {
         self.awsRegion = awsRegion
         self.additionalHosts = additionalHosts
         self.mongoReplicaSet = mongoReplicaSet
+        self.mongoAuthMechanism = mongoAuthMechanism
+        self.mongoAppName = mongoAppName
+        self.mongoAuthDatabase = mongoAuthDatabase
         self.elasticsearchAPIKey = elasticsearchAPIKey
         self.applicationName = applicationName
+        self.throughSSHTunnel = throughSSHTunnel
+        self.tlsServerName = tlsServerName
+        self.tunnelTargetPort = tunnelTargetPort
+        self.tunnelSocketPath = tunnelSocketPath
+        self.isReadOnly = isReadOnly
+    }
+
+    /// The name the server certificate is checked against: the profile's own
+    /// host, also when the connection dials an SSH tunnel.
+    public var certificateHostName: String? {
+        tlsServerName ?? host
+    }
+
+    /// The server name a driver built on SwiftNIO SSL passes to
+    /// `NIOSSLClientHandler`, which sends it as SNI and checks the
+    /// certificate against it. An IP address gives nil: SwiftNIO SSL refuses
+    /// one as a server name (`cannotUseIPAddressInSNI`) and then matches the
+    /// certificate's IP addresses against the address the socket is
+    /// connected to (swift-nio-ssl 2.37.2, NIOSSLClientHandler.swift and
+    /// IdentityVerification.swift). Through an SSH tunnel that address is
+    /// 127.0.0.1, or a Unix socket address when the driver dials
+    /// `tunnelSocketPath`. Neither is the profile's IP address: over the
+    /// port a certificate listing 127.0.0.1 would pass for any server, over
+    /// the socket none could. So when the driver checks the host name of an
+    /// IP host through a tunnel this throws a clear error instead.
+    /// SwiftNIO SSL compares a certificate's IP addresses with the socket
+    /// address even when a name is set, which is why the drivers dial
+    /// `tunnelSocketPath` through a tunnel, and why checking a name through
+    /// a tunnel without that socket throws instead of falling back to the
+    /// TCP port.
+    public func sniServerName(checksHostName: Bool) throws -> String? {
+        guard let name = certificateHostName, !name.isEmpty else { return nil }
+        guard Self.isIPAddress(name) else {
+            if checksHostName && throughSSHTunnel && tunnelSocketPath == nil {
+                throw DriverError.connectionFailed(
+                    "TLS through an SSH tunnel needs the tunnel's Unix domain socket: over its TCP port "
+                        + "a certificate for 127.0.0.1 would pass for \(name)."
+                )
+            }
+            return name
+        }
+        if checksHostName && throughSSHTunnel {
+            throw DriverError.connectionFailed(
+                "TLS through an SSH tunnel needs the server's DNS name as the host, not the IP address "
+                    + "\(name): the certificate's addresses are compared with the tunnel's local end, never with \(name)."
+            )
+        }
+        return nil
+    }
+
+    /// Whether `name` is an IPv4 or IPv6 address literal.
+    public static func isIPAddress(_ name: String) -> Bool {
+        var ipv4 = in_addr()
+        var ipv6 = in6_addr()
+        return name.withCString { pointer in
+            inet_pton(AF_INET, pointer, &ipv4) == 1 || inet_pton(AF_INET6, pointer, &ipv6) == 1
+        }
+    }
+
+    private typealias LivePassword = OSAllocatedUnfairLock<String?>
+
+    /// Gives this configuration and everything that was copied from it the
+    /// password its account has from now on. What an open connection opens
+    /// later signs in with it: another one beside it, one that cancels a
+    /// statement, a client tool.
+    public func changePassword(to password: String) {
+        livePassword.withLock { $0 = password }
+    }
+
+    private func sharingPassword(of other: ConnectionConfig) -> ConnectionConfig {
+        var copy = self
+        copy.livePassword = other.livePassword
+        return copy
     }
 
     /// Copy of this config whose connection the server lists under `name`.
@@ -168,8 +421,31 @@ public struct ConnectionConfig: Sendable {
             awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
-            elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name
-        )
+            mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
+            mongoAuthDatabase: mongoAuthDatabase,
+            elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name,
+            throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
+            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
+        ).sharingPassword(of: self)
+    }
+
+    /// Copy of this config that opens `database`, every other setting kept.
+    public func withDatabase(_ database: String) -> ConnectionConfig {
+        ConnectionConfig(
+            driver: driver, name: name, filePath: filePath,
+            host: host, port: port,
+            username: username, password: password, database: database,
+            tlsMode: tlsMode, caCertPath: caCertPath,
+            clientCertPath: clientCertPath, clientKeyPath: clientKeyPath, ssh: ssh,
+            awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
+            awsSessionToken: awsSessionToken, awsRegion: awsRegion,
+            additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
+            mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
+            mongoAuthDatabase: mongoAuthDatabase,
+            elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
+            throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
+            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
+        ).sharingPassword(of: self)
     }
 
     public static func sqlite(path: String, name: String? = nil) -> ConnectionConfig {
@@ -330,9 +606,15 @@ public struct ConnectionConfig: Sendable {
 
     /// Copy of this config pointing at a different endpoint — used to swap in
     /// the local end of an SSH tunnel. Credentials travel with it, the AWS
-    /// SigV4 key, token and region included; `additionalHosts` and
-    /// `mongoReplicaSet` do not, because the tunnel reaches exactly one host.
-    public func replacingEndpoint(host: String, port: Int) -> ConnectionConfig {
+    /// SigV4 key, token and region and the MongoDB mechanism included;
+    /// `additionalHosts` and `mongoReplicaSet` do not, because the tunnel
+    /// reaches exactly one host.
+    /// Every caller swaps in a tunnel endpoint, so the copy is marked
+    /// `throughSSHTunnel` and keeps the profile's host as `tlsServerName`
+    /// and its port as `tunnelTargetPort`.
+    /// `socketPath` is the tunnel's Unix domain socket, which the drivers on
+    /// SwiftNIO SSL dial instead of `host`/`port`.
+    public func replacingEndpoint(host: String, port: Int, socketPath: String? = nil) -> ConnectionConfig {
         ConnectionConfig(
             driver: driver, name: name, filePath: filePath,
             host: host, port: port,
@@ -341,7 +623,13 @@ public struct ConnectionConfig: Sendable {
             clientCertPath: clientCertPath, clientKeyPath: clientKeyPath, ssh: nil,
             awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
-            elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName
-        )
+            mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
+            mongoAuthDatabase: mongoAuthDatabase,
+            elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
+            throughSSHTunnel: true,
+            tlsServerName: tlsServerName ?? (self.host?.isEmpty == false ? self.host : nil),
+            tunnelTargetPort: throughSSHTunnel ? tunnelTargetPort : self.port,
+            tunnelSocketPath: socketPath, isReadOnly: isReadOnly
+        ).sharingPassword(of: self)
     }
 }

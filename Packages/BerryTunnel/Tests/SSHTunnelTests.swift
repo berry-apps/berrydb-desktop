@@ -18,7 +18,8 @@ struct SSHTunnelTests {
             host: server.host,
             port: server.port,
             username: server.username,
-            password: server.password
+            password: server.password,
+            acceptsNewHostKeys: true
         )
     }
 
@@ -47,6 +48,31 @@ struct SSHTunnelTests {
         let result = try await harness.drain(conn.execute("SELECT 1"))
         #expect(result.rows == [[.int(1)]])
         await conn.close()
+    }
+
+    @Test func forwardsPostgresThroughTunnelSocket() async throws {
+        let tunnel = try await SSHTunnel.open(
+            makeSSHConfig(),
+            targetHost: "postgres16",
+            targetPort: 5432,
+            knownHosts: makeIsolatedKnownHosts()
+        )
+        let pg = TestServer.postgres!
+        let conn = try await PostgresDriverConnection(config: ConnectionConfig(
+            driver: .postgres,
+            name: "via-tunnel",
+            host: "postgres16",
+            port: 5432,
+            username: pg.username,
+            password: pg.password,
+            database: pg.database
+        ).replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath))
+        let harness = DriverConformance { conn }
+        let result = try await harness.drain(conn.execute("SELECT 1"))
+        #expect(result.rows == [[.int(1)]])
+        await conn.close()
+        await tunnel.close()
+        #expect(!FileManager.default.fileExists(atPath: tunnel.localSocketPath))
     }
 
     @Test func streamsLargeResultThroughTunnel() async throws {
@@ -82,13 +108,18 @@ struct SSHTunnelTests {
         let server = TestServer.ssh!
         let bad = SSHConfig(
             host: server.host, port: server.port,
-            username: server.username, password: "sai-mat-khau"
+            username: server.username, password: "sai-mat-khau",
+            acceptsNewHostKeys: true
         )
-        await #expect(throws: DriverError.self) {
+        // A question for the right one, which names the server.
+        let error = await #expect(throws: SSHSecretNeeded.self) {
             _ = try await SSHTunnel.open(
                 bad, targetHost: "postgres16", targetPort: 5432,
                 knownHosts: makeIsolatedKnownHosts()
             )
         }
+        #expect(error?.kind == .password)
+        #expect(error?.wasWrong == true)
+        #expect(error?.server == "\(server.username)@\(server.host):\(server.port)")
     }
 }

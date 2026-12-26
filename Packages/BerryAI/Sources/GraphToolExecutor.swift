@@ -1,3 +1,5 @@
+import BerryCore
+import BerryDriverKit
 import BerryGraph
 import Foundation
 
@@ -16,9 +18,14 @@ import Foundation
 @MainActor
 public final class GraphToolExecutor: AIToolExecutor {
     nonisolated private static let topKDefault = 10
+    /// Of several tables with one name; a single one is given whole.
+    nonisolated private static let rulesBytes = 32_768
 
     private let service: BerryGraphQueryService
     private let profileID: UUID
+    /// A text of the schema without its values, nil when the model may read it
+    /// as it is.
+    public var withoutValues: (String) -> String? = { _ in nil }
 
     public init(reader: GraphReader, profileID: UUID) {
         self.service = BerryGraphQueryService(reader: reader)
@@ -35,12 +42,24 @@ public final class GraphToolExecutor: AIToolExecutor {
     public var toolSpecs: [AIToolSpec] {
         [
             AIToolSpec(name: "get_stats", description: "Summary statistics of the schema dependency graph (node/edge counts, top objects).", parametersJSON: #"{"type":"object","properties":{}}"#),
-            AIToolSpec(name: "graph_query", description: "Query the schema dependency graph. op: neighbors|path|blast_radius|circular_dependencies|top_centrality.", parametersJSON: #"{"type":"object","properties":{"op":{"type":"string","enum":["neighbors","path","blast_radius","circular_dependencies","top_centrality"]},"table":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["op"]}"#),
+            AIToolSpec(name: "graph_query", description: "Query the schema dependency graph. op: neighbors|path|blast_radius|circular_dependencies|top_centrality|rules. rules returns the constraints, index options, foreign key actions, generated and identity columns, collations, comments and view text of one table as they were last read; its unknown lists what the server did not give.", parametersJSON: #"{"type":"object","properties":{"op":{"type":"string","enum":["neighbors","path","blast_radius","circular_dependencies","top_centrality","rules"]},"table":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["op"]}"#),
         ]
     }
 
     public func execute(_ call: AIToolCall) async -> ToolOutcome {
-        await Task.detached(priority: .userInitiated) { [self] in answer(call) }.value
+        guard call.name == "graph_query", call.args["op"]?.lowercased() == "rules" else {
+            return await Task.detached(priority: .userInitiated) { [self] in answer(call) }.value
+        }
+        let read = await Task.detached(priority: .userInitiated) { [self] in Result { try rules(call.args) } }.value
+        do {
+            let entries = try read.get()
+            guard !entries.isEmpty else { return .failed("graph_query: no table or view '\(Self.table(call.args))'") }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return .ok(String(decoding: try encoder.encode(entries.map { given($0) }), as: UTF8.self))
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 
     nonisolated private func answer(_ call: AIToolCall) -> ToolOutcome {
@@ -64,7 +83,7 @@ public final class GraphToolExecutor: AIToolExecutor {
                 // the query service rather than preflighting it here.
                 try service.validateSnapshot(profileID: profileID)
                 return .failed("graph_query: unknown op '\(op)' " +
-                    "(neighbors|path|blast_radius|scc|top_centrality)")
+                    "(neighbors|path|blast_radius|scc|top_centrality|rules)")
             }
         } catch {
             return .failed(error.localizedDescription)
@@ -82,12 +101,14 @@ public final class GraphToolExecutor: AIToolExecutor {
 
     nonisolated private func neighbors(_ args: [String: String]) throws -> ToolOutcome {
         let result = try service.neighbors(
-            profileID: profileID, node: args["node"] ?? "", resolution: .legacyFirstStableID
+            profileID: profileID, node: Self.table(args), resolution: .legacyFirstStableID
         )
         return .ok(Self.json([
             "node": result.node,
             "depends_on": result.dependsOn,
             "depended_on_by": result.dependedOnBy,
+            "depends_on_known": result.dependsOnKnown,
+            "views_not_known": result.viewsNotKnown,
         ]))
     }
 
@@ -106,12 +127,13 @@ public final class GraphToolExecutor: AIToolExecutor {
 
     nonisolated private func blastRadius(_ args: [String: String]) throws -> ToolOutcome {
         let result = try service.blastRadius(
-            profileID: profileID, node: args["node"] ?? "", resolution: .legacyFirstStableID
+            profileID: profileID, node: Self.table(args), resolution: .legacyFirstStableID
         )
         return .ok(Self.json([
             "node": result.node,
             "impacted": result.impacted,
             "count": result.count,
+            "views_not_known": result.viewsNotKnown,
         ]))
     }
 
@@ -130,6 +152,65 @@ public final class GraphToolExecutor: AIToolExecutor {
         }
         return .ok(Self.json(["top_by_dependents": top]))
     }
+
+    private struct Entry: Encodable, Sendable {
+        let table: String
+        var rules: TableRules?
+        let rulesPending: Bool
+        var note: String?
+        enum CodingKeys: String, CodingKey { case table, rules, note, rulesPending = "rules_pending" }
+    }
+
+    /// The stored rules, in the form they are stored in.
+    nonisolated private func rules(_ args: [String: String]) throws -> [Entry] {
+        let page = try service.schema(
+            profileID: profileID, objectNames: [Self.table(args)], detail: .full, offset: 0, limit: 10, maxBytes: Self.rulesBytes,
+            includesRules: true
+        )
+        return page.objects.map { object in
+            let qualified = object.database.map { "\($0).\(object.name)" } ?? object.name
+            return Entry(table: qualified, rules: object.rules, rulesPending: object.rulesPending ?? true)
+        }
+    }
+
+    /// The entry as the model may see it: a check, an expression or the query
+    /// of a view can hold values, and a comment can hold a password.
+    private func given(_ entry: Entry) -> Entry {
+        guard var rules = entry.rules?.namingWhatKeysLack.withoutSecretComments else { return entry }
+        var shown = entry
+        let hidesValues = withoutValues("") != nil
+        guard hidesValues else {
+            shown.rules = rules
+            return shown
+        }
+        func masked(_ text: String?) -> String? { text.map { withoutValues($0) ?? $0 } }
+        rules.viewText = masked(rules.viewText)
+        for place in rules.columns.indices {
+            // Nothing tells a value in plain words from the others.
+            if rules.columns[place].comment != nil { rules.columns[place].comment = KeptTitle.text }
+            rules.columns[place].expression = masked(rules.columns[place].expression)
+            rules.columns[place].identity = masked(rules.columns[place].identity)
+            rules.columns[place].onUpdate = masked(rules.columns[place].onUpdate)
+        }
+        for place in rules.constraints.indices {
+            rules.constraints[place].definition = masked(rules.constraints[place].definition)
+        }
+        for place in rules.indexes.indices {
+            rules.indexes[place].filter = masked(rules.indexes[place].filter)
+            if rules.indexes[place].properties != nil { rules.indexes[place].properties = [KeptTitle.text] }
+            rules.indexes[place].parts = rules.indexes[place].parts.map { part in
+                guard part.isExpression == true else { return part }
+                return TableRules.Index.Part(masked(part.text) ?? "", isExpression: true, options: part.options)
+            }
+        }
+        shown.rules = rules
+        shown.note = MaskedStatements.note
+        return shown
+    }
+
+    /// The tool declares `table`; `node` is what its other operations read
+    /// first.
+    nonisolated private static func table(_ args: [String: String]) -> String { args["node"] ?? args["table"] ?? "" }
 
     // MARK: - get_stats
 

@@ -37,7 +37,7 @@ struct SearchConversationToolExecutorTests {
     /// unlike `AISession.send`'s real flow, these tests seed messages
     /// directly via `appendAIMessage`, so this chains each one's `parentID`
     /// and advances the thread's `activeLeafMessageID` the same way
-    /// `persistTurn` does, or every message here would look orphaned.
+    /// `appendAITurnAsync` does, or every message here would look orphaned.
     @discardableResult
     private func appendAndActivate(_ store: BerryStore, threadID: UUID, _ messages: [AIMessageRecord]) -> [AIMessageRecord] {
         var previous: UUID?

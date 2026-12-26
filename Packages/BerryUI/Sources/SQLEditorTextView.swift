@@ -1,13 +1,15 @@
 import AppKit
 import BerryCore
+import BerryDriverKit
 import SwiftUI
 
-/// SQL editor text view — M2 slice: NSTextView with a lightweight
-/// lexical highlighter. The view is deliberately isolated behind this file so
-/// the CodeEditSourceEditor/tree-sitter upgrade
-/// swaps one representable without touching the rest of the editor UI.
+/// The SQL editor: an `NSTextView` with a lightweight lexical highlighter and
+/// line numbers. `MongoShellTextView` shows it for other languages.
 struct SQLEditorTextView: NSViewRepresentable {
     @Binding var text: String
+    /// The tabs of a pane share one view. When this changes, it shows another
+    /// tab, and what belongs to the last one must not reach this one.
+    var documentID: UUID?
     let onCursorMove: (Int) -> Void
  /// Reports the full selection so the Run action can honor it.
     var onSelectionChange: ((NSRange) -> Void)?
@@ -16,14 +18,27 @@ struct SQLEditorTextView: NSViewRepresentable {
  /// One-shot format trigger: when this value changes, pretty-print in
     /// place, preserving the caret/selection.
     var formatRequestID: Int = 0
+    /// The engine whose rules Format reads the text by; nil while no
+    /// connection is open.
+    var driver: DriverID?
+    /// Reports after each Format why the text was left alone, or nil.
+    var onFormat: ((FormatNotice?) -> Void)?
+    /// Opens a diagram of the tables in the statement at the caret. Nil
+    /// without a connection that has diagrams.
+    var onShowTables: (() -> Void)?
  /// One-shot ⌘/ trigger — toggles line comments on the selection.
     var commentToggleRequestID: Int = 0
+    /// Opens the Go to Line box when this value changes.
+    var goToLineRequestID: Int = 0
+    /// The failed statement of the document.
+    var errorMark: ErrorMark?
+    /// The statement that runs at the caret.
+    var statementAtCaret: NSRange?
+    /// Moves the caret to the place of `errorMark` when this value changes.
+    var goToErrorRequestID: Int = 0
  /// Completion source: (script, utf16Cursor) → popup rows, already
     /// ranked and dialect-quoted by the caller.
     var completionItems: ((String, Int) -> [CompletionItem])?
- /// Called when this editor takes keyboard focus so the
-    /// workspace can activate its split pane.
-    var onFocus: (() -> Void)?
  /// One-shot: when true, this editor grabs keyboard focus so a
     /// freshly split/opened pane gets the caret. `onDidFocus` clears it.
     var pendingFocus = false
@@ -31,45 +46,65 @@ struct SQLEditorTextView: NSViewRepresentable {
     /// query snippet's placeholder instead of just placing the caret.
     var pendingSelection: NSRange?
     var onDidFocus: (() -> Void)?
+    /// One-shot: an edit made for the user, which one Undo takes back.
+    var pendingEdit: Binding<PendingEdit?>?
+    var highlight: @MainActor (NSTextStorage) -> Void = { SQLSyntaxHighlighter.highlight($0) }
+    var showsLineNumbers = true
+    var settings = EditorSettings.shared
+    /// Shows a text to look at only.
+    var isSample = false
+    /// False for a text that can be selected and copied but not changed.
+    var isEditable = true
+    /// What Format makes of the text where it is not SQL; nil when it cannot
+    /// read it.
+    var layOut: ((String) -> String?)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let textView = RunnableTextView()
-        textView.isRichText = false
-        textView.allowsUndo = true
-        textView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.textContainerInset = NSSize(width: 6, height: 8)
-        textView.autoresizingMask = [.width]
-        // Don't accept drops — otherwise dragging a workspace tab over the editor
-        // gets inserted as text; the pane's SwiftUI drop handles tab moves/splits
- // The editor never needs drag-in text.
-        textView.unregisterDraggedTypes()
-        textView.delegate = context.coordinator
-        wireCallbacks(textView)
-        context.coordinator.textView = textView
-        context.coordinator.wirePopup(into: textView)
-
-        let scrollView = NSScrollView()
-        scrollView.documentView = textView
-        scrollView.hasVerticalScroller = true
-        textView.string = text
-        context.coordinator.lastFormatID = formatRequestID
-        context.coordinator.lastTextLength = (text as NSString).length
-        context.coordinator.highlight(textView)
-        grabFocusIfNeeded(textView)
-        return scrollView
+    func makeNSView(context: Context) -> NumberedEditorView {
+        makeEditor(context.coordinator)
     }
 
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        context.coordinator.parent = self
-        guard let textView = context.coordinator.textView as? RunnableTextView else { return }
+    func makeEditor(_ coordinator: Coordinator) -> NumberedEditorView {
+        let textView = RunnableTextView(usingTextLayoutManager: true)
+        textView.setUpForCode()
+        textView.delegate = coordinator
+        wireCallbacks(textView)
+        coordinator.textView = textView
+        coordinator.wirePopup(into: textView)
+
+        textView.string = text
+        textView.isEditable = isEditable && !isSample
+        textView.isSelectable = !isSample
+        let editor = NumberedEditorView(textView: textView, settings: settings)
+        editor.gutter.isHidden = !showsLineNumbers
+        coordinator.editor = editor
+        editor.show(tabID: documentID)
+        coordinator.takeOver(self)
+        coordinator.lastTextLength = (text as NSString).length
+        coordinator.highlight(textView)
+        grabFocusIfNeeded(textView)
+        return editor
+    }
+
+    func updateNSView(_ editor: NumberedEditorView, context: Context) {
+        let coordinator = context.coordinator
+        guard let textView = coordinator.textView as? RunnableTextView else { return }
+        let isAnotherDocument = coordinator.documentID != documentID
+        let isCommand = coordinator.lastFormatID != formatRequestID
+            || coordinator.lastCommentToggleID != commentToggleRequestID
+            || coordinator.lastGoToErrorID != goToErrorRequestID
+        let text = text
+        if textView.hasMarkedText(), isAnotherDocument || isCommand || textView.string != text {
+            // Reaches the document that is still the coordinator's. Text set
+            // there from outside counts more, so it is written again. Not
+            // compared first: within an update a binding can be out of date.
+            textView.endComposition()
+            self.text = text
+        }
+        coordinator.parent = self
         // Re-wire every update: the run closures capture `session`, which is nil
         // on the first render of a tab built before its connection is live. Left
  // stale, ⌘R (which RunnableTextView claims before the menu) fires
@@ -82,25 +117,62 @@ struct SQLEditorTextView: NSViewRepresentable {
                 location: min(selection.location, (text as NSString).length),
                 length: 0
             ))
-            context.coordinator.lastTextLength = (text as NSString).length
-            context.coordinator.highlight(textView)
+            coordinator.lastTextLength = (text as NSString).length
+            coordinator.highlight(textView)
+            // Its steps name places in the text that was replaced.
+            coordinator.undoManager.removeAllActions()
         }
-        if context.coordinator.lastFormatID != formatRequestID {
-            context.coordinator.lastFormatID = formatRequestID
-            context.coordinator.performFormat()
+        if isAnotherDocument {
+            coordinator.takeOver(self)
+            editor.startOver(tabID: documentID)
         }
-        if context.coordinator.lastCommentToggleID != commentToggleRequestID {
-            context.coordinator.lastCommentToggleID = commentToggleRequestID
-            context.coordinator.performToggleComment()
+        editor.errorMark = errorMark
+        editor.statementAtCaret = statementAtCaret
+        if coordinator.lastFormatID != formatRequestID {
+            coordinator.lastFormatID = formatRequestID
+            coordinator.performFormat()
+        }
+        if coordinator.lastCommentToggleID != commentToggleRequestID {
+            coordinator.lastCommentToggleID = commentToggleRequestID
+            coordinator.performToggleComment()
+        }
+        if coordinator.lastGoToLineID != goToLineRequestID {
+            coordinator.lastGoToLineID = goToLineRequestID
+            // Moves the keyboard focus, which SwiftUI must not see change
+            // while it updates its views.
+            DispatchQueue.main.async { [weak editor] in editor?.showGoToLine() }
+        }
+        if coordinator.lastGoToErrorID != goToErrorRequestID {
+            coordinator.lastGoToErrorID = goToErrorRequestID
+            DispatchQueue.main.async { [weak editor] in editor?.goToError() }
         }
         grabFocusIfNeeded(textView)
+        makePendingEdit(textView, coordinator)
     }
 
-    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+    /// Deferred, since it changes the text SwiftUI is showing right now.
+    private func makePendingEdit(_ textView: RunnableTextView, _ coordinator: Coordinator) {
+        guard let pendingEdit, pendingEdit.wrappedValue != nil else { return }
+        DispatchQueue.main.async { [weak textView, weak coordinator] in
+            // Another tab may be shown by now, and an update in between has
+            // asked for the same edit.
+            guard let textView, coordinator?.documentID == documentID, let edit = pendingEdit.wrappedValue else { return }
+            pendingEdit.wrappedValue = nil
+            textView.endComposition()
+            let text = textView.string as NSString
+            guard edit.range.upperBound <= text.length, text.substring(with: edit.range) == edit.old else { return }
+            textView.replace(edit.range, with: edit.new, caret: edit.range.location + (edit.new as NSString).length)
+            textView.scrollRangeToVisible(textView.selectedRange())
+        }
+    }
+
+    static func dismantleNSView(_ editor: NumberedEditorView, coordinator: Coordinator) {
         coordinator.popup.hide()
+        // A search that still reads the text would go on for nobody.
+        editor.finder?.close()
     }
 
-    /// Point the text view's run/focus callbacks at the CURRENT representable, so
+    /// Point the text view's run callbacks at the CURRENT representable, so
  /// they never keep a stale `session`/`document` from the first render.
     private func wireCallbacks(_ textView: RunnableTextView) {
         textView.onRunCurrent = { [weak textView] in
@@ -109,7 +181,6 @@ struct SQLEditorTextView: NSViewRepresentable {
             onRunCurrent(selection.length > 0 ? selection : nil)
         }
         textView.onRunAll = onRunAll
-        textView.onBecomeFirstResponder = onFocus
     }
 
     /// Move keyboard focus to this editor when a new pane/tab requested it
@@ -123,6 +194,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             window.makeFirstResponder(textView)
             if let selection, selection.location + selection.length <= (textView.string as NSString).length {
                 textView.setSelectedRange(selection)
+                textView.scrollRangeToVisible(selection)
             }
             onDidFocus?()
         }
@@ -134,6 +206,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         // never go stale (e.g. suggestions captured before the schema loaded).
         fileprivate var parent: SQLEditorTextView
         weak var textView: NSTextView?
+        weak var editor: NumberedEditorView?
         /// Coalesces re-highlighting: re-lexing the whole document on every
         /// keystroke stalls typing, so we debounce until the user pauses.
         private var highlightTask: Task<Void, Never>?
@@ -141,43 +214,118 @@ struct SQLEditorTextView: NSViewRepresentable {
         var lastFormatID = 0
  /// Last-seen value of the ⌘/ trigger.
         var lastCommentToggleID = 0
+        /// Last-seen value of the Go to Line trigger.
+        var lastGoToLineID = 0
+        /// Last-seen value of the trigger that moves the caret to the error.
+        var lastGoToErrorID = 0
         /// Previous document length, to tell insertion from deletion for
  /// auto-completion.
         var lastTextLength = 0
+        private(set) var documentID: UUID?
+        /// Its own, because the one of the window is shared with every other
+        /// editor and field.
+        let undoManager = UndoManager()
 
         init(_ parent: SQLEditorTextView) {
             self.parent = parent
+            super.init()
+            // With TextKit 2 a text view reports no undo and redo as a change.
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(didUndoOrRedo), name: name, object: undoManager
+                )
+            }
         }
 
- /// Pretty-print in place: the selection when one exists, else the
-        /// whole document. Runs through `insertText` so it's a single undo step
-        /// and the caret/selection stays put instead of jumping to the top.
+        @objc private func didUndoOrRedo(_ notification: Notification) {
+            textDidChange(notification)
+            // Nobody typed, so Return must not accept a suggestion.
+            popup.hide()
+        }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
+
+        func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+            guard let show = parent.onShowTables else { return menu }
+            // The click that opened the menu is where the statement is, unless
+            // it was made on what a person had selected.
+            let selected = view.selectedRange()
+            let isChosen = selected == (view as? RunnableTextView)?.chosenSelection
+            let source = isChosen ? selected : NSRange(location: charIndex, length: 0)
+            let pasting = [#selector(NSText.paste(_:)), #selector(NSTextView.pasteAsPlainText(_:))]
+            let place = (menu.items.lastIndex { $0.action.map(pasting.contains) == true } ?? menu.items.count - 1) + 1
+            menu.insertItem(.separator(), at: place)
+            menu.insertItem(ActionMenuItem(L("Show Tables as Diagram"), key: "", isEnabled: true) { [weak view] in
+                view?.setSelectedRange(source)
+                show()
+            }, at: place + 1)
+            return menu
+        }
+
+        /// Shows the document of `view`, whose earlier requests are done.
+        func takeOver(_ view: SQLEditorTextView) {
+            documentID = view.documentID
+            lastFormatID = view.formatRequestID
+            lastCommentToggleID = view.commentToggleRequestID
+            lastGoToLineID = view.goToLineRequestID
+            lastGoToErrorID = view.goToErrorRequestID
+            undoManager.removeAllActions()
+            popup.hide()
+            reportSelection()
+        }
+
+        /// Where the caret belongs after a Format of the whole text, which
+        /// changes white space and letter case only: next to the character it
+        /// stood before, or behind the last one when white space follows it.
+        /// Run executes the statement around the caret, so one that kept its
+        /// offset could run another statement.
+        private static func caret(_ location: Int, movedFrom old: String, to new: String) -> Int {
+            func isSpace(_ unit: UInt16) -> Bool { unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0D }
+            let head = old.utf16.prefix(location), next = old.utf16.dropFirst(location).first
+            let isBeforeCode = next.map { !isSpace($0) } ?? false
+            var left = head.filter { !isSpace($0) }.count + (isBeforeCode ? 1 : 0)
+            if left == 0 { return 0 }
+            for (offset, unit) in new.utf16.enumerated() where !isSpace(unit) {
+                left -= 1
+                if left == 0 { return isBeforeCode ? offset : offset + 1 }
+            }
+            return new.utf16.count
+        }
+
+        /// Formats in place: the selection when one exists, else the whole
+        /// document. Goes through the text view so that it is one undo step
+        /// and the caret or selection stays instead of jumping to the top.
         func performFormat() {
             guard let textView else { return }
             let selection = textView.selectedRange()
-            if selection.length > 0 {
-                let original = (textView.string as NSString).substring(with: selection)
-                let formatted = SQLFormatter.format(original)
-                if textView.shouldChangeText(in: selection, replacementString: formatted) {
-                    textView.replaceCharacters(in: selection, with: formatted)
-                    textView.didChangeText()
-                }
-                let newRange = NSRange(location: selection.location, length: (formatted as NSString).length)
-                textView.setSelectedRange(newRange)
-                textView.scrollRangeToVisible(newRange)
+            let hasSelection = parent.layOut == nil && selection.length > 0
+            let formatted: String
+            if let layOut = parent.layOut {
+                guard let text = layOut(textView.string), text != textView.string else { return }
+                formatted = text
             } else {
-                let caret = selection.location
-                let whole = NSRange(location: 0, length: (textView.string as NSString).length)
-                let formatted = SQLFormatter.format(textView.string)
-                if textView.shouldChangeText(in: whole, replacementString: formatted) {
-                    textView.replaceCharacters(in: whole, with: formatted)
-                    textView.didChangeText()
+                let outcome = SQLFormatter.format(
+                    textView.string, driver: parent.driver, selection: hasSelection ? selection : nil, style: parent.settings.format
+                )
+                switch outcome {
+                case .formatted(let text, let reason):
+                    formatted = text
+                    parent.onFormat?(reason.map { FormatNotice(reason: $0, othersFormatted: true) })
+                case .unchanged(let reason):
+                    parent.onFormat?(FormatNotice(reason: reason, othersFormatted: false))
+                    return
                 }
-                let location = min(caret, (formatted as NSString).length)
-                let caretRange = NSRange(location: location, length: 0)
-                textView.setSelectedRange(caretRange)
-                textView.scrollRangeToVisible(caretRange)
             }
+            let target = hasSelection ? selection : NSRange(location: 0, length: (textView.string as NSString).length)
+            let newSelection = hasSelection
+                ? NSRange(location: selection.location, length: (formatted as NSString).length)
+                : NSRange(location: Self.caret(selection.location, movedFrom: textView.string, to: formatted), length: 0)
+            if textView.shouldChangeText(in: target, replacementString: formatted) {
+                textView.replaceCharacters(in: target, with: formatted)
+                textView.didChangeText()
+            }
+            textView.setSelectedRange(newSelection)
+            textView.scrollRangeToVisible(newSelection)
             parent.text = textView.string
             highlight(textView)
         }
@@ -230,10 +378,17 @@ struct SQLEditorTextView: NSViewRepresentable {
             return CharacterSet.alphanumerics.contains(scalar)
         }
 
-        func textViewDidChangeSelection(_ notification: Notification) {
+        func textViewDidChangeSelection(_ notification: Notification) { reportSelection() }
+
+        private func reportSelection() {
             guard let textView else { return }
-            parent.onCursorMove(textView.selectedRange().location)
-            parent.onSelectionChange?(textView.selectedRange())
+            editor?.finder?.selectionChanged()
+            editor?.updateLines()
+            var selection = textView.selectedRange()
+            // The part an input method works on is not one the user selected.
+            if textView.hasMarkedText() { selection = NSRange(location: NSMaxRange(selection), length: 0) }
+            parent.onCursorMove(selection.location)
+            parent.onSelectionChange?(selection)
         }
 
  // MARK: Completion — custom floating popup:
@@ -252,6 +407,10 @@ struct SQLEditorTextView: NSViewRepresentable {
             textView.completionPopup = popup
             textView.onManualComplete = { [weak self] in
                 self?.updateCompletionPopup(force: true)
+            }
+            textView.onCompose = { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                parent.text = textView.string
             }
             popup.onAccept = { [weak self] item in
                 self?.acceptCompletion(item)
@@ -321,7 +480,7 @@ struct SQLEditorTextView: NSViewRepresentable {
 
         func highlight(_ textView: NSTextView) {
             guard let storage = textView.textStorage else { return }
-            SQLSyntaxHighlighter.highlight(storage)
+            parent.highlight(storage)
         }
     }
 }
@@ -338,34 +497,151 @@ final class RunnableTextView: NSTextView {
     weak var completionPopup: CompletionPopupController?
     /// ⌃Space — show the popup regardless of the typed-length threshold.
     var onManualComplete: (() -> Void)?
-    /// Fires when this editor takes keyboard focus, so the workspace can mark its
-    /// pane active — clicking/typing into a split pane must make it the focused
- /// one, which a SwiftUI tap gesture can't see through the
-    /// AppKit text view.
-    var onBecomeFirstResponder: (() -> Void)?
-
-    override func becomeFirstResponder() -> Bool {
-        let became = super.becomeFirstResponder()
-        if became {
-            // Defer so we don't mutate observable state mid responder-change.
-            DispatchQueue.main.async { [weak self] in self?.onBecomeFirstResponder?() }
+    /// Runs when the text being composed changes. The delegate hears of it
+    /// only at the end.
+    var onCompose: (() -> Void)?
+    /// Runs after every text layout, which is when lines have a place on
+    /// screen. TextKit 2 lays out what is visible in `layout()`.
+    var onLayout: (() -> Void)?
+    var onFontChange: (() -> Void)?
+    /// The place of the line that holds the caret, filled behind the text.
+    var currentLineBand: NSRect? {
+        didSet {
+            guard currentLineBand != oldValue else { return }
+            for band in [oldValue, currentLineBand].compactMap({ $0 }) { setNeedsDisplay(band) }
         }
-        return became
+    }
+    /// The lines drawn under the place of an error, one for each row. Drawn
+    /// like the band: an attribute of the text would be colored again with
+    /// it and could be undone.
+    var errorUnderlines: [NSRect] = [] {
+        didSet {
+            guard errorUnderlines != oldValue else { return }
+            for line in oldValue + errorUnderlines { setNeedsDisplay(line) }
+        }
+    }
+    /// What was found, marked behind the text for the same reason.
+    var findHighlights: [FindHighlight] = [] {
+        didSet {
+            guard findHighlights != oldValue else { return }
+            for highlight in oldValue + findHighlights { setNeedsDisplay(highlight.frame) }
+        }
+    }
+    /// Escape, when no suggestions are open. Returns whether it did anything.
+    var onEscape: (() -> Bool)?
+    /// What VoiceOver reads at the place of an error.
+    var errorNote: (range: NSRange, text: String)?
+
+    /// What every query editor needs, whatever its language.
+    func setUpForCode() {
+        isRichText = false
+        allowsUndo = true
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        // Shown as composed text, which Run would send although nobody typed it.
+        inlinePredictionType = .no
+        mathExpressionCompletionType = .no
+        textContainerInset = NSSize(width: 6, height: 8)
+        autoresizingMask = [.width]
+        // No drops: a workspace tab dragged over the editor would be inserted
+        // as text. The drop handling of the pane moves and splits tabs.
+        unregisterDraggedTypes()
+    }
+
+    /// Changes attributes only, which the undo steps do not hold.
+    func set(_ style: EditorStyle) {
+        let paragraph = style.paragraphStyle
+        font = style.font
+        defaultParagraphStyle = paragraph
+        typingAttributes[.paragraphStyle] = paragraph
+        textStorage?.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: textStorage?.length ?? 0))
+    }
+
+    override var font: NSFont? {
+        didSet { if font != oldValue { onFontChange?() } }
+    }
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        if let currentLineBand, currentLineBand.intersects(rect) {
+            EditorColors.currentLine.setFill()
+            currentLineBand.intersection(rect).fill(using: .sourceOver)
+        }
+        for highlight in findHighlights where highlight.frame.intersects(rect) { highlight.draw() }
+        NSColor.systemRed.setFill()
+        for line in errorUnderlines where line.intersects(rect) { line.fill() }
+    }
+
+    override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+        let text = super.accessibilityAttributedString(for: range)
+        guard let errorNote, let text, case let place = NSIntersectionRange(errorNote.range, range), place.length > 0,
+              place.upperBound - range.location <= text.length else { return text }
+        let marked = NSMutableAttributedString(attributedString: text)
+        marked.addAttribute(
+            .accessibilityAnnotationTextAttribute, value: [[NSAccessibility.AnnotationAttributeKey.label: errorNote.text]],
+            range: NSRange(location: place.location - range.location, length: place.length)
+        )
+        return marked
     }
 
     override func resignFirstResponder() -> Bool {
+        endComposition()
         completionPopup?.hide()
         return super.resignFirstResponder()
     }
 
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onCompose?()
+    }
+
+    /// Accepts the text an input method is still composing as if it had been
+    /// typed. The input method has to be told, or it would go on with the word,
+    /// but only afterwards: it may answer by clearing what is still composed.
+    func endComposition() {
+        guard hasMarkedText() else { return }
+        let end = NSMaxRange(markedRange())
+        unmarkText()
+        // What the input method had selected is not a selection to run.
+        setSelectedRange(NSRange(location: end, length: 0))
+        inputContext?.discardMarkedText()
+        // Not every system is known to report this end as a change by itself.
+        didChangeText()
+        // Typed text opens the suggestions, but here the typing is over.
+        completionPopup?.hide()
+    }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
+            endComposition()
             completionPopup?.hide()
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
+    /// What a person had selected before a right click. AppKit selects the
+    /// word under the click before it asks the delegate for the menu, and it
+    /// stays selected when the menu closes.
+    private(set) var chosenSelection: NSRange?
+    private var wordOfMenu: NSRange?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let before = selectedRange()
+        chosenSelection = before.length > 0 && before != wordOfMenu ? before : nil
+        let menu = super.menu(for: event)
+        if selectedRange() != before { wordOfMenu = selectedRange() }
+        return menu
+    }
+
     override func mouseDown(with event: NSEvent) {
+        wordOfMenu = nil
         // Clicking back into the text dismisses the suggestions.
         completionPopup?.hide()
         super.mouseDown(with: event)
@@ -384,7 +660,31 @@ final class RunnableTextView: NSTextView {
             default: break
             }
         }
+        if event.keyCode == 53, !hasMarkedText(), onEscape?() == true { return }
         super.keyDown(with: event)
+    }
+
+    /// Replaces a part of the text as one step of undo and leaves a caret,
+    /// also after undo and redo. The step is not the one `shouldChangeText`
+    /// records: once the text view has fallen back to TextKit 1, the undo of
+    /// that step selects what it puts back (seen on macOS 27.3, where with
+    /// TextKit 2 it leaves a caret behind that text). Run sends a selection
+    /// in place of the whole text, and after `DELETE FROM t` was replaced
+    /// that would be the statement without the `WHERE` behind it.
+    func replace(_ range: NSRange, with new: String, caret: Int) {
+        guard isEditable else { return }
+        breakUndoCoalescing()
+        let old = (string as NSString).substring(with: range), before = selectedRange().location
+        let put = NSRange(location: range.location, length: (new as NSString).length)
+        undoManager?.registerUndo(withTarget: self) { view in
+            MainActor.assumeIsolated { view.replace(put, with: old, caret: before) }
+        }
+        undoManager?.setActionName(L("Replace"))
+        // Nobody typed, so no suggestions.
+        didAcceptCompletion = true
+        replaceCharacters(in: range, with: new)
+        didChangeText()
+        setSelectedRange(NSRange(location: caret, length: 0))
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -398,6 +698,7 @@ final class RunnableTextView: NSTextView {
         }
         let isReturn = event.keyCode == 36   // kVK_Return
         if isReturn, event.modifierFlags.contains(.command) {
+            endComposition()
             if event.modifierFlags.contains(.shift) {
                 onRunAll?()
             } else {
@@ -409,6 +710,7 @@ final class RunnableTextView: NSTextView {
         if event.keyCode == 15, // kVK_ANSI_R
            event.modifierFlags.contains(.command),
            !event.modifierFlags.contains(.shift) {
+            endComposition()
             onRunCurrent?()
             return true
         }

@@ -1,24 +1,32 @@
 import BerryDataSourceKit
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
+import Network
 import Testing
 
+@testable import BerryDriverKit
 @testable import BerryDriverMongo
 
 @Suite("MongoWireClient — handshake, auth, command envelope")
 struct MongoWireClientTests {
-    private func makeConfig(username: String? = nil, password: String? = nil, database: String? = nil) -> ConnectionConfig {
-        ConnectionConfig(driver: .mongodb, name: "test", host: "stub-host", port: 27017, username: username, password: password, database: database)
+    private func makeConfig(
+        username: String? = nil, password: String? = nil, database: String? = nil, authDatabase: String? = nil
+    ) -> ConnectionConfig {
+        ConnectionConfig(
+            driver: .mongodb, name: "test", host: "stub-host", port: 27017, username: username, password: password,
+            database: database, mongoAuthDatabase: authDatabase
+        )
     }
 
     // MARK: - Handshake without auth
 
-    @Test func connectWithoutUsernameOnlySendsHello() async throws {
+    @Test func connectWithoutUsernameOnlySendsTheHandshake() async throws {
         let transport = MongoStubTransport(handlers: [helloHandler])
         let client = try MongoWireClient(config: makeConfig(), transport: transport)
         try await client.connect()
         #expect(transport.sentCommands.count == 1)
-        #expect(transport.sentCommands[0]["hello"] == .int(1))
+        #expect(transport.sentCommands[0]["isMaster"] == .int(1))
     }
 
     @Test func everyCommandCarriesDollarDB() async throws {
@@ -59,7 +67,7 @@ struct MongoWireClientTests {
         let username = "berry"
         let password = "s3cret"
         let salt = Data([1, 2, 3, 4, 5, 6, 7, 8])
-        let iterations = 10
+        let iterations = 4096
         final class Captured: @unchecked Sendable {
             var clientFirst: SCRAM.ClientFirst?
             var serverFirst: SCRAM.ServerFirst?
@@ -67,7 +75,7 @@ struct MongoWireClientTests {
         let captured = Captured()
 
         let transport = MongoStubTransport(handlers: [
-            helloHandler,
+            scramSHA256HelloHandler,
             { [self] request in
                 guard case .binary(let payloadBytes)? = request["payload"] else {
                     Issue.record("expected binary payload on saslStart")
@@ -90,7 +98,9 @@ struct MongoWireClientTests {
                     return okReply()
                 }
                 #expect(request["conversationId"] == .int(1))
-                let expected = try! SCRAM.clientFinal(password: password, clientFirst: clientFirst, serverFirst: serverFirst)
+                let expected = try! SCRAM.clientFinal(
+                    password: password, clientFirst: clientFirst, serverFirst: serverFirst, mechanism: .scramSHA256
+                )
                 let serverFinalMessage = "v=\(expected.serverSignatureExpected.base64EncodedString())"
                 return okReply([
                     ("conversationId", .int(1)),
@@ -108,14 +118,36 @@ struct MongoWireClientTests {
         #expect(transport.sentCommands[1]["$db"] == .string("berrydb")) // authSource defaults to config.database
     }
 
+    /// A stored connection has no authentication database and signs in as it
+    /// did before there was one. The refusal names the database, without the
+    /// password.
+    @Test(arguments: [
+        ("shop", nil, "shop"), ("shop", "", "shop"), (nil, nil, "admin"), ("shop", "admin", "admin"), (nil, "people", "people"),
+    ] as [(String?, String?, String)])
+    func signsInThroughTheAuthenticationDatabase(database: String?, authDatabase: String?, expected: String) async throws {
+        let transport = MongoStubTransport(handlers: [
+            scramSHA256HelloHandler,
+            { _ in .object([("ok", .double(0)), ("errmsg", .string("Authentication failed."))]) },
+        ])
+        let client = try MongoWireClient(
+            config: makeConfig(username: "berry", password: "s3cret", database: database, authDatabase: authDatabase),
+            transport: transport
+        )
+        let error = await #expect(throws: DataSourceError.self) { try await client.connect() }
+        #expect(transport.sentCommands[0]["saslSupportedMechs"] == .string("\(expected).berry"))
+        #expect(transport.sentCommands[1]["$db"] == .string(expected))
+        let message = try #require(error?.localizedDescription)
+        #expect(message.contains("“\(expected)”") && message.contains("Authentication failed."))
+        #expect(!message.contains("s3cret"))
+    }
+
     @Test func connectThrowsWhenServerSignatureIsWrong() async throws {
         let transport = MongoStubTransport(handlers: [
-            helloHandler,
+            scramSHA256HelloHandler,
             { _ in
-                let serverFirstMessage = "r=whatever-nonceSUFFIX,s=AQIDBA==,i=10"
-                return okReply([
+                okReply([
                     ("conversationId", .int(1)),
-                    ("payload", .binary(Data(serverFirstMessage.utf8))),
+                    ("payload", .binary(Data("r=nonceSUFFIX,s=AQIDBA==,i=4096".utf8))),
                     ("done", .bool(false)),
                 ])
             },
@@ -123,16 +155,21 @@ struct MongoWireClientTests {
                 // Bogus server signature — does not match what the client independently computed.
                 okReply([
                     ("conversationId", .int(1)),
-                    ("payload", .binary(Data("v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".utf8))),
+                    ("payload", .binary(Data("v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".utf8))),
                     ("done", .bool(true)),
                 ])
             },
         ])
         let client = try MongoWireClient(
-            config: makeConfig(username: "u", password: "p", database: "db"), transport: transport
+            config: makeConfig(username: "u", password: "p", database: "db"), transport: transport,
+            makeNonce: { "nonce" }
         )
-        await #expect(throws: (any Error).self) {
+        let error = await #expect(throws: SCRAM.SCRAMError.self) {
             try await client.connect()
+        }
+        guard case .serverSignatureMismatch? = error else {
+            Issue.record("expected a signature mismatch, got \(String(describing: error))")
+            return
         }
     }
 
@@ -303,6 +340,84 @@ struct MongoWireClientTests {
         #expect(insertedID == .int(7))
     }
 
+    /// Reading only one width would take the other for 0, the end of the
+    /// results, and a find or a backup would stop after its first batch.
+    @Test(arguments: [BerryDocument.int64(42), .int(42), .int(9_000_000_000)])
+    func aCursorIsFollowedWhateverTheWidthOfItsID(id: BerryDocument) async throws {
+        let reply: MongoStubTransport.Handler = { _ in
+            okReply([("cursor", .object([("id", id), ("firstBatch", .array([]))]))])
+        }
+        let client = try MongoWireClient(
+            config: makeConfig(), transport: MongoStubTransport(handlers: [helloHandler, reply])
+        )
+        try await client.connect()
+        let page = try await client.find(
+            database: "db", collection: "c", filter: .object([]), projection: nil, limit: nil, batchSize: 1
+        )
+        #expect(page.cursorID == id.integer)
+    }
+
+    /// The server answers `ok: 1` to a write command it could carry out and
+    /// lists the documents it refused in `writeErrors`
+    /// (https://www.mongodb.com/docs/manual/reference/command/insert/#output).
+    @Test func aRefusedWriteIsAnErrorWithTheServersReason() async throws {
+        let refusal: MongoStubTransport.Handler = { _ in
+            okReply([
+                ("n", .int(0)),
+                ("writeErrors", .array([.object([
+                    ("index", .int(0)), ("code", .int(121)), ("errmsg", .string("Document failed validation")),
+                ])])),
+            ])
+        }
+        let client = try MongoWireClient(
+            config: makeConfig(), transport: MongoStubTransport(handlers: [helloHandler, refusal])
+        )
+        try await client.connect()
+        let document = BerryDocument.object([("_id", .int(1))])
+        let filter = BerryDocument.object([("_id", .int(1))])
+
+        func expectRefused(_ write: () async throws -> Void) async {
+            do {
+                try await write()
+                Issue.record("a refused write was reported as done")
+            } catch {
+                #expect(error.localizedDescription.contains("Document failed validation"))
+            }
+        }
+        await expectRefused { _ = try await client.insert(database: "db", collection: "c", document: document) }
+        await expectRefused {
+            _ = try await client.update(database: "db", collection: "c", filter: filter, update: document, multi: false)
+        }
+        await expectRefused {
+            _ = try await client.delete(database: "db", collection: "c", filter: filter, multi: false)
+        }
+    }
+
+    /// The server applied the write but the members asked for did not
+    /// confirm it, so a change of primary can undo it
+    /// (https://www.mongodb.com/docs/manual/reference/write-concern/).
+    @Test func aWriteThatWasNotConfirmedIsAnError() async throws {
+        let unconfirmed: MongoStubTransport.Handler = { _ in
+            okReply([
+                ("n", .int(1)),
+                ("writeConcernError", .object([
+                    ("code", .int(64)), ("errmsg", .string("waiting for replication timed out")),
+                ])),
+            ])
+        }
+        let client = try MongoWireClient(
+            config: makeConfig(), transport: MongoStubTransport(handlers: [helloHandler, unconfirmed])
+        )
+        try await client.connect()
+        do {
+            _ = try await client.insert(database: "db", collection: "c", document: .object([("_id", .int(1))]))
+            Issue.record("a write that was not confirmed was reported as done")
+        } catch {
+            #expect(error.localizedDescription.contains("waiting for replication timed out"))
+            #expect(error.localizedDescription.contains("applied"))
+        }
+    }
+
     @Test func updateSendsQAndUAndMultiFlag() async throws {
         let transport = MongoStubTransport(handlers: [
             helloHandler,
@@ -398,6 +513,15 @@ struct MongoWireClientTests {
         #expect(transport.sentCommands.count == 1)
     }
 
+    /// Records the `host:port` of every transport the client asks for beyond
+    /// the first seed.
+    private final class FactoryCalls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _addresses: [String] = []
+        var addresses: [String] { lock.lock(); defer { lock.unlock() }; return _addresses }
+        func record(_ host: String, _ port: Int) { lock.lock(); _addresses.append("\(host):\(port)"); lock.unlock() }
+    }
+
     @Test func connectReconnectsToTheReportedPrimaryWhenTheSeedIsSecondary() async throws {
         let seedTransport = MongoStubTransport(handlers: [
             secondaryHello(setName: "berryrs", primary: "primary-host:27018"),
@@ -406,23 +530,17 @@ struct MongoWireClientTests {
             primaryHello(setName: "berryrs", primary: "primary-host:27018"),
             { _ in okReply() }, // trailing ping below
         ])
-        final class Requested: @unchecked Sendable {
-            var host: String?
-            var port: Int?
-        }
-        let requested = Requested()
+        let calls = FactoryCalls()
         let client = try MongoWireClient(
             config: makeSeedConfig(additionalHosts: ["backup-seed:27017"], replicaSet: "berryrs"),
             transport: seedTransport,
             transportFactory: { host, port, _ in
-                requested.host = host
-                requested.port = port
+                calls.record(host, port)
                 return primaryTransport
             }
         )
         try await client.connect() // must not throw
-        #expect(requested.host == "primary-host")
-        #expect(requested.port == 27018)
+        #expect(calls.addresses == ["primary-host:27018"])
         #expect(seedTransport.sentCommands.count == 1) // hello only, then abandoned
         #expect(primaryTransport.sentCommands.count == 1) // hello — subsequent commands go here
         _ = try await client.runCommand(.object([("ping", .int(1))]), database: "admin")
@@ -495,6 +613,85 @@ struct MongoWireClientTests {
             try await client.connect()
         }
     }
+
+    // MARK: - Through an SSH tunnel
+
+    /// The address a secondary names as primary is resolvable from the
+    /// bastion, not from this machine, so dialing it would bypass the tunnel.
+    @Test func connectThroughATunnelNeverDialsTheReportedPrimary() async throws {
+        let seedTransport = MongoStubTransport(handlers: [
+            secondaryHello(setName: "berryrs", primary: "primary-host:27018"),
+        ])
+        let calls = FactoryCalls()
+        let client = try MongoWireClient(
+            config: makeSeedConfig(replicaSet: "berryrs").replacingEndpoint(host: "127.0.0.1", port: 61_000),
+            transport: seedTransport,
+            transportFactory: { host, port, _ in
+                calls.record(host, port)
+                return MongoStubTransport(handlers: [self.primaryHello(setName: "berryrs")])
+            }
+        )
+        let error = await #expect(throws: DataSourceError.self) {
+            try await client.connect()
+        }
+        #expect(calls.addresses.isEmpty)
+        #expect(seedTransport.sentCommands.count == 1)
+        let message = error?.localizedDescription ?? ""
+        #expect(message.contains("primary-host:27018"))
+        #expect(message.contains("SSH tunnel"))
+    }
+
+    @Test func connectThroughATunnelToASecondaryNamingNoPrimaryFailsWithoutRetrying() async throws {
+        let seedTransport = MongoStubTransport(handlers: [secondaryHello(setName: "berryrs", primary: nil)])
+        let calls = FactoryCalls()
+        let client = try MongoWireClient(
+            config: makeSeedConfig().replacingEndpoint(host: "127.0.0.1", port: 61_000),
+            transport: seedTransport,
+            transportFactory: { host, port, _ in
+                calls.record(host, port)
+                return MongoStubTransport(handlers: [self.primaryHello()])
+            }
+        )
+        let error = await #expect(throws: DataSourceError.self) {
+            try await client.connect()
+        }
+        #expect(calls.addresses.isEmpty)
+        #expect(error?.localizedDescription.contains("SSH tunnel") == true)
+    }
+
+    @Test func connectThroughATunnelToThePrimaryStaysOnTheTunnel() async throws {
+        let seedTransport = MongoStubTransport(handlers: [primaryHello(setName: "berryrs", primary: "primary-host:27017")])
+        let calls = FactoryCalls()
+        let client = try MongoWireClient(
+            config: makeSeedConfig().replacingEndpoint(host: "127.0.0.1", port: 61_000),
+            transport: seedTransport,
+            transportFactory: { host, port, _ in
+                calls.record(host, port)
+                return MongoStubTransport(handlers: [self.primaryHello()])
+            }
+        )
+        try await client.connect()
+        #expect(calls.addresses.isEmpty)
+    }
+
+    /// The tunnel is known from the config, not guessed from a loopback
+    /// host: a direct connection to 127.0.0.1 still follows the redirect.
+    @Test func connectToALoopbackSeedWithoutATunnelStillFollowsTheReportedPrimary() async throws {
+        let seedTransport = MongoStubTransport(handlers: [
+            secondaryHello(setName: nil, primary: "127.0.0.1:27018"),
+        ])
+        let calls = FactoryCalls()
+        let client = try MongoWireClient(
+            config: ConnectionConfig(driver: .mongodb, name: "local", host: "127.0.0.1", port: 27017),
+            transport: seedTransport,
+            transportFactory: { host, port, _ in
+                calls.record(host, port)
+                return MongoStubTransport(handlers: [self.primaryHello()])
+            }
+        )
+        try await client.connect()
+        #expect(calls.addresses == ["127.0.0.1:27018"])
+    }
 }
 
 /// A standalone-shaped `hello` reply: `isWritablePrimary: true`, no `setName`
@@ -502,4 +699,239 @@ struct MongoWireClientTests {
 /// part of any replica set at all.
 private let helloHandler2WithPrimaryTrueNoSetName: MongoStubTransport.Handler = { _ in
     okReply([("isWritablePrimary", .bool(true))])
+}
+
+@Suite("MongoWireClient TLS server name")
+struct MongoWireClientTLSServerNameTests {
+    @Test("Through an SSH tunnel the first seed checks the certificate against the profile's host")
+    func tunneledSeedUsesProfileHost() throws {
+        let config = ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: .require)
+            .replacingEndpoint(host: "127.0.0.1", port: 6000)
+        let transport = try MongoWireClient.seedTransport(config: config, host: "127.0.0.1", port: 6000, useTLS: true)
+        #expect(transport.serverName == "mongo.example.test")
+    }
+
+    /// A plain TCP listener stands in for the server and keeps the first
+    /// bytes the client sends: the TLS ClientHello, whose SNI extension
+    /// carries the server name in clear text (RFC 6066, section 3).
+    @Test("The tunneled seed sends the profile's host as the TLS server name")
+    func tunneledSeedSendsProfileHost() async throws {
+        let hello = try await clientHello { port in
+            let config = ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: .require)
+                .replacingEndpoint(host: "127.0.0.1", port: port)
+            return try MongoWireClient.seedTransport(config: config, host: "127.0.0.1", port: port, useTLS: true)
+        }
+        #expect(hello.range(of: Data("mongo.example.test".utf8)) != nil)
+    }
+
+    private func clientHello(_ transport: (Int) throws -> MongoSocketTransport) async throws -> Data {
+        let listener = try NWListener(using: .tcp, on: .any)
+        defer { listener.cancel() }
+        let received = AsyncStream<Data>.makeStream()
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, _, _ in
+                received.continuation.yield(data ?? Data())
+                received.continuation.finish()
+                connection.cancel()
+            }
+        }
+        let ready = AsyncStream<Void>.makeStream()
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: ready.continuation.yield()
+            case .failed, .cancelled: ready.continuation.finish()
+            default: break
+            }
+        }
+        listener.start(queue: .global())
+        let isReady = try await within { await ready.stream.first { _ in true } != nil }
+        try #require(isReady)
+        let port = try #require(listener.port?.rawValue)
+        let client = try transport(Int(port))
+        let connecting = Task { try? await client.connect() }
+        defer { connecting.cancel() }
+        let hello = try #require(try await within { await received.stream.first { _ in true } })
+        await client.close()
+        return hello
+    }
+
+    /// A listener that accepts and never answers stands in for a server
+    /// that leaves the TLS handshake unanswered.
+    @Test("Connecting gives up when the TLS handshake gets no answer")
+    func connectTimesOutWhenTheHandshakeIsUnanswered() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        defer { listener.cancel() }
+        let accepted = AcceptedConnections()
+        listener.newConnectionHandler = { connection in
+            accepted.keep(connection)
+            connection.start(queue: .global())
+        }
+        let ready = AsyncStream<Void>.makeStream()
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: ready.continuation.yield()
+            case .failed, .cancelled: ready.continuation.finish()
+            default: break
+            }
+        }
+        listener.start(queue: .global())
+        let isReady = try await within { await ready.stream.first { _ in true } != nil }
+        try #require(isReady)
+        let port = try #require(listener.port?.rawValue)
+
+        let transport = MongoSocketTransport(
+            host: "127.0.0.1", port: Int(port), useTLS: true, connectTimeout: .milliseconds(300)
+        )
+        let outcome = try await within(.seconds(5)) {
+            do {
+                try await transport.connect()
+                return "connected"
+            } catch {
+                return error.localizedDescription
+            }
+        }
+        await transport.close()
+        accepted.cancelAll()
+        #expect(outcome.contains("timed out"))
+    }
+
+    /// The timeout bounds only the wait for `.ready`; a connection that got
+    /// there stays usable after the limit has passed.
+    @Test("A connection that is ready outlives the connect timeout")
+    func readyConnectionOutlivesTheTimeout() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        defer { listener.cancel() }
+        let accepted = AcceptedConnections()
+        let received = AsyncStream<Data>.makeStream()
+        listener.newConnectionHandler = { connection in
+            accepted.keep(connection)
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 16) { data, _, _, _ in
+                received.continuation.yield(data ?? Data())
+                received.continuation.finish()
+            }
+        }
+        let ready = AsyncStream<Void>.makeStream()
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: ready.continuation.yield()
+            case .failed, .cancelled: ready.continuation.finish()
+            default: break
+            }
+        }
+        listener.start(queue: .global())
+        let isReady = try await within { await ready.stream.first { _ in true } != nil }
+        try #require(isReady)
+        let port = try #require(listener.port?.rawValue)
+
+        let transport = MongoSocketTransport(
+            host: "127.0.0.1", port: Int(port), useTLS: false, connectTimeout: .milliseconds(200)
+        )
+        try await within { try await transport.connect() }
+        try await Task.sleep(nanoseconds: 600_000_000)
+        try await within(.seconds(5)) { try await transport.send(Data([1])) }
+        let data = try await within(.seconds(5)) { await received.stream.first { _ in true } }
+        await transport.close()
+        accepted.cancelAll()
+        #expect(data == Data([1]))
+    }
+
+    @Test("A direct seed checks its own host")
+    func directSeedUsesItsHost() throws {
+        let config = ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: .require)
+        let transport = try MongoWireClient.seedTransport(config: config, host: "mongo.example.test", port: 27017, useTLS: true)
+        #expect(transport.serverName == nil)
+    }
+
+    /// Connects the seed transport for `config` to a `TestTLSServer`
+    /// presenting `leaf`; true when the TLS handshake is accepted.
+    private func handshake(
+        leaf: (certPath: String, keyPath: String),
+        config: (Int) -> ConnectionConfig
+    ) async throws -> Bool {
+        let server = try await TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath)
+        defer { server.stop() }
+        let profile = config(server.port)
+        let transport = try MongoWireClient.seedTransport(
+            config: profile, host: profile.host ?? "", port: server.port, useTLS: true
+        )
+        let connected = try await within {
+            do {
+                try await transport.connect()
+                return true
+            } catch {
+                return false
+            }
+        }
+        await transport.close()
+        return connected
+    }
+
+    @Test("Through an SSH tunnel only a certificate from the profile's CA naming its host is accepted")
+    func tunneledSeedUsesCAFile() async throws {
+        let ca = try TestCertificateAuthority()
+        let other = try TestCertificateAuthority()
+        defer { ca.remove(); other.remove() }
+        func tunneled(_ mode: TLSMode) -> (Int) -> ConnectionConfig {
+            { port in
+                ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: mode, caCertPath: ca.caPath)
+                    .replacingEndpoint(host: "127.0.0.1", port: port)
+            }
+        }
+        let leaf = try ca.issue("leaf", subjectAltName: "DNS:mongo.example.test")
+        let foreign = try other.issue("leaf", subjectAltName: "DNS:mongo.example.test")
+        let loopback = try ca.issue("loopback", subjectAltName: "IP:127.0.0.1")
+        let misnamed = try ca.issue("misnamed", subjectAltName: "DNS:other.example.test")
+        #expect(try await handshake(leaf: leaf, config: tunneled(.verifyFull)))
+        #expect(try await !handshake(leaf: foreign, config: tunneled(.verifyFull)))
+        #expect(try await !handshake(leaf: loopback, config: tunneled(.verifyFull)))
+        #expect(try await !handshake(leaf: misnamed, config: tunneled(.verifyFull)))
+        // verify-ca skips the name and nothing else.
+        #expect(try await handshake(leaf: misnamed, config: tunneled(.verifyCA)))
+        #expect(try await !handshake(leaf: foreign, config: tunneled(.verifyCA)))
+    }
+
+    @Test("A direct seed trusts the profile's CA file and only that")
+    func directSeedUsesCAFile() async throws {
+        let ca = try TestCertificateAuthority()
+        let other = try TestCertificateAuthority()
+        defer { ca.remove(); other.remove() }
+        let direct: (Int) -> ConnectionConfig = { port in
+            ConnectionConfig(driver: .mongodb, name: "m", host: "127.0.0.1", port: port, tlsMode: .verifyFull, caCertPath: ca.caPath)
+        }
+        #expect(try await handshake(leaf: try ca.issue("leaf", subjectAltName: "IP:127.0.0.1"), config: direct))
+        #expect(try await !handshake(leaf: try other.issue("leaf", subjectAltName: "IP:127.0.0.1"), config: direct))
+    }
+
+    @Test("Every seed and a reported primary use the CA file")
+    func otherSeedsUseCAFile() throws {
+        let ca = try TestCertificateAuthority()
+        defer { ca.remove() }
+        let config = ConnectionConfig(
+            driver: .mongodb, name: "m", host: "a.example.test", port: 27017, tlsMode: .verifyFull, caCertPath: ca.caPath
+        )
+        let transport = try MongoWireClient.memberTransport(config: config, host: "b.example.test", port: 27017, useTLS: true)
+        let trust = try #require(transport.trust)
+        #expect(trust.serverName == "b.example.test")
+        #expect(trust.anchors?.count == 1)
+    }
+}
+
+/// Keeps the listener's connections alive until the test ends, so the
+/// client's handshake waits instead of seeing a reset.
+private final class AcceptedConnections: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connections: [NWConnection] = []
+
+    func keep(_ connection: NWConnection) {
+        lock.lock(); defer { lock.unlock() }
+        connections.append(connection)
+    }
+
+    func cancelAll() {
+        lock.lock(); defer { lock.unlock() }
+        connections.forEach { $0.cancel() }
+        connections.removeAll()
+    }
 }

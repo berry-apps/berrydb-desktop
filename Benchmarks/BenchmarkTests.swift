@@ -25,7 +25,7 @@ private func seconds(_ duration: Duration) -> Double {
     return Double(c.seconds) + Double(c.attoseconds) * 1e-18
 }
 
-/// Resident memory of this process, via mach — for the N3 streaming check.
+/// Resident memory of this process, via mach — for the streaming memory check.
 private func residentBytes() -> UInt64 {
     var info = mach_task_basic_info()
     var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.stride / MemoryLayout<natural_t>.stride)
@@ -59,7 +59,7 @@ private func openMySQL() async throws -> (ConnectionManager, Session) {
     return (manager, session)
 }
 
-/// Streams a statement through the single SQL path (N1) and counts rows without
+/// Streams a statement through the single SQL path and counts rows without
 /// retaining them — models the grid consuming a result lazily.
 private func drainRowCount(_ sql: String, on session: Session) async throws -> Int {
     var rows = 0
@@ -71,7 +71,7 @@ private func drainRowCount(_ sql: String, on session: Session) async throws -> I
 
 @Suite("Benchmarks", .enabled(if: benchEnabled))
 struct Benchmarks {
-    // MARK: - Streaming throughput (N3)
+    // MARK: - Streaming throughput
 
     @Test(.enabled(if: TestServer.postgres != nil))
     func postgresStreamingThroughput() async throws {
@@ -150,7 +150,7 @@ struct Benchmarks {
         #expect(best < .seconds(10))
     }
 
-    // MARK: - Memory under a large streamed result (N3: stream, don't buffer)
+    // MARK: - Memory under a large streamed result (stream, don't buffer)
 
     @Test(.enabled(if: TestServer.postgres != nil))
     func streamingKeepsMemoryBounded() async throws {

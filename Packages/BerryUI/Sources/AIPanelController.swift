@@ -1,4 +1,5 @@
 import BerryAI
+import BerryAppGroup
 import BerryCore
 import BerryDataSourceKit
 import BerryDriverKit
@@ -40,7 +41,20 @@ public final class AIPanelController {
         /// Set when the statement would have run without a card but the
         /// read-only connection could not take it.
         public let notAutoRunReason: ReadOnlyUnavailableReason?
-        public var isDangerous: Bool { danger != .safe }
+        /// The assistant asked for the statement's plan, and approving the
+        /// card does not run the statement.
+        public let planOnly: Bool
+        /// The level the card warns about: `danger`, or nothing when the
+        /// statement is not run.
+        public var warnedLevel: DangerLevel { planOnly ? .safe : danger }
+        public var isDangerous: Bool { warnedLevel != .safe }
+        /// The name the card asks to be typed before Run, when the write
+        /// gate confirms the statement only with one. The gate compares
+        /// what was typed; the card only collects it.
+        public var expectedTypedName: String? {
+            if case .typedConfirm(let name, _) = danger { return name }
+            return nil
+        }
         public var offersRunAllSafe: Bool { RunAllSafeTrust.offersButton(danger: danger, readOnly: readOnly) }
         public var isExpired: Bool {
             Date().timeIntervalSince(createdAt) >= timeoutSeconds
@@ -53,7 +67,8 @@ public final class AIPanelController {
             createdAt: Date = Date(),
             timeoutSeconds: TimeInterval = 110,
             readOnly: Bool = false,
-            notAutoRunReason: ReadOnlyUnavailableReason? = nil
+            notAutoRunReason: ReadOnlyUnavailableReason? = nil,
+            planOnly: Bool = false
         ) {
             self.id = id
             self.sql = sql
@@ -62,6 +77,20 @@ public final class AIPanelController {
             self.timeoutSeconds = timeoutSeconds
             self.readOnly = readOnly
             self.notAutoRunReason = notAutoRunReason
+            self.planOnly = planOnly
+        }
+
+        /// What the card asks for, in the localization `bundle` holds.
+        func title(in bundle: Bundle = berryModuleBundle) -> String {
+            planOnly
+                ? String(localized: "The assistant wants the query plan of this SQL", bundle: bundle)
+                : String(localized: "The assistant wants to run this SQL", bundle: bundle)
+        }
+
+        /// The line of a card that runs nothing, in the localization
+        /// `bundle` holds.
+        func planOnlyMessage(in bundle: Bundle = berryModuleBundle) -> String? {
+            planOnly ? String(localized: "Only gets the plan. The statement is not run.", bundle: bundle) : nil
         }
 
         /// The line the card shows for `notAutoRunReason`.
@@ -181,7 +210,7 @@ public final class AIPanelController {
         }
         public let plan: String
         public let tokenQuota: TokenQuota
-        public let balanceMicros: Int
+        public internal(set) var balanceMicros: Int
         /// Cumulative tokens spent so far across every model this account has
         /// used — informational context next to `models`' forward-looking
         /// `tokensRemaining`, which is what actually predicts "when" the
@@ -210,6 +239,181 @@ public final class AIPanelController {
         /// server's own gate condition instead of re-deriving (and
         /// diverging from) it fixes every shape, not just this one.
         public let quotaFallbackActive: Bool
+        /// The account's trial and paid wallets, each with its usage split
+        /// by model. Empty when the server predates the `wallets` field, so
+        /// the views fall back to `tokenQuota` and `models`.
+        public var wallets: [Wallet] = []
+        /// False while this device has not confirmed the account's email
+        /// with a mailed code; the server then reports no paid balance for
+        /// it. A server that predates the field sends none, which reads as
+        /// confirmed.
+        public var verified = true
+
+        /// One `models[]` entry of a wallet. Its share of the wallet is
+        /// `tokens` in a token wallet and `sellMicros` in a dollar wallet.
+        public struct WalletModel: Equatable, Identifiable, Sendable {
+            public let id: String
+            public let name: String
+            public let providerName: String
+            public let tokens: Int
+            public let sellMicros: Int
+
+            static func parse(_ entry: [String: Any]) -> WalletModel? {
+                guard let id = entry["id"] as? String, let name = entry["name"] as? String,
+                      let tokens = entry["tokens"] as? Int, let sellMicros = entry["sell_micros"] as? Int
+                else { return nil }
+                let sentProviderName = (entry["provider_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return WalletModel(
+                    id: id, name: name,
+                    providerName: sentProviderName.isEmpty ? String(id.prefix { $0 != "/" }) : sentProviderName,
+                    tokens: tokens, sellMicros: sellMicros
+                )
+            }
+        }
+
+        /// One entry of `wallets`. `level` is the server's own verdict and is
+        /// shown as sent rather than recomputed from `used` and `limit`, so
+        /// the colour always agrees with what the server enforces. The one
+        /// exception is an expired trial: it reads `exhausted` with headroom
+        /// left, and an account that has since paid keeps receiving it, so
+        /// the views draw it as history (`isExpired`) instead of as a block.
+        public struct Wallet: Equatable, Identifiable, Sendable {
+            public enum Kind: String, Sendable { case trial, paid }
+            public enum Unit: String, Sendable {
+                case tokens
+                /// Millionths of a US dollar.
+                case microUSD = "micro_usd"
+            }
+            public enum Level: String, Sendable { case ok, warning, exhausted }
+
+            public let kind: Kind
+            public let unit: Unit
+            public let limit: Int
+            /// Can exceed `limit`.
+            public internal(set) var used: Int
+            public let level: Level
+            /// `nil` for a wallet that never expires.
+            public let expiresAt: Date?
+            /// Sorted by value, largest first, by the server.
+            public let models: [WalletModel]
+            /// Usage recorded before the server tracked it per model.
+            public let untracked: Int
+
+            public var id: Kind { kind }
+
+            public func value(of model: WalletModel) -> Int {
+                unit == .tokens ? model.tokens : model.sellMicros
+            }
+
+            /// True once `expiresAt` has passed. A wallet without an expiry
+            /// never expires.
+            public func isExpired(now: Date = Date()) -> Bool {
+                Self.isExpired(expiresAt, now: now)
+            }
+
+            static func isExpired(_ expiresAt: Date?, now: Date) -> Bool {
+                expiresAt.map { $0 <= now } ?? false
+            }
+
+            /// The wallets the AI panel's usage popover shows. An expired
+            /// trial no longer gates anything the account can do, and its
+            /// red bar above a healthy credit row reads as AI being blocked,
+            /// so only the License sheet keeps it.
+            public static func footerWallets(_ wallets: [Wallet], now: Date = Date()) -> [Wallet] {
+                wallets.filter { !$0.isExpired(now: now) }
+            }
+
+            /// `used` has reached `limit`. The server charges a turn after
+            /// admitting it, so `used` can pass `limit`; a zero limit is an
+            /// unmetered grant.
+            public var isOverdrawn: Bool {
+                limit > 0 && used >= limit
+            }
+
+            /// Spent by the server's verdict or by the figures.
+            public var isSpent: Bool {
+                level == .exhausted || isOverdrawn
+            }
+
+            /// One drawn segment of the bar and its legend row.
+            public struct Segment: Equatable, Sendable {
+                public enum Source: Equatable, Sendable {
+                    case model(WalletModel)
+                    /// Every model past the first `shownModelCount`, summed.
+                    case otherModels
+                    case untracked
+                }
+
+                public let source: Source
+                public let value: Int
+            }
+
+            /// The legend lists every model ever used on the wallet, and the
+            /// License sheet has a fixed height with scrolling off, so models
+            /// past this many share one segment.
+            public static let shownModelCount = 4
+
+            /// The largest `shownModelCount` models (the server sorts them),
+            /// one segment for the rest if any, then `untracked`, which is
+            /// always last so it keeps its own colour.
+            public var segments: [Segment] {
+                var segments = models.prefix(Self.shownModelCount).map { Segment(source: .model($0), value: value(of: $0)) }
+                let rest = models.dropFirst(Self.shownModelCount)
+                if !rest.isEmpty {
+                    segments.append(Segment(source: .otherModels, value: rest.reduce(0) { $0 + value(of: $1) }))
+                }
+                segments.append(Segment(source: .untracked, value: untracked))
+                return segments
+            }
+
+            /// Each segment's share of the bar. The bar is
+            /// `max(limit, used)` wide, so an overflowed wallet fills it
+            /// exactly instead of drawing past its end. The segments' own sum
+            /// widens it further only if it exceeds both, which keeps a
+            /// response whose parts disagree with `used` inside the bar too.
+            public static func segmentFractions(of wallet: Wallet) -> [Double] {
+                let values = wallet.segments.map(\.value)
+                let width = Double(max(wallet.limit, wallet.used, values.reduce(0) { $0 + max($1, 0) }))
+                guard width > 0 else { return values.map { _ in 0 } }
+                return values.map { Double(max($0, 0)) / width }
+            }
+
+            /// Unknown `kind`, `unit` or `level` values come from a newer
+            /// server; such a wallet is dropped rather than drawn wrongly.
+            static func parse(_ entry: [String: Any]) -> Wallet? {
+                guard let kind = (entry["kind"] as? String).flatMap(Kind.init(rawValue:)),
+                      let unit = (entry["unit"] as? String).flatMap(Unit.init(rawValue:)),
+                      let level = (entry["level"] as? String).flatMap(Level.init(rawValue:)),
+                      let limit = entry["limit"] as? Int, let used = entry["used"] as? Int
+                else { return nil }
+                return Wallet(
+                    kind: kind, unit: unit, limit: limit, used: used, level: level,
+                    expiresAt: (entry["expires_at"] as? Int).map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                    models: (entry["models"] as? [[String: Any]] ?? []).compactMap(WalletModel.parse),
+                    untracked: entry["untracked"] as? Int ?? 0
+                )
+            }
+        }
+
+        /// Reads the `wallets` field; an absent or malformed field yields no
+        /// wallets, never a failed balance. A kind repeated in one response
+        /// keeps its first entry, since the views identify a wallet by kind.
+        static func parseWallets(_ field: Any?) -> [Wallet] {
+            var seen = Set<Wallet.Kind>()
+            return (field as? [[String: Any]] ?? []).compactMap(Wallet.parse).filter { seen.insert($0.kind).inserted }
+        }
+
+        /// The wallet whose balance the next turn draws on, which the AI
+        /// panel footer names. The trial gates while it is neither expired
+        /// nor spent; after that the paid wallet does. A trial past either
+        /// point is still returned when there is no paid wallet, so the
+        /// footer can say why AI stopped.
+        public func primaryWallet(now: Date = Date()) -> Wallet? {
+            let trial = wallets.first { $0.kind == .trial }
+            let paid = wallets.first { $0.kind == .paid }
+            if let trial, !trial.isExpired(now: now), !trial.isSpent { return trial }
+            return paid ?? trial
+        }
 
         /// Mirrors `check_ai_allowance`'s actual gate: when a quota fallback
         /// (trial grant or admin override) is active, the account only reads
@@ -217,6 +421,21 @@ public final class AIPanelController {
  /// just one (#3) — otherwise it's balance-only.
         public var isExhausted: Bool {
             quotaFallbackActive ? (tokenQuota.isExhausted && balanceMicros <= 0) : balanceMicros <= 0
+        }
+
+        /// Takes the price of a finished turn off the balance, so the panel
+        /// shows it before the server has booked it. Only for an account
+        /// that pays from its credit alone: with a trial or an admin's token
+        /// budget the answer does not say which of them paid, and a device
+        /// that has not confirmed the account is shown no credit at all. The
+        /// server's `level` stays as it was sent.
+        mutating func charge(sellMicros: Int, now: Date = Date()) {
+            guard verified, !quotaFallbackActive, balanceMicros > 0 else { return }
+            guard primaryWallet(now: now)?.kind != .trial else { return }
+            balanceMicros = max(0, balanceMicros - sellMicros)
+            for index in wallets.indices where wallets[index].kind == .paid && wallets[index].unit == .microUSD {
+                wallets[index].used += sellMicros
+            }
         }
 
         /// The models one provider serves, which the model picker shows as
@@ -247,13 +466,38 @@ public final class AIPanelController {
         /// Fetches `GET /v1/ai/balance`. Shared by the AI panel footer and
         /// `LicenseView`'s per-model breakdown so both read the identical
         /// shape rather than duplicating the parsing.
-        public static func fetch(token: String, backendURL: URL) async -> Balance? {
+        ///
+        /// This poll is often the first call to meet a 401 for an account
+        /// scheduled for deletion, and the first to succeed again once the
+        /// deletion is cancelled elsewhere, so `onAccountState` gets the
+        /// pending answer, or nil on success.
+        public static func fetch(
+            token: String, backendURL: URL,
+            onAccountState: (@Sendable (PendingDeletion?) async -> Void)? = nil
+        ) async -> Balance? {
             var request = URLRequest(url: backendURL.appendingPathComponent("v1/ai/balance"))
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let plan = object["plan"] as? String,
+                  let http = response as? HTTPURLResponse
+            else { return nil }
+            guard http.statusCode == 200,
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else {
+                if http.statusCode == 401, let onAccountState,
+                   let apiError = try? JSONDecoder().decode(APIError.self, from: data),
+                   apiError.isAccountPendingDeletion {
+                    await onAccountState(PendingDeletion(purgeAt: apiError.purgeDate))
+                }
+                return nil
+            }
+            await onAccountState?(nil)
+            return parse(object)
+        }
+
+        /// Reads a decoded `GET /v1/ai/balance` body, or nil when a field
+        /// every server version sends is missing.
+        static func parse(_ object: [String: Any]) -> Balance? {
+            guard let plan = object["plan"] as? String,
                   let quotaObject = object["token_quota"] as? [String: Any],
                   let quotaUsed = quotaObject["used"] as? Int,
                   let quotaLimit = quotaObject["limit"] as? Int,
@@ -271,7 +515,9 @@ public final class AIPanelController {
                 // Default mirrors the old (buggy) `plan == "trial"` heuristic
                 // this replaces — only reachable talking to a backend that
                 // predates this field.
-                quotaFallbackActive: object["quota_fallback_active"] as? Bool ?? (plan == "trial")
+                quotaFallbackActive: object["quota_fallback_active"] as? Bool ?? (plan == "trial"),
+                wallets: parseWallets(object["wallets"]),
+                verified: object["verified"] as? Bool ?? true
             )
         }
     }
@@ -290,12 +536,17 @@ public final class AIPanelController {
     /// tools report no active tab. `activeTabStatements` takes the tool's raw
     /// "all"/"selection"/"cursor" so this controller never names `EditorDocument`.
     public var readActiveTab: (() -> ActiveTabSnapshot?)?
+    /// What any open tab shows, for `read_current_tab`.
+    @ObservationIgnored var readTab: ((TabRequest, TabAccess) -> TabAnswer?)?
     /// All open panes, numbered, so the AI can disambiguate a split (get_open_tabs).
     public var readOpenTabs: (() -> OpenTabsSnapshot?)?
-    public var activeTabStatements: ((String) -> [String])?
+    public var activeTabStatements: ((String) throws -> [String])?
     /// Where a statement the assistant runs without a card goes. Set by the
     /// workspace, which owns the read-only connections.
     public var readOnlyRoute: (@MainActor (Session) async -> ReadOnlyRoute)?
+    /// Makes the assistant's query plans. Set by the workspace, which owns
+    /// the connections they are made on.
+    public var planRouter: PlanRouter?
     /// Live tab/pane/action-log snapshot for `get_ui_state`/`query_ui_graph`
  /// unlike `readOpenTabs`, carries every tab in
     /// each pane, not just the active one.
@@ -349,14 +600,16 @@ public final class AIPanelController {
     /// `WorkspaceViewModel.openMermaidDiagram(source:)`.
     public var openMermaidInTab: ((String) -> Void)?
 
-    /// Bumped whenever a working block expands or collapses, so the transcript
-    /// can re-run its scroll-to-bottom.
+    /// Bumped whenever a working block expands or collapses, or a mermaid
+    /// diagram in the transcript reports a new rendered height, so the
+    /// transcript can re-run its scroll-to-bottom.
     ///
     /// The disclosure's own `isExpanded` is `@State` private to
-    /// `TurnWorkSummary`, and a toggle changes the content height without
-    /// changing any text — so nothing the panel already observes moves, and it
-    /// kept the old scroll offset with the newest content off screen. A counter
-    /// rather than a Bool: two collapses in a row must each register.
+    /// `TurnWorkSummary`, and the diagram's height is private to
+    /// `MermaidBlock`. Either changes the content height without changing any
+    /// text — so nothing the panel already observes moves, and it kept the old
+    /// scroll offset with the newest content off screen. A counter rather than
+    /// a Bool: two changes in a row must each register.
     public private(set) var workingBlockLayoutGeneration = 0
 
     public func noteWorkingBlockLayoutChange() {
@@ -369,15 +622,17 @@ public final class AIPanelController {
     private var session: Session?
     public private(set) var dataSourceSession: DataSourceSession?
     public private(set) var aiSession: AISession?
-    private var executor: QueryToolExecutor?
+    /// The session of the latest command palette query, while it runs.
+    @ObservationIgnored private weak var paletteSession: AISession?
+    private(set) var executor: QueryToolExecutor?
 
- /// Local chat history + sqlite-vec RAG (Q17,
- /// Independent connection from `WorkspaceViewModel`'s own `BerryStore`
-    /// (same pattern that already uses — GRDB/SQLite is fine with multiple
+    /// Local chat history and sqlite-vec RAG, on a connection independent of
+    /// `WorkspaceViewModel`'s own `BerryStore` (GRDB/SQLite is fine with multiple
     /// connections to the same store.sqlite). Falls back to an in-memory store
     /// if `store.sqlite` can't be opened, so a rare disk error degrades to
     /// "chat doesn't persist" instead of the whole AI panel breaking.
     private let store: BerryStore
+    private let conversationSaves: ConversationSaves
 
  /// Saved conversations for the panel's history menu.
     public private(set) var threads: [AIThreadSummary] = []
@@ -420,24 +675,41 @@ public final class AIPanelController {
         }
     }
 
-    /// New chat: clear the panel and start a fresh thread.
-    public func newChat() {
-        guard aiSession?.canChangeThread ?? true else { return }
+    /// New chat: clear the panel and start a fresh thread. A turn in progress
+    /// is stopped first.
+    public func newChat() async {
+        guard await leaveThread() else { return }
         aiSession?.startNewThread()
-        Task { await refreshThreads() }
+        await refreshThreads()
     }
 
-    /// Open a saved conversation by id.
+    /// Open a saved conversation by id. A turn in progress is stopped first,
+    /// unless it is in that conversation.
     public func openThread(_ id: String) async {
-        guard aiSession?.canChangeThread ?? true else { return }
+        if isTurnInProgress, aiSession?.currentThreadID == id { return }
+        guard await leaveThread() else { return }
         await aiSession?.openThread(id)
     }
 
-    /// Delete a saved conversation, then refresh the list.
+    /// Delete a saved conversation, then refresh the list. A turn in progress
+    /// in it is stopped first; one in another conversation goes on.
     public func deleteThread(_ id: String) async {
-        guard aiSession?.canChangeThread ?? true else { return }
+        if aiSession?.currentThreadID == id {
+            guard await leaveThread() else { return }
+        }
         await aiSession?.deleteThread(id)
         await refreshThreads()
+    }
+
+    /// Stops a turn in progress and waits until what it answered is saved, so
+    /// the thread can change. False while a question or a report review waits
+    /// for the user, who answers or cancels it there.
+    private func leaveThread() async -> Bool {
+        guard let aiSession else { return true }
+        guard aiSession.canLeaveThread else { return false }
+        aiSession.stopTurn()
+        await aiSession.turnSaved()
+        return aiSession.canChangeThread
     }
 
  /// Persisted per-connection AI preferences (+ consent).
@@ -478,6 +750,11 @@ public final class AIPanelController {
  // Per-connection settings. Changes persist unless restoring.
     public var enabledForConnection = false {
         didSet {
+            // A turn goes on asking the tools until its answer is whole.
+            if !enabledForConnection {
+                aiSession?.stopTurn()
+                paletteSession?.stopTurn()
+            }
             persistSettings()
             schemaEmbeddingConsentChanged()
         }
@@ -517,11 +794,15 @@ public final class AIPanelController {
 
     /// Profile for persistence — nil for quick-open (memory only).
     private var currentProfileID: UUID?
+    /// What the panel says about the database it works in. It is asked each
+    /// time the panel is drawn: a `USE` can lead to tables of the same names,
+    /// which do not bind the controller again.
+    var databaseNote: (() -> String?)?
     /// Suppresses persistence while `bind` restores settings.
     private var isRestoring = false
 
     public private(set) var pendingApproval: PendingApproval?
-    private var approvalContinuation: CheckedContinuation<Bool, Never>?
+    private var approvalContinuation: CheckedContinuation<WritePromptAnswer, Never>?
     private var approvalTimeoutTask: Task<Void, Never>?
     /// Set by an approval card's "Run All Safe" button: later statements this
     /// turn that are proven read-only skip the prompt instead of asking one
@@ -540,6 +821,7 @@ public final class AIPanelController {
     private var mcpApprovalContinuation: CheckedContinuation<Bool, Never>?
     private var mcpExecutor: MCPToolExecutor?
     private var capabilityHost: LocalCapabilityHost?
+    @ObservationIgnored private(set) var toolRouter: ToolRouter?
  /// The curated MCP allowlist, for the settings UI.
     public let mcpAllowlist: [MCPServerManifest] = MCPAllowlist.bundled()
 
@@ -549,11 +831,15 @@ public final class AIPanelController {
     /// `AISession.prepareEdit` and clears this the moment it's consumed.
     public var editingMessageID: UUID?
     public private(set) var balance: Balance?
-    /// Throttle window for `refreshBalance` (below) — the number moves slowly
-    /// enough (whole-turn token counts / dollars) that fetching it after
-    /// every single send is wasted backend traffic for no visible benefit.
+    /// Throttle window for `refreshBalance` (below) after a turn that did not
+    /// complete, which rarely changed the number. A completed turn always
+    /// did, so it refreshes once whatever the window says.
     private static let quotaRefreshInterval: TimeInterval = 30
     private var lastQuotaRefreshAttempt: Date?
+    /// The refresh after the last completed turn. One at a time: the next
+    /// completed turn replaces it, since only the last figure is shown.
+    private var completedTurnRefresh: Task<Void, Never>?
+    private var completedTurns = 0
 
     /// The text after "/" while the composer is in command-palette mode, or
     /// nil when it isn't (draft doesn't start with "/", or a space has been
@@ -613,6 +899,13 @@ public final class AIPanelController {
         self.licenseStatus = { license.status }
         self.backendURL = backendURL
         self.store = store
+        self.conversationSaves = ConversationSaves(store: store)
+        self.fetchBalance = { token, backendURL in
+            await Balance.fetch(token: token, backendURL: backendURL) { pending in
+                await license.noteAccountState(pending, answeredFor: token)
+            }
+        }
+        Self.all.add(self)
         // Nothing else purges `ai_pending_interaction` rows past their
         // expiry — an interaction the user starts but never resumes (closes
         // the app, abandons the chat) would otherwise sit in store.sqlite
@@ -630,8 +923,20 @@ public final class AIPanelController {
 
     /// Pass-throughs for the view.
     public var isStreaming: Bool { aiSession?.isStreaming ?? false }
+    /// A turn is streaming or still being saved.
+    public var isTurnInProgress: Bool { aiSession?.isTurnInProgress ?? false }
     public var transcript: [AITurn] { aiSession?.transcript ?? [] }
     public var lastError: String? { aiSession?.lastError }
+    /// Whether the store refused messages that are still to be saved.
+    public var hasUnsavedMessages: Bool { conversationSaves.isBehind }
+
+    /// Mails a sign-in code to the signed-in account's email and moves the
+    /// License sheet to the code step, after an AI request was refused with
+    /// `signin_required`. Called only from the panel's "Sign In…" button,
+    /// so a code is mailed only when the user asks for one.
+    public func requestSignIn() async {
+        await license.requireSignIn(email: license.payload?.email)
+    }
     public var requiresClientUpdate: Bool { aiSession?.requiresClientUpdate ?? false }
     public var capabilityErrorLocalizationKey: String? {
         aiSession?.capabilityErrorLocalizationKey
@@ -697,8 +1002,10 @@ public final class AIPanelController {
     public var isInteractionResolving: Bool {
         isResolvingLocally || (aiSession?.isInteractionResolving ?? false)
     }
-    public var canChangeThread: Bool {
-        aiSession?.canChangeThread ?? true
+    /// Whether another conversation can be shown now, once a turn in progress
+    /// is stopped.
+    public var canLeaveThread: Bool {
+        aiSession?.canLeaveThread ?? true
     }
     /// Messages typed while a turn/interaction was still in flight — queued,
     /// not lost, and run automatically as each earlier one finishes.
@@ -812,7 +1119,7 @@ public final class AIPanelController {
     public func allowsSchemaEmbedding(profileID: UUID) -> Bool {
         Self.allowsSchemaEmbedding(
             profileID: profileID, currentProfileID: currentProfileID, availability: availability,
-            license: licenseStatus(), onDevice: UserDefaults.standard.bool(forKey: "berry.ai.onDevice")
+            license: licenseStatus(), onDevice: UserDefaults.standard.bool(forKey: AppPreference.usesOnDeviceModel)
         )
     }
 
@@ -834,8 +1141,8 @@ public final class AIPanelController {
     /// may now be embedded.
     public var onSchemaEmbeddingConsentChange: ((UUID) -> Void)?
 
-    /// The on-device toggle is stored by the panel view, which reports a
-    /// change here.
+    /// The on-device toggle is stored in the panel or in Settings, and the
+    /// workspace reports a change here.
     public func onDeviceModelChanged() {
         schemaEmbeddingConsentChanged()
     }
@@ -888,11 +1195,16 @@ public final class AIPanelController {
     /// reads the login Keychain, where `LicenseManager.apiToken()` looks.
     var apiToken: @Sendable () -> String? = { LicenseManager.apiToken() }
 
-    /// Fetches the AI balance the panel's footer shows. Replaceable so a test
-    /// that binds the panel sends no request to the AI service.
-    var fetchBalance: @Sendable (_ token: String, _ backendURL: URL) async -> Balance? = { token, backendURL in
-        await Balance.fetch(token: token, backendURL: backendURL)
-    }
+    /// Fetches the AI balance the panel's footer shows, and reports a pending
+    /// account deletion to the license manager. Replaceable so a test that
+    /// binds the panel sends no request to the AI service.
+    var fetchBalance: @Sendable (_ token: String, _ backendURL: URL) async -> Balance?
+
+    /// Waits until the server has booked a completed turn. It does so just
+    /// after it closed the stream, and sends nothing when it has, so a
+    /// balance read right at the end would still be the old one. Replaceable
+    /// so a test decides when the wait is over.
+    var turnBooked: @Sendable () async -> Void = { try? await Task.sleep(nanoseconds: 2_000_000_000) }
 
     /// Whether Apple's on-device model can run on this Mac, and the model a
     /// local turn runs on. Replaceable so tests can exercise the on-device
@@ -903,16 +1215,29 @@ public final class AIPanelController {
 
     // MARK: - Bind to the active session
 
+    /// What a conversation is stored under. "Yes, run it" means another table
+    /// in another database, so each one has conversations of its own; those
+    /// of the connection's own database keep the key of earlier versions.
+    static func connectionKey(profileID: UUID?, database: String?) -> String? {
+        guard let profileID else { return nil }
+        guard let database else { return profileID.uuidString }
+        return "\(profileID.uuidString)/\(database)"
+    }
+
     /// Rebuilds the AI session for a (possibly nil) workspace connection.
  /// Restores this connection's saved AI settings (+ consent), or
  /// applies defaults — AI off by default on production.
+    ///
+    /// - Parameter database: the one the window is for, when it is not the
+    ///   connection's own.
     public func bind(
         session: Session?,
         dataSourceSession: DataSourceSession? = nil,
         collections: [CollectionRef] = [],
         catalog: SchemaCatalog?,
         objects: [SchemaObject],
-        profileID: UUID?
+        profileID: UUID?,
+        database: String? = nil
     ) {
         // WorkspaceView calls bind() on every schema change too (objects/
         // collections), not just connection switches — including ones the
@@ -930,15 +1255,13 @@ public final class AIPanelController {
             return
         }
 
+        // The turn's tools belong to the previous connection, and its answer
+        // would be written into a session no panel shows any more.
+        aiSession?.stopTurn()
+        paletteSession?.stopTurn()
         // Abandon any approval left pending on the previous connection.
-        approvalTimeoutTask?.cancel()
-        approvalTimeoutTask = nil
-        approvalContinuation?.resume(returning: false)
-        approvalContinuation = nil
-        pendingApproval = nil
-        mcpApprovalContinuation?.resume(returning: false)
-        mcpApprovalContinuation = nil
-        pendingMCPApproval = nil
+        abandonApprovals()
+        askedNames = []
 
         self.session = session
         self.dataSourceSession = dataSourceSession
@@ -949,15 +1272,12 @@ public final class AIPanelController {
         isRestoring = true
         let saved = profileID.flatMap { loadSettings?($0) }
         let acceptedVersion = profileID.map { UserDefaults.standard.integer(forKey: Self.consentVersionKey($0)) } ?? 0
-        consentGiven = (saved?.consentGiven ?? false) && acceptedVersion >= Self.consentVersion
-        allowSampleRows = saved?.allowSampleRows ?? false
-        // The store's own default for a connection with nothing saved yet.
-        storedAutoApproveSelects = saved?.autoApproveSelects ?? true
-        autoApproveSelects = ProductionAutoRun.restored(
-            stored: saved?.autoApproveSelects, isProduction: isProduction, profileID: profileID, defaults: .standard
-        )
-        enabledMCPServers = saved?.enabledMCPServers ?? []
-        trustedMCPServers = saved?.trustedMCPServers ?? []
+        let hasAgreed = (saved?.consentGiven ?? false) && acceptedVersion >= Self.consentVersion
+        consentGiven = hasAgreed
+        // The switch means what the text said when it was turned on. A later
+        // text can put more under it, so it is asked for with the text.
+        allowSampleRows = hasAgreed && (saved?.allowSampleRows ?? false)
+        restore(saved)
         // Off by default on production when nothing is stored.
         let hasConnection = session != nil || dataSourceSession != nil
         enabledForConnection = saved?.enabled ?? (hasConnection && !isProduction)
@@ -984,10 +1304,22 @@ public final class AIPanelController {
             return
         }
         let collectionNames = collections.map(\.name)
+        let schemaNames = isNoSQL ? collectionNames : objects.flatMap { [$0.name, $0.database, $0.catalog].compactMap(\.self) }
+
+        // Asked at every call: a question about an error or a screen can come
+        // at any time. Without the panel nothing tells that there was none.
+        let withoutValues: (String) -> String? = { [weak self] text in
+            guard let self else { return "" }
+            return holdsMaskedQuestion ? masked(text, schemaNames) : nil
+        }
+        let withoutValuesInHistory: (String) -> String? = { [weak self] text in
+            guard let self else { return "" }
+            return holdsMaskedQuestion ? masked(text, schemaNames, ofHistory: true) : nil
+        }
 
         let skillExecutor = SkillToolExecutor(directory: Self.skillsDirectory)
         let uiGraphExecutor = UIGraphToolExecutor(
-            store: store, profileID: currentProfileID,
+            store: store, profileID: currentProfileID, hidesTitles: { [weak self] in self?.holdsMaskedQuestion ?? true },
             snapshot: { [weak self] in self?.uiGraphSnapshot?() }
         )
         var routes: [String: any AIToolExecutor] = [
@@ -1011,92 +1343,69 @@ public final class AIPanelController {
                 catalog: isNoSQL ? nil : catalog,
                 gate: gate,
                 options: .init(allowSampleRows: allowSampleRows, autoApproveSelects: autoApproveSelects),
-                onPropose: { [weak self] sql, title in self?.onPropose?(sql, title) },
-                readActiveTab: { [weak self] in
-                    guard let closure = self?.readActiveTab else { return nil }
-                    return closure()
+                onPropose: { [weak self] sql, title in
+                    guard let self else { return }
+                    // It was made without the comments and values of the tab,
+                    // so it does not take the place of them.
+                    if holdsMaskedQuestion { createDebugTab?(sql, title) } else { onPropose?(sql, title) }
                 },
-                readOpenTabs: { [weak self] in self?.readOpenTabs?() },
-                activeTabStatements: { [weak self] which in self?.activeTabStatements?(which) ?? [] },
+                readActiveTab: { [weak self] in
+                    guard let self, let tab = readActiveTab?() else { return nil }
+                    guard holdsMaskedQuestion else { return tab }
+                    // The places are those of the text in the editor.
+                    return ActiveTabSnapshot(
+                        tabID: tab.tabID, tabTitle: tab.tabTitle, text: masked(tab.text, schemaNames), cursorLocation: 0,
+                        selectedRange: NSRange(), pane: tab.pane
+                    )
+                },
+                readAnyTab: { [weak self] request in
+                    // A request that is still under way when the assistant is
+                    // turned off, or when its texts have to be agreed to again.
+                    guard let self, enabledForConnection, consentGiven else { return nil }
+                    let isMasked = holdsMaskedQuestion
+                    var access = TabAccess(givesRows: allowSampleRows && !isMasked, keepsOwnText: !isMasked)
+                    if isMasked { access.names = askedNames }
+                    // The on-device loop cuts a longer answer, and with it
+                    // where the next part begins. The top of a part and its
+                    // entries each take up to the limit.
+                    if sendRoute == .onDevice { access.limit = LocalAgentLoop.maxToolResultChars * 3 / 8 }
+                    return readTab?(request, access)
+                },
+                readOpenTabs: { [weak self] in
+                    guard let self, let tabs = readOpenTabs?() else { return nil }
+                    guard holdsMaskedQuestion else { return tabs }
+                    return OpenTabsSnapshot(panes: tabs.panes.map { pane in
+                        OpenTabsSnapshot.Pane(
+                            id: pane.id, number: pane.number, focused: pane.focused, kind: pane.kind,
+                            title: KeptTitle.of(pane.title, kind: pane.kind),
+                            sql: pane.sql.map { self.masked($0, schemaNames) }
+                        )
+                    })
+                },
+                activeTabStatements: { [weak self] which in
+                    guard let self else { return [] }
+                    if holdsMaskedQuestion { throw TabIsNotRead() }
+                    return try activeTabStatements?(which) ?? []
+                },
                 createDebugTab: { [weak self] sql, title in self?.createDebugTab?(sql, title) },
                 openMermaidTab: { [weak self] diagram, title in self?.openMermaidTab?(diagram, title) },
-                executeStatement: { [weak self] sql, lease, autoRun in
-                    guard lease.isValid else { return .denied }
-                    guard let dataSourceSession = self?.dataSourceSession else {
-                        return .payload(["error": "Direct query execution unavailable for this connection"])
-                    }
-                    do {
-                        switch dataSourceSession.kind {
-                        case .vector:
-                            // Qdrant has no shell syntax — MongoShellParser
-                            // cannot parse its raw-JSON query script, so
-                            // run_tab_statements/explain_query silently failed
-                            // for Qdrant connections before this branch existed.
-                            let query = try QdrantQueryScript.parse(sql)
-                            return try await Self.runDataSourceStatement(
-                                readQuery: query.readQuery, changeSets: query.changeSets, collection: query.collection,
-                                dataSourceSession: dataSourceSession, lease: lease,
-                                onRefreshSchema: { Task { @MainActor [weak self] in self?.onRefreshSchema?() } }
-                            )
-                        case .search:
-                            // Same reasoning as Qdrant above — Elasticsearch's
-                            // Query DSL script isn't Mongo shell syntax either
- //
-                            let query = try ElasticsearchQueryScript.parse(sql)
-                            return try await Self.runDataSourceStatement(
-                                readQuery: query.readQuery, changeSets: query.changeSets, collection: query.index,
-                                dataSourceSession: dataSourceSession, lease: lease,
-                                onRefreshSchema: { Task { @MainActor [weak self] in self?.onRefreshSchema?() } }
-                            )
-                        case .document:
-                            let statements = try MongoShellParser.parse(sql)
-                            guard let first = statements.first else {
-                                return .payload(["error": "No statement found in script"])
-                            }
-                            let action = try MongoShellResolver.resolve(first)
-                            if let refusal = AutoRunWriteGuard.refusal(for: action, autoRun: autoRun) {
-                                return .payload(["error": refusal])
-                            }
-                            switch action {
-                            case .query(let query):
-                                guard lease.isValid else { return .denied }
-                                var count = 0
-                                var docs: [[String: String]] = []
-                                for try await doc in dataSourceSession.connection.query(query) {
-                                    guard lease.isValid else { return .denied }
-                                    if count < 10 { docs.append(["document": "\(doc)"]) }
-                                    count += 1
-                                }
-                                guard lease.isValid else { return .denied }
-                                return .payload(["executed": true, "result_count": count, "sample": docs])
-                            case .write(let change):
-                                guard lease.isValid else { return .denied }
-                                let writeResult = try await dataSourceSession.connection.write(change)
-                                guard lease.isValid else { return .denied }
-                                Task { @MainActor [weak self] in self?.onRefreshSchema?() }
-                                return .payload(["executed": true, "type": "write", "collection": change.collection, "result": "\(writeResult)"])
-                            case .writeMany(let changes):
-                                var count = 0
-                                for change in changes {
-                                    guard lease.isValid else { return .denied }
-                                    _ = try await dataSourceSession.connection.write(change)
-                                    count += 1
-                                }
-                                guard lease.isValid else { return .denied }
-                                Task { @MainActor [weak self] in self?.onRefreshSchema?() }
-                                return .payload(["executed": true, "type": "writeMany", "count": count])
-                            }
-                        }
-                    } catch {
-                        return .payload(["error": error.localizedDescription])
-                    }
+                executeStatement: { [weak self] sql, lease, autoRun, card in
+                    await self?.runDirectStatement(sql, lease: lease, autoRun: autoRun, card: card) ?? .denied
+                },
+                directStatementDanger: { [weak self] sql in self?.directStatementDanger(sql) ?? .safe },
+                isReadOnlyStore: dataSourceSession?.protection.isReadOnly ?? false,
+                directStatementIsRefused: { [weak self] sql in
+                    guard let store = self?.dataSourceSession else { return false }
+                    return AIDataSourceStatement.isRefused(sql, on: store)
                 },
                 listCollections: { collectionNames },
                 store: store,
                 profileID: currentProfileID,
                 resolveArtifactID: { [weak self] tabID in self?.resolveArtifactID?(tabID) },
                 linkArtifact: { [weak self] tabID, artifactID in self?.linkArtifact?(tabID, artifactID) },
-                readOnlyRoute: routeAutomaticRuns
+                withoutValues: withoutValues,
+                readOnlyRoute: routeAutomaticRuns,
+                planRouter: { [weak self] in self?.planRouter }
             )
             self.executor = executor
         } else {
@@ -1108,6 +1417,7 @@ public final class AIPanelController {
         // executor stands alone. DSG is SQL-only (!isNoSQL).
  // Skills are always available; graph_query only with a DSG.
         if !isNoSQL, let profileID = currentProfileID, let graphExecutor = makeGraphExecutor?(profileID) {
+            (graphExecutor as? GraphToolExecutor)?.withoutValues = withoutValuesInHistory
             routes["graph_query"] = graphExecutor
             routes["get_stats"] = graphExecutor
  // preview_migration — same
@@ -1121,7 +1431,7 @@ public final class AIPanelController {
             // harvested DSG (plus query history).
             routes["simulate_impact"] = SimulateImpactToolExecutor(simulateImpact: { [weak self] table in
                 await self?.simulateImpact?(table) ?? nil
-            })
+            }, withoutValues: withoutValuesInHistory)
  // get_daily_review — same
             // Intelligence-tier availability as the other bridges here.
             routes["get_daily_review"] = GetDailyReviewToolExecutor(
@@ -1141,8 +1451,8 @@ public final class AIPanelController {
  // AI Database Coach — a global preference,
             // not per-connection (how the user likes things explained
             // doesn't change with which database they're looking at), same
-            // @AppStorage key AIPanelView's picker writes.
-            detailLevel: { UserDefaults.standard.string(forKey: "berry.ai.detailLevel") },
+            // key `ExplanationLevelPicker` writes.
+            detailLevel: { UserDefaults.standard.string(forKey: AppPreference.explanationLevel) },
  // the user's chosen AI model, same @AppStorage key
             // AIPanelView's model picker writes. Empty string (the default)
             // is read back here too, so guard against sending a blank field.
@@ -1151,7 +1461,7 @@ public final class AIPanelController {
                 return value?.isEmpty == false ? value : nil
             }
         )
- // search_conversation (Q17) runs entirely local now — no gateway
+        // search_conversation runs entirely local now — no gateway
         // interception needed, just another client-executed tool like graph_query.
         routes["search_conversation"] = SearchConversationToolExecutor(
             store: store, transport: transport, currentThreadID: { [weak self] in self?.aiSession?.currentThreadID }
@@ -1172,21 +1482,23 @@ public final class AIPanelController {
         // "ai" tier like History itself, available for SQL and NoSQL alike.
         routes["get_slow_queries"] = GetSlowQueriesToolExecutor(slowestQueries: { [weak self] limit in
             self?.slowestQueries?(limit) ?? []
-        })
+        }, isRequest: { isNoSQL || StoredRequest.isOne($0) }, withoutValues: withoutValuesInHistory)
  // skill:<name> and mcp:<server>:<tool> route by prefix.
         capabilityHost?.invalidate()
         if let old = mcpExecutor { Task { await old.disconnectAll() } }
         let mcpExecutor = MCPToolExecutor(gate: MCPApprovalAdapter(controller: self))
         self.mcpExecutor = mcpExecutor
-        let toolRouter: any AIToolExecutor = ToolRouter(
+        let toolRouter = ToolRouter(
             routes: routes,
             prefixRoutes: [("skill:", skillExecutor), ("mcp:", mcpExecutor)],
-            fallback: executor
+            fallback: executor,
+            refusal: { [weak self] call in self?.refusal(of: call, schemaNames) }
         )
+        self.toolRouter = toolRouter
         let capabilityHost = LocalCapabilityHost(executor: toolRouter)
         self.capabilityHost = capabilityHost
         let toolExecutor: any AIToolExecutor = capabilityHost
-        let connectionKey = currentProfileID?.uuidString
+        let connectionKey = Self.connectionKey(profileID: currentProfileID, database: database)
         let existingThreadID = aiSession?.currentThreadID
         let existingDialect = aiSession?.currentDialect
         let existingConnectionKey = aiSession?.currentConnectionKey
@@ -1198,13 +1510,14 @@ public final class AIPanelController {
             connectionKey: connectionKey,
             schemaDigest: digest,
             store: store,
+            saves: conversationSaves,
             skills: skillExecutor
         )
         // Only graft the previous AISession's in-memory transcript across a
         // rebuild when it's provably the SAME connection (e.g. a reconnect
         // that minted a fresh Session.id — ConnectionManager.open always
         // does) reconnecting mid-session, not a genuine switch to a
-        // different connection. Matching on `dialect` alone let two
+        // different connection or database. Matching on `dialect` alone let two
         // different connections of the same dialect (e.g. two Postgres
         // servers) bleed one's chat into the other's the instant the user
         // switched. `existingConnectionKey` is nil for profileless
@@ -1217,6 +1530,7 @@ public final class AIPanelController {
         }
         aiSession?.onTurnAdmitted = { [weak self] in self?.onTurnAdmitted?() }
         aiSession?.allowsNetworkRetry = { [weak self] in self?.sendRoute == .backend }
+        if let aiSession { refreshBalance(afterTurnsOf: aiSession) }
 
  // Spawn enabled MCP servers in the background; their tools appear
         // on the next turn once tools/list returns.
@@ -1242,6 +1556,7 @@ public final class AIPanelController {
     /// doc). This is what lets "impact of dropping X"/"optimize this
  /// table"/"show slow queries" actually investigate
     /// instead of only opening a blank panel.
+    /// Cancelling the task that awaits this stops the turn.
     /// Runs as its own `AISession`/thread rather than the panel's main one,
     /// so it costs the same as one ordinary chat turn (per the doc) without
     /// splicing routing exchanges into the user's actual conversation
@@ -1260,24 +1575,23 @@ public final class AIPanelController {
         case let .closed(reason):
             return .gateClosed(reason)
         case .noCloudAccess:
-            return .reply(L(
-                "On-device AI is off, and there's no trial or license for cloud AI. Turn on-device back on in AI settings, or add a trial, license, or credit in License settings."
-            ))
+            return .reply(LicenseWording.noCloudAccessFromSettings())
         case .onDevice, .backend:
             break
         }
         let entryExecutor = PerformUIActionToolExecutor(currentEntries: { [weak self] in
             self?.uiActionEntries?() ?? []
         })
+        let isNoSQL = dataSourceSession != nil
         var routes: [String: any AIToolExecutor] = [
             "perform_ui_action": entryExecutor,
             "get_slow_queries": GetSlowQueriesToolExecutor(slowestQueries: { [weak self] limit in
                 self?.slowestQueries?(limit) ?? []
-            }),
+            }, isRequest: { isNoSQL || StoredRequest.isOne($0) }),
         ]
  // Read-only analysis bridges — SQL-only, same as the
         // main chat session's own gating for these tools.
-        if dataSourceSession == nil, let profileID = currentProfileID, let graphExecutor = makeGraphExecutor?(profileID) {
+        if !isNoSQL, let profileID = currentProfileID, let graphExecutor = makeGraphExecutor?(profileID) {
             routes["graph_query"] = graphExecutor
             routes["get_stats"] = graphExecutor
             routes["simulate_impact"] = SimulateImpactToolExecutor(simulateImpact: { [weak self] table in
@@ -1303,8 +1617,10 @@ public final class AIPanelController {
         }
         let routingSession = AISession(
             transport: transport, executor: router,
-            dialect: dialect, schemaDigest: "command-palette", store: store
+            dialect: dialect, schemaDigest: "command-palette", store: store, saves: conversationSaves
         )
+        routingSession.onTurnStopped = { [weak self] in self?.refreshBalance(afterStop: $0) }
+        paletteSession = routingSession
         if route == .onDevice {
             await routingSession.sendLocal(text, provider: makeOnDeviceProvider())
         } else {
@@ -1334,6 +1650,10 @@ public final class AIPanelController {
     public func setMCPServer(_ id: String, enabled: Bool) {
         if enabled { enabledMCPServers.insert(id) } else { enabledMCPServers.remove(id) }
         persistSettings()
+        reconnectMCPServers()
+    }
+
+    private func reconnectMCPServers() {
         aiSession?.clearRejectedCapabilities()
         guard let mcpExecutor else { return }
         let servers = enabledMCPServers
@@ -1358,7 +1678,7 @@ public final class AIPanelController {
     /// a way a user who already accepted must see. An acceptance stored with
     /// an older version, or with none, counts as not given, so the screen
     /// shows again for that connection.
-    static let consentVersion = 1
+    static let consentVersion = 3
 
     /// The accepted version is kept in user defaults per connection profile,
     /// beside the acceptance in the store, so the store needs no migration.
@@ -1370,14 +1690,45 @@ public final class AIPanelController {
     /// restoring or for a profileless quick-open connection).
     private func persistSettings() {
         guard !isRestoring, let profileID = currentProfileID else { return }
-        saveSettings?(profileID, AIConnectionSettings(
+        let settings = AIConnectionSettings(
             enabled: enabledForConnection,
             allowSampleRows: allowSampleRows,
             autoApproveSelects: storedAutoApproveSelects,
             consentGiven: consentGiven,
             enabledMCPServers: enabledMCPServers,
             trustedMCPServers: trustedMCPServers
-        ))
+        )
+        saveSettings?(profileID, settings)
+        for other in Self.all.allObjects where other !== self && other.currentProfileID == profileID { other.take(settings) }
+    }
+
+    /// The panels of all windows. Several can show the same connection, whose
+    /// settings are the same in each.
+    private static let all = NSHashTable<AIPanelController>.weakObjects()
+
+    /// Applies what was set for this connection in another window.
+    private func take(_ settings: AIConnectionSettings) {
+        let mayEmbed = enabledForConnection && consentGiven
+        let changesServers = enabledMCPServers != settings.enabledMCPServers
+        isRestoring = true
+        restore(settings)
+        consentGiven = settings.consentGiven
+        allowSampleRows = settings.allowSampleRows
+        enabledForConnection = settings.enabled
+        isRestoring = false
+        if changesServers { reconnectMCPServers() }
+        if mayEmbed != (enabledForConnection && consentGiven) { schemaEmbeddingConsentChanged() }
+    }
+
+    /// The settings that no consent stands above, `saved` or the defaults.
+    private func restore(_ saved: AIConnectionSettings?) {
+        // The store's own default for a connection with nothing saved yet.
+        storedAutoApproveSelects = saved?.autoApproveSelects ?? true
+        autoApproveSelects = ProductionAutoRun.restored(
+            stored: saved?.autoApproveSelects, isProduction: isProduction, profileID: currentProfileID, defaults: .standard
+        )
+        enabledMCPServers = saved?.enabledMCPServers ?? []
+        trustedMCPServers = saved?.trustedMCPServers ?? []
     }
 
     /// Where a prompt typed into the panel or the command palette may go.
@@ -1411,7 +1762,7 @@ public final class AIPanelController {
     var sendRoute: SendRoute {
         Self.sendRoute(
             availability: availability, license: licenseStatus(),
-            onDevicePreferred: UserDefaults.standard.bool(forKey: "berry.ai.onDevice") && onDeviceModelAvailable()
+            onDevicePreferred: UserDefaults.standard.bool(forKey: AppPreference.usesOnDeviceModel) && onDeviceModelAvailable()
         )
     }
 
@@ -1462,9 +1813,7 @@ public final class AIPanelController {
         if let messageID = editingMessageID {
             editingMessageID = nil
             guard hasRealLicense else {
-                aiSession.admitBlocked(text, reason: L(
-                    "Editing needs cloud AI — on-device doesn't support it yet. Add a trial, license, or credit in License settings to edit this message."
-                ))
+                aiSession.admitBlocked(text, reason: LicenseWording.editNeedsCloudAI())
                 return .handled
             }
             // With the on-device model preferred, the edited turn would go to
@@ -1476,7 +1825,11 @@ public final class AIPanelController {
                 ))
                 return .handled
             }
-            guard let admission = aiSession.prepareEdit(messageID: messageID, newText: text) else { return nil }
+            guard let admission = aiSession.prepareEdit(messageID: messageID, newText: text) else {
+                draft = text
+                editingMessageID = messageID
+                return nil
+            }
             return .backend(admission)
         }
         switch route {
@@ -1488,15 +1841,172 @@ public final class AIPanelController {
             // trial would post it to the license server from a send that
             // never mentioned one. A trial starts only from the License
             // sheet's trial button.
-            aiSession.admitBlocked(text, reason: L(
-                "On-device AI is off, and there's no trial or license for cloud AI. Turn on-device back on above, or add a trial, license, or credit in License settings to use cloud AI instead."
-            ))
+            aiSession.admitBlocked(text, reason: LicenseWording.noCloudAccessInPanel())
             return .handled
         case .backend:
             return .backend(aiSession.admitSend(text))
         case .closed:
             return nil
         }
+    }
+
+    // MARK: - Failed statements
+
+    /// A corrected statement the assistant gave, until the conversation goes
+    /// on or the user is done with it.
+    struct Fix {
+        let query: FailedQuery
+        let statement: String
+        let droppedComments: Bool
+        fileprivate let answerID: UUID
+    }
+
+    /// The conversation got a failed statement or a screen without the values,
+    /// which the tools that read a tab would give it at the next message.
+    private var holdsMaskedQuestion: Bool { transcript.contains { $0.role == .user && AskedQuestion($0.text) != nil } }
+    /// The columns of the last question, which `bind` is not told.
+    @ObservationIgnored private var askedNames: [String] = []
+
+    private struct TabIsNotRead: LocalizedError {
+        let errorDescription: String? =
+            "The statements of a tab are not read in a conversation with a question about an error or a screen. The user can run them."
+    }
+
+    private var maskLanguage: ValueMask.Language { dataSourceSession == nil ? .sql(session?.config.driver) : .script }
+
+    /// A tool that is given `VALUE_1` would write it into a tab, a file or the
+    /// database in the place of the user's value.
+    private func refusal(of call: AIToolCall, _ names: [String]) -> String? {
+        guard holdsMaskedQuestion,
+              call.args.values.contains(where: { ValueMask.hasPlaceholder($0, names: names + askedNames, in: maskLanguage) })
+        else { return nil }
+        return "Not done: the text has words such as VALUE_1 or NAME_1, which stand for what was left out of this conversation. "
+            + "Write the statement in your answer instead. The user puts back what was left out, or Suggest a Fix, below an error, does."
+    }
+
+    /// Making one goes through every name, and a list of queries has many
+    /// texts, so the last one is kept as it was before it read a text.
+    private func newMask(knowing names: [String]) -> ValueMask {
+        let language = maskLanguage
+        if let lastMask, lastMask.names == names, lastMask.language == language { return lastMask.mask }
+        let mask = ValueMask(names: names, language: language)
+        lastMask = (names, language, mask)
+        return mask
+    }
+    @ObservationIgnored private var lastMask: (names: [String], language: ValueMask.Language, mask: ValueMask)?
+
+    /// - Parameter ofHistory: The text is one of up to hundreds that ran, so
+    ///   nobody wants it corrected, and the tool says the note once for all.
+    private func masked(_ text: String, _ names: [String], ofHistory: Bool = false) -> String {
+        var mask = newMask(knowing: names + askedNames)
+        mask.looksForMisspellings = !ofHistory
+        guard text.utf8.count <= FailedQuery.statementLimit, !ValueMask.isAboutSecrets(text), let masked = mask.mask(statement: text) else {
+            return "The text is not given in a conversation with a question about an error or a screen."
+        }
+        guard !ofHistory else { return masked }
+        let note = "Values and unknown words are left out here too. The numbers of VALUE_1 and NAME_1 are for this text alone."
+        return ([note, masked] + mask.resemblances).joined(separator: "\n\n")
+    }
+
+    private var offeredFix: Fix?
+    var fix: Fix? { offeredFix.flatMap { $0.answerID == transcript.last?.id ? $0 : nil } }
+    /// Puts a fix into its tab. It never runs one.
+    @ObservationIgnored var useFix: ((Fix) -> Void)?
+
+    func finishFix(using fix: Fix? = nil) {
+        offeredFix = nil
+        if let fix { useFix?(fix) }
+    }
+
+    /// The answers whose names lead to a screen, by the turn. Gone with the
+    /// app: a screen of an earlier day shows something else.
+    private var screenLinks: [UUID: ScreenLinks] = [:]
+    func links(in answer: UUID) -> ScreenLinks? { screenLinks[answer] }
+    @ObservationIgnored var openScreenItem: ((ScreenLinks.Link, ScreenLinks.Origin) -> Void)?
+
+    /// Whether a question can be asked as a message of its own now.
+    var canAskAlone: Bool { !isTurnInProgress && !isInteractionPending }
+
+    /// Where a question goes and with whose consent. Taken at the click: the
+    /// tables it names are read afterwards, and by then the panel can belong
+    /// to another connection.
+    struct Destination {
+        fileprivate let session: AISession
+        fileprivate let conversation: UUID
+        fileprivate let route: SendRoute
+    }
+
+    /// Nil while the gate is closed: the panel shows why.
+    func destination() -> Destination? {
+        let route = sendRoute
+        guard let aiSession, canAskAlone else { return nil }
+        if case .closed = route { return nil }
+        return Destination(session: aiSession, conversation: aiSession.threadSwitchID, route: route)
+    }
+
+    /// Asks as a message of its own and offers what comes back, if the whole
+    /// answer arrives. Sends nothing once `destination` is another one.
+    func ask(
+        _ kind: ErrorQuestion.Kind, about query: FailedQuery, question: ErrorQuestion, includingValues: Bool, to destination: Destination
+    ) async {
+        // The values are for this question: what the conversation keeps, and
+        // sends along with the next message, has none.
+        guard let masked = await question.content(kind),
+              let content = includingValues ? await question.content(kind, includingValues: true) : masked
+        else { return }
+        let line = masked.statement.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        await askAlone(
+            content.text, keptAs: masked.text, note: includingValues ? ErrorQuestion.valuesNote : nil,
+            title: line.isEmpty ? kind.title : "\(kind.title): \(line)", knowing: question.knownNames, to: destination
+        ) { [weak self] answer in
+            guard kind == .fix, let statement = content.correction(in: answer.text) else { return }
+            self?.offeredFix = Fix(
+                query: query, statement: statement, droppedComments: content.droppedComments(in: statement), answerID: answer.id
+            )
+        }
+    }
+
+    /// Asks about a screen. The text is the one Ask shows under What Is Sent,
+    /// and the conversation keeps it whole.
+    func ask(_ question: ScreenQuestion, _ asked: ScreenQuestion.Asked, to destination: Destination) async {
+        let text = question.text(for: asked)
+        await askAlone(
+            text, keptAs: text, title: "\(asked.title) (\(question.topic))", knowing: question.names, to: destination
+        ) { [weak self] answer in
+            if !question.links.isEmpty { self?.screenLinks[answer.id] = question.links }
+        }
+    }
+
+    /// Sends `text` with no tools and nothing of the conversation. Nothing is
+    /// sent once `destination` is another one than at the click.
+    /// - Parameters:
+    ///   - kept: What the conversation keeps, with `note` below it.
+    ///   - names: What a masked text of a later tool call keeps as well.
+    ///   - finish: Called with an answer that arrived whole.
+    private func askAlone(
+        _ text: String, keptAs kept: String, note: String? = nil, title: String, knowing names: [String], to destination: Destination,
+        finish: @escaping (AITurn) -> Void
+    ) async {
+        guard let now = self.destination(), now.session === destination.session, now.conversation == destination.conversation,
+              now.route == destination.route
+        else { return }
+        let aiSession = destination.session
+        let provider: (any LocalCompletionProvider)?
+        switch destination.route {
+        case .closed: return
+        case .noCloudAccess: return aiSession.admitBlocked(kept, reason: LicenseWording.noCloudAccessInPanel())
+        case .onDevice: provider = makeOnDeviceProvider()
+        case .backend: provider = nil
+        }
+        autoApproveSafeThisTurn = false
+        let keptWhole = [kept, note].compactMap(\.self).joined(separator: "\n\n")
+        guard let admission = aiSession.admitAlone(text, keptAs: keptWhole, title: title, provider: provider) else { return }
+        offeredFix = nil
+        askedNames = names
+        func run() async {
+            if let answer = await aiSession.run(admission) { finish(answer) }
+        }
+        if provider == nil { await refreshingBalance(of: aiSession, after: run) } else { await run() }
     }
 
     public func send(_ prepared: PreparedSend) async {
@@ -1513,7 +2023,12 @@ public final class AIPanelController {
 
     private func runOnBackendAndRefresh(_ admission: AISession.SendAdmission) async {
         guard let aiSession else { return }
-        await aiSession.run(admission)
+        await refreshingBalance(of: aiSession) { await aiSession.run(admission) }
+    }
+
+    private func refreshingBalance(of aiSession: AISession, after turn: () async -> Void) async {
+        let completedBefore = completedTurns
+        await turn()
         // Reported: an admin's mid-session budget top-up left the quota-
         // exhausted banner (AIPanelView's `balance?.isExhausted` fallback)
         // stuck showing even after a retry succeeded — the 30s throttle
@@ -1521,8 +2036,11 @@ public final class AIPanelController {
         // cache is the one thing actively lying: a turn that just
         // completed without error is direct proof the cached "exhausted"
         // reading is stale, so force the refresh in exactly that case.
-        let staleExhausted = balance?.isExhausted == true && aiSession.lastError == nil
-        await refreshBalance(force: staleExhausted)
+        // A completed answer has a refresh of its own, once it is booked.
+        if completedTurns == completedBefore {
+            let staleExhausted = balance?.isExhausted == true && aiSession.lastError == nil
+            await refreshBalance(force: staleExhausted)
+        }
  // A fresh chat now exists / got its title on the backend — reflect it.
         await refreshThreads()
     }
@@ -1543,6 +2061,28 @@ public final class AIPanelController {
         RunAllSafeTrust.skipsCard(danger: danger, readOnly: true, trustedThisTurn: autoApproveSafeThisTurn)
     }
 
+    /// Runs a statement of the assistant's on the bound document, vector or
+    /// search connection. `card` is the answer of the statement's approval
+    /// card, which the write gate is asked through before a write.
+    func runDirectStatement(
+        _ sql: String, lease: AIExecutionLease, autoRun: Bool, card: AIApprovalCardPrompter
+    ) async -> AIDirectStatementResult {
+        guard lease.isValid else { return .denied }
+        guard let dataSourceSession else {
+            return .payload(["error": "Direct query execution unavailable for this connection"])
+        }
+        return await AIDataSourceStatement.run(
+            sql, on: dataSourceSession, lease: lease, autoRun: autoRun, card: card,
+            onRefreshSchema: { Task { @MainActor [weak self] in self?.onRefreshSchema?() } }
+        )
+    }
+
+    /// What the write gate asks for such a statement, for its card.
+    func directStatementDanger(_ sql: String) -> DangerLevel {
+        guard let dataSourceSession else { return .safe }
+        return AIDataSourceStatement.danger(of: sql, on: dataSourceSession)
+    }
+
     /// A card for `sql`. Run All Safe is not applied here: the executor asks
     /// `trustsSafeStatement` through the gate before it asks for a card, and
     /// a statement it lets through runs on the read-only connection. A card
@@ -1550,14 +2090,44 @@ public final class AIPanelController {
     /// take a statement, and must show even under the trust.
     func requestApproval(
         sql: String, danger: DangerLevel, readOnly: Bool = false, timeoutSeconds: TimeInterval = 110,
-        notAutoRunReason: ReadOnlyUnavailableReason? = nil
+        notAutoRunReason: ReadOnlyUnavailableReason? = nil, planOnly: Bool = false
     ) async -> Bool {
+        await requestCardAnswer(
+            sql: sql, danger: danger, readOnly: readOnly, timeoutSeconds: timeoutSeconds,
+            notAutoRunReason: notAutoRunReason, planOnly: planOnly
+        ) != .declined
+    }
+
+    /// A card for a statement the write gate confirms only once a name is
+    /// typed. Returns what was typed into the card, or nil when it was
+    /// denied, timed out or abandoned by a change of connection.
+    func requestTypedApproval(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval = 110) async -> String? {
+        let answer = await requestCardAnswer(
+            sql: sql, danger: danger, readOnly: false, timeoutSeconds: timeoutSeconds, notAutoRunReason: nil
+        )
+        guard case .approved(let typed) = answer else { return nil }
+        return typed ?? ""
+    }
+
+    /// Where a statement that is approved runs.
+    var approvalPlace: String? {
+        if let session {
+            let statements = pendingApproval.map { [$0.sql] } ?? []
+            return AlertWritePrompter.location(of: WriteTarget(session: session, running: statements))
+        }
+        return dataSourceSession.map { AlertWritePrompter.location(of: DataSourceWriteGate.target(for: $0)) }
+    }
+
+    private func requestCardAnswer(
+        sql: String, danger: DangerLevel, readOnly: Bool, timeoutSeconds: TimeInterval,
+        notAutoRunReason: ReadOnlyUnavailableReason?, planOnly: Bool = false
+    ) async -> WritePromptAnswer {
         approvalTimeoutTask?.cancel()
         return await withCheckedContinuation { continuation in
             approvalContinuation = continuation
             pendingApproval = PendingApproval(
                 sql: sql, danger: danger, timeoutSeconds: timeoutSeconds, readOnly: readOnly,
-                notAutoRunReason: notAutoRunReason
+                notAutoRunReason: notAutoRunReason, planOnly: planOnly
             )
             approvalTimeoutTask = Task { @MainActor [weak self] in
                 do {
@@ -1575,8 +2145,9 @@ public final class AIPanelController {
     /// `trustRemainingSafeThisTurn`: from the approval card's "Run All Safe"
     /// button, offered only on a statement proven read-only. It approves the
     /// current statement too, not just future ones, and is ignored for a card
-    /// that never offered the button.
-    public func resolveApproval(_ approved: Bool, trustRemainingSafeThisTurn: Bool = false) {
+    /// that never offered the button. `typed` is the text of the card's
+    /// name field, passed on for the write gate to compare.
+    public func resolveApproval(_ approved: Bool, trustRemainingSafeThisTurn: Bool = false, typed: String? = nil) {
         approvalTimeoutTask?.cancel()
         approvalTimeoutTask = nil
         let isExpired = pendingApproval?.isExpired ?? false
@@ -1585,7 +2156,7 @@ public final class AIPanelController {
         }
         let effectiveApproved = isExpired ? false : approved
         pendingApproval = nil
-        approvalContinuation?.resume(returning: effectiveApproved)
+        approvalContinuation?.resume(returning: effectiveApproved ? .approved(typed: typed) : .declined)
         approvalContinuation = nil
     }
 
@@ -1611,9 +2182,102 @@ public final class AIPanelController {
 
  // MARK: - Balance
 
-    /// `force` bypasses the throttle for an explicit user-facing refresh (none
-    /// today, but kept for a future "refresh" action) — the implicit call
-    /// after every send always respects it.
+    /// Keeps the balance right for every completed turn of `session`, the
+    /// queued and resumed ones included: the turn's own price is taken off at
+    /// once, and the server's figures replace it when the turn's stream has
+    /// ended. A stopped turn has no price here, only the server's figures.
+    func refreshBalance(afterTurnsOf session: AISession) {
+        session.onAnswerCompleted = { [weak self] sellMicros in
+            guard let self else { return }
+            completedTurns += 1
+            // Its answer would be from before this turn.
+            completedTurnRefresh?.cancel()
+            completedTurnRefresh = nil
+            if let sellMicros { balance?.charge(sellMicros: sellMicros) }
+        }
+        session.onCompletedStreamEnded = { [weak self] reachedEnd, sellMicros in
+            guard let self else { return }
+            // A server that sends no price books the turn before it closes
+            // the stream, so there is nothing to wait for.
+            let isBooked = reachedEnd && sellMicros == nil
+            completedTurnRefresh?.cancel()
+            completedTurnRefresh = Task { [weak self, turnBooked] in
+                if !isBooked { await turnBooked() }
+                guard !Task.isCancelled else { return }
+                await self?.refreshBalance(force: true)
+            }
+        }
+        session.onTurnStopped = { [weak self] in self?.turnStopped($0) }
+    }
+
+    // MARK: - Stopping a turn
+
+    /// The Stop button: ends the answer now and has the server stop the turn.
+    public func stopTurn() {
+        aiSession?.stopTurn()
+    }
+
+    private func turnStopped(_ turn: AIStoppedTurn) {
+        // Nothing waits for the answer to these any more.
+        abandonApprovals()
+        if !turn.unsentMessages.isEmpty {
+            draft = (turn.unsentMessages + [draft]).filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        refreshBalance(afterStop: turn)
+    }
+
+    /// The server charges what a stopped turn used until then and books it
+    /// after the stream is closed. The app closes the stream without waiting
+    /// for the event that tells the price.
+    private func refreshBalance(afterStop turn: AIStoppedTurn) {
+        guard let streamClosed = turn.streamClosed else { return }
+        completedTurnRefresh?.cancel()
+        completedTurnRefresh = Task { [weak self, turnBooked] in
+            await streamClosed.value
+            await turnBooked()
+            guard !Task.isCancelled else { return }
+            await self?.refreshBalance(force: true)
+        }
+    }
+
+    private func abandonApprovals() {
+        approvalTimeoutTask?.cancel()
+        approvalTimeoutTask = nil
+        approvalContinuation?.resume(returning: .declined)
+        approvalContinuation = nil
+        pendingApproval = nil
+        mcpApprovalContinuation?.resume(returning: false)
+        mcpApprovalContinuation = nil
+        pendingMCPApproval = nil
+    }
+
+    /// Stops the turn that nobody can see any more, and the reading of a
+    /// completed turn's stream. The balance is still refreshed.
+    func panelClosed() {
+        aiSession?.stopTurn()
+        aiSession?.stopReadingCompletedStream()
+    }
+
+    /// The window closed: nothing it started may go on.
+    func workspaceClosed() {
+        panelClosed()
+        paletteSession?.stopTurn()
+    }
+
+    /// Stops the running turns of every window. Returns once the server was
+    /// asked to stop them, or did not answer in time.
+    public static func stopRunningTurns() async {
+        await AISession.stopRunningTurns()
+    }
+
+    /// Returns once every finished turn is saved, whichever window it ran in.
+    /// The app waits for this before it quits.
+    public static func waitForTurnSaves() async {
+        await AISession.waitForTurnSaves()
+    }
+
+    /// `force` bypasses the throttle: at bind, after a completed turn, and
+    /// when the shown "exhausted" state is known to be stale.
     ///
     /// The throttle timestamp is only stamped on a *successful* fetch —
     /// stamping it up front (as this used to) meant a single failed/slow
@@ -1627,16 +2291,14 @@ public final class AIPanelController {
             return
         }
         guard let token = apiToken() else { return }
-        guard let fetched = await fetchBalance(token, backendURL) else { return }
+        guard let fetched = await fetchBalance(token, backendURL), !Task.isCancelled else { return }
         balance = fetched
         lastQuotaRefreshAttempt = Date()
     }
 
  /// Global skills directory.
     private static var skillsDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return base.appendingPathComponent("BerryDB/skills", isDirectory: true)
+        DataDirectory.current().appendingPathComponent("skills", isDirectory: true)
     }
 
  /// Stable per-connection schema hash for the gateway's DDL cache.
@@ -1653,48 +2315,6 @@ public final class AIPanelController {
         let names = collections.map(\.name).sorted().joined(separator: ",")
         let hash = SHA256.hash(data: Data(names.utf8))
         return hash.compactMap { String(format: "%02x", $0) }.joined()
-    }
-
-    /// Shared read/write execution for `run_tab_statements`/`explain_query`
- /// against a Qdrant/Elasticsearch query
-    /// mirrors the Mongo branch's inline shape (stream + sample up to 10 for
-    /// a read, apply each change for a write) so both connection families get
-    /// the same tool contract. `changeSets.count == 1` reports `"write"`,
-    /// otherwise `"writeMany"` — Qdrant/Elasticsearch query scripts have no
-    /// separate single/many op the way Mongo's parser distinguishes `.write`
-    /// from `.writeMany`, so the change count is the only real signal.
-    private static func runDataSourceStatement(
-        readQuery: DataSourceQuery?, changeSets: [DataSourceChangeSet]?, collection: String,
-        dataSourceSession: DataSourceSession, lease: AIExecutionLease, onRefreshSchema: @escaping () -> Void
-    ) async throws -> AIDirectStatementResult {
-        if let readQuery {
-            guard lease.isValid else { return .denied }
-            var count = 0
-            var docs: [[String: String]] = []
-            for try await doc in dataSourceSession.connection.query(readQuery) {
-                guard lease.isValid else { return .denied }
-                if count < 10 { docs.append(["document": "\(doc)"]) }
-                count += 1
-            }
-            guard lease.isValid else { return .denied }
-            return .payload(["executed": true, "result_count": count, "sample": docs])
-        }
-        guard let changeSets, !changeSets.isEmpty else {
-            return .payload(["error": "No statement found in script"])
-        }
-        var count = 0
-        var lastResult: DataSourceWriteResult?
-        for change in changeSets {
-            guard lease.isValid else { return .denied }
-            lastResult = try await dataSourceSession.connection.write(change)
-            count += 1
-        }
-        guard lease.isValid else { return .denied }
-        onRefreshSchema()
-        if changeSets.count == 1, let lastResult {
-            return .payload(["executed": true, "type": "write", "collection": collection, "result": "\(lastResult)"])
-        }
-        return .payload(["executed": true, "type": "writeMany", "count": count])
     }
 
     /// The `dialect` string sent to `AISession`/the backend system prompt
@@ -1741,6 +2361,14 @@ final class ApprovalGateAdapter: AIApprovalGate {
         await controller?.requestApproval(
             sql: sql, danger: danger, readOnly: false, timeoutSeconds: timeoutSeconds, notAutoRunReason: reason
         ) ?? false
+    }
+
+    func approvePlanOnly(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> Bool {
+        await controller?.requestApproval(sql: sql, danger: danger, timeoutSeconds: timeoutSeconds, planOnly: true) ?? false
+    }
+
+    func approveTyped(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> String? {
+        await controller?.requestTypedApproval(sql: sql, danger: danger, timeoutSeconds: timeoutSeconds)
     }
 }
 

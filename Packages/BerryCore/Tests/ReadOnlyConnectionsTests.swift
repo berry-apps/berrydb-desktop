@@ -25,10 +25,46 @@ struct ReadOnlyConnectionsTests {
             #expect(first.connection.id != session.connection.id)
             #expect(await script.connects == 1)
             #expect(await script.prepares == 1)
-            #expect(await script.configs.map(\.applicationName) == [ReadOnlyConnections.applicationName])
+            #expect(await script.configs.map(\.applicationName) == [SideConnectionPurpose.aiReadOnly.applicationName])
             await first.finish(failed: false)
             await second.finish(failed: false)
         }
+    }
+
+    /// The pool registers the connection it opens for the session, so a
+    /// list of the server's sessions marks it as the app's own.
+    @Test func anOpenedConnectionIsRegisteredAsTheAppsOwnSession() async throws {
+        let script = ROScript()
+        let session = await Self.session(script: script)
+        try await Self.withPool { pool in
+            let lease = try await pool.lease(for: session)
+
+            #expect(
+                await OwnServerSessions.shared.roles(sessionID: session.id, profileID: nil)
+                    == [ROScriptedConnection.sessionID: .aiReadOnly]
+            )
+            await lease.finish(failed: false)
+        }
+    }
+
+    /// The plans and the assistant's statements run on connections that the
+    /// server lists, and the app marks, apart.
+    @Test func planPurposeUsesItsOwnApplicationName() async throws {
+        let script = ROScript()
+        let session = await Self.session(script: script)
+        let pool = ReadOnlyConnections(
+            purpose: .plan, driverType: { _ in ROScriptedDriver.self }, clock: ManualTime().clock
+        )
+
+        let lease = try await pool.lease(for: session)
+
+        #expect(await script.configs.map(\.applicationName) == ["BerryDB plan (read-only)"])
+        #expect(
+            await OwnServerSessions.shared.roles(sessionID: session.id, profileID: nil)
+                == [ROScriptedConnection.sessionID: .plan]
+        )
+        await lease.finish(failed: false)
+        await pool.closeAll()
     }
 
     @Test func aFailedPrepareClosesTheConnectionAndNeverHandsItOut() async throws {
@@ -42,6 +78,23 @@ struct ReadOnlyConnectionsTests {
             #expect(error?.reason.contains("BEGIN READ ONLY refused") == true)
             #expect(await script.closes == 1)
             #expect(await pool.cachedSessionCount == 0)
+        }
+    }
+
+    /// An open that failed while the SSH connection was down says nothing
+    /// about the one that is back, and neither does a connection from before.
+    @Test func anAbandonedSessionIsOpenedAgainAtOnce() async throws {
+        let script = ROScript(failingConnects: 1)
+        let session = await Self.session(script: script)
+        try await Self.withPool { pool in
+            #expect(await Self.reason(pool, session) != nil)
+            await pool.abandon(sessionID: session.id)
+            let first = try await pool.lease(for: session)
+            await first.finish(failed: false)
+            await pool.abandon(sessionID: session.id)
+            let second = try await pool.lease(for: session)
+            #expect(second.connection.id != first.connection.id)
+            await second.finish(failed: false)
         }
     }
 
@@ -524,7 +577,7 @@ struct ReadOnlyConnectionsTests {
             #expect(lease.connection.id != session.connection.id)
             #expect(error?.detail.contains("readonly") == true)
             #expect(await pool.cachedSessionCount == 1)
-            #expect(try await Self.rows("SELECT count(*) FROM t", on: session.connection) == [[.int(0)]])
+            #expect(try await rows("SELECT count(*) FROM t", on: session.connection) == [[.int(0)]])
         }
     }
 
@@ -547,7 +600,7 @@ struct ReadOnlyConnectionsTests {
             }
             await lease.finish(failed: false)
 
-            #expect(rows == [[.text(ReadOnlyConnections.applicationName)]])
+            #expect(rows == [[.text(SideConnectionPurpose.aiReadOnly.applicationName)]])
         }
     }
 
@@ -617,14 +670,6 @@ struct ReadOnlyConnectionsTests {
         }
     }
 
-    static func rows(_ sql: String, on connection: any DriverConnection) async throws -> [[BerryValue]] {
-        var rows: [[BerryValue]] = []
-        for try await event in connection.execute(sql) {
-            if case let .rows(batch) = event { rows += batch }
-        }
-        return rows
-    }
-
     /// A lease asked for on a task of its own, its outcome kept as a value
     /// so `value(of:)` can bound the wait for it.
     static func leaseTask(_ pool: ReadOnlyConnections, _ session: Session) -> Task<Result<ReadOnlyLease, any Error>, Never> {
@@ -651,10 +696,10 @@ struct ReadOnlyConnectionsTests {
     /// Polls rather than suspends, so a test that its time limit cancels
     /// stops waiting.
     static func waitUntil(_ condition: () async -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(150)
         while await !condition() {
             guard ContinuousClock.now < deadline else {
-                Issue.record("condition not met within 60 seconds")
+                Issue.record("condition not met in time")
                 return
             }
             do {
@@ -745,7 +790,7 @@ actor ROGate {
     /// Polls, like `waitUntil`, so a pool that never reaches the gate fails
     /// the test instead of stalling it.
     func waitUntilReached() async {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(150)
         while !isReached {
             guard ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(1))) != nil else {
                 Issue.record("the gate was not reached")
@@ -850,8 +895,13 @@ struct ROScriptedDriver: DatabaseDriver {
     }
 }
 
-actor ROScriptedConnection: ReadOnlyExecuting {
+actor ROScriptedConnection: ReadOnlyExecuting, ServerSessionIdentifying {
+    /// The session id every scripted connection reports; the registry of
+    /// the app's sessions is read per session, so one value serves all.
+    static let sessionID = ServerSessionID(4101)
+
     nonisolated let id = UUID()
+    nonisolated var serverSessionID: ServerSessionID? { Self.sessionID }
     private let script: ROScript
     private var hangingPings: [CheckedContinuation<Void, Never>] = []
     private var isClosed = false

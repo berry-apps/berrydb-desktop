@@ -15,6 +15,10 @@ on:
         description: "Force specific version (leave empty for auto-detect from deploy/last-release.json)"
         required: false
         default: ""
+      app_store_version:
+        description: "App Store version now live, without the leading v. Set it once App Review has released a build; leave empty to keep the published one."
+        required: false
+        default: ""
   workflow_call:
     inputs:
       version:
@@ -32,15 +36,20 @@ env:
   DOMAIN: db.berryhub.app
 
 jobs:
+  assets:
+    name: "Check third-party assets"
+    uses: ./.github/workflows/webapp-assets.yml
+
   deploy:
     name: "Build, Sync Version & Deploy WebApp"
+    needs: assets
     if: github.repository == 'berry-apps/berrydb-desktop'
     runs-on: [self-hosted, berrydb]
     timeout-minutes: 10
 
     steps:
       - name: "Checkout source"
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: true
 
@@ -51,13 +60,17 @@ jobs:
 
       - name: "Extract & Sync Version"
         id: version_step
+        # Inputs reach the script through env, not ${{ }} inside it, so a
+        # value is never parsed as shell.
+        env:
+          CALLER_VERSION: ${{ inputs.version || github.event.inputs.force_version }}
         run: |
           # Only what this workflow actually knows. When nothing was passed --
           # a push that touched webapp/ -- leave it empty and let deploy.sh
           # decide, because it can see what is currently live and this cannot.
           # The hardcoded "1.0.2" that used to sit here was not a default: it was
           # a wrong answer given confidently, and deploy.sh carried the same one.
-          VERSION="${{ inputs.version || github.event.inputs.force_version }}"
+          VERSION="$CALLER_VERSION"
           if [ -n "$VERSION" ]; then
             echo "Version supplied by the caller: v$VERSION"
           else
@@ -71,6 +84,34 @@ jobs:
           # file, deploy.sh won and published its own stale constant while this
           # step had the right number. One generator, one answer.
           echo "✅ Version resolved: v$VERSION"
+
+      - name: "Test version resolution"
+        run: bash webapp/deploy/test-deploy-version.sh
+
+      - name: "Fetch the vendored files that are not committed"
+        # GSAP's licence does not allow redistributing it in this repository,
+        # so it comes from its npm tarball, checked against package-lock.json's
+        # sha512 and the sha256 in third-party-assets.tsv. Needs only curl, tar,
+        # base64, od and Perl without modules.
+        run: bash webapp/deploy/fetch-vendored.sh
+
+      - name: "Test third-party assets"
+        # The checks that need no Node.js, against the exact checkout about to
+        # be deployed: recorded sha256 of every vendored file, no other origin,
+        # and every local reference resolving after deploy.sh runs. Before the
+        # nginx step, which writes to where the next nginx reload reads, so a
+        # failure here leaves the live configuration as it was.
+        run: bash webapp/deploy/test-third-party-assets.sh
+
+      - name: "Check the versions to publish"
+        # Every check deploy.sh makes before it writes, with nothing written.
+        # Here, before the nginx step: a mistyped app_store_version (such as
+        # "v1.2.0") or a missing version stops the deploy before nginx.conf
+        # is copied, not after.
+        env:
+          BERRYDB_VERSION: ${{ steps.version_step.outputs.version }}
+          BERRYDB_APP_STORE_VERSION: ${{ github.event.inputs.app_store_version }}
+        run: bash webapp/deploy/deploy.sh --check
 
       - name: "Deploy Nginx Configuration"
         run: |
@@ -93,13 +134,15 @@ jobs:
             echo "✅ Nginx configuration syntax is valid."
           fi
 
-      - name: "Test version resolution"
-        run: bash webapp/deploy/test-deploy-version.sh
-
       - name: "Deploy WebApp to Production Slot"
+        env:
+          BERRYDB_VERSION: ${{ steps.version_step.outputs.version }}
+          # Empty unless dispatched by hand with app_store_version; deploy.sh
+          # then keeps the App Store version already live.
+          BERRYDB_APP_STORE_VERSION: ${{ github.event.inputs.app_store_version }}
         run: |
           chmod +x webapp/deploy/deploy.sh
-          BERRYDB_VERSION="${{ steps.version_step.outputs.version }}" bash webapp/deploy/deploy.sh
+          bash webapp/deploy/deploy.sh
 
       - name: "Verify Deployment & Health Check"
         run: |

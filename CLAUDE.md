@@ -14,8 +14,9 @@ that is a reason to stop and say so, not to make an exception quietly.
 
 1. **No security regressions.** Don't weaken signing, notarization, or any
    existing guard (`scripts/check-size.sh`'s bundle/LGPL/FreeTDS-pin checks,
-   the codesign steps in `deploy/release.sh`, `SSH_ASKPASS` for tunnel
-   passphrases). Secrets (`SPARKLE_PRIVATE_ED_KEY`, signing identities, R2
+   the codesign steps in `deploy/release.sh`, tunnel key passphrases that are
+   decrypted in-process and never passed to another process, argument,
+   environment variable or file). Secrets (`SPARKLE_PRIVATE_ED_KEY`, signing identities, R2
    credentials) go through stdin or GitHub Actions secrets — never a CLI
    argument (visible in `ps`), never committed, never logged.
 2. **No performance regressions.** `make test` passing says nothing about
@@ -103,6 +104,47 @@ migration that replaces it, and the tables it created, listed children
 before the parents they reference. The `SupersededMigration` doc comment
 says why each field is needed.
 
+## Dependencies come from official sources only
+
+A fork held by an outside person or organisation can change owner, drop
+tags, lag on security fixes or ship code nobody here reviewed. Two such
+forks in the SSH stack are the reason this rule exists: one shipped a fix
+for a pre-authentication memory-safety advisory months after the upstream
+release.
+
+- Every dependency (Swift package, vendored script, C library, downloaded
+  binary) comes from the official repository or registry of its upstream
+  project.
+- Never add a fork held by an outside person or organisation, directly or
+  transitively. A package that itself depends on such a fork is not
+  acceptable either.
+- Before adding or upgrading a dependency, read the `location` of every pin
+  in `Package.resolved`. An owner you do not recognise is a reason to stop
+  and ask the maintainers.
+- When a library must be patched before upstream accepts the fix, fork it
+  into the project owner's GitHub account or organisation, pin it by
+  commit, and read the whole diff before every update.
+- Such a fork carries only changes written for this project. A pull request
+  by somebody else that upstream has not accepted does not go in, and its
+  code is not copied: write the fix from the public standard and the
+  library's documentation.
+
+## Workarounds for upstream bugs
+
+Applies when patching around, forking or reimplementing part of an external
+library.
+
+- Search the upstream repository for an existing issue or pull request
+  first. Link it in a comment beside the workaround; if no fix is merged
+  upstream, propose one.
+- If nothing exists upstream, draft an issue with the library version, a
+  minimal reproduction, and the expected and actual behaviour. Open it only
+  with the maintainers' agreement, since it is posted publicly.
+- The comment beside the workaround names its removal condition, e.g.
+  "remove once a release includes PR #N".
+- When upgrading a dependency, review every workaround linked to its
+  upstream and remove the ones no longer needed.
+
 ## Pull requests
 
 - English only. Title is a conventional commit (`feat(dynamodb): …`). Link
@@ -146,8 +188,7 @@ noise in a public repo.
 ## Test style — match what's already here before inventing a new pattern
 
 - Swift: `Testing` framework, `@Suite`/`@Test`, TDD — write the failing test,
-  run it, read the real failure, then implement. `make test` must stay green
-  (~1428 tests as of this writing).
+  run it, read the real failure, then implement. `make test` must stay green.
 - Python release tooling (`deploy/upload-release.py` etc.): stdlib-only tests
   with a stub like `FakeS3` in `deploy/test_upload_release.py` — no live
   network, no real credentials.
@@ -165,5 +206,5 @@ noise in a public repo.
 
 `CONTRIBUTING.md` (human-facing setup and PR process), `SECURITY.md`
 (vulnerability reporting), `THIRD-PARTY-NOTICES.md` (every dependency's
-license — update it in the same PR that adds or changes a dependency),
-`deploy/README.md` (release pipeline and required secrets/variables).
+license — generated; run `make notices` in the same PR that adds or changes
+a dependency), `deploy/README.md` (release pipeline and required secrets/variables).

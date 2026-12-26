@@ -8,7 +8,7 @@ import SwiftUI
 /// its initial roles directly in one call. The generated command is ALWAYS
 /// shown before Create, same rule as `UserDesignerSheet`/`TableDesignerSheet`.
 struct DataSourceUserDesignerSheet: View {
-    let preview: (_ username: String, _ password: String, _ roles: [String]) -> String
+    let preview: (_ username: String, _ roles: [String]) -> String
     let onApply: (_ username: String, _ password: String, _ roles: [String]) async -> String?
     let onClose: () -> Void
 
@@ -46,7 +46,7 @@ struct DataSourceUserDesignerSheet: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: "person.badge.plus")
+            Image(systemName: "person.badge.plus").accessibilityHidden(true)
             Text(L("New User")).font(.headline)
         }
         .padding(10)
@@ -79,7 +79,7 @@ struct DataSourceUserDesignerSheet: View {
     private var previewPane: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(L("Command Preview")).font(.subheadline).fontWeight(.semibold)
-            Text(preview(username, password, Array(selectedRoles).sorted()))
+            Text(preview(username, Array(selectedRoles).sorted()))
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
@@ -114,6 +114,7 @@ struct DataSourceUserDesignerSheet: View {
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
             .disabled(!isValid || isApplying)
+            .startsWrite()
         }
         .padding(10)
     }

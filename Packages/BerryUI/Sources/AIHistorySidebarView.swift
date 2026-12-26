@@ -5,14 +5,12 @@ import SwiftUI
 /// is a right-hand inspector) over the whole panel body, under the header.
 /// Replaces the old dropdown menu so old threads are actually
 /// reachable: relative timestamps, per-row delete, and infinite scroll (keyset
-/// paging in the controller). Opening a different thread is blocked while the
-/// assistant is streaming — reopening the active one is fine.
+/// paging in the controller). Opening a different thread stops an answer that
+/// is still arriving in the current one.
 struct AIHistorySidebarView: View {
     @Bindable var controller: AIPanelController
     @Binding var isPresented: Bool
 
-    /// Set when the user taps another thread mid-stream; auto-clears after ~2s.
-    @State private var streamingBlocked = false
     /// The thread currently being opened — set synchronously in `open(_:)`,
     /// before any `Task` is created, so the tapped row shows a spinner
     /// instantly instead of looking unresponsive while its `Task` waits for
@@ -28,10 +26,6 @@ struct AIHistorySidebarView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
 
-            if streamingBlocked {
-                banner
-            }
-
             if controller.threads.isEmpty {
                 Text(L("No saved conversations"))
                     .font(.callout)
@@ -44,16 +38,6 @@ struct AIHistorySidebarView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(.background)
-    }
-
-    private var banner: some View {
-        Label(L("The assistant is replying — wait for it to finish to open another conversation."), systemImage: "hourglass")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(BerryTheme.bento.opacity(0.6))
     }
 
     private var list: some View {
@@ -89,7 +73,7 @@ struct AIHistorySidebarView: View {
                                 .font(.callout)
                                 .lineLimit(1)
                             if isActive {
-                                Image(systemName: "checkmark")
+                                Image(systemName: "checkmark").accessibilityHidden(true)
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundStyle(.tint)
                             }
@@ -107,6 +91,7 @@ struct AIHistorySidebarView: View {
             }
             .buttonStyle(.borderless)
             .focusEffectDisabled()
+            .accessibilityAddTraits(isActive ? .isSelected : [])
             .disabled(openingThreadID != nil)
 
             Button {
@@ -125,24 +110,11 @@ struct AIHistorySidebarView: View {
         .padding(.vertical, 6)
     }
 
-    /// Open the tapped thread and dismiss. Blocked mid-stream unless it's the
- /// already-active thread — otherwise flash the banner instead.
-    /// `openingThreadID` is set here, directly on the tap's call stack,
-    /// before the `Task` — see its declaration for why.
+    /// Open the tapped thread and dismiss. `openingThreadID` is set here,
+    /// directly on the tap's call stack, before the `Task` — see its
+    /// declaration for why.
     private func open(_ thread: AIThreadSummary) {
         guard openingThreadID == nil else { return }
-        let isActive = controller.aiSession?.currentThreadID == thread.id
-        guard !controller.isStreaming || isActive else {
-            streamingBlocked = true
-            Task {
-                // nanoseconds, not Task.sleep(for:) — confirmed Swift
-                // runtime crash risk in release builds (swiftlang/swift#86204,
- // #84793), not a style choice.
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                streamingBlocked = false
-            }
-            return
-        }
         openingThreadID = thread.id
         Task {
             await controller.openThread(thread.id)

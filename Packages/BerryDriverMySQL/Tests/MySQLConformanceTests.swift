@@ -125,12 +125,27 @@ struct MySQLConformanceTests {
             let size = try #require(stats.sizeBytes)
             #expect(size > 0)
             #expect(stats.engine == "InnoDB")
+            #expect(stats.engineSupportsTransactions == true)
             #expect(stats.comment == "quick-info test table")
         } catch {
             _ = try? await harness.exec(conn, ["DROP TABLE \(name)"])
             throw error
         }
         try await harness.exec(conn, ["DROP TABLE \(name)"])
+    }
+
+    /// The server's own list names the engines without transactions, such as
+    /// MariaDB's Aria, so none is spelled out in the driver.
+    @Test(arguments: ["MyISAM", "MEMORY"])
+    func anEngineWithoutTransactionsIsTold(engine: String) async throws {
+        let conn = try await harness.makeConnection()
+        defer { Task { await conn.close() } }
+        let name = "berry_conf_engine_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        try await harness.exec(conn, ["CREATE TABLE \(name) (id BIGINT PRIMARY KEY) ENGINE = \(engine)"])
+        let stats = try? await conn.introspector.tableStats(TableRef(name: name))
+        try await harness.exec(conn, ["DROP TABLE \(name)"])
+        #expect(stats?.engine == engine)
+        #expect(stats?.engineSupportsTransactions == false)
     }
 
     @Test func introspectsSchema() async throws {
@@ -168,7 +183,10 @@ struct MySQLConformanceTests {
 
             let childDetail = try await introspector.tableDetail(TableRef(name: child))
             #expect(childDetail.foreignKeys == [
-                ForeignKeyInfo(column: "parent_id", referencedTable: parent, referencedColumn: "id")
+                ForeignKeyInfo(
+                    column: "parent_id", referencedSchema: TestServer.mysql!.database, referencedTable: parent, referencedColumn: "id",
+                    onDelete: .noAction, onUpdate: .noAction
+                )
             ])
 
             let ddl = try await introspector.ddl(of: SchemaObject(kind: .table, name: parent))
@@ -279,12 +297,12 @@ struct MySQLConformanceTests {
             )
             try await harness.exec(conn, [create])
 
-            let listSQL = try #require(dialect.listUsersSQL())
+            let listSQL = "SELECT CAST(User AS CHAR) FROM mysql.user"
             let listed = try await harness.drain(conn.execute(listSQL))
             #expect(listed.rows.contains { row in
                 if case .text(username) = row[0] { return true }
                 return false
-            }, "newly created user must appear in listUsersSQL")
+            }, "newly created user must be in mysql.user")
 
             let grant = try #require(dialect.grantSQL(
                 privilege: "SELECT", on: "berrydb_test", to: username, host: host
@@ -319,7 +337,7 @@ struct MySQLConformanceTests {
             #expect(!afterDrop.rows.contains { row in
                 if case .text(username) = row[0] { return true }
                 return false
-            }, "dropped user must no longer appear in listUsersSQL")
+            }, "dropped user must be gone from mysql.user")
         } catch {
             await cleanup()
             throw error

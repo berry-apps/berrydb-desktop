@@ -18,11 +18,11 @@ import Testing
 struct MongoConformanceTests {
     private var server: TestServer { TestServer.mongo! }
 
-    private func makeConfig(database: String? = nil) -> ConnectionConfig {
+    private func makeConfig(database: String? = nil, tlsMode: TLSMode = .disable) -> ConnectionConfig {
         ConnectionConfig(
             driver: .mongodb, name: "test", host: server.host, port: server.port,
             username: server.username, password: server.password,
-            database: database ?? server.database, tlsMode: .disable
+            database: database ?? server.database, tlsMode: tlsMode
         )
     }
 
@@ -165,9 +165,7 @@ struct MongoConformanceTests {
             _ = try await connection.write(.insert(collection: name, document: .object([("i", .int(Int64(i)))])))
         }
 
- // an empty/null id means "no filter" -> deleteMany({}), the
-        // same structural risk SQL DangerGuard flags for DELETE w/o WHERE.
-        let result = try await connection.write(.delete(collection: name, id: .null))
+        let result = try await connection.write(.deleteByFilter(collection: name, filter: .object([]), multi: true))
         #expect(result.affectedCount == 4)
 
         let remaining = try await findAll(connection, collection: name)
@@ -250,6 +248,89 @@ struct MongoConformanceTests {
 
         // Non-matching document must not have a promoted field.
         #expect(guestDocs.first?["promoted"] == nil)
+    }
+
+    /// In a collection that ignores case, a text that somebody has changed
+    /// only in its case is another one.
+    @Test func anEditAsksForTheExactText() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8))"
+        defer { Task { await dropCollection(name) } }
+        let client = try MongoWireClient(config: makeConfig())
+        try await client.connect()
+        _ = try await client.runCommand(.object([
+            ("create", .string(name)), ("collation", .object([("locale", .string("en")), ("strength", .int(2))])),
+        ]), database: server.database ?? "admin")
+        await client.close()
+
+        let connection = try await makeConnection()
+        defer { Task { await connection.close() } }
+        func person(_ text: String) -> BerryDocument { .object([("_id", .string("a")), ("name", .string(text))]) }
+        _ = try await connection.write(.insert(collection: name, document: person("ANN")))
+        for (opened, count) in [("Ann", 0), ("ANN", 1)] {
+            let edit = try #require(try DocumentEdit(of: person(opened), to: person("Bob"), in: name, kind: .document))
+            #expect(try await connection.write(edit.command).affectedCount == count, "\(opened)")
+        }
+        #expect(try await findAll(connection, collection: name) == [person("Bob")])
+        #expect(await connection.hasOwnCollation(name))
+
+        // A collection without one needs no option for that.
+        let plain = "berry_conf_\(UUID().uuidString.prefix(8))"
+        defer { Task { await dropCollection(plain) } }
+        _ = try await connection.write(.insert(collection: plain, document: person("ANN")))
+        #expect(await connection.hasOwnCollation(plain) == false)
+        for (opened, count) in [("Ann", 0), ("ANN", 1)] {
+            let edit = try #require(try DocumentEdit(
+                of: person(opened), to: person("Bob"), in: plain, kind: .document, hasOwnCollation: false
+            ))
+            #expect(try await connection.write(edit.command).affectedCount == count, "\(opened)")
+        }
+    }
+
+    /// "ann" was deleted and "ANN" made in a collection to which both are the
+    /// same `_id`. A delete and an edit made for the one leave the other.
+    @Test(arguments: [1, 2])
+    func anEditAndADeleteAreForExactlyOneID(strength: Int64) async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8))"
+        defer { Task { await dropCollection(name) } }
+        let client = try MongoWireClient(config: makeConfig())
+        try await client.connect()
+        let collation = BerryDocument.object([("locale", .string("en")), ("strength", .int(strength))])
+        _ = try await client.runCommand(
+            .object([("create", .string(name)), ("collation", collation)]), database: server.database ?? "admin"
+        )
+        await client.close()
+
+        let connection = try await makeConnection()
+        defer { Task { await connection.close() } }
+        // No field that is edited holds a text, so the update names no
+        // collation of its own.
+        func document(_ id: String, _ number: Int64) -> BerryDocument {
+            .object([("_id", .string(id)), ("n", .int(number)), ("m", .int(0))])
+        }
+        func edit(_ id: String) async throws -> Int {
+            let change = try #require(try DocumentEdit(of: document(id, 1), to: document(id, 2), in: name, kind: .document))
+            return try await connection.write(change.command).affectedCount
+        }
+        func delete(_ id: String) async throws -> Int {
+            try await connection.write(DocumentEdit.deletion(of: .string(id), in: name, kind: .document)).affectedCount
+        }
+        _ = try await connection.write(.insert(collection: name, document: document("ann", 1)))
+        #expect(try await delete("ann") == 1)
+        _ = try await connection.write(.insert(collection: name, document: document("ANN", 1)))
+        let edited = try await edit("ann"), deleted = try await delete("ann")
+        #expect(edited == 0 && deleted == 0)
+        #expect(try await findAll(connection, collection: name) == [document("ANN", 1)])
+
+        // The collection does take the two for the same.
+        let byID = try await connection.write(.delete(collection: name, id: .string("ann")))
+        #expect(byID.affectedCount == 1)
+
+        // Each of these is found by its own condition.
+        for id in ["a.b*c+(d)[e]{f}|g/h\\i^j$k?#l -m", "two\nlines\n", "Vi\u{1EC7}t \u{1F600}", "e\u{301}", "nul\0 1"] {
+            _ = try await connection.write(.insert(collection: name, document: document(id, 1)))
+            let edited = try await edit(id), deleted = try await delete(id)
+            #expect(edited == 1 && deleted == 1, "\(id.debugDescription)")
+        }
     }
 
     @Test func deleteByFilterRemovesOnlyMatchingDocuments() async throws {
@@ -378,6 +459,26 @@ struct MongoConformanceTests {
         await #expect(throws: (any Error).self) {
             _ = try await driver.connect(badConfig)
         }
+    }
+
+    /// The server of these tests runs without TLS.
+    @Test func preferConnectsToAServerWithoutTLS() async throws {
+        let connection = try MongoConnection(config: makeConfig(tlsMode: .prefer))
+        try await connection.open()
+        #expect(await connection.ping())
+        await connection.close()
+    }
+
+    @Test(arguments: [TLSMode.require, .verifyCA, .verifyFull])
+    func aModeThatRequiresTLSSaysTheServerHasNone(mode: TLSMode) async throws {
+        let connection = try MongoConnection(config: makeConfig(tlsMode: mode))
+        do {
+            try await connection.open()
+            Issue.record("connected without TLS under \(mode.rawValue)")
+        } catch {
+            #expect(error.localizedDescription.contains("does not offer TLS"), "\(error.localizedDescription)")
+        }
+        await connection.close()
     }
 
     /// Real SCRAM-SHA-256 rejection from genuine `mongod` — not just our own

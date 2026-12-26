@@ -40,12 +40,44 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.canOpenQueryTab, action: "new_sql_tab", perform: actions.newSQLTab
             ),
             CommandPaletteEntry(
+                title: L("New DynamoDB Query"), subtitle: L("Query, scan or write items without PartiQL"),
+                isEnabled: actions.newItemQuery != nil, action: "new_dynamodb_query", perform: actions.newItemQuery ?? {}
+            ),
+            CommandPaletteEntry(
                 title: L("Go to Table…"), subtitle: L("Jump to a table or collection"),
                 isEnabled: actions.hasAnySession, action: "go_to_table", perform: actions.goToTable
             ),
             CommandPaletteEntry(
+                title: L("Open Another Database…"), subtitle: L("The databases of the server, each in a window of its own"),
+                isEnabled: actions.openDatabaseList != nil, action: "open_another_database", perform: actions.openDatabaseList ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Open Diagram"), subtitle: L("Of the open or selected table, or of the whole schema"),
+                isEnabled: actions.openDiagram != nil, action: "open_diagram", perform: actions.openDiagram ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Quick Info"), subtitle: L("Columns, indexes, keys and size of the open or selected table"),
+                isEnabled: actions.quickInfo != nil, action: "quick_info", perform: actions.quickInfo ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Show DDL"), subtitle: L("The definition of the open or selected object"),
+                isEnabled: actions.showDDL != nil, action: "show_ddl", perform: actions.showDDL ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Visualize Result"), subtitle: L("A chart of the result in front"),
+                isEnabled: actions.visualizeResult != nil, action: "visualize_result", perform: actions.visualizeResult ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Show Tables as Diagram"), subtitle: L("Of the statement at the caret"),
+                isEnabled: actions.showTablesAsDiagram != nil, action: "show_tables_as_diagram", perform: actions.showTablesAsDiagram ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Go to Line…"), subtitle: L("Move to a line in the SQL editor"),
+                isEnabled: actions.focusedTabIsEditor, action: "go_to_line", perform: actions.goToLine
+            ),
+            CommandPaletteEntry(
                 title: L("New Table…"), subtitle: L("Create a table"),
-                isEnabled: actions.hasSession, action: "new_table", perform: actions.newTable
+                isEnabled: actions.hasSession && actions.canWrite, action: "new_table", perform: actions.newTable
             ),
             CommandPaletteEntry(
                 title: L("Refresh Schema"), subtitle: L("Re-read tables, views, and indexes"),
@@ -60,6 +92,10 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.hasAnySession, action: "saved_queries", perform: actions.showSavedQueries
             ),
             CommandPaletteEntry(
+                title: L("Costly Statements"), subtitle: L("What the server's statements cost"),
+                isEnabled: actions.showStatements != nil, action: "costly_statements", perform: actions.showStatements ?? {}
+            ),
+            CommandPaletteEntry(
                 title: L("Insights"), subtitle: L("Schema and index findings"),
                 isEnabled: actions.hasIntelligence, action: "insights", perform: actions.showInsights
             ),
@@ -72,6 +108,14 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.hasIntelligence, action: "timeline", perform: actions.showTimeline
             ),
             CommandPaletteEntry(
+                title: L("Compare Schemas…"), subtitle: L("What differs between two databases"),
+                isEnabled: actions.hasSession, action: "compare_schemas", perform: actions.compareSchemas
+            ),
+            CommandPaletteEntry(
+                title: L("Schema Baseline…"), subtitle: L("What changed since the schema was pinned"),
+                isEnabled: actions.hasSession, action: "schema_baseline", perform: actions.schemaBaseline
+            ),
+            CommandPaletteEntry(
                 title: L("Import CSV…"), subtitle: L("Load a CSV file into a table"),
                 isEnabled: actions.canImport, action: "import_csv", perform: actions.importCSV
             ),
@@ -82,6 +126,10 @@ public enum CommandPaletteEntries {
             CommandPaletteEntry(
                 title: L("AI Assistant"), subtitle: L("Ask about this schema"),
                 isEnabled: actions.hasSession, action: "ai_assistant", perform: actions.toggleAI
+            ),
+            CommandPaletteEntry(
+                title: L("Ask About This Screen…"), subtitle: L("Of a plan, the insights, the graph, the schema history or the server activity"),
+                isEnabled: actions.askAboutScreen != nil, action: "ask_about_screen", perform: actions.askAboutScreen ?? {}
             ),
             CommandPaletteEntry(
                 title: L("New Connection…"), subtitle: L("Connect to a database"),

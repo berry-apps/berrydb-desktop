@@ -62,37 +62,84 @@ struct SchemaAnalyzerTests {
         withColumns(table("customers"), [column("customers", "id", pk: true, nullable: false)], into: &g)
         // orders.customer_id is already an enforced FK → not flagged.
         g.addEdge(GraphEdge(src: "tbl:orders", dst: "tbl:customers", kind: .references,
-                            attrs: ["column": "customer_id"]))
+                            pairs: [ColumnPair(column: "customer_id", referencedColumn: "id")]))
         let flagged = ids(SchemaAnalyzer.analyze(g))
         #expect(!flagged.contains("schema.hidden_fk.orders.customer_id"))
         // widget_id has no matching parent table → not flagged either.
         #expect(!flagged.contains("schema.hidden_fk.orders.widget_id"))
     }
 
-    /// Reported crash/leak/perf audit: `hiddenForeignKeys` checked "already
-    /// constrained?" via `graph.edges.contains { ... }` — a full linear scan
-    /// of every edge, run once per `_id`-suffixed column of every table
-    /// (O(tables × id-columns × edges)), unlike every sibling rule in this
-    /// file which goes through `SchemaGraph`'s O(1) adjacency maps. This
-    /// schema graph's own docs put edge counts up to 10^5 — a generous
-    /// bound that only the fixed (indexed-once) version can plausibly meet.
-    @Test func hiddenForeignKeysStaysFastOnALargeGraph() {
+    /// What a diagram draws as likely, Insights reports, and nothing else.
+    @Test func hiddenForeignKeysFollowTheRuleOfTheDiagram() {
         var g = SchemaGraph()
-        let n = 3000
+        func text(_ table: String, _ name: String) -> GraphNode {
+            GraphNode(id: "col:\(table).\(name)", kind: .column, name: name, attrs: ["primaryKey": "false", "type": "text"])
+        }
+        withColumns(table("categories"), [column("categories", "id", pk: true)], into: &g)
+        withColumns(table("addresses"), [column("addresses", "id", pk: true)], into: &g)
+        withColumns(table("products"), [
+            column("products", "id", pk: true), column("products", "category_id"), column("products", "billing_address_id"),
+            text("products", "address_id"),
+        ], into: &g)
+        let found = SchemaAnalyzer.analyze(g).filter { $0.id.contains("hidden_fk") }
+        #expect(found.allSatisfy { $0.targetNode == "tbl:products" })
+        #expect(found.count == 2 && ids(found) == ["schema.hidden_fk.products.category_id", "schema.hidden_fk.products.billing_address_id"])
+    }
+
+    /// `hiddenForeignKeys` once checked "already constrained?" with a scan of
+    /// every edge per `_id` column, O(tables × edges), where every sibling
+    /// rule goes through `SchemaGraph`'s adjacency maps. The test compares
+    /// the cost of a graph 16 times larger against a small one. The work
+    /// grows as n log n, from sorting the tables by name. In debug builds on
+    /// an M1 Pro, with and without other load, the indexed version measured
+    /// 16 to 20× and the edge scan, restored for comparison, 194 to 208×.
+    /// Cheaper scans per `_id` column, over the edge kinds or the table
+    /// names, measured 125 to 175×. The bound of 64 is about 3× above the
+    /// indexed version and 2× below the cheapest of these scans.
+    ///
+    /// The cost is the CPU time of the test's own thread, not elapsed time.
+    /// Elapsed time also counts the time the thread waits for a core: with
+    /// other processes competing for the cores, the elapsed ratio of the
+    /// indexed version reached 65×, while its CPU time ratio stayed below
+    /// 20×. A fixed elapsed-time bound failed under parallel test load too
+    /// (8.6 s against a 2 s limit, where the test took 0.12 s alone). The
+    /// test function is synchronous, so each analysis runs on the thread
+    /// whose clock is read. The sizes alternate over five rounds and the
+    /// cheapest run of each counts, so a burst of cache or memory pressure
+    /// has to last through all five runs of one size to move the ratio.
+    @Test func hiddenForeignKeysScalesLinearlyWithTheGraph() {
+        let small = graph(ofTables: 250)
+        let large = graph(ofTables: 4000)
+        var cheapest = (small: Double.infinity, large: Double.infinity)
+        for _ in 0..<5 {
+            cheapest.small = min(cheapest.small, analysisCPUTime(small))
+            cheapest.large = min(cheapest.large, analysisCPUTime(large))
+        }
+        let ratio = cheapest.large / cheapest.small
+        #expect(ratio < 64, "16× the tables took \(ratio)× the CPU time")
+    }
+
+    /// A graph of `n` tables, each with one unconstrained `_id` column and
+    /// one unrelated reference to a table of its own (2n tables in all), so
+    /// the edge count grows with the table count.
+    private func graph(ofTables n: Int) -> SchemaGraph {
+        var g = SchemaGraph()
         for i in 0..<n {
             g.addNode(GraphNode(id: "tbl:t\(i)", kind: .table, name: "t\(i)"))
             let col = GraphNode(id: "col:t\(i).x_id", kind: .column, name: "x_id", attrs: ["type": "int"])
             g.addNode(col)
             g.addEdge(GraphEdge(src: "tbl:t\(i)", dst: col.id, kind: .hasColumn))
-            // Bulk unrelated edges so `graph.edges` is large enough for an
-            // O(tables × edges) scan to be measurably slow, not just O(edges).
             g.addNode(GraphNode(id: "tbl:p\(i)", kind: .table, name: "p\(i)"))
-            g.addEdge(GraphEdge(src: "tbl:t\(i)", dst: "tbl:p\(i)", kind: .references, attrs: ["column": "other_id"]))
+            g.addEdge(GraphEdge(src: "tbl:t\(i)", dst: "tbl:p\(i)", kind: .references, pairs: [ColumnPair(column: "other_id", referencedColumn: "id")]))
         }
-        let clock = ContinuousClock()
-        let start = clock.now
+        return g
+    }
+
+    /// Nanoseconds of CPU time the calling thread spent analysing `g`.
+    private func analysisCPUTime(_ g: SchemaGraph) -> Double {
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         _ = SchemaAnalyzer.analyze(g)
-        #expect(clock.now - start < .seconds(2))
+        return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
     }
 
     @Test func flagsAllNullableTable() {

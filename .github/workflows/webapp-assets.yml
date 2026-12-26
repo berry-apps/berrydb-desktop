@@ -1,0 +1,140 @@
+name: WebApp Assets
+
+# Checks the website's self-hosted third-party files: nothing loads from
+# another origin, every vendored file has the sha256 recorded in
+# webapp/deploy/third-party-assets.tsv, every npm package was published by the
+# registry with a valid signature, the committed stylesheet is exactly what the
+# pinned Tailwind compiles from the pages, and the committed fonts are exactly
+# what build-fonts.py derives from the upstream releases. Runs on pull
+# requests and before every website deploy (deploy-webapp.yml calls it), on a
+# GitHub-hosted runner, so the deploy runner needs no Node.js or Python. The
+# claims job keeps the pages and README from naming a feature the app lacks,
+# and checks that every engine count they state equals the rows of their
+# engine tables; through deploy-webapp.yml it gates every deploy as well. On
+# pull requests, test-deploy-version.sh also runs here, so a page with a
+# literal version or a broken deploy.sh fails before the merge, not at deploy.
+#
+# The stylesheet and fonts must rebuild byte for byte, so the runner image,
+# Node.js and Python are pinned rather than taken from whatever the image
+# ships: webapp/deploy/.node-version (also package.json "engines", which npm
+# enforces) and webapp/deploy/.python-version.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "webapp/**"
+      # test-claims.sh also reads these two: the README for its claims, engine
+      # matrix and Swift badge, Package.swift for swift-tools-version.
+      - "README.md"
+      - "Package.swift"
+      - ".github/workflows/webapp-assets.yml"
+      - ".github/workflows/deploy-webapp.yml"
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  claims:
+    name: "Check site claims"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "Test that the pages and README claim only what the app does"
+        # Pull requests and every deploy: no removed feature is named, the
+        # Swift badge matches Package.swift, and every engine count the pages
+        # state by hand equals the rows of the engine tables on the site and
+        # in the README. Bash and Perl without modules.
+        run: bash webapp/deploy/test-claims.sh
+
+      - name: "Test the claims check itself"
+        # Each case breaks a copy of the pages and README and expects
+        # test-claims.sh to fail. Pull requests only: this tests the script,
+        # which a deploy does not change.
+        if: github.event_name == 'pull_request'
+        run: bash webapp/deploy/test-claims-mutations.sh
+
+  assets:
+    name: "Check third-party assets"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "Install the pinned Node.js"
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: webapp/deploy/.node-version
+          # No dependency cache: npm ci installs from the registry with the
+          # lockfile's integrity hashes every time.
+          package-manager-cache: false
+
+      - name: "Install the pinned build tools"
+        working-directory: webapp/deploy
+        # webapp/deploy/.npmrc sets ignore-scripts, so no package runs code at
+        # install time. npm ci refuses a lockfile that disagrees with
+        # package.json and checks every tarball against its sha512.
+        run: |
+          node --version
+          npm ci
+          npm audit signatures
+
+      - name: "Fetch the vendored files that are not committed"
+        # GSAP is not redistributed in this repository. The same script fetches
+        # it for the deploy, from the npm tarball, checked against
+        # package-lock.json's sha512 and the recorded sha256.
+        run: bash webapp/deploy/fetch-vendored.sh
+
+      - name: "Check and rebuild the assets"
+        run: bash webapp/deploy/test-third-party-assets.sh --rebuild
+
+      - name: "Test the checks themselves"
+        # Each case breaks a copy of webapp/ the way the site could regress and
+        # expects the matching check to fail. Pull requests only: these test
+        # the scripts, which a deploy does not change.
+        if: github.event_name == 'pull_request'
+        run: |
+          bash webapp/deploy/test-third-party-assets-mutations.sh
+          bash webapp/deploy/test-fetch-vendored.sh
+
+      - name: "Test the version deploy.sh publishes"
+        # Runs the real deploy.sh against a copy of the pages and a throwaway
+        # deploy path, and fails on a literal version left in a page. The
+        # deploy job runs it too, but only after a merge; here a pull request
+        # that breaks it fails before the merge.
+        if: github.event_name == 'pull_request'
+        run: bash webapp/deploy/test-deploy-version.sh
+
+      - name: "Install the pinned Python"
+        if: github.event_name == 'pull_request'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: webapp/deploy/.python-version
+
+      - name: "Rebuild the fonts from their upstream releases"
+        # The sha256 recorded for each font subset is of bytes build-fonts.py
+        # produced, so this re-derives them: it downloads each source again,
+        # checks it against its tag's git blob id and pinned sha256, and fails
+        # if the subsets, fonts.css or the manifest come out different. Pull
+        # requests only, so a deploy does not depend on raw.githubusercontent.com.
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 --version
+          python3 -m venv "$RUNNER_TEMP/fonts-venv"
+          "$RUNNER_TEMP/fonts-venv/bin/pip" install --require-hashes --no-deps \
+            -r webapp/deploy/requirements-fonts.txt
+          "$RUNNER_TEMP/fonts-venv/bin/python" -I webapp/deploy/build-fonts.py
+          if [ -n "$(git status --porcelain -- webapp)" ]; then
+            git status --short -- webapp
+            git diff --stat -- webapp
+            echo "::error::build-fonts.py output differs from the committed fonts"
+            exit 1
+          fi

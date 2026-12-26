@@ -25,8 +25,8 @@ struct TableTabStatePasteTests {
         let state = await makeState(columns: ["id", "name"])
         state.pasteRows("1\tAlice\n2\tBob")
         #expect(state.insertedRows == [
-            [.text("1"), .text("Alice")],
-            [.text("2"), .text("Bob")],
+            [.value(.text("1")), .value(.text("Alice"))],
+            [.value(.text("2")), .value(.text("Bob"))],
         ])
     }
 
@@ -34,23 +34,54 @@ struct TableTabStatePasteTests {
         let state = await makeState(columns: ["id", "name"])
         state.pasteRows("1,Alice\n2,Bob")
         #expect(state.insertedRows == [
-            [.text("1"), .text("Alice")],
-            [.text("2"), .text("Bob")],
+            [.value(.text("1")), .value(.text("Alice"))],
+            [.value(.text("2")), .value(.text("Bob"))],
         ])
     }
 
-    @Test func emptyFieldBecomesNull() async {
+    /// Excel, Numbers and Google Sheets put a cell with a line break in
+    /// quotes, and leave a quote inside another one as it is.
+    @Test(arguments: [
+        ("\"line one\nline two\"\t5\nplain\t6", [["line one\nline two", "5"], ["plain", "6"]]),
+        ("\"a\r\nb\"\t2,5\r\n", [["a\r\nb", "2,5"]]), ("\"say \"\"a\"\"\n,b\"\t1", [["say \"a\"\n,b", "1"]]),
+        ("5\" pipe\t1", [["5\" pipe", "1"]]), ("\n\na\t1", [["a", "1"]]),
+        // One with commas can hold a tab.
+        ("1,\"a\tb\"\n2,\"c\nd\te\"", [["1", "a\tb"], ["2", "c\nd\te"]]), ("1,a\n2,b\tc", [["1", "a"], ["2", "b\tc"]]),
+    ])
+    func theFirstRowTellsTheDelimiter(text: String, rows: [[String]]) async {
+        let state = await makeState(columns: ["note", "n"])
+        state.pasteRows(text)
+        #expect(state.insertedRows == rows.map { $0.map { .value(.text($0)) } })
+    }
+
+    @Test func emptyFieldIsLeftToTheDefault() async {
         let state = await makeState(columns: ["id", "name"])
         state.pasteRows("1\t")
-        #expect(state.insertedRows == [[.text("1"), .null]])
+        #expect(state.insertedRows == [[.value(.text("1")), .unset]])
+    }
+
+    /// A cell written by "Copy as CSV" with its formula protection pastes
+    /// back as the stored value; an apostrophe before anything else is data.
+    @Test func protectedCellsPasteAsTheirValues() async {
+        let state = await makeState(columns: ["a", "b", "c"])
+        state.pasteRows("a,b,c\n\"'=1+1\",\"''-x\",'plain", removingFormulaProtection: true)
+        #expect(state.insertedRows == [[.value(.text("=1+1")), .value(.text("'-x")), .value(.text("'plain"))]])
+    }
+
+    /// Text this app did not protect keeps every apostrophe: a value such as
+    /// `'+84` copied from another program is stored as written.
+    @Test func unmarkedTextKeepsItsApostrophes() async {
+        let state = await makeState(columns: ["a", "b"])
+        state.pasteRows("'+84 90\t'=1")
+        #expect(state.insertedRows == [[.value(.text("'+84 90")), .value(.text("'=1"))]])
     }
 
     @Test func rowWidthIsNormalizedToColumnCount() async {
         let state = await makeState(columns: ["id", "name"])
         state.pasteRows("1\tAlice\tExtra\n2")
         #expect(state.insertedRows == [
-            [.text("1"), .text("Alice")],
-            [.text("2"), .null],
+            [.value(.text("1")), .value(.text("Alice"))],
+            [.value(.text("2")), .unset],
         ])
     }
 }

@@ -1,13 +1,33 @@
-/// Renders a create-user call as the literal mongosh-style command it maps
-/// to — always shown to the user before Create runs (N1, mirrors
-/// `KeyValueCommandPreview`/`DataSourceCommandPreview`). Illustrative text
-/// only, not what's literally sent on the wire (that's a typed BSON
-/// `createUser` admin command, built directly by `MongoConnection`) — same
-/// relationship the other two preview renderers already have to their real
-/// execution path.
+import BerryDataSourceKit
+
+/// Renders user administration on a document store as the mongosh command
+/// it maps to. The text is shown before the command runs and in the write
+/// confirmation, and is not what goes on the wire: `MongoConnection` builds
+/// typed admin commands itself.
 enum DataSourceUserCommandPreview {
-    static func render(username: String, password: String, roles: [String]) -> String {
-        let rolesText = roles.map { "\"\($0)\"" }.joined(separator: ", ")
-        return "db.createUser({user: \"\(username)\", pwd: \"\(password)\", roles: [\(rolesText)]})"
+    /// What stands in for the password. A preview stays on screen while the
+    /// sheet is open and a confirmation lists it again, so neither ever
+    /// receives the password itself.
+    static let maskedPassword = "********"
+
+    static func render(username: String, roles: [String], scope: DataSourceAccountScope? = nil) -> String {
+        let texts = roles.map { role -> String in
+            guard let scope else { return "\"\(role)\"" }
+            return "{role: \"\(role)\", db: \"\(scope.roles)\"}"
+        }
+        let rolesText = texts.joined(separator: ", ")
+        return "\(database(scope)).createUser({user: \"\(username)\", pwd: \"\(maskedPassword)\", roles: [\(rolesText)]})"
+    }
+
+    static func renderDrop(username: String, scope: DataSourceAccountScope? = nil) -> String {
+        "\(database(scope)).dropUser(\"\(username)\")"
+    }
+
+    static func renderPasswordChange(username: String, scope: DataSourceAccountScope? = nil) -> String {
+        "\(database(scope)).updateUser(\"\(username)\", {pwd: \"\(maskedPassword)\"})"
+    }
+
+    private static func database(_ scope: DataSourceAccountScope?) -> String {
+        scope.map { "db.getSiblingDB(\"\($0.accounts)\")" } ?? "db"
     }
 }

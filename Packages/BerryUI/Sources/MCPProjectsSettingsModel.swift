@@ -1,6 +1,8 @@
+import BerryAppGroup
 import BerryCore
 import BerryCredentials
 import BerryDriverKit
+import BerryGraph
 import BerryMCP
 import BerryStore
 import Combine
@@ -73,6 +75,9 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         public var redactedColumns: [String] = []
         /// When a production profile's consent ends; nil for none.
         public var liveReadUntil: Date?
+        /// Whether agents get the texts of the schema, see
+        /// `MCPProfileAccess.sharesTexts`.
+        public var sharesTexts: Bool = false
     }
 
     /// The expiry choices offered for a production profile's live reads.
@@ -161,6 +166,9 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     /// The last failure of a load, save or delete, ready to show; cleared
     /// by the next `reload()`, which every successful save or delete runs.
     @Published public var errorMessage: String?
+    /// Whether a helper that finds the app closed opens it in the
+    /// background, as saved in the relay settings file the helper reads.
+    @Published public private(set) var launchesAppInBackground = false
 
     private let store: BerryStore
     private let keyStore: MCPAccessKeyStore
@@ -170,6 +178,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     private let privilegeCheckLimit: Duration
     private let auditLogURL: URL
     private let now: @Sendable () -> Date
+    private let relaySettingsURL: URL
     private var helperURL: URL? {
         guard case let .bundled(url) = helperLocation else { return nil }
         return url
@@ -180,13 +189,14 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     /// bundle. Privilege checks connect to the profile's server.
     public convenience init(
         store: BerryStore, keyStore: MCPAccessKeyStore = .keychain,
-        auditKeyStore: MCPAuditKeyStore = .keychain, auditLogURL: URL = MCPAuditLog.defaultURL()
+        auditKeyStore: MCPAuditKeyStore = .keychain, auditLogURL: URL = MCPAuditLog.defaultURL(),
+        relaySettingsURL: URL = MCPRelayFiles.standard().settings
     ) {
         let location = Self.helperLocation(in: Bundle.main.bundleURL, isOnReadOnlyVolume: Self.isOnReadOnlyVolume)
         self.init(
             store: store, keyStore: keyStore, auditKeyStore: auditKeyStore, helperLocation: location,
             privilegeChecker: { try await MCPProjectsSettingsModel.livePrivilegeChecker($0) },
-            auditLogURL: auditLogURL
+            auditLogURL: auditLogURL, relaySettingsURL: relaySettingsURL
         )
     }
 
@@ -195,6 +205,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         store: BerryStore, keyStore: MCPAccessKeyStore, auditKeyStore: MCPAuditKeyStore, helperURL: URL?,
         privilegeCheckLimit: Duration = defaultPrivilegeCheckLimit,
         auditLogURL: URL = MCPAuditLog.defaultURL(),
+        relaySettingsURL: URL = MCPRelayFiles.standard().settings,
         privilegeChecker: @escaping @Sendable (ConnectionProfile) async throws -> [String] = { _ in
             throw PrivilegeCheckUnavailable()
         },
@@ -206,6 +217,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             privilegeChecker: privilegeChecker,
             privilegeCheckLimit: privilegeCheckLimit,
             auditLogURL: auditLogURL,
+            relaySettingsURL: relaySettingsURL,
             now: now
         )
     }
@@ -216,9 +228,12 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         privilegeChecker: @escaping @Sendable (ConnectionProfile) async throws -> [String],
         privilegeCheckLimit: Duration = defaultPrivilegeCheckLimit,
         auditLogURL: URL = MCPAuditLog.defaultURL(),
+        relaySettingsURL: URL = MCPRelayFiles.standard().settings,
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.auditLogURL = auditLogURL
+        self.relaySettingsURL = relaySettingsURL
+        launchesAppInBackground = MCPRelaySettings.load(from: relaySettingsURL).launchAppInBackground
         self.now = now
         self.store = store
         self.keyStore = keyStore
@@ -227,6 +242,17 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         self.privilegeChecker = privilegeChecker
         self.privilegeCheckLimit = privilegeCheckLimit
         reload()
+    }
+
+    /// Saves whether a helper that finds the app closed opens it in the
+    /// background.
+    public func setLaunchesAppInBackground(_ isOn: Bool) {
+        do {
+            try MCPRelaySettings(launchAppInBackground: isOn).save(to: relaySettingsURL)
+            launchesAppInBackground = isOn
+        } catch {
+            errorMessage = L("BerryDB could not save this setting: \(error.localizedDescription)")
+        }
     }
 
     /// One line of the Activity list: a tool call the helper recorded for a project.
@@ -438,7 +464,10 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         var endpoint = profile
         endpoint.name = ""
         endpoint.groupName = nil
-        endpoint.envColor = nil
+        endpoint.environment = nil
+        endpoint.writeConfirmation = nil
+        endpoint.isReadOnly = false
+        endpoint.asksForOwner = false
         endpoint.sortOrder = 0
         endpoint.createdAt = .distantPast
         endpoint.historyEnabled = false
@@ -488,6 +517,12 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         return access.liveReadUntil != stored.liveReadUntil
     }
 
+    /// True for the engines whose schema has texts to share: the rules of
+    /// tables are read from relational databases only.
+    nonisolated public static func hasSchemaTexts(_ profile: ConnectionProfile) -> Bool {
+        profile.driver.map { DatabasePersona.persona(for: $0) == .relational } ?? false
+    }
+
     /// The current time as this model reads it, for the editor to show a
     /// consent's remaining time against the same clock a save uses.
     public func currentDate() -> Date { now() }
@@ -534,24 +569,43 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     /// Secrets are read off the main actor, as the workspace reads them
     /// before connecting: `SecItemCopyMatching` blocks its calling thread
     /// (https://developer.apple.com/documentation/security/secitemcopymatching(_:_:)).
-    nonisolated static func livePrivilegeChecker(_ profile: ConnectionProfile) async throws -> [String] {
+    nonisolated static func livePrivilegeChecker(
+        _ profile: ConnectionProfile, manager: ConnectionManager = ConnectionManager()
+    ) async throws -> [String] {
         guard let driver = profile.driver else {
             throw DriverError.unsupported("Driver \(profile.driverID) is not registered")
         }
         let profileID = profile.id
-        let (password, sshPassword, sshPassphrase) = await Task.detached {
+        let hasJumpHosts = !profile.sshJumpHosts.isEmpty
+        let (password, sshPassword, sshPassphrase, jumpHostSecrets) = await Task.detached {
             (
                 KeychainService.readPassword(kind: .database, profileID: profileID),
                 KeychainService.readPassword(kind: .ssh, profileID: profileID),
-                KeychainService.readPassword(kind: .sshPassphrase, profileID: profileID)
+                KeychainService.readPassword(kind: .sshPassphrase, profileID: profileID),
+                hasJumpHosts ? KeychainService.readPassword(kind: .sshJumpHosts, profileID: profileID) : nil
             )
         }.value
-        let config = profile.makeConfig(password: password, sshPassword: sshPassword, sshPassphrase: sshPassphrase)
-        let isProduction = profile.envColor == "production"
-        let manager = ConnectionManager()
+        // The check opens the profile's files like a connect does, so it goes
+        // through their bookmarks; access stays open until the check is done.
+        let access: ProfileFileAccess
+        switch ProfileFileAccess.open(profile) {
+        case let .success(opened): access = opened
+        case let .failure(needed):
+            throw DriverError.connectionFailed(
+                L("BerryDB needs permission to open \(needed.lastPath). Choose the file again.")
+            )
+        }
+        defer { withExtendedLifetime(access.tokens) {} }
+        let config = access.effective.makeConfig(
+            password: password, sshPassword: sshPassword, sshPassphrase: sshPassphrase,
+            jumpHostSecrets: SSHJumpHostSecret.decode(jumpHostSecrets)
+        )
+        let isProduction = profile.isProduction
         return try await withOwnConnection(
             open: {
-                try await manager.open(config, profileID: profileID, isProduction: isProduction, recordHistory: false)
+                try await manager.open(
+                    config, profileID: profileID, isProduction: isProduction, recordHistory: false, role: .privilegeCheck
+                )
             },
             close: { await manager.close($0.id) },
             { try await MCPPrivilegeCheck.findings(on: $0.connection, driver: driver) }
@@ -630,8 +684,8 @@ public final class MCPProjectsSettingsModel: ObservableObject {
 
     /// The draft of a stored project, built from the verified editing copy:
     /// a project whose own tag does not verify under the stored key comes
-    /// back disabled, and a profile's live reads come back off unless its
-    /// own row verifies.
+    /// back disabled, and a profile's live reads and shared texts come back
+    /// off unless its own row verifies.
     ///
     /// It also refreshes the project's entry in `unverifiedProfileIDs` with
     /// the same key: a connection whose endpoint (host, port, user,
@@ -647,7 +701,8 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             unverifiedProfileIDs[id] = unverified.isEmpty ? nil : unverified
             let access = project.profiles.map {
                 ($0.profileID, AccessDraft(
-                    liveRead: $0.liveRead, redactedColumns: $0.redactedColumns, liveReadUntil: $0.liveReadUntil
+                    liveRead: $0.liveRead, redactedColumns: $0.redactedColumns, liveReadUntil: $0.liveReadUntil,
+                    sharesTexts: $0.sharesTexts
                 ))
             }
             return Draft(
@@ -735,7 +790,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         // `Int` cannot hold. It would throw only after the key below had been
         // replaced, leaving every project sealed under a key that is gone and
         // so turning every project's live reads off.
-        for profile in draft.profileIDs.compactMap({ savedProfiles[$0] }) where profile.envColor == "production" {
+        for profile in draft.profileIDs.compactMap({ savedProfiles[$0] }) where profile.isProduction {
             guard let access = draft.access[profile.id], access.liveRead, let until = access.liveReadUntil else {
                 continue
             }
@@ -897,7 +952,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         let group = profile.groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return ConnectionRowDetail(
             text: group.isEmpty ? profile.driverID : "\(profile.driverID) · \(group)",
-            isProduction: profile.envColor == "production"
+            isProduction: profile.isProduction
         )
     }
 
@@ -1128,11 +1183,11 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             // only guard, and on a production database that is too thin for an
             // admin role. A failed check proves nothing either way, so it keeps
             // the acknowledgment path below.
-            if Self.needsPrivilegeCheck(profile), profile.envColor == "production",
+            if Self.needsPrivilegeCheck(profile), profile.isProduction,
                case .writableRole = privilegeState {
                 return L("Live reads cannot be turned on for \(profile.name): its database user can write, and this connection is labelled production. Use a SELECT-only role or a read replica.")
             }
-            if profile.envColor == "production", !draft.acknowledged.contains(.production(profile.id)) {
+            if profile.isProduction, !draft.acknowledged.contains(.production(profile.id)) {
                 if profile.driver == .dynamodb {
                     return L("Live reads on \(profile.name) need your confirmation that you reviewed its redacted attributes and accept reads on this production database.")
                 }
@@ -1154,7 +1209,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         // confirmation as turning the reads on, but no privilege check: the
         // reads stay as they were.
         for profile in draft.profileIDs.compactMap({ profiles[$0] })
-        where profile.envColor == "production"
+        where profile.isProduction
             && Self.renewsProductionConsent(profile.id, in: draft, editing: editing)
             && !draft.acknowledged.contains(.production(profile.id)) {
             if profile.driver == .dynamodb {
@@ -1180,11 +1235,11 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             // Only a production consent expires. The default keeps a consent
             // bounded even when the picker was never touched; an expiry in a
             // draft for any other profile is dropped.
-            let expires = access.liveRead && profiles[id]?.envColor == "production"
+            let expires = access.liveRead && profiles[id]?.isProduction == true
             let until = expires ? access.liveReadUntil ?? now().addingTimeInterval(Self.defaultSeconds) : nil
             return MCPProfileAccess(
                 profileID: id, liveRead: access.liveRead, redactedColumns: access.redactedColumns,
-                liveReadUntil: until
+                liveReadUntil: until, sharesTexts: access.sharesTexts
             )
         }
         project.updatedAt = Date()
@@ -1206,7 +1261,20 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     /// and zsh 5.9 on macOS 26.6.2 reading commands interactively:
     /// `"it!!s"` became the previous command spliced in, bash printed
     /// `"a\!b"` as `a\!b`, and `'it!!s'` stayed as written in both.
+    /// Quotes are found by Unicode scalar, as in `tomlQuoted`: a quote
+    /// followed by a combining mark is one `Character` that does not equal
+    /// `'`, and the shell reads the quote on its own: /bin/bash 3.2.57 and
+    /// zsh 5.9 on macOS 27.3 under a UTF-8 locale closed a single-quoted
+    /// argument at a quote followed by U+0301.
     private static func shellQuoted(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+        var quoted = "'"
+        for scalar in value.unicodeScalars {
+            if scalar == "'" {
+                quoted += #"'\''"#
+            } else {
+                quoted.unicodeScalars.append(scalar)
+            }
+        }
+        return quoted + "'"
     }
 }

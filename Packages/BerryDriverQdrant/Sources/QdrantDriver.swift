@@ -28,6 +28,7 @@ public struct QdrantDriver: DataSourceDriver {
  // on the first query — same expectation "Test connection"
         // sets for the other drivers.
         guard await connection.ping() else {
+            await connection.close()
             let host = config.host ?? "?"
             let port = config.port.map(String.init) ?? "?"
             throw DataSourceError.connectionFailed("Could not reach Qdrant at \(host):\(port)")

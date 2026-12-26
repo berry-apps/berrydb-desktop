@@ -1,12 +1,8 @@
 import BerryDriverKit
-// Citadel's SSHClient predates strict concurrency; it is thread-safe in
-// practice (NIO event-loop bound) — treat its Sendable gaps as warnings.
-@preconcurrency import Citadel
-import Crypto
 import Foundation
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
-import NIOSSH
 
 /// Dev-only tracing, enabled with BERRYDB_TUNNEL_DEBUG=1.
 @inline(__always)
@@ -16,279 +12,634 @@ func tunnelTrace(_ message: @autoclosure () -> String) {
     }
 }
 
-/// SSH tunnel: connects to a bastion via
-/// Citadel and exposes a local 127.0.0.1 port; every accepted local socket is
-/// piped through an SSH direct-tcpip channel to the target host.
+/// A step of opening a tunnel that can take long enough to show.
+public enum SSHTunnelProgress: Sendable, Equatable {
+    /// The private key's passphrase is running through a key derivation
+    /// that takes about a second or more. It is reported from the task
+    /// opening the tunnel, before the derivation starts.
+    case unlockingKey
+    /// The derivation reported by `unlockingKey` has ended, whether the key
+    /// opened or not, or the caller was cancelled.
+    case unlockingKeyEnded
+    /// The person's ssh-agent has not answered for a second. It may be
+    /// waiting for them to agree or to touch a device.
+    case waitingForAgent
+    case waitingForAgentEnded
+}
+
+/// SSH tunnel: connects to a bastion through an `SSHTransport` and exposes
+/// a local 127.0.0.1 port and a Unix domain socket; every accepted local
+/// connection is piped through its own forwarded channel to the target
+/// host. The socket is for the drivers on SwiftNIO SSL, which would match a
+/// certificate's IP addresses against 127.0.0.1
+/// (`ConnectionConfig.tunnelSocketPath`); the port is for everything else.
+/// Both listeners sit in front of every engine, so drivers never depend on
+/// which engine `SSHTransportPolicy` chose.
 ///
-/// Host keys are pinned trust-on-first-use: the first
-/// key seen for a bastion is recorded; a later mismatch hard-fails the connect
-/// (`DriverError.sshHostKeyChanged`) as MITM protection.
+/// A server is signed in to only with the host key that is pinned for it.
+/// Another key fails the connect (`DriverError.sshHostKeyChanged`), and so
+/// does the first key seen (`sshHostKeyUnknown`), before anything is sent to
+/// the server. The caller asks the person, pins the key they agreed to and
+/// opens the tunnel again, so no connection waits while they read.
+///
+/// When the SSH connection ends other than through `close()`, the tunnel
+/// signs in again (`SSHReconnectMachine`), and `statuses()` says how that
+/// goes. Meanwhile every local connection is closed at once. The listeners
+/// stay bound until `close()`: bound again, the port could belong to another
+/// program by then, which would be sent the database password.
+///
+/// Tunnels through the same servers share one SSH connection
+/// (`SSHRouteRegistry`).
 public final class SSHTunnel: Sendable {
-    private let client: SSHClient
+    private let route: SSHSharedRoute
+    private let target: SSHForwardTarget
+    private let releaseRoute: @Sendable () async -> Void
+    private let isClosed = NIOLockedValueBox(false)
     private let serverChannel: Channel
+    private let socketChannel: Channel
+    private let socketDirectory: String
+    /// The local connections that are open. The SSH connection can outlive
+    /// this tunnel, so they would not end with it.
+    private let accepted: NIOLockedValueBox<[ObjectIdentifier: Channel]>
+    /// Why the last local connection was not passed on, nil since one was.
+    private let refusal: NIOLockedValueBox<DriverError?>
+
+    var transport: any SSHTransport { route.transport }
 
     /// Local endpoint drivers should connect to.
     public let localPort: Int
+    /// The Unix domain socket that reaches the same target.
+    public let localSocketPath: String
 
-    private init(client: SSHClient, serverChannel: Channel, localPort: Int) {
-        self.client = client
+    private init(
+        route: SSHSharedRoute, target: SSHForwardTarget, releaseRoute: @escaping @Sendable () async -> Void,
+        serverChannel: Channel, localPort: Int, socketChannel: Channel, socketDirectory: String,
+        accepted: NIOLockedValueBox<[ObjectIdentifier: Channel]>, refusal: NIOLockedValueBox<DriverError?>
+    ) {
+        self.route = route
+        self.target = target
+        self.releaseRoute = releaseRoute
         self.serverChannel = serverChannel
         self.localPort = localPort
+        self.socketChannel = socketChannel
+        self.socketDirectory = socketDirectory
+        self.accepted = accepted
+        self.refusal = refusal
+        self.localSocketPath = Self.socketPath(in: socketDirectory)
     }
 
+    /// Throws `SSHSecretNeeded` for a password or passphrase that is missing
+    /// or wrong. `typed` holds what the person answered to that. It serves
+    /// this sign-in only: a connection that drops later needs them again
+    /// (`tryNow(with:)`).
+    ///
+    /// Without `isAttended` nobody can answer a question: a missing secret, a
+    /// server whose key is neither pinned nor in the person's own
+    /// `known_hosts`, and an agent that does not sign at once are errors.
     public static func open(
-        _ ssh: SSHConfig,
+        _ written: SSHConfig,
         targetHost: String,
         targetPort: Int,
-        knownHosts: KnownHostsStore = .standard()
+        knownHosts: KnownHostsStore = .standard(),
+        isAttended: Bool = true,
+        typed: SSHTypedSecrets = SSHTypedSecrets(),
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> SSHTunnel {
-        let validator = TOFUHostKeyValidator(store: knownHosts, host: ssh.host, port: ssh.port)
-        let client: SSHClient
-        do {
-            client = try await SSHClient.connect(
-                host: ssh.host,
-                port: ssh.port,
-                authenticationMethod: try authMethod(for: ssh),
-                hostKeyValidator: .custom(validator),
-                reconnect: .never
-            )
-        } catch let error as DriverError {
-            throw error
-        } catch {
-            // A host-key mismatch surfaces as a generic handshake failure; turn
- // it into the precise, actionable error.
-            if let mismatch = validator.mismatch {
-                throw DriverError.sshHostKeyChanged(
-                    host: ssh.host, port: ssh.port,
-                    stored: mismatch.stored, presented: mismatch.presented
-                )
+        let target = SSHForwardTarget(host: targetHost, port: targetPort)
+        let signIn: @Sendable (
+            SSHConfig, SSHSignInRequest, (@Sendable (SSHTunnelProgress) -> Void)?
+        ) async throws -> any SSHTransport = { ssh, request, progress in
+            var jumps = try await Self.jumps(
+                for: ssh, knownHosts: knownHosts, typed: request.typed, progress: progress)
+            var hop: SSHHop
+            do {
+                hop = try await Self.hop(for: ssh, knownHosts: knownHosts, typed: request.typed, progress: progress)
+            } catch {
+                let count = jumps.count + 1
+                let label = SSHRoute.label(index: count - 1, count: count, host: ssh.host, port: ssh.port)
+                throw SSHRoute.naming(error, label: label)
             }
-            throw DriverError.connectionFailed("SSH: \(error)")
+            if request.isAutomatic {
+                jumps = jumps.map { $0.leavingThePersonAlone() }
+                hop = hop.leavingThePersonAlone()
+            }
+            return try await SSHTransportPolicy.engine(for: hop, jumps: jumps, target: target)
+                .connect(through: jumps, to: hop, forwardingTo: target)
         }
+        let ssh = try SSHConfigFiles.resolving(written)
+        // An empty name can stand for this Mac.
+        guard !ssh.host.isEmpty, !ssh.username.isEmpty else {
+            throw DriverError.connectionFailed("SSH: this connection has no SSH server or user name. Edit the connection")
+        }
+        let agent = SSHAgentQuestions()
+        let connect: @Sendable (
+            SSHSignInRequest, (@Sendable (SSHTunnelProgress) -> Void)?
+        ) async throws -> any SSHTransport = { request, progress in
+            // The file can say something else by the time of another sign-in.
+            let ssh = try SSHConfigFiles.resolving(written)
+            try agent.begin(request, for: ssh)
+            let heard = agent.hearing(progress, for: ssh)
+            do {
+                return try await settlingHostKeys(
+                    of: servers(of: ssh), in: knownHosts, acceptsNew: isAttended && ssh.acceptsNewHostKeys,
+                    pinsKeys: request.acceptsNewKeys
+                ) { try await signIn(ssh, request, heard) }
+            } catch let needed as SSHSecretNeeded {
+                throw needed.explaining(written, resolvedAs: ssh)
+            }
+        }
+        // Also before a shared connection is joined.
+        try refuseRevokedKeys(of: servers(of: ssh), in: knownHosts)
+        let current: @Sendable () -> [(host: String, port: Int)] = {
+            // A file that cannot be read fails the sign-in, with its reason.
+            servers(of: (try? SSHConfigFiles.resolving(written)) ?? ssh)
+        }
+        let pins: @Sendable () -> [String?] = {
+            current().map { knownHosts.storedFingerprint(host: $0.host, port: $0.port) }
+        }
+        let allowed: @Sendable () -> [[String]] = {
+            current().map { knownHosts.legacyAlgorithms(host: $0.host, port: $0.port) }
+        }
+        let key = SSHRouteRegistry.Key(ssh, knownHosts: knownHosts)
+        let lease: SSHRouteRegistry.Lease
+        do {
+            lease = try await SSHRouteRegistry.shared.lease(key, to: target, isAttended: isAttended, typed: typed) {
+                let request = SSHSignInRequest(isAutomatic: !isAttended, typed: typed)
+                return try await signedInRoute(
+                    pins: pins, allowed: allowed, first: { try await connect(request, progress) },
+                    again: { try await connect($0, nil) })
+            }
+        } catch var needed as SSHSecretNeeded where !isAttended {
+            let message = needed.message.hasSuffix(".") ? needed.message : needed.message + "."
+            needed.message = "\(message) Nobody can be asked for it here. Save it with the connection in BerryDB."
+            throw needed
+        }
+        return try await listen(for: target, through: lease.route, release: lease.release)
+    }
 
-        // Local listener on an ephemeral port; each accepted connection gets
-        // its own direct-tcpip channel glued to it. The local glue attaches
-        // SYNCHRONOUSLY on accept (no autoRead games — early bytes are
-        // buffered by the SSH-side glue until its channel opens).
-        let bootstrap = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { localChannel in
-                tunnelTrace("accepted local connection, opening direct-tcpip…")
-                let (localGlue, remoteGlue) = GlueHandler.matchedPair()
-                localGlue.label = "local"
-                remoteGlue.label = "ssh"
-                do {
-                    try localChannel.pipeline.syncOperations.addHandler(localGlue)
-                } catch {
-                    return localChannel.eventLoop.makeFailedFuture(error)
-                }
+    /// The servers of the route, in the order they are signed in to.
+    private static func servers(of ssh: SSHConfig) -> [(host: String, port: Int)] {
+        ssh.jumpHosts.map { (host: $0.host, port: $0.port) } + [(host: ssh.host, port: ssh.port)]
+    }
 
-                Task {
-                    do {
-                        let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
-                        _ = try await client.createDirectTCPIPChannel(
-                            using: SSHChannelType.DirectTCPIP(
-                                targetHost: targetHost,
-                                targetPort: targetPort,
-                                originatorAddress: originator
-                            )
-                        ) { channel in
-                            // Citadel already installs its DataToBufferCodec on
-                            // direct-tcpip channels — the child speaks raw
-                            // ByteBuffer, so the glue attaches directly.
-                            channel.pipeline.addHandler(remoteGlue)
-                        }
-                        tunnelTrace("direct-tcpip open, glue complete")
-                    } catch {
-                        tunnelTrace("direct-tcpip FAILED: \(error)")
-                        localChannel.close(promise: nil)
+    /// Runs `signIn` until it meets no server without a pin that can be
+    /// pinned without asking: one listed with the same key in the person's
+    /// own `known_hosts`, or any where the connection `acceptsNew` keys.
+    /// A server the person took off the list is not one of them, and without
+    /// `pinsKeys` there is none: each one without a pin is a question for the
+    /// person. An engine never accepts such a key itself, so nothing is sent
+    /// to the server before it is settled here.
+    static func settlingHostKeys(
+        of servers: [(host: String, port: Int)], in store: KnownHostsStore, acceptsNew: Bool, pinsKeys: Bool = true,
+        _ signIn: @Sendable () async throws -> any SSHTransport
+    ) async throws -> any SSHTransport {
+        // One more try for each server, also when the store cannot be written.
+        for _ in servers {
+            try refuseRevokedKeys(of: servers, in: store)
+            do {
+                return try await signIn()
+            } catch let DriverError.sshHostKeyUnknown(host, port, keyType, fingerprint, _) {
+                let mayPin = pinsKeys && !store.wasRemoved(host: host, port: port)
+                switch store.userFile()?.verdict(host: host, port: port, keyType: keyType, fingerprint: fingerprint) {
+                case .revoked:
+                    throw DriverError.sshHostKeyRevoked(host: host, port: port, fingerprint: fingerprint)
+                case .changed(let stored):
+                    throw DriverError.sshHostKeyChanged(host: host, port: port, stored: stored, presented: fingerprint)
+                case .otherType(let listed):
+                    throw DriverError.sshHostKeyUnknown(
+                        host: host, port: port, keyType: keyType, fingerprint: fingerprint, listed: listed)
+                case .trusted where mayPin:
+                    break
+                case .trusted, .unknown, nil:
+                    guard acceptsNew, mayPin else {
+                        throw DriverError.sshHostKeyUnknown(
+                            host: host, port: port, keyType: keyType, fingerprint: fingerprint, listed: nil)
                     }
                 }
-                return localChannel.eventLoop.makeSucceededVoidFuture()
+                // Where another key was pinned meanwhile, the next try finds
+                // that this one differs from it.
+                store.trust(host: host, port: port, fingerprint: fingerprint)
             }
+        }
+        return try await signIn()
+    }
+
+    /// A key the person's own `known_hosts` marks as revoked is refused also
+    /// where it is pinned.
+    private static func refuseRevokedKeys(of servers: [(host: String, port: Int)], in store: KnownHostsStore) throws {
+        guard let file = store.userFile() else { return }
+        for (host, port) in servers {
+            guard let pin = store.storedFingerprint(host: host, port: port),
+                  file.isRevoked(host: host, port: port, fingerprint: pin) else { continue }
+            throw DriverError.sshHostKeyRevoked(host: host, port: port, fingerprint: pin)
+        }
+    }
+
+    /// Signs in and returns a route that signs in again through `again`.
+    private static func signedInRoute(
+        pins: @escaping @Sendable () -> [String?], allowed: @escaping @Sendable () -> [[String]] = { [] },
+        first: @Sendable () async throws -> any SSHTransport, again: @escaping SSHSharedRoute.Connect
+    ) async throws -> SSHSharedRoute {
+        do {
+            return SSHSharedRoute(transport: try await first(), pins: pins, allowed: allowed, connect: again)
+        } catch {
+            throw SSHUnreachable.reason(of: error)
+        }
+    }
+
+    static func open(
+        hop: SSHHop, targetHost: String, targetPort: Int, engine: any SSHTransportEngine
+    ) async throws -> SSHTunnel {
+        try await open(jumps: [], hop: hop, targetHost: targetHost, targetPort: targetPort, engine: engine)
+    }
+
+    /// Opens a tunnel that shares its SSH connection with no other.
+    static func open(
+        jumps: [SSHHop], hop: SSHHop, targetHost: String, targetPort: Int, engine: any SSHTransportEngine
+    ) async throws -> SSHTunnel {
+        let target = SSHForwardTarget(host: targetHost, port: targetPort)
+        let connect: SSHSharedRoute.Connect = { _ in
+            try await engine.connect(through: jumps, to: hop, forwardingTo: target)
+        }
+        let route = try await signedInRoute(
+            pins: { (jumps + [hop]).map { $0.knownHosts.storedFingerprint(host: $0.host, port: $0.port) } },
+            first: { try await connect(SSHSignInRequest()) }, again: connect)
+        return try await listen(for: target, through: route) { await route.close() }
+    }
+
+    static func listen(
+        for target: SSHForwardTarget, through route: SSHSharedRoute, release: @escaping @Sendable () async -> Void
+    ) async throws -> SSHTunnel {
+        // Local listeners on an ephemeral port and a Unix domain socket; each
+        // accepted connection gets its own forwarded channel glued to it. The
+        // local glue attaches synchronously on accept and reads nothing until
+        // the forwarded channel is active: the remote glue reports itself not
+        // writable from its creation until then. A forwarded channel that fails
+        // to open fails `openChannel`, and the local connection is closed, so it
+        // does not hold its reads for ever. While the SSH connection is down, a
+        // failed initializer makes the bootstrap close the accepted connection
+        // at once (`AcceptHandler` in NIOPosix), so a driver reads the end of
+        // input instead of waiting for a channel that cannot open. The accepted
+        // connections allow half-closure: without it NIO closes a connection
+        // completely at the client's end of input, and the rest of the reply is
+        // lost. A client that wrote several channel windows of bytes to an echo
+        // server and then shut its writing side down got only part of the echo
+        // back, through the in-process engine and through the system ssh alike:
+        // the system ssh forwards from its own socket, which the glue closed the
+        // same way (`SSHHalfCloseDockerTests`).
+        let accepted = NIOLockedValueBox<[ObjectIdentifier: Channel]>([:])
+        let refusal = NIOLockedValueBox<DriverError?>(nil)
+        let forward: @Sendable (Channel) -> EventLoopFuture<Void> = { localChannel in
+            guard route.isConnected, route.reaches(target) else {
+                tunnelTrace("refused a local connection: the SSH connection is down")
+                return localChannel.eventLoop.makeFailedFuture(SSHConnectionEnded())
+            }
+            tunnelTrace("accepted local connection, opening a forwarded channel…")
+            let id = ObjectIdentifier(localChannel)
+            accepted.withLockedValue { $0[id] = localChannel }
+            localChannel.closeFuture.whenComplete { _ in accepted.withLockedValue { $0[id] = nil } }
+            let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+            localGlue.label = "local"
+            remoteGlue.label = "ssh"
+            do {
+                try localChannel.pipeline.syncOperations.addHandler(localGlue)
+            } catch {
+                return localChannel.eventLoop.makeFailedFuture(error)
+            }
+
+            Task {
+                do {
+                    try await route.openChannel(to: target) { channel in
+                        channel.pipeline.addHandler(remoteGlue)
+                    }
+                    refusal.withLockedValue { $0 = nil }
+                    tunnelTrace("forwarded channel open, glue complete")
+                } catch {
+                    tunnelTrace("forwarded channel FAILED: \(error)")
+                    // Before the close, which is all the driver sees.
+                    if let reason = error as? DriverError { refusal.withLockedValue { $0 = reason } }
+                    localChannel.close(promise: nil)
+                }
+            }
+            return localChannel.eventLoop.makeSucceededVoidFuture()
+        }
 
         let serverChannel: Channel
         do {
-            serverChannel = try await bootstrap.bind(host: "127.0.0.1", port: 0).get()
+            serverChannel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+                .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+                .childChannelInitializer(forward)
+                .bind(host: "127.0.0.1", port: 0).get()
         } catch {
-            try? await client.close()
+            await release()
             throw DriverError.connectionFailed("SSH tunnel bind failed: \(error)")
         }
         guard let localPort = serverChannel.localAddress?.port else {
-            try? await client.close()
+            try? await serverChannel.close()
+            await release()
             throw DriverError.connectionFailed("SSH tunnel has no local port")
         }
-        return SSHTunnel(client: client, serverChannel: serverChannel, localPort: localPort)
+        let socketDirectory: String
+        let socketChannel: Channel
+        do {
+            socketDirectory = try makeSocketDirectory()
+            do {
+                socketChannel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                    .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+                    .childChannelInitializer(forward)
+                    .bind(unixDomainSocketPath: socketPath(in: socketDirectory)).get()
+            } catch {
+                try? FileManager.default.removeItem(atPath: socketDirectory)
+                throw error
+            }
+        } catch {
+            try? await serverChannel.close()
+            await release()
+            throw DriverError.connectionFailed("SSH tunnel socket bind failed: \(error)")
+        }
+        return SSHTunnel(
+            route: route, target: target, releaseRoute: release, serverChannel: serverChannel, localPort: localPort,
+            socketChannel: socketChannel, socketDirectory: socketDirectory, accepted: accepted,
+            refusal: refusal
+        )
+    }
+
+    // MARK: - Coming back after a drop
+
+    /// Whether a local connection made now is passed on.
+    public var isConnected: Bool { route.isConnected && route.reaches(target) }
+
+    public var status: SSHTunnelStatus { route.status(for: target) }
+
+    /// What protects the connection to each server of the route, empty while
+    /// it is down or when it is not known.
+    public var algorithms: [SSHServerAlgorithms] { route.algorithms }
+
+    /// The certificates the servers of the route were signed in to with,
+    /// empty while it is down. The connection outlives them.
+    public var certificates: [SSHCertificateInUse] { route.certificates }
+
+    /// What the last try ended in, nil since the connection stands.
+    public var lastError: (any Error)? { route.lastError(for: target) }
+
+    /// The status now and after each change, in order, until the tunnel's
+    /// SSH connection is closed.
+    public func statuses() -> AsyncStream<SSHTunnelStatus> { route.statuses(for: target) }
+
+    /// Signs in again at once if the connection is down, with what the
+    /// person typed after `lastError` asked for it.
+    public func tryNow(with secrets: SSHTypedSecrets = SSHTypedSecrets()) { route.tryNow(with: secrets) }
+
+    /// Gives up signing in again until `tryNow()`.
+    public func stopTrying() { route.stop() }
+
+    /// Checks every open SSH connection, since a server can have dropped it
+    /// while the Mac slept.
+    public static func macDidWake() { SSHNetwork.current.report(.woke) }
+
+    /// Ends the ssh and supervisor processes an earlier run of
+    /// the app started and could not end (`SystemSSHProcessLog`), where
+    /// this run may signal them: not in the App Sandbox. Called once at
+    /// launch; it can block for a second while processes exit.
+    public static func endProcessesLeftByEarlierRuns() {
+        SystemSSHProcessLog.standard().endProcessesOfEndedRuns()
     }
 
     public func close() async {
+        let wasClosed = isClosed.withLockedValue { isClosed in
+            defer { isClosed = true }
+            return isClosed
+        }
+        guard !wasClosed else { return }
         try? await serverChannel.close()
-        try? await client.close()
+        try? await socketChannel.close()
+        try? FileManager.default.removeItem(atPath: socketDirectory)
+        for channel in accepted.withLockedValue({ Array($0.values) }) { channel.close(promise: nil) }
+        await releaseRoute()
     }
+
+    /// Closes the tunnel after a driver failed to connect through it with
+    /// `error`, and returns the error to show. Where the SSH connection opened
+    /// no way to the database, the driver only saw its connection end.
+    public func close(after error: any Error) async -> any Error {
+        let refusal = refusal.withLockedValue { $0 }
+        await close()
+        if error is CancellationError { return error }
+        if case DriverError.cancelled? = error as? DriverError { return error }
+        return refusal ?? error
+    }
+
+    /// A new directory only this user can enter, for the tunnel's socket,
+    /// so the socket adds no route for another local user. It closes no
+    /// route either: the tunnel's TCP port on 127.0.0.1 accepts every local
+    /// user, as it did before the socket existed. The name is short because a
+    /// socket path holds at most 104 bytes on macOS (`sun_path` in
+    /// sys/un.h), and the sandboxed app's temporary directory already takes
+    /// about 70 of them.
+    static func makeSocketDirectory(in base: String = NSTemporaryDirectory(), prefix: String = "bt-") throws -> String {
+        let name = prefix + UUID().uuidString.prefix(8).lowercased()
+        let directory = (base as NSString).appendingPathComponent(name)
+        guard mkdir(directory, 0o700) == 0 else {
+            throw DriverError.connectionFailed("Could not create \(directory): \(String(cString: strerror(errno)))")
+        }
+        return directory
+    }
+
+    static func socketPath(in directory: String) -> String {
+        (directory as NSString).appendingPathComponent("s")
+    }
+
+    /// Something needed the SSH connection while it was down.
+    struct SSHConnectionEnded: Error {}
 
     // MARK: - Authentication
 
-    static func authMethod(for ssh: SSHConfig) throws -> SSHAuthenticationMethod {
-        if let keyPath = ssh.privateKeyPath, !keyPath.isEmpty {
-            let pem: String
+    /// The server `ssh` names, with its credential. The key file is read and
+    /// decoded here, in this process, before any engine is chosen.
+    static func hop(
+        for ssh: SSHConfig, knownHosts: KnownHostsStore, typed: SSHTypedSecrets = SSHTypedSecrets(),
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
+    ) async throws -> SSHHop {
+        SSHHop(
+            host: ssh.host, port: ssh.port, username: ssh.username,
+            credential: try await credential(for: ssh, typed: typed, progress: progress), knownHosts: knownHosts,
+            keepAlive: .standard, isUsualKey: ssh.isUsualKey)
+    }
+
+    /// The jump hosts of `ssh`, in order, each with its credential loaded
+    /// as `hop(for:)` loads the SSH host's. An error names the jump host.
+    static func jumps(
+        for ssh: SSHConfig, knownHosts: KnownHostsStore, typed: SSHTypedSecrets = SSHTypedSecrets(),
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
+    ) async throws -> [SSHHop] {
+        var hops: [SSHHop] = []
+        for jump in ssh.jumpHosts {
+            let credential: SSHCredential
             do {
-                pem = try String(contentsOfFile: (keyPath as NSString).expandingTildeInPath, encoding: .utf8)
+                credential = try await self.credential(
+                    keyPath: jump.privateKeyPath, passphrase: jump.keyPassphrase, password: jump.password,
+                    agentKey: jump.agentKey, agentSocket: jump.agentSocket, certificatePaths: jump.certificatePaths,
+                    isUsualKey: jump.isUsualKey,
+                    server: SSHSecretNeeded.address(username: jump.username, host: jump.host, port: jump.port),
+                    typed: typed, progress: progress)
             } catch {
-                throw DriverError.connectionFailed("SSH: cannot read private key at \(keyPath)")
+                let label = SSHRoute.label(
+                    index: hops.count, count: ssh.jumpHosts.count + 1, host: jump.host, port: jump.port)
+                throw SSHRoute.naming(error, label: label)
             }
-            return try keyAuth(pem: pem, ssh: ssh)
+            hops.append(SSHHop(
+                host: jump.host, port: jump.port, username: jump.username, credential: credential,
+                knownHosts: knownHosts, keepAlive: .standard, isUsualKey: jump.isUsualKey))
         }
-        guard let password = ssh.password else {
-            throw DriverError.connectionFailed("SSH: missing password or private key")
-        }
-        return .passwordBased(username: ssh.username, password: password)
+        return hops
     }
 
- /// Public-key auth from an OpenSSH private key. ed25519 (the
-    /// modern default) and RSA are supported; ECDSA can't be parsed by the SSH
-    /// library yet, so it gets a clear message rather than a cryptic failure.
-    static func keyAuth(pem: String, ssh: SSHConfig) throws -> SSHAuthenticationMethod {
-        let passphrase = ssh.keyPassphrase.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
-        let pem = try normalizeToOpenSSH(pem, passphrase: ssh.keyPassphrase)
+    /// A key of the person's agent wins over a private key file, and that
+    /// over a password. A certificate goes with the key.
+    static func credential(
+        for ssh: SSHConfig, typed: SSHTypedSecrets = SSHTypedSecrets(),
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
+    ) async throws -> SSHCredential {
+        try await credential(
+            keyPath: ssh.privateKeyPath, passphrase: ssh.keyPassphrase, password: ssh.password,
+            agentKey: ssh.agentKey, agentSocket: ssh.agentSocket, certificatePaths: ssh.certificatePaths,
+            isUsualKey: ssh.isUsualKey,
+            server: SSHSecretNeeded.address(username: ssh.username, host: ssh.host, port: ssh.port),
+            typed: typed, progress: progress)
+    }
 
-        let keyType: SSHKeyType
-        do {
-            keyType = try SSHKeyDetection.detectPrivateKeyType(from: pem)
-        } catch {
-            throw DriverError.connectionFailed(
-                "SSH: unreadable private key — expected an OpenSSH key "
-                    + "(begins with “-----BEGIN OPENSSH PRIVATE KEY-----”)"
-            )
+    private static func credential(
+        keyPath: String?, passphrase: String?, password: String?, agentKey: String?, agentSocket: String?,
+        certificatePaths: [String], isUsualKey: Bool, server: String, typed: SSHTypedSecrets,
+        progress: (@Sendable (SSHTunnelProgress) -> Void)?
+    ) async throws -> SSHCredential {
+        let typedPassword = typed.secret(.password, for: server)
+        // It was asked for because the server had refused that key.
+        if isUsualKey, let typedPassword { return .password(typedPassword) }
+        let certificates = try SSHCertificateFiles(paths: certificatePaths, keyPath: keyPath)
+        if let agentKey {
+            let key = try await SSHAgentKey.find(agentKey, socket: agentSocket, progress: progress)
+            return .identity(try certificates.adding(to: SSHIdentity(signer: .agent(key))))
         }
+        if let keyPath, !keyPath.isEmpty {
+            let passphrase = typed.secret(.passphrase(keyPath: keyPath), for: server) ?? passphrase
+            do {
+                let key = try await loadPrivateKey(atPath: keyPath, passphrase: passphrase, progress: progress)
+                let identity = try certificates.adding(to: SSHIdentity(signer: .file(key)))
+                return identity.certificate == nil ? .privateKey(key) : .identity(identity)
+            } catch var needed as SSHSecretNeeded {
+                needed.server = server
+                throw needed
+            }
+        }
+        try certificates.refusePassword()
+        guard let password = typedPassword ?? password else {
+            throw SSHSecretNeeded(
+                kind: .password, wasWrong: false, server: server, message: "SSH: missing password or private key")
+        }
+        return .password(password)
+    }
 
+    /// Reads and decodes a private key file (OpenSSH format, or PKCS#1, SEC1
+    /// or PKCS#8 PEM) entirely in this process, so the passphrase never
+    /// leaves it. The decoded key does not leave it either: both engines
+    /// sign in this process. The file is read and parsed in one
+    /// job on `pool`, and an OpenSSH key's bcrypt KDF runs in another
+    /// (`KeyDecodingPool` says why), so a key that needs no KDF never waits
+    /// for one and is never refused. `progress` hears `.unlockingKey`
+    /// before a KDF that takes about a second or more, and
+    /// `.unlockingKeyEnded` after it. Throws `SSHSecretNeeded`, without the
+    /// server, for a passphrase that is missing or wrong.
+    static func loadPrivateKey(
+        atPath keyPath: String, passphrase: String?, pool: KeyDecodingPool = .shared,
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
+    ) async throws -> SSHPrivateKey {
+        let path = (keyPath as NSString).expandingTildeInPath
         do {
-            if keyType == .ed25519 {
-                let key = try Curve25519.Signing.PrivateKey(sshEd25519: pem, decryptionKey: passphrase)
-                return .ed25519(username: ssh.username, privateKey: key)
-            } else if keyType == .rsa {
-                let key = try Insecure.RSA.PrivateKey(sshRsa: pem, decryptionKey: passphrase)
-                // rsa-sha2-512/256 (RFC 8332) first, falling back to legacy
-                // ssh-rsa (SHA-1) — OpenSSH 8.8+ rejects ssh-rsa by default, so
- // plain.rsa(...) fails against any stock modern server.
-                return .rsaSHA2(username: ssh.username, privateKey: key)
-            } else if keyType == .ecdsaP256 || keyType == .ecdsaP384 || keyType == .ecdsaP521 {
-                // Citadel can't parse OpenSSH ECDSA keys — our own parser
-                // (unencrypted only) feeds its p256/p384/p521 auth methods.
-                switch try OpenSSHECDSAKey.parse(pem: pem) {
-                case .p256(let key): return .p256(username: ssh.username, privateKey: key)
-                case .p384(let key): return .p384(username: ssh.username, privateKey: key)
-                case .p521(let key): return .p521(username: ssh.username, privateKey: key)
+            let prepared = try await pool.run {
+                try withKeyFile(atPath: path, displayPath: keyPath) { bytes in
+                    // Borrows the buffer, which is wiped when `withKeyFile` returns.
+                    let file = Data(
+                        bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes.baseAddress!),
+                        count: bytes.count, deallocator: .none)
+                    return try SSHPrivateKey.prepare(fileContents: file, passphrase: passphrase)
                 }
-            } else {
-                throw DriverError.connectionFailed(
-                    "SSH: \(keyType) keys aren't supported yet — use an ed25519, RSA, or ECDSA key"
-                )
             }
-        } catch let error as DriverError {
-            throw error
-        } catch OpenSSHECDSAKey.ParseError.encrypted {
-            throw DriverError.connectionFailed(
-                "SSH: passphrase-protected ECDSA keys aren't supported yet — remove the passphrase or use ed25519/RSA"
-            )
-        } catch {
-            // Usually a wrong/missing passphrase for an encrypted key.
-            throw DriverError.connectionFailed(
-                "SSH: could not load the \(keyType) private key — check the passphrase"
-            )
+            switch prepared {
+            case .decoded(let key):
+                return key
+            case .needsKeyDerivation(let envelope):
+                let reported = envelope.keyDerivationBlockRounds >= slowKeyDerivationBlockRounds
+                if reported { progress?(.unlockingKey) }
+                defer { if reported { progress?(.unlockingKeyEnded) } }
+                return try await pool.runKeyDerivation { try SSHPrivateKey.decode(envelope, passphrase: passphrase) }
+            }
+        } catch let error as SSHKeyError {
+            let message = "SSH: \(error.userMessage)"
+            guard error == .passphraseRequired || error == .wrongPassphrase else {
+                throw DriverError.connectionFailed(message)
+            }
+            throw SSHSecretNeeded(
+                kind: .passphrase(keyPath: keyPath), wasWrong: error == .wrongPassphrase, server: "", message: message)
         }
     }
 
-    /// Citadel's key loader only reads the OpenSSH private key format — a
-    /// classic PKCS1/PKCS8 PEM key (e.g. the .key file Oracle Cloud VPS
-    /// downloads give you) fails with an "unreadable private key" error even
-    /// though it's perfectly valid. Rather than re-implementing ASN.1/PKCS1
-    /// parsing in-app (a real memory-safety and correctness risk for very
-    /// little benefit), shell out to the system's own `ssh-keygen` — already
-    /// on every Mac, and the canonical tool for exactly this conversion.
+    /// The bcrypt work from which unlocking a key is reported, in rounds
+    /// times 32-byte output blocks (`Envelope.keyDerivationBlockRounds`).
+    /// The vendored bcrypt_pbkdf, compiled with -Os and with -O2, took 4.1
+    /// to 4.6 ms per round for each block on an Apple M1 Pro, so 256 is
+    /// about a second: 128 rounds of aes256-ctr, or 256 rounds of
+    /// aes128-ctr. The 32 rounds of aes256-ctr that `ssh-keygen` writes by
+    /// default take about a quarter of a second and are not reported.
+    static let slowKeyDerivationBlockRounds = 256
+
+    /// Reads a key file into a buffer that is wiped when `body` returns,
+    /// refusing anything that cannot be a key file before reading it whole.
     ///
-    /// Works on a private temp copy only; the user's original file is never
-    /// read-modified-written. The copy is force-permissioned 0600 in a 0700
-    /// temp directory and removed immediately after, success or failure.
-    /// Re-encrypts with the SAME passphrase (empty if none) so the key's
-    /// security posture is unchanged — only the container format changes.
-    /// Environment variable the askpass helper echoes back to ssh-keygen.
-    static let passphraseEnvKey = "BERRYDB_SSH_KEY_PASSPHRASE"
-
-    /// Arguments for an in-place ssh-keygen format conversion.
-    ///
-    /// **The passphrase is deliberately not here.** It used to be passed as
-    /// `-N <pass> -P <pass>`, and command-line arguments are readable by every
-    /// process running as the same user — `ps -ax -o args` prints them in full.
-    /// That downgraded a passphrase the app otherwise keeps in the Keychain to
-    /// something any local process could scrape while ssh-keygen ran. It now
-    /// travels through the environment instead, which `ps` does not expose.
-    /// Re-adding `-N` or `-P` here reintroduces that leak.
-    static func conversionArguments(keyPath: String) -> [String] {
-        // -p rewrite in place, -o force the new OpenSSH format.
-        ["-p", "-o", "-f", keyPath]
-    }
-
-    /// Environment for the conversion: the askpass helper, and the passphrase it
-    /// will echo. Inherits the caller's environment so ssh-keygen still finds its
-    /// usual configuration.
-    static func conversionEnvironment(askpassPath: String, passphrase: String) -> [String: String] {
-        var env = ProcessInfo.processInfo.environment
-        env["SSH_ASKPASS"] = askpassPath
-        // Without this, ssh-keygen consults SSH_ASKPASS only when there is no TTY
-        // and DISPLAY is set. Needs OpenSSH 8.4 or newer; macOS 14 ships 9.x.
-        env["SSH_ASKPASS_REQUIRE"] = "force"
-        env[passphraseEnvKey] = passphrase
-        return env
-    }
-
-    private static func normalizeToOpenSSH(_ pem: String, passphrase: String?) throws -> String {
-        guard !pem.hasPrefix("-----BEGIN OPENSSH PRIVATE KEY-----") else { return pem }
-        // Not a PEM private key at all (empty file, public key pasted by
-        // mistake, etc.) — let the existing detector produce its normal error.
-        guard pem.contains("PRIVATE KEY-----") else { return pem }
-
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("berrydb-sshkey-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
-        )
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let keyFile = tempDir.appendingPathComponent("key")
-        try pem.write(to: keyFile, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
-
-        let pass = passphrase ?? ""
-
-        // ssh-keygen reads the passphrase from this helper rather than from -N/-P.
-        // The helper holds no secret itself: it echoes an environment variable.
-        let askpass = tempDir.appendingPathComponent("askpass.sh")
-        try "#!/bin/sh\nprintf %s \"$\(passphraseEnvKey)\"\n".write(to: askpass, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: askpass.path)
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
-        process.arguments = conversionArguments(keyPath: keyFile.path)
-        process.environment = conversionEnvironment(askpassPath: askpass.path, passphrase: pass)
-        let stderrPipe = Pipe()
-        process.standardError = stderrPipe
-        process.standardOutput = Pipe()
-        do {
-            try process.run()
-        } catch {
-            // No ssh-keygen at the expected path — fall back to the original
-            // PEM so the caller's existing "unreadable private key" error fires.
-            return pem
+    /// The file is opened first and its type checked on the open descriptor,
+    /// so the check applies to what a symbolic link points to and cannot be
+    /// raced by replacing the file. `O_NONBLOCK` keeps the open of a named
+    /// pipe from waiting for a writer (open(2)); for a regular file it has no
+    /// effect. At most one byte more than a key file may hold is read, so a
+    /// file that grows after the size check is still refused without being
+    /// read into memory.
+    static func withKeyFile<Result>(
+        atPath path: String, displayPath: String, _ body: (UnsafeRawBufferPointer) throws -> Result
+    ) throws -> Result {
+        let descriptor = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw DriverError.connectionFailed("SSH: cannot read private key at \(displayPath)")
         }
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            let stderr = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            throw DriverError.connectionFailed(
-                "SSH: couldn't convert this key to OpenSSH format"
-                    + (stderr.isEmpty ? "" : " (\(stderr))")
-            )
+        defer { Darwin.close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0 else {
+            throw DriverError.connectionFailed("SSH: cannot read private key at \(displayPath)")
         }
-        return try String(contentsOf: keyFile, encoding: .utf8)
+        guard status.st_mode & S_IFMT == S_IFREG else {
+            throw DriverError.connectionFailed("SSH: the private key path \(displayPath) is not a regular file")
+        }
+        guard status.st_size <= SSHPrivateKey.maximumFileSize else { throw SSHKeyError.malformed }
+
+        var length = 0
+        var readError: Int32 = 0
+        let buffer = SecretBytes(count: SSHPrivateKey.maximumFileSize + 1) { destination in
+            while length < destination.count {
+                let result = Darwin.read(descriptor, destination.baseAddress! + length, destination.count - length)
+                if result > 0 {
+                    length += result
+                } else if result == 0 {
+                    break
+                } else if errno != EINTR {
+                    readError = errno
+                    break
+                }
+            }
+        }
+        guard readError == 0 else {
+            throw DriverError.connectionFailed("SSH: cannot read private key at \(displayPath)")
+        }
+        guard length <= SSHPrivateKey.maximumFileSize else { throw SSHKeyError.malformed }
+        return try buffer.withUnsafeBytes { try body(UnsafeRawBufferPointer(rebasing: $0[0..<length])) }
     }
 }

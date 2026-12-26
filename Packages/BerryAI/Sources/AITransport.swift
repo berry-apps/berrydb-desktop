@@ -3,8 +3,8 @@ import CryptoKit
 import CoreFoundation
 import Foundation
 
-/// A `role`/`content` pair for stateless context sent to the backend (Q17,
-/// — a minimal `Sendable` stand-in for the
+/// A `role`/`content` pair for stateless context sent to the backend: a
+/// minimal `Sendable` stand-in for the
 /// backend's `ai::provider::Message` (tool_calls/tool_call_id aren't needed
 /// for summarization/context-building, only for the live tool-call loop).
 public struct AIContextMessage: Sendable, Equatable {
@@ -16,7 +16,7 @@ public struct AIContextMessage: Sendable, Equatable {
     }
 }
 
-/// The client-built turn context for a stateless `postMessage` (Q17)
+/// The client-built turn context for a stateless `postMessage`. It
 /// replaces what the backend used to load from `berry_ai_threads`/
 /// `berry_ai_messages`.
 public struct AITurnContext: Sendable, Equatable {
@@ -271,7 +271,7 @@ public protocol AITransport: Sendable {
     /// compatibility shape; negotiated servers derive static descriptors from
     /// `capabilities`.
     func postMessage(threadID: String, text: String, tools: [AIToolSpec]) -> AsyncThrowingStream<AIStreamEvent, Error>
- /// Stateless variant (Q17): carries the client-built `context` and
+    /// Stateless variant: carries the client-built `context` and
     /// `dialect` (there's no server-side thread row for the backend to read
     /// one from). Defaults to the 3-arg overload, ignoring both, so existing
     /// mock transports don't need updating.
@@ -282,6 +282,13 @@ public protocol AITransport: Sendable {
     /// Fresh-request continuation for a suspended backend interaction. The
     /// default keeps existing mock/custom transports source-compatible.
     func postMessage(threadID: String, text: String, tools: [AIToolSpec], capabilities: AICapabilityAdvertisement?, context: AITurnContext?, dialect: String, resume: AIInteractionResume?) -> AsyncThrowingStream<AIStreamEvent, Error>
+    /// Ends the turn streaming on `threadID` before its answer is complete:
+    /// asks the server to stop it, then closes its stream. Returns at once;
+    /// the task ends when the stream is closed, which a server that does not
+    /// answer delays only briefly. Nil when nothing streams there, or when
+    /// the turn has no server to ask.
+    @discardableResult
+    func stopTurn(threadID: String) -> Task<Void, Never>?
     func postToolResult(
         threadID: String,
         callID: String,
@@ -294,24 +301,24 @@ public protocol AITransport: Sendable {
     /// Returns [] on any failure — the caller falls back to no skill:<name> shortcuts.
     func rankSkills(skills: [SkillRankInput], query: String) async -> [String]
 
- /// The device's saved conversations, most-recent first. Keyset cursor:
+    /// The device's saved conversations, most-recent first. Keyset cursor:
     /// pass the last thread's `(updatedAt, id)` to fetch the next page.
     func listThreads(dialect: String?, limit: Int, beforeUpdatedAt: Int?, beforeID: String?) async -> [AIThreadSummary]
- /// Rebuild a saved thread's display transcript from its stored messages.
+    /// Rebuild a saved thread's display transcript from its stored messages.
     func loadThread(id: String) async throws -> [AITurn]
- /// Delete a saved conversation.
+    /// Delete a saved conversation.
     func deleteThread(id: String) async throws
- /// Submits a confirmed report (`/report …`, F6) — the
-    /// *only* path to `POST /v1/agent/report` since Task 12. The pre-Phase-4
-    /// raw `{message, category, recent_messages}` shape has no receiver on
-    /// the backend at all and is deliberately not expressible here.
+    /// Submits a confirmed report (`/report …`). This is the *only* path to
+    /// `POST /v1/agent/report`; the older raw
+    /// `{message, category, recent_messages}` shape has no receiver on the
+    /// backend at all and is deliberately not expressible here.
     /// Idempotent for an identical `clientRequestID` + identical bytes.
     func submitReport(_ submission: AIReportSubmission) async throws -> AIReportReceipt
- /// Stateless embedding for local RAG (Q17) — the backend doesn't
+    /// Stateless embedding for local RAG — the backend doesn't
     /// store `text` or the returned vector; the caller persists it locally.
     /// Empty on any failure, matching `rankSkills`' fallback shape.
     func embed(text: String) async -> [Float]
- /// Stateless conversation-summary fold (Q17), replacing the old
+    /// Stateless conversation-summary fold, replacing the old
     /// server-side rolling summary — the backend doesn't store `previous` or
     /// `messages`. Empty on any failure (caller keeps the old summary).
     func summarize(previous: String, messages: [AIContextMessage]) async -> String
@@ -338,6 +345,7 @@ public extension AITransport {
             capabilities: capabilities, context: context, dialect: dialect
         )
     }
+    func stopTurn(threadID: String) -> Task<Void, Never>? { nil }
     func listThreads(dialect: String? = nil, limit: Int = 50, beforeUpdatedAt: Int? = nil, beforeID: String? = nil) async -> [AIThreadSummary] { [] }
     func loadThread(id: String) async throws -> [AITurn] { [] }
     func deleteThread(id: String) async throws {}
@@ -362,6 +370,66 @@ public struct AIThreadSummary: Identifiable, Sendable, Equatable {
         self.id = id
         self.title = title
         self.updatedAt = updatedAt
+    }
+}
+
+/// Classifies an HTTP error body that is not a JSON object.
+enum AIErrorBody {
+    /// Room for a few sentences. A longer plain-text body is a dump rather
+    /// than a message, and it would fill the panel's error bar and the
+    /// diagnostic log.
+    static let maxMessageLength = 300
+
+    /// How much of an error body is read. A backend JSON error is far
+    /// smaller, and the start of a page is enough to recognise it.
+    static let maxBodyBytes = 64 * 1024
+
+    /// The first `limit` bytes of `bytes`. Stops reading at the cap, so a
+    /// large proxy page or an upstream that never ends is not buffered whole.
+    static func collect<Bytes: AsyncSequence>(
+        _ bytes: Bytes, limit: Int = maxBodyBytes
+    ) async throws -> Data where Bytes.Element == UInt8 {
+        var data = Data()
+        guard limit > 0 else { return data }
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count >= limit { break }
+        }
+        return data
+    }
+
+    static func isMarkupContentType(_ contentType: String?) -> Bool {
+        guard let contentType else { return false }
+        let mediaType = contentType.split(separator: ";", maxSplits: 1).first
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+        return mediaType == "text/html" || mediaType == "application/xhtml+xml"
+    }
+
+    /// True when the text opens with a tag, a comment, a doctype or an XML
+    /// declaration. Text such as "< 5 tokens left" is not markup.
+    static func looksLikeMarkup(_ text: String) -> Bool {
+        let head = text.drop { $0.isWhitespace || $0 == "\u{FEFF}" }.prefix(2)
+        guard head.first == "<", let next = head.dropFirst().first else { return false }
+        return next.isLetter || next == "!" || next == "?" || next == "/"
+    }
+
+    /// True when the text opens the way a whole page does: `<html`,
+    /// `<head`, `<body`, a doctype or an XML declaration. Narrower than
+    /// `looksLikeMarkup`, for a message that was already read from the
+    /// backend's JSON and may open with a placeholder such as "<thread_id>".
+    static func looksLikePage(_ text: String) -> Bool {
+        let head = text.drop { $0.isWhitespace || $0 == "\u{FEFF}" }.prefix(10).lowercased()
+        if head.hasPrefix("<!doctype") || head.hasPrefix("<?xml") { return true }
+        for tag in ["<html", "<head", "<body"] where head.hasPrefix(tag) {
+            guard let next = head.dropFirst(tag.count).first else { return true }
+            return next == ">" || next == "/" || next.isWhitespace
+        }
+        return false
+    }
+
+    static func truncated(_ text: String) -> String {
+        guard text.count > maxMessageLength else { return text }
+        return String(text.prefix(maxMessageLength)) + "…"
     }
 }
 
@@ -416,7 +484,12 @@ public struct AIClient: AITransport {
     /// client that never sends `model`). Same closure-not-parameter shape as
     /// `detailLevelProvider`, for the same additive reason.
     let modelProvider: @Sendable () -> String?
+    /// How long, in seconds, a stopped turn's stream stays open for the
+    /// server's answer to the cancel request. The app waits for running
+    /// turns to stop when it quits, for three seconds in all.
+    var stopLimit: TimeInterval = 2
     private let session: URLSession
+    private let openTurns = AITurnStreams()
     private let capabilityCompatibility: AICapabilityCompatibilityPolicy
 
     private static func makeDefaultSession() -> URLSession {
@@ -466,7 +539,14 @@ public struct AIClient: AITransport {
         return request
     }
 
-    static func parseErrorMessage(from data: Data) -> String? {
+    /// The message a person can read from an error response, or nil when the
+    /// body has none. A JSON object from the backend is read first, whatever
+    /// the `Content-Type`. Anything else that is HTML, by its `Content-Type`
+    /// or by its first characters when a proxy sends none, gives nil: a
+    /// reverse proxy answers a failed upstream with its own error page, and
+    /// that page (with any script a CDN injects into it) would otherwise be
+    /// shown in the panel and written to the diagnostic log whole.
+    static func parseErrorMessage(from data: Data, contentType: String? = nil) -> String? {
         if let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             if let err = object["error"] as? String, !err.isEmpty { return err }
             if let msg = object["message"] as? String, !msg.isEmpty { return msg }
@@ -482,12 +562,14 @@ public struct AIClient: AITransport {
                 return "\(code): \(reason)"
             }
         }
+        if AIErrorBody.isMarkupContentType(contentType) { return nil }
         let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return text.isEmpty ? nil : text
+        if text.isEmpty || AIErrorBody.looksLikeMarkup(text) { return nil }
+        return AIErrorBody.truncated(text)
     }
 
-    func parseErrorMessage(from data: Data) -> String? {
-        Self.parseErrorMessage(from: data)
+    func parseErrorMessage(from data: Data, response: HTTPURLResponse) -> String? {
+        Self.parseErrorMessage(from: data, contentType: response.value(forHTTPHeaderField: "Content-Type"))
     }
 
     private func parseCapabilityProtocolCode(from data: Data) -> String? {
@@ -646,7 +728,7 @@ public struct AIClient: AITransport {
             throw AITransportError.notAuthorized
         }
         if http.statusCode != 200 {
-            let msg = parseErrorMessage(from: data)
+            let msg = parseErrorMessage(from: data, response: http)
             throw AITransportError.badResponse(statusCode: http.statusCode, message: msg)
         }
         let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -674,7 +756,13 @@ public struct AIClient: AITransport {
 
     public func postMessage(threadID: String, text: String, tools: [AIToolSpec], capabilities: AICapabilityAdvertisement?, context: AITurnContext?, dialect: String, resume: AIInteractionResume?) -> AsyncThrowingStream<AIStreamEvent, Error> {
         AsyncThrowingStream { continuation in
+            let events = DeltaCoalescer { continuation.yield($0) }
+            let turn = AITurnStream(threadID: threadID) { turnID, authorization in
+                await cancelTurn(threadID: threadID, turnID: turnID, authorization: authorization)
+            }
+            openTurns.add(turn, threadID: threadID)
             let task = Task {
+                defer { openTurns.remove(turn, threadID: threadID) }
                 do {
                     var req = request("v1/agent/threads/\(threadID)/messages")
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -759,29 +847,30 @@ public struct AIClient: AITransport {
                         throw AITransportError.clientUpdateRequired
                     }
                     if http.statusCode != 200 {
-                        var errorData = Data()
-                        for try await byte in bytes {
-                            errorData.append(byte)
-                        }
+                        let errorData = try await AIErrorBody.collect(bytes)
                         if let code = parseCapabilityProtocolCode(from: errorData) {
                             throw AITransportError.capabilityRejected(code: code)
                         }
-                        let msg = parseErrorMessage(from: errorData)
+                        let msg = parseErrorMessage(from: errorData, response: http)
                         throw AITransportError.badResponse(statusCode: http.statusCode, message: msg)
                     }
+                    turn.accept(
+                        turnID: http.value(forHTTPHeaderField: "X-BerryDB-Turn-Id"),
+                        authorization: req.value(forHTTPHeaderField: "Authorization")
+                    )
                     if capabilities != nil {
                         let mode = http.value(forHTTPHeaderField: "X-BerryDB-Capability-Mode")
                         switch mode?.lowercased() {
                         case "negotiated":
-                            continuation.yield(AIStreamEvent(
+                            events.add(AIStreamEvent(
                                 threadID: threadID, event: .capabilityMode(.negotiated)
                             ))
                         case "legacy" where capabilityCompatibility != .requireNegotiation:
-                            continuation.yield(AIStreamEvent(
+                            events.add(AIStreamEvent(
                                 threadID: threadID, event: .capabilityMode(.legacy)
                             ))
                         case nil where capabilityCompatibility == .allowHeaderlessLegacy:
-                            continuation.yield(AIStreamEvent(
+                            events.add(AIStreamEvent(
                                 threadID: threadID, event: .capabilityMode(.legacy)
                             ))
                         default:
@@ -796,26 +885,73 @@ public struct AIClient: AITransport {
                         // Coalesced, not one line each: this fires per token
  // (681 times in one turn).
                         DiagnosticLog.default.tick("producer: \(raw.event)")
-                        let data = Data(raw.data.utf8)
-                        if let event = AIEvent.decode(event: raw.event, data: data) {
-                            let threadID = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["thread_id"] as? String
-                            continuation.yield(AIStreamEvent(threadID: threadID, event: event))
+                        if let event = AIStreamSignposts.interval("decode event", { AIStreamEvent.decode(raw) }) {
+                            turn.note(event)
+                            events.add(event)
                         }
                     }
+                    events.flush()
                     DiagnosticLog.default.event("producer: SSE loop EOF", detail: "thread=\(threadID)")
-                    DiagnosticLog.default.flush()
+                    DiagnosticLog.default.scheduleFlush()
                     continuation.finish()
                 } catch {
+                    events.flush()
+                    if turn.isStopped {
+                        // However the closed connection reports itself, and
+                        // that error names the request's address.
+                        DiagnosticLog.default.event("producer: SSE loop stopped")
+                        DiagnosticLog.default.scheduleFlush()
+                        continuation.finish()
+                        return
+                    }
                     DiagnosticLog.default.event(
                         "producer: SSE loop threw",
                         detail: "thread=\(threadID) error=\(error)"
                     )
-                    DiagnosticLog.default.flush()
+                    DiagnosticLog.default.scheduleFlush()
                     continuation.finish(throwing: error)
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            turn.read(in: task)
+            continuation.onTermination = { reason in
+                if case .cancelled = reason { turn.stop() }
+            }
         }
+    }
+
+    public func stopTurn(threadID: String) -> Task<Void, Never>? {
+        openTurns.stream(threadID: threadID)?.stop()
+    }
+
+    /// Asks the server to stop a running turn. Only the outcome's kind is
+    /// logged: closing the stream stops the turn as well, also on a server
+    /// that does not know this endpoint.
+    ///
+    /// Sent once and without signing in again, because the server finds the
+    /// turn by the token that started it. The time limit is kept here: the
+    /// session waits for a missing network connection, and a request's own
+    /// timeout does not run while it waits
+    /// (https://developer.apple.com/documentation/foundation/urlsessionconfiguration/waitsforconnectivity).
+    private func cancelTurn(threadID: String, turnID: String, authorization: String) async {
+        var req = request("v1/agent/threads/\(threadID)/turns/\(turnID)/cancel")
+        req.setValue(authorization, forHTTPHeaderField: "Authorization")
+        let asking = Task { [req, session] in
+            let (_, response) = try await session.data(for: req, delegate: RedirectRefusingDelegate())
+            return (response as? HTTPURLResponse)?.statusCode ?? 0
+        }
+        let limit = Task { [stopLimit] in
+            try await Task.sleep(nanoseconds: UInt64(stopLimit * 1_000_000_000))
+            asking.cancel()
+        }
+        let outcome: String
+        switch await asking.result {
+        case let .success(status):
+            outcome = "http=\(status)"
+        case let .failure(error):
+            outcome = "error=\((error as? URLError).map { String($0.code.rawValue) } ?? String(describing: type(of: error)))"
+        }
+        limit.cancel()
+        DiagnosticLog.default.event("turn cancel", detail: outcome)
     }
 
     public func rankSkills(skills: [SkillRankInput], query: String) async -> [String] {
@@ -891,7 +1027,7 @@ public struct AIClient: AITransport {
             throw AITransportError.notAuthorized
         }
         if http.statusCode != 200 {
-            let msg = parseErrorMessage(from: data)
+            let msg = parseErrorMessage(from: data, response: http)
             throw AITransportError.badResponse(statusCode: http.statusCode, message: msg)
         }
         let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -903,7 +1039,7 @@ public struct AIClient: AITransport {
         var req = request("v1/agent/threads/\(id)", method: "DELETE")
         let (data, http) = try await fetchDataWithReauth(&req)
         guard (200..<300).contains(http.statusCode) else {
-            let msg = parseErrorMessage(from: data)
+            let msg = parseErrorMessage(from: data, response: http)
             throw AITransportError.badResponse(statusCode: http.statusCode, message: msg)
         }
     }
@@ -960,7 +1096,7 @@ public struct AIClient: AITransport {
             throw AITransportError.notAuthorized
         }
         if !(200..<300).contains(http.statusCode) {
-            let msg = parseErrorMessage(from: data)
+            let msg = parseErrorMessage(from: data, response: http)
             throw AITransportError.badResponse(statusCode: http.statusCode, message: msg)
         }
         guard let receipt = try? JSONSerialization.jsonObject(
@@ -977,5 +1113,19 @@ public struct AIClient: AITransport {
                 code: "invalid_tool_result_receipt"
             )
         }
+    }
+}
+
+/// Hands a redirect back as the response instead of following it, so a token
+/// only ever goes to the server it was meant for.
+private final class RedirectRefusingDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }
