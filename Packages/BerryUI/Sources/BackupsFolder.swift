@@ -25,7 +25,7 @@ final class BackupProgress {
 /// Listed by the Backup manager tab.
 public struct BackupFile: Identifiable, Hashable, Sendable {
     public let url: URL
-    public let modified: Date
+    public internal(set) var modified: Date
     /// A bundle directory (Mongo/Qdrant) rather than a single `.sql` file.
     public let isBundle: Bool
     /// In bytes, with all files of a bundle.
@@ -98,8 +98,12 @@ enum BackupsFolder {
                 let details = DataSourceBackupService.details(of: url)
                 if onlyRecognized, details == nil { return nil }
                 file.details = details ?? BackupDetails()
-                let parts = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.fileSizeKey])) ?? []
-                for part in parts { file.size += Int64((try? part.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+                let parts = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: keys)) ?? []
+                for part in parts {
+                    let values = try? part.resourceValues(forKeys: Set(keys))
+                    file.size += Int64(values?.fileSize ?? 0)
+                    file.modified = max(file.modified, values?.contentModificationDate ?? .distantPast)
+                }
             } else {
                 let name = url.lastPathComponent.lowercased()
                 guard name.hasSuffix(".sql") || name.hasSuffix(".sql.gz") else { return nil }
@@ -130,6 +134,21 @@ enum BackupsFolder {
         } catch {
             return .refused(reason: error.localizedDescription)
         }
+    }
+
+    /// Whether this app made what is at `url`, so that a new backup may take
+    /// its place.
+    static func isBackup(_ url: URL) -> Bool {
+        url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+            ? DataSourceBackupService.details(of: url) != nil : BackupFileHeader.of(url) != nil
+    }
+
+    /// Moves the earlier backup out of the way of a new one. It is looked at
+    /// once more, since hours can pass until the new one is complete. One that
+    /// the Trash does not take stays and is replaced.
+    @Sendable static func makeRoom(at url: URL) throws {
+        guard isBackup(url) else { throw NotABackup(name: url.lastPathComponent) }
+        _ = try? moveToTrash(url)
     }
 
     /// - Returns: where the file is in the Trash.

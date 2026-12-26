@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDataSourceKit
 import BerryDriverKit
 import Foundation
 import SwiftUI
@@ -60,8 +61,8 @@ struct BackupReadingTests {
             nil, .snapshotIsolationOff, .memoryOptimizedTables, .shortTransactions, .refused("no"), .openConnection,
         ]
         #expect(Set(reasons.map { BackupReadingText.reason(BackupReading(oneByOne: $0)) }).count == reasons.count)
-        let notes = BackupReadingText.notes(BackupReading(withoutTransactions: ["notes", "log"], blocksWriters: true))
-        #expect(notes.count == 2 && notes[0].contains("notes, log"))
+        let notes = BackupReadingText.notes(BackupReading(withoutTransactions: ["notes", "log"], blocksWriters: true, holdsTables: true))
+        #expect(notes.count == 3 && notes[0].contains("notes, log"))
     }
 
     /// The restore window says what the file does.
@@ -93,7 +94,7 @@ struct BackupPictures {
                 )
             }
             let size = CGSize(width: 500, height: 600)
-            try await ViewSnapshot.write("new-backup", size: size, sheet(.known(BackupReading())))
+            try await ViewSnapshot.write("new-backup", size: size, sheet(.known(BackupReading(holdsTables: true))))
             try await ViewSnapshot.write(
                 "new-backup-notes", size: size,
                 sheet(.known(BackupReading(withoutTransactions: ["notes", "log"], blocksWriters: true)), openTransaction: true)
@@ -102,6 +103,10 @@ struct BackupPictures {
             try await ViewSnapshot.write(
                 "new-backup-refused", size: size, sheet(.refused("Connection failed: sorry, too many clients already"))
             )
+            try await ViewSnapshot.write("new-backup-incomplete", size: size, IncompleteBackupView(missing: [
+                .init(name: "users, " + RefusedSetting.shardKey.name, reason: RefusedSetting.shardKey.reason),
+                .init(name: L("Documents of \("salaries")"), reason: "Query failed: not authorized on shop to execute command"),
+            ], onDone: {}))
         }
     }
 }

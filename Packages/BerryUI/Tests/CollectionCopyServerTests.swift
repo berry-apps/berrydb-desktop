@@ -10,7 +10,8 @@ import Testing
 @testable import BerryUI
 
 /// A backup and its restore on real servers: each collection is dropped in
-/// between and has to come back with what its definition says.
+/// between and has to come back with what its definition says. Then the copy
+/// is replaced by another one, which has to be the same again.
 private enum CollectionCopy {
     static func json(_ text: String) throws -> NSDictionary {
         try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? NSDictionary)
@@ -49,6 +50,13 @@ private enum CollectionCopy {
             let result = try await DataSourceBackupService.restore(session: session, from: bundle, presenter: nil)
             #expect(result.collections == names.count && result.failed == 0, "\(result.failures)")
             #expect(result.refused == [])
+            let again = try await DataSourceBackupService.restore(
+                session: session, from: bundle, existing: Dictionary(uniqueKeysWithValues: names.map { ($0, .replace) }),
+                presenter: GateTestPrompter(.approve)
+            )
+            #expect(again == result, "\(again.failures)")
+            let left = try await connection.listCollections().map(\.name).filter { $0.hasPrefix(names[0]) && $0.contains("-berry-restore-") }
+            #expect(left == [])
         }
     }
 }
@@ -178,6 +186,10 @@ struct QdrantCollectionCopyTests {
             try await CollectionCopy.http(
                 "PUT", server.host, server.port, "/collections/\(empty)", #"{"vectors":{"size":2,"distance":"Euclid"}}"#
             )
+            try await CollectionCopy.http(
+                "POST", server.host, server.port, "/collections/aliases",
+                #"{"actions":[{"create_alias":{"collection_name":"\#(name)","alias_name":"\#(name)_alias"}}]}"#
+            )
             // Without `version`, the number of the operation that wrote a point.
             func search(_ vector: String) async throws -> [NSDictionary] {
                 let body = #"{"vector":\#(vector),"limit":10,"with_payload":true,"with_vector":true,"params":{"exact":true}}"#
@@ -221,18 +233,20 @@ struct ElasticsearchIndexCopyTests {
                  "settings":{"index":{"number_of_shards":2,"number_of_replicas":0,"refresh_interval":"30s",
                   "analysis":{"analyzer":{"folding":{"type":"custom","tokenizer":"standard","filter":["lowercase","asciifolding"]}}}}},
                  "mappings":{"dynamic":"strict","_routing":{"required":true},"properties":{
-                  "title":{"type":"text","analyzer":"folding","fields":{"raw":{"type":"keyword"}}},"at":{"type":"date"},
+                  "embedding":{"type":"dense_vector","dims":3},"title":{"type":"text","analyzer":"folding","fields":{"raw":{"type":"keyword"}}},"at":{"type":"date"},
                   "place":{"properties":{"city":{"type":"keyword"}}}}}}
                 """#)
-            _ = try await send("PUT", "/_doc/a%2Fb?routing=x&refresh=true", #"{"title":"Huế","at":"2026-12-26","place":{"city":"Huế"}}"#)
+            _ = try await send("PUT", "/_doc/a%2Fb?routing=x%2By&refresh=true", #"{"title":"Huế","embedding":[0.5,-1.5,2],"at":"2026-12-26","place":{"city":"Huế"}}"#)
             _ = try await send("PUT", "/_doc/2?routing=y&refresh=true", #"{"title":"Hà Nội"}"#)
             _ = try await send("PUT", "/_settings", #"{"index":{"blocks":{"write":true}}}"#)
+            // Without being asked, a server leaves the vectors out.
             func hits() async throws -> NSArray? {
-                let search = try await send("POST", "/_search", #"{"sort":[{"title.raw":"asc"}]}"#)
+                let search = try await send("POST", "/_search", #"{"sort":[{"title.raw":"asc"}],"_source":{"exclude_vectors":false}}"#)
                 return ((search["hits"] as? NSDictionary)?["hits"] as? NSArray)
             }
             let found = try await hits()
             #expect(found?.count == 2)
+            #expect("\(found ?? [])".contains("embedding"))
             let before = try await connection.definition(of: name)
 
             try await CollectionCopy.backUpDropAndRestore([name], .search, connection)
@@ -242,6 +256,45 @@ struct ElasticsearchIndexCopyTests {
             result = .success(())
         } catch { result = .failure(error) }
         _ = try? await connection.write(.dropCollection(collection: name))
+        await connection.close()
+        try result.get()
+    }
+
+    /// The mapping keeps a field out of `_source`, so no search gives it. The
+    /// alias is with a newer index by the time of the restore, and stays there.
+    @Test(arguments: ElasticsearchTestServer.elasticsearchFamily)
+    func whatACopyLacksIsNamed(server: ElasticsearchTestServer) async throws {
+        let connection = try await ElasticsearchDriver().connect(ConnectionConfig(
+            driver: .elasticsearch, name: "test", host: server.host, port: server.port, tlsMode: .disable
+        ))
+        let name = "berry_\(UUID().uuidString.prefix(8).lowercased())", newer = name + "_newer", alias = name + "_alias"
+        let result: Result<Void, any Error>
+        do {
+            try await CollectionCopy.http(
+                "PUT", server.host, server.port, "/\(name)",
+                #"{"aliases":{"\#(alias)":{}},"mappings":{"_source":{"excludes":["secret"]}}}"#
+            )
+            try await CollectionCopy.http(
+                "PUT", server.host, server.port, "/\(name)/_doc/1?refresh=true", #"{"title":"Huế","secret":"x"}"#
+            )
+            try await CollectionCopy.inBundle { bundle in
+                let session = GateTestSessions.dataSource(connection, isProduction: false, kind: .search)
+                try await DataSourceBackupService.backup(session: session, collections: [name], to: bundle, createdAt: "")
+                let details = try #require(DataSourceBackupService.details(of: bundle))
+                #expect(details.state == .incomplete)
+                #expect(details.missing.contains { $0.name.contains(name) && ($0.name + $0.reason).contains("secret") })
+
+                _ = try await connection.write(.dropCollection(collection: name))
+                try await CollectionCopy.http("PUT", server.host, server.port, "/\(newer)", #"{"aliases":{"\#(alias)":{}}}"#)
+                let restored = try await DataSourceBackupService.restore(session: session, from: bundle, presenter: nil)
+                #expect(restored.documents == 1 && restored.failed == 0 && restored.refusedCount == 1)
+                #expect(restored.refused.first?.contains(newer) == true)
+                let owners = try await CollectionCopy.http("GET", server.host, server.port, "/_alias/\(alias)")
+                #expect(owners.allKeys as? [String] == [newer])
+            }
+            result = .success(())
+        } catch { result = .failure(error) }
+        for index in [name, newer] { _ = try? await connection.write(.dropCollection(collection: index)) }
         await connection.close()
         try result.get()
     }

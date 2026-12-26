@@ -8,7 +8,8 @@ import Testing
 @testable import BerryUI
 
 /// A store that keeps collections with a definition and documents. It refuses
-/// the settings of `refusing`, and lets nobody read `forbidden`.
+/// the settings of `refusing`, and lets nobody read `forbidden`. A document
+/// with a `reject` field is refused too.
 private actor CollectionStore: DataSourceConnection {
     struct Collection: Equatable {
         var definition = BerryDocument.object([])
@@ -26,8 +27,19 @@ private actor CollectionStore: DataSourceConnection {
     private(set) var dropped: [String] = []
     private let refusing: Set<String>
     private let forbidden: Set<String>
+    private let createsNothing: Bool
+    /// Drops a collection, and the answer does not arrive.
+    private let losesTheAnswer: Bool
+    /// What a copy of a collection lacks.
+    private let lacking: [String: RefusedSetting]
 
-    init(_ collections: [String: Collection] = [:], refusing: Set<String> = [], forbidden: Set<String> = []) {
+    init(
+        _ collections: [String: Collection] = [:], refusing: Set<String> = [], forbidden: Set<String> = [],
+        createsNothing: Bool = false, losesTheAnswer: Bool = false, lacking: [String: RefusedSetting] = [:]
+    ) {
+        self.lacking = lacking
+        self.createsNothing = createsNothing
+        self.losesTheAnswer = losesTheAnswer
         self.collections = collections
         self.refusing = refusing
         self.forbidden = forbidden
@@ -44,8 +56,13 @@ private actor CollectionStore: DataSourceConnection {
         return collections[collection]?.definition
     }
 
+    func gaps(of collection: String, definition: BerryDocument) async throws -> [RefusedSetting] {
+        lacking[collection].map { [$0] } ?? []
+    }
+
     func create(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
         guard collections[collection] == nil else { throw DataSourceError.queryFailed("it exists") }
+        if createsNothing { throw DataSourceError.queryFailed("too many collections") }
         let taken = definition.fields.filter { !refusing.contains($0.0) }
         collections[collection] = Collection(definition: .object(taken))
         return definition.fields.filter { refusing.contains($0.0) }.map { RefusedSetting(name: $0.0, reason: "no such setting") }
@@ -57,6 +74,12 @@ private actor CollectionStore: DataSourceConnection {
         return []
     }
 
+    func replace(_ collection: String, with other: String) async throws {
+        guard let filled = collections.removeValue(forKey: other) else { throw DataSourceError.queryFailed("no \(other)") }
+        collections[collection] = filled
+        dropped.append(collection)
+    }
+
     private func documents(of collection: String) throws -> [BerryDocument] {
         if forbidden.contains(collection) { throw DataSourceError.notAllowed("not allowed to read \(collection)") }
         return collections[collection]?.documents ?? []
@@ -65,7 +88,7 @@ private actor CollectionStore: DataSourceConnection {
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
         let name = switch request {
         case .mongoFind(let name, _, _, _): name
-        case .esScroll(let name, _, _): name
+        case .esScroll(let name, _, _, _): name
         default: ""
         }
         return AsyncThrowingStream { continuation in
@@ -83,10 +106,12 @@ private actor CollectionStore: DataSourceConnection {
     func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
         switch change {
         case .insert(let name, let document):
+            if document["reject"] != nil { throw DataSourceError.queryFailed("refused") }
             collections[name, default: Collection()].documents.append(document)
         case .dropCollection(let name):
             collections[name] = nil
             dropped.append(name)
+            if losesTheAnswer { throw DataSourceError.connectionLost("cut") }
         default: throw DataSourceError.unsupported("this change")
         }
         return DataSourceWriteResult(affectedCount: 1)
@@ -199,12 +224,132 @@ struct BundleRestoreTests {
             #expect(approving.prompts.count == 1)
             if isProduction {
                 #expect(prompt.expectedTypedName == GateTestSessions.connectionName)
-                #expect(prompt.estimate == .bundle(documents: 1, replacing: ["empty", "users"]))
+                #expect(prompt.estimate == .bundle(documents: 1, replacing: ["empty", "users"], dropsFirst: false))
                 #expect(prompt.estimate?.isDestructive == true)
-                #expect(WriteEstimateText.lines(for: prompt).last?.contains("empty, users") == true)
+                #expect(WriteEstimateText.lines(for: prompt).contains { $0.contains("empty, users") })
             } else {
                 #expect(prompt.operations.count == 2)
             }
+        }
+    }
+
+    /// Nothing is dropped before it is known that the new collection can be
+    /// made.
+    @Test func aCollectionThatCannotBeMadeAgainIsKept() async throws {
+        let old = CollectionStore.Collection(documents: [Self.bob])
+        func replace(in store: CollectionStore, kind: DataSourceKind, from bundle: URL) async throws -> DataSourceBackupService.RestoreResult {
+            try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false, kind: kind), from: bundle,
+                existing: ["users": .replace, "empty": .skip], presenter: GateTestPrompter(.approve)
+            )
+        }
+        // Of an earlier version, which does not say how long the vectors are.
+        let bundle = FileManager.default.temporaryDirectory.appendingPathComponent("berry-bundle-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try Data(#"{"kind":"vector","driver":"Qdrant","createdAt":"","collections":[{"name":"users"}]}"#.utf8)
+            .write(to: bundle.appendingPathComponent("manifest.json"))
+        try Data().write(to: bundle.appendingPathComponent("users.ndjson"))
+        let vectors = CollectionStore(["users": old])
+        let withoutSize = try await replace(in: vectors, kind: .vector, from: bundle)
+        #expect(withoutSize.failed == 1)
+        #expect(await vectors.collections == ["users": old])
+
+        try await withBundle(kind: .search) { bundle in
+            let full = CollectionStore(["users": old], createsNothing: true)
+            let refused = try await replace(in: full, kind: .search, from: bundle)
+            #expect(refused.failed == 1 && refused.lost.isEmpty)
+            #expect(await full.collections["users"] == old)
+        }
+    }
+
+    /// A collection that had to be dropped first is named when it is not
+    /// whole again, and before that the question says so.
+    @Test func aCollectionThatIsNotWholeAgainIsNamed() async throws {
+        let refused = BerryDocument.object([("_id", .int(3)), ("reject", .bool(true))])
+        let source = CollectionStore(["users": .init(definition: Self.settings, documents: [refused, Self.ann])])
+        try await withBundle(of: source, kind: .search) { bundle in
+            let store = CollectionStore(["users": .init(documents: [Self.bob])]), prompter = GateTestPrompter(.approve)
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: true, kind: .search), from: bundle,
+                existing: ["users": .replace], presenter: prompter
+            )
+            #expect(result.lost == ["users"] && !result.isClean && result.documents == 1)
+            #expect(DataSourceBackupService.headline(of: result).contains("users"))
+            #expect(prompter.prompts.first?.estimate == .bundle(documents: 2, replacing: ["users"], dropsFirst: true))
+        }
+    }
+
+    /// What was restored until then is said, with the reason for the end.
+    @Test func aStoppedRestoreSaysWhatItDid() async throws {
+        try await withBundle { bundle in
+            let store = CollectionStore()
+            let session = GateTestSessions.dataSource(store, isProduction: false)
+            let restore = Task {
+                try await DataSourceBackupService.restore(session: session, from: bundle, presenter: nil) { done, _, _ in
+                    if done == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+                }
+            }
+            let result = try await restore.value
+            #expect(result.collections == 1 && !result.isClean)
+            let reason = try #require(result.stopped)
+            #expect(DataSourceBackupService.headline(of: result).contains(reason))
+        }
+    }
+
+    /// The documents are not in the bundle, so the old ones may not go.
+    @Test func aCollectionWithoutItsDocumentsReplacesNothing() async throws {
+        let source = CollectionStore(["logs": .init(definition: Self.settings, documents: [.object([("_id", .string("1"))])])])
+        try await withBundle(of: source, kind: .search) { bundle in
+            let old = CollectionStore.Collection(documents: [Self.bob]), store = CollectionStore(["logs": old])
+            let session = GateTestSessions.dataSource(store, isProduction: false, kind: .search)
+            var choices = try await BundleRestoreChoices(of: bundle, for: session)
+            let entry = try #require(choices.entries.first)
+            #expect(choices.replaceProblem(of: entry) != nil && choices.lacks(entry) != nil)
+            choices.choose(.replace)
+            #expect(choices.choices == ["logs": .skip])
+            let result = try await DataSourceBackupService.restore(
+                session: session, from: bundle, existing: ["logs": .replace], presenter: GateTestPrompter(.approve)
+            )
+            #expect(result.failed == 1)
+            #expect(await store.collections == ["logs": old])
+        }
+    }
+
+    @Test func whatACopyLacksIsNamed() async throws {
+        let source = CollectionStore(["users": .init(definition: Self.settings, documents: [Self.ann])], lacking: ["users": .shardKey])
+        try await withBundle(of: source) { bundle in
+            let details = try #require(DataSourceBackupService.details(of: bundle))
+            #expect(details.state == .incomplete && details.missing.first?.name == "users, " + RefusedSetting.shardKey.name)
+            let store = CollectionStore(["users": .init()])
+            let choices = try await BundleRestoreChoices(of: bundle, for: GateTestSessions.dataSource(store, isProduction: false))
+            #expect(choices.entries.allSatisfy { choices.replaceProblem(of: $0) == nil })
+        }
+    }
+
+    /// MongoDB puts the new collection in the place of the old one only when
+    /// every document is there.
+    @Test func aCollectionStaysWhenADocumentOfTheNewOneIsRefused() async throws {
+        let refused = BerryDocument.object([("_id", .int(3)), ("reject", .bool(true))])
+        try await withBundle(of: CollectionStore(["users": .init(documents: [Self.ann, refused])])) { bundle in
+            let old = CollectionStore.Collection(documents: [Self.bob]), store = CollectionStore(["users": old])
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false), from: bundle, existing: ["users": .replace],
+                presenter: GateTestPrompter(.approve)
+            )
+            #expect(result.failed > 0)
+            #expect(await store.collections == ["users": old])
+        }
+    }
+
+    @Test func aDropWhoseAnswerIsLostGoesOn() async throws {
+        try await withBundle(kind: .search) { bundle in
+            let store = CollectionStore(["users": .init(documents: [Self.bob])], losesTheAnswer: true)
+            _ = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false, kind: .search), from: bundle,
+                existing: ["users": .replace], presenter: GateTestPrompter(.approve)
+            )
+            #expect(await store.collections["users"]?.documents == [Self.ann])
         }
     }
 
@@ -269,10 +414,16 @@ struct BundleRestoreTests {
             #expect(choices.entries.map(\.name) == ["empty", "users"])
             #expect(choices.existing == ["users"] && choices.common == .skip)
             #expect(choices.choices == ["users": .skip, "empty": .skip])
-            #expect(choices.restoresAny && !choices.changesExisting && choices.note == nil)
+            #expect(choices.restoresAny && choices.confirmation == nil && choices.note == nil)
             choices.choose(.replace)
-            #expect(choices.changesExisting)
+            let replacing = try #require(choices.confirmation)
+            #expect(replacing.contains("users") && !replacing.contains("empty"))
             #expect(choices.choices == ["users": .replace, "empty": .skip])
+            var search = BundleRestoreChoices(kind: .search, entries: choices.entries, existing: ["users"])
+            search.choose(.replace)
+            #expect(search.confirmation?.contains(replacing) == true && search.confirmation != replacing)
+            choices.choose(.add)
+            #expect(choices.confirmation != nil && choices.confirmation != replacing)
         }
     }
 
@@ -297,13 +448,18 @@ struct BundleRestorePictures {
         let names = ["customers", "orders", "order_lines", "sessions", "a_collection_with_a_rather_long_name_for_events_of_2026"]
         var mixed = BundleRestoreChoices(
             kind: .document, entries: names.enumerated().map { entry($1, 1_200 * ($0 + 1)) },
-            missing: [.init(name: "salaries", reason: "Query failed: not authorized on shop to execute command")],
+            missing: [
+                .init(name: "salaries", reason: "Query failed: not authorized on shop to execute command"),
+                .init(name: "customers", part: .documents, reason: "Query failed: not authorized on shop to execute command"),
+            ],
             existing: ["customers", "orders", "a_collection_with_a_rather_long_name_for_events_of_2026"]
         )
         mixed.choices["orders"] = .replace
         let old = BundleRestoreChoices(kind: .vector, entries: [entry("images", nil, isOld: true)], existing: ["images"])
         let fresh = BundleRestoreChoices(kind: .search, entries: names.map { entry($0, 10) }, existing: [])
-        for (name, bundle) in [("mixed", mixed), ("old", old), ("new", fresh)] {
+        var search = BundleRestoreChoices(kind: .search, entries: names.map { entry($0, 10) }, existing: Set(names))
+        search.choose(.replace)
+        for (name, bundle) in [("mixed", mixed), ("old", old), ("new", fresh), ("search", search)] {
             try await ViewSnapshot.write(
                 "restore-collections-\(name)", size: CGSize(width: 540, height: 600),
                 RestoreDumpSheet(session: nil, dataSourceSession: nil, running: RunningWorkList(), bundle: bundle, onDismiss: {})

@@ -104,6 +104,48 @@ func checkText(_ finding: BackupCheck.Finding) -> String {
     }
 }
 
+func checkSymbol(_ finding: BackupCheck.Finding) -> String {
+    switch finding {
+    case .whole: "checkmark.seal"
+    case .notRecorded: "questionmark.circle"
+    case .damaged: "xmark.octagon"
+    }
+}
+
+/// Shown instead of closing New Backup, so that a backup with a hole in it
+/// does not look like a whole one.
+struct IncompleteBackupView: View {
+    let missing: [BackupDetails.Missing]
+    var onDone: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Label(L("The backup is saved, but it is not complete"), systemImage: "exclamationmark.triangle")
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            Divider()
+            List(missing, id: \.self) { item in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: item.name).textSelection(.enabled)
+                    Text(item.reason).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxHeight: .infinity)
+            Divider()
+            HStack {
+                Text(L("The backup file names these, too.")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(L("Done"), action: onDone)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(12)
+        }
+        .frame(width: 500, height: 480)
+    }
+}
+
 /// What the selected backup holds and what it does not.
 struct BackupDetailsView: View {
     let file: BackupFile
@@ -117,7 +159,7 @@ struct BackupDetailsView: View {
                 Text(verbatim: file.name).font(.callout.weight(.medium)).textSelection(.enabled)
                 if !details.summary.isEmpty { Text(verbatim: details.summary).font(.caption).textSelection(.enabled) }
                 if let finding {
-                    Label(checkText(finding), systemImage: finding == .damaged ? "xmark.octagon" : "checkmark.seal").font(.caption)
+                    Label(checkText(finding), systemImage: checkSymbol(finding)).font(.caption)
                 }
                 if let isOneMoment = details.isOneMoment {
                     Text(isOneMoment ? L("All tables from the same moment") : L("Tables were read one after another")).font(.caption)
@@ -127,7 +169,7 @@ struct BackupDetailsView: View {
                 }
                 switch details.state {
                 case .complete: Text(L("Nothing was left out.")).font(.caption)
-                case .unknown: Text(L("This backup does not say what it holds.")).font(.caption)
+                case .unknown: if details.objects == nil { Text(L("This backup does not say what it holds.")).font(.caption) }
                 case .cutOff: Text(L("Its end is missing. It may have been cut off.")).font(.caption)
                 case .incomplete:
                     Text(L("Not in this backup: \(details.missingCount)")).font(.caption.weight(.medium))

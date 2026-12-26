@@ -46,6 +46,7 @@ final class BackupReadingModel {
     func take(_ error: any Error) -> Bool {
         switch error {
         case BackupConnectionError.changed(let reading): state = .known(reading)
+        case BackupConnectionError.tableLocked: return false
         case is BackupConnectionError: state = .refused(Self.message(for: error))
         case is OpenTransactionRefusal: hasOpenTransaction = true
         default: return false
@@ -58,6 +59,8 @@ final class BackupReadingModel {
         case BackupConnectionError.privateDatabase:
             L("The database is in memory or temporary, so only the open connection can read it.")
         case BackupConnectionError.refused(let cause): writeFailureMessage(cause)
+        case BackupConnectionError.tableLocked:
+            L("Another session has locked a table, as while it changes it. Nothing was written. Try again when it is done.")
         default: writeFailureMessage(error)
         }
     }
@@ -90,6 +93,7 @@ enum BackupReadingText {
         var notes: [String] = []
         if !reading.withoutTransactions.isEmpty { notes.append(exceptions(reading.withoutTransactions)) }
         if reading.blocksWriters { notes.append(L("Nothing can write to this file until the backup is done, neither other programs nor the editor.")) }
+        if reading.holdsTables { notes.append(L("Others can read and write meanwhile, but emptying, changing or dropping a table waits until the backup is done.")) }
         return notes
     }
 

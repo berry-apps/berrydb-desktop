@@ -11,8 +11,9 @@ public enum WriteEstimate: Equatable, Sendable {
     /// Rows of a data file, such as a CSV, inserted into one table.
     case rowImport(RowImportEstimate)
     /// Documents of a backup, nil when it does not say how many, and the
-    /// collections that are dropped for them.
-    case bundle(documents: Int?, replacing: [String])
+    /// collections that are dropped for them, before or after the new ones
+    /// are filled.
+    case bundle(documents: Int?, replacing: [String], dropsFirst: Bool)
 
     /// Whether what was counted removes objects or rows.
     public var isDestructive: Bool {
@@ -20,7 +21,7 @@ public enum WriteEstimate: Equatable, Sendable {
         case .script(let script): script.isDestructive
         case .archive(let archive): archive.dropsObjectsFirst
         case .rowImport: false
-        case .bundle(_, let replaced): !replaced.isEmpty
+        case .bundle(_, let replaced, _): !replaced.isEmpty
         }
     }
 }

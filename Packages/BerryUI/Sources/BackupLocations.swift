@@ -49,6 +49,7 @@ struct BackupLocations {
 
     /// Writes the next backups to `folder`, or to the app's own when nil.
     func choose(_ folder: URL?) throws {
+        let folder = folder?.standardizedFileURL == own.url.standardizedFileURL ? nil : folder
         let bookmark = try folder.map(FileBookmark.make(for:)) ?? Data()
         let others = stored.filter { other in
             guard let folder else { return !other.isEmpty }

@@ -48,36 +48,11 @@ struct BackupSheet: View {
     }
 
     var body: some View {
-        if leftOut.isEmpty { form } else { report }
-    }
-
-    /// Shown instead of closing, so that a backup with a hole in it does not
-    /// look like a whole one.
-    private var report: some View {
-        VStack(spacing: 0) {
-            Label(L("The backup is saved, but it is not complete"), systemImage: "exclamationmark.triangle")
-                .font(.headline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-            Divider()
-            List(leftOut, id: \.self) { item in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: "\(item.kind) \(item.name)").textSelection(.enabled)
-                    Text(leftOutReason(item)).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxHeight: .infinity)
-            Divider()
-            HStack {
-                Text(L("The backup file names these, too.")).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(L("Done"), action: onCreated)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-            }
-            .padding(12)
+        if leftOut.isEmpty { form } else {
+            IncompleteBackupView(
+                missing: leftOut.map { .init(name: "\($0.kind) \($0.name)", reason: leftOutReason($0)) }, onDone: onCreated
+            )
         }
-        .frame(width: 500, height: 480)
     }
 
     private var form: some View {
@@ -129,7 +104,7 @@ struct BackupSheet: View {
                 if isRunning {
                     progressIndicator
                 } else if let status {
-                    Text(status).font(.caption).foregroundStyle(.red).lineLimit(2)
+                    Text(status).font(.caption).foregroundStyle(.red).lineLimit(3)
                 }
                 Spacer()
                 Button(L("Cancel")) {
@@ -193,14 +168,15 @@ struct BackupSheet: View {
         work = running.start(.runningBackup(of: url.lastPathComponent)) { _ in
             // Keeps the folder open for the app.
             defer { withExtendedLifetime(location) {} }
-            guard await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
             do {
+                guard try await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
                 let result = try await BackupService.backUp(
                     session,
                     objects: chosen,
                     options: .init(includeStructure: includeStructure, includeData: includeData, isCompressed: isCompressed),
                     way: way,
                     to: url,
+                    makingRoom: BackupsFolder.makeRoom(at:),
                     progress: { done, total, label in
                         Task { @MainActor in progress.update(done: done, total: total, label: label) }
                     }
@@ -209,7 +185,7 @@ struct BackupSheet: View {
             } catch is PartialFile.AlreadyBeingWritten {
                 status = L("Another backup is being written under this name. Choose another name.")
             } catch {
-                if !reading.take(error) { status = writeFailureMessage(error) }
+                if !reading.take(error) { status = BackupReadingModel.message(for: error) }
             }
             isRunning = false
         }

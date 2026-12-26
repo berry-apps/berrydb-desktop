@@ -122,14 +122,14 @@ public struct RestoreDumpSheet: View {
 
                 if let session, runsScript { scriptToggles(session) }
 
-                if bundle == nil { confirmation }
+                if bundle == nil { confirmation(L("I understand this operation will overwrite existing database data")) }
             }
             .padding(16)
 
             if let bundle = Binding($bundle) {
                 VStack(alignment: .leading, spacing: 10) {
                     BundleRestoreView(bundle: bundle).disabled(isRestoring || isFinished)
-                    if bundle.wrappedValue.changesExisting { confirmation }
+                    if let changes = bundle.wrappedValue.confirmation { confirmation(changes) }
                 }
                 .padding(.horizontal, 16).padding(.bottom, 12)
             }
@@ -181,10 +181,12 @@ public struct RestoreDumpSheet: View {
         .quittingAsks(while: isRestoring)
         .frame(width: 540, height: bundle != nil ? 600 : restoreLog == nil ? 400 : 520)
         .task { if let fileURL { inspect(fileURL) } }
+        // Agreed to what the box said before.
+        .onChange(of: bundle?.confirmation) { confirmDanger = false }
     }
 
-    private var confirmation: some View {
-        Toggle(L("I understand this operation will overwrite existing database data"), isOn: $confirmDanger)
+    private func confirmation(_ text: String) -> some View {
+        Toggle(text, isOn: $confirmDanger)
             .disabled(isRestoring)
             .foregroundStyle(.red)
     }
@@ -193,7 +195,7 @@ public struct RestoreDumpSheet: View {
         guard fileURL != nil else { return false }
         guard dataSourceSession != nil else { return confirmDanger }
         guard let bundle, bundle.restoresAny else { return false }
-        return confirmDanger || !bundle.changesExisting
+        return confirmDanger || bundle.confirmation == nil
     }
 
     /// The file is a SQL script, which `SQLScriptRunner` reads.
@@ -435,7 +437,7 @@ public struct RestoreDumpSheet: View {
                         }
                     }
                     await MainActor.run {
-                        let isClean = result.failed == 0 && result.refusedCount == 0
+                        let isClean = result.isClean
                         if isClean && result.skipped == 0 {
                             statusMessage = String(format: L("Restore completed successfully: %d document(s) across %d collection(s)."), result.documents, result.collections)
                         } else {

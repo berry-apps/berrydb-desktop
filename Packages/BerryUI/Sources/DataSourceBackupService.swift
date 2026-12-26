@@ -101,13 +101,16 @@ enum DataSourceBackupService {
         /// Nil when nothing of the collection is in the bundle.
         var part: Part?
         var reason: String
+        /// What it is, for `other`.
+        var detail: String?
 
-        enum Part: String, Codable { case structure, documents }
+        enum Part: String, Codable { case structure, documents, other }
 
         var item: BackupDetails.Missing {
             let name = switch part {
             case .structure: L("Indexes and settings of \(name)")
             case .documents: L("Documents of \(name)")
+            case .other: "\(name), \(detail ?? "")"
             case nil: name
             }
             return BackupDetails.Missing(name: name, reason: reason)
@@ -136,6 +139,13 @@ enum DataSourceBackupService {
         /// `failureListLimit` of them as "collection, setting: reason".
         var refusedCount = 0
         var refused: [String] = []
+        /// Collections that were dropped and are not, or only in part, there
+        /// again.
+        var lost: [String] = []
+        /// Why the restore ended before the last collection.
+        var stopped: String?
+
+        var isClean: Bool { failed == 0 && refusedCount == 0 && lost.isEmpty && stopped == nil }
 
         mutating func record(_ settings: [RefusedSetting], of collection: String) {
             refusedCount += settings.count
@@ -173,11 +183,12 @@ enum DataSourceBackupService {
         to bundleURL: URL,
         createdAt: String,
         isCompressed: Bool = false,
+        makingRoom: (@Sendable (URL) throws -> Void)? = nil,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> Int {
         // Writing into an existing bundle of the same name would, when it
         // fails half way, leave the old manifest over files in the new format.
-        try await PartialFile.write(to: bundleURL) { folder in
+        try await PartialFile.write(to: bundleURL, makingRoom: makingRoom) { folder in
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             return try await writeBundle(
                 session: session, collections: collections, in: folder, createdAt: createdAt, isCompressed: isCompressed,
@@ -219,6 +230,11 @@ enum DataSourceBackupService {
             var unreadable: [Missing] = []
             do {
                 definition = try await session.connection.definition(of: ref.name)
+                if let definition {
+                    unreadable += try await session.connection.gaps(of: ref.name, definition: definition).map {
+                        Missing(name: ref.name, part: .other, reason: $0.reason, detail: $0.name)
+                    }
+                }
             } catch DataSourceError.notAllowed(let reason), DataSourceError.queryFailed(let reason) {
                 unreadable.append(Missing(name: ref.name, part: .structure, reason: reason))
             }
@@ -302,10 +318,29 @@ enum DataSourceBackupService {
         return details
     }
 
-    /// The collections of the bundle, for `session` to choose from. Throws
-    /// when it cannot be restored there.
-    static func entries(of bundleURL: URL, for session: DataSourceSession) throws -> [Entry] {
-        try entries(of: manifest(of: bundleURL), for: session)
+    /// The collections of the bundle, for `session` to choose from, and what
+    /// it lacks. Throws when it cannot be restored there.
+    static func contents(of bundleURL: URL, for session: DataSourceSession) throws -> (entries: [Entry], missing: [Missing]) {
+        let manifest = try manifest(of: bundleURL)
+        return (try entries(of: manifest, for: session), manifest.missing ?? [])
+    }
+
+    /// Why `entry` may not take the place of a collection: what would be
+    /// dropped could not be made again. Nil when it may.
+    static func replaceProblem(of entry: Entry, kind: DataSourceKind, missing: [Missing]) -> String? {
+        if let documents = missing.first(where: { $0.name == entry.name && $0.part == .documents }) { return documents.reason }
+        let isKnown = entry.definition != nil || kind != .vector || entry.vectorSize != nil
+        return isKnown ? nil : BundleError.noVectorSize.localizedDescription
+    }
+
+    /// Whether replacing a collection drops the old one before the new one is
+    /// filled. MongoDB can fill the new one first and rename it, except a
+    /// view and a time series
+    /// (https://www.mongodb.com/docs/manual/reference/command/renameCollection/).
+    static func dropsFirst(_ entry: Entry, kind: DataSourceKind) -> Bool {
+        guard kind == .document else { return true }
+        guard let definition = entry.definition.flatMap({ try? ExtendedJSON.parse($0) }) else { return false }
+        return ![nil, .string("collection")].contains(definition["type"])
     }
 
     private static func entries(of manifest: Manifest, for session: DataSourceSession) throws -> [Entry] {
@@ -348,7 +383,8 @@ enum DataSourceBackupService {
     /// first, and nothing is asked per document. Throws
     /// `WriteNotApprovedError` when that is declined. A document or a setting
     /// the server refuses does not stop the restore; it is counted and listed
-    /// in the result.
+    /// in the result. So is what ended it early, since by then the server has
+    /// changed.
     ///
     /// `choices` says by name what happens to a collection that is there. One
     /// it does not name gets the documents and keeps its own settings.
@@ -370,89 +406,206 @@ enum DataSourceBackupService {
         var restored: [(entry: Entry, file: URL)] = []
         for entry in entries {
             let file = bundleURL.appendingPathComponent(manifest.file(of: entry))
+            let problem = replaceProblem(of: entry, kind: session.kind, missing: manifest.missing ?? [])
             if choice(for: entry) == .skip {
                 result.skipped += 1
-            } else if FileManager.default.fileExists(atPath: file.path) {
-                restored.append((entry, file))
-            } else {
+            } else if !FileManager.default.fileExists(atPath: file.path) {
                 result.recordMissingFile(collection: entry.name)
+            } else if choice(for: entry) == .replace, let problem {
+                result.recordFailure(collection: entry.name, reason: kept(problem))
+            } else {
+                restored.append((entry, file))
             }
         }
         guard !restored.isEmpty else { return result }
 
         let counts = restored.compactMap(\.entry.documents)
+        let replaced = restored.map(\.entry).filter { choice(for: $0) == .replace }
         guard let authorization = await DataSourceWriteGate.authorizeBundle(
             named: bundleURL.lastPathComponent, documents: counts.count == restored.count ? counts.reduce(0, +) : nil,
-            replacing: restored.map(\.entry).filter { choice(for: $0) == .replace }.map(\.name),
+            replacing: replaced.map(\.name), dropsFirst: replaced.contains { dropsFirst($0, kind: session.kind) },
             on: session, presenter: presenter
         ) else { throw WriteNotApprovedError() }
         defer { authorization.finish() }
 
-        for (index, (entry, fileURL)) in restored.enumerated() {
+        let target = Target(session: session, authorization: authorization, isExtendedJSON: manifest.isExtendedJSON)
+        for (index, (entry, file)) in restored.enumerated() {
             progress?(index, restored.count, entry.name)
-            try Task.checkCancellation()
-            let isNew = choice(for: entry) != .add
-            let definition = try entry.definition.map(ExtendedJSON.parse)
-            if isNew {
-                do {
-                    if choice(for: entry) == .replace {
-                        try await DataSourceWriteGate.dropForBundle(entry.name, on: session, authorization: authorization)
-                    }
-                    let refused = try await DataSourceWriteGate.changeForBundle(on: session, authorization: authorization) {
-                        try await create(entry, from: definition, kind: session.kind, on: $0)
-                    }
-                    result.record(refused, of: entry.name)
-                } catch {
-                    result.recordFailure(collection: entry.name, reason: error.localizedDescription)
-                    continue
-                }
-            }
-            result.collections += 1
-
-            // Stream the NDJSON line by line so a large collection never loads
-            // wholesale into RAM (the backup side already writes incrementally).
-            var lineNumber = 0
-            let file = try ScriptFile(fileURL)
-            while let data = try file.nextLine() {
-                lineNumber += 1
-                try Task.checkCancellation()
-                let line = String(decoding: data, as: UTF8.self)
-                if line.allSatisfy(\.isWhitespace) { continue }
-                do {
-                    let document = try Self.document(line, isExtendedJSON: manifest.isExtendedJSON)
-                    if hasNoFields(document, kind: session.kind) { throw NoFields() }
-                    try await DataSourceWriteGate.insertBundleDocument(
-                        document, into: entry.name, on: session, authorization: authorization
-                    )
-                    result.documents += 1
-                } catch {
-                    result.recordFailure(collection: entry.name, line: lineNumber, reason: error.localizedDescription)
-                }
-            }
-
-            guard isNew, let definition else { continue }
             do {
-                let refused = try await DataSourceWriteGate.changeForBundle(on: session, authorization: authorization) {
-                    try await $0.complete(entry.name, from: definition)
+                try Task.checkCancellation()
+                switch choice(for: entry) {
+                case .replace where !dropsFirst(entry, kind: session.kind): try await swap(entry, from: file, in: target, &result)
+                case .replace: try await replace(entry, from: file, in: target, &result)
+                case nil: try await make(entry, from: file, in: target, &result)
+                case .add, .skip:
+                    result.collections += 1
+                    try await fill(entry.name, for: entry, from: file, in: target, &result)
                 }
-                result.record(refused, of: entry.name)
             } catch {
-                result.recordFailure(collection: entry.name, reason: error.localizedDescription)
+                result.stopped = error is CancellationError ? L("It was stopped.") : error.localizedDescription
+                break
             }
         }
         return result
     }
 
+    private struct Target {
+        let session: DataSourceSession
+        let authorization: DataSourceWriteGate.BundleAuthorization
+        let isExtendedJSON: Bool
+
+        func change(
+            _ change: (any DataSourceConnection) async throws -> [RefusedSetting]
+        ) async throws -> [RefusedSetting] {
+            try await DataSourceWriteGate.changeForBundle(on: session, authorization: authorization, change)
+        }
+
+        func drop(_ collection: String, isReplaced: Bool) async throws {
+            try await DataSourceWriteGate.dropForBundle(collection, isReplaced: isReplaced, on: session, authorization: authorization)
+        }
+
+        /// Runs also when the restore was stopped, and says what stays when
+        /// the server does not answer.
+        func removeScratch(_ collection: String, _ result: inout RestoreResult) async {
+            let removal = Task { try await drop(collection, isReplaced: false) }
+            guard case .failure = await removal.result, await has(collection) != false else { return }
+            result.recordFailure(collection: collection, reason: L("This unfinished copy could not be removed."))
+        }
+
+        /// Nil when the server does not say.
+        func has(_ collection: String) async -> Bool? {
+            let names = try? await Task { try await session.connection.listCollections().map(\.name) }.value
+            return names?.contains(collection)
+        }
+    }
+
+    private static func kept(_ reason: String) -> String { L("The collection that is there was kept. \(reason)") }
+
+    /// A name that says what the collection is, should one stay behind.
+    private static func scratchName(for name: String) -> String {
+        var start = name
+        while start.utf8.count > 80 { start.removeLast() }
+        return "\(start)-berry-restore-\(UUID().uuidString.prefix(8).lowercased())"
+    }
+
+    /// Fills a new collection and then puts it in the place of the old one,
+    /// which stays when anything of that fails.
+    private static func swap(_ entry: Entry, from file: URL, in target: Target, _ result: inout RestoreResult) async throws {
+        let definition = try entry.definition.map(ExtendedJSON.parse)
+        let scratch = scratchName(for: entry.name)
+        let documents = result.documents, failed = result.failed
+        do {
+            var refused = try await target.change { try await create(entry, as: scratch, from: definition, kind: .document, on: $0) }
+            try await fill(scratch, for: entry, from: file, in: target, &result)
+            if let definition { refused += try await target.change { try await $0.complete(scratch, from: definition) } }
+            if result.failed == failed {
+                do {
+                    try await DataSourceWriteGate.replaceForBundle(
+                        entry.name, with: scratch, on: target.session, authorization: target.authorization
+                    )
+                } catch {
+                    // The answer can be lost after the server did it.
+                    guard await target.has(scratch) == false, await target.has(entry.name) == true else { throw error }
+                }
+                result.record(refused, of: entry.name)
+                result.collections += 1
+                return
+            }
+            result.recordFailure(collection: entry.name, reason: kept(L("Not every document of the backup was accepted.")))
+        } catch {
+            result.documents = documents
+            await target.removeScratch(scratch, &result)
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+        }
+        result.documents = documents
+        await target.removeScratch(scratch, &result)
+    }
+
+    /// Drops a collection and makes it again, once an empty one with the same
+    /// settings has shown that the server makes it.
+    private static func replace(_ entry: Entry, from file: URL, in target: Target, _ result: inout RestoreResult) async throws {
+        // Aliases can be with one collection only, which is still the old one.
+        let definition = try entry.definition.map(ExtendedJSON.parse).map { BerryDocument.object($0.fields.filter { $0.0 != "aliases" }) }
+        let scratch = scratchName(for: entry.name)
+        do {
+            _ = try await target.change { try await create(entry, as: scratch, from: definition, kind: target.session.kind, on: $0) }
+        } catch {
+            await target.removeScratch(scratch, &result)
+            try Task.checkCancellation()
+            return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+        }
+        await target.removeScratch(scratch, &result)
+        do {
+            try await target.drop(entry.name, isReplaced: true)
+        } catch {
+            // The answer can be lost after the server did it.
+            guard await target.has(entry.name) == false else {
+                return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+            }
+        }
+        let failed = result.failed
+        result.lost.append(entry.name)
+        try await make(entry, from: file, in: target, &result)
+        if result.failed == failed { result.lost.removeLast() }
+    }
+
+    private static func make(_ entry: Entry, from file: URL, in target: Target, _ result: inout RestoreResult) async throws {
+        let definition = try entry.definition.map(ExtendedJSON.parse)
+        do {
+            let refused = try await target.change {
+                try await create(entry, as: entry.name, from: definition, kind: target.session.kind, on: $0)
+            }
+            result.record(refused, of: entry.name)
+        } catch {
+            return result.recordFailure(collection: entry.name, reason: error.localizedDescription)
+        }
+        result.collections += 1
+        try await fill(entry.name, for: entry, from: file, in: target, &result)
+        guard let definition else { return }
+        do {
+            result.record(try await target.change { try await $0.complete(entry.name, from: definition) }, of: entry.name)
+        } catch {
+            result.recordFailure(collection: entry.name, reason: error.localizedDescription)
+        }
+    }
+
+    /// Inserts the documents of `file`, one line at a time, so that a large
+    /// collection is never in memory.
+    private static func fill(
+        _ collection: String, for entry: Entry, from file: URL, in target: Target, _ result: inout RestoreResult
+    ) async throws {
+        var lineNumber = 0
+        let file = try ScriptFile(file)
+        while let data = try file.nextLine() {
+            lineNumber += 1
+            try Task.checkCancellation()
+            let line = String(decoding: data, as: UTF8.self)
+            if line.allSatisfy(\.isWhitespace) { continue }
+            do {
+                let document = try Self.document(line, isExtendedJSON: target.isExtendedJSON)
+                if hasNoFields(document, kind: target.session.kind) { throw NoFields() }
+                try await DataSourceWriteGate.insertBundleDocument(
+                    document, into: collection, on: target.session, authorization: target.authorization
+                )
+                result.documents += 1
+            } catch {
+                result.recordFailure(collection: entry.name, line: lineNumber, reason: error.localizedDescription)
+            }
+        }
+    }
+
     private static func create(
-        _ entry: Entry, from definition: BerryDocument?, kind: DataSourceKind, on connection: any DataSourceConnection
+        _ entry: Entry, as name: String, from definition: BerryDocument?, kind: DataSourceKind,
+        on connection: any DataSourceConnection
     ) async throws -> [RefusedSetting] {
-        if let definition { return try await connection.create(entry.name, from: definition) }
+        if let definition { return try await connection.create(name, from: definition) }
         var options = BerryDocument.object([])
         if kind == .vector {
             guard let size = entry.vectorSize else { throw BundleError.noVectorSize }
             options = .object([("vectorSize", .int(Int64(size))), ("distance", .string(entry.distance ?? "Cosine"))])
         }
-        try await connection.createCollection(CollectionRef(name: entry.name), options: options)
+        try await connection.createCollection(CollectionRef(name: name), options: options)
         return []
     }
 
@@ -470,6 +623,10 @@ enum DataSourceBackupService {
         if result.refusedCount > 0 {
             lines.append(L("The server did not accept \(result.refusedCount) setting(s) or index(es)."))
         }
+        if !result.lost.isEmpty {
+            lines.append(L("Dropped, and not or only in part there again: \(result.lost.joined(separator: ", "))"))
+        }
+        if let reason = result.stopped { lines.append(L("The restore ended early. \(reason)")) }
         if result.skipped > 0 { lines.append(L("Skipped \(result.skipped) collection(s) that were already there.")) }
         return lines.joined(separator: "\n")
     }
@@ -513,7 +670,7 @@ enum DataSourceBackupService {
             repeat {
                 let page: DataSourceQuery = session.kind == .vector
                     ? .qdrantScroll(collection: collection, filter: nil, pageToken: token)
-                    : .esScroll(index: collection, query: .null, pageToken: token)
+                    : .esScroll(index: collection, query: .null, pageToken: token, withVectors: true)
                 token = nil
                 for try await event in session.connection.query(page) {
                     switch event {

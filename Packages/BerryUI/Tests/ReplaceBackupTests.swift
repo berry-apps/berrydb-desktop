@@ -68,12 +68,46 @@ struct ReplaceBackupTests {
         try await inFolder { folder in
             let url = folder.appendingPathComponent("shop.sql")
             var asked: [String] = []
-            #expect(await ReplaceBackupAlert.mayWrite(to: url) { asked.append($0); return false })
-            #expect(asked.isEmpty)
-            try Data().write(to: url)
-            #expect(await !ReplaceBackupAlert.mayWrite(to: url) { asked.append($0); return false })
-            #expect(await ReplaceBackupAlert.mayWrite(to: url) { asked.append($0); return true })
+            let free = try await ReplaceBackupAlert.mayWrite(to: url) { asked.append($0); return false }
+            #expect(free && asked.isEmpty)
+            try Data("-- BerryDB backup — shop\n".utf8).write(to: url)
+            let declined = try await ReplaceBackupAlert.mayWrite(to: url) { asked.append($0); return false }
+            let agreed = try await ReplaceBackupAlert.mayWrite(to: url) { asked.append($0); return true }
+            #expect(!declined && agreed)
             #expect(asked == ["shop.sql", "shop.sql"])
+        }
+    }
+
+    /// A folder of the user can have the name of the backup.
+    @Test func onlyABackupIsReplaced() async throws {
+        try await inFolder { folder in
+            let project = folder.appendingPathComponent("shop"), text = folder.appendingPathComponent("shop.sql")
+            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            try Data("let a = 1".utf8).write(to: project.appendingPathComponent("main.swift"))
+            try Data("SELECT 1;".utf8).write(to: text)
+            for url in [project, text] {
+                let isAllowed = (try? await ReplaceBackupAlert.mayWrite(to: url) { _ in true }) ?? false
+                #expect(!isAllowed, "\(url.lastPathComponent)")
+            }
+        }
+    }
+
+    /// Hours can pass between the question and the end of the backup.
+    @Test func whatIsThereIsLookedAtAgainInTheEnd() async throws {
+        try await inFolder { folder in
+            let url = folder.appendingPathComponent("shop.sql"), aside = folder.appendingPathComponent("aside")
+            try Data("notes".utf8).write(to: url)
+            await #expect(throws: NotABackup.self) {
+                try await PartialFile.write(to: url, makingRoom: BackupsFolder.makeRoom(at:)) { @Sendable partial in
+                    try Data("backup".utf8).write(to: partial)
+                }
+            }
+            #expect(try String(contentsOf: url, encoding: .utf8) == "notes")
+            try await PartialFile.write(to: url, makingRoom: { try FileManager.default.moveItem(at: $0, to: aside) }) { @Sendable partial in
+                try Data("backup".utf8).write(to: partial)
+            }
+            #expect(try String(contentsOf: url, encoding: .utf8) == "backup")
+            #expect(try String(contentsOf: aside, encoding: .utf8) == "notes")
         }
     }
 

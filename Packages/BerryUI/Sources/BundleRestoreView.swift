@@ -6,7 +6,7 @@ import SwiftUI
 struct BundleRestoreChoices {
     let kind: DataSourceKind
     let entries: [DataSourceBackupService.Entry]
-    let missing: [BackupDetails.Missing]
+    let missing: [DataSourceBackupService.Missing]
     /// The ones that are already in the store.
     let existing: Set<String>
     /// By name, for every collection: one that appears after the question was
@@ -14,7 +14,7 @@ struct BundleRestoreChoices {
     var choices: [String: DataSourceBackupService.Existing]
 
     init(
-        kind: DataSourceKind, entries: [DataSourceBackupService.Entry], missing: [BackupDetails.Missing] = [],
+        kind: DataSourceKind, entries: [DataSourceBackupService.Entry], missing: [DataSourceBackupService.Missing] = [],
         existing: Set<String>
     ) {
         self.kind = kind
@@ -25,11 +25,10 @@ struct BundleRestoreChoices {
     }
 
     init(of bundle: URL, for session: DataSourceSession) async throws {
-        let entries = try DataSourceBackupService.entries(of: bundle, for: session)
+        let contents = try DataSourceBackupService.contents(of: bundle, for: session)
         let there = try await session.connection.listCollections().map(\.name)
         self.init(
-            kind: session.kind, entries: entries, missing: DataSourceBackupService.details(of: bundle)?.missing ?? [],
-            existing: Set(there)
+            kind: session.kind, entries: contents.entries, missing: contents.missing, existing: Set(there)
         )
     }
 
@@ -40,14 +39,41 @@ struct BundleRestoreChoices {
     }
 
     mutating func choose(_ choice: DataSourceBackupService.Existing) {
-        for name in existing { choices[name] = choice }
+        for entry in entries where existing.contains(entry.name) {
+            choices[entry.name] = choice == .replace && replaceProblem(of: entry) != nil ? .skip : choice
+        }
+    }
+
+    /// Why the bundle cannot take the place of what is there.
+    func replaceProblem(of entry: DataSourceBackupService.Entry) -> String? {
+        DataSourceBackupService.replaceProblem(of: entry, kind: kind, missing: missing)
+    }
+
+    /// What the copy of a collection will lack.
+    func lacks(_ entry: DataSourceBackupService.Entry) -> String? {
+        let lines = missing.filter { $0.name == entry.name }.map { $0.item.name + ": " + $0.reason }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    private func names(_ choice: DataSourceBackupService.Existing) -> [String] {
+        entries.map(\.name).filter { existing.contains($0) && choices[$0] == choice }
+    }
+
+    /// What the user agrees to; nil when nothing that is there changes.
+    var confirmation: String? {
+        func list(_ names: [String]) -> String {
+            names.prefix(5).joined(separator: ", ") + (names.count > 5 ? " " + L("and \(names.count - 5) more") : "")
+        }
+        let replaced = names(.replace), added = names(.add)
+        let dropsFirst = entries.contains { choices[$0.name] == .replace && DataSourceBackupService.dropsFirst($0, kind: kind) }
+        let lines = (replaced.isEmpty ? [] : [L("Drop with everything in them: \(list(replaced))")])
+            + (replaced.isEmpty || !dropsFirst ? [] : [L("They are dropped before the new ones are filled. If the restore is cut off then, their data is gone.")])
+            + (added.isEmpty ? [] : [L("Add documents to: \(list(added))")])
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     /// Whether a restore has anything to do.
     var restoresAny: Bool { entries.contains { !existing.contains($0.name) || choices[$0.name] != .skip } }
-
-    /// Whether it touches what is there.
-    var changesExisting: Bool { existing.contains { choices[$0] != .skip } }
 
     /// Why the copies will not be like the originals.
     var note: String? {
@@ -62,6 +88,15 @@ struct BundleRestoreChoices {
         kind == .document
             ? L("Add keeps what is there: a document whose _id exists is not restored.")
             : L("Add writes over documents that have the same id and keeps the others.")
+    }
+
+    var replaceText: String {
+        let dropsFirst = entries.contains { existing.contains($0.name) && DataSourceBackupService.dropsFirst($0, kind: kind) }
+        if kind != .document {
+            return L("Replace drops the old collection before the new one is filled. If the restore is cut off then, the old data is gone.")
+        }
+        return L("Replace fills a new collection first and then puts it in the place of the old one. If that fails, the old one stays.")
+            + (dropsFirst ? " " + L("A view or a time series is dropped first; if the restore is cut off then, its data is gone.") : "")
     }
 }
 
@@ -88,12 +123,15 @@ struct BundleRestoreView: View {
             .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
             .clipShape(RoundedRectangle(cornerRadius: 6))
             if !bundle.existing.isEmpty {
-                caption(bundle.addText + " " + L("Replace drops the collection with everything in it and creates it again."))
+                caption(bundle.addText + " " + bundle.replaceText)
+            }
+            if !bundle.restoresAny, !bundle.entries.isEmpty {
+                caption(L("Every collection is skipped, so there is nothing to restore."))
             }
             if let note = bundle.note { caption(note) }
             if !bundle.missing.isEmpty {
                 caption(L("Not in this backup: \(bundle.missing.count)"))
-                ForEach(bundle.missing.prefix(3), id: \.self) { caption($0.name + ": " + $0.reason) }
+                ForEach(bundle.missing.map(\.item).prefix(3), id: \.self) { caption($0.name + ": " + $0.reason) }
             }
         }
     }
@@ -101,14 +139,22 @@ struct BundleRestoreView: View {
     private func row(_ entry: DataSourceBackupService.Entry) -> some View {
         HStack {
             Text(verbatim: entry.name).lineLimit(1).truncationMode(.middle).help(entry.name)
+            if let lacks = bundle.lacks(entry) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(lacks).accessibilityLabel(lacks)
+            }
             Spacer()
             if let documents = entry.documents {
                 Text(L("\(documents) document(s)")).font(.caption).foregroundStyle(.secondary)
             }
             Group {
                 if bundle.existing.contains(entry.name) {
-                    picker(entry.name, selection: Binding(get: { bundle.choices[entry.name] }, set: { bundle.choices[entry.name] = $0 }))
-                        .labelsHidden()
+                    let problem = bundle.replaceProblem(of: entry)
+                    picker(
+                        entry.name, choices: problem == nil ? DataSourceBackupService.Existing.allCases : [.skip, .add],
+                        selection: Binding(get: { bundle.choices[entry.name] }, set: { bundle.choices[entry.name] = $0 })
+                    )
+                    .labelsHidden()
+                    .help(problem.map { L("It cannot be replaced. \($0)") } ?? "")
                 } else {
                     Text(L("New")).font(.caption).foregroundStyle(.secondary)
                 }
@@ -119,11 +165,14 @@ struct BundleRestoreView: View {
         .frame(height: 26)
     }
 
-    private func picker(_ label: String, selection: Binding<DataSourceBackupService.Existing?>) -> some View {
+    private func picker(
+        _ label: String, choices: [DataSourceBackupService.Existing] = DataSourceBackupService.Existing.allCases,
+        selection: Binding<DataSourceBackupService.Existing?>
+    ) -> some View {
         Picker(label, selection: selection) {
             // Shown only while the collections differ.
             if selection.wrappedValue == nil { Text(L("Mixed")).tag(DataSourceBackupService.Existing?.none) }
-            ForEach(DataSourceBackupService.Existing.allCases, id: \.self) { choice in
+            ForEach(choices, id: \.self) { choice in
                 Text(Self.text(choice)).tag(Optional(choice))
             }
         }

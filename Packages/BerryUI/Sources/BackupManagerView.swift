@@ -21,7 +21,9 @@ struct BackupManagerView: View {
     /// The backup that Delete asks about.
     @State private var deletion: BackupFile?
     @State private var check: Task<Void, Never>?
-    @State private var findings: [BackupFile.ID: BackupCheck.Finding] = [:]
+    /// By the file with its date and size: another one of that name was not
+    /// checked.
+    @State private var findings: [BackupFile: BackupCheck.Finding] = [:]
 
     /// Off for a view that shows the files it finds in the model.
     private let refreshes: Bool
@@ -176,7 +178,7 @@ struct BackupManagerView: View {
             }
             if let selectedFile {
                 Divider()
-                BackupDetailsView(file: selectedFile, finding: findings[selectedFile.id])
+                BackupDetailsView(file: selectedFile, finding: findings[selectedFile])
             }
         }
     }
@@ -186,7 +188,7 @@ struct BackupManagerView: View {
     }
 
     private func stateCell(_ file: BackupFile) -> some View {
-        let isDamaged = file.details.state == .cutOff || findings[file.id] == .damaged
+        let isDamaged = file.details.state == .cutOff || findings[file] == .damaged
         return HStack(spacing: 4) {
             if isDamaged {
                 Image(systemName: "xmark.octagon").foregroundStyle(.red)
@@ -234,7 +236,7 @@ struct BackupManagerView: View {
     /// Reads the backup from its start to its end. No connection is needed.
     private func startCheck(of file: BackupFile) {
         status = nil
-        findings[file.id] = nil
+        findings[file] = nil
         progress.reset()
         progress.label = file.name
         let progress = progress, name = file.name
@@ -248,7 +250,7 @@ struct BackupManagerView: View {
                 } else {
                     try await BackupCheck.run(file.url, progress: onProgress).finding
                 }
-                findings[file.id] = finding
+                findings[file] = finding
                 status = checkText(finding)
             } catch is CancellationError {
                 status = L("The check was stopped.")

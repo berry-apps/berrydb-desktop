@@ -41,12 +41,13 @@ public enum BackupService {
     /// How a backup of the database of `session` would read it. Opens a
     /// connection as the backup does and closes it again.
     public static func reading(of session: Session) async throws -> BackupReading {
-        let own = try await BackupConnection.open(for: session)
+        let own = try await BackupConnection.open(for: session, locksTables: false)
         await BackupConnection.end(own.session).value
         return own.reading
     }
 
     /// Writes a backup as `backupSQL` does, on the connection `way` names.
+    /// See `PartialFile.write` for `makingRoom`.
     @discardableResult
     public static func backUp(
         _ session: Session,
@@ -54,19 +55,22 @@ public enum BackupService {
         options: SQLBackupOptions = .init(),
         way: Way = .ownConnection(promised: nil),
         to url: URL,
+        makingRoom: (@Sendable (URL) throws -> Void)? = nil,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> BackupResult {
         guard case .ownConnection(let promised) = way else {
             guard await !session.hasOpenTransaction() else { throw OpenTransactionRefusal.openedElsewhere }
             return try await backupSQL(
-                session: session, objects: objects, options: options, to: url, refusesOpenTransaction: true, progress: progress
+                session: session, objects: objects, options: options, to: url, makingRoom: makingRoom,
+                refusesOpenTransaction: true, progress: progress
             )
         }
-        let own = try await BackupConnection.open(for: session)
+        let own = try await BackupConnection.open(for: session, objects: objects)
         do {
             if let promised, promised.oneByOne == nil, own.reading.oneByOne != nil { throw BackupConnectionError.changed(own.reading) }
             let result = try await backupSQL(
-                session: own.session, objects: objects, options: options, to: url, reading: own.reading, progress: progress
+                session: own.session, objects: objects, options: options, to: url, makingRoom: makingRoom, reading: own.reading,
+                progress: progress
             )
             await BackupConnection.end(own.session).value
             return result
@@ -90,6 +94,7 @@ public enum BackupService {
         objects: [SchemaObject]? = nil,
         options: SQLBackupOptions = .init(),
         to url: URL,
+        makingRoom: (@Sendable (URL) throws -> Void)? = nil,
         reading: BackupReading = BackupReading(oneByOne: .openConnection),
         refusesOpenTransaction: Bool = false,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
@@ -108,7 +113,7 @@ public enum BackupService {
         // A connection that moved to another database is refused here.
         let version = try await serverVersion(of: session.requiring(database: database))
 
-        return try await PartialFile.write(to: url) { partial in
+        return try await PartialFile.write(to: url, makingRoom: makingRoom) { partial in
             FileManager.default.createFile(atPath: partial.path, contents: nil)
             let handle = try FileHandle(forWritingTo: partial)
             defer { try? handle.close() }

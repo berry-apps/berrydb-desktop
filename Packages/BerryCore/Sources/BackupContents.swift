@@ -87,7 +87,8 @@ struct BackupFileEnd {
         var end = try file.readToEnd() ?? Data()
         // The checksum and the length of the last gzip member.
         if isCompressed { end = Data(end.dropLast(8)) }
-        let lines = String(decoding: end, as: UTF8.self).split(whereSeparator: \.isNewline)
+        // A name can hold the other characters that end a line for Unicode.
+        let lines = String(decoding: end, as: UTF8.self).split { $0 == "\n" || $0 == "\r\n" }
         isComplete = lines.last?.trimmingCharacters(in: .whitespaces) == BackupFileHeader.endLine
         guard isComplete, let line = lines.last(where: { $0.contains(Self.contentsStart) }),
               let start = line.range(of: Self.contentsStart) else { return }
@@ -188,9 +189,8 @@ public enum BackupCheck {
         guard last?.trimmingCharacters(in: .whitespaces) == BackupFileHeader.endLine else {
             return Result(finding: .damaged, byteCount: count)
         }
-        guard isRecorded else { return Result(finding: .notRecorded, byteCount: count) }
         guard let seal = held.range(of: Data(BackupFileEnd.checksumStart.utf8), options: .backwards) else {
-            return Result(finding: .damaged, byteCount: count)
+            return Result(finding: isRecorded ? .damaged : .notRecorded, byteCount: count)
         }
         hash.update(data: held[..<seal.lowerBound])
         bytes += seal.lowerBound
@@ -205,7 +205,8 @@ public enum BackupCheck {
     @discardableResult
     public static func beforeRestore(_ url: URL, progress: @Sendable (Double) -> Void = { _ in }) async throws -> Int {
         let file = try ScriptFile(url)
-        guard try file.isCompressed || BackupFileHeader.recordsChecksum(file) else {
+        // The first line can be the damaged one.
+        guard try file.isCompressed || BackupFileHeader.recordsChecksum(file) || BackupFileEnd(of: url).contents != nil else {
             return try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         }
         let result = try await run(url, progress: progress)

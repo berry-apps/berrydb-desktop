@@ -114,15 +114,14 @@ enum DataSourceWriteGate {
 
     /// One approval for a backup bundle restored document by document,
     /// whose writes are not known when it is approved, and which drops the
-    /// collections `replaced` first. The caller calls `finish()` on it once
+    /// collections `replaced`. The caller calls `finish()` on it once
     /// the restore ends.
     static func authorizeBundle(
-        named name: String, documents: Int?, replacing replaced: [String], on session: DataSourceSession,
-        presenter: (any WritePrompter)?
+        named name: String, documents: Int?, replacing replaced: [String], dropsFirst: Bool = false,
+        on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> BundleAuthorization? {
-        let request = WriteRequest.sqlStream(
-            name: name, byteCount: nil, estimate: .bundle(documents: documents, replacing: replaced), target: target(for: session)
-        )
+        let estimate = WriteEstimate.bundle(documents: documents, replacing: replaced, dropsFirst: dropsFirst)
+        let request = WriteRequest.sqlStream(name: name, byteCount: nil, estimate: estimate, target: target(for: session))
         let policy = Self.policy(for: session)
         guard let bundle = await ProtectionGate.authorize(request, policy: policy, presenter: presenter) else { return nil }
         // Off production nothing was asked for the bundle, though its approval
@@ -159,13 +158,23 @@ enum DataSourceWriteGate {
         _ = try await session.connection.write(change)
     }
 
-    /// Drops a collection that the bundle replaces.
+    /// Drops a collection that the bundle replaces, or an unfinished one that
+    /// the restore made.
     static func dropForBundle(
-        _ collection: String, on session: DataSourceSession, authorization: BundleAuthorization
+        _ collection: String, isReplaced: Bool, on session: DataSourceSession, authorization: BundleAuthorization
     ) async throws {
-        try await write(
-            .dropCollection(collection: collection), on: session, authorization: authorization.drops ?? authorization.bundle
-        )
+        let approval = isReplaced ? authorization.drops ?? authorization.bundle : authorization.bundle
+        try await write(.dropCollection(collection: collection), on: session, authorization: approval)
+    }
+
+    /// Drops a collection that the bundle replaces and gives its name to
+    /// `other`.
+    static func replaceForBundle(
+        _ collection: String, with other: String, on session: DataSourceSession, authorization: BundleAuthorization
+    ) async throws {
+        let drop = operations(for: .dropCollection(collection: collection), kind: session.kind)
+        try spend(authorization.drops ?? authorization.bundle, on: drop, session: session)
+        try await session.connection.replace(collection, with: other)
     }
 
     /// Creates a collection of a bundle, or adds to it what waits for the

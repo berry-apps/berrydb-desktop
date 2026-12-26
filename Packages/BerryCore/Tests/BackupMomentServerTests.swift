@@ -11,7 +11,7 @@ import Testing
 struct BackupMomentServerTests {
     @Test(arguments: TestServer.postgresFamily)
     func postgres(server: TestServer) async throws {
-        try await BackupMoment.check(.postgres, server)
+        try await BackupMoment.check(.postgres, server, expected: BackupReading(holdsTables: true))
     }
 
     @Test(arguments: TestServer.mysqlFamily)
@@ -20,6 +20,38 @@ struct BackupMomentServerTests {
             .mysql, server, extra: ["CREATE TABLE notes (id int PRIMARY KEY) ENGINE=MyISAM"],
             expected: BackupReading(withoutTransactions: ["notes"])
         )
+    }
+
+    @Test(arguments: TestServer.postgresFamily, ["TRUNCATE TABLE a_lines", "ALTER TABLE a_lines ALTER COLUMN order_id TYPE bigint"])
+    func aTableEmptiedMeanwhileInPostgres(server: TestServer, change: String) async throws {
+        try await BackupMoment.emptyATable(.postgres, server, patience: "SET lock_timeout = '500ms'", change: change)
+    }
+
+    @Test(arguments: TestServer.mysqlFamily, ["TRUNCATE TABLE a_lines", "ALTER TABLE a_lines FORCE"])
+    func aTableEmptiedMeanwhileInMySQL(server: TestServer, change: String) async throws {
+        try await BackupMoment.emptyATable(.mysql, server, patience: "SET SESSION lock_wait_timeout = 1", change: change)
+    }
+
+    /// Another session changes a table. The backup says so and does not wait
+    /// for hours; one without that table goes on.
+    @Test(arguments: TestServer.postgresFamily)
+    func aLockedTableIsNamedAsTheReason(server: TestServer) async throws {
+        try await BackupRoundTrip.run(.postgres, server, setup: BackupMoment.shop, copy: { source, _ in
+            let manager = ConnectionManager()
+            let other = try await manager.open(source.config)
+            for sql in ["BEGIN", "LOCK TABLE a_lines IN ACCESS EXCLUSIVE MODE"] { _ = try await BackupRoundTrip.rows(sql, on: other) }
+            do {
+                let own = try await BackupConnection.open(for: source, lockWait: "200ms")
+                await BackupConnection.end(own.session).value
+                Issue.record("opened")
+            } catch BackupConnectionError.tableLocked {}
+            let orders = SchemaObject(kind: .table, name: "orders", database: "public")
+            let own = try await BackupConnection.open(for: source, objects: [orders], lockWait: "200ms")
+            #expect(own.reading == BackupReading(holdsTables: true))
+            await BackupConnection.end(own.session).value
+            await manager.close(other.id)
+            return ""
+        }) { _ in }
     }
 
     /// The server ends the connection of the backup.
@@ -52,6 +84,14 @@ struct SQLServerBackupMomentTests {
         try await BackupMoment.check(.sqlserver, server, extra: ["ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON"])
     }
 
+    @Test(arguments: TestServer.sqlServerFamily, ["TRUNCATE TABLE a_lines", "ALTER TABLE a_lines REBUILD"])
+    func aTableEmptiedMeanwhile(server: TestServer, change: String) async throws {
+        try await BackupMoment.emptyATable(
+            .sqlserver, server, patience: "SET LOCK_TIMEOUT 500", change: change,
+            extra: ["ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON"]
+        )
+    }
+
     /// The setting stays as it is, and a snapshot that was promised is not
     /// replaced by less.
     @Test(arguments: TestServer.sqlServerFamily)
@@ -82,6 +122,39 @@ private enum BackupMoment {
         "CREATE TABLE a_lines (id int NOT NULL PRIMARY KEY, order_id int NOT NULL, FOREIGN KEY (order_id) REFERENCES orders (id))",
         "INSERT INTO orders VALUES (1, 'first')", "INSERT INTO a_lines VALUES (1, 1)",
     ]
+
+    /// Another client empties or rewrites a table once the backup has
+    /// started, which is not undone for an older snapshot. PostgreSQL would read an empty
+    /// table, so there the backup keeps the other client waiting. MySQL,
+    /// MariaDB and SQL Server refuse the read, and the backup fails.
+    static func emptyATable(_ driver: DriverID, _ server: TestServer, patience: String, change: String, extra: [String] = []) async throws {
+        try await BackupRoundTrip.run(driver, server, setup: extra + shop, copy: { source, empty in
+            let own = try await BackupConnection.open(for: source)
+            let manager = ConnectionManager()
+            let other = try await manager.open(source.config)
+            _ = try await BackupRoundTrip.rows(patience, on: other)
+            let isEmptied: Bool
+            do {
+                _ = try await BackupRoundTrip.rows(change, on: other)
+                isEmptied = true
+            } catch { isEmptied = false }
+            await manager.close(other.id)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-moment-\(UUID().uuidString).sql")
+            defer { try? FileManager.default.removeItem(at: file) }
+            #expect(isEmptied == (driver != .postgres))
+            do {
+                try await BackupService.backupSQL(session: own.session, to: file, reading: own.reading)
+                if isEmptied { Issue.record("The backup goes on without the rows") }
+            } catch DriverError.queryFailed(_, let code, _) where isEmptied {
+                #expect([1412, 3961].contains(code))
+            }
+            await BackupConnection.end(own.session).value
+            if isEmptied { return "" }
+            #expect(try await SQLScriptRunner.run(file, on: empty, options: .restore(on: empty)).isComplete)
+            #expect(try await BackupRoundTrip.rows("SELECT order_id FROM a_lines", on: empty) == [[.int(1)]])
+            return ""
+        }) { _ in }
+    }
 
     static func check(
         _ driver: DriverID, _ server: TestServer, extra: [String] = [], expected: BackupReading = BackupReading()

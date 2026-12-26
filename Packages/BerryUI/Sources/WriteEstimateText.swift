@@ -33,11 +33,17 @@ enum WriteEstimateText {
         case .rowImport(let rows)?:
             lines.append(String(localized: "\(rows.rowCount) row(s) into table “\(rows.table)”", bundle: bundle))
             lines.append(contents(of: rows.tableContents, bundle: bundle))
-        case .bundle(let documents, let replaced)?:
+        case .bundle(let documents, let replaced, let dropsFirst)?:
             if let documents { lines.append(String(localized: "\(documents) document(s)", bundle: bundle)) }
             if !replaced.isEmpty {
                 let names = replaced.prefix(10).joined(separator: ", ") + (replaced.count > 10 ? ", …" : "")
-                lines.append(String(localized: "Drops \(replaced.count) collection(s) first: \(names)", bundle: bundle))
+                lines.append(String(localized: "Drops \(replaced.count) collection(s): \(names)", bundle: bundle))
+                if dropsFirst {
+                    lines.append(String(
+                        localized: "They are dropped before the new ones are filled. If the restore is cut off then, their data is gone.",
+                        bundle: bundle
+                    ))
+                }
             }
         case nil:
             // Only a client tool run always has something to say here: a

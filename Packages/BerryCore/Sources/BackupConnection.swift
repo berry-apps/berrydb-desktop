@@ -24,11 +24,17 @@ public struct BackupReading: Sendable, Equatable {
     public var withoutTransactions: [String] = []
     /// Other programs cannot write to the database file until the backup ends.
     public var blocksWriters = false
+    /// Other programs cannot empty, change or drop a table of the backup until
+    /// it ends.
+    public var holdsTables = false
 
-    public init(oneByOne: OneByOne? = nil, withoutTransactions: [String] = [], blocksWriters: Bool = false) {
+    public init(
+        oneByOne: OneByOne? = nil, withoutTransactions: [String] = [], blocksWriters: Bool = false, holdsTables: Bool = false
+    ) {
         self.oneByOne = oneByOne
         self.withoutTransactions = withoutTransactions
         self.blocksWriters = blocksWriters
+        self.holdsTables = holdsTables
     }
 
     var consistency: BackupFileHeader.Consistency { oneByOne == nil ? .snapshot : .none }
@@ -45,6 +51,8 @@ public enum BackupConnectionError: Error, Sendable {
     /// All tables from the same moment were promised, which the server no
     /// longer gives, for this reason.
     case changed(BackupReading)
+    /// Another session holds a lock on a table, as while it changes it.
+    case tableLocked
 }
 
 /// A second connection to the database of a session, for one backup. Its
@@ -58,8 +66,12 @@ struct BackupConnection: Sendable {
     let session: Session
     private(set) var reading: BackupReading
 
+    /// `objects` are what the backup reads, nil for the whole database, and
+    /// `locksTables` is off where nothing is read. `lockWait` is how long it
+    /// waits for a table that another session has locked.
     static func open(
-        for user: Session, driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)? = DriverRegistry.driverType,
+        for user: Session, objects: [SchemaObject]? = nil, locksTables: Bool = true, lockWait: String = "30s",
+        driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)? = DriverRegistry.driverType,
         ownSessions: OwnServerSessions = .shared
     ) async throws -> BackupConnection {
         let config = user.effectiveConfig
@@ -91,7 +103,11 @@ struct BackupConnection: Sendable {
                 if !isThere { try await connection.setDatabase(database) }
             }
             try Task.checkCancellation()
-            return BackupConnection(session: own.requiring(database: database), reading: try await startReading(on: connection, driver: config.driver))
+            let reading = try await startReading(
+                of: objects?.filter { $0.kind == .table }, on: connection, driver: config.driver,
+                lockWait: locksTables ? lockWait : nil
+            )
+            return BackupConnection(session: own.requiring(database: database), reading: reading)
         } catch {
             end(own)
             throw error
@@ -116,7 +132,9 @@ struct BackupConnection: Sendable {
 
     /// Sets up a transaction in which every read sees one moment, where the
     /// engine and the settings of the server give one.
-    private static func startReading(on connection: any DriverConnection, driver: DriverID) async throws -> BackupReading {
+    private static func startReading(
+        of tables: [SchemaObject]?, on connection: any DriverConnection, driver: DriverID, lockWait: String?
+    ) async throws -> BackupReading {
         var reading = BackupReading()
         let begin: [String]
         switch driver {
@@ -125,10 +143,21 @@ struct BackupConnection: Sendable {
             // The first query takes the snapshot. It also lifts the time
             // limits of this transaction alone, as pg_dump does for its
             // session; a name the server does not know has no row.
-            begin = ["BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY", """
-                SELECT pg_catalog.set_config(name, '0', true) FROM pg_catalog.pg_settings
-                WHERE name IN ('statement_timeout', 'idle_in_transaction_session_timeout', 'transaction_timeout')
-                """]
+            //
+            // Before that the tables are locked, as pg_dump locks them: one
+            // that is emptied or rewritten later looks empty to the snapshot
+            // (https://www.postgresql.org/docs/current/mvcc-caveats.html).
+            // The lock lets others read and write.
+            reading.holdsTables = true
+            let locked = lockWait == nil ? [] : try await readableTables(on: connection, among: tables)
+            begin = ["BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY"]
+                + (locked.isEmpty ? [] : [
+                    "SET LOCAL lock_timeout = '\(lockWait ?? "0")'", "LOCK TABLE \(locked.joined(separator: ", ")) IN ACCESS SHARE MODE",
+                ])
+                + ["""
+                    SELECT pg_catalog.set_config(name, '0', true) FROM pg_catalog.pg_settings
+                    WHERE name IN ('statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout', 'transaction_timeout')
+                    """]
         case .mysql:
             // The snapshot needs this isolation level, or the server passes
             // over it with a warning
@@ -185,11 +214,34 @@ struct BackupConnection: Sendable {
             // A pooler that hands out the server for one statement at a time
             // refuses a transaction. A SQLite file that is locked refuses
             // every read, so there it is an error.
-            guard case .queryFailed(let message, _, _) = error, driver != .sqlite else { throw error }
+            guard case .queryFailed(let message, _, let fields) = error, driver != .sqlite else { throw error }
+            try Task.checkCancellation()
+            if fields?.isStop == true { throw BackupConnectionError.tableLocked }
             _ = try? await rows("ROLLBACK", on: connection)
             return BackupReading(oneByOne: .refused(message))
         }
         return reading
+    }
+
+    /// The tables of a PostgreSQL database that this user may read, as a
+    /// statement names them; those of `tables` only where it is not nil.
+    private static func readableTables(
+        on connection: any DriverConnection, among tables: [SchemaObject]?
+    ) async throws -> [String] {
+        let found = try await rows(
+            """
+            SELECT n.nspname::text, c.relname::text, pg_catalog.format('%I.%I', n.nspname, c.relname)
+            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p') AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+              AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
+            ORDER BY c.oid
+            """, on: connection
+        )
+        let wanted = tables.map { Set($0.map { [$0.database ?? "public", $0.name] }) }
+        return found.compactMap { row in
+            guard let schema = row.text(0), let name = row.text(1), wanted?.contains([schema, name]) != false else { return nil }
+            return row.text(2)
+        }
     }
 
     private static func rows(_ sql: String, on connection: any DriverConnection) async throws -> [[BerryValue]] {
