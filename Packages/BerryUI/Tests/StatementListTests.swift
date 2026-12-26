@@ -99,6 +99,15 @@ struct StatementListTests {
         #expect(record.asked.count == 1)
     }
 
+    @Test func anEmptyListSaysWhetherStatementsAreHidden() {
+        let none = StatementListText.empty(hidden: 0, source: "Query Store")
+        let one = StatementListText.empty(hidden: 1, source: "Query Store")
+        #expect(none.title != one.title && none.detail == "Query Store")
+        #expect(one.detail == StatementListText.hidden(1))
+        #expect(StatementListText.hidden(1) == L("1 system statement hidden"))
+        #expect(StatementListText.hidden(2) == L("\(2) system statements hidden"))
+    }
+
     /// The first ones by another column can be ones that were not read.
     @Test func anotherOrderAndMoreStatementsComeFromTheServer() async {
         let record = Record()

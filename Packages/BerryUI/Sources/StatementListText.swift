@@ -108,7 +108,17 @@ enum StatementListText {
         let first = listing.available > read
             ? L("First \(read) of \(listing.available) statements, sorted by \(title(of: listing.request.order))")
             : (read == 1 ? L("1 statement") : L("\(read) statements"))
-        return hidden == 0 ? first : first + " · " + L("\(hidden) system statements hidden")
+        return hidden == 0 ? first : first + " · " + Self.hidden(hidden)
+    }
+
+    static func hidden(_ count: Int, _ text: Lookup = { L($0) }) -> String {
+        count == 1 ? text("1 system statement hidden") : text("\(count) system statements hidden")
+    }
+
+    /// Why the list is empty although the server answered with one.
+    static func empty(hidden: Int, source: String, _ text: Lookup = { L($0) }) -> (title: String, detail: String) {
+        hidden == 0
+            ? (text("No statements recorded yet"), source) : (text("Only system statements so far"), Self.hidden(hidden, text))
     }
 
     static func since(_ date: Date) -> String {

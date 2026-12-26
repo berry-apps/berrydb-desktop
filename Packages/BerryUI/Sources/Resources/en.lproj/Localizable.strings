@@ -2990,6 +2990,7 @@
 "1 statement" = "1 statement";
 "%lld statements" = "%lld statements";
 "%lld system statements hidden" = "%lld system statements hidden";
+"1 system statement hidden" = "1 system statement hidden";
 "Counted since %@" = "Counted since %@";
 "Search the statements read" = "Search the statements read";
 "Hide System Statements" = "Hide System Statements";
@@ -3001,6 +3002,8 @@
 "No statement matches" = "No statement matches";
 "Only the %lld statements read so far are searched." = "Only the %lld statements read so far are searched.";
 "No statements recorded yet" = "No statements recorded yet";
+"Only system statements so far" = "Only system statements so far";
+"Show Them" = "Show Them";
 "Could not read the statements" = "Could not read the statements";
 "BerryDB changes nothing on the server." = "BerryDB changes nothing on the server.";
 "Documentation of %@" = "Documentation of %@";

@@ -155,10 +155,14 @@ struct StatementListView: View {
                     description: Text(L("Only the \(listing.statements.count) statements read so far are searched."))
                 )
             } else {
-                ContentUnavailableView(
-                    L("No statements recorded yet"), systemImage: "stopwatch",
-                    description: Text(model.hiddenCount > 0 ? L("\(model.hiddenCount) system statements hidden") : source)
-                )
+                let words = StatementListText.empty(hidden: model.hiddenCount, source: source)
+                ContentUnavailableView {
+                    Label(words.title, systemImage: "stopwatch")
+                } description: {
+                    Text(words.detail)
+                } actions: {
+                    if model.hiddenCount > 0 { Button(L("Show Them")) { model.hidesSystem = false } }
+                }
             }
         } else if case .failed(let message) = model.state {
             ContentUnavailableView {

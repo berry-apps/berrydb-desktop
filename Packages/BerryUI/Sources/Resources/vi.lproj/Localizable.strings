@@ -2990,6 +2990,7 @@
 "1 statement" = "1 câu lệnh";
 "%lld statements" = "%lld câu lệnh";
 "%lld system statements hidden" = "đã ẩn %lld câu lệnh hệ thống";
+"1 system statement hidden" = "đã ẩn 1 câu lệnh hệ thống";
 "Counted since %@" = "Tính từ %@";
 "Search the statements read" = "Tìm trong các câu lệnh đã đọc";
 "Hide System Statements" = "Ẩn câu lệnh hệ thống";
@@ -3001,6 +3002,8 @@
 "No statement matches" = "Không có câu lệnh nào khớp";
 "Only the %lld statements read so far are searched." = "Chỉ tìm trong %lld câu lệnh đã đọc.";
 "No statements recorded yet" = "Chưa có câu lệnh nào được ghi lại";
+"Only system statements so far" = "Hiện chỉ có câu lệnh hệ thống";
+"Show Them" = "Hiện các câu lệnh này";
 "Could not read the statements" = "Không đọc được các câu lệnh";
 "BerryDB changes nothing on the server." = "BerryDB không thay đổi gì trên máy chủ.";
 "Documentation of %@" = "Tài liệu về %@";
