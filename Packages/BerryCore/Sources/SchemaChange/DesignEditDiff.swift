@@ -213,10 +213,12 @@ private struct Comparison {
         let primaryKey = constraints.primaryKey()
         let checks = constraints.checks()
         blocked += primaryKey.blocked + checks.blocked
-        rebuild?.changePrimaryKey(to: edited)
-        let copied = rebuild?.finish(renamed: renamedTable) ?? (rebuilt: [], altered: [])
-        blocked += rebuild?.blocked ?? []
-        converted.formUnion(rebuild?.converted ?? [])
+        var copy = rebuild
+        copy?.changePrimaryKey(to: edited)
+        let copied = copy?.finish(renamed: renamedTable) ?? (rebuilt: [], altered: [])
+        rebuild = copy
+        blocked += copy?.blocked ?? []
+        converted.formUnion(copy?.converted ?? [])
         // MySQL drops and adds the primary key in one statement, or the table
         // would be without one when the server refuses the new one.
         let isOneStatement = driver == .mysql && !primaryKey.added.isEmpty
