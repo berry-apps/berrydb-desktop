@@ -478,7 +478,7 @@ struct ResultChartTests {
     }
 
     @Test func daysAndClassesKeepTheirMiddle() throws {
-        let days = try bars((1 ... 12).map { String(format: "2024-%02d-01", $0) })
+        let days = try bars((1 ... 12).map { String(format: "2024-03-%02d", $0) })
         #expect(days.scale == .date)
         let underDays = ResultChartText.axisNames(of: days, kind: .bar, letters: 80)
         #expect(underDays.length == 10)
