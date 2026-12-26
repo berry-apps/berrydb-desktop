@@ -308,8 +308,6 @@ struct EditorRoutineTests {
     /// Explain and the assistant take the statement at the caret.
     @Test func theCaretInABodyMeansTheWholeRoutine() throws {
         let trigger = "CREATE TRIGGER t AFTER INSERT ON a BEGIN DELETE FROM b; DELETE FROM c; END"
-        let connection = RecordedConnection(matching: .contains)
-        let session = Self.session(.sqlite, on: connection)
         let document = EditorDocument(title: "Script", text: "SELECT 1;\n\(trigger);\nSELECT 2")
         document.cursorLocation = (document.text as NSString).range(of: "FROM c").location
         #expect(try document.statements(for: .current(selection: nil), driver: .sqlite) == [trigger])

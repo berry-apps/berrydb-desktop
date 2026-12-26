@@ -499,7 +499,7 @@ public struct WorkspaceView: View {
                 case nil: viewModel.newEditorTab(text: sql, title: title)
                 }
             }
-            aiController.useFix = { [weak viewModel] in viewModel?.use($0) }
+            aiController.useFix = { viewModel.use($0) }
             viewModel.assistant = aiController
             viewModel.showAssistant = { showAIPanel = true }
             viewModel.showDetachedTab = { openWindow(id: "detached-tab", value: $0) }

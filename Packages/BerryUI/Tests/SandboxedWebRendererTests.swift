@@ -238,7 +238,8 @@ struct SandboxedWebRendererTests {
         let page = try Page(Self.probePage)
         let renderer = renderer(page, timeout: .seconds(2))
         _ = try await evaluate("return 'loaded'", in: renderer)
-        weak var stuck = renderer.webView
+        weak var stuck: WKWebView?
+        stuck = renderer.webView
 
         let looping = Task { try await evaluate("while (true) {} return 'never'", in: renderer) }
         let next = Task { try await evaluate("return 'next'", in: renderer) }

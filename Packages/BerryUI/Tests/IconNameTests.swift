@@ -46,14 +46,16 @@ struct IconNameTests {
         in view: some View, size: CGSize = CGSize(width: 400, height: 100), until isDone: ([Element]) -> Bool = { !$0.isEmpty }
     ) async throws -> [Element] {
         let isAsking = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        NSApplication.shared.accessibilitySetValue(true, forAttribute: isAsking)
+        // The protocol that replaced this method has no way to set it.
+        let setValue = NSSelectorFromString("accessibilitySetValue:forAttribute:")
+        NSApplication.shared.perform(setValue, with: true, with: isAsking)
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer {
             window.contentView = nil
-            NSApplication.shared.accessibilitySetValue(false, forAttribute: isAsking)
+            NSApplication.shared.perform(setValue, with: false, with: isAsking)
         }
         var elements: [Element] = []
         for _ in 0..<2_000 {

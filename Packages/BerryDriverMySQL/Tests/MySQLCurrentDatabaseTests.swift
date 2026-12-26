@@ -56,7 +56,7 @@ struct MySQLCurrentDatabaseTests {
         } catch {
             failure = error
         }
-        for name in [first, second] { try? await run("DROP DATABASE IF EXISTS \(name)", on: setup) }
+        for name in [first, second] { _ = try? await run("DROP DATABASE IF EXISTS \(name)", on: setup) }
         await setup.close()
         if let failure { throw failure }
     }

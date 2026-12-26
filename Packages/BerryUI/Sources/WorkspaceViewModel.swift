@@ -2381,7 +2381,7 @@ public final class WorkspaceViewModel {
     private func beginSchemaCheck(for session: Session) async {
         schemaCheck = nil
         schemaBaseline = nil
-        guard intelligenceEntitled, let profileID = session.profileID, store != nil, harvestCoordinator != nil else { return }
+        guard intelligenceEntitled, session.profileID != nil, store != nil, harvestCoordinator != nil else { return }
         await reloadSchemaStatus()
         if session.isProduction {
             schemaCheck = .notChecked(.production)

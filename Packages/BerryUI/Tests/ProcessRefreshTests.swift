@@ -36,7 +36,7 @@ private final class Watched {
 
     func model(interval: RefreshInterval = .fiveSeconds, activity: ActivitySQL? = PostgresDialect().activity) -> ProcessListModel {
         ProcessListModel(
-            activity: activity, interval: interval, load: { try await self.read(following: $0) },
+            activity: activity, interval: interval, load: { try self.read(following: $0) },
             send: { _, _, _ in
                 self.sent += 1
                 await self.onAsk()

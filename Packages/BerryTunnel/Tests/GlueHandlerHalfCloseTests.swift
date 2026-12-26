@@ -117,7 +117,7 @@ private struct GluedPair {
 
     /// Bytes arriving on `channel`.
     static func receive(_ text: String, on channel: EmbeddedChannel) {
-        channel.pipeline.fireChannelRead(NIOAny(ByteBuffer(string: text)))
+        channel.pipeline.fireChannelRead(ByteBuffer(string: text))
         channel.pipeline.fireChannelReadComplete()
     }
 

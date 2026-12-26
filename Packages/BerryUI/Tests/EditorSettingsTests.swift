@@ -188,9 +188,10 @@ struct EditorSettingsTests {
 
     @Test func theErrorFollowsTheFont() throws {
         let host = EditorHost("SELECT nmae", settings: settings)
-        host.editor.errorMark = try #require(ErrorMark(
+        let mark: ErrorMark = try #require(ErrorMark(
             .init(sql: host.text, range: NSRange(location: 0, length: 11)), place: NSRange(location: 7, length: 4), among: [], in: host.text, driver: .sqlite
         ))
+        host.editor.errorMark = mark
         host.layOut()
         let before = try #require(host.textView.errorUnderlines.first)
         settings.style.size = 26

@@ -240,9 +240,10 @@ struct PlanComparisonViewTests {
         for second in [0.0, 60] {
             var sent = plan(milliseconds: 20, at: second)
             sent.addedRowLimit = 500
+            let stored: String = try #require(sent.stored)
             try library.store?.saveQueryReplaySnapshot(QueryReplaySnapshotRecord(
                 profileID: #require(library.profileID), queryHash: QueryReplayRecord.hash(of: Self.sql), sql: Self.sql,
-                ts: #require(sent.takenAt), durationMS: 20, planKind: .actual, keptPlan: #require(sent.stored)
+                ts: #require(sent.takenAt), durationMS: 20, planKind: .actual, keptPlan: stored
             ))
         }
         let saves = library.saves(of: plan())
