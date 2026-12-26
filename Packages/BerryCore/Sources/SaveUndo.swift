@@ -54,6 +54,9 @@ extension LastSave {
 
         var changes = table
         changes.insertRules = now.rules
+        // The grid can have been read in another zone than the save, whose
+        // zone is compared here and in `UndoCheck`.
+        changes.timestampZones = []
         var undone: [Row] = [], positions: [Int] = [], leftOut: [Row] = []
         var freed: Set<ChangeSet.RowKey> = []
         for index in rows.indices.reversed() {
@@ -133,10 +136,8 @@ extension LastSave {
     /// hour that comes twice when summer time ends reads the same both times,
     /// and is written as one of them
     /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_unix-timestamp).
-    /// Clocks go back by one hour, by half of one in `Australia/Lord_Howe` and
-    /// by two in `Antarctica/Troll` (https://github.com/eggert/tz).
     private func findRepeatedHours(in rows: inout [Row], on session: Session) async throws {
-        guard session.config.driver == .mysql else { return }
+        guard let dialect = session.dialect as? any MomentLiteralWriting else { return }
         var moments: Set<BerryValue> = []
         for row in rows where row.obstacle == nil {
             for cell in row.cells {
@@ -149,11 +150,7 @@ extension LastSave {
         var repeated: Set<BerryValue> = []
         for start in stride(from: 0, to: asked.count, by: SavedRowReader.keysPerStatement) {
             let chunk = asked[start..<min(start + SavedRowReader.keysPerStatement, asked.count)]
-            let questions = chunk.map { moment -> String in
-                let time = "CAST(\(session.dialect.literal(moment)) AS DATETIME(6))"
-                let others = [-7200, -3600, -1800, 1800, 3600, 7200].map { "\(time) <=> FROM_UNIXTIME(UNIX_TIMESTAMP(\(time)) + \($0))" }
-                return others.joined(separator: " OR ")
-            }
+            let questions = chunk.map { dialect.countOfSameTime(as: dialect.literal($0)) }
             let answers = try await SavedRowReader.rows(of: "SELECT " + questions.joined(separator: ", "), on: session)
             for (moment, answer) in zip(chunk, answers.first?.values ?? []) where answer != .int(0) { repeated.insert(moment) }
         }

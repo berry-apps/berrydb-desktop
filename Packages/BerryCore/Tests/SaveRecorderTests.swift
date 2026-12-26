@@ -221,7 +221,8 @@ struct SaveRecorderTests {
     @Test(arguments: [false, true])
     func aTimestampIsPutBackOnlyInItsTimeZone(hasTimezone: Bool) async throws {
         let types = ["id": "int", "name": "text", "seen_at": hasTimezone ? "" : "timestamp(6)", "other": "timestamp"]
-        let table = ChangeSet(table: Self.table, pkColumns: ["id"], catalogTypes: types)
+        var table = ChangeSet(table: Self.table, pkColumns: ["id"], catalogTypes: types)
+        table.timestampZones = [""]
         let seen = BerryValue.timestamp(Date(timeIntervalSince1970: 1_710_072_000), hasTimezone: hasTimezone)
         let deletedCells: [LastSave.Cell] = [
             .init(column: "id", earlier: .int(1), saved: nil), .init(column: "seen_at", earlier: seen, saved: nil),
@@ -242,6 +243,8 @@ struct SaveRecorderTests {
         let undo = try await save.undo(on: same, facts: facts)
         #expect(undo.leftOut.isEmpty)
         #expect(undo.changes.count == 2)
+        // The rows of the grid were read before the zone of the save was set.
+        #expect(undo.changes.timestampZones.isEmpty)
         // The zone changed while the review was open.
         let error = await #expect(throws: RowConflictError.self) { _ = try await undo.apply(on: other, facts: facts) }
         #expect(error?.reason == .setupChanged)
