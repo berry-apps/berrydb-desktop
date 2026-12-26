@@ -702,10 +702,10 @@ final class GridEditStaging {
 
     /// Reads the rows of the last save again and opens the statements that
     /// give them their earlier values, with the rows that keep what they have.
-    /// `facts` are those of the table as it is now.
+    /// `facts` reads those of the table as it is now, here and at the Commit.
     @discardableResult
     func openUndo(
-        on session: Session, facts: Task<UndoFacts?, Never>? = nil, readAgain: @escaping ReadAgain,
+        on session: Session, facts: @escaping @MainActor () -> Task<UndoFacts?, Never>, readAgain: @escaping ReadAgain,
         onSaved: @escaping @MainActor () -> Void = {}, onEnded: @escaping @MainActor () -> Void = {}
     ) -> Task<Void, Never>? {
         guard canUndoSave, let lastSave else { return nil }
@@ -713,7 +713,7 @@ final class GridEditStaging {
         editError = nil
         let task = Task { [weak self] in
             let read: Result<SaveUndo, any Error>
-            let now = await facts?.value
+            let now = await facts().value
             do { read = .success(try await lastSave.undo(on: session, facts: now)) } catch { read = .failure(error) }
             guard let self else { return }
             undoPreparation = nil
@@ -721,7 +721,7 @@ final class GridEditStaging {
             guard review == nil, !isApplying, pendingCount == 0 else { return }
             switch read {
             case .success(let undo):
-                review = undoReview(undo, on: session, readAgain: readAgain, onSaved: onSaved, onEnded: onEnded)
+                review = undoReview(undo, on: session, facts: facts, readAgain: readAgain, onSaved: onSaved, onEnded: onEnded)
             case .failure(DriverError.cancelled): break
             case .failure(let error): applyError = writeFailureMessage(error)
             }
@@ -731,7 +731,7 @@ final class GridEditStaging {
     }
 
     private func undoReview(
-        _ undo: SaveUndo, on session: Session, readAgain: @escaping ReadAgain,
+        _ undo: SaveUndo, on session: Session, facts: @escaping @MainActor () -> Task<UndoFacts?, Never>, readAgain: @escaping ReadAgain,
         onSaved: @escaping @MainActor () -> Void, onEnded: @escaping @MainActor () -> Void
     ) -> ReviewChangesSheetModel {
         let edits = undo.changes
@@ -756,12 +756,12 @@ final class GridEditStaging {
             progress: { [weak self] in self?.applyProgress }
         ) { [weak self] authorization in
             defer { onEnded() }
-            return await self?.save(undo, on: session, authorization: authorization, readAgain: readAgain, onSaved: onSaved)
+            return await self?.save(undo, on: session, facts: facts, authorization: authorization, readAgain: readAgain, onSaved: onSaved)
         }
     }
 
     private func save(
-        _ undo: SaveUndo, on session: Session, authorization: WriteAuthorization,
+        _ undo: SaveUndo, on session: Session, facts: @MainActor () -> Task<UndoFacts?, Never>, authorization: WriteAuthorization,
         readAgain: ReadAgain, onSaved: @MainActor () -> Void
     ) async -> String? {
         guard !isApplying else { return nil }
@@ -769,7 +769,8 @@ final class GridEditStaging {
         startApplying(edits, on: session)
         defer { endApplying() }
         do {
-            try await undo.apply(on: session, authorization: authorization, onSaved: { [weak self] count in
+            let now = await facts().value
+            try await undo.apply(on: session, facts: now, authorization: authorization, onSaved: { [weak self] count in
                 await self?.recordSaved(count, of: edits.count)
             })
         } catch DriverError.cancelled {

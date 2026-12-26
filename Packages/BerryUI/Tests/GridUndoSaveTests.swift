@@ -165,6 +165,23 @@ struct GridUndoSaveTests {
         }
     }
 
+    /// It would run with the undo, and the review did not name it.
+    @Test func aTriggerMadeWhileTheReviewIsOpenUndoesNothing() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: fixture.session)
+            await undo(grid, on: fixture.session)
+            try await fixture.behindTheGrid("CREATE TRIGGER edited AFTER UPDATE ON t BEGIN DELETE FROM t WHERE id = 3; END")
+            await grid.staging.commitReview()
+            #expect(grid.staging.review?.error != nil)
+            #expect(try await fixture.behindTheGrid(Self.names) == [[.text("new")], [.text("two")], [.text("three")]])
+            grid.staging.review = nil
+            await undo(grid, on: fixture.session)
+            #expect(grid.staging.review?.warnings.contains { $0.contains("edited") } == true)
+        }
+    }
+
     @Test func aForeignKeyMadeSinceTheSaveCounts() async throws {
         try await SQLiteGridFixture.with(Self.setup) { fixture in
             let grid = try await fixture.openTable()
@@ -199,7 +216,7 @@ struct GridUndoSaveTests {
             grid.stageEdit(row: 0, column: 1, text: "new")
             await grid.save(on: fixture.session)
             let unknown: Task<UndoFacts?, Never> = Task { nil }
-            await grid.staging.openUndo(on: fixture.session, facts: unknown, readAgain: { _ in nil })?.value
+            await grid.staging.openUndo(on: fixture.session, facts: { unknown }, readAgain: { _ in nil })?.value
             let review = try #require(grid.staging.review)
             #expect(review.statements.isEmpty)
             #expect(!review.canCommit)
@@ -220,7 +237,7 @@ struct GridUndoSaveTests {
             var limits = RowLimits()
             limits.followsRollback = false
             let facts: UndoFacts? = UndoFacts(table: TableRef(name: "t"), limits: limits)
-            await grid.staging.openUndo(on: fixture.session, facts: Task { facts }, readAgain: { _ in nil })?.value
+            await grid.staging.openUndo(on: fixture.session, facts: { Task { facts } }, readAgain: { _ in nil })?.value
             let review = try #require(grid.staging.review)
             #expect(review.statements.isEmpty)
             #expect(review.leftOut.count == 1)
@@ -237,7 +254,7 @@ struct GridUndoSaveTests {
             var limits = RowLimits()
             limits.mayOmitEffects = mayOmitEffects
             let facts: UndoFacts? = UndoFacts(table: TableRef(name: "t"), limits: limits)
-            await grid.staging.openUndo(on: fixture.session, facts: Task { facts }, readAgain: { _ in nil })?.value
+            await grid.staging.openUndo(on: fixture.session, facts: { Task { facts } }, readAgain: { _ in nil })?.value
             let review = try #require(grid.staging.review)
             #expect(review.statements.count == 1)
             #expect(review.warnings.count == (mayOmitEffects ? 1 : 0))

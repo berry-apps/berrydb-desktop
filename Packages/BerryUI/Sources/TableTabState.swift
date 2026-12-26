@@ -288,14 +288,14 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     func openUndo(session: Session) -> Task<Void, Never>? {
         guard staging.canUndoSave else { return nil }
         return staging.openUndo(
-            on: session, facts: undoFacts(), readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
+            on: session, facts: undoFacts, readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
             onSaved: { [weak self] in self?.noteOpenTransaction(session) }, onEnded: { [weak self] in self?.payOwedRead() }
         )
     }
 
-    private func undoFacts() -> Task<UndoFacts?, Never> {
-        let table = object.ref
-        return Task { [catalog] in await catalog?.undoFacts(of: table) }
+    /// Reads them each time it is called.
+    private var undoFacts: @MainActor () -> Task<UndoFacts?, Never> {
+        { [catalog, table = object.ref] in Task { await catalog?.undoFacts(of: table) } }
     }
 
     private func noteOpenTransaction(_ session: Session) {

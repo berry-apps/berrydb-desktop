@@ -79,7 +79,7 @@ func undoFailureMessage(_ error: any Error, on session: Session, bundle: Bundle 
     guard let conflict = error as? RowConflictError else { return gridWriteFailureMessage(error, on: session, bundle: bundle) }
     if conflict.reason == .setupChanged {
         return String(
-            localized: "Nothing was undone: the columns, foreign keys or triggers of the table or the time zone of the session changed while this list was open. Close it and undo again.",
+            localized: "Nothing was undone: while this list was open, the columns, foreign keys or triggers of the table or the time zone of the session changed, or they could not be read again. Close it and undo again.",
             bundle: bundle
         )
     }

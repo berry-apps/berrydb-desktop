@@ -27,6 +27,12 @@ public struct UndoFacts: Sendable {
         self.limits = limits
     }
 
+    /// Whether an undo made from `other` does what it was reviewed for.
+    func isSame(as other: UndoFacts) -> Bool {
+        Set(keys) == Set(other.keys) && triggers == other.triggers && rules == other.rules
+            && columns == other.columns && limits == other.limits
+    }
+
     /// The names of the triggers that run for any of `events`.
     func triggers(on events: Set<TableTrigger.Event>) -> [String] {
         triggers.filter { !$0.events.isDisjoint(with: events) }.map(\.name)

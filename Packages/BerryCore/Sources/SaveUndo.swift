@@ -247,11 +247,17 @@ extension BerryValue {
 
 extension SaveUndo {
     /// As `ChangeSet.apply`, and saves nothing when a row was changed since it
-    /// was read for this, or does not get its earlier values back.
+    /// was read for this, or does not get its earlier values back. `now` are
+    /// the facts of the table read again: a trigger or a foreign key can have
+    /// come while the review was open.
     @discardableResult
     public func apply(
-        on session: Session, authorization: WriteAuthorization? = nil, onSaved: (@Sendable (Int) async -> Void)? = nil
+        on session: Session, facts now: UndoFacts?, authorization: WriteAuthorization? = nil,
+        onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> ChangeSet.Applied {
+        guard let now, now.isSame(as: facts) else {
+            throw RowConflictError(table: changes.table, key: nil, reason: .setupChanged)
+        }
         do {
             return try await changes.apply(
                 on: session, authorization: authorization, onSaved: onSaved, observer: UndoCheck(undo: self)

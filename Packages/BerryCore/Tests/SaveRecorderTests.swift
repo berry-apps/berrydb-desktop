@@ -183,7 +183,7 @@ struct SaveRecorderTests {
         #expect(undo.leftOut.isEmpty)
         #expect(undo.changes.count == 2)
         // The zone changed while the review was open.
-        let error = await #expect(throws: RowConflictError.self) { _ = try await undo.apply(on: other) }
+        let error = await #expect(throws: RowConflictError.self) { _ = try await undo.apply(on: other, facts: facts) }
         #expect(error?.reason == .setupChanged)
     }
 

@@ -26,8 +26,9 @@ public struct RowConflictError: LocalizedError, Sendable {
         case notRestored(columns: [String])
         /// Rows of these tables refer to the row that an undo would delete.
         case isReferenced(tables: [String])
-        /// The time zone of the session is another one than when the undo was
-        /// reviewed.
+        /// The table has other foreign keys, triggers or columns than when the
+        /// undo was reviewed, or the session another time zone, or that could
+        /// not be found out.
         case setupChanged
     }
 
@@ -81,7 +82,7 @@ public struct RowConflictError: LocalizedError, Sendable {
         case .notInserted: "was not added by the server"
         case .notRestored(let columns): "did not get its earlier values back (\(columns.joined(separator: ", ")))"
         case .isReferenced(let tables): "is referred to by rows in \(tables.joined(separator: ", "))"
-        case .setupChanged: "was reviewed with another time zone of the session"
+        case .setupChanged: "was reviewed with other foreign keys, triggers or columns of the table, or in another time zone"
         }
         return "\(row) \(what). Nothing was saved."
     }
