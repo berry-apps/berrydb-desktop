@@ -826,13 +826,9 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// `src/include/utils/date.h`); those two are kept as the words the
     /// server reads back. The day is computed on the proleptic Gregorian
     /// calendar the server uses for every date
-    /// (https://www.postgresql.org/docs/current/datetime-units-history.html),
-    /// with the days-to-civil algorithm from
-    /// https://howardhinnant.github.io/date_algorithms.html#civil_from_days,
-    /// since Foundation's Gregorian calendar switches to the Julian calendar
-    /// before 1582. The algorithm counts 1 BC as year 0, which PostgreSQL
-    /// does not accept as input, so a date before year 1 is kept as the
-    /// text PostgreSQL writes for it, such as `0044-03-15 BC`
+    /// (https://www.postgresql.org/docs/current/datetime-units-history.html).
+    /// It does not accept the year 0 as input, so a date before year 1 is kept
+    /// as the text PostgreSQL writes for it, such as `0044-03-15 BC`
     /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-OUTPUT).
     static func dateValue(from cell: PostgresCell) -> BerryValue {
         guard cell.format == .binary, var buffer = cell.bytes, buffer.readableBytes == 4,
@@ -841,24 +837,13 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
         if days == .max { return .text("infinity") }
         if days == .min { return .text("-infinity") }
-        let (year, month, day) = civil(days: Int64(days))
-        if year < 1 { return .text(String(format: "%04lld-%02lld-%02lld BC", 1 - year, month, day)) }
-        return .date(DateComponents(year: Int(year), month: Int(month), day: Int(day)))
+        let (year, month, day) = BerryValue.day(since1970: Int(days) + daysTo2000)
+        if year < 1 { return .text(String(format: "%04d-%02d-%02d BC", 1 - year, month, day)) }
+        return .date(DateComponents(year: year, month: month, day: day))
     }
 
-    /// The day of a count of days from 2000-01-01, by the algorithm above.
-    private static func civil(days: Int64) -> (year: Int64, month: Int64, day: Int64) {
-        // Days from 0000-03-01, where the algorithm's 400-year eras start.
-        let z = days + 730_425
-        let era = (z >= 0 ? z : z - 146_096) / 146_097
-        let dayOfEra = z - era * 146_097
-        let yearOfEra = (dayOfEra - dayOfEra / 1_460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365
-        let dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
-        let shiftedMonth = (5 * dayOfYear + 2) / 153
-        let day = dayOfYear - (153 * shiftedMonth + 2) / 5 + 1
-        let month = shiftedMonth < 10 ? shiftedMonth + 3 : shiftedMonth - 9
-        return (yearOfEra + era * 400 + (month <= 2 ? 1 : 0), month, day)
-    }
+    /// From 1970-01-01 to 2000-01-01, where the server counts from.
+    private static let daysTo2000 = 10_957
 
     /// The text of a timestamp that a `Date` does not hold: the infinities,
     /// which are the largest and the smallest count (`DT_NOEND` and
@@ -877,8 +862,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let distance = abs(count / second + 946_684_800)
         guard distance >= 4_294_967_296 else { return nil }
         let days = count / dayLength - (count % dayLength < 0 ? 1 : 0), rest = count - days * dayLength
-        let (year, month, day) = civil(days: days)
-        let date = String(format: "%04lld-%02lld-%02lld", year < 1 ? 1 - year : year, month, day)
+        let (year, month, day) = BerryValue.day(since1970: Int(days) + daysTo2000)
+        let date = String(format: "%04d-%02d-%02d", year < 1 ? 1 - year : year, month, day)
         let clock = clockText(rest)
         return year < 1 ? "\(date) \(clock)\(cell.dataType == .timestamptz ? "+00" : "") BC" : "\(date)T\(clock)Z"
     }
