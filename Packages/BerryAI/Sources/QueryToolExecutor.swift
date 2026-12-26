@@ -235,6 +235,9 @@ public final class QueryToolExecutor: AIToolExecutor {
  /// Tab-aware closures. BerryUI supplies the
     /// real ones; defaults keep the DB-only tools working without a UI.
     private let readActiveTab: () -> ActiveTabSnapshot?
+    /// The text of a saved version without its values, nil when the model may
+    /// read it as it is.
+    private let withoutValues: (String) -> String?
     private let readOpenTabs: () -> OpenTabsSnapshot?
     private let activeTabStatements: (String) throws -> [String]
     private let createDebugTab: (String, String?) -> Void
@@ -350,6 +353,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         profileID: UUID? = nil,
         resolveArtifactID: @escaping (String) -> UUID? = { _ in nil },
         linkArtifact: @escaping (String, UUID) -> Void = { _, _ in },
+        withoutValues: @escaping (String) -> String? = { _ in nil },
         readOnlyRoute: (@MainActor (Session) async -> ReadOnlyRoute)? = nil,
         planRouter: @escaping @MainActor () -> PlanRouter? = { nil },
         /// Test-only override for `aiQueryTimeoutSeconds`'s default — a real
@@ -372,6 +376,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         self.profileID = profileID
         self.resolveArtifactID = resolveArtifactID
         self.linkArtifact = linkArtifact
+        self.withoutValues = withoutValues
         self.executeStatement = executeStatement
         self.directStatementDanger = directStatementDanger
         self.isReadOnlyStore = isReadOnlyStore
@@ -1479,8 +1484,10 @@ public final class QueryToolExecutor: AIToolExecutor {
         if let objectRef = artifact.objectRef { object["object_ref"] = objectRef }
         if let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) {
             object["version_number"] = version.versionNumber
-            object["payload"] = version.payload
-            if let resultSnapshotJSON = version.resultSnapshotJSON {
+            let masked = withoutValues(version.payload)
+            object["payload"] = masked ?? version.payload
+            // The result repeats the statements.
+            if masked == nil, let resultSnapshotJSON = version.resultSnapshotJSON {
                 if let data = resultSnapshotJSON.data(using: .utf8),
                    let parsed = try? JSONSerialization.jsonObject(with: data) {
                     object["result"] = parsed
@@ -1537,6 +1544,9 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let store else { return .failed("Artifact storage unavailable") }
         guard let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) else {
             return .failed("No artifact version found for id \(artifactID)")
+        }
+        guard withoutValues(version.payload) == nil else {
+            return .failed("The result of a saved version is not read in a conversation about an error")
         }
         let chunks = Self.resultChunks(version.resultSnapshotJSON)
         guard !chunks.isEmpty else {
