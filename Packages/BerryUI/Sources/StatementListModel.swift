@@ -152,8 +152,9 @@ final class StatementListModel {
     /// for the plan and the stable ones for its estimates (`evaluate_function` in
     /// https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/optimizer/util/clauses.c),
     /// with GENERIC_PLAN too, and no setting keeps it from that. A role that is
-    /// set for the plan does not help either, since the function can reset it
-    /// (https://www.postgresql.org/docs/current/sql-set-role.html). Operators
+    /// set for the plan does not help either, since the function can set it back
+    /// with `set_config`
+    /// (https://www.postgresql.org/docs/current/functions-admin.html). Operators
     /// and casts call functions as well, so the text does not tell. Therefore a
     /// statement of another login waits in `unanswered` until `isConfirmed`.
     func showPlan(of statement: CostlyStatement, isConfirmed: Bool = false) {
