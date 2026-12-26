@@ -24,12 +24,30 @@ struct DiagramKeptTests {
         var writes = 0
     }
 
+    /// A query history that is read once it is let go.
+    private final class HeldHistory: Sendable {
+        private let gate = DispatchSemaphore(value: 0)
+
+        func letGo() { gate.signal() }
+
+        func read() -> [DiagramJoin: Int] {
+            if gate.wait(timeout: .now() + 60) == .timedOut { Issue.record("The history was never let go.") }
+            gate.signal()
+            return [:]
+        }
+    }
+
+    /// - Parameter history: the tab stays without a picture until it is let go.
     private func open(
-        _ kept: KeptDiagram = shop, on server: Server = .shop(), shelf: Shelf = Shelf(), id: UUID = UUID(), connectedTo connected: String? = nil
+        _ kept: KeptDiagram = shop, on server: Server = .shop(), shelf: Shelf = Shelf(), id: UUID = UUID(), connectedTo connected: String? = nil,
+        waitingFor history: HeldHistory? = nil
     ) async throws -> DiagramTabState {
         let subject = DiagramDocument.open(id)?.subject ?? .saved(id, kept.refs, name: "Shop", catalog: kept.catalog)
         let loader = DiagramLoader(subject, session: server.session(), reader: DiagramReader(connections: Server.connections()))
-        let state = DiagramTabState(loader: loader, database: kept.database, driver: .postgres, pasteboard: .withUniqueName())
+        let state = DiagramTabState(loader: loader, database: kept.database, driver: .postgres, pasteboard: .withUniqueName(), joinReader: {
+            guard let history else { return nil }
+            return { history.read() }
+        })
         let document = DiagramDocument.open(id) ?? DiagramDocument(id: id, name: "Shop", kept: kept) { kept in
             // As the store does.
             shelf.kept = try JSONDecoder().decode(KeptDiagram.self, from: JSONEncoder().encode(kept))
@@ -38,7 +56,11 @@ struct DiagramKeptTests {
         }
         state.open(document, connectedTo: connected)
         state.load()
-        try await Server.wait { state.drawing != nil && state.unshown == nil && !state.isReading }
+        try await Server.wait {
+            if state.isReading { return false }
+            if history != nil { return state.unshown != nil }
+            return state.drawing != nil && state.unshown == nil
+        }
         return state
     }
 
@@ -218,6 +240,41 @@ struct DiagramKeptTests {
         #expect(places(second) != moved && shelf.kept?.board.places == second.board?.places)
     }
 
+    /// It has read the tables and not laid them out yet when another window
+    /// changes the diagram, and that one may close before it is done.
+    @Test(arguments: [false, true]) func aWindowThatIsOpeningShowsTheLastChange(closesOther: Bool) async throws {
+        let shelf = Shelf(), id = UUID(), history = HeldHistory()
+        defer { history.letGo() }
+        var kept = Self.shop
+        kept.showsLikely = true
+        let first = try await open(kept, shelf: shelf, id: id)
+        try await change(first) { first.move([.table(Self.id("orders"))], by: CGVector(dx: 900, dy: 700)) }
+        let moved = places(first)
+        let second = try await open(kept, shelf: shelf, id: id, waitingFor: history)
+        #expect(second.drawing == nil)
+        first.edit(arranging: .all)
+        if closesOther { first.cancel() } else { try await settle(first) }
+        history.letGo()
+        try await settle(second)
+        #expect(places(second) != moved && second.document.arrangement == nil)
+        if !closesOther { #expect(places(second) == places(first)) }
+        second.write()
+        #expect(shelf.kept?.board.places == second.drawing?.board?.places)
+    }
+
+    @Test func eachWindowKeepsItsOwnSelection() async throws {
+        let (first, second) = try await windows()
+        let (orders, customers) = (DiagramTarget.table(Self.id("orders")), DiagramTarget.table(Self.id("customers")))
+        first.selection = orders
+        second.selection = customers
+        try await change(first) { first.move([orders], by: CGVector(dx: 400, dy: 300)) }
+        try await settle(first, second)
+        #expect(first.selection == orders && second.selection == customers)
+        try await change(second) { second.undo() }
+        try await settle(first, second)
+        #expect(first.selection == orders && second.selection == customers)
+    }
+
     @Test func aTableIsAddedWhileTheOtherWindowChangesTheDiagram() async throws {
         let shelf = Shelf(), server = Server.shop(), orders = Self.id("orders")
         let (first, second) = try await windows(on: server, shelf: shelf)
@@ -281,6 +338,33 @@ struct DiagramKeptTests {
         try await change(second) { second.move([.table(orders)], by: CGVector(dx: 40, dy: 30)) }
         first.cancel()
         #expect(shelf.kept?.database == "test" && shelf.kept?.board.places[orders] == places(second)[orders])
+    }
+
+    /// The window that wanted to read it from another one closes, or cannot.
+    @Test(arguments: [true, false]) func aDiagramStaysWithItsDatabaseUntilAllIsReadFromAnother(fails: Bool) async throws {
+        let shelf = Shelf(), id = UUID(), orders = Self.id("orders"), server = Server.shop()
+        defer { server.answer() }
+        let first = try await open(on: server, shelf: shelf, id: id, connectedTo: "shop")
+        let second = try await open(on: server, shelf: shelf, id: id, connectedTo: "test")
+        server.ignore([.details])
+        second.readFromOtherDatabase()
+        #expect(second.isReading && first.canEdit)
+        if fails {
+            server.fail(.details, with: DriverError.queryFailed(message: "refused", code: 1))
+            server.answer()
+            try await settle(second)
+            #expect(second.reloadFailure?.contains("refused") == true && second.otherDatabase == "test")
+        } else {
+            second.cancel()
+        }
+        try await change(first) { first.move([.table(orders)], by: CGVector(dx: 40, dy: 30)) }
+        first.write()
+        #expect(first.canEdit && shelf.kept?.database == "shop" && shelf.kept?.board.places[orders] == places(first)[orders])
+        guard fails else { return }
+        server.fail(.details, with: nil)
+        second.readFromOtherDatabase()
+        try await settle(second)
+        #expect(second.canEdit && second.reloadFailure == nil && first.otherDatabase == "shop" && places(second)[orders] == places(first)[orders])
     }
 
     // MARK: Undo
@@ -671,7 +755,9 @@ struct DiagramKeptTests {
         try await settle(first, second)
         one.renameDiagram(id, to: "All orders")
         #expect(first.name == "All orders" && second.name == "All orders" && !second.canKeep)
+        #expect(two.savedDiagrams.map(\.name) == ["All orders"])
         one.deleteDiagram(id)
+        #expect(one.savedDiagrams.isEmpty && two.savedDiagrams.isEmpty)
         #expect(!one.tabs.contains { $0.id == WorkspaceTab.diagramID(ofSaved: id) })
         #expect(second.document.isDeleted && second.canKeep)
         let orders = DiagramNodeID(TableRef(name: "orders"))
@@ -683,18 +769,22 @@ struct DiagramKeptTests {
             try two.store?.savedDiagram(id: id).map { try JSONDecoder().decode(KeptDiagram.self, from: $0.content) }
         }
         two.keepDiagram(second, named: "Orders again")
-        #expect(two.savedDiagrams.map(\.name) == ["Orders again"] && second.name == "Orders again" && !second.document.isDeleted)
+        #expect(one.savedDiagrams.map(\.name) == ["Orders again"] && two.savedDiagrams == one.savedDiagrams)
+        #expect(second.name == "Orders again" && !second.document.isDeleted)
         let again = try #require(try stored())
         #expect(again.board.notes.map(\.text) == ["why"] && again.board.places[orders] == second.board?.places[orders])
         try await change(second) { second.undo() }
         second.write()
         #expect(try stored()?.board.places[orders] == second.board?.places[orders])
 
-        // It is told also when the diagram goes in another way.
-        try two.store?.deleteDiagram(id: id)
+        // It goes with its connection, and cannot be saved again then.
+        let profile = try #require(two.activeProfileID)
+        try two.store?.deleteProfile(id: profile)
         try await change(second) { second.redo() }
         second.write()
         #expect(second.document.isDeleted)
+        two.keepDiagram(second, named: "Orders")
+        #expect(two.quickActionError == DiagramText.connectionDeleted && second.document.isDeleted)
         one.disconnect()
         two.disconnect()
     }
