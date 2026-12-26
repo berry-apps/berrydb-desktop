@@ -64,13 +64,15 @@ struct ErrorHelpTests {
         let server: LoopbackAIServer
         let controller: AIPanelController
         let workspace: WorkspaceViewModel
+        let store: BerryStore
 
         @MainActor
         init(answer: String?, consent: Bool = true, store path: String = ":memory:") async throws {
             server = try await LoopbackAIServer.start(answer: answer)
+            store = try BerryStore(path: path)
             controller = AIPanelController(
                 license: LicenseManager(client: LicenseClient(baseURL: URL(string: "https://example.invalid")!)),
-                backendURL: server.baseURL, store: try BerryStore(path: path)
+                backendURL: server.baseURL, store: store
             )
             controller.useOfflineAccount()
             controller.licenseStatus = { .trial(daysLeft: 5) }
@@ -136,7 +138,7 @@ struct ErrorHelpTests {
         #expect(assistant.texts == [preview])
         #expect(!preview.contains("example.com") && !preview.contains("41"))
         #expect(preview.contains("INSERT INTO users (NAME_1, age) VALUES ('VALUE_1', VALUE_2)"))
-        #expect(preview.contains("Detail: Key (NAME_1)=(NAME_3@NAME_4.NAME_5) already exists."))
+        #expect(preview.contains("Detail: Key (NAME_1)=(NAME_3) already exists."))
         #expect(preview.contains("Code: 23505") && preview.contains("Engine: PostgreSQL"))
         let body = try #require(assistant.server.bodies.first.map { String(decoding: $0, as: UTF8.self) })
         #expect(!body.contains("example.com") && !body.contains("run_sql"))
@@ -275,15 +277,19 @@ struct ErrorHelpTests {
         controller.readActiveTab = { workspace.activeTabSnapshot() }
         controller.readOpenTabs = { workspace.openTabsSnapshot() }
         controller.activeTabStatements = { try workspace.activeEditorStatements(for: $0) }
+        let artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "Mine")
+        try assistant.store.saveArtifact(artifact)
+        try assistant.store.appendArtifactVersion(artifactID: artifact.id, payload: Self.insert)
         func tool(_ name: String) async throws -> String {
             let executor = try #require(controller.executor)
-            return "\(await executor.execute(AIToolCall(id: "1", name: name, args: [:])))"
+            return "\(await executor.execute(AIToolCall(id: "1", name: name, args: ["artifact_id": artifact.id.uuidString])))"
         }
-        for name in ["read_current_tab", "get_open_tabs"] { #expect(try await tool(name).contains("ann@example.com")) }
+        let readers = ["read_current_tab", "get_open_tabs", "get_artifact"]
+        for name in readers { #expect(try await tool(name).contains("ann@example.com")) }
 
         let (_, query) = try await failed(Self.insert)
         await controller.ask(.explain, about: query, question: await query.question(), includingValues: true)
-        for name in ["read_current_tab", "get_open_tabs"] {
+        for name in readers {
             let text = try await tool(name)
             #expect(!text.contains("example.com") && text.contains("INSERT INTO users (NAME_1, age)"), "\(text)")
         }
@@ -490,8 +496,24 @@ struct ErrorHelpTests {
         )
         let content = try #require(await question.content(.fix))
         #expect(content.facts.contains("NAME_1 users WHERE name = 'VALUE_1'") && content.facts.contains("NAME_1 resembles: FROM, FOR"))
-        #expect(!content.facts.contains("FORM") && content.droppedComments)
+        #expect(!content.facts.contains("FORM") && content.droppedComments(in: "SELECT id -- the id"))
         #expect(content.correction(in: "```\nSELECT id\nFROM users WHERE name = 'VALUE_1'\n```") == "SELECT id\nFROM users WHERE name = 'Ann'")
+    }
+
+    @Test(arguments: [("-- mine\nSELECT 1", "SELECT 1", true), ("-- mine\nSELECT 1", "-- mine\nSELECT 1", false), ("SELECT 1", "SELECT 2", false)])
+    func commentsThatAFixLacksAreNamedWithTheValuesToo(statement: String, fix: String, expected: Bool) async throws {
+        let question = ErrorQuestion(statement: statement, language: .sql(.postgres), engine: "", failure: QueryFailure(message: "no"))
+        #expect(try #require(await question.content(.fix, includingValues: true)).droppedComments(in: fix) == expected)
+    }
+
+    /// The word a server repeats can be a value. The place in the statement
+    /// is known here.
+    @Test func thePlaceOfAnErrorIsSentAsTheStatementIs() async throws {
+        let question = ErrorQuestion(
+            statement: "SELECT id FROM FROM users WHERE name = 'FROM'", language: .sql(.postgres), engine: "",
+            failure: QueryFailure(message: "syntax error at or near \"FROM\""), marked: "FROM", names: ["users"], otherNames: ["id", "name"]
+        )
+        #expect(try #require(await question.content(.explain)).facts.contains("syntax error at or near \"VALUE_1\"\nStopped near: FROM\n"))
     }
 
     /// SQLite reads a name that it does not know as a text.
@@ -859,7 +881,7 @@ struct ErrorHelpTests {
         for key in [
             "Explain Error", "Suggest a Fix", "What Is Sent", "This statement is too long to send.", "The assistant is still answering.",
             "Question", "Include the values for this question", "Corrected statement", "It has not been run.", "Use in Editor",
-            "Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out. Names of tables and columns are sent, also those an unknown word resembles.",
+            "Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out. Names of tables and columns are sent, also those an unknown word resembles. So is a value without quotes that is a word of the query language.",
             "Instructions for the assistant", "It has not been run. The comments are removed.",
             "Removed: %@", "Added: %@",
             "Reconnect", "Copy", "Close", "Explain this error", "Suggest a fix for this error", "It was sent with its values.",
