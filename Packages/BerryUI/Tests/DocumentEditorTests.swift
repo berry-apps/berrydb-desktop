@@ -69,7 +69,7 @@ struct DocumentEditorTests {
     ])
 
     private func makeEditor(
-        _ document: BerryDocument = everyType, isNew: Bool = false, canWrite: Bool = true, kind: DataSourceKind = .document,
+        _ document: BerryDocument = Self.everyType, isNew: Bool = false, canWrite: Bool = true, kind: DataSourceKind = .document,
         connection: (any DataSourceConnection)? = nil
     ) -> DocumentEditor {
         let state = CollectionTabState(
@@ -159,15 +159,19 @@ struct DocumentEditorTests {
         #expect(editor.document.isStored(like: Self.everyType))
     }
 
-    /// Entering a value never makes it one of another type.
-    @Test(arguments: [
-        ("int", "6", BerryDocument.int(6)), ("long", "6", .int64(6)), ("double", "6", .double(6)),
+    /// What is entered in the field of a type, and the value it becomes.
+    private nonisolated static let entered: [(String, String, BerryDocument)] = [
+        ("int", "6", .int(6)), ("long", "6", .int64(6)), ("double", "6", .double(6)),
         ("price", "20.10", .bson(.decimal128(Decimal128("20.10")!))), ("yes", "false", .bool(false)), ("name", "5", .string("5")),
         ("at", "2026-02-01", .date(milliseconds: 1_769_904_000_000)),
         ("at", "2026-01-31T16:30:00+07:00", .date(milliseconds: 1_769_851_800_000)),
         // Null has no text of its own, so any value can be written for it.
         ("nothing", "{\"$numberLong\": \"7\"}", .int64(7)), ("nothing", "\"x\"", .string("x")),
-    ]) func aValueKeepsItsType(field: String, text: String, expected: BerryDocument) throws {
+    ]
+
+    /// Entering a value never makes it one of another type.
+    @Test(arguments: entered)
+    func aValueKeepsItsType(field: String, text: String, expected: BerryDocument) throws {
         let editor = makeEditor()
         #expect(try editor.enter(text, at: path(editor, field)) == nil)
         #expect(value(editor, field)?.isStored(like: expected) == true)
