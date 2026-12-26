@@ -324,8 +324,6 @@ public struct AlertWritePrompter: WritePrompter {
             String(localized: "This statement is not recognized as a read.", bundle: berryModuleBundle)
         case .batch(let count):
             String(localized: "Run \(count) statements that write?", bundle: berryModuleBundle)
-        case .repeatedBatch(let count):
-            String(localized: "Run \(count) statements?", bundle: berryModuleBundle)
         case .script(let name):
             String(localized: "Run the script “\(name)”?", bundle: berryModuleBundle)
         case .importRows(let table):

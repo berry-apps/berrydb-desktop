@@ -199,12 +199,13 @@ struct ParametersForUser: LocalizedError {
     }
 }
 
-/// What the assistant is told for a batch that `GO` repeats. It asks for each
-/// statement on its own, and such a batch is asked about once as a whole.
+/// What the assistant is told for a batch that writes and that `GO` repeats.
+/// It asks for each statement on its own, and such a batch is asked about
+/// once as a whole.
 struct RepeatedBatchForUser: LocalizedError {
     let counts: [Int]
     var errorDescription: String? {
-        "A batch runs several times (\(counts.map { "GO \($0)" }.joined(separator: ", "))), and only the user can run it."
+        "A batch that writes runs several times (\(counts.map { "GO \($0)" }.joined(separator: ", "))), and only the user can run it."
     }
 }
 

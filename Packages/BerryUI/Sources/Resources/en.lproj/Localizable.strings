@@ -2799,7 +2799,6 @@
 "This statement writes." = "This statement writes.";
 "This statement is not recognized as a read." = "This statement is not recognized as a read.";
 "Run %lld statements that write?" = "Run %lld statements that write?";
-"Run %lld statements?" = "Run %lld statements?";
 "Run the script “%@”?" = "Run the script “%@”?";
 "Import rows into “%@”?" = "Import rows into “%@”?";
 "Run %@?" = "Run %@?";

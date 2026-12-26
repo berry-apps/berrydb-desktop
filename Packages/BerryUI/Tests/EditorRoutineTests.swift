@@ -96,16 +96,18 @@ struct EditorRoutineTests {
         #expect(AlertWritePrompter.objectLines(prompt) == ["GO 3 runs its batch 3 times."])
     }
 
-    /// Also when every statement of it only reads.
-    @Test func aRepeatedBatchIsAskedAboutAsAScriptIs() async throws {
-        let protections: [(ConnectionProtection, asked: Int, refused: [ReadOnlyRefusal], sent: Int)] = [
-            (ConnectionProtection(confirmation: .never), 0, [], 3),
-            (ConnectionProtection(confirmation: .destructive), 1, [], 3),
-            (ConnectionProtection(confirmation: .never, isReadOnly: true), 0, [.repeatedBatch], 0),
+    /// One that only reads runs like any other read.
+    @Test func aRepeatedBatchThatWritesIsAskedAboutAsAScriptIs() async throws {
+        let write = "INSERT INTO t VALUES", readOnly = ConnectionProtection(confirmation: .never, isReadOnly: true)
+        let asking = ConnectionProtection(confirmation: .destructive)
+        let runs: [(ConnectionProtection, statement: String, asked: Int, refused: [ReadOnlyRefusal], sent: Int)] = [
+            (ConnectionProtection(confirmation: .never), write, 0, [], 3),
+            (asking, write, 1, [], 3), (readOnly, write, 0, [.change], 0),
+            (asking, "SELECT", 0, [], 3), (readOnly, "SELECT", 0, [], 3),
         ]
-        for (protection, asked, refused, sent) in protections {
+        for (protection, statement, asked, refused, sent) in runs {
             // The one with values asks through another presenter.
-            for text in ["SELECT 1\nGO 3", "SELECT :a\nGO 3"] {
+            for text in ["\(statement) (1)\nGO 3", "\(statement) (:a)\nGO 3"] {
                 let connection = RecordedConnection(matching: .contains), prompter = Asked()
                 let session = Self.session(.sqlserver, on: connection, protection: protection)
                 defer { SessionStateTracker.shared.forget(sessionID: session.id) }
@@ -123,11 +125,13 @@ struct EditorRoutineTests {
     }
 
     /// The assistant asks for each statement on its own.
-    @Test func theAssistantDoesNotRunARepeatedBatch() throws {
-        let document = EditorDocument(title: "Script", text: "SELECT 1\nGO 3")
+    @Test func theAssistantDoesNotRunARepeatedBatchThatWrites() throws {
+        let write = "INSERT INTO t VALUES (1)", document = EditorDocument(title: "Script", text: "\(write)\nGO 3")
         #expect(throws: RepeatedBatchForUser.self) { try document.statements(for: .all, driver: .sqlserver) }
         #expect(RepeatedBatchForUser(counts: [3]).localizedDescription.contains("GO 3"))
-        #expect(try document.statements(for: .current(selection: nil), driver: .sqlserver) == ["SELECT 1"])
+        #expect(try document.statements(for: .current(selection: nil), driver: .sqlserver) == [write])
+        document.text = "SELECT 1\nGO 3"
+        #expect(try document.statements(for: .all, driver: .sqlserver) == ["SELECT 1", "SELECT 1", "SELECT 1"])
     }
 
     /// The history keeps the newest 10,000 entries of a connection, so each

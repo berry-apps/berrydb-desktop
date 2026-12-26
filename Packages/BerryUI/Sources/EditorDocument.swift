@@ -821,11 +821,14 @@ public final class EditorDocument: Identifiable {
     /// The text is read by the rules of `driver`. Throws a `ScriptRefusal`
     /// when these cannot tell where a statement ends.
     /// Throws `ParametersForUser` for one with parameters, whose values are
-    /// the user's, and `RepeatedBatchForUser` for a batch that runs several
-    /// times.
+    /// the user's, and `RepeatedBatchForUser` for a batch that writes and
+    /// runs several times.
     func statements(for mode: RunMode, driver: DriverID?) throws -> [String] {
         let script = try self.script(for: mode, driver: driver), statements = script.sql
-        guard script.batchRepeats.isEmpty else { throw RepeatedBatchForUser(counts: script.batchRepeats) }
+        let repeated = script.statements.filter { $0.repeats > 1 }.map(\.sql).uniqued()
+        guard repeated.allSatisfy({ ReadOnlyMode.refusal(of: $0, driver: driver) == nil }) else {
+            throw RepeatedBatchForUser(counts: script.batchRepeats)
+        }
         let names = statements.flatMap { StatementParameters.uses(in: $0, driver: driver).map(\.name) }
         guard names.isEmpty else { throw ParametersForUser(names: names.uniqued()) }
         return statements

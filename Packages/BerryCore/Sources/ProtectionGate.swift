@@ -258,9 +258,9 @@ public enum WriteRequest: Sendable {
     case sqlStatements([String], target: WriteTarget)
     /// Statements known up front, of which some stand in a batch that runs
     /// several times, as SQL Server's `GO 5` asks for. Each is listed as
-    /// often as it runs, and `counts` has the numbers after `GO`. Such a run
-    /// is held to the rule for scripts: it is asked about once wherever a
-    /// script is, whatever its statements do, and refused in read-only mode.
+    /// often as it runs, and `counts` has the numbers after `GO`. With a
+    /// statement that writes, or that is not recognized, such a run is asked
+    /// about once wherever a script is. One that only reads is a read.
     case repeatedBatch([String], counts: [Int], target: WriteTarget)
     /// The statements that create an account and make its grants.
     /// `highPrivileges` names the grants that give control over the server,
@@ -493,8 +493,9 @@ extension ProtectionGate {
             let asked = self.level(for: classified, policy: policy, target: requestTarget)
             if case .repeatedBatch(_, let counts, _) = request {
                 batchRepeats = counts
-                level = asked == .safe
-                    ? self.level(forRepeating: statements.count, policy: policy, target: requestTarget) : asked
+                let writing = classified.filter { ReadOnlyMode.refusal(of: $0) != nil }.count
+                let asksAsScript = asked == .safe && writing > 0 && policy.asksBeforeScripts
+                level = asksAsScript ? .confirm(.batch(count: writing)) : asked
             } else {
                 level = asked
             }
@@ -566,15 +567,6 @@ extension ProtectionGate {
         let reason = DangerReason.importOnProduction(table: rows.table)
         return rows.tableContents == .empty
             ? .confirm(reason) : .typedConfirm(objectName: target.confirmationName, reason: reason)
-    }
-
-    /// What a run with a repeated batch asks when none of its `count`
-    /// statements asks by itself.
-    private static func level(forRepeating count: Int, policy: ProtectionPolicy, target: WriteTarget) -> DangerLevel {
-        guard policy.asksBeforeScripts else { return .safe }
-        return policy.isProduction
-            ? .typedConfirm(objectName: target.confirmationName, reason: .batchOnProduction(count: count))
-            : .confirm(.repeatedBatch(count: count))
     }
 
     static func approves(_ prompt: WritePrompt, policy: ProtectionPolicy, presenter: (any WritePrompter)?) async -> Bool {

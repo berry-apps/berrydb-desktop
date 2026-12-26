@@ -53,10 +53,8 @@ package enum ReadOnlyMode {
 
     static func refusal(of request: WriteRequest) -> ReadOnlyRefusal? {
         switch request {
-        case .sqlStatements(let statements, let target): refusal(ofAny: statements, driver: target.driver)
-        // What a statement does says more than how often it runs.
-        case .repeatedBatch(let statements, _, let target):
-            refusal(ofAny: statements, driver: target.driver) ?? .repeatedBatch
+        case .sqlStatements(let statements, let target), .repeatedBatch(let statements, _, let target):
+            refusal(ofAny: statements, driver: target.driver)
         case .accountCreation: .change
         case .sqlStream, .externalTool: .file
         case .classified(let operations, _): refusal(of: operations)

@@ -119,28 +119,41 @@ struct ConfirmationLevelTests {
         }
     }
 
-    /// Its statements only read, so nothing but the rule for scripts asks.
+    /// An INSERT asks nothing by itself where only deletions are asked about.
     @Test(arguments: [
         (nil, .staging, nil), (.never, .staging, nil),
-        (.destructive, .staging, .confirm(.repeatedBatch(count: 3))),
-        (.everyWrite, .staging, .confirm(.repeatedBatch(count: 3))),
+        (.destructive, .staging, .confirm(.batch(count: 3))),
+        (.everyWrite, .staging, .confirm(.batch(count: 3))),
         (nil, .production, .typedConfirm(objectName: "appdb", reason: .batchOnProduction(count: 3))),
     ] as [(WriteConfirmation?, EnvironmentLabel, DangerLevel?)])
-    func aRepeatedBatchAsksOnceLikeAScript(
+    func aRepeatedBatchThatWritesAsksOnceLikeAScript(
         level: WriteConfirmation?, label: EnvironmentLabel, expected: DangerLevel?
     ) async throws {
         let policy = Self.policy(level, label: label, soft: true)
-        let prompter = RecordingPrompter(.typeExpectedName)
-        let approval = try #require(await ProtectionGate.authorize(
-            .repeatedBatch(["SELECT 1", "SELECT 1", "SELECT 1"], counts: [3], target: Self.target), policy: policy,
-            presenter: prompter
-        ))
-        #expect(prompter.prompts.map(\.level) == [expected].compactMap { $0 })
-        #expect(prompter.prompts.allSatisfy { $0.batchRepeats == [3] })
-        let read = DangerGuard.classify("SELECT 1", driver: .postgres)
-        for isCovered in [true, true, true, false] {
-            #expect(approval.covers("SELECT 1", operations: read, sessionID: Self.target.sessionID, policy: policy) == isCovered)
+        for write in ["INSERT INTO t VALUES (1)", "FROBNICATE t"] {
+            let prompter = RecordingPrompter(.typeExpectedName)
+            let approval = try #require(await ProtectionGate.authorize(
+                .repeatedBatch([write, "SELECT 1", write, "SELECT 1", write, "SELECT 1"], counts: [3], target: Self.target),
+                policy: policy, presenter: prompter
+            ))
+            #expect(prompter.prompts.map(\.level) == [expected].compactMap { $0 }, "\(write)")
+            #expect(prompter.prompts.allSatisfy { $0.batchRepeats == [3] })
+            let operations = DangerGuard.classify(write, driver: .postgres)
+            for isCovered in [true, true, true, false] {
+                let covers = approval.covers(write, operations: operations, sessionID: Self.target.sessionID, policy: policy)
+                #expect(covers == isCovered, "\(write)")
+            }
         }
+    }
+
+    @Test(arguments: [nil] + WriteConfirmation.allCases.map(Optional.some), [EnvironmentLabel.staging, .production])
+    func aRepeatedBatchThatOnlyReadsAsksNothing(level: WriteConfirmation?, label: EnvironmentLabel) async {
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let approval = await ProtectionGate.authorize(
+            .repeatedBatch(["SELECT 1", "SELECT 1"], counts: [2], target: Self.target),
+            policy: Self.policy(level, label: label, soft: true), presenter: prompter
+        )
+        #expect(approval != nil && prompter.prompts.isEmpty)
     }
 
     /// What a statement of the batch asks by itself says more.

@@ -2799,7 +2799,6 @@
 "This statement writes." = "Câu lệnh này ghi dữ liệu.";
 "This statement is not recognized as a read." = "Không nhận ra câu lệnh này là lệnh đọc.";
 "Run %lld statements that write?" = "Chạy %lld câu lệnh ghi?";
-"Run %lld statements?" = "Chạy %lld câu lệnh?";
 "Run the script “%@”?" = "Chạy script “%@”?";
 "Import rows into “%@”?" = "Nhập các dòng vào “%@”?";
 "Run %@?" = "Chạy %@?";
