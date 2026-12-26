@@ -463,6 +463,12 @@ struct SchemaReviewTests {
         }
     }
 
+    /// It stands below "is not known" too, after the connection was lost.
+    @Test func whatMayBeAppliedIsNotSaidToBe() throws {
+        let text = SchemaReviewText.cannotRunAgain(bundle: try bundle("en"))
+        #expect(text.contains("or may be") && text != SchemaReviewText.cannotRunAgain(bundle: try bundle("vi")))
+    }
+
     /// The server reads every row to check a constraint, which takes long on
     /// a large table.
     @Test func theCheckOfAConstraintCanBeStopped() async throws {

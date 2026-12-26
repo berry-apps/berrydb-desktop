@@ -1889,7 +1889,7 @@
 "Copies every statement shown here." = "Copies every statement shown here.";
 "Runs nothing and keeps the changes." = "Runs nothing and keeps the changes.";
 "Runs nothing more." = "Runs nothing more.";
-"Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes." = "Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes.";
+"Some of these statements are in the database, or may be, so they can't run again. Close the designer and open the table again to make the remaining changes." = "Some of these statements are in the database, or may be, so they can't run again. Close the designer and open the table again to make the remaining changes.";
 "Runs the statements shown here." = "Runs the statements shown here.";
 "Statement %lld of %lld" = "Statement %1$lld of %2$lld";
 "Show the whole statement" = "Show the whole statement";

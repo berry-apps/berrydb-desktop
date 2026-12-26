@@ -147,7 +147,7 @@ struct ReviewChangesSheet: View {
                 }
             }
             if model.isPartlyApplied {
-                Text(L("Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes."))
+                Text(verbatim: SchemaReviewText.cannotRunAgain())
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {

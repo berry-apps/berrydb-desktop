@@ -243,6 +243,12 @@ enum SchemaReviewText {
             : String(localized: "Stops the statement that runs. The ones before it stay applied, and an incomplete index or a constraint that was not checked against all rows can be left behind.", bundle: bundle)
     }
 
+    /// Beside the error once a run has left something behind, and also when
+    /// the connection was lost and nobody could look whether it has.
+    static func cannotRunAgain(bundle: Bundle = berryModuleBundle) -> String {
+        String(localized: "Some of these statements are in the database, or may be, so they can't run again. Close the designer and open the table again to make the remaining changes.", bundle: bundle)
+    }
+
     /// The number of a statement among those that change something, which is
     /// how a failure counts them too. Nil for a limit on waiting.
     static func number(of position: Int, in statements: [PlannedStatement]) -> Int? {
