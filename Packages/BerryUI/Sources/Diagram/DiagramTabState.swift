@@ -99,6 +99,10 @@ public final class DiagramTabState {
     @ObservationIgnored private var addition: DiagramAddition?
     /// The change and the tables that the last reading started from.
     @ObservationIgnored private var start: (version: Int, tables: Set<DiagramNodeID>) = (0, [])
+    /// The database that is being read in place of the one the diagram is of.
+    /// The diagram moves to it once everything was read, so that a reading that
+    /// fails changes nothing in the other windows.
+    @ObservationIgnored private var next: String?
     @ObservationIgnored private var copying: Task<Void, Never>?
     @ObservationIgnored var searching: Task<Void, Never>?
     private var saving: Task<Void, Never>?
@@ -158,8 +162,8 @@ public final class DiagramTabState {
     /// Reads the tables of these names from the database that the connection
     /// is in, and keeps the diagram as one of that database from then on.
     func readFromOtherDatabase() {
-        guard let otherDatabase else { return }
-        (document.database, document.known) = (otherDatabase, [:])
+        guard let otherDatabase, !isReading else { return }
+        next = otherDatabase
         load()
     }
 
@@ -192,7 +196,7 @@ public final class DiagramTabState {
 
     private func read(_ addition: DiagramAddition?) {
         guard !isReading else { return }
-        if let other = otherDatabase, case .saved(_, let tables, _, _) = subject {
+        if next == nil, let other = otherDatabase, case .saved(_, let tables, _, _) = subject {
             var reading = DiagramReading(root: nil, model: DiagramModelBuilder.model(
                 of: document.choice.tables(after: tables), details: [], keys: [], unread: .failed(DiagramText.columnsNotRead())
             ))
@@ -246,15 +250,18 @@ public final class DiagramTabState {
     /// Lays out what was read and shows it in one step: cards that appear one
     /// after the other would have to move for each other.
     private func arrange(_ read: DiagramReading) {
-        if let interruption = read.interruption, isComplete {
+        let moved = next
+        next = nil
+        if let interruption = read.interruption, isComplete || moved != nil {
             endProgress()
             // Whoever stopped it knows, and nothing on the screen changed.
             if case .failed(let reason) = interruption {
                 reloadFailure = addition == nil ? DiagramText.notReloaded(reason) : DiagramText.notAdded(reason)
             }
-            if isKept, document.version != start.version { layOutAgain() }
+            if canLayOut, isKept, document.version != start.version { layOutAgain() }
             return
         }
+        if let moved { (document.database, document.known) = (moved, [:]) }
         let reading = withChanges(read)
         // Nothing is on both of a diagram of tables and one of groups.
         let earlier = isComplete && hasGroups != reading.groups.isEmpty ? drawing : nil
