@@ -306,7 +306,10 @@ final class CrashDetailsTests {
             let content = GeometryReader { room in
                 Color.clear.onChange(of: room.size.height, initial: true) { [weak self] _, height in self?.contentHeight = height }
             }
-            window.contentView = NSHostingView(rootView: content.crashNotice(reports, in: { [weak window] in window }))
+            let host = NSHostingView(rootView: content.crashNotice(reports, in: { [weak window] in window }))
+            // The window keeps its size, as one that a person sized does.
+            host.sizingOptions = []
+            window.contentView = host
         }
 
         func wait(until isDone: @MainActor (CGFloat) -> Bool) async throws {
