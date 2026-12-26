@@ -135,6 +135,7 @@ Diagram loading on MySQL and MariaDB
 Diagram loading on Postgres
 Diagram loading on SQL Server
 DynamoDB driver conformance
+DynamoDB item requests on dynamodb-local
 DynamoDB partition query conformance
 Drop object on libSQL
 Drop object on MySQL

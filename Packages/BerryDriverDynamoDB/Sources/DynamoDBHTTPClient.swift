@@ -246,6 +246,23 @@ struct DynamoDBHTTPClient: Sendable {
         return try DynamoDBPartitionQueryRequest.page(json: json)
     }
 
+    // MARK: - Item API as asked for
+
+    /// One request with its body as it is. A write is never sent again: an
+    /// UpdateItem can add to a number, and a condition that held the first
+    /// time fails the second.
+    func send(_ request: DynamoDBItemRequest) async throws -> DynamoDBItemResponse {
+        let json = try await send(
+            target: "DynamoDB_20120810.\(request.operation.rawValue)", body: request.body,
+            effect: request.operation.writes ? .writes : .reads
+        )
+        return try DynamoDBItemResponse(request.operation, json: json)
+    }
+
+    func tableDetails(of table: String) async throws -> DynamoDBTableDetails {
+        try DynamoDBPartitionQueryRequest.tableDetails(describedTable: try await describeTable(name: table), name: table)
+    }
+
  /// Fail-fast check for `connect()` ("Test connection" expectation,
     /// same reasoning as `QdrantDriver.connect()`) — an HTTP client has no
     /// TCP-handshake-time failure the way Postgres/MySQL do, so a cheap real

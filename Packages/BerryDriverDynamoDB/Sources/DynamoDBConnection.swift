@@ -509,6 +509,30 @@ extension DynamoDBConnection: PartitionQuerying {
     }
 }
 
+extension DynamoDBConnection: DynamoDBItemRequesting {
+    /// Read anew on each call: the counts change, and so does the list of
+    /// indexes.
+    public func tableDetails(of table: String) async throws -> DynamoDBTableDetails {
+        try await whileOpen { try await $0.tableDetails(of: table) }
+    }
+
+    public func send(_ request: DynamoDBItemRequest) async throws -> DynamoDBItemResponse {
+        try await whileOpen { try await $0.send(request) }
+    }
+
+    /// Runs in the calling task and stays out of `cancelBox`, which holds one
+    /// task for the whole connection: a Stop in one tab would end the request
+    /// of another.
+    private func whileOpen<T: Sendable>(_ work: @Sendable (DynamoDBHTTPClient) async throws -> T) async throws -> T {
+        guard !isClosed else { throw DriverError.notConnected }
+        do {
+            return try await work(client)
+        } catch {
+            throw Self.mapError(error)
+        }
+    }
+}
+
 extension DynamoDBConnection: PagedReading {
     public nonisolated func executePage(
         _ sql: String, rowBudget: Int, resume: PageCursor?
