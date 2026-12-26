@@ -97,7 +97,7 @@ struct SchemaCompareView: View {
     }
 
     private var chooser: some View {
-        HStack(alignment: .center, spacing: BerryTheme.Space.md) {
+        HStack(alignment: .pickers, spacing: BerryTheme.Space.md) {
             side(.source)
             Button { model.swapSides() } label: { Image(systemName: "arrow.left.arrow.right") }
                 .help(L("Swap Source and Target"))
@@ -120,16 +120,19 @@ struct SchemaCompareView: View {
         let connections = model.connections(beside: side == .target ? model.source : nil)
         let schemas = model.schemas(of: choice.profileID)
         return VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-            Picker(title, selection: Binding(get: { choice.profileID }, set: { model.choose($0, for: side) })) {
-                Text(L("Choose a connection")).tag(UUID?.none)
-                ForEach(connections) { profile in Text(model.label(of: profile)).tag(UUID?.some(profile.id)) }
+            VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+                Picker(title, selection: Binding(get: { choice.profileID }, set: { model.choose($0, for: side) })) {
+                    Text(L("Choose a connection")).tag(UUID?.none)
+                    ForEach(connections) { profile in Text(model.label(of: profile)).tag(UUID?.some(profile.id)) }
+                }
+                Picker(L("Schema"), selection: schema(of: side)) {
+                    Text(L("All schemas")).tag(String?.none)
+                    ForEach(schemas, id: \.self) { Text($0).tag(String?.some($0)) }
+                }
+                .accessibilityLabel(L("Schema of \(title)"))
+                .disabled(schemas.isEmpty)
             }
-            Picker(L("Schema"), selection: schema(of: side)) {
-                Text(L("All schemas")).tag(String?.none)
-                ForEach(schemas, id: \.self) { Text($0).tag(String?.some($0)) }
-            }
-            .accessibilityLabel(L("Schema of \(title)"))
-            .disabled(schemas.isEmpty)
+            .alignmentGuide(.pickers) { $0[VerticalAlignment.center] }
             if let database = model.database(of: side) {
                 Text(database).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle).help(database)
             }
@@ -344,6 +347,16 @@ struct SchemaCompareView: View {
             .scrollsWhereLow()
         }
     }
+}
+
+/// The middle of the two pickers of a side. The line below them can be there on
+/// one side only, and must not move the others.
+private extension VerticalAlignment {
+    enum Pickers: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat { context[VerticalAlignment.center] }
+    }
+
+    static var pickers: VerticalAlignment { VerticalAlignment(Pickers.self) }
 }
 
 /// What differs in one table or view, and its whole definition on both sides.

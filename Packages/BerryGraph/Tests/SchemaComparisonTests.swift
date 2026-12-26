@@ -537,6 +537,15 @@ struct SchemaComparisonTests {
         other.isValidated = false
         #expect(facts(try difference(TableRules(constraints: [check]), TableRules(constraints: [other])).rules.first) == ["validated"])
 
+        // As PostgreSQL and SQL Server tell it, which always know it.
+        var valid = check
+        valid.isValidated = true
+        #expect(facts(try difference(TableRules(constraints: [valid]), TableRules(constraints: [other])).rules.first) == ["validated"])
+        #expect(facts(try difference(TableRules(constraints: [other]), TableRules(constraints: [valid])).rules.first) == ["validated"])
+        #expect(try compare(
+            [Compared.table("t", plain, rules: TableRules(constraints: [check]))], [Compared.table("t", plain, rules: TableRules(constraints: [valid]))]
+        ).isClean)
+
         let index = TableRules.Index(name: "i", method: "btree", isUnique: false, parts: [.init("a")])
         var partial = index
         partial.filter = "(a IS NOT NULL)"
@@ -551,6 +560,23 @@ struct SchemaComparisonTests {
         comment = TableRules.Column(name: "a")
         comment.collation = "C"
         #expect(facts(try difference(TableRules(), TableRules(columns: [comment])).rules.first) == ["collation"])
+    }
+
+    /// PostgreSQL does not say whether a foreign key holds for all rows while
+    /// its triggers are off.
+    @Test func aForeignKeyThatWasNotValidatedIsListedBesideAnUnknownOne() throws {
+        func side(_ isValidated: Bool?) -> [SchemaSnapshot.Object] {
+            let key = TableRules.ForeignKey(ForeignKeyConstraint(
+                source: TableRef(database: "public", name: "t"), target: TableRef(database: "public", name: "p"), name: "k", ordinal: 0,
+                pairs: [.init(column: "a", referencedColumn: "id")], onDelete: .noAction, onUpdate: .noAction,
+                isEnforced: false, isValidated: isValidated
+            ))
+            return [Compared.table("t", [Compared.column("a")], rules: TableRules(foreignKeys: [key]))]
+        }
+        for (one, other) in [(Bool?.none, Bool?.some(false)), (.some(false), .none)] {
+            #expect(facts(try compare(side(one), side(other)).entries.first?.rules.first) == ["validated"])
+        }
+        #expect(try compare(side(nil), side(true)).isClean)
     }
 
     /// What decides which rows a table takes or a view shows, on each engine.
@@ -702,6 +728,23 @@ struct SchemaComparisonTests {
         let result = try compare([Compared.view("v", "SELECT 1")], [Compared.view("v", "SELECT 2")])
         #expect(result.entries.first?.rules.first?.part == .viewQuery && result.differences == 1)
         #expect(try compare([Compared.view("v", "SELECT  1")], [Compared.view("v", "SELECT\n1")]).differences == 0)
+    }
+
+    /// MySQL and MariaDB list a unique index as a constraint too.
+    @Test func anIndexThatBecameUniqueIsOneDifference() throws {
+        func side(_ isUnique: Bool) -> [SchemaSnapshot.Object] {
+            let index = TableRules.Index(name: "i", method: "BTREE", isUnique: isUnique, parts: [.init("a")])
+            let constraints = isUnique ? [TableRules.Constraint(name: "i", kind: .unique, columns: ["a"])] : []
+            return [Compared.table("t", [Compared.column("a")], rules: TableRules(constraints: constraints, indexes: [index]))]
+        }
+        for engine in [SchemaSnapshot.Engine.mysql, .mariadb] {
+            for (one, other) in [(false, true), (true, false)] {
+                let rules = try compare(engine, side(one), side(other)).entries.first?.rules ?? []
+                #expect(rules.map(\.part) == [.index] && facts(rules.first) == ["unique"], "\(rules)")
+            }
+        }
+        // On PostgreSQL a unique index and a unique constraint are two things.
+        #expect(try compare(side(false), side(true)).entries.first?.rules.map(\.part) == [.unique, .index])
     }
 
     /// The server keeps an index for each, under the same name.
