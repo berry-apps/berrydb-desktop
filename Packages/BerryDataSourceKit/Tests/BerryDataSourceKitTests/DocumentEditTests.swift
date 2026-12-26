@@ -279,7 +279,10 @@ struct DocumentEditTests {
         }
         let theirs = Self.named(#""image":[1,0],"text":[9,9]"#, tag: "y")
         let both = try #require(try merged(theirs))
-        #expect(try both["vector"]?["image"] == read("[1,2]", .vector) && both["vector"]?["text"] == read("[9,9]", .vector))
+        let vectors: BerryDocument = try #require(both["vector"])
+        let (image, text): (BerryDocument, BerryDocument) = (try read("[1,2]", .vector), try read("[9,9]", .vector))
+        #expect(vectors["image"] == image)
+        #expect(vectors["text"] == text)
         #expect(both["payload"]?["tag"] == .string("y"))
         // What is sent then is still the own vector alone.
         let again = try #require(try DocumentEdit(of: read(theirs, .vector), to: both, in: "c", kind: .vector))

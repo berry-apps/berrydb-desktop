@@ -193,7 +193,8 @@ struct EditorStatementTests {
         let script = "SELECT 'đ';\nGO\nINSERT INTO a VALUES (1);\nSELECT 2\nGO 3\nSELECT 3"
         let found = try StatementSplitter.split(script, driver: .sqlserver)
         let round = ["INSERT INTO a VALUES (1)", "SELECT 2"]
-        #expect(found.map(\.sql) == ["SELECT 'đ'"] + round + round + round + ["SELECT 3"])
+        let expected: [[String]] = [["SELECT 'đ'"], round, round, round, ["SELECT 3"]]
+        #expect(found.map(\.sql) == Array(expected.joined()))
         #expect(found.map(\.repeats) == [1, 3, 3, 3, 3, 3, 3, 1])
         #expect(found.allSatisfy { (script as NSString).substring(with: $0.range) == $0.sql })
         let selection = (script as NSString).range(of: "SELECT 2\nGO 3")

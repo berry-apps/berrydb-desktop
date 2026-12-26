@@ -88,7 +88,8 @@ struct EditorRoutineTests {
         try await until { await !document.isRunning }
 
         let round = ["INSERT INTO t VALUES (1)", "INSERT INTO u VALUES (2)"]
-        #expect(connection.statements == round + round + round + ["SELECT 1"])
+        let expected: [[String]] = [round, round, round, ["SELECT 1"]]
+        #expect(connection.statements == Array(expected.joined()))
         #expect(document.results.map(\.sql) == round + ["SELECT 1"])
         #expect(document.statementCount == 7)
         #expect(prompter.prompts.count == 1)
