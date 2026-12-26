@@ -514,6 +514,8 @@ struct DocumentEditorTests {
             [list(1), list(2), list(3)], [list(1), list(1), list(2)],
             [.string(start + "x"), .string(start + "y"), .string(start + "x" + start + "z")],
             [.vector([1, 0]), .vector([0, 1]), .vector([1, 1])], [.array([.int(1), .int(2)]), .array([.int(2), .int(1)]), nil],
+            // Written alike, but of another type.
+            [.int(5), .string("5"), .int(5)], [.bool(true), .string("true"), nil], [.array([.int(1)]), .string("[1]"), .int(1)],
         ]
         for versions in cases {
             let field = DocumentEditor.Conflict.Field(
@@ -528,6 +530,15 @@ struct DocumentEditorTests {
         #expect(DocumentEditor.Conflict.Field(name: "x", opened: list(1), theirs: list(2), mine: nil, kind: kind).lines[0]?.hasPrefix("…") == true)
         let line = DocumentEditor.ReviewLine(DocumentChange(path: ["x"], old: list(1), new: list(2)), kind: kind)
         #expect(line.old?.text.hasSuffix(",1]") == true && line.new?.text.hasSuffix(",2]") == true)
+    }
+
+    @Test func aTypeStandsOnlyBesideValuesThatLookTheSame() {
+        func lines(_ opened: BerryDocument, _ theirs: BerryDocument) -> [String?] {
+            DocumentEditor.Conflict.Field(name: "x", opened: opened, theirs: theirs, mine: nil, kind: .search).lines
+        }
+        #expect(lines(.int(5), .int(6)) == ["5", "6", nil])
+        #expect(lines(.int(5), .string("6")) == ["5", "6", nil])
+        #expect(lines(.int(5), .string("5"))[0]?.hasPrefix("5 (") == true)
     }
 
     /// Plain JSON has no order of its fields to tell apart.
