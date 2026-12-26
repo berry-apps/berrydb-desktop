@@ -300,7 +300,10 @@ struct CollectionPagesTests {
         let state = tab(connection)
         state.run()
         await state.buffer.waitUntilFinished()
-        for _ in 0..<200 where state.estimatedCount == nil { try await Task.sleep(for: .milliseconds(10)) }
+        // It is asked for after the documents, and nothing tells when it is
+        // there. The limit is only for a count that never comes.
+        let deadline = ContinuousClock.now + .seconds(60)
+        while state.estimatedCount == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(state.estimatedCount == 4_200_000)
         state.filterText = "{ a: 1 }"
         state.run()
