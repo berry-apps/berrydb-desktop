@@ -646,6 +646,22 @@ struct SchemaComparisonTests {
         #expect(TableRuleChange.all(from: rules("INTEGER"), to: rules("TEXT")).isEmpty)
     }
 
+    /// Read as ending at the quote, the text would leave a comment behind it,
+    /// which counts for nothing.
+    @Test(arguments: [SchemaSnapshot.Engine.mysql, .mariadb])
+    func whatFollowsAQuoteBehindABackslashIsNoComment(engine: SchemaSnapshot.Engine) throws {
+        func side(_ text: String) -> [SchemaSnapshot.Object] {
+            let check = TableRules.Constraint(name: "c", kind: .check, definition: "(`x` <> \(text))")
+            var made = TableRules.Column(name: "x")
+            (made.expression, made.generation) = ("concat(`y`,\(text))", .stored)
+            return [Compared.table("t", in: "shop", [Compared.column("x", "text")], rules: TableRules(columns: [made], constraints: [check]))]
+        }
+        let one = side(#"'it\'s -- a'"#), other = side(#"'it\'s -- b'"#)
+        let changes = try compare(engine, one, other).entries.first?.rules ?? []
+        #expect(changes.map(\.part) == [.check, .column], "\(changes)")
+        #expect(try compare(engine, one, one).isClean)
+    }
+
     @Test func aDifferentQueryOfAViewIsReported() throws {
         let result = try compare([Compared.view("v", "SELECT 1")], [Compared.view("v", "SELECT 2")])
         #expect(result.entries.first?.rules.first?.part == .viewQuery && result.differences == 1)
