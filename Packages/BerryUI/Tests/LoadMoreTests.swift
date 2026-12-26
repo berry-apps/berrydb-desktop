@@ -334,11 +334,15 @@ struct DynamoDBLoadMoreLiveTests {
         for try await _ in connection.execute("UPDATE \"\(table)\" SET \"name\" = 'theirs' WHERE \"id\" = 'item-3'") {}
         await tab.openUndo(session: session)?.value
         let review = try #require(tab.staging.review)
-        #expect(review.leftOut.map(\.name) == ["id = item-3"])
-        #expect(review.statements.count == 4)
+        // What was added or deleted cannot be compared with what was saved,
+        // so only the two edits are taken back.
+        #expect(review.leftOut.map(\.name) == ["id = item-3", "id = item-4", "id = added"])
+        #expect(review.statements.count == 2)
         await tab.staging.commitReview()
         #expect(tab.applyError == nil)
-        #expect(Set(tab.buffer.rows.filter { $0[0] != .text("item-3") }) == before.filter { $0[0] != .text("item-3") })
+        let left: Set<BerryValue> = [.text("item-3"), .text("item-4"), .text("added")]
+        #expect(Set(tab.buffer.rows.filter { !left.contains($0[0]) }) == before.filter { !left.contains($0[0]) })
+        #expect(Set(tab.buffer.rows.map { $0[0] }).intersection(left) == [.text("item-3"), .text("added")])
     }
 
     /// DynamoDB converts no string to a number and refuses one for a number
