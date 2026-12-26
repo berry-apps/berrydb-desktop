@@ -194,6 +194,33 @@ struct DesignEditTests {
         #expect(design.taking(back: edit, of: child.id, from: original) == original)
     }
 
+    /// The key means the table that had the name when it was read, and says
+    /// nothing about the columns of the one that takes it.
+    @Test func aKeyToARemovedTableIsNotOneToTheTableThatTakesItsName() {
+        let (parent, other, child) = (table("p"), table("q"), table("c", keys: [("p_id", "p")]))
+        var renamed = other
+        renamed.name = "p"
+        renamed.columns = [ColumnDesign(name: "code", type: "int")]
+        let original = SchemaDesign(tables: [parent, other, child])
+        let edited = SchemaDesign(tables: [renamed, child], dropped: [parent.id])
+        let blocked = DesignEditDiff.blocked(original: original, edited: edited, driver: .postgres)
+        #expect(blocked[child.id]?.map(\.reason) == [.referencesDroppedTable("p")])
+    }
+
+    /// Seen from the list of edits as from the plan: the key goes on with the
+    /// column that had the name, and nobody edited it.
+    @Test func aKeyIsNotEditedWhenAnotherColumnTakesTheNameOfItsTarget() {
+        let parent = table("p"), child = table("c", keys: [("p_id", "p")])
+        var edited = parent
+        edited.columns[0].name = "old_id"
+        edited.columns.append(ColumnDesign(name: "id", type: "int"))
+        let original = SchemaDesign(tables: [parent, child])
+        let design = SchemaDesign(tables: [edited, child])
+        #expect(DesignEditDiff.edits(original: original, edited: design, driver: .postgres)[child.id] == nil)
+        let settled = design.settled(from: original, driver: .postgres)
+        #expect(settled.tables[1].foreignKeys[0].referencedColumn == "old_id")
+    }
+
     @Test func removingAColumnRemovesWhatIsOnlyOnIt() {
         var parent = table("p", columns: ["code", "kind"])
         parent.indexes = [IndexDesign(name: "one", columns: ["code"]), IndexDesign(name: "two", columns: ["code", "kind"])]

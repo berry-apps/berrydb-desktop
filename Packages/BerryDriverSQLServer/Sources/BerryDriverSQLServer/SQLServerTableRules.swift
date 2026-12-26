@@ -89,6 +89,24 @@ extension SQLServerIntrospector: TableRulesReading {
         return properties
     }
 
+    /// A description is such a property, and belongs to the key as an object
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/extended-properties-catalog-views-sys-extended-properties).
+    public func foreignKeyProperties(of table: TableRef) async throws -> [String: [String]]? {
+        let object = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
+        let rows = try await connection.queryAll(
+            """
+            SELECT k.name, p.name FROM sys.foreign_keys k
+            JOIN sys.extended_properties p ON p.class = 1 AND p.major_id = k.object_id AND p.minor_id = 0
+            WHERE k.parent_object_id = \(object) ORDER BY k.name, p.name
+            """, in: database
+        )
+        var properties: [String: [String]] = [:]
+        for row in rows {
+            if let name = row.text(0), let property = row.text(1) { properties[name, default: []].append(property) }
+        }
+        return properties
+    }
+
     /// Nil when none of `refs` is there any more.
     func catalog(of refs: [TableRef]) async throws -> SQLServerCatalog? {
         let names = refs.map { "(OBJECT_ID(\(objectName(schema: $0.database ?? "dbo", name: $0.name))))" }

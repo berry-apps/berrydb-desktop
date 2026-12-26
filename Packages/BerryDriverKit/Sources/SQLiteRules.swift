@@ -43,10 +43,13 @@ package struct SQLiteRules: Sendable {
             let place = indexes.count - 1
             let written = indexes[place].text?.parts.dropFirst(indexes[place].index.parts.count).first
             var options: [String] = []
-            // Left out of the statement, the collation is that of the column.
+            // Left out of the statement, the collation is that of the column,
+            // and an index built again from its columns takes the same one.
             let words = row.text(5) == nil ? [] : CatalogToken.all(in: written ?? "")
             let namesCollation = words.contains { $0.isWord("COLLATE") }
-            if let collation = row.text(8), namesCollation || collation.uppercased() != "BINARY" {
+            let own = row.text(5).flatMap { Self.collation(of: $0, in: tables[table]) }
+            let expected = own ?? (namesCollation ? nil : "BINARY")
+            if let collation = row.text(8), collation.uppercased() != expected?.uppercased() {
                 options.append("COLLATE \(collation)")
             }
             if row.integer(7) == 1 { options.append("DESC") }
@@ -59,6 +62,14 @@ package struct SQLiteRules: Sendable {
         var result: [TableRef: TableRules] = [:]
         for ref in refs { result[ref] = tables[ref.name.spelledOut] }
         return result
+    }
+
+    /// The collation of a column, BINARY when it names none
+    /// (https://www.sqlite.org/datatype3.html#collation). Nil when the
+    /// statement of the table was not understood.
+    private static func collation(of column: String, in rules: TableRules?) -> String? {
+        guard let rules, rules.unknown?.contains("columns") != true else { return nil }
+        return rules.columns.first { $0.name == column }?.collation ?? "BINARY"
     }
 
     static func rules(isView: Bool, sql: String?) -> TableRules {

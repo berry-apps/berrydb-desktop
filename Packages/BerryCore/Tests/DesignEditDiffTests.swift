@@ -342,6 +342,86 @@ struct DesignEditDiffTests {
         #expect(DesignEditDiff.plan(original: table, edited: edited, driver: driver) == SchemaChangePlan(changes: changes))
     }
 
+    /// `code` is only in the condition of an index and in a check.
+    @Test(arguments: sqlEngines)
+    func whatGoesWithARemovedColumnIsNamed(driver: DriverID) throws {
+        var table = original
+        table.indexes = [IndexDesign(name: "one_active", columns: ["customer_id"], isUnique: true)]
+        table.dependents = [
+            ColumnDependent(column: "code", kind: .uniqueIndex, name: "one_active", isCertain: false),
+            ColumnDependent(column: "code", kind: .constraint, name: "short", isCertain: false),
+            ColumnDependent(column: "code", kind: .constraint, name: "pair", isCertain: false),
+            ColumnDependent(column: "customer_id", kind: .constraint, name: "pair", isCertain: false),
+        ]
+        var edited = table
+        edited.columns.remove(at: 2)
+        let plan = DesignEditDiff.plan(original: table, edited: edited, driver: driver)
+        #expect(plan.blocked.isEmpty)
+        let uses = try #require(plan.columnUses.first)
+        #expect(plan.columnUses.count == 1 && uses.table == Self.table && uses.column == "code")
+        #expect(uses.dependents?.map(\.name) == ["one_active", "short", "pair"])
+        let removed = uses.dependents?.filter { $0.outcome == .removed }.map(\.name)
+        let expected: [String] = switch driver {
+        case .postgres: ["one_active", "short", "pair"]
+        case .mysql: ["short"]
+        default: []
+        }
+        #expect(removed == expected)
+        #expect(uses.dependents?.allSatisfy { $0.outcome != nil } == true)
+        let change = try #require(plan.changes.first)
+        #expect(plan.risks(of: change) == [.dataLoss(column: "code"), .columnUsed(uses)])
+        // Another edit says nothing about it.
+        edited = table
+        edited.columns[2].name = "sku"
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: driver).columnUses.isEmpty)
+    }
+
+    /// What a statement or a refusal of the plan names is not named again.
+    @Test func whatThePlanRemovesItselfIsNotNamedAgain() {
+        var table = original
+        var twice = ColumnDesign(name: "twice", type: "int")
+        twice.definition = ColumnDefinition(name: "twice", type: "int", isNullable: true)
+        twice.definition?.obstacle = .generated
+        table.columns.append(twice)
+        table.dependents = [
+            ColumnDependent(column: "code", kind: .index, name: "idx_a", outcome: .removed),
+            ColumnDependent(column: "code", kind: .generatedColumn, name: "twice", outcome: .refused),
+        ]
+        var edited = table
+        edited.columns.remove(at: 2)
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .postgres).columnUses.first?.dependents?.map(\.name) == ["twice"])
+        edited.columns.removeAll { $0.name == "twice" }
+        edited.indexes = []
+        let postgres = DesignEditDiff.plan(original: table, edited: edited, driver: .postgres)
+        #expect(postgres.columnUses.first?.dependents?.map(\.name) == ["idx_a"])
+        let dropped = postgres.changes.compactMap { change -> String? in
+            if case .dropColumn(_, let column) = change { column.name } else { nil }
+        }
+        #expect(dropped == ["twice", "code"])
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .sqlserver).columnUses.isEmpty)
+    }
+
+    @Test func dependentsThatWereNotReadAreSaidToBeUnknown() {
+        var table = original
+        table.dependents = nil
+        table.indexes = []
+        var edited = table
+        edited.columns.remove(at: 2)
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .postgres).columnUses
+            == [RemovedColumnUses(table: Self.table, column: "code", dependents: nil)])
+    }
+
+    /// A check added since would go unnamed. A view does not go at all.
+    @Test func aCheckAddedMeanwhileIsAChangedTable() {
+        var before = original, after = original
+        after.dependents = [ColumnDependent(column: "code", kind: .other, name: "view v", outcome: .refused)]
+        #expect(before.hasSameDefinition(as: after))
+        after.dependents?.append(ColumnDependent(column: "code", kind: .constraint, name: "short", outcome: .removed))
+        #expect(!before.hasSameDefinition(as: after))
+        before.dependents = after.dependents
+        #expect(before.hasSameDefinition(as: after))
+    }
+
     // MARK: Inverses
 
     @Test(arguments: [

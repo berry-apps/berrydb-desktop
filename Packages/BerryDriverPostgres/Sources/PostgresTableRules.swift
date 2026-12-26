@@ -53,6 +53,74 @@ extension PostgresIntrospector: TableRulesReading {
         return result
     }
 
+    public func foreignKeyProperties(of table: TableRef) async throws -> [String: [String]]? {
+        guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [:] }
+        let rows = try await connection.queryAll(
+            """
+            SELECT k.conname::text FROM pg_constraint k
+            JOIN pg_description d ON d.classoid = 'pg_constraint'::regclass AND d.objoid = k.oid AND d.objsubid = 0
+            WHERE k.conrelid = \(oid) AND k.contype = 'f'
+            """
+        )
+        return Dictionary(rows.compactMap { $0.text(0) }.map { ($0, ["COMMENT"]) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// From `pg_depend`, by which the server itself decides: a column is not
+    /// dropped while a normal dependent is there, and every other one goes
+    /// with it, without a word
+    /// (https://www.postgresql.org/docs/current/catalog-pg-depend.html).
+    /// A generated column is such a one before PostgreSQL 15 and a normal one
+    /// since. The keys of the table itself are left out, since the designer
+    /// shows them, and so is a sequence, which is a part of its column.
+    public func columnDependents(of table: TableRef) async throws -> [ColumnDependent]? {
+        guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [] }
+        let rows = try await connection.queryAll(
+            """
+            SELECT a.attname, o.kind, o.name, bool_or(d.deptype <> 'n')
+            FROM pg_depend d
+            JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN i.indisexclusion THEN 'constraint' WHEN i.indisunique THEN 'uniqueIndex' ELSE 'index' END,
+                       c.relname::text
+                FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE d.classid = 'pg_class'::regclass AND i.indexrelid = d.objid
+                UNION ALL
+                SELECT CASE WHEN k.contype IN ('p', 'u') THEN 'uniqueIndex' ELSE 'constraint' END, k.conname::text
+                FROM pg_constraint k
+                WHERE d.classid = 'pg_constraint'::regclass AND k.oid = d.objid AND k.contype IN ('p', 'u', 'x', 'c')
+                UNION ALL
+                SELECT 'other', pg_describe_object(d.classid, d.objid, 0)
+                FROM pg_constraint k
+                WHERE d.classid = 'pg_constraint'::regclass AND k.oid = d.objid AND k.contype = 'f' AND k.conrelid <> d.refobjid
+                UNION ALL
+                SELECT 'statistics', s.stxname::text FROM pg_statistic_ext s
+                WHERE d.classid = 'pg_statistic_ext'::regclass AND s.oid = d.objid
+                UNION ALL
+                SELECT 'generatedColumn', g.attname::text
+                FROM pg_attribute g LEFT JOIN pg_attrdef e ON e.adrelid = g.attrelid AND e.adnum = g.attnum
+                WHERE g.attrelid = d.refobjid AND g.attnum > 0 AND g.attnum <> d.refobjsubid
+                  AND (d.classid = 'pg_class'::regclass AND d.objid = g.attrelid AND d.objsubid = g.attnum
+                       OR d.classid = 'pg_attrdef'::regclass AND d.objid = e.oid)
+                UNION ALL
+                SELECT 'other', CASE WHEN r.rulename = '_RETURN' THEN pg_describe_object('pg_class'::regclass, r.ev_class, 0)
+                                     ELSE pg_describe_object(d.classid, d.objid, 0) END
+                FROM pg_rewrite r WHERE d.classid = 'pg_rewrite'::regclass AND r.oid = d.objid
+                UNION ALL
+                SELECT 'other', pg_describe_object(d.classid, d.objid, 0)
+                WHERE d.classid IN ('pg_policy'::regclass, 'pg_trigger'::regclass, 'pg_proc'::regclass)
+            ) o(kind, name)
+            WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = \(oid) AND d.refobjsubid > 0 AND d.deptype IN ('n', 'a', 'i')
+            GROUP BY a.attnum, a.attname, o.kind, o.name
+            ORDER BY a.attnum, o.kind, o.name
+            """
+        )
+        return rows.compactMap { row -> ColumnDependent? in
+            guard let column = row.text(0), let kind = row.text(1).flatMap({ ColumnDependent.Kind(rawValue: $0) }),
+                  let name = row.text(2) else { return nil }
+            return ColumnDependent(column: column, kind: kind, name: name, outcome: row.flag(3) ? .removed : .refused)
+        }
+    }
+
     private func relations(_ refs: [TableRef]) async throws -> [(ref: TableRef, oid: Int64)] {
         let dialect = PostgresDialect()
         let bySchema = Dictionary(grouping: refs, by: { $0.database ?? "public" })

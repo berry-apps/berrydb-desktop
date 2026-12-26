@@ -178,11 +178,21 @@ extension SchemaChange {
 public enum ChangeRisk: Sendable, Hashable {
     /// The values of the column are deleted with it.
     case dataLoss(column: String)
+    /// Other objects use the removed column: some go with it, and some keep
+    /// the server from removing it.
+    case columnUsed(RemovedColumnUses)
     /// The values of the column are converted to another type, or to one
     /// that is not NULL.
     case valuesConverted(column: String)
+    /// The server stores another value for one that the column cannot hold,
+    /// instead of refusing it.
+    case valuesReplaced(column: String)
     /// Every value is kept, and the server writes the whole table again.
     case tableRewritten
+    /// PostgreSQL: the sequence that numbers a widened column is not widened
+    /// with it, and can end where the old type did
+    /// (https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-SERIAL).
+    case sequenceKept(column: String)
     /// Views, routines and applications can still use the old name.
     case tableRenamed
     /// The old key is gone before the new one is there, and stays gone when

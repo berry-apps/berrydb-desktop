@@ -201,10 +201,23 @@ public protocol TableRulesReading: Introspector {
     /// `rulesWithoutKeys` leaves out because it would slow the read of a
     /// whole catalog. Nil when the answer is not understood.
     func indexProperties(of table: TableRef) async throws -> [String: [String]]?
+
+    /// What the foreign keys of one table have, by their names, that
+    /// `ForeignKeyConstraint` leaves out and that goes with a key when it is
+    /// dropped, such as a comment. Nil when the answer is not understood.
+    func foreignKeyProperties(of table: TableRef) async throws -> [String: [String]]?
+
+    /// What uses the columns of one table. Nil when the server keeps no list
+    /// of it; `TableRules.dependents` then looks for the names in the rules.
+    func columnDependents(of table: TableRef) async throws -> [ColumnDependent]?
 }
 
 public extension TableRulesReading {
     func indexProperties(of table: TableRef) async throws -> [String: [String]]? { [:] }
+
+    func foreignKeyProperties(of table: TableRef) async throws -> [String: [String]]? { [:] }
+
+    func columnDependents(of table: TableRef) async throws -> [ColumnDependent]? { nil }
 
     func tableRules(_ refs: [TableRef]) async throws -> [TableRef: TableRules] {
         guard !refs.isEmpty else { return [:] }

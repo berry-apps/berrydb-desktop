@@ -37,12 +37,26 @@ struct CreateTableTextTests {
         ("`a` longtext DEFAULT NULL CHECK (json_valid(`a`))", "longtext", ["DEFAULT NULL", "CHECK (json_valid(`a`))"]),
         ("`a` int DEFAULT (1 + 2)", "int", ["DEFAULT (1 + 2)"]),
         ("`a` bit(3) DEFAULT b'101'", "bit(3)", ["DEFAULT b'101'"]),
+        (
+            #"`a` varchar(9) DEFAULT (concat(_utf8mb4'it\'s','\\')) COMMENT 'it''s'"#, "varchar(9)",
+            [#"DEFAULT (concat(_utf8mb4'it\'s','\\'))"#, "COMMENT 'it''s'"]
+        ),
         ("`a` point NOT NULL /*!80003 SRID 4326 */", "point", ["NOT NULL", "/*!80003 SRID 4326 */"]),
     ])
     func typesAndClauses(definition: String, type: String, clauses: [String]) throws {
         let read = try column(definition)
         #expect(read.type == type)
         #expect(read.clauses.map(\.text) == clauses)
+    }
+
+    /// As MySQL and MariaDB write a quote in a check. SQLite keeps what was
+    /// typed, and a backslash means nothing there.
+    @Test func aQuoteBehindABackslashDoesNotEndAString() {
+        let sql = #"CREATE TABLE `t` (`a` int DEFAULT NULL, CONSTRAINT `c` CHECK (`a` <> 'it\'s, ('), `b` int DEFAULT NULL)"#
+        #expect(CreateTableText(sql, quotesNames: true)?.columns.map(\.name) == ["a", "b"])
+        #expect(CreateTableText(sql, quotesNames: false) == nil)
+        let typed = #"CREATE TABLE t (a TEXT DEFAULT '\', b TEXT)"#
+        #expect(CreateTableText(typed, quotesNames: false)?.columns.map(\.name) == ["a", "b"])
     }
 
     @Test func aGeneratedColumnTellsItsExpression() throws {

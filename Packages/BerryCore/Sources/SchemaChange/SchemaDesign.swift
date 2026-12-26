@@ -36,49 +36,30 @@ struct TableChanges {
     var blocked: [BlockedEdit] = []
     var rebuiltIndexes: Set<String> = []
     var convertedColumns: Set<String> = []
+    var columnUses: [RemovedColumnUses] = []
 }
 
-/// What the tables of a design are called before and after the change.
+/// What the tables of a design and their columns are called before and after
+/// the change.
 struct DesignNames {
     private var renamed: [TableRef: String] = [:]
     private var final: Set<TableRef> = []
     private var dropped: Set<TableRef> = []
-    /// By the name a table had and by the one it gets: what its renamed
-    /// columns are called now, and nil for a removed one. A name that another
-    /// column has taken is not in here.
-    private var columns: [TableRef: [String: String?]] = [:]
+    /// By the name the table gets. A new table has no columns before.
+    private var columns: [TableRef: (before: ColumnNames?, after: ColumnNames)] = [:]
 
     init(original: SchemaDesign, edited: SchemaDesign) {
         let originals = Dictionary(original.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         dropped = Set(original.tables.filter { edited.dropped.contains($0.id) }.map(\.plainRef))
         for table in edited.tables where !edited.dropped.contains(table.id) {
-            final.insert(TableRef(database: table.database, name: table.name))
-            if let before = originals[table.id], before.name != table.name {
+            let before = originals[table.id]
+            let ref = TableRef(database: table.database, name: table.name)
+            final.insert(ref)
+            columns[ref] = (before.map { ColumnNames($0.columns) }, ColumnNames(table.columns))
+            if let before, before.name != table.name {
                 renamed[TableRef(database: before.database, name: before.name)] = table.name
             }
         }
-        for table in edited.tables where !edited.dropped.contains(table.id) {
-            guard let before = originals[table.id] else { continue }
-            let now = Dictionary(table.columns.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-            let taken = Set(now.values)
-            var changed: [String: String?] = [:]
-            for column in before.columns where !taken.contains(column.name) {
-                let name = now[column.id]
-                // A cleared name stays what it was until there is another.
-                if name?.isBlank != true { changed.updateValue(name, forKey: column.name) }
-            }
-            guard !changed.isEmpty else { continue }
-            columns[TableRef(database: before.database, name: before.name)] = changed
-            columns[TableRef(database: table.database, name: table.name)] = changed
-        }
-    }
-
-    /// What a column of another table is called once every change has run, or
-    /// nil when it is removed.
-    func column(_ name: String, of table: String, in database: String?) -> String? {
-        let changed = columns[TableRef(database: database, name: table)] ?? [:]
-        guard let now = changed[name] else { return name }
-        return now
     }
 
     /// The name a table has once every change has run. With `isKept` the name
@@ -94,4 +75,34 @@ struct DesignNames {
         let ref = TableRef(database: database, name: name)
         return dropped.contains(ref) && (isKept || !final.contains(ref))
     }
+
+    /// The name a column has once every change has run, or the one it had when
+    /// the change removes it. `table` is called by its name after the change.
+    /// With `isKept` the name was read from the server together with a key,
+    /// and means the column that had it then. Any other name means a column
+    /// the table will have, and one it only had before stands for that column:
+    /// the designer offers the names that are on the server.
+    func column(_ name: String, of table: TableRef, isKept: Bool) -> (name: String, isRemoved: Bool) {
+        guard let (before, after) = columns[table] else { return (name, false) }
+        if !isKept, let id = after.id(of: name), let now = after.byID[id] { return (now, false) }
+        guard let id = before?.id(of: name) else { return (name, false) }
+        guard let now = after.byID[id] else { return (name, true) }
+        return (now.isBlank ? name : now, false)
+    }
+}
+
+/// Looks columns up by name: the exact one first, since PostgreSQL tells
+/// `"a"` from `"A"`, then ignoring case, as the other engines compare them.
+struct ColumnNames {
+    let byID: [UUID: String]
+    private let exact: [String: UUID]
+    private let folded: [String: UUID]
+
+    init(_ columns: [ColumnDesign]) {
+        byID = Dictionary(columns.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        exact = Dictionary(columns.map { ($0.name, $0.id) }, uniquingKeysWith: { first, _ in first })
+        folded = Dictionary(columns.map { ($0.name.lowercased(), $0.id) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func id(of name: String) -> UUID? { exact[name] ?? folded[name.lowercased()] }
 }

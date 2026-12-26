@@ -96,7 +96,9 @@ struct DesignerReviewServerTests {
             let review = try #require(workspace.reviewAlteration(original: orders, edited: edited) { Issue.record("applied") })
             await review.commit()?.value
 
-            #expect(review.error != nil && workspace.activeTabID == front)
+            #expect(review.error?.contains("Not run:") == false && review.error?.contains("ADD CONSTRAINT") == true)
+            #expect(review.isPartlyApplied && !review.canCommit)
+            #expect(workspace.activeTabID == front)
             let texts = workspace.tabs.compactMap { if case .editor(let document) = $0 { document.text } else { nil } }
             let restoring = try #require(texts.first { $0.contains("to_customer") })
             for try await _ in session.connection.execute(restoring) {}
