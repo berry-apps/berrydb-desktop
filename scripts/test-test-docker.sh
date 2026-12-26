@@ -171,10 +171,14 @@ chmod +x "$BIN"/*
 gated_tests() {
     find "$REAL_ROOT/Packages" "$REAL_ROOT/App" -name '*.swift' -print0 |
         xargs -0 perl -0777 -ne '
-            while (/\@Test\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)\s*(?:\@\w+\s*)*func\s+(\w+)\(/g) {
-                my ($traits, $name) = ($1, $2);
+            while (/\@Test\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)\s*(?:\@\w+\s*)*func\s+(\w+)\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g) {
+                my ($traits, $name, $parameters) = ($1, $2, $3);
                 next unless $traits =~ /\.enabled\(if:[^)]*(?:TestServer|tlsTunnel)/;
-                if ($traits =~ /^\s*("[^"]+")/) { print "$1\n" } else { print "$name()\n" }
+                if ($traits =~ /^\s*("[^"]+")/) { print "$1\n"; next }
+                # A label is the first word of a parameter; the types and
+                # default values hold no colon.
+                my $labels = join "", map { "$_:" } $parameters =~ /(?:^|,)\s*(\w+)(?:\s+\w+)?\s*:/g;
+                print "$name($labels)\n"
             }' | sort -u
 }
 

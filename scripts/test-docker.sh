@@ -301,8 +301,11 @@ Workspace Qdrant data source
 Workspace Redis key-value"
 
 # Tests that need a server inside suites that do not, as Swift Testing
-# prints them: a function name, or a display name in quotes.
+# prints them: a function name with the labels of its parameters, or a display
+# name in quotes.
 REQUIRED_TESTS="aPostgresSessionGetsANamedReadOnlyConnection()
+aPreparedStatementOfPostgresRunsAsWritten()
+aTemporaryTableEndsWithTheCallThatMadeIt()
 failedProbeDoesNotAbortATransactionTheTrackerMissed()
 failedProbeDoesNotAbortUserTransaction()
 mysqlMetadataStatementsLeaveTheSessionUnbounded()
@@ -310,6 +313,8 @@ pgDumpInsertsOutputImports()
 postgresCommitAfterFailedStatementIsReported()
 postgresContinueOnErrorReportsEveryFailureAndRollsBack()
 postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
+postgresTakesEveryFormOfAFilterLeftOut(question:)
+postgresTakesTheTypeOfTheField()
 routinesTriggersAndRawBinaryValuesImport()
 tunnelEndOnTheDataSourceConnectPath()
 tunnelEndOnTheKeyValueConnectPath()
