@@ -213,7 +213,7 @@ struct CostlyStatementsTests {
     }
 
     /// SQL Server reads `"a"` as text in a session with QUOTED_IDENTIFIER off.
-    @Test(arguments: [(1, "\"mail\" = \"ann@example.com\" AND [a b] = ?"), (0, "? = ? AND [a b] = ?")])
+    @Test(arguments: [(Int64(1), "\"mail\" = \"ann@example.com\" AND [a b] = ?"), (0, "? = ? AND [a b] = ?")])
     func whatQuotesMeanIsUpToTheSession(quotesAreNames: Int64, listed: String) async throws {
         let sent = "SELECT a FROM o WHERE \"mail\" = \"ann@example.com\" AND [a b] = 1"
         let script = ScriptedRecord(
