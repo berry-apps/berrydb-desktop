@@ -336,8 +336,8 @@ struct ComparableSpelling: Sendable, Equatable {
             // Behind another database it is another schema.
             let isInOwnDatabase = place > 1 && databaseReference(at: place - 2, in: tokens) != nil
             if isInside, ownDatabase != nil, !isInOwnDatabase { return nil }
-            let sign = tokens[(place + 2)...].prefix { $0.text != ")" }.map(\.text).joined()
-            let name = isOperator ? sign : tokens[place + 2].name
+            var name = tokens[place + 2].name
+            if isOperator { name = tokens[(place + 2)...].prefix { $0.text != ")" }.map(\.text).joined() }
             let before = tokens[..<place].suffix(2).map { $0.text.lowercased() }
             // `NEXT VALUE FOR app.numbers`, and MariaDB's `nextval(`app`.`numbers`)`.
             let isSequence = before.last == "for" || before == ["nextval", "("]
