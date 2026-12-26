@@ -113,6 +113,14 @@ public enum SavedRowReader {
         try await guarded(on: session) { try await query(sql, on: session, approval: approval) }
     }
 
+    /// The time zone that a `TIMESTAMP` of MySQL is read and written in. A
+    /// statement of the user can change it, and the same text is then another
+    /// moment. Nil where the table has no such column.
+    static func timeZone(for changes: ChangeSet, on session: Session) async throws -> String? {
+        guard session.config.driver == .mysql, changes.catalogTypes.keys.contains(where: changes.isTimestamp) else { return nil }
+        return try await rows(of: "SELECT @@SESSION.time_zone", on: session).first?.values.first?.displayString
+    }
+
     /// The key the server made for the row that was inserted last with
     /// `values`; nil when it does not say. A server can also name the row of
     /// an earlier insert, so the row there has to be compared with `values`.

@@ -75,6 +75,12 @@ extension LastSave.Row {
 /// Why taking a save back did nothing.
 func undoFailureMessage(_ error: any Error, on session: Session, bundle: Bundle = berryModuleBundle) -> String {
     guard let conflict = error as? RowConflictError else { return gridWriteFailureMessage(error, on: session, bundle: bundle) }
+    if conflict.reason == .setupChanged {
+        return String(
+            localized: "Nothing was undone: the columns, foreign keys or triggers of the table or the time zone of the session changed while this list was open. Close it and undo again.",
+            bundle: bundle
+        )
+    }
     let row = conflict.rowName ?? String(localized: "new row", bundle: bundle)
     if case .notRestored(let columns) = conflict.reason {
         return String(

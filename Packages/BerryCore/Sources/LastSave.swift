@@ -82,6 +82,8 @@ public struct LastSave: Sendable {
     let facts: UndoFacts?
     /// In the order they were saved in.
     public internal(set) var rows: [Row]
+    /// Of the session, see `SavedRowReader.timeZone`.
+    var timeZone: String?
 }
 
 /// Watches a save from inside its transaction, where the engine has one.
@@ -106,6 +108,7 @@ public actor SaveRecorder: SaveObserver {
     private var followers: [Int: [String]]?
     private var keys: [Int: ChangeSet.RowKey] = [:]
     private var serverNamedAKey = false
+    private var timeZone: String?
     private var isTooLarge = false
 
     public init(facts: UndoFacts?) { self.facts = facts }
@@ -127,6 +130,8 @@ public actor SaveRecorder: SaveObserver {
                 }
             }
         }
+        let zone = try await attempt { try await SavedRowReader.timeZone(for: changes, on: session) }
+        timeZone = zone ?? nil
         // An item of DynamoDB says by its columns which it has.
         let read = session.supportsTransactions ? columns : nil
         let edits = SavedRowReader.Lock(approval: approval, coversKey: changesKey)
@@ -249,7 +254,7 @@ public actor SaveRecorder: SaveObserver {
             rows[index].cells = []
             if rows[index].obstacle == nil { rows[index].obstacle = .tooLarge }
         }
-        return LastSave(table: changes.emptied, facts: facts, rows: rows)
+        return LastSave(table: changes.emptied, facts: facts, rows: rows, timeZone: timeZone)
     }
 
     private func changed(

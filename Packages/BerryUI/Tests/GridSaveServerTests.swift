@@ -473,6 +473,44 @@ private struct GridOnServer {
         }
     }
 
+    /// The session changes its zone after the save, and then while the review
+    /// is open.
+    func aTimeIsPutBackOnlyInItsTimeZone() async throws {
+        try await withTable("_z", "seen_at TIMESTAMP NULL, name VARCHAR(20) NULL") { table in
+            try await behindTheGrid("SET time_zone = '+00:00'")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, '2024-03-10 12:00:00', 'one'), (2, '2024-03-10 12:00:00', 'two')")
+            let read = "SELECT id, CAST(seen_at AS CHAR), name FROM \(table) ORDER BY id", before = try await behindTheGrid(read)
+            func setZone(_ zone: String) async throws {
+                _ = try await Self.rows(session.connection.execute("SET time_zone = '\(zone)'"))
+            }
+            try await setZone("+00:00")
+            let grid = try await open(table)
+            grid.stageDeleteRows([try row(.int(1), in: grid)])
+            grid.stageEdit(row: try row(.int(2), in: grid), column: 2, text: "new")
+            await grid.save(on: session)
+
+            try await setZone("+07:00")
+            await grid.openUndo(session: session)?.value
+            #expect(grid.staging.review?.leftOut.map(\.name) == ["id = 1"])
+            #expect(grid.staging.review?.leftOut.first?.reason.contains("seen_at") == true)
+            #expect(grid.staging.review?.statements.count == 1)
+            grid.staging.review = nil
+
+            try await setZone("+00:00")
+            await grid.openUndo(session: session)?.value
+            #expect(grid.staging.review?.leftOut.isEmpty == true)
+            try await setZone("+07:00")
+            await grid.staging.commitReview()
+            #expect(grid.staging.review?.error != nil)
+            #expect(try await behindTheGrid(read).count == 1)
+            grid.staging.review = nil
+
+            try await setZone("+00:00")
+            try await undo(grid)
+            #expect(try await behindTheGrid(read) == before)
+        }
+    }
+
     /// The catalog hides triggers and foreign keys from such a login without
     /// saying so.
     func whoMayNotSeeTheWholeCatalogUndoesNothing() async throws {
@@ -1365,6 +1403,11 @@ struct GridSaveMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func anHourThatCameTwiceIsNotPutBack(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.anHourThatCameTwiceIsNotPutBack() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aTimeIsPutBackOnlyInItsTimeZone(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aTimeIsPutBackOnlyInItsTimeZone() }
     }
 
     @Test(arguments: TestServer.mysqlFamily)

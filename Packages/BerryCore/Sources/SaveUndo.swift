@@ -16,6 +16,7 @@ public struct SaveUndo: Sendable {
     let rows: [LastSave.Row]
     /// As they are now.
     let facts: UndoFacts
+    var timeZone: String?
 }
 
 extension LastSave {
@@ -31,6 +32,8 @@ extension LastSave {
             )
         }
         for index in rows.indices where rows[index].obstacle == nil { rows[index].obstacle = Self.obstacle(to: rows[index], facts: now) }
+        let zone = try await SavedRowReader.timeZone(for: table, on: session)
+        if zone != timeZone { refuse(&rows) { isMoment($1, in: $0) } }
         try await findRepeatedHours(in: &rows, on: session)
         let current = try await currentRows(of: rows, columns: now.columns, on: session)
         try await findReferences(of: &rows, current: current, facts: now, on: session)
@@ -52,7 +55,7 @@ extension LastSave {
         let kinds = Set(undone.map(\.kind))
         return SaveUndo(
             changes: changes, leftOut: leftOut.reversed(), ranTriggers: facts?.triggers(on: Set(kinds.map(\.event))) ?? [],
-            runsTriggers: now.triggers(on: Set(kinds.map(\.undoingEvent))), rows: undone, facts: now
+            runsTriggers: now.triggers(on: Set(kinds.map(\.undoingEvent))), rows: undone, facts: now, timeZone: zone
         )
     }
 
@@ -113,12 +116,12 @@ extension LastSave {
         var moments: Set<BerryValue> = []
         for row in rows where row.obstacle == nil {
             for cell in row.cells {
-                for value in [cell.earlier, cell.saved].compactMap(\.self) {
-                    if case .timestamp(_, hasTimezone: true) = value { moments.insert(value) }
-                }
+                for value in [cell.earlier, cell.saved].compactMap(\.self) where isMoment(value, in: cell.column) { moments.insert(value) }
             }
+            for (column, value) in row.key ?? [:] where isMoment(value, in: column) { moments.insert(value) }
         }
-        let asked = Array(moments)
+        // A zero date is a text.
+        let asked = Array(moments.filter { if case .timestamp = $0 { true } else { false } })
         var repeated: Set<BerryValue> = []
         for start in stride(from: 0, to: asked.count, by: SavedRowReader.keysPerStatement) {
             let chunk = asked[start..<min(start + SavedRowReader.keysPerStatement, asked.count)]
@@ -130,11 +133,27 @@ extension LastSave {
             let answers = try await SavedRowReader.rows(of: "SELECT " + questions.joined(separator: ", "), on: session)
             for (moment, answer) in zip(chunk, answers.first?.values ?? []) where answer != .int(0) { repeated.insert(moment) }
         }
-        guard !repeated.isEmpty else { return }
+        if !repeated.isEmpty { refuse(&rows) { isMoment($1, in: $0) && repeated.contains($1) } }
+    }
+
+    /// A driver that knows the time zone of the session says so with the
+    /// value. For any other the type of the column tells.
+    private func isMoment(_ value: BerryValue, in column: String) -> Bool {
+        if case .timestamp(_, hasTimezone: true) = value { return true }
+        return !value.isNull && table.isTimestamp(column)
+    }
+
+    /// Leaves out the rows with a value that is not certain to be the same
+    /// when it is written or compared.
+    private func refuse(_ rows: inout [Row], where isUncertain: (String, BerryValue) -> Bool) {
         for index in rows.indices where rows[index].obstacle == nil {
             let cells = rows[index].cells
-            let earlier = cells.filter { cell in cell.earlier.map(repeated.contains) == true }.map(\.column)
-            let saved = cells.filter { cell in cell.saved.map(repeated.contains) == true }.map(\.column)
+            let earlier = cells.filter { cell in cell.earlier.map { isUncertain(cell.column, $0) } == true }.map(\.column)
+            var saved = cells.filter { cell in cell.saved.map { isUncertain(cell.column, $0) } == true }.map(\.column)
+            // By another moment the key finds another row.
+            for (column, value) in rows[index].key ?? [:] where isUncertain(column, value) && !saved.contains(column) {
+                saved.append(column)
+            }
             if !earlier.isEmpty {
                 rows[index].obstacle = .unwritable(earlier)
             } else if !saved.isEmpty {
@@ -256,6 +275,9 @@ private struct UndoCheck: SaveObserver {
     let undo: SaveUndo
 
     func willSave(_ changes: ChangeSet, on session: Session, approval: WriteAuthorization) async throws {
+        guard try await SavedRowReader.timeZone(for: changes, on: session) == undo.timeZone else {
+            throw RowConflictError(table: changes.table, key: nil, reason: .setupChanged)
+        }
         let rows = undo.rows.filter { $0.kind != .deleted }
         let coversKey = rows.contains { row in
             row.kind == .added || row.cells.contains { changes.isKey($0.column) }

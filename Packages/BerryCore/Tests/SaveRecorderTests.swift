@@ -13,10 +13,12 @@ import Testing
 struct SaveRecorderTests {
     private static let table = TableRef(name: "t")
 
-    private static func session(on connection: RecordedConnection) -> Session {
+    private static func session(
+        on connection: RecordedConnection, driver: DriverID = .sqlite, dialect: any SQLDialect = SQLiteDialect()
+    ) -> Session {
         Session(
-            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "recorded"),
-            connection: connection, capabilities: Capabilities(transactions: true), dialect: SQLiteDialect(),
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: dialect,
             driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
         )
     }
@@ -126,6 +128,50 @@ struct SaveRecorderTests {
         let undo = try await save.undo(on: session, facts: facts)
         #expect(undo.leftOut.map(\.obstacle) == (expected == nil ? [] : [expected]))
         #expect(undo.changes.count == (expected == nil ? 1 : 0))
+    }
+
+    /// A session of MySQL whose time zone is `zone`, over a table with the
+    /// edited row 2 and without the deleted row 1.
+    private static func mysql(in zone: String) -> Session {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(MySQLDriver.dialect.transactions),
+            .rows("time_zone", columns: ["zone"], rows: [[.text(zone)]]),
+            .rows("FROM_UNIXTIME", columns: ["repeated"], rows: [[.int(0)]]),
+            .rows("SELECT", columns: ["id", "name"], rows: [[.int(2), .text("new")]]),
+        ])
+        return session(on: connection, driver: .mysql, dialect: MySQLDriver.dialect)
+    }
+
+    /// The server sends the time of the session's clock and reads it by the
+    /// clock the session has then. A value without a time zone is told from a
+    /// `datetime` by the type of its column.
+    @Test(arguments: [false, true])
+    func aTimestampIsPutBackOnlyInItsTimeZone(hasTimezone: Bool) async throws {
+        let types = ["id": "int", "name": "text", "seen_at": hasTimezone ? "" : "timestamp(6)", "other": "timestamp"]
+        let table = ChangeSet(table: Self.table, pkColumns: ["id"], catalogTypes: types)
+        let seen = BerryValue.timestamp(Date(timeIntervalSince1970: 1_710_072_000), hasTimezone: hasTimezone)
+        let deletedCells: [LastSave.Cell] = [
+            .init(column: "id", earlier: .int(1), saved: nil), .init(column: "seen_at", earlier: seen, saved: nil),
+        ]
+        let editedCells: [LastSave.Cell] = [.init(column: "name", earlier: .text("old"), saved: .text("new"))]
+        let rows: [LastSave.Row] = [
+            .init(kind: .deleted, key: ["id": .int(1)], cells: deletedCells),
+            .init(kind: .changed, key: ["id": .int(2)], cells: editedCells),
+        ]
+        let facts = UndoFacts(table: Self.table)
+        let save = LastSave(table: table, facts: facts, rows: rows, timeZone: "+00:00")
+        let same = Self.mysql(in: "+00:00"), other = Self.mysql(in: "+07:00")
+        defer { for session in [same, other] { SessionStateTracker.shared.forget(sessionID: session.id) } }
+
+        let refused = try await save.undo(on: other, facts: facts)
+        #expect(refused.leftOut.map(\.obstacle) == [.unwritable(["seen_at"])])
+        #expect(refused.changes.count == 1)
+        let undo = try await save.undo(on: same, facts: facts)
+        #expect(undo.leftOut.isEmpty)
+        #expect(undo.changes.count == 2)
+        // The zone changed while the review was open.
+        let error = await #expect(throws: RowConflictError.self) { _ = try await undo.apply(on: other) }
+        #expect(error?.reason == .setupChanged)
     }
 
     @Test(arguments: [

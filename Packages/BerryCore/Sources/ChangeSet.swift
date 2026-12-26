@@ -237,6 +237,13 @@ public struct ChangeSet: Sendable {
             ?? catalogTypes.first { $0.key.caseInsensitiveCompare(column) == .orderedSame }?.value
     }
 
+    /// Whether the catalog names the type `timestamp`, whose values MySQL
+    /// stores as moments and shows in the time zone of the session
+    /// (https://dev.mysql.com/doc/refman/8.4/en/datetime.html).
+    func isTimestamp(_ column: String) -> Bool {
+        catalogType(of: column).map(ReadValueExactness.typeName) == "timestamp"
+    }
+
     func isKey(_ column: String) -> Bool {
         pkColumns.contains { $0.caseInsensitiveCompare(column) == .orderedSame }
     }
