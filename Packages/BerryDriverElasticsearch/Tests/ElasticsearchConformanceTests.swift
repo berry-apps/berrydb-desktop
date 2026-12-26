@@ -144,12 +144,12 @@ struct ElasticsearchConformanceTests {
         defer { Task { await connection.close(); await deleteIndex(name) } }
         try await connection.createCollection(CollectionRef(name: name), options: .object([]))
         let id = BerryDocument.string("edited")
-        let first = #"{"keep":{"b":1},"a":{"b":1,"c":"x"},"list":[1,{"y":2}],"n":5,"old":"gone"}"#
+        let first = #"{"keep":{"b":1},"a":{"b":1,"c":"x"},"list":[{"y":1},{"y":2}],"n":5,"old":"gone"}"#
         guard case .object(let fields) = try ExtendedJSON.read(first, as: .plainJSON) else { return }
         _ = try await connection.write(.insert(collection: name, document: .object([("_id", id)] + fields)))
 
         for text in [
-            #"{"keep":{"b":1},"a":{"b":7,"c":"x"},"list":[1,{"y":3}],"n":5,"old":"gone","new":{"in":{"deep":2}}}"#,
+            #"{"keep":{"b":1},"a":{"b":7,"c":"x"},"list":[{"y":1},{"y":3}],"n":5,"old":"gone","new":{"in":{"deep":2}}}"#,
             #"{"keep":{"b":1},"a":{"b":8},"list":[],"n":6,"new":{"in":{}}}"#,
         ] {
             let read = try #require(try await connection.document(id, in: name))

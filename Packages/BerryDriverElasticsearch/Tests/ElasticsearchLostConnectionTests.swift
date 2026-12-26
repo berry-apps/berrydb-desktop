@@ -99,8 +99,10 @@ struct ElasticsearchLostConnectionTests {
 
     private static let version = ElasticsearchDocumentID.Version(sequenceNumber: 7, primaryTerm: 2)
 
-    /// The connection is lost after the first update was carried out. The one
-    /// that is sent once more finds another version and overwrites nothing.
+    /// The connection is lost after the first update was sent. The one that is
+    /// sent once more finds another version and overwrites nothing. That is
+    /// the version of the first update or of somebody else, so the outcome is
+    /// not known.
     @Test func anUpdateSentOnceMoreAsksForTheSameVersion() async throws {
         let server = try LoopbackHTTPStub { request in
             guard request.line.contains("/_update/") else { return .answer(Self.answer) }
@@ -109,12 +111,16 @@ struct ElasticsearchLostConnectionTests {
         defer { server.stop() }
         let connection = try await connection(to: server)
         let id = ElasticsearchDocumentID(id: "1", condition: .version(Self.version)).document
-        let result = try await within {
-            try await connection.write(.update(collection: "i", id: id, patch: .object([("a", .int(1))])))
+        do {
+            _ = try await within {
+                try await connection.write(.update(collection: "i", id: id, patch: .object([("a", .int(1))])))
+            }
+            Issue.record("expected an error")
+        } catch DataSourceError.connectionLost(let detail) {
+            #expect(detail.contains("not known whether"))
         }
-        #expect(result.affectedCount == 0)
         let requests = server.requests(to: "/i/_update/1?")
-        #expect(requests.count >= 2)
+        #expect(requests.count == 2)
         #expect(requests.allSatisfy { $0.line.contains("if_seq_no=7&if_primary_term=2") })
     }
 

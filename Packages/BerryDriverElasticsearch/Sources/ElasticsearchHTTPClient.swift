@@ -545,8 +545,9 @@ struct ElasticsearchHTTPClient: Sendable {
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-update).
     ///
     /// False when `id` asks for a version that the document no longer has, or
-    /// the document is gone. That is also the answer to a request that was
-    /// sent once more after the first one was carried out.
+    /// the document is gone. After a lost connection the request is sent once
+    /// more; another version is then an unknown outcome, since the first
+    /// request can have made it.
     func updateDocument(index: String, id: ElasticsearchDocumentID, body: [String: Any]) async throws -> Bool {
         let name = try Self.onePart(id.index ?? index)
         let req = try request(
