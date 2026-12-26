@@ -492,7 +492,7 @@ private struct Matching {
             let oneSided = Set((definition?.columnsAdded ?? []) + (definition?.columnsRemoved ?? []))
             // A column that is on one side only is reported as such.
             let changes = all.filter { !($0.part == .column && $0.name.map(oneSided.contains) == true) }
-            rules = covered.keys ? Self.withoutIndexesOfConstraints(changes) : changes
+            rules = covered.keys ? Self.withoutIndexesOfConstraints(changes, on: source.engine) : changes
         }
         if !settings.ignored.contains(.nameCase) {
             for rename in cases[one.key] ?? [] { Self.list(rename, in: &rules) }
@@ -517,8 +517,15 @@ private struct Matching {
     /// it are one thing with one name. What only the index has, such as its
     /// order or its type, stays. SQLite makes up the name of such an index
     /// (https://www.sqlite.org/fileformat2.html#intschema).
-    private static func withoutIndexesOfConstraints(_ all: [TableRuleChange]) -> [TableRuleChange] {
-        let changes = all.filter { !($0.part == .index && $0.name?.hasPrefix("sqlite_autoindex_") == true) }
+    private static func withoutIndexesOfConstraints(_ all: [TableRuleChange], on engine: SchemaSnapshot.Engine) -> [TableRuleChange] {
+        var changes = all.filter { !($0.part == .index && $0.name?.hasPrefix("sqlite_autoindex_") == true) }
+        // MySQL and MariaDB have no unique constraint but the index. One that
+        // became unique, or no longer is, tells it by itself.
+        if engine == .mysql || engine == .mariadb {
+            let remade = changes.filter { $0.part == .index && $0.kind == .changed && $0.facts.contains { $0.name == "unique" } }
+            let names = Set(remade.compactMap(\.name))
+            changes.removeAll { $0.part == .unique && $0.kind != .changed && $0.name.map(names.contains) == true }
+        }
         let kinds: Set<TableRuleChange.Part> = [.primaryKey, .unique, .exclusion]
         let keys = changes.filter { kinds.contains($0.part) }
         guard !keys.isEmpty else { return changes }

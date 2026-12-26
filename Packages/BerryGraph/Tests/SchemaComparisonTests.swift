@@ -730,6 +730,23 @@ struct SchemaComparisonTests {
         #expect(try compare([Compared.view("v", "SELECT  1")], [Compared.view("v", "SELECT\n1")]).differences == 0)
     }
 
+    /// MySQL and MariaDB list a unique index as a constraint too.
+    @Test func anIndexThatBecameUniqueIsOneDifference() throws {
+        func side(_ isUnique: Bool) -> [SchemaSnapshot.Object] {
+            let index = TableRules.Index(name: "i", method: "BTREE", isUnique: isUnique, parts: [.init("a")])
+            let constraints = isUnique ? [TableRules.Constraint(name: "i", kind: .unique, columns: ["a"])] : []
+            return [Compared.table("t", [Compared.column("a")], rules: TableRules(constraints: constraints, indexes: [index]))]
+        }
+        for engine in [SchemaSnapshot.Engine.mysql, .mariadb] {
+            for (one, other) in [(false, true), (true, false)] {
+                let rules = try compare(engine, side(one), side(other)).entries.first?.rules ?? []
+                #expect(rules.map(\.part) == [.index] && facts(rules.first) == ["unique"], "\(rules)")
+            }
+        }
+        // On PostgreSQL a unique index and a unique constraint are two things.
+        #expect(try compare(side(false), side(true)).entries.first?.rules.map(\.part) == [.unique, .index])
+    }
+
     /// The server keeps an index for each, under the same name.
     @Test func aPrimaryKeyAndItsIndexAreOneDifference() throws {
         func table(_ columns: [String]) -> SchemaSnapshot.Object {
