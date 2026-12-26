@@ -393,7 +393,8 @@ public struct WorkspaceCommands: Commands {
             }
         }
 
-        // AI panel + label mode + tab bar toggle live under the standard View menu.
+        // The standard View menu. macOS adds Show Tab Bar, Show All Tabs and
+        // Enter Full Screen to it by itself.
         CommandGroup(after: .sidebar) {
             ButtonLabelsPicker()
             editorCommands([.larger, .smaller, .actualSize])
@@ -403,10 +404,6 @@ public struct WorkspaceCommands: Commands {
             Button(L("AI Assistant")) { actions?.toggleAI() }
                 .keyboardShortcut(combo(.aiAssistant))
                 .disabled(actions?.hasSession != true)
-            Divider()
-            Button(L("Show Tab Bar")) {
-                NSApp.sendAction(#selector(NSWindow.toggleTabBar(_:)), to: nil, from: nil)
-            }
         }
     }
 }
