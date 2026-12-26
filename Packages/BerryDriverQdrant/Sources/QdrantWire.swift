@@ -102,7 +102,8 @@ enum QdrantWire {
     /// of a sparse one when the first has only whole numbers, and refuses
     /// `[[1,0],[0,1]]` (seen on 1.10 and 1.20). `JSONSerialization` writes 1.0
     /// as `1`, so such a row starts with the next `Double`, which is the same
-    /// number as a `Float`.
+    /// number as a `Float`. Needed for as long as a supported version of
+    /// Qdrant refuses that request.
     private static func neverSparse(_ row: [Double]) -> [Double] {
         guard let first = row.first, row.allSatisfy({ $0 == $0.rounded() }) else { return row }
         return [first.nextUp] + row.dropFirst()
