@@ -79,6 +79,8 @@ enum StatementListText {
             text("Only statements such as SELECT, INSERT, UPDATE and DELETE have a plan.")
         case StatementPlanRefused.notKept:
             text("The server no longer has a plan of this statement.")
+        case StatementPlanRefused.notUnderstood:
+            text("This plan is too large or has a form that BerryDB does not know. It can hold values from other people's statements, so it is not shown.")
         case SidePlanRefused.statement:
             text("This server plans such a statement only on a connection that can change data, so BerryDB does not ask for it here. Open it in a query tab and choose Explain there.")
         case SidePlanRefused.noConnection:
@@ -90,15 +92,6 @@ enum StatementListText {
     private static func code(_ number: Int32?, _ fields: ServerErrorFields?) -> String {
         if let number { return "\(number)" }
         return fields?.code ?? "?"
-    }
-
-    /// What to know about values in a plan. Nil for PostgreSQL, which plans the
-    /// text of the list and none that somebody sent.
-    static func values(inPlanOf engine: DriverID, areLeftOut: Bool, _ text: Lookup = { L($0) }) -> String? {
-        guard engine != .postgres else { return nil }
-        return areLeftOut
-            ? text("Such a plan can hold values from other people's statements. BerryDB shows “?” for those it finds.")
-            : text("This plan can hold values from other people's statements, and BerryDB cannot tell them from names here. So it does not offer to copy or save the plan.")
     }
 
     static func title(of order: StatementOrder) -> String {

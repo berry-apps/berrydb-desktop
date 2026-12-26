@@ -3429,7 +3429,7 @@ public final class WorkspaceViewModel {
                 let plan = try await reader.plan(of: statement, in: listing, on: session)
                 let isListed = statement.database == self?.listedDatabase ?? session.config.database
                 let reading = await PlanResult.read(
-                    plan.raw, statement: statement.text, objects: isListed ? self?.objects ?? [] : [], driver: session.config.driver
+                    plan, statement: statement.text, objects: isListed ? self?.objects ?? [] : [], driver: session.config.driver
                 )
                 return (plan, reading)
             }

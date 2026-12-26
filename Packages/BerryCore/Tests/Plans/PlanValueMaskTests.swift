@@ -82,9 +82,8 @@ struct PlanValueMaskTests {
         "<ShowPlanXML><A>ann@example.com</A></ShowPlanXML>", "<ShowPlanXML><A ScalarString='5'/></ShowPlanXML>",
         "<ShowPlanXML><!-- 5 --></ShowPlanXML>", "<ShowPlanXML><A ScalarString=\"5",
     ])
-    func anotherFormOfAShowplanIsNotTakenForMasked(text: String) {
-        #expect(PlanValueMask.mask(SQLServerPlanFixture.raw(text)) == nil)
-        #expect(ListedStatementPlan(SQLServerPlanFixture.raw(text)).mayHoldValues)
+    func anotherFormOfAShowplanIsNotShown(text: String) {
+        #expect(throws: StatementPlanRefused.notUnderstood) { try CostlyStatementReader.withoutValues(SQLServerPlanFixture.raw(text)) }
     }
 
     @Test func whatIsNoDocumentIsNotTakenForMasked() {
@@ -95,6 +94,6 @@ struct PlanValueMaskTests {
     /// PostgreSQL plans the text with its placeholders.
     @Test func aPlanOfPostgreSQLStaysAsItIs() {
         let plan = RawPlan(format: .postgresJSON, columns: [ColumnMeta(name: "QUERY PLAN", declaredType: "")], rows: [[.json(#"[{"Plan": {}}]"#)]])
-        #expect(ListedStatementPlan(plan) == ListedStatementPlan(raw: plan, mayHoldValues: false))
+        #expect(PlanValueMask.mask(plan) == plan)
     }
 }

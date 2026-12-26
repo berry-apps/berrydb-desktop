@@ -18,7 +18,6 @@ private final class Record {
     var failure: (any Error)?
     var reading: StatementReading?
     var plan: Result<RawPlan, any Error> = .failure(StatementPlanRefused.lacksValues)
-    var mayHoldValues = false
     /// Called when a read begins.
     var onLoad: () -> Void = {}
 
@@ -40,8 +39,7 @@ private final class Record {
             planned: { PlanResult(statement: $0, session: session) },
             makePlan: { statement, _ in
                 let raw = try self.plan.get()
-                let plan = ListedStatementPlan(raw: raw, mayHoldValues: self.mayHoldValues)
-                return (plan, await PlanResult.read(raw, statement: statement.text, objects: [], driver: driver))
+                return (raw, await PlanResult.read(raw, statement: statement.text, objects: [], driver: driver))
             }
         )
     }
@@ -211,29 +209,15 @@ struct StatementListTests {
             Issue.record("no plan: \(String(describing: model.plan?.result.reading))")
             return
         }
-        #expect(model.plan?.buffer.state == .complete && model.plan?.mayHoldValues == false)
+        #expect(model.plan?.buffer.state == .complete)
         model.closePlan()
         #expect(model.plan == nil && model.shown.count == 4)
-    }
-
-    @Test func aPlanWithValuesOfOthersIsMarked() async {
-        let record = Record()
-        (record.plan, record.mayHoldValues) = (.success(Self.rawPlan), true)
-        let model = await loaded(record)
-        model.showPlan(of: model.shown[2])
-        await model.waitForPlan()
-        #expect(model.plan?.mayHoldValues == true)
-        for engine in [DriverID.mysql, .sqlserver] {
-            let masked = StatementListText.values(inPlanOf: engine, areLeftOut: true)
-            #expect(masked != nil && masked != StatementListText.values(inPlanOf: engine, areLeftOut: false))
-        }
-        #expect(StatementListText.values(inPlanOf: .postgres, areLeftOut: true) == nil)
     }
 
     @Test func aStatementWithoutAPlanSaysWhy() async throws {
         let record = Record()
         let model = await loaded(record)
-        let reasons: [any Error] = [StatementPlanRefused.lacksValues, SidePlanRefused.statement]
+        let reasons: [any Error] = [StatementPlanRefused.lacksValues, StatementPlanRefused.notUnderstood, SidePlanRefused.statement]
         for reason in reasons {
             record.plan = .failure(reason)
             model.showPlan(of: model.shown[0])
@@ -311,15 +295,14 @@ struct StatementListTests {
             }
             let refusals: [any Error] = [
                 StatementPlanRefused.lacksValues, StatementPlanRefused.cutOff, StatementPlanRefused.noPlan, StatementPlanRefused.notKept,
-                SidePlanRefused.statement, SidePlanRefused.noConnection, DriverError.queryFailed(message: "", code: 1525),
+                StatementPlanRefused.notUnderstood, SidePlanRefused.statement, SidePlanRefused.noConnection, DriverError.queryFailed(message: "", code: 1525),
             ]
             let nameless = StatementSourceMissing(state: .needsPrivilege, database: "shop", privilege: "P", login: nil, version: nil)
             words.append(StatementListText.missing(nameless, source: "SOURCE", engine: .mysql, text).detail)
-            words += [true, false].compactMap { StatementListText.values(inPlanOf: .mysql, areLeftOut: $0, text) }
             return words + refusals.compactMap { StatementListText.refusal($0, text) }
         }
         let first = words(english), second = words(vietnamese)
-        #expect(first.count == second.count && first.count == 64)
+        #expect(first.count == second.count && first.count == 63)
         for (first, second) in zip(first, second) { #expect(first != second, "\(first)") }
         #expect(first.contains("It lacks P. An administrator can grant it."))
     }

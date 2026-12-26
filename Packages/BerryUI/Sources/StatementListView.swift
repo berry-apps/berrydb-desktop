@@ -290,23 +290,19 @@ struct StatementListView: View {
                 Button(L("Back to the Statements"), systemImage: "chevron.backward") { model.closePlan() }.controlSize(.small)
                 HStack(spacing: BerryTheme.Space.xs) {
                     PlanActions(
-                        plan: plan.result, buffer: plan.buffer, showsOriginal: $model.showsOriginalPlan, values: values(in: plan)
+                        plan: plan.result, buffer: plan.buffer, showsOriginal: $model.showsOriginalPlan, leavesOutValues: driver != .postgres
                     )
                 }
             }
             StatementLine(text: plan.statement.text)
             Text(note).font(.caption).foregroundStyle(.secondary)
-            if plan.result.reading != nil, let text = StatementListText.values(inPlanOf: driver, areLeftOut: !plan.mayHoldValues) {
-                Text(text).font(.caption).foregroundStyle(.secondary)
+            if plan.result.reading != nil, driver != .postgres {
+                Text(L("Such a plan can hold values from other people's statements. BerryDB shows “?” for those it finds."))
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func values(in plan: StatementListModel.Plan) -> PlanActions.Values {
-        if plan.mayHoldValues { return .notToldFromNames }
-        return driver == .postgres ? .asSent : .leftOut
     }
 
     private var note: String {

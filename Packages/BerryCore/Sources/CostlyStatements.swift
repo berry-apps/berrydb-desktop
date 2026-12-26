@@ -57,7 +57,7 @@ public struct StatementSourceMissing: Sendable, Equatable {
     public let version: String?
 }
 
-/// Why a listed statement has no plan to show. The server was not asked.
+/// Why a listed statement has no plan to show.
 public enum StatementPlanRefused: Error, Sendable, Equatable {
     /// It has placeholders, and the server plans none without their values.
     case lacksValues
@@ -67,23 +67,9 @@ public enum StatementPlanRefused: Error, Sendable, Equatable {
     case noPlan
     /// The server no longer has one for it.
     case notKept
-}
-
-/// The plan of a listed statement. Those of MySQL and SQL Server are made for
-/// a statement that somebody sent, with its values.
-public struct ListedStatementPlan: Sendable, Equatable {
-    /// With a `?` for each value.
-    public let raw: RawPlan
-    /// Whether the values are still in it, since the document is not built as
-    /// BerryDB knows it.
-    public let mayHoldValues: Bool
-}
-
-extension ListedStatementPlan {
-    init(_ sent: RawPlan) {
-        let masked = PlanValueMask.mask(sent)
-        self.init(raw: masked ?? sent, mayHoldValues: masked == nil)
-    }
+    /// It is too large or not built as BerryDB knows it, so nothing tells the
+    /// values of whoever sent the statement from names.
+    case notUnderstood
 }
 
 /// Reads what a server recorded about its statements, on the monitor
@@ -197,18 +183,19 @@ public struct CostlyStatementReader: Sendable {
 
     // MARK: Plans
 
-    /// The plan the server expects for `statement`, or the one it kept. The
-    /// statement does not run. Throws `StatementPlanRefused` where the server
-    /// would be asked in vain, and `SidePlanRefused` for one that it could
-    /// only plan on a connection that can write.
-    public func plan(of statement: CostlyStatement, in listing: StatementListing, on session: Session) async throws -> ListedStatementPlan {
+    /// The plan the server expects for `statement`, or the one it kept, with a
+    /// `?` for each value. The statement does not run. Throws
+    /// `StatementPlanRefused` where there is nothing to show, and
+    /// `SidePlanRefused` for one that the server could only plan on a
+    /// connection that can write.
+    public func plan(of statement: CostlyStatement, in listing: StatementListing, on session: Session) async throws -> RawPlan {
         guard let statistics = session.dialect.statementStatistics else { throw StatementPlanRefused.noPlan }
         let driver = session.config.driver
         if case .stored(let format, let query) = statistics.plan {
             guard let sql = query(statement.key, listing.request.database) else { throw StatementPlanRefused.notKept }
             let answer = try await reading(on: session) { try await $0.rows(sql) }
             guard let plan = answer.rows.first?.first?.displayString, !plan.isEmpty else { throw StatementPlanRefused.notKept }
-            return ListedStatementPlan(RawPlan(
+            return try Self.withoutValues(RawPlan(
                 format: format, columns: answer.columns.map { ColumnMeta(name: $0, declaredType: "") }, rows: [[.text(plan)]]
             ))
         }
@@ -227,7 +214,12 @@ public struct CostlyStatementReader: Sendable {
         }
         let steps = try QueryService.planSteps(for: source, detail: .structured, lacksValues: lacksValues, on: session)
         let database = statement.database ?? listing.request.database
-        return ListedStatementPlan(try await router.capture(steps, inDatabase: database, on: session))
+        return try Self.withoutValues(try await router.capture(steps, inDatabase: database, on: session))
+    }
+
+    static func withoutValues(_ plan: RawPlan) throws -> RawPlan {
+        guard let masked = PlanValueMask.mask(plan) else { throw StatementPlanRefused.notUnderstood }
+        return masked
     }
 
     /// EXPLAIN also takes statements such as CREATE TABLE … AS, whose text

@@ -3018,7 +3018,7 @@
 "The plan of the last run, as the server kept it. Its numbers are estimates." = "The plan of the last run, as the server kept it. Its numbers are estimates.";
 "An estimate, made now. The statement did not run for it, and the server may have used another plan." = "An estimate, made now. The statement did not run for it, and the server may have used another plan.";
 "Such a plan can hold values from other people's statements. BerryDB shows “?” for those it finds." = "Such a plan can hold values from other people's statements. BerryDB shows “?” for those it finds.";
-"This plan can hold values from other people's statements, and BerryDB cannot tell them from names here. So it does not offer to copy or save the plan." = "This plan can hold values from other people's statements, and BerryDB cannot tell them from names here. So it does not offer to copy or save the plan.";
+"This plan is too large or has a form that BerryDB does not know. It can hold values from other people's statements, so it is not shown." = "This plan is too large or has a form that BerryDB does not know. It can hold values from other people's statements, so it is not shown.";
 "Save the plan of the server with “?” in place of values." = "Save the plan of the server with “?” in place of values.";
 "On the shard %@" = "On the shard %@";
 "Makes the list %@" = "Makes the list %@";

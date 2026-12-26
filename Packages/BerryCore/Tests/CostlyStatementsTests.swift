@@ -300,7 +300,7 @@ struct CostlyStatementsTests {
 
     private func planned(
         _ driver: DriverID, _ statement: CostlyStatement, version: String? = nil
-    ) async throws -> (ListedStatementPlan, RecordedConnection) {
+    ) async throws -> (RawPlan, RecordedConnection) {
         let connection = RecordedConnection()
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false,

@@ -158,8 +158,7 @@ private struct StatementScene {
         let plan = try await reader.plan(of: statement, in: listing, on: session)
         let after = try await self.listing().statements.first { $0.key == statement.key && $0.database == statement.database }
         #expect(after?.runs == statement.runs)
-        #expect(!plan.mayHoldValues)
-        return plan.raw.rows.first?.first?.displayString ?? ""
+        return plan.rows.first?.first?.displayString ?? ""
     }
 }
 
