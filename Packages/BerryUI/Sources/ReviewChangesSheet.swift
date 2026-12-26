@@ -123,6 +123,9 @@ struct WriteQuestionView: View {
     let sessionID: UUID
     let isRunning: Bool
     @Binding var typedName: String
+    /// Whether the sheet can be left for the settings of the connection
+    /// without losing what was edited in it.
+    var linksToSettings = true
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -132,7 +135,7 @@ struct WriteQuestionView: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 4) {
                 Text(AlertWritePrompter.levelText(of: protection)).foregroundStyle(.secondary)
-                if let openSettings = WorkspaceViewModel.protectionEditor(ofSession: sessionID) {
+                if linksToSettings, let openSettings = WorkspaceViewModel.protectionEditor(ofSession: sessionID) {
                     Button(L("Connection Settings…")) {
                         dismiss()
                         openSettings()

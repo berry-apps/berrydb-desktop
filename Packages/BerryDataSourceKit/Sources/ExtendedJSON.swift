@@ -75,8 +75,14 @@ public enum ExtendedJSON {
     /// the text was made from, holds it too. A value may also be written the
     /// way the shell does, such as `ISODate("2026-01-31T09:30:00Z")`.
     public static func parseTyped(_ text: String, replacing opened: BerryDocument) throws -> BerryDocument {
-        let document = try read(text, as: .document)
+        let document = try valueTyped(text, replacing: opened)
         guard case .object = document else { throw ExtendedJSONError.notADocument }
+        return document
+    }
+
+    /// The same for a value of any type inside of a document.
+    public static func valueTyped(_ text: String, replacing opened: BerryDocument) throws -> BerryDocument {
+        let document = try read(text, as: .document)
         let unknown = dollarNames(in: document).subtracting(dollarNames(in: opened)).subtracting(["$ref", "$id", "$db"])
         if let name = unknown.min() { throw ExtendedJSONError.unknownType(name) }
         return document

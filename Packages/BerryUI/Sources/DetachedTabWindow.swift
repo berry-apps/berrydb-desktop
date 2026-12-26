@@ -102,7 +102,7 @@ public struct DetachedTabWindow: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                onWrite: { changes in await viewModel.applyCollectionWrites(changes) },
+                onWrite: { changes, prompter in await viewModel.applyCollectionWrites(changes, presenter: prompter) },
                 onOpenQuery: { viewModel.newQueryTab(text: $0, title: state.ref.name) }
             )
         case .mongoShell(let state):

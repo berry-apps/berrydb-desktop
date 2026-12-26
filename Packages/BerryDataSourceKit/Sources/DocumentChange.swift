@@ -121,7 +121,7 @@ extension BerryDocument {
     }
 
     /// The value at a path as `DocumentChange` has it.
-    func value(at path: [String]) -> BerryDocument? {
+    public func value(at path: [String]) -> BerryDocument? {
         var value = self
         for name in path {
             let inner: BerryDocument?

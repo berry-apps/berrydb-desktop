@@ -1065,17 +1065,18 @@ struct UnsavedDocumentTests {
             ref: CollectionRef(database: "shop", name: "users"), kind: .document, connection: GateTestDataSourceConnection()
         )
         var asked: [[UnsavedWork.Item]] = []
+        let editor = DocumentEditor(.object([]), isNew: true, canWrite: true, collection: state)
         let sheet = DocumentCellViewerSheet(
-            title: "Insert Document", document: .object([]), kind: .document, collection: state,
+            editor: editor, session: nil, canWrite: true,
             ask: { work, _, answer in
                 asked.append(work.items)
                 answer(.cancel)
             },
-            onSave: { _ in nil }
+            write: { _, _ in DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded) }
         )
         let host = NSHostingView(rootView: sheet)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 480), styleMask: [.titled], backing: .buffered, defer: false
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 520), styleMask: [.titled], backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -1084,14 +1085,14 @@ struct UnsavedDocumentTests {
             view as? NSTextView ?? view.subviews.lazy.compactMap(textView).first
         }
         host.layoutSubtreeIfNeeded()
-        let editor = try #require(textView(host))
+        let typing = try #require(textView(host))
 
         press("\u{1b}", keyCode: 53, in: window)
         #expect(asked.isEmpty)
 
-        window.makeFirstResponder(editor)
-        editor.selectAll(nil)
-        editor.insertText(#"{"name": "An"}"#, replacementRange: editor.selectedRange())
+        window.makeFirstResponder(typing)
+        typing.selectAll(nil)
+        typing.insertText(#"{"name": "An"}"#, replacementRange: typing.selectedRange())
         for _ in 0..<100 where !state.isEditingDocument { try await Task.sleep(for: .milliseconds(20)) }
         #expect(state.isEditingDocument)
         press("\u{1b}", keyCode: 53, in: window)

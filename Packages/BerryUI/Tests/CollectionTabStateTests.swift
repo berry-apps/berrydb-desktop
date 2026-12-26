@@ -159,7 +159,7 @@ struct CollectionTabStateTests {
         let declined = try await save(bob, answer: DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled))
         #expect(declined.result == .refused(WriteNotApprovedError().localizedDescription))
         let otherID = try edited(replacing: "56e1fc72e0c917e9c4714161", with: "56e1fc72e0c917e9c4714169")
-        await #expect(throws: DocumentEdit.Problem.changedID) { try await self.save(otherID) }
+        await #expect(throws: DocumentEdit.Problem.changedID) { _ = try await self.save(otherID) }
     }
 
     /// The update found no document that still holds the opened values.

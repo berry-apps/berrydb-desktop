@@ -414,7 +414,7 @@ struct CollectionPagesTests {
     }
 
     private func view(_ state: CollectionTabState) -> CollectionTabView {
-        CollectionTabView(state: state, session: nil, onWrite: { _ in Self.written }, onOpenQuery: { _ in })
+        CollectionTabView(state: state, session: nil, onWrite: { _, _ in Self.written }, onOpenQuery: { _ in })
     }
 
     @Test func picturesOfTheTab() async throws {
