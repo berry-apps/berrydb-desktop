@@ -374,6 +374,15 @@ struct SchemaChangeOriginTests {
         #expect(found(row(.added, .index("i"), [columns, (.unique, .flag(true))]), index) == "possibly 1")
         #expect(found(row(.added, .index("i"), [columns, (filter, .text("(closed IS NOT NULL)"))]), index) == "possibly 1")
         #expect(found(row(.added, .index("i"), [columns]), "CREATE UNIQUE INDEX i ON public.orders (a, b DESC)") == "possibly 1")
+        func built(by method: String) -> SchemaChangeRow {
+            row(.added, .index("i"), [(.columns, .text("a")), (.rule("method"), .text(method))])
+        }
+        let (plain, hash) = ("CREATE INDEX i ON public.orders (a)", "CREATE INDEX i ON public.orders USING hash (a)")
+        #expect(found(built(by: "btree"), plain) == "made 1" && found(built(by: "hash"), hash) == "made 1")
+        #expect(found(built(by: "btree"), hash) == "possibly 1" && found(built(by: "hash"), plain) == "possibly 1")
+        let clustered = "CREATE CLUSTERED INDEX i ON dbo.orders (a)"
+        #expect(found(built(by: "CLUSTERED"), clustered, .sqlserver, "dbo") == "made 1")
+        #expect(found(built(by: "NONCLUSTERED"), clustered, .sqlserver, "dbo") == "possibly 1")
 
         let check = "ALTER TABLE public.orders ADD CONSTRAINT positive CHECK (total > 0)"
         let positive = SchemaChangeRow.Subject.constraint(.check, "positive")
