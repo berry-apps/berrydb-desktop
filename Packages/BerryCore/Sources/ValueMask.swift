@@ -95,7 +95,8 @@ package struct ValueMask: Sendable {
     package mutating func mask(statement text: String) -> String? {
         guard !keepsValues else { return text }
         guard let pieces = Self.pieces(of: text, in: language), !Self.hasTornQuote(pieces, text.unicodeScalars) else { return nil }
-        let source = text.unicodeScalars, inRows = rowValues(in: pieces, of: source)
+        let source = text.unicodeScalars
+        let inRows = rowValues(in: pieces, of: source).union(Self.typographicQuotes(in: pieces, of: source))
         var sent: [(range: Range<String.Index>, text: String)] = [], index = 0
         while index < pieces.count {
             let piece = pieces[index]
@@ -132,6 +133,23 @@ package struct ValueMask: Sendable {
     /// What can stand right before a quote, beside the character sets of MySQL
     /// such as `_utf8mb4`.
     private static let quotePrefixes: Set<String> = ["b", "date", "e", "interval", "n", "time", "timestamp", "timestamptz", "x"]
+
+    /// What stands in quotes that no engine reads as such, as in a text that was
+    /// pasted from a document. A quote without its other half goes on to the end.
+    private static func typographicQuotes(in pieces: [Piece], of source: String.UnicodeScalarView) -> Set<Int> {
+        var found: Set<Int> = [], index = 0
+        while index < pieces.count {
+            let piece = pieces[index], sign = source[piece.range.lowerBound], start = index + 1
+            guard piece.kind == .mark || piece.kind == .word, !sign.isASCII, let ends = Self.closers[sign]?.unicodeScalars else {
+                index = start
+                continue
+            }
+            let end = pieces[start...].firstIndex { ends.contains(source[$0.range.lowerBound]) } ?? pieces.count
+            found.formUnion(start..<end)
+            index = end + 1
+        }
+        return found
+    }
 
     private static func hasComments(_ pieces: [Piece], _ source: String.UnicodeScalarView) -> Bool {
         let gaps = zip([source.startIndex] + pieces.map(\.range.upperBound), pieces.map(\.range.lowerBound) + [source.endIndex])
@@ -446,7 +464,7 @@ package struct ValueMask: Sendable {
     /// way round.
     private static let closers: [Unicode.Scalar: String] = [
         "'": "'", "\"": "\"", "`": "`", "(": ")", "[": "]", "{": "}", "«": "»", "»": "«", "‹": "›", "›": "‹", "„": "“”", "“": "”", "”": "”",
-        "‚": "‘’", "‘": "’", "’": "’",
+        "‚": "‘’", "‘": "’", "’": "’", "´": "´", "＇": "＇", "＂": "＂",
     ]
     private static func isQuoteOrBracket(_ scalar: Unicode.Scalar) -> Bool {
         if scalar.isASCII { return "'\"`()[]{}".unicodeScalars.contains(scalar) }
