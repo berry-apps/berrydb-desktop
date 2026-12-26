@@ -99,6 +99,8 @@ public struct DiagramTable: Sendable, Equatable {
     /// Of a group, the tables that most of its keys refer to.
     public var mostReferenced: [String]
     public var state: DiagramTableState
+    /// Set for a table that is only planned, or that a plan changes.
+    public var mark: DiagramMark?
 
     public init(
         id: DiagramNodeID, ref: TableRef, columns: [DiagramColumn] = [], uniqueKeys: [UniqueKey]? = nil, mostReferenced: [String] = [],
@@ -119,6 +121,8 @@ public struct DiagramColumn: Sendable, Equatable {
     public var isNullable: Bool
     public var isPrimaryKey: Bool
     public var isForeignKey: Bool
+    /// As the one of its table.
+    public var mark: DiagramMark?
 
     public init(name: String, type: String, isNullable: Bool, isPrimaryKey: Bool, isForeignKey: Bool) {
         self.name = name
@@ -160,6 +164,8 @@ public struct DiagramRelationship: Sendable, Equatable {
     public var keyCount: KeyCount?
     /// Why it is likely. Nil for a foreign key.
     public var evidence: DiagramEvidence?
+    /// As the one of a table.
+    public var mark: DiagramMark?
 
     public var isLikely: Bool { evidence != nil }
 

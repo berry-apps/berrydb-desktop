@@ -3040,6 +3040,10 @@
 "It is listed with the connection. Tables can be moved, grouped and given notes there, and every change is kept." = "Sơ đồ được liệt kê cùng kết nối. Ở đó có thể di chuyển, gom nhóm và ghi chú cho bảng, và mọi thay đổi đều được giữ lại.";
 "Save Diagram…" = "Lưu sơ đồ…";
 "The foreign key on \"%@\" refers to table \"%@\", which is being removed. Remove the key too, or keep the table." = "Khóa ngoại trên \"%1$@\" trỏ tới bảng \"%2$@\", là bảng đang bị xoá. Hãy xoá cả khóa, hoặc giữ lại bảng.";
+"New, not applied yet" = "Mới, chưa áp dụng";
+"Changed, not applied yet" = "Đã sửa, chưa áp dụng";
+"To be removed, not applied yet" = "Sẽ bị xoá, chưa áp dụng";
+"Not applied yet: plus is new, dot is changed, minus is to be removed" = "Chưa áp dụng: dấu cộng là mới, dấu chấm là đã sửa, dấu trừ là sẽ bị xoá";
 
 
 

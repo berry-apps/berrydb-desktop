@@ -147,6 +147,27 @@ struct DesignEditTests {
         #expect(steps(created) == ["rename p.code to sku", "create n", "key n.p_code -> p.sku"])
     }
 
+    /// What is shown of a design has the new names everywhere.
+    @Test func aSettledDesignHasTheFinalNames() {
+        var parent = table("p", columns: ["code"])
+        parent.indexes = [IndexDesign(name: "i", columns: ["code"])]
+        var child = table("c", keys: [("p_code", "p")])
+        child.foreignKeys[0].referencedColumn = "code"
+        let original = SchemaDesign(tables: [parent, child])
+        var edited = original
+        edited.tables[0].name = "parents"
+        edited.tables[0].columns[1].name = "sku"
+        var new = table("n", columns: ["p_code"])
+        new.foreignKeys = [ForeignKeyDesign(column: "p_code", referencedTable: "p", referencedColumn: "code")]
+        edited.tables.append(new)
+        let settled = edited.settled(from: original, driver: .postgres)
+        #expect(settled.tables[0].indexes[0].columns == ["sku"])
+        #expect(settled.tables[1].foreignKeys[0].referencedTable == "parents")
+        #expect(settled.tables[1].foreignKeys[0].referencedColumn == "sku")
+        #expect(settled.tables[2].foreignKeys[0].referencedTable == "parents")
+        #expect(settled.tables[2].foreignKeys[0].referencedColumn == "sku")
+    }
+
     /// The server keeps such a key by itself.
     @Test func aKeptKeyToARenamedColumnIsNoChange() {
         let (parent, child) = (table("p"), table("c", keys: [("p_id", "p")]))

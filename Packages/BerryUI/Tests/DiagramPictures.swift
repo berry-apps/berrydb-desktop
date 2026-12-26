@@ -125,7 +125,7 @@ struct DiagramPictures {
             try await Server.wait { state.showsLikely && state.canChange }
             return state
         }
-        try await ViewSnapshot.write("legend", size: CGSize(width: 340, height: 330), DiagramLegend())
+        try await ViewSnapshot.write("legend", size: CGSize(width: 340, height: 420), DiagramLegend())
         let state = try await tab(Server.shopTables, Array(Server.shopKeys.prefix(2)))
         try await write(state, "likely", size: CGSize(width: 1000, height: 460))
         try await write(state, "likely-narrow", size: CGSize(width: 480, height: 420))

@@ -642,8 +642,8 @@ private struct Comparison {
         }
     }
 
-    /// The edited copy with the final names of its columns in its indexes and
-    /// keys, which keep the old ones while a column is renamed.
+    /// The edited copy with the final names of columns and tables in its
+    /// indexes and keys, which keep the old ones while something is renamed.
     func settled() -> TableDesign {
         var table = edited
         let indexes = Dictionary(original.indexes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -658,6 +658,7 @@ private struct Comparison {
             table.foreignKeys[place].pairs = zip(columns, referenced).map {
                 ForeignKeyDesign.Pair(column: finalName($0), referencedColumn: finalName($1))
             }
+            table.foreignKeys[place].referencedTable = referencedTable(key, before: keys[key.id])
         }
         return table
     }
@@ -686,6 +687,33 @@ extension DesignEditDiff {
     static func settled(_ edited: TableDesign, from original: TableDesign, driver: DriverID) -> TableDesign {
         let names = DesignNames(original: SchemaDesign(tables: [original]), edited: SchemaDesign(tables: [edited]))
         return Comparison(original: original, edited: edited, driver: driver, names: names).settled()
+    }
+}
+
+extension SchemaDesign {
+    /// This design as it reads once every change has run: an index or a key
+    /// that somebody left as it was follows the columns and tables that get
+    /// another name.
+    public func settled(from original: SchemaDesign, driver: DriverID) -> SchemaDesign {
+        let originals = Dictionary(original.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let names = DesignNames(original: original, edited: self)
+        var result = self
+        for place in tables.indices {
+            let table = tables[place]
+            if let before = originals[table.id] {
+                result.tables[place] = Comparison(original: before, edited: table, driver: driver, names: names).settled()
+                continue
+            }
+            for (position, key) in table.foreignKeys.enumerated() {
+                let schema = key.referencedSchema ?? table.database
+                result.tables[place].foreignKeys[position].referencedTable = names.after(key.referencedTable, in: schema, isKept: false)
+                for (index, pair) in key.pairs.enumerated() {
+                    guard let now = names.column(pair.referencedColumn, of: key.referencedTable, in: schema) else { continue }
+                    result.tables[place].foreignKeys[position].pairs[index].referencedColumn = now
+                }
+            }
+        }
+        return result
     }
 }
 

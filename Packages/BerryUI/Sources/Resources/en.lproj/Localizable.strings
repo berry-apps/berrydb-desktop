@@ -3040,6 +3040,10 @@
 "It is listed with the connection. Tables can be moved, grouped and given notes there, and every change is kept." = "It is listed with the connection. Tables can be moved, grouped and given notes there, and every change is kept.";
 "Save Diagram…" = "Save Diagram…";
 "The foreign key on \"%@\" refers to table \"%@\", which is being removed. Remove the key too, or keep the table." = "The foreign key on \"%@\" refers to table \"%@\", which is being removed. Remove the key too, or keep the table.";
+"New, not applied yet" = "New, not applied yet";
+"Changed, not applied yet" = "Changed, not applied yet";
+"To be removed, not applied yet" = "To be removed, not applied yet";
+"Not applied yet: plus is new, dot is changed, minus is to be removed" = "Not applied yet: plus is new, dot is changed, minus is to be removed";
 
 
 
