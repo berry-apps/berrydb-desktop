@@ -1107,7 +1107,7 @@ public final class AIPanelController {
     public func allowsSchemaEmbedding(profileID: UUID) -> Bool {
         Self.allowsSchemaEmbedding(
             profileID: profileID, currentProfileID: currentProfileID, availability: availability,
-            license: licenseStatus(), onDevice: UserDefaults.standard.bool(forKey: "berry.ai.onDevice")
+            license: licenseStatus(), onDevice: UserDefaults.standard.bool(forKey: AppPreference.usesOnDeviceModel)
         )
     }
 
@@ -1129,8 +1129,8 @@ public final class AIPanelController {
     /// may now be embedded.
     public var onSchemaEmbeddingConsentChange: ((UUID) -> Void)?
 
-    /// The on-device toggle is stored by the panel view, which reports a
-    /// change here.
+    /// The on-device toggle is stored in the panel or in Settings, and the
+    /// workspace reports a change here.
     public func onDeviceModelChanged() {
         schemaEmbeddingConsentChanged()
     }
@@ -1346,6 +1346,11 @@ public final class AIPanelController {
                     await self?.runDirectStatement(sql, lease: lease, autoRun: autoRun, card: card) ?? .denied
                 },
                 directStatementDanger: { [weak self] sql in self?.directStatementDanger(sql) ?? .safe },
+                isReadOnlyStore: dataSourceSession?.protection.isReadOnly ?? false,
+                directStatementIsRefused: { [weak self] sql in
+                    guard let store = self?.dataSourceSession else { return false }
+                    return AIDataSourceStatement.isRefused(sql, on: store)
+                },
                 listCollections: { collectionNames },
                 store: store,
                 profileID: currentProfileID,
@@ -1401,8 +1406,8 @@ public final class AIPanelController {
  // AI Database Coach — a global preference,
             // not per-connection (how the user likes things explained
             // doesn't change with which database they're looking at), same
-            // @AppStorage key AIPanelView's picker writes.
-            detailLevel: { UserDefaults.standard.string(forKey: "berry.ai.detailLevel") },
+            // key `ExplanationLevelPicker` writes.
+            detailLevel: { UserDefaults.standard.string(forKey: AppPreference.explanationLevel) },
  // the user's chosen AI model, same @AppStorage key
             // AIPanelView's model picker writes. Empty string (the default)
             // is read back here too, so guard against sending a blank field.
@@ -1676,7 +1681,7 @@ public final class AIPanelController {
     var sendRoute: SendRoute {
         Self.sendRoute(
             availability: availability, license: licenseStatus(),
-            onDevicePreferred: UserDefaults.standard.bool(forKey: "berry.ai.onDevice") && onDeviceModelAvailable()
+            onDevicePreferred: UserDefaults.standard.bool(forKey: AppPreference.usesOnDeviceModel) && onDeviceModelAvailable()
         )
     }
 

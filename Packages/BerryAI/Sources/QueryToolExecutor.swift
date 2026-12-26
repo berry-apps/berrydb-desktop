@@ -260,6 +260,10 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// `executeStatement`, so its card shows that level. Only the boundary
     /// can tell: it owns the parsers and the connection's protection policy.
     private let directStatementDanger: (@MainActor (String) -> DangerLevel)?
+    /// For a connection without a SQL session: whether it is in read-only
+    /// mode, and whether that mode refuses a statement.
+    private let isReadOnlyStore: Bool
+    private let directStatementIsRefused: @MainActor (String) -> Bool
     private let listCollections: (() -> [String])?
     /// Where a statement that runs without its own card goes. Nil leaves an
     /// engine with a read-only connection asking for a card instead, so no
@@ -342,6 +346,8 @@ public final class QueryToolExecutor: AIToolExecutor {
         executeStatement:
             (@MainActor (String, AIExecutionLease, Bool, AIApprovalCardPrompter) async -> AIDirectStatementResult)? = nil,
         directStatementDanger: (@MainActor (String) -> DangerLevel)? = nil,
+        isReadOnlyStore: Bool = false,
+        directStatementIsRefused: @escaping @MainActor (String) -> Bool = { _ in false },
         listCollections: (() -> [String])? = nil,
         store: BerryStore? = nil,
         profileID: UUID? = nil,
@@ -373,6 +379,8 @@ public final class QueryToolExecutor: AIToolExecutor {
         self.withoutValues = withoutValues
         self.executeStatement = executeStatement
         self.directStatementDanger = directStatementDanger
+        self.isReadOnlyStore = isReadOnlyStore
+        self.directStatementIsRefused = directStatementIsRefused
         self.listCollections = listCollections
         self.readOnlyRoute = readOnlyRoute
         self.planRouter = planRouter
@@ -413,6 +421,18 @@ public final class QueryToolExecutor: AIToolExecutor {
         let data = (try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys])) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }()
+
+    private static let readOnlyMode = "This connection is in read-only mode: only statements that read can run, "
+        + "and the user cannot approve a change here."
+    private static let readOnlyRefusal = "The statement was not run. " + readOnlyMode
+
+    /// `payload`, which on a read-only connection also says so. The results
+    /// carry it because the service does not take the text of a tool's
+    /// description from the app.
+    private func tellingMode(_ payload: [String: Any]) -> [String: Any] {
+        guard session?.protection.isReadOnly ?? isReadOnlyStore else { return payload }
+        return payload.merging(["connection_mode": Self.readOnlyMode]) { own, _ in own }
+    }
 
  /// The tools this executor advertises to the gateway.
     public var toolSpecs: [AIToolSpec] {
@@ -536,7 +556,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             guard lease.isValid else { return .denied }
             let cols = listCollections()
             guard lease.isValid else { return .denied }
-            return .ok(Self.json(["collections": cols]))
+            return .ok(Self.json(tellingMode(["collections": cols])))
         }
         return .failed("Schema catalog unavailable for this connection")
     }
@@ -557,7 +577,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             overviewCache = OverviewCache(digest: fetch.digest, entries: fetch.entries)
             overviewBuildCount += 1
         }
-        return .ok(Self.json(["objects": entries]))
+        return .ok(Self.json(tellingMode(["objects": entries])))
     }
 
     /// Fetches the current object list once and builds the bounded overview
@@ -629,7 +649,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             payload["omitted"] = omitted
             payload["note"] = "The DDL of the tables in 'omitted' did not fit. Ask for fewer tables per call."
         }
-        return .ok(Self.json(payload))
+        return .ok(Self.json(tellingMode(payload)))
     }
 
     /// `ddl` up to the last whole line within `limit` characters, followed by
@@ -685,7 +705,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
         guard lease.isValid else { return .denied }
         onPropose(sql, Self.tabTitle(explicit: nil, sql: sql))
-        return .ok(Self.json(tabResultPayload(["proposed": true], text: sql)))
+        return .ok(Self.json(tellingMode(tabResultPayload(["proposed": true], text: sql))))
     }
 
  /// Folds the tab identity `readActiveTab()` now reports
@@ -739,6 +759,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
         let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
         let approval = await approve(sql, timeoutSeconds: remainingForApproval)
+        if approval.isRefused { return .failed(Self.readOnlyRefusal) }
         guard approval.decision != .denied else { return .denied }
         guard lease.isValid else { return .denied }
 
@@ -885,6 +906,11 @@ public final class QueryToolExecutor: AIToolExecutor {
             }
             let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
             let approval = await approve(sql, timeoutSeconds: remainingForApproval)
+            if approval.isRefused {
+                stoppedEarly = true
+                results.append(["sql": sql, "error": Self.readOnlyRefusal])
+                break
+            }
             guard approval.decision != .denied else { stoppedEarly = true; break }
             if let maxDuration, now().timeIntervalSince(startTime) >= maxDuration {
                 stoppedEarly = true
@@ -1569,8 +1595,11 @@ public final class QueryToolExecutor: AIToolExecutor {
     private struct Approval {
         let decision: AIApprovalDecision
         let card: AIApprovalCardPrompter
+        /// Read-only mode refused the statement, so nobody was asked.
+        var isRefused = false
 
         static let denied = Approval(decision: .denied, card: .noCard)
+        static let refused = Approval(decision: .denied, card: .noCard, isRefused: true)
     }
 
     /// Classification and approval for one statement. Writes and DDL always
@@ -1592,7 +1621,17 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// ordinary writes, since several writes approved together on production
     /// ask for the connection's name, so its card has the field to type
     /// into.
+    ///
+    /// On a read-only connection a write gets no card: an approval could not
+    /// make it run.
     private func approve(_ sql: String, timeoutSeconds: TimeInterval? = nil) async -> Approval {
+        if let session {
+            let isRefused = session.protection.isReadOnly
+                && ReadOnlyMode.refusal(of: sql, driver: session.config.driver) != nil
+            if isRefused { return .refused }
+        } else if directStatementIsRefused(sql) {
+            return .refused
+        }
         let danger: DangerLevel
         var cardTakesTypedName = false
         if let session {

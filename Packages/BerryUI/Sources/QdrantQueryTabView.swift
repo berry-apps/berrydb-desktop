@@ -8,13 +8,12 @@ import SwiftUI
 struct QdrantQueryTabView: View {
     @Bindable var state: QdrantQueryTabState
     let session: DataSourceSession?
-    let isProduction: Bool
     let collections: [String]
     let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
     var onSave: (() -> Void)? = nil
 
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,9 +21,9 @@ struct QdrantQueryTabView: View {
             Divider()
             VSplitView {
                 editor
-                    .frame(minHeight: 140, maxHeight: .infinity)
+                    .frame(minHeight: 80, maxHeight: .infinity)
                 resultsPane
-                    .frame(minHeight: 100, maxHeight: .infinity)
+                    .frame(minHeight: 80, maxHeight: .infinity)
             }
         }
     }
@@ -35,7 +34,6 @@ struct QdrantQueryTabView: View {
         QueryTabToolbar(
             canRun: session != nil && !state.isRunning,
             isRunning: state.isRunning,
-            isProduction: isProduction,
             onRun: run,
             onStop: { state.cancel() },
             leading: {
@@ -45,7 +43,7 @@ struct QdrantQueryTabView: View {
                     }
                     .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
                     .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-                    .help(L("Save query"))
+                    .iconName(L("Save query"))
                 }
             },
             trailing: {
@@ -156,7 +154,7 @@ struct QdrantQueryTabView: View {
             VStack(spacing: 0) {
                 DocumentGridView(buffer: state.buffer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                DataSourceStatusBar(buffer: state.buffer, showsProductionBadge: isProduction)
+                DataSourceStatusBar(buffer: state.buffer, isRunning: state.isRunning)
             }
         }
     }

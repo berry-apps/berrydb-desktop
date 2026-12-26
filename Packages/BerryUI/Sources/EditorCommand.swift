@@ -3,6 +3,7 @@ import SwiftUI
 
 /// What the menu bar does in the query editor that has the keyboard. It goes
 /// to the view rather than to its tab, because two panes can show one tab.
+/// A diagram answers the commands that look for something.
 enum EditorCommand: CaseIterable, Identifiable {
     case find, replace, next, previous, useSelection
     case larger, smaller, actualSize
@@ -38,7 +39,13 @@ enum EditorCommand: CaseIterable, Identifiable {
         guard let window else { return }
         var view = window.firstResponder as? NSView
         while let place = view, !(place is NumberedEditorView) { view = place.superview }
-        guard let editor = view as? NumberedEditorView ?? PaneKeyboard.editor(in: window) else { return NSSound.beep() }
-        editor.perform(self)
+        if let editor = view as? NumberedEditorView ?? PaneKeyboard.editor(in: window) { return editor.perform(self) }
+        guard let diagram = PaneKeyboard.diagram(in: window) else { return NSSound.beep() }
+        switch self {
+        case .find: diagram.onFind()
+        case .next: diagram.onStep(false)
+        case .previous: diagram.onStep(true)
+        case .replace, .useSelection, .larger, .smaller, .actualSize: NSSound.beep()
+        }
     }
 }

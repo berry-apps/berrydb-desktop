@@ -11,7 +11,7 @@ struct UserManagementInfoView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Image(systemName: "person.2")
+                Image(systemName: "person.2").accessibilityHidden(true)
                 Text(L("Users")).font(.headline)
                 Spacer()
             }
@@ -19,7 +19,7 @@ struct UserManagementInfoView: View {
             Divider()
             VStack(spacing: 12) {
                 Spacer()
-                Image(systemName: "person.crop.circle.badge.questionmark")
+                Image(systemName: "person.crop.circle.badge.questionmark").accessibilityHidden(true)
                     .font(.system(size: 32))
                     .foregroundStyle(.tertiary)
                 Text(message)

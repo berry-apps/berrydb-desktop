@@ -25,6 +25,14 @@ public struct SQLiteDriver: DatabaseDriver {
         guard let path = config.filePath else {
             throw DriverError.connectionFailed("Missing SQLite file path")
         }
-        return try SQLiteConnection(path: path)
+        let connection = try SQLiteConnection(path: path, isReadOnly: config.isReadOnly)
+        guard config.isReadOnly else { return connection }
+        do {
+            try await connection.prepareReadOnly()
+        } catch {
+            await connection.close()
+            throw error
+        }
+        return connection
     }
 }

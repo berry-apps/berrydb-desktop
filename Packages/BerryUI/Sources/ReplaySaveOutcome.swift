@@ -24,6 +24,10 @@ public enum ReplayNotSavedReason: Sendable, Equatable {
     /// The result was loaded from a stored snapshot, so no run was measured
     /// here.
     case snapshotResult
+    /// A plan repeats the values of its statement.
+    case password
+    /// The plan is too large to keep.
+    case tooLarge
 }
 
 /// The plan stored with a snapshot. `actual` is a plan measured while the
@@ -96,6 +100,8 @@ struct ReplaySaveFeedback: Equatable {
         case .noProfile: L("Not saved: Replay needs a saved connection.")
         case .noStore: L("Not saved: BerryDB could not open its data store.")
         case .snapshotResult: L("Not saved: this result was not run in this tab.")
+        case .password: L("Not saved: the statement holds a password.")
+        case .tooLarge: L("Not saved: the plan is too large to keep.")
         }
     }
 }

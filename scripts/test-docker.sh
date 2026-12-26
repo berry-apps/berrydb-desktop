@@ -151,6 +151,7 @@ MCP privilege check on MySQL and MariaDB
 MCP privilege check on PostgreSQL
 Mongo driver conformance
 Mongo family smoke
+Mongo operations on servers
 Mongo replica-set conformance (v1)
 Mongo sign-in mechanisms
 MongoDB value types on servers
@@ -158,6 +159,7 @@ MySQL backslash literal reproduction
 MySQL backslash write paths
 MySQL bulk introspection
 MySQL cancel between prepare and execute
+MySQL connection in read-only mode
 MySQL connection lost during a statement
 MySQL current database
 MySQL driver conformance
@@ -166,6 +168,7 @@ MySQL family smoke
 MySQL large result on servers
 MySQL login with a password longer than the nonce
 MySQL password with a backslash
+MySQL purpose comment on a server
 MySQL read-only connection
 MySQL rows and statements above 16 MB
 MySQL rows read by position
@@ -180,8 +183,11 @@ Postgres bulk introspection
 Postgres cancel target
 Postgres catalog read scopes
 Postgres client-side errors
+Postgres columns without a binary form, on a server
+Postgres connection in read-only mode
 Postgres database switch
 Postgres driver conformance
+Postgres enumerated values
 Postgres family smoke
 Postgres plan connection
 Postgres read-only connection
@@ -238,6 +244,8 @@ SSH tunnel through a jump host
 SSH tunnel through a jump host across key exchanges the server starts
 SSH tunnel to the bastion itself
 Skipped comments on MySQL
+SQL Server read-only mode
+Statement measurement on servers
 Statistics on MySQL
 Statistics on Postgres
 Structured plans on Postgres

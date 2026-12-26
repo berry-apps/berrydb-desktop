@@ -10,7 +10,8 @@ struct WorkspaceDiagramTab: View {
 
     var body: some View {
         DiagramTabView(
-            state: state, isProduction: viewModel.isProductionSession, isConnectionLost: viewModel.isConnectionLost
+            state: state, objects: viewModel.objects, isConnectionLost: viewModel.isConnectionLost,
+            onKeep: viewModel.canKeepDiagrams ? { viewModel.keepDiagram(state, named: $0) } : nil
         ) { action, id in
             if let group = state.group(id) { return viewModel.openDiagram(group) }
             guard let table = viewModel.table(id, on: state) else { return }
@@ -30,30 +31,74 @@ struct WorkspaceDiagramTab: View {
 /// the canvas, and a line that says what was read and when.
 struct DiagramTabView: View {
     let state: DiagramTabState
-    let isProduction: Bool
+    /// What the sidebar lists, for the tables that the diagram does not show.
+    var objects: [SchemaObject] = []
     /// Nothing tells the app that the tables changed after this.
     let isConnectionLost: Bool
+    /// Nil where a diagram cannot be kept.
+    var onKeep: ((String) -> Void)?
     let onTable: (DiagramTableAction, DiagramNodeID) -> Void
 
-    @AppStorage("ui.showButtonLabels") private var showButtonLabels = true
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = true
     @State private var controls = DiagramCanvasControls()
     @State private var showsLegend = false
+    @State private var isNaming = false
+    @State private var newName = ""
+    @AppStorage("diagram.showsOverview") private var showsOverview = true
 
     var body: some View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            if let notice = state.reloadFailure {
+            if let other = state.keeper?.otherDatabase {
+                noticeRow(DiagramText.otherDatabase(state.database, now: other), isWarning: true) {
+                    Button(L("Read from “\(other)”")) { state.readFromOtherDatabase() }
+                }
+                Divider()
+            } else if let notice = state.reloadFailure {
                 noticeRow(notice, interruption: .failed(notice))
                 Divider()
             } else if let reading = state.reading,
-               let notice = DiagramText.notice(for: reading, of: state.subject.name, isGroup: state.subject.isGroup, on: state.driver) {
-                noticeRow(notice, interruption: reading.interruption)
+               let notice = DiagramText.notice(for: reading, of: state.name, isGroup: state.subject.isGroup, on: state.driver) {
+                noticeRow(notice, interruption: reading.interruption, hiddenLikely: reading.likely?.hiddenCount ?? 0)
+                Divider()
+            }
+            if !state.unknownNames.isEmpty {
+                noticeRow(DiagramText.unknownNames(state.unknownNames), interruption: nil)
+                Divider()
+            }
+            if let tables = state.keeper?.newTables, !tables.isEmpty {
+                noticeRow(DiagramText.newTables(tables), isWarning: false) {
+                    Button(tables.count == 1 ? L("Add Table") : L("Add Tables")) { state.addNewTables() }.disabled(!state.canChange || !canReload)
+                    Button(L("Not Now")) { state.dismissNewTables() }
+                }
+                Divider()
+            }
+            if state.keepingHint == true, onKeep != nil {
+                noticeRow(L("Save the diagram to move its tables."), isWarning: false) {
+                    Button(L("Save Diagram…")) { startNaming() }.disabled(!state.canKeep)
+                    Button(L("Not Now")) { state.keepingHint = false }
+                }
+                Divider()
+            }
+            if let path = state.path {
+                DiagramPathBar(state: state, path: path) {
+                    state.closePath()
+                    controls.view?.canvas.select(nil)
+                }
                 Divider()
             }
             let tables = state.reading?.tablesToChoose ?? []
             if tables.isEmpty || state.hasGroups {
-                canvas
+                HStack(spacing: 0) {
+                    if showsOutline {
+                        DiagramOutlineView(state: state, controls: controls, onAdd: canReload && state.canChange ? { state.add($0) } : nil)
+                            .frame(width: 240)
+                            .id(ObjectIdentifier(state))
+                        Divider()
+                    }
+                    canvas
+                }
                     .padding(.top, tables.isEmpty ? 0 : 37)
                     .overlay(alignment: .top) { if !tables.isEmpty { search(tables) } }
             } else {
@@ -65,6 +110,31 @@ struct DiagramTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .exportNotice(of: state.exporter)
+        .onChange(of: state.drawing?.id, initial: true) {
+            updateOutline()
+            state.compare(with: objects)
+        }
+        .onChange(of: objects) {
+            updateOutline()
+            state.compare(with: objects)
+        }
+        .sheet(item: Binding { controls.draft } set: { controls.draft = $0 }) { DiagramDraftSheet(state: state, draft: $0) }
+        .alert(L("Save Diagram"), isPresented: $isNaming) {
+            TextField(L("Name"), text: $newName)
+            Button(L("Save")) { onKeep?(newName) }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("It is listed with the connection. Tables can be moved, grouped and given notes there, and every change is kept."))
+        }
+        .onChange(of: state.finder.isShown) { updateOutline() }
+    }
+
+    /// The cards of groups have a search of their own, over all tables.
+    private var showsOutline: Bool { state.finder.isShown && !state.hasGroups }
+
+    private func updateOutline() {
+        guard showsOutline else { return }
+        state.finder.update(state.drawing?.model, besides: objects, catalog: state.subject.catalog)
     }
 
     private func search(_ tables: [TableRef]) -> some View {
@@ -81,22 +151,33 @@ struct DiagramTabView: View {
     private var canvas: some View {
         DiagramCanvas(
             state: state, controls: controls, onReload: canReload ? { state.load() } : nil,
-            onAdd: canReload && state.canChange ? { state.add($0) } : nil, onTable: onTable
+            onAdd: canReload && state.canChange ? { state.add($0) } : nil, canKeep: onKeep != nil && state.canKeep, onTable: onTable
         )
         // Two diagrams of one pane are shown in the same place, and the
         // second would get the canvas of the first with its picture and
         // without the keyboard.
         .id(ObjectIdentifier(state))
         .overlay { DiagramNoteView(controls: controls) }
+        .overlay(alignment: .bottomTrailing) {
+            if showsOverview, !controls.isNarrow, let drawing = state.drawing { DiagramOverview(drawing: drawing, controls: controls) }
+        }
     }
 
     private var canReload: Bool { state.reading != nil && !isConnectionLost }
 
+    /// Without the labels where a narrow pane has no room for them.
     private var headerBar: some View {
+        ViewThatFits(in: .horizontal) {
+            if showButtonLabels { headerButtons(showsLabels: true) }
+            headerButtons(showsLabels: false)
+        }
+    }
+
+    private func headerButtons(showsLabels: Bool) -> some View {
         HStack(spacing: 4) {
             ReloadButton { state.load() }
-            .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
-            .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+            .buttonStyle(IconButtonStyle(showsLabel: showsLabels))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
             .disabled(!canReload)
             Menu {
                 ForEach(state.copyFormats, id: \.self) { format in
@@ -106,13 +187,34 @@ struct DiagramTabView: View {
                 Label(L("Copy"), systemImage: "doc.on.doc")
             }
             .menuStyle(.button)
-            .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
-            .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+            .buttonStyle(IconButtonStyle(showsLabel: showsLabels))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
             .fixedSize()
             .disabled(!state.canCopy)
             .help(Text(L("Copy as Picture")) + Text(verbatim: "  ⌘C"))
-            DiagramExportButton(showsLabel: showButtonLabels, onExport: { state.export() }, promise: { state.promise() })
+            DiagramExportButton(showsLabel: showsLabels, onExport: { state.export() }, promise: { state.promise() })
                 .disabled(!state.canExport)
+            DiagramPrintButton(showsLabel: showsLabels) { state.print() }
+                .disabled(!state.canExport)
+            Button { showsOutline ? state.finder.close() : state.finder.open() } label: { Label(L("Find"), systemImage: "list.bullet.indent") }
+                .buttonStyle(IconButtonStyle(showsLabel: showsLabels, isActive: showsOutline))
+                .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
+                .disabled(state.reading == nil || state.hasGroups)
+                .help(Text(L("Find Tables and Columns")) + Text(verbatim: "  ⌘F"))
+            Button { state.toggleLikely() } label: { Label(L("Likely Relationships"), systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
+                .buttonStyle(IconButtonStyle(showsLabel: showsLabels, isActive: state.showsLikely))
+                .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
+                .disabled(!state.canChange)
+                .help(L("Show Likely Relationships"))
+                .accessibilityLabel(L("Show Likely Relationships"))
+                .accessibilityAddTraits(state.showsLikely ? .isSelected : [])
+            if state.isKept {
+                headerButton(L("Undo"), "arrow.uturn.backward", "⌘Z", showsLabels: showsLabels) { state.undo() }.disabled(!state.canEdit || state.done.isEmpty)
+                headerButton(L("Redo"), "arrow.uturn.forward", "⇧⌘Z", showsLabels: showsLabels) { state.redo() }.disabled(!state.canEdit || state.undone.isEmpty)
+            } else if onKeep != nil {
+                headerButton(L("Save Diagram…"), "square.and.arrow.down.on.square", nil, showsLabels: showsLabels) { startNaming() }
+                    .disabled(!state.canKeep)
+            }
             Spacer()
         }
         .padding(.horizontal, 6)
@@ -120,9 +222,30 @@ struct DiagramTabView: View {
         .background(.bar)
     }
 
-    private func noticeRow(_ text: String, interruption: DiagramReading.Interruption?) -> some View {
-        let isWarning = interruption != nil && interruption != .stopped
-        return HStack(spacing: 8) {
+    private func startNaming() {
+        newName = state.name
+        isNaming = true
+    }
+
+    private func headerButton(_ title: String, _ image: String, _ keys: String?, showsLabels: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: image) }
+            .buttonStyle(IconButtonStyle(showsLabel: showsLabels))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
+            .help(Text(verbatim: [title, keys].compactMap(\.self).joined(separator: "  ")))
+    }
+
+    private func noticeRow(_ text: String, interruption: DiagramReading.Interruption?, hiddenLikely: Int = 0) -> some View {
+        noticeRow(text, isWarning: interruption != nil && interruption != .stopped) {
+            if interruption != nil {
+                Button(L("Try Again")) { state.tryAgain() }
+                    .disabled(state.isReading)
+            }
+            if hiddenLikely > 0 { Button(L("Show Hidden")) { state.showHiddenLikely() }.disabled(!state.canChange) }
+        }
+    }
+
+    private func noticeRow(_ text: String, isWarning: Bool, @ViewBuilder buttons: () -> some View) -> some View {
+        HStack(spacing: 8) {
             Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "info.circle")
                 .foregroundStyle(isWarning ? .orange : .secondary)
                 .accessibilityHidden(true)
@@ -130,10 +253,7 @@ struct DiagramTabView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            if interruption != nil {
-                Button(L("Try Again")) { state.tryAgain() }
-                    .disabled(state.isReading)
-            }
+            buttons()
         }
         .font(.caption)
         .controlSize(.small)
@@ -146,7 +266,7 @@ struct DiagramTabView: View {
 
     private var statusBar: some View {
         HStack(spacing: 12) {
-            if isProduction { ProductionBadge() }
+            WindowEnvironmentBadge()
             if let message = state.message ?? state.exporter.file.map({ L("Saving \($0)…") }) {
                 // All of it, in a narrow pane too: nothing else says what a
                 // copied text lacks.
@@ -158,6 +278,12 @@ struct DiagramTabView: View {
             }
             Spacer(minLength: 0)
             legendButton
+            Button { showsOverview.toggle() } label: { Image(systemName: showsOverview ? "map.fill" : "map") }
+                .buttonStyle(.plain)
+                .help(showsOverview ? L("Hide Overview") : L("Show Overview"))
+                .accessibilityHidden(true)
+                .disabled(controls.isNarrow)
+                .layoutPriority(2)
             zoomButtons
         }
         .font(.caption)

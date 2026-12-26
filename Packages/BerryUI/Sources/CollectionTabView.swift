@@ -10,7 +10,6 @@ import SwiftUI
 struct CollectionTabView: View {
     @Bindable var state: CollectionTabState
     let session: DataSourceSession?
-    let isProduction: Bool
     let onWrite: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
 
     @State private var viewerTarget: DocumentTarget?
@@ -18,7 +17,7 @@ struct CollectionTabView: View {
 
  /// Label mode for the exec cluster — shared app-wide setting,
     /// matches `EditorTabView`/`MongoShellTabView`'s toolbar.
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,7 +48,8 @@ struct CollectionTabView: View {
         }
     }
 
-    private var canWrite: Bool { session?.capabilities.write == true }
+    @Environment(\.isReadOnlyConnection) private var isReadOnly
+    private var canWrite: Bool { session?.capabilities.write == true && !isReadOnly }
 
     private var headerBar: some View {
         HStack(spacing: 8) {
@@ -76,6 +76,7 @@ struct CollectionTabView: View {
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
             .disabled(!canWrite)
+            .startsWrite()
 
             Spacer()
         }
@@ -105,7 +106,7 @@ struct CollectionTabView: View {
 
     private var statusBar: some View {
         DataSourceStatusBar(
-            buffer: state.buffer, showsProductionBadge: isProduction, writeError: state.writeError, isBrowsing: true
+            buffer: state.buffer, writeError: state.writeError, isBrowsing: true
         )
     }
 }

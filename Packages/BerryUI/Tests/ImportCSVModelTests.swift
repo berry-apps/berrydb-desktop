@@ -55,6 +55,24 @@ struct ImportCSVModelTests {
 
     private func english() throws -> Bundle { try ExternalToolFixture.english() }
 
+    /// The import is a tab, so Return can come from anywhere in the window.
+    @Test func returnElsewhereInTheWindowImportsNothing() async throws {
+        try await open("name\nAn\n", into: [column("name")]) { model in
+            try #require(model.canImport)
+            var imports = 0
+            let sheet = ImportCSVSheet(model: model, tables: [], loadColumns: { _ in [] }, onImport: { imports += 1 }, onClose: {})
+            let window = WorkspacePanes.openWindow(sheet, size: CGSize(width: 900, height: 560))
+            defer { window.close() }
+            for _ in 0..<10 {
+                window.contentView?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            window.makeFirstResponder(nil)
+            try WorkspacePanes.press("\r", code: 36, in: window)
+            #expect(imports == 0)
+        }
+    }
+
     @Test func aFileFromExcelIsReadyToImport() async throws {
         try await open("\u{FEFF}code;name\r\n00123;An\r\n00124;Bình\r\n") { model in
             #expect(model.delimiter == ";")

@@ -19,7 +19,7 @@ struct ImportCSVSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Image(systemName: "square.and.arrow.down")
+                Image(systemName: "square.and.arrow.down").accessibilityHidden(true)
                 Text(L("Import CSV")).font(.headline)
                 Spacer()
             }
@@ -27,11 +27,12 @@ struct ImportCSVSheet: View {
             Divider()
 
             HStack(alignment: .top, spacing: 0) {
-                optionsColumn
-                    .frame(width: 320, alignment: .leading)
+                ScrollView { optionsColumn }
+                    .frame(width: 320)
                 Divider()
                 mappingColumn
             }
+            .scrollsSideways(under: 560)
             // The result is about the file and the table it was started with.
             .disabled(model.isRunning)
             Divider()
@@ -118,9 +119,9 @@ struct ImportCSVSheet: View {
             } else if let rows = model.rows {
                 Text(L("\(rows.count) data rows")).font(.caption).foregroundStyle(.secondary)
             }
-            Spacer()
         }
         .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private static func label(of delimiter: Character) -> String {
@@ -264,9 +265,11 @@ struct ImportCSVSheet: View {
                     .keyboardShortcut(.cancelAction)
             }
             Button(L("Import"), action: onImport)
-                .keyboardShortcut(.defaultAction)
+                // No default button: this is a tab, and Return in the sidebar or
+                // in another pane must not write the rows.
                 .buttonStyle(.borderedProminent)
                 .disabled(!model.canImport)
+                .startsWrite()
         }
         .padding(10)
     }

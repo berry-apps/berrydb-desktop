@@ -154,6 +154,7 @@ struct AIUsageFooter: View, Equatable {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.caption2)
                             .foregroundStyle(.orange)
+                            .accessibilityLabel(L("Your balance is running low — add more credit soon."))
                     }
                 }
                 .contentShape(Rectangle())

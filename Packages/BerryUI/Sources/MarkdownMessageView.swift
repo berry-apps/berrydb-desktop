@@ -283,6 +283,6 @@ struct CopyButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(copied ? Color.green : .secondary)
-        .help(help.isEmpty ? L("Copy") : help)
+        .iconName(help.isEmpty ? L("Copy") : help)
     }
 }

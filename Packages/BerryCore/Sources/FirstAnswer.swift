@@ -25,6 +25,23 @@ package func boundedAnswer<Value: Sendable>(
     return value
 }
 
+/// `boundedAnswer` for work that can fail, which also ends with its caller.
+func boundedResult<Value: Sendable>(
+    within bound: Duration, of work: @escaping @Sendable () async throws -> Value
+) async throws -> Value? {
+    let working = Task { try await work() }
+    let result = await withTaskCancellationHandler {
+        await boundedAnswer(within: bound) { await working.result }
+    } onCancel: {
+        working.cancel()
+    }
+    guard let result else {
+        working.cancel()
+        return nil
+    }
+    return try result.get()
+}
+
 /// The first of several answers, for a race whose losers keep running.
 package final class FirstAnswer<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()

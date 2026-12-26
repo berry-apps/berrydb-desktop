@@ -6,7 +6,6 @@ import SwiftUI
 /// It merges status, readonly reason, errors, and pending changes actions into a single compact line.
 struct BufferStatusBar: View {
     let buffer: ResultBuffer
-    var showsProductionBadge = false
 
     // Optional parameters for inline pending-changes management
     var pendingCount: Int = 0
@@ -34,9 +33,7 @@ struct BufferStatusBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if showsProductionBadge {
-                ProductionBadge()
-            }
+            WindowEnvironmentBadge()
 
             // 1. Buffer State (rowCount, duration, loading indicator, etc.)
             HStack(spacing: 8) {
@@ -49,7 +46,7 @@ struct BufferStatusBar: View {
                     Text(L("\(buffer.rowCount) rows"))
                     if buffer.isCutShort {
                         Label(L("More rows left out"), systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(StatusMark.uncertain.color)
                             .help(L("The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file."))
                     }
                     if let stats = buffer.stats {
@@ -69,8 +66,8 @@ struct BufferStatusBar: View {
                 case .cancelled:
                     Text(stopText(of: buffer) ?? "").lineLimit(1).help(stopText(of: buffer) ?? "")
                 case .failed(let message):
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
+                        .foregroundStyle(StatusMark.failed.color)
                     Text(message)
                         .lineLimit(1)
                         .textSelection(.enabled)
@@ -90,7 +87,7 @@ struct BufferStatusBar: View {
             // 2. Read-only reason
             if let reason = readOnlyReason, !canEdit {
                 HStack(spacing: 4) {
-                    Image(systemName: "lock.fill").font(.caption2)
+                    Image(systemName: "lock.fill").accessibilityHidden(true).font(.caption2)
                     Text(reason)
                 }
                 .foregroundStyle(.secondary)
@@ -99,13 +96,13 @@ struct BufferStatusBar: View {
             // 3. Apply Error (Inline)
             if let error = applyError {
                 HStack(spacing: 4) {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.caption2)
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true).font(.caption2)
                     Text(error)
                         .lineLimit(1)
                         .textSelection(.enabled)
                         .help(error)
                 }
-                .foregroundStyle(.red)
+                .foregroundStyle(StatusMark.failed.color)
             }
 
             if let savedRowsNote {
@@ -134,6 +131,7 @@ struct BufferStatusBar: View {
                     Text(Self.pendingText(count: pendingCount, progress: applyProgress))
                         .foregroundStyle(BerryTheme.accent)
                         .fontWeight(.medium)
+                        .fixedSize()
                     if let note = Self.oneByOneNote(pendingCount: pendingCount, savesOneByOne: savesOneByOne) {
                         Text(note.label)
                             .foregroundStyle(.secondary)
@@ -197,7 +195,7 @@ struct BufferStatusBar: View {
         }
         if let error = buffer.appendError {
             Label(error, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
+                .foregroundStyle(StatusMark.failed.color)
                 .lineLimit(1)
                 .textSelection(.enabled)
                 .help(error)
@@ -237,18 +235,6 @@ struct BufferStatusBar: View {
             + Double(duration.components.attoseconds) / 1e18
         return seconds < 1 ? String(format: "%.0f ms", seconds * 1000)
                            : String(format: "%.2f s", seconds)
-    }
-}
-
-/// Persistent visual warning for production connections.
-struct ProductionBadge: View {
-    var body: some View {
-        Text(verbatim: "PROD")
-            .font(.system(size: 9, weight: .bold))
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .background(.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
-            .foregroundStyle(.white)
     }
 }
 

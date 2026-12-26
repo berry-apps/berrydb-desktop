@@ -55,6 +55,16 @@ enum AIDataSourceStatement {
         }
     }
 
+    /// Whether the read-only mode of `session` refuses `sql`.
+    static func isRefused(_ sql: String, on session: DataSourceSession) -> Bool {
+        guard session.protection.isReadOnly else { return false }
+        return switch try? resolve(sql, kind: session.kind) {
+        case .write?: true
+        case .read(let query)?: ReadOnlyMode.refusal(of: DataSourceWriteGate.operations(for: query, on: session)) != nil
+        case .empty?, nil: false
+        }
+    }
+
     /// Runs `sql`. `card` is the answer of the approval card the statement
     /// got, which the gate is asked through; a write the gate does not
     /// approve fails with `notApprovedMessage` and nothing is written.

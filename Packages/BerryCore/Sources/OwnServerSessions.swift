@@ -37,12 +37,12 @@ public enum SideConnectionPurpose: Sendable, Hashable {
 extension OwnSessionRole {
     /// The name a connection of this role gives the server. Sent at connect
     /// where the driver can: `application_name` on PostgreSQL, the program
-    /// name on SQL Server.
+    /// name on SQL Server. On MySQL and MariaDB each statement carries it.
     package var applicationName: String {
         switch self {
         // Not in `OwnServerSessions.helperApplications`: every copy of the
         // app sends it, so it does not tell whose session one is.
-        case .main: "BerryDB"
+        case .main: ConnectionConfig.mainApplicationName
         case .metadata: "BerryDB metadata"
         case .monitor: "BerryDB monitor"
         case .plan: "BerryDB plan"

@@ -41,3 +41,8 @@
 "The server did not answer, so it is not known whether this was carried out. Check the data before you try again." = "Server không trả lời nên không biết thao tác này đã được thực hiện hay chưa. Hãy kiểm tra dữ liệu trước khi thử lại.";
 "The server does not offer TLS, and this connection requires it. To connect without encryption, change the TLS mode of the connection." = "Server không hỗ trợ TLS, còn kết nối này bắt buộc dùng TLS. Muốn kết nối không mã hóa, hãy đổi chế độ TLS của kết nối.";
 "The server closed the TLS handshake. It may not offer TLS, or the SSH server could not reach it." = "Server đã đóng phiên bắt tay TLS. Có thể server không hỗ trợ TLS, hoặc máy chủ SSH không kết nối được tới server.";
+"This connection is read-only. This would change something, so it was not sent." = "Kết nối này chỉ đọc. Lệnh này sẽ thay đổi dữ liệu nên không được gửi đi.";
+"This connection is read-only. This is not known to only read, so it was not sent." = "Kết nối này chỉ đọc. Không xác định được lệnh này chỉ đọc hay không nên không gửi đi.";
+"This connection is read-only. This would end the read-only mode, so it was not sent. Turn the mode off in the settings of the connection, then connect again." = "Kết nối này chỉ đọc. Lệnh này sẽ tắt chế độ chỉ đọc nên không được gửi đi. Hãy tắt chế độ này trong thiết lập của kết nối, rồi kết nối lại.";
+"This connection is read-only. Scripts, backups and files of rows cannot be brought in." = "Kết nối này chỉ đọc. Không thể nhập script, bản sao lưu hay tệp dữ liệu.";
+"This connection is read-only. MySQL and MariaDB make no plan there for a statement that writes, so it was not sent." = "Kết nối này chỉ đọc. Ở chế độ này MySQL và MariaDB không lập kế hoạch cho lệnh ghi nên lệnh không được gửi đi.";

@@ -41,6 +41,9 @@ struct DiagramReading: Sendable, Equatable {
     /// Why the reading ended early. Nil when it is complete.
     var interruption: Interruption?
 
+    /// What the check for likely relationships went by. Nil without one.
+    var likely: DiagramLikelyCheck?
+
     var omittedTableCount: Int { omittedTables.count }
 
     /// These tables alone, as a diagram of their own.
@@ -64,6 +67,7 @@ struct DiagramChoice: Sendable, Equatable {
     /// Also those that were taken off later, to be put back with the others.
     fileprivate(set) var added: [TableRef] = []
     fileprivate(set) var removed: Set<DiagramNodeID> = []
+    var likely = DiagramLikelyChoice()
 
     mutating func add(_ tables: [TableRef]) {
         added += tables
@@ -138,6 +142,18 @@ final class DiagramLoader {
         return { [session] in try await BackupService.structure(of: objects, in: session) }
     }
 
+    var dialect: any SQLDialect { session.dialect }
+
+    /// Every key that a path between tables can take. On MySQL and MariaDB
+    /// the databases of `tables` are read, since a server has those of others
+    /// too.
+    func keys(around tables: [TableRef]) async throws -> [ForeignKeyConstraint] {
+        let scope: SchemaScope = session.config.driver == .mysql
+            ? .schemas(Set(tables.compactMap(\.database)).sorted()) : .allUserSchemas
+        await release?.value
+        return try await Catalog(session: session, reader: reader, database: subject.catalog).keys(.inScope(scope))
+    }
+
     init(_ subject: DiagramSubject, session: Session, reader: DiagramReader, after release: Task<Void, Never>? = nil) {
         self.subject = subject
         self.session = session
@@ -191,6 +207,11 @@ final class DiagramLoader {
                     )
                 case .group(let tables, _, _, _):
                     try await Self.read(tables, in: nil, limit: limit, choice, addingChildrenOf: parent, from: catalog, report: report)
+                case .saved(_, let tables, _, _):
+                    // A person put each of them there and could read it then.
+                    try await Self.read(
+                        tables, in: nil, limit: .max, choice, addingChildrenOf: parent, from: catalog, absence: .missing, report: report
+                    )
                 }
                 self?.end(reading)
             } catch {
@@ -275,7 +296,7 @@ final class DiagramLoader {
     ///   - scope: nil when only `tables` are read, which are not grouped.
     private nonisolated static func read(
         _ tables: [TableRef]?, in scope: SchemaScope?, limit: Int, _ choice: DiagramChoice, addingChildrenOf parent: TableRef?,
-        from catalog: Catalog,
+        from catalog: Catalog, absence: DiagramTableState? = nil,
         report: @escaping @MainActor @Sendable (DiagramReading, Progress) -> Void
     ) async throws -> DiagramReading {
         var listed = tables ?? []
@@ -328,7 +349,7 @@ final class DiagramLoader {
             await report(result, .portion(start, of: tables.count))
             details += try await catalog.details(of: Array(tables[start..<min(start + portion, tables.count)]))
         }
-        show(unread: catalog.absence)
+        show(unread: absence ?? catalog.absence)
         return result
     }
 

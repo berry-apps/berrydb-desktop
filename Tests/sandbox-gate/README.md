@@ -26,8 +26,8 @@ goes in `Contents/Helpers`, where the app ships it. Signing follows
 binaries, and the inner code first. The supervisor gets
 `deploy/pg-tool.entitlements` unchanged. The gate gets the keys of
 `deploy/BerryDB.entitlements` that a bundle with its own identifier can
-hold: the sandbox, client and server networking, user-selected files and
-app-scoped bookmarks.
+hold: the sandbox, client and server networking, printing, user-selected
+files and app-scoped bookmarks.
 
 The gate drops five keys, which the tunnel does not use:
 

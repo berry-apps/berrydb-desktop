@@ -788,7 +788,8 @@ struct PlanRouterTests {
 /// itself keeps the connection from writing and never made on the session's.
 @Suite("Plan of a saved run", .timeLimit(.minutes(1)))
 struct PlanAsideTests {
-    private static let analyze = "EXPLAIN (ANALYZE, BUFFERS)"
+    private static let analyze = "EXPLAIN (ANALYZE, VERBOSE, BUFFERS, SETTINGS, FORMAT JSON)"
+    private static let estimate = "EXPLAIN (VERBOSE, FORMAT JSON)"
 
     private func router() -> PlanRouter {
         PlanRouter(
@@ -815,8 +816,9 @@ struct PlanAsideTests {
         for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}
     }
 
-    @Test(arguments: [(DriverID.postgres, "EXPLAIN (ANALYZE, BUFFERS)"), (.mysql, "EXPLAIN ANALYZE")])
-    func asideMeasuresAReadOnTheReadOnlyConnection(driver: DriverID, prefix: String) async throws {
+    /// MySQL measures only as text there, which cannot be compared.
+    @Test(arguments: [(DriverID.postgres, analyze, PlanKind.actual), (.mysql, "EXPLAIN FORMAT=JSON", .estimated)])
+    func asideMeasuresAReadOnTheReadOnlyConnection(driver: DriverID, prefix: String, expected: PlanKind) async throws {
         let main = recorded(), side = recorded()
         let script = PlanScript(connections: [side])
         let session = await script.session(driver, on: main)
@@ -826,7 +828,7 @@ struct PlanAsideTests {
             of: "SELECT * FROM t", rowLimit: nil, mayMeasure: true, on: session
         )
 
-        #expect(kind == .actual)
+        #expect(kind == expected)
         #expect(plan.rows == [[.text("Seq Scan")]])
         #expect(isUntouched(main))
         #expect(side.calls.map(\.entryPoint) == [.prepareReadOnly, .executeReadOnly])
@@ -836,7 +838,7 @@ struct PlanAsideTests {
         await router.closeAll()
     }
 
-    @Test(arguments: [(DriverID.postgres, "EXPLAIN"), (.sqlite, "EXPLAIN QUERY PLAN")])
+    @Test(arguments: [(DriverID.postgres, estimate), (.sqlite, "EXPLAIN QUERY PLAN")])
     func asideEstimatesAWrite(driver: DriverID, prefix: String) async throws {
         let main = recorded(), side = recorded()
         let session = await PlanScript(connections: [side]).session(driver, on: main, filePath: "/data/shop.sqlite")
@@ -849,6 +851,25 @@ struct PlanAsideTests {
         #expect(kind == .estimated)
         #expect(isUntouched(main))
         #expect(side.statements == ["\(prefix) UPDATE t SET a = 1"])
+        await router.closeAll()
+    }
+
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlite])
+    func theServerVersionIsReadOnceBesideTheSession(driver: DriverID) async throws {
+        let main = recorded()
+        let side = recorded([
+            .rows("version", columns: ["v"], rows: [[.text("16.4")]]), .rows("VERSION", columns: ["v"], rows: [[.text("16.4")]]),
+        ])
+        let session = await PlanScript(connections: [side]).session(driver, on: main, filePath: "/data/shop.sqlite")
+        let router = router()
+
+        #expect(session.serverVersion.known == nil)
+        #expect(await router.serverVersion(of: session) == "16.4")
+        #expect(await router.serverVersion(of: session) == "16.4")
+
+        #expect(side.statements.count == 1)
+        #expect(isUntouched(main))
+        #expect(await router.readOnly.unfinishedLeases == 0)
         await router.closeAll()
     }
 
@@ -877,7 +898,7 @@ struct PlanAsideTests {
         let (_, kind) = try await router.captureAside(of: "SELECT 1", rowLimit: nil, mayMeasure: true, on: session)
 
         #expect(kind == .estimated)
-        #expect(side.statements == ["EXPLAIN SELECT 1"])
+        #expect(side.statements == ["\(Self.estimate) SELECT 1"])
         #expect(isUntouched(main))
         await router.closeAll()
     }
@@ -899,24 +920,23 @@ struct PlanAsideTests {
         )
 
         #expect(kind == .estimated)
-        #expect(side.statements == ["EXPLAIN \(statement)"])
+        #expect(side.statements == ["\(Self.estimate) \(statement)"])
         #expect(isUntouched(main))
         await router.closeAll()
     }
 
-    /// MariaDB does not know the request, and a driver reports a measurement
-    /// that took too long as cancelled.
-    @Test(arguments: [DriverError.queryFailed(message: "You have an error in your SQL syntax", code: nil), .cancelled])
+    /// A driver reports a measurement that took too long as cancelled.
+    @Test(arguments: [DriverError.queryFailed(message: "division by zero", code: nil), .cancelled])
     func asideFallsBackToTheEstimateWhenMeasuringFails(failure: DriverError) async throws {
-        let main = recorded(), side = recorded([.fails("EXPLAIN ANALYZE", with: failure)])
-        let session = await PlanScript(connections: [side]).session(.mysql, on: main)
+        let main = recorded(), side = recorded([.fails("EXPLAIN (ANALYZE", with: failure)])
+        let session = await PlanScript(connections: [side]).session(.postgres, on: main)
         let router = router()
 
         let (plan, kind) = try await router.captureAside(of: "SELECT 1", rowLimit: nil, mayMeasure: true, on: session)
 
         #expect(kind == .estimated)
         #expect(plan.rows == [[.text("Seq Scan")]])
-        #expect(side.statements == ["EXPLAIN ANALYZE SELECT 1", "EXPLAIN SELECT 1"])
+        #expect(side.statements == ["\(Self.analyze) SELECT 1", "\(Self.estimate) SELECT 1"])
         #expect(isUntouched(main))
         await router.closeAll()
     }
@@ -950,8 +970,8 @@ struct PlanAsideTests {
         _ = try await router.captureAside(of: "SELECT * FROM t LIMIT 5", rowLimit: 500, mayMeasure: false, on: session)
 
         #expect(side.statements == [
-            "\(Self.analyze) SELECT * FROM t LIMIT 500;", "EXPLAIN SELECT * FROM t LIMIT 500;",
-            "EXPLAIN SELECT * FROM t LIMIT 5",
+            "\(Self.analyze) SELECT * FROM t LIMIT 500;", "\(Self.estimate) SELECT * FROM t LIMIT 500;",
+            "\(Self.estimate) SELECT * FROM t LIMIT 5",
         ])
         await router.closeAll()
     }

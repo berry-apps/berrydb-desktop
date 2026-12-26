@@ -47,7 +47,7 @@ struct MongoShellTextView: View {
     /// Colouring runs on the main thread over the whole text: 8.4 s for
     /// a document of 4.5 million characters in a debug build. Past this
     /// length, about 0.4 s of that, the text stays plain.
-    private static let highlightLimit = 200_000
+    nonisolated static let highlightLimit = 200_000
 
     private static func highlight(_ storage: NSTextStorage) {
         guard storage.length <= highlightLimit else { return }

@@ -312,7 +312,30 @@ struct SchemaGraphReadTests {
                 #expect(relations.contains("schema_relation_change (profileID=? AND changeID=?")
                             && relations.contains("schema_relation_removed_change (profileID=? AND removedByChangeID=?")
                             && !relations.contains("TEMP B-TREE"), "relation entries after \(String(describing: after)): \(relations)")
+                // Of one object, a page seeks that object's entries alone.
+                let ofOne = try plan(
+                    BerryStore.objectChangeEntriesSQL(from: after, ofOne: true), [profile, 1] + keyset + [10, 0, "shop", "t1", "table"]
+                )
+                #expect(ofOne.contains("schema_object_change (profileID=? AND changeID=? AND database=? AND name=? AND kind=?")
+                            && ofOne.contains("schema_object_dropped_change (profileID=? AND removedByChangeID=? AND database=? AND name=? AND kind=?"),
+                        "entries of one object: \(ofOne)")
+                let keysOfOne = try plan(
+                    BerryStore.relationChangeEntriesSQL(from: after, ofOne: true), [profile, 1] + ends + [10, 0, "shop", "t1"]
+                )
+                #expect(keysOfOne.contains("schema_relation_change (profileID=? AND changeID=? AND srcDatabase=? AND srcName=?")
+                            && keysOfOne.contains("schema_relation_removed_change (profileID=? AND removedByChangeID=? AND srcDatabase=? AND srcName=?"),
+                        "relations of one object: \(keysOfOne)")
             }
+            let recorded = try plan(BerryStore.recordedObjectsSQL, [profile])
+            #expect(recorded.contains("USING COVERING INDEX schema_object_change (profileID=?)"), "recorded objects: \(recorded)")
+            // Per recorded change, one seek for each thing it can have done.
+            let marks = try plan(BerryStore.changeMarksOfOneSQL, [profile, "shop", "t1", "table"])
+            #expect(marks.contains("schema_change_profile (profileID=?)")
+                        && marks.contains("schema_object_change (profileID=? AND changeID=? AND database=? AND name=? AND kind=?)")
+                        && marks.contains("schema_object_dropped_change (profileID=? AND removedByChangeID=? AND database=? AND name=? AND kind=?)")
+                        && marks.contains("schema_relation_change (profileID=? AND changeID=? AND srcDatabase=? AND srcName=?)")
+                        && marks.contains("schema_relation_removed_change (profileID=? AND removedByChangeID=? AND srcDatabase=? AND srcName=?)")
+                        && !marks.contains("SCAN schema"), "marks of one object: \(marks)")
         }
     }
 

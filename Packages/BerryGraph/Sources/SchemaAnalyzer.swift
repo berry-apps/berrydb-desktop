@@ -1,3 +1,5 @@
+import BerryDiagram
+import BerryDriverKit
 import Foundation
 
 /// Structural analysis over the DSG: circular
@@ -43,41 +45,38 @@ public enum SchemaAnalyzer {
         }
     }
 
-    /// A `*_id` column with no FK constraint, where a table matching the prefix
-    /// exists — a likely relationship the schema doesn't enforce.
+    /// A column whose name and type lead to the key of another table, without
+    /// a foreign key, by the rule that a diagram draws its dashed lines with.
     private static func hiddenForeignKeys(_ graph: SchemaGraph) -> [Insight] {
-        var insights: [Insight] = []
-        let byName = Dictionary(tables(graph).map { ($0.name.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
-        // Index once (O(edges)) instead of a full graph.edges scan per
-        // id-column (was O(tables × id-columns × edges) — every sibling
-        // rule in this file goes through SchemaGraph's O(1) adjacency maps;
-        // this was the one that bypassed them).
-        var constrainedColumns: [String: Set<String>] = [:]
-        for edge in graph.edges where edge.kind == .references {
-            if let column = edge.attrs["column"] {
-                constrainedColumns[edge.src, default: []].insert(column)
+        func ref(_ table: GraphNode) -> TableRef { TableRef(database: table.database, name: table.name) }
+        let nodes = Self.tables(graph)
+        let ids = Dictionary(nodes.map { (ref($0), $0.id) }, uniquingKeysWith: { first, _ in first })
+        let tables = nodes.map { table in
+            let columns = Self.columns(of: table, in: graph).map {
+                DiagramColumn(
+                    name: $0.name, type: $0.attrs["type"] ?? "", isNullable: true, isPrimaryKey: $0.attrs["primaryKey"] == "true", isForeignKey: false
+                )
             }
+            return DiagramTable(id: DiagramNodeID(ref(table)), ref: ref(table), columns: columns, state: .loaded)
         }
-        for table in tables(graph) {
-            for column in columns(of: table, in: graph) where column.name.lowercased().hasSuffix("_id") {
-                let alreadyConstrained = constrainedColumns[table.id]?.contains(column.name) == true
-                if alreadyConstrained { continue }
-                let prefix = String(column.name.dropLast(3)).lowercased()
-                guard !prefix.isEmpty else { continue }
-                let candidate = [prefix, prefix + "s", prefix + "es"]
-                    .lazy.compactMap { byName[$0] }.first { $0.name != table.name }
-                guard let parent = candidate else { continue }
-                insights.append(Insight(
-                    id: "schema.hidden_fk.\(table.name).\(column.name)",
-                    severity: .info, category: .schema,
-                    title: "Possible missing foreign key: \(table.name).\(column.name)",
-                    detail: "\(column.name) looks like it references \(parent.name), but no foreign key "
-                        + "enforces it. An unconstrained relationship allows orphaned rows.",
-                    targetNode: table.id, targetName: table.name
-                ))
-            }
+        let keys = graph.edges.compactMap { edge -> ForeignKeyConstraint? in
+            guard edge.kind == .references, let column = edge.attrs["column"], let child = graph.nodes[edge.src],
+                  let parent = graph.nodes[edge.dst] else { return nil }
+            let pair = ForeignKeyConstraint.Pair(column: column, referencedColumn: edge.attrs["referencedColumn"])
+            return ForeignKeyConstraint(source: ref(child), target: ref(parent), ordinal: 0, pairs: [pair], isEnforced: nil, isValidated: nil)
         }
-        return insights
+        // Only a cancelled task makes it throw.
+        return ((try? LikelyRelationships.find(in: tables, besides: keys)) ?? []).map(\.constraint).map { key in
+            let (table, column) = (key.source, key.pairs[0].column)
+            return Insight(
+                id: "schema.hidden_fk.\(table.name).\(column)",
+                severity: .info, category: .schema,
+                title: "Possible missing foreign key: \(table.name).\(column)",
+                detail: "\(column) looks like it references \(key.target.name), but no foreign key "
+                    + "enforces it. An unconstrained relationship allows orphaned rows.",
+                targetNode: ids[table], targetName: table.name
+            )
+        }
     }
 
     private static func allNullableTables(_ graph: SchemaGraph) -> [Insight] {

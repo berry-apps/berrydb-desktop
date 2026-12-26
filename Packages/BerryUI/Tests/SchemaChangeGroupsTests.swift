@@ -128,7 +128,7 @@ struct SchemaChangeGroupsTests {
             SchemaObject(kind: .table, name: "users", database: "audit"), SchemaObject(kind: .view, name: "users", database: "app"),
             SchemaObject(kind: .table, name: "users", database: "app"),
         ]
-        #expect(made.map { group in listed.firstIndex(where: group.id.names) } == [2, 0, 1])
+        #expect(made.map { group in listed.firstIndex { SchemaObjectKey($0) == group.id } } == [2, 0, 1])
     }
 
     /// Retention can delete the version before a change, and a definition can
@@ -193,6 +193,12 @@ struct SchemaChangeGroupsTests {
             "The details of this change are no longer kept.", "Select a change", "Pick a date to see what changed.",
             "Not in the object list of this connection.",
             "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample.", "Show in the sidebar", "Reveal %@",
+            "All Tables and Views", "Show the changes of one table or view", "Show All Changes", "Name of a table or view",
+            "Show only the changes of %@", "No recorded changes of %@", "The history of this connection starts on %@.",
+            "Details of old changes are not kept, so some can be missing here.",
+            "%@ is not recorded",
+            "The history of this connection does not hold it. “Schemas to Index…” in the context menu of the connection sets which schemas are recorded.",
+            "Show Changes in Time Machine",
         ] {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "\(language).lproj has no entry for \(key)")

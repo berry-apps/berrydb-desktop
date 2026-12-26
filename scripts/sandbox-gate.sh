@@ -58,7 +58,7 @@ PASSPHRASE="berrydb-test-only-passphrase"
 # key added to the app later fails the build here until it is sorted into
 # one list or the other.
 GATE_DROPPED_ENTITLEMENTS="com.apple.application-identifier com.apple.developer.team-identifier keychain-access-groups com.apple.security.application-groups com.apple.security.temporary-exception.mach-lookup.global-name"
-GATE_ENTITLEMENTS="com.apple.security.app-sandbox com.apple.security.files.bookmarks.app-scope com.apple.security.files.user-selected.read-write com.apple.security.network.client com.apple.security.network.server"
+GATE_ENTITLEMENTS="com.apple.security.app-sandbox com.apple.security.files.bookmarks.app-scope com.apple.security.files.user-selected.read-write com.apple.security.network.client com.apple.security.network.server com.apple.security.print"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'sandbox-gate: %s\n' "$*" >&2; exit 2; }

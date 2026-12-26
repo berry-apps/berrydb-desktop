@@ -42,7 +42,7 @@ struct MermaidBlock: View {
                     .focusEffectDisabled()
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
-                    .help(L("Open in Tab"))
+                    .iconName(L("Open in Tab"))
 
                     CopyButton(text: source, help: L("Copy diagram source"))
                 }
@@ -158,7 +158,7 @@ struct MermaidTabView: View {
                 }
                 .buttonStyle(IconButtonStyle())
                 .disabled(zoom <= Self.minZoom)
-                .help(L("Zoom Out"))
+                .iconName(L("Zoom Out"))
 
                 Text("\(Int((zoom * 100).rounded()))%")
                     .font(.system(size: 11, weight: .medium))
@@ -170,7 +170,7 @@ struct MermaidTabView: View {
                 }
                 .buttonStyle(IconButtonStyle())
                 .disabled(zoom >= Self.maxZoom)
-                .help(L("Zoom In"))
+                .iconName(L("Zoom In"))
 
                 Divider().frame(height: 14).padding(.horizontal, 2)
 
@@ -179,19 +179,25 @@ struct MermaidTabView: View {
                 }
                 .buttonStyle(IconButtonStyle())
                 .disabled(zoom == 1)
-                .help(L("Reset Zoom"))
+                .iconName(L("Reset Zoom"))
 
                 Divider().frame(height: 14).padding(.horizontal, 2)
 
                 CopyButton(text: source, help: L("Copy diagram source"))
                 Button(action: copyPicture) { Image(systemName: done == .copy ? "checkmark" : "photo.on.rectangle") }
                     .buttonStyle(IconButtonStyle())
-                    .help(L("Copy as Picture"))
+                    .iconName(L("Copy as Picture"))
                     .disabled(rendering == nil)
                 DiagramExportButton(showsLabel: false, isDone: done == .export, onExport: export) {
                     rendering.map { exporter.promise(of: DiagramFileContent(picture: $0.picture), named: title) }
                 }
-                .disabled(rendering == nil || exporter.isSaving)
+                .disabled(rendering == nil || exporter.isBusy)
+                DiagramPrintButton(showsLabel: false) {
+                    guard let picture = rendering?.picture else { return }
+                    let window = DiagramPrint.window
+                    Task { await exporter.print(picture, named: title, on: window) }
+                }
+                .disabled(rendering == nil || exporter.isBusy)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)

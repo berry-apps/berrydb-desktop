@@ -156,6 +156,10 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         private var probes = 0
         private var cancels = 0
         private var currentDatabase: String?
+        private var closed = false
+
+        var isClosed: Bool { lock.withLock { closed } }
+        func close() { lock.withLock { closed = true } }
 
         var database: String? {
             get { lock.withLock { currentDatabase } }
@@ -281,6 +285,8 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     /// How many times `cancelCurrentQuery()` was called.
     public nonisolated var cancelRequests: Int { state.cancelRequests }
 
+    public nonisolated var isClosed: Bool { state.isClosed }
+
     // MARK: DriverConnection
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -309,7 +315,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         }
     }
     public func ping() async -> Bool { true }
-    public func close() async {}
+    public func close() async { state.close() }
 
     // MARK: StatementBoundingConnection
 

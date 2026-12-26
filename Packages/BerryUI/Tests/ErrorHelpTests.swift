@@ -669,7 +669,7 @@ struct ErrorHelpTests {
             try await wait { !state.isRunning }
             let result = try #require(state.results.last), failure = try #require(result.buffer.failure)
             return (state, session.failedQuery(id: result.id, in: state, statement: result.script, failure: failure, collections: ["users"]),
-                    AnyView(MongoShellTabView(state: state, session: session, isProduction: false, collections: ["users"], onApplyWrites: refuse)))
+                    AnyView(MongoShellTabView(state: state, session: session, collections: ["users"], onApplyWrites: refuse)))
         case .qdrant:
             let session = Self.store(.vector, "Qdrant", error)
             let state = QdrantQueryTabState(title: "Q", rawJSON: #"{"op":"delete","collection":"users","ids":["ann@example.com"]}"#)
@@ -677,14 +677,14 @@ struct ErrorHelpTests {
             state.run(session: session, applyWrites: { await apply($0, session) })
             try await wait { !state.isRunning }
             return (state, session.failedQuery(id: "q", in: state, statement: state.ranText, failure: try #require(state.failure), collections: ["users"]),
-                    AnyView(QdrantQueryTabView(state: state, session: session, isProduction: false, collections: ["users"], onApplyWrites: refuse)))
+                    AnyView(QdrantQueryTabView(state: state, session: session, collections: ["users"], onApplyWrites: refuse)))
         case .elasticsearch:
             let session = Self.store(.search, "Elasticsearch", error)
             let state = ElasticsearchQueryTabState(title: "E", rawJSON: #"{"index":"users","query":{"trem":{"email":"ann@example.com"}}}"#)
             state.run(session: session, applyWrites: { await apply($0, session) })
             try await wait { !state.isRunning }
             return (state, session.failedQuery(id: "e", in: state, statement: state.ranText, failure: try #require(state.failure), collections: ["users"]),
-                    AnyView(ElasticsearchQueryTabView(state: state, session: session, isProduction: false, collections: ["users"], onApplyWrites: refuse)))
+                    AnyView(ElasticsearchQueryTabView(state: state, session: session, collections: ["users"], onApplyWrites: refuse)))
         }
     }
 

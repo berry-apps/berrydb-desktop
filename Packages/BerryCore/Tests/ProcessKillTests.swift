@@ -11,7 +11,7 @@ import Testing
 /// the list answers from a queue, so a test can make the second read differ
 /// from the first, as a server does when a session ends or runs something
 /// else while the confirmation is open.
-@Suite("Process kill")
+@Suite("Process kill", .timeLimit(.minutes(2)))
 struct ProcessKillTests {
     private static let columns = [
         "pid", "user", "db", "state", "query", "seconds", "application", "client", "session_start",
@@ -60,7 +60,7 @@ struct ProcessKillTests {
             id: UUID(), profileID: UUID(), isProduction: production,
             config: ConnectionConfig(driver: driver, name: name, database: "shop"),
             connection: MonitorScriptedConnection(script: main),
-            capabilities: Capabilities(processList: true), dialect: dialect,
+            capabilities: Capabilities(explain: true, processList: true), dialect: dialect,
             driverDisplayName: "Scripted", tunnel: nil, recordHistory: true
         )
         let ownSessions = OwnServerSessions()
@@ -535,6 +535,32 @@ struct ProcessKillTests {
         #expect(Self.kills(sent).count == 1)
     }
 
+    /// A refresh every few seconds asks for the list and nothing that it was
+    /// told a moment ago: who the login is, and who waits for whom while the
+    /// same sessions wait.
+    @Test func aRefreshAsksForNoMoreThanTheList() async throws {
+        let blocked = Self.row(waits: true)
+        let jammed = await Self.fixture(lists: [[blocked], [blocked], [blocked, Self.row(pid: 4711, waits: true)]])
+        defer { Task { await jammed.pool.closeAll() } }
+        let progress = Set(PostgresDialect().activity?.progress ?? [])
+        func sent() async -> [String] { await jammed.script.executed.filter { !progress.contains($0) } }
+
+        let first = try await jammed.monitor.listing(for: jammed.session)
+        let before = await sent().count
+        let second = try await jammed.monitor.listing(for: jammed.session, following: first)
+        #expect(await sent().count == before + 1)
+        #expect(second.access == first.access)
+        #expect(second.lockWaits == first.lockWaits)
+
+        // Another session waits, so the server is asked who for.
+        let third = try await jammed.monitor.listing(for: jammed.session, following: second)
+        #expect(await sent().count == before + 3)
+        #expect(third.sessions.count == 2)
+        // Reload asks for everything again.
+        _ = try await jammed.monitor.listing(for: jammed.session)
+        #expect(await sent().count == before + 6)
+    }
+
     /// The list is shown without it, and says that it was not read.
     @Test func aServerThatTakesTooLongToSayWhoBlocksWhomIsNotWaitedFor() async throws {
         let jammed = await Self.fixture(lists: [[Self.row(waits: true)]])
@@ -547,6 +573,198 @@ struct ProcessKillTests {
 
         #expect(listing.lockWaits == LockWaits(isRead: false))
         #expect(listing.sessions.map(\.waitsForLock) == [true])
+    }
+
+    /// A connection can break without either end being told.
+    @Test func aServerThatNeverAnswersIsNotWaitedForForever() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        await fixture.script.hold(PostgresDialect().processListSQL())
+        var monitor = fixture.monitor
+        monitor.listBound = .milliseconds(50)
+        let error = await #expect(throws: DriverError.self) { _ = try await monitor.listing(for: fixture.session) }
+        guard case .connectionLost? = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        // The next list opens another connection.
+        #expect(await fixture.pool.cachedSessionCount == 0)
+    }
+
+    /// A proxy can accept a connection and never answer on it.
+    @Test func aConnectionThatDoesNotOpenIsGivenUpAndClosedWhenItComes() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        let wait = AsyncStream<Void>.makeStream()
+        await fixture.script.holdConnects(until: wait.stream)
+        var monitor = fixture.monitor
+        monitor.listBound = .milliseconds(50)
+        let error = await #expect(throws: DriverError.self) { _ = try await monitor.listing(for: fixture.session) }
+        guard case .connectionLost? = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        #expect(await fixture.pool.cachedSessionCount == 0)
+
+        wait.continuation.finish()
+        for _ in 0..<1_000 {
+            if await fixture.script.closes > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await fixture.script.closes == 1)
+        #expect(try await fixture.monitor.listing(for: fixture.session).sessions.count == 1)
+        #expect(await fixture.script.configs.count == 2)
+    }
+
+    /// The old read still asks its connection whether it is alive when the
+    /// session has another one.
+    @Test func aReadGivenUpLeavesTheNextConnectionAlone() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        let wait = AsyncStream<Void>.makeStream()
+        await fixture.script.failList(with: DriverError.connectionLost("gone"))
+        await fixture.script.holdPings(until: wait.stream)
+        let old = Task { try await fixture.monitor.listing(for: fixture.session) }
+        for _ in 0..<1_000 {
+            if await fixture.script.pings > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await fixture.script.pings == 1)
+
+        await fixture.pool.abandon(sessionID: fixture.session.id)
+        let next = try await fixture.pool.connection(for: fixture.session)
+        wait.continuation.finish()
+        await #expect(throws: DriverError.self) { _ = try await old.value }
+        #expect(await fixture.pool.cachedSessionCount == 1)
+        #expect(try await fixture.pool.connection(for: fixture.session).id == next.id)
+    }
+
+    // MARK: Plans
+
+    private static func plan(_ fixture: Fixture, in monitor: ServerActivityMonitor? = nil) async throws -> RunningPlan {
+        let listing = try await fixture.monitor.listing(for: fixture.session)
+        let router = PlanRouter()
+        defer { Task { await router.closeAll() } }
+        return try await (monitor ?? fixture.monitor).plan(
+            of: try #require(listing.sessions.first), listedIn: listing, on: fixture.session, through: router
+        )
+    }
+
+    private static func fails(with expected: RunningPlanError, _ fixture: Fixture, in monitor: ServerActivityMonitor? = nil) async {
+        await #expect(throws: expected) { _ = try await plan(fixture, in: monitor) }
+        await fixture.pool.closeAll()
+    }
+
+    private static let running = row(pid: 7, query: "SELECT SLEEP(600)", sessionStart: nil)
+    private static let explain = "EXPLAIN FORMAT=JSON FOR CONNECTION 7"
+
+    /// The server's own plan of the session, read on the monitor connection
+    /// between two looks at the session, and kept out of the history.
+    @Test func thePlanInUseIsReadBesideTheUsersStatements() async throws {
+        let fixture = await Self.fixture(driver: .mysql, lists: [[Self.running]])
+        await fixture.script.answer(Self.explain, with: .success(.text("{}")))
+        defer { Task { await fixture.pool.closeAll() } }
+        let recorded = try await RecordedHistory.statements(of: fixture.session) {
+            let asked = await fixture.script.executed.filter { $0 == Self.explain }.count
+            let plan = try await Self.plan(fixture)
+            #expect(plan.kind == .inUse)
+            #expect(plan.raw.format == .mysqlJSON)
+            #expect(plan.raw.rows == [[.text("{}")]])
+            #expect(await fixture.script.executed.filter { $0 == Self.explain }.count == asked + 1)
+        }
+        #expect(recorded.map(\.sql) == [])
+        // The statement that looks after the history alone.
+        #expect(await Set(fixture.main.executed) == ["SELECT 1"])
+    }
+
+    /// The server gives the plan of whatever the session runs by then, so a
+    /// plan that comes when the statement is over is not shown.
+    @Test func aStatementThatEndedMeanwhileHasFinished() async throws {
+        let next = Self.row(pid: 7, query: "SELECT 2", sessionStart: nil, statementStart: 1_766_400_200)
+        for lists in [[[Self.running], [next]], [[Self.running], [Self.running], [next]], [[Self.running], [Self.running], []]] {
+            let fixture = await Self.fixture(driver: .mysql, lists: lists)
+            await fixture.script.answer(Self.explain, with: .success(.text("{}")))
+            await Self.fails(with: .finished, fixture)
+        }
+        // The error the server gives then does not say so.
+        let refused = await Self.fixture(driver: .mysql, lists: [[Self.running], [Self.running], [next]])
+        await refused.script.answer(Self.explain, with: .failure(.queryFailed(message: "not supported", code: 3012)))
+        await Self.fails(with: .finished, refused)
+    }
+
+    private static let refusals: [(Int32, RunningPlanError)] = [
+        (1227, .missingPrivilege("PROCESS")), (1045, .missingPrivilege("PROCESS")), (3012, .noPlan), (1933, .noPlan),
+        (1064, .tooOld),
+    ]
+
+    @Test(arguments: refusals)
+    func whyTheServerGivesNoPlan(code: Int32, expected: RunningPlanError) async throws {
+        let fixture = await Self.fixture(driver: .mysql, lists: [[Self.running]])
+        await fixture.script.answer(Self.explain, with: .failure(.queryFailed(message: "refused", code: code)))
+        await Self.fails(with: expected, fixture)
+    }
+
+    /// PostgreSQL's SQLSTATE is the `code` of the fields.
+    @Test(arguments: [("42P01", true), ("42883", true), ("42601", false), (nil, false)])
+    func whichErrorsAreOfAnUnknownName(code: String?, expected: Bool) {
+        var fields = ServerErrorFields()
+        fields.code = code
+        let error = DriverError.queryFailed(message: "refused", code: nil, fields: fields)
+        #expect(ServerActivityMonitor.unknownName(in: error) == (expected ? "refused" : nil))
+        #expect(ServerActivityMonitor.unknownName(in: DriverError.cancelled) == nil)
+    }
+
+    @Test func aPlanThatTakesTooLongIsNotWaitedFor() async throws {
+        let fixture = await Self.fixture(driver: .mysql, lists: [[Self.running]])
+        await fixture.script.hold(Self.explain)
+        var monitor = fixture.monitor
+        monitor.planBound = .milliseconds(50)
+        await Self.fails(with: .tookTooLong, fixture, in: monitor)
+    }
+
+    /// PostgreSQL lists a statement up to a length, and plans one with
+    /// placeholders only from version 12 on. Nothing is planned otherwise.
+    @Test(arguments: [
+        ("SELECT * FROM orders WHERE id = 1", 0, 1, RunningPlanError.cutOff),
+        ("SELECT * FROM orders WHERE id = $1", 1, 0, .lacksValues),
+    ])
+    func whatCannotBeEstimated(query: String, isWhole: Int64, plansPlaceholders: Int64, expected: RunningPlanError) async throws {
+        let fixture = await Self.fixture(lists: [[Self.row(query: query)]])
+        guard case .estimate(let check, _)? = PostgresDialect().activity?.plan else { throw DriverError.notConnected }
+        await fixture.script.answer(
+            try #require(check("4242")), columns: ["is_whole", "plans_placeholders"],
+            with: .success([.int(isWhole), .int(plansPlaceholders)])
+        )
+        await Self.fails(with: expected, fixture)
+        #expect(await !fixture.script.executed.contains { $0.contains("EXPLAIN") })
+    }
+
+    @Test(arguments: [
+        (DriverID.postgres, "SELECT 1", true), (.postgres, "  /* app */ (select 1)", true), (.postgres, "update t set a = $1", true),
+        (.postgres, "WITH a AS (SELECT 1) SELECT * FROM a;", true), (.postgres, "SELECT 1; SELECT 2", false),
+        (.postgres, "CREATE INDEX i ON t (a)", false), (.postgres, "CREATE TABLE a AS SELECT 1", false), (.postgres, "VACUUM", false),
+        (.postgres, "EXPLAIN ANALYZE SELECT 1", false), (.postgres, "<insufficient privilege>", false), (.postgres, "", false),
+        (.mysql, "REPLACE INTO t VALUES (1)", true), (.mysql, "ALTER TABLE t ADD a int", false),
+        (.sqlserver, "SELECT 1", true), (.sqlserver, "SET @a = (SELECT 1)", true), (.sqlserver, "ALTER TABLE t ADD a int", false),
+        (.sqlserver, "BEGIN TRAN; ALTER TABLE t ADD a int", true), (.sqlserver, "CREATE OR ALTER PROCEDURE p AS SELECT 1", true),
+        (.sqlserver, "CREATE FUNCTION f() RETURNS int AS BEGIN RETURN 1 END", true),
+    ])
+    func whichStatementsMayHaveAPlan(driver: DriverID, query: String, expected: Bool) throws {
+        let dialect: any SQLDialect = switch driver {
+        case .postgres: PostgresDialect()
+        case .mysql: MySQLDialect()
+        default: SQLServerDialect()
+        }
+        let source = try #require(dialect.activity?.plan)
+        func mayHavePlan(_ state: SessionActivityState) -> Bool {
+            let session = SessionSnapshot(
+                key: ServerSessionKey(id: ServerSessionID(1), start: "1"), user: "a", database: "d", state: state,
+                rawState: "", query: query
+            )
+            return ServerActivityMonitor.mayHavePlan(session, from: source, driver: driver)
+        }
+        #expect(mayHavePlan(.active) == expected)
+        #expect(!mayHavePlan(.idle))
     }
 
     // MARK: The monitor connection
@@ -599,12 +817,20 @@ private actor MonitorScript {
     private var killFailure: DriverError?
     /// A statement the server never answers.
     private var held: String?
+    /// One row for a statement of a test's own.
+    private var answers: [String: (columns: [String], answer: Result<[BerryValue], DriverError>)] = [:]
     private let accessStatement: String?
     private let login: String
     let boundsAnswer: Bool
     private(set) var executed: [String] = []
     private(set) var bounds: [Duration] = []
     private(set) var configs: [ConnectionConfig] = []
+    private(set) var pings = 0
+    private(set) var closes = 0
+    /// No connection comes, and no ping is answered, before these end. The
+    /// answer to such a ping is that the connection is dead.
+    private var connectsWait: AsyncStream<Void>?
+    private var pingsWait: AsyncStream<Void>?
 
     init(
         listStatement: String, columns: [String], lists: [[[BerryValue]]], bounds: Bool, accessStatement: String? = nil,
@@ -626,7 +852,31 @@ private actor MonitorScript {
 
     func hold(_ statement: String?) { held = statement }
 
-    func connected(_ config: ConnectionConfig) { configs.append(config) }
+    func answer(_ statement: String, columns: [String], with answer: Result<[BerryValue], DriverError>) {
+        answers[statement] = (columns, answer)
+    }
+
+    func answer(_ statement: String, with answer: Result<BerryValue, DriverError>) {
+        answers[statement] = (["answer"], answer.map { [$0] })
+    }
+
+    func holdConnects(until end: AsyncStream<Void>) { connectsWait = end }
+
+    func holdPings(until end: AsyncStream<Void>) { pingsWait = end }
+
+    func connected(_ config: ConnectionConfig) async {
+        configs.append(config)
+        if let connectsWait { for await _ in connectsWait {} }
+    }
+
+    func ping() async -> Bool {
+        pings += 1
+        guard let pingsWait else { return true }
+        for await _ in pingsWait {}
+        return false
+    }
+
+    func closed() { closes += 1 }
 
     func bound(by timeout: Duration) -> Bool {
         bounds.append(timeout)
@@ -642,6 +892,7 @@ private actor MonitorScript {
             if lists.count > 1 { lists.removeFirst() }
             return (columns, answer)
         }
+        if let (columns, answer) = answers[sql] { return (columns, [try answer.get()]) }
         if sql == accessStatement { return (["login", "view_needs"], [[.text(login), .null]]) }
         if sql.hasPrefix("SELECT pg_") || sql.hasPrefix("KILL") {
             if let killFailure { throw killFailure }
@@ -718,8 +969,8 @@ private actor MonitorScriptedConnection: StatementBoundingConnection, ServerSess
     nonisolated func cancelCurrentQuery() {}
     func setDatabase(_ name: String) async throws {}
     nonisolated var introspector: any Introspector { fatalError("the monitor never reads the catalog") }
-    func ping() async -> Bool { true }
-    func close() async {}
+    func ping() async -> Bool { await script.ping() }
+    func close() async { await script.closed() }
 
     func boundEachStatement(by timeout: Duration) async -> Bool {
         await script.bound(by: timeout)

@@ -10,13 +10,12 @@ import SwiftUI
 struct ElasticsearchQueryTabView: View {
     @Bindable var state: ElasticsearchQueryTabState
     let session: DataSourceSession?
-    let isProduction: Bool
     let collections: [String]
     let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
     var onSave: (() -> Void)? = nil
 
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,9 +23,9 @@ struct ElasticsearchQueryTabView: View {
             Divider()
             VSplitView {
                 jsonEditor
-                    .frame(minHeight: 140, maxHeight: .infinity)
+                    .frame(minHeight: 80, maxHeight: .infinity)
                 resultsPane
-                    .frame(minHeight: 100, maxHeight: .infinity)
+                    .frame(minHeight: 80, maxHeight: .infinity)
             }
         }
     }
@@ -37,7 +36,6 @@ struct ElasticsearchQueryTabView: View {
         QueryTabToolbar(
             canRun: session != nil && !state.isRunning,
             isRunning: state.isRunning,
-            isProduction: isProduction,
             onRun: run,
             onStop: { state.cancel() },
             leading: {
@@ -47,7 +45,7 @@ struct ElasticsearchQueryTabView: View {
                     }
                     .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
                     .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-                    .help(L("Save query"))
+                    .iconName(L("Save query"))
                 }
             }
         )
@@ -81,7 +79,7 @@ struct ElasticsearchQueryTabView: View {
             VStack(spacing: 0) {
                 DocumentGridView(buffer: state.buffer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                DataSourceStatusBar(buffer: state.buffer, showsProductionBadge: isProduction)
+                DataSourceStatusBar(buffer: state.buffer, isRunning: state.isRunning)
             }
         }
     }

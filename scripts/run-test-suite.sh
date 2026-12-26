@@ -213,8 +213,12 @@ set -m
         [ "$failed" -ne 0 ] || failed=$status
     }
     stdio='BerryMCPStdioTests' ui='BerryUITests\.' core='BerryCoreTests\.' ai='Berry(AI|DBMCP|MCP[A-Za-z]*)Tests\.'
+    # It lays out whole windows for minutes on the main actor, for which the
+    # time limits of the other tests of BerryUI leave no room.
+    windows='BerryUITests\.WindowFitTests'
     part --skip "$stdio" --skip "$ui" --skip "$core" --skip "$ai" "$@"
-    part --skip-build --filter "$ui" "$@"
+    part --skip-build --filter "$ui" --skip "$windows" "$@"
+    part --skip-build --filter "$windows" "$@"
     part --skip-build --filter "$core" "$@"
     part --skip-build --filter "$ai" --skip "$stdio" "$@"
     part --skip-build --filter "$stdio" "$@"

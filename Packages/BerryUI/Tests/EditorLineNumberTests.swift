@@ -488,7 +488,7 @@ struct EditorLineNumberTests {
     /// document, which the editor view answers.
     @Test func aRequestOnTheDocumentOpensTheBox() async throws {
         let document = EditorDocument(title: "Script", text: script(20))
-        let root = NSHostingView(rootView: EditorTabView(document: document, session: nil, isProduction: false, confirmReread: { $0() }))
+        let root = NSHostingView(rootView: EditorTabView(document: document, session: nil, confirmReread: { $0() }))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
             styleMask: [.borderless], backing: .buffered, defer: false

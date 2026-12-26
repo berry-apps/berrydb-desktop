@@ -1,6 +1,7 @@
 import BerryAI
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import BerryLicense
 import BerryStore
 import Foundation
@@ -123,6 +124,24 @@ struct AIPanelWriteTests {
 
         #expect(try await outcome(of: started, controller: controller).status == "denied")
         #expect(await connection.writes.isEmpty)
+    }
+
+    /// A connection that never asks still has the assistant wait.
+    @Test func aConnectionThatNeverAsksStillShowsTheCard() async throws {
+        let connection = GateTestDataSourceConnection()
+        let never = ConnectionProtection(confirmation: .never)
+        let controller = try makeController(GateTestSessions.dataSource(connection, protection: never))
+
+        let started = try await start(
+            #"db.users.deleteOne({name: "ann"})"#, on: makeExecutor(controller), controller: controller
+        )
+        let card = try #require(controller.pendingApproval)
+        #expect(card.danger == .confirm(.deleteData))
+        #expect(await connection.writes.isEmpty)
+        controller.resolveApproval(true)
+
+        #expect(try await outcome(of: started, controller: controller).status == "ok")
+        #expect(await connection.writes.count == 1)
     }
 
     /// The documents of one `insertMany` are approved together: one card,

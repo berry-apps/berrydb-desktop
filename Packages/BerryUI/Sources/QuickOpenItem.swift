@@ -1,5 +1,6 @@
 import BerryDataSourceKit
 import BerryDriverKit
+import BerryStore
 import Foundation
 
 /// One row in the global quick-open palette (⌘P): a relational object
@@ -44,10 +45,16 @@ enum QuickOpenItem: Identifiable, Equatable {
     /// globally instead of requiring the sidebar to have focus. Objects sort
     /// before collections (a session has one kind of schema or the other, so
     /// in practice only one side is ever non-empty).
-    static func filter(objects: [SchemaObject], collections: [CollectionRef], query: String) -> [QuickOpenItem] {
+    /// With `matchesSchema`, `schema.name` is searched instead of the name.
+    static func filter(
+        objects: [SchemaObject], collections: [CollectionRef], query: String, matchesSchema: Bool = false
+    ) -> [QuickOpenItem] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         let objectItems = objects
-            .filter { trimmed.isEmpty || $0.name.localizedCaseInsensitiveContains(trimmed) }
+            .filter {
+                let name = matchesSchema ? SchemaObjectKey($0).qualifiedName : $0.name
+                return trimmed.isEmpty || name.localizedCaseInsensitiveContains(trimmed)
+            }
             .map { QuickOpenItem.object($0) }
         let collectionItems = collections
             .filter { trimmed.isEmpty || $0.name.localizedCaseInsensitiveContains(trimmed) }

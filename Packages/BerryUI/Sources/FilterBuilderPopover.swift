@@ -87,6 +87,7 @@ struct FilterBuilderPopover: View {
                 Image(systemName: "minus.circle")
             }
             .buttonStyle(.borderless)
+            .iconName(L("Remove"), spoken: L("Remove condition on \(condition.wrappedValue.column)"))
             .disabled(conditions.count <= 1)
         }
     }

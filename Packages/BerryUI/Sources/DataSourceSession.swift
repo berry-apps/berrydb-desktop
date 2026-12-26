@@ -1,4 +1,6 @@
+import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import BerryTunnel
 import Foundation
 
@@ -6,12 +8,11 @@ import Foundation
 /// `DataSourceDriver` connection per workspace, mutually exclusive with the
 /// SQL `session` on `WorkspaceViewModel`:
 /// connecting to one tears down the other.
-public struct DataSourceSession: Sendable, Identifiable {
+public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
     public let id: UUID
     /// Saved profile this session was opened from — mirrors `Session.profileID`.
     public let profileID: UUID?
- /// Production label — read from the profile at connect time.
-    public let isProduction: Bool
+    package let liveProtection: LiveProtection
     public let connection: any DataSourceConnection
     public let kind: DataSourceKind
     public let capabilities: DataSourceCapabilities
@@ -23,26 +24,34 @@ public struct DataSourceSession: Sendable, Identifiable {
  /// Non-nil when the connection runs through an SSH tunnel
     /// closed together with the session, mirroring `Session.tunnel`.
     public let tunnel: SSHTunnel?
+    /// Opens another connection like `connection`, through the same tunnel.
+    /// The caller closes it.
+    let openAnother: OpenAnother?
+
+    public typealias OpenAnother = @Sendable () async throws -> any DataSourceConnection
 
     public init(
         id: UUID = UUID(),
         profileID: UUID?,
-        isProduction: Bool,
+        isProduction: Bool = false,
+        protection: ConnectionProtection? = nil,
         connection: any DataSourceConnection,
         kind: DataSourceKind,
         capabilities: DataSourceCapabilities,
         driverDisplayName: String,
         displayName: String,
-        tunnel: SSHTunnel? = nil
+        tunnel: SSHTunnel? = nil,
+        openAnother: OpenAnother? = nil
     ) {
         self.id = id
         self.profileID = profileID
-        self.isProduction = isProduction
+        liveProtection = LiveProtection(protection ?? ConnectionProtection(isProduction: isProduction))
         self.connection = connection
         self.kind = kind
         self.capabilities = capabilities
         self.driverDisplayName = driverDisplayName
         self.displayName = displayName
         self.tunnel = tunnel
+        self.openAnother = openAnother
     }
 }

@@ -36,16 +36,4 @@ public enum HexDump {
         }
         return lines.joined(separator: "\n")
     }
-
-    /// Pretty-printed JSON when the text parses; nil otherwise.
-    public static func prettyJSON(_ text: String) -> String? {
-        guard let data = text.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
-              let pretty = try? JSONSerialization.data(
-                withJSONObject: object,
-                options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]
-              )
-        else { return nil }
-        return String(data: pretty, encoding: .utf8)
-    }
 }

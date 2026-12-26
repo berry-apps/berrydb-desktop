@@ -21,8 +21,30 @@ struct PlanResult {
     let isExplain: Bool
     /// Whether the statement begins like one that has a plan.
     let canHavePlan: Bool
+    /// What is being waited for.
+    var work = Work.planning
+    /// How the plan came about, where `PlanOutline.kind` does not say it.
+    var kind: String?
     /// Nil until the plan has arrived and was read.
     var reading: Reading?
+    /// The plan to save and to compare, once it was read.
+    var kept: KeptPlan?
+    /// What is not known about the changes of the statement that was measured.
+    var warning: MeasurementNotice?
+    /// Whether the statement failed while it was measured, and the server
+    /// confirmed the rollback.
+    var isRolledBack = false
+    /// Whether measuring the statement is offered here.
+    var canBeMeasured = false
+
+    enum Work: Equatable {
+        case planning
+        /// The statement itself runs.
+        case measuring
+        /// It is over, or was told to end, and the server puts back what it
+        /// changed.
+        case undoing(isWrite: Bool)
+    }
 
     /// A plan that was read, with everything a view needs of it, so that
     /// drawing does not work anything out again.
@@ -32,6 +54,8 @@ struct PlanResult {
         case unreadable(isTooLarge: Bool)
         /// The user stopped it or closed the tab.
         case stopped
+        /// The statement was to be measured, and there is no plan.
+        case notMeasured(MeasurementNotice)
     }
 
     init(statement: String, session: Session, missingRowLimit: Int? = nil, requestedAt: Date = Date()) {
@@ -43,6 +67,19 @@ struct PlanResult {
         isExplain = PlanReader.isExplain(statement, driver: session.config.driver)
         canHavePlan = SQLExplain.opensPlannedStatement(statement, driver: session.config.driver)
         parameter = session.config.driver == .postgres ? PlanReader.parameter(in: statement) : nil
+    }
+
+    /// A plan that was kept, away from its session.
+    init(_ kept: KeptPlan, statement: String, connectionName: String) {
+        self.statement = statement
+        engineName = kept.engine.rawValue
+        self.connectionName = connectionName
+        requestedAt = kept.takenAt ?? .distantPast
+        missingRowLimit = nil
+        parameter = nil
+        isExplain = false
+        canHavePlan = true
+        self.kept = kept
     }
 
     /// Advice above the reason why there is no plan, when there is some.
@@ -65,19 +102,25 @@ struct PlanResult {
 
     /// Reads `raw` away from the main thread: a plan can have thousands of
     /// steps and the list of tables many thousands of names. Cancelled with
-    /// the task that asks.
+    /// the task that asks. `tables` looks up what the plan leaves out about the
+    /// tables it reads whole.
     static func read(
         _ raw: RawPlan, statement: String, objects: [SchemaObject], schema: PlanSchema = PlanSchema(),
-        driver: DriverID
+        driver: DriverID, tables: @escaping @Sendable (PlanGraph) async -> [Int: PlanSchema.Table] = { _ in [:] }
     ) async -> Reading {
         let work = Task.detached(priority: .userInitiated) { () -> Reading in
             if Task.isCancelled { return .stopped }
             switch PlanReader.read(
                 raw, statement: statement, objects: objects, schema: schema, driver: driver
             ) {
-            case .plan(let graph, let summary):
+            case .plan(let graph, var summary):
+                let findings = PlanFindings.make(
+                    of: graph, statement: statement, tables: await tables(graph), driver: driver
+                )
+                // It says the same with the rows of the table.
+                if findings.suggestsIndex(on: summary.advice?.table) { summary.advice = nil }
                 return Task.isCancelled
-                    ? .stopped : .plan(summary, PlanOutline(graph, marksHeaviest: summary.marksHeaviest))
+                    ? .stopped : .plan(summary, PlanOutline(graph, marksHeaviest: summary.marksHeaviest, findings: findings))
             case .noSteps: return .noSteps
             case .unreadable(.cancelled): return .stopped
             case .unreadable(let failure): return .unreadable(isTooLarge: failure == .tooLarge)

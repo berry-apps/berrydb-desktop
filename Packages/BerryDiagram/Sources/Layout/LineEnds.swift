@@ -110,9 +110,11 @@ struct LineEnds {
             // that have the same mark there.
             let trunk = layered.trunks.firstIndex {
                 $0.parent == loop.parent && $0.leavesRight && $0.parentRows == loop.parentRows && $0.parentEnd == loop.parentEnd
+                    && $0.isLikely == loop.isLikely
             }
             let earlier = zip(graph.selfReferences, loops).first {
                 $0.0.parent == loop.parent && $0.0.parentRows == loop.parentRows && $0.0.parentEnd == loop.parentEnd
+                    && $0.0.isLikely == loop.isLikely
             }
             let parent = trunk ?? earlier?.1.parent
                 ?? add(card: loop.parent, isOnRight: true, isChild: false, rows: loop.parentRows, main: loop.parentMain)

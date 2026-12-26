@@ -17,7 +17,7 @@ public struct LockWait: Sendable, Equatable {
     public let object: String?
     /// What is locked: "row", "table", or another word of the engine's.
     public let lock: String
-    public let age: Duration?
+    public internal(set) var age: Duration?
     /// True when the blocker does not hold the lock but waits for it too,
     /// further ahead.
     public let isQueued: Bool
@@ -51,6 +51,13 @@ public struct LockWaits: Sendable, Equatable {
         self.missingPrivilege = missingPrivilege
         self.omitsTableLocks = omitsTableLocks
         self.isRead = isRead
+    }
+
+    /// The same waits, had they gone on for `time` more.
+    public func aged(by time: Duration) -> LockWaits {
+        var later = self
+        for index in later.waits.indices { later.waits[index].age = waits[index].age.map { $0 + time } }
+        return later
     }
 }
 

@@ -12,15 +12,10 @@ struct AIPanelView: View {
     var onUpgrade: () -> Void
     var onClose: (() -> Void)? = nil
  /// On-device model opt-in. Read by AIPanelController.send() too.
-    @AppStorage("berry.ai.onDevice") private var useOnDeviceModel = false
- /// AI Database Coach — how the assistant explains
-    /// things; empty means "let the server pick its own default register".
-    /// Read directly by `AIClient` (via `AIPanelController.bind()`) using the
-    /// same key, not routed through the controller.
-    @AppStorage("berry.ai.detailLevel") private var detailLevel = ""
+    @AppStorage(AppPreference.usesOnDeviceModel) private var useOnDeviceModel = false
  /// the user's chosen AI model ("{provider_id}/{model_id}"), or
-    /// empty to let the server pick its own default role — same pattern as
-    /// `detailLevel` above, read directly by `AIClient` via `bind()`.
+    /// empty to let the server pick its own default role; read directly by
+    /// `AIClient` via `AIPanelController.bind()`.
     @AppStorage("berry.ai.model") private var selectedModel = ""
  /// Past-conversations sidebar overlaid on the body, under the header.
     @State private var showHistory = false
@@ -54,13 +49,12 @@ struct AIPanelView: View {
         }
         .frame(minWidth: 300)
         .background(.background)
-        .onChange(of: useOnDeviceModel) { controller.onDeviceModelChanged() }
         .onDisappear { controller.panelClosed() }
     }
 
     private var header: some View {
         HStack(spacing: 6) {
-            Image(systemName: "sparkles")
+            Image(systemName: "sparkles").accessibilityHidden(true)
                 .font(.callout)
                 .foregroundStyle(.tint)
             Text(verbatim: "BerryDB Assistant")
@@ -109,8 +103,8 @@ struct AIPanelView: View {
         .buttonStyle(.borderless)
         .focusEffectDisabled()
         .disabled(!controller.canLeaveThread)
-        .help(L("Conversation history"))
-        .accessibilityLabel(L("Conversation history"))
+        .iconName(L("Conversation history"))
+        .accessibilityAddTraits(showHistory ? .isSelected : [])
     }
 
     private var settingsMenu: some View {
@@ -126,13 +120,7 @@ struct AIPanelView: View {
             Divider()
  // AI Database Coach — explain-level register,
             // a global preference (not per-connection).
-            Picker(L("Explain like I'm…"), selection: $detailLevel) {
-                Text(L("Default")).tag("")
-                Text(L("a beginner")).tag("beginner")
-                Text(L("an intermediate developer")).tag("intermediate")
-                Text(L("an advanced developer")).tag("advanced")
-                Text(L("a DBA")).tag("dba")
-            }
+            ExplanationLevelPicker()
             if !controller.mcpAllowlist.isEmpty {
                 Divider()
                 Menu(L("MCP servers")) {
@@ -180,7 +168,7 @@ struct AIPanelView: View {
 
     private var unlicensed: some View {
         VStack(spacing: 12) {
-            Image(systemName: "sparkles").font(.largeTitle).foregroundStyle(.tint)
+            Image(systemName: "sparkles").accessibilityHidden(true).font(.largeTitle).foregroundStyle(.tint)
             Text(LicenseWording.aiGateTitle()).font(.headline)
             Text(L("BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit."))
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -191,7 +179,7 @@ struct AIPanelView: View {
 
     private var disabledForConnection: some View {
         VStack(spacing: 12) {
-            Image(systemName: "sparkles.slash").font(.largeTitle).foregroundStyle(.secondary)
+            Image(systemName: "sparkles.slash").accessibilityHidden(true).font(.largeTitle).foregroundStyle(.secondary)
             Text(L("AI is off for this connection")).font(.headline)
             if controller.isProduction {
                 Text(L("This connection is labelled production, so AI is off by default."))
@@ -239,10 +227,8 @@ struct AIPanelView: View {
 
     // MARK: - Chat
 
-    /// True while any card with a `.keyboardShortcut(.defaultAction)` primary
-    /// action (approval/MCP-approval/report-draft/clarification/report/
-    /// confirmed-report) is showing above the composer — see the Send
-    /// button's own `.keyboardShortcut` below for why this matters.
+    /// True while a card is showing above the composer. See the Send button's
+    /// own `.keyboardShortcut` below for why this matters.
     private var hasCompetingReturnShortcutCard: Bool {
         controller.pendingApproval != nil
             || controller.pendingMCPApproval != nil
@@ -257,10 +243,10 @@ struct AIPanelView: View {
             transcript
             if let approval = controller.pendingApproval {
                 Divider()
-                approvalCard(approval)
+                approvalCard(approval).id(approval.id)
             } else if let mcp = controller.pendingMCPApproval {
                 Divider()
-                mcpApprovalCard(mcp)
+                mcpApprovalCard(mcp).id(mcp.id)
             } else if let reportDraft = controller.pendingReportDraft {
                 Divider()
                 reportDraftCard(reportDraft)
@@ -691,7 +677,14 @@ struct AIPanelView: View {
     static let runAllSafeHelp = "Run this and every other read-only statement in this turn without asking again. Other statements still need your approval."
 
     private func approvalCard(_ approval: AIPanelController.PendingApproval) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // Off until the name matches, so a typo is corrected in the card; the
+        // write gate compares the text again.
+        let isApprovable = approval.expectedTypedName.map { $0 == approvalTypedName } ?? true
+        let approve = {
+            controller.resolveApproval(true, typed: approval.expectedTypedName == nil ? nil : approvalTypedName)
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            WindowEnvironmentBadge()
             Label(approval.title(), systemImage: approval.planOnly ? "text.magnifyingglass" : "play.rectangle")
                 .font(.subheadline.weight(.semibold))
             if let note = dangerNote(approval.warnedLevel) {
@@ -717,42 +710,40 @@ struct AIPanelView: View {
             if let name = approval.expectedTypedName {
                 TextField(L("Type “\(name)” to confirm."), text: $approvalTypedName)
                     .textFieldStyle(.roundedBorder)
+                    .onSubmit { if isApprovable { approve() } }
             }
             HStack {
                 Spacer()
-                Button(L("Deny")) { controller.resolveApproval(false) }
+                CardButton(L("Deny")) { controller.resolveApproval(false) }
                     .keyboardShortcut(.cancelAction)
                 // Offered only on a statement proven read-only (e.g. a batch
                 // of SELECTs prompting one by one); writes, DDL and
                 // multi-statement text never get this shortcut.
                 if approval.offersRunAllSafe {
-                    Button(L("Run All Safe")) {
+                    CardButton(L("Run All Safe")) {
                         controller.resolveApproval(true, trustRemainingSafeThisTurn: true)
                     }
                     .help(L(String.LocalizationValue(Self.runAllSafeHelp)))
                 }
-                Button(approval.planOnly ? L("Explain") : approval.isDangerous ? L("Run anyway") : L("Run")) {
-                    controller.resolveApproval(true, typed: approval.expectedTypedName == nil ? nil : approvalTypedName)
-                }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .tint(approval.isDangerous ? .red : .accentColor)
-                // Stays off until the name matches, so a typo is corrected
-                // in the card; the write gate compares the text again.
-                .disabled(approval.expectedTypedName.map { $0 != approvalTypedName } ?? false)
+                CardButton(approval.planOnly ? L("Explain") : approval.isDangerous ? L("Run anyway") : L("Run"), action: approve)
+                    .buttonStyle(.borderedProminent)
+                    .tint(approval.isDangerous ? .red : .accentColor)
+                    .disabled(!isApprovable)
             }
         }
         // A card is one statement: text typed for the previous one must
         // not carry over to the next.
-        .onChange(of: approval.id, initial: true) { approvalTypedName = "" }
+        .onAppear { approvalTypedName = "" }
         .bentoCard()
+        .modifier(ReturnInCard(title: approval.title(), isEnabled: isApprovable, action: approve))
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.bottom, BerryTheme.Space.sm)
     }
 
     private func mcpApprovalCard(_ approval: AIPanelController.PendingMCPApproval) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(L("An MCP server wants to run a tool"), systemImage: "shippingbox")
+        let title = L("An MCP server wants to run a tool")
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: "shippingbox")
                 .font(.subheadline.weight(.semibold))
             Text("\(approval.serverID) · \(approval.toolName)")
                 .font(.caption).foregroundStyle(.secondary)
@@ -766,15 +757,15 @@ struct AIPanelView: View {
             .frame(maxHeight: 120)
             HStack {
                 Spacer()
-                Button(L("Deny")) { controller.resolveMCPApproval(false) }
+                CardButton(L("Deny")) { controller.resolveMCPApproval(false) }
                     .keyboardShortcut(.cancelAction)
-                Button(L("Trust server")) { controller.resolveMCPApproval(true, trustServer: true) }
-                Button(L("Run")) { controller.resolveMCPApproval(true) }
-                    .keyboardShortcut(.defaultAction)
+                CardButton(L("Trust server")) { controller.resolveMCPApproval(true, trustServer: true) }
+                CardButton(L("Run")) { controller.resolveMCPApproval(true) }
                     .buttonStyle(.borderedProminent)
             }
         }
         .bentoCard()
+        .modifier(ReturnInCard(title: title) { controller.resolveMCPApproval(true) })
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.bottom, BerryTheme.Space.sm)
     }
@@ -813,7 +804,6 @@ struct AIPanelView: View {
                 Button(L("Refine with AI")) {
                     controller.resolveReportDraft(confirmed: true, attachContext: draft.attachContext)
                 }
-                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
             }
         }
@@ -858,7 +848,6 @@ struct AIPanelView: View {
                 Button(L("Confirm Report")) {
                     controller.resolveReport(confirmed: true, attachContext: report.attachContext)
                 }
-                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(controller.isInteractionResolving || !canConfirmReport(report))
             }
@@ -971,7 +960,6 @@ struct AIPanelView: View {
                 Button(isSubmitting ? L("Sending…") : L("Send Report")) {
                     controller.submitConfirmedReport()
                 }
-                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(!isReady || isSubmitting)
             }
@@ -1021,7 +1009,14 @@ struct AIPanelView: View {
     }
 
     private func clarificationCard(_ clarification: AISession.PendingClarification) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let isBlank = { clarificationAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let answer = {
+            guard !isBlank() else { return }
+            let text = clarificationAnswer
+            clarificationAnswer = ""
+            controller.resolveClarification(.answer(text))
+        }
+        return VStack(alignment: .leading, spacing: 8) {
             Label(L("Clarification needed"), systemImage: "questionmark.bubble")
                 .font(.subheadline.weight(.semibold))
             Text(clarification.question)
@@ -1053,11 +1048,7 @@ struct AIPanelView: View {
             if clarification.allowFreeText {
                 TextField(L("Your answer"), text: $clarificationAnswer)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        let answer = clarificationAnswer
-                        clarificationAnswer = ""
-                        controller.resolveClarification(.answer(answer))
-                    }
+                    .onSubmit(answer)
                     .disabled(controller.isInteractionResolving)
             }
             HStack {
@@ -1076,20 +1067,9 @@ struct AIPanelView: View {
                 .disabled(controller.isInteractionResolving)
                 Spacer()
                 if clarification.allowFreeText {
-                    Button(L("Answer")) {
-                        let answer = clarificationAnswer
-                        clarificationAnswer = ""
-                        controller.resolveClarification(.answer(answer))
-                    }
-                    .disabled(clarificationAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(
-                        controller.isInteractionResolving
-                            || clarificationAnswer
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                                .isEmpty
-                    )
+                    Button(L("Answer"), action: answer)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(controller.isInteractionResolving || isBlank())
                 }
             }
         }
@@ -1283,13 +1263,9 @@ struct AIPanelView: View {
                 // acceptHighlightedMention() first when either is showing,
                 // before this would ever reach the network.
                 //
-                // Only bound while no interaction card is showing: every
-                // approval/report/clarification card below also binds its
-                // primary action to `.keyboardShortcut(.defaultAction)` (the
-                // same physical Return key), and SwiftUI doesn't define which
-                // of two live shortcuts for the same key wins — pressing
-                // Return while typing a new message could silently trigger
-                // "Run"/"Confirm Report"/"Answer" instead of sending. The
+                // Only bound while no card is showing. An approval card and the
+                // fields of the other cards take Return while they have the
+                // keyboard, and it must not send the draft as well. The
                 // TextField's .onSubmit above still covers Return in that
                 // state; only the extra shortcut fallback is withheld.
                 .keyboardShortcut(hasCompetingReturnShortcutCard ? nil : KeyboardShortcut(.return, modifiers: []))
@@ -1387,7 +1363,7 @@ struct AIPanelView: View {
                             .buttonStyle(.plain)
                             .focusable(false)
                             .focusEffectDisabled()
-                            .help(L("Remove from queue"))
+                            .iconName(L("Remove from queue"), spoken: L("Remove from queue: \(preview)"))
                         }
                     }
                 }
@@ -1628,6 +1604,7 @@ struct AIPanelView: View {
         case .unrecognizedOnProduction: L("Not recognized as a read on a production database")
         case .externalToolOnProduction(let tool, _): L("Runs \(tool) on a production database")
         case .highPrivilegeGrant(let names): L("Grants \(names.joined(separator: ", ")) on a production server")
+        case .write, .unrecognized, .batch, .script, .importRows, .externalTool: AlertWritePrompter.message(for: reason)
         case .batchOnProduction(let count): L("Contains \(count) statements for a production database")
         case .scriptOnProduction(let name): L("Runs \(name) on a production database")
         case .importOnProduction(let table): L("Imports rows into \(table) on a production database")
@@ -1713,7 +1690,7 @@ struct TurnView: View {
                         .focusEffectDisabled()
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
-                        .help(L("Edit Message"))
+                        .iconName(L("Edit Message"))
                     }
                     CopyButton(text: turn.text, help: L("Copy message"))
                     Text(L("You"))
@@ -1770,7 +1747,7 @@ struct TurnView: View {
         case .assistant:
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
-                    Image(systemName: "sparkles")
+                    Image(systemName: "sparkles").accessibilityHidden(true)
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(BerryTheme.accent)
                     Text(L("Assistant"))
@@ -2031,6 +2008,7 @@ struct TurnView: View {
             Button { onSelectSibling(ids[max(0, currentIndex - 1)]) } label: {
                 Image(systemName: "chevron.left")
             }
+            .iconName(L("Previous version"))
             .disabled(currentIndex == 0)
 
             Text("\(currentIndex + 1)/\(ids.count)")
@@ -2039,6 +2017,7 @@ struct TurnView: View {
             Button { onSelectSibling(ids[min(ids.count - 1, currentIndex + 1)]) } label: {
                 Image(systemName: "chevron.right")
             }
+            .iconName(L("Next version"))
             .disabled(currentIndex == ids.count - 1)
         }
         .buttonStyle(.borderless)
@@ -2783,5 +2762,62 @@ struct ScrollViewTracker: NSViewRepresentable {
         deinit {
             NotificationCenter.default.removeObserver(self)
         }
+    }
+}
+
+/// Lets Return approve what a card asks for, only while the card itself has
+/// the keyboard. A default button would take the key from the whole window,
+/// so that Return on Deny could approve a write.
+struct ReturnInCard: ViewModifier {
+    /// What VoiceOver says when the card gets the keyboard.
+    let title: String
+    var isEnabled = true
+    let action: () -> Void
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            // The workspace shows no focus rings, and here the focus decides
+            // what Return does.
+            .overlay {
+                if isFocused {
+                    RoundedRectangle(cornerRadius: BerryTheme.Radius.bento).strokeBorder(BerryTheme.accent, lineWidth: 2)
+                }
+            }
+            // Behind the content and not around it: around it, the key would
+            // come here first from every button and field of the card.
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .focusable(interactions: .edit)
+                    .focused($isFocused)
+                    .onKeyPress(.return, phases: .down) { _ in
+                        guard isEnabled else { return .ignored }
+                        action()
+                        return .handled
+                    }
+                    .accessibilityElement()
+                    .accessibilityLabel(title)
+            }
+    }
+}
+
+/// A button of an approval card. Return does what the button with the
+/// keyboard says, where macOS itself only takes Space.
+private struct CardButton: View {
+    let title: String
+    let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(title, action: action)
+            .onKeyPress(.return, phases: .down) { _ in
+                action()
+                return .handled
+            }
     }
 }

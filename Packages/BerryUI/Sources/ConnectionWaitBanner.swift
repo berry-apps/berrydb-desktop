@@ -56,14 +56,30 @@ private struct ConnectionWaitBanner: ViewModifier {
     }
 
     private func banner(_ waiting: SessionGate.Waiting, session: Session) -> some View {
+        WindowNotice(text: connectionWaitText(waiting)) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+        } action: {
+            Button(L("Stop Waiting")) { session.gate.stopWaiting() }
+                .help(L("What is waiting is not run. What is running goes on."))
+        }
+    }
+}
+
+/// A line across the top of a window's content: what is the case, and the one
+/// thing to do about it.
+struct WindowNotice<Mark: View, Action: View>: View {
+    let text: String
+    @ViewBuilder var mark: () -> Mark
+    @ViewBuilder var action: () -> Action
+
+    var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-                Text(verbatim: connectionWaitText(waiting))
+                mark()
+                Text(verbatim: text)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                Button(L("Stop Waiting")) { session.gate.stopWaiting() }
-                    .help(L("What is waiting is not run. What is running goes on."))
+                action()
             }
             .font(.caption)
             .controlSize(.small)

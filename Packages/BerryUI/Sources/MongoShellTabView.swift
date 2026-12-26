@@ -7,7 +7,6 @@ import SwiftUI
 struct MongoShellTabView: View {
     @Bindable var state: MongoShellTabState
     let session: DataSourceSession?
-    let isProduction: Bool
     let collections: [String]
     let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
@@ -32,9 +31,9 @@ struct MongoShellTabView: View {
                     onDidFocus: { state.pendingFocus = false },
                     pendingEdit: $state.pendingEdit
                 )
-                .frame(minHeight: 120, maxHeight: .infinity)
+                .frame(minHeight: 80, maxHeight: .infinity)
                 resultsPane
-                    .frame(minHeight: resultsCollapsed ? 28 : 100, maxHeight: resultsCollapsed ? 28 : .infinity)
+                    .frame(minHeight: resultsCollapsed ? 28 : 80, maxHeight: resultsCollapsed ? 28 : .infinity)
             }
         }
     }
@@ -43,7 +42,6 @@ struct MongoShellTabView: View {
         QueryTabToolbar(
             canRun: session != nil && !state.isRunning,
             isRunning: state.isRunning,
-            isProduction: isProduction,
             onRun: run,
             onStop: { state.cancel() }
         )
@@ -59,6 +57,7 @@ struct MongoShellTabView: View {
         QueryResultContainerView(
             isEmpty: state.results.isEmpty,
             isCollapsed: $resultsCollapsed,
+            shownTab: effectiveResult?.id,
             tabs: {
                 AnyView(
                     HStack(spacing: 2) {
@@ -76,6 +75,7 @@ struct MongoShellTabView: View {
                                 in: RoundedRectangle(cornerRadius: 4)
                             )
                             .help(result.script)
+                            .id(result.id)
                         }
                     }
                 )
@@ -101,7 +101,7 @@ struct MongoShellTabView: View {
                 VStack(spacing: 0) {
                     DocumentGridView(buffer: result.buffer)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    DataSourceStatusBar(buffer: result.buffer, showsProductionBadge: isProduction)
+                    DataSourceStatusBar(buffer: result.buffer)
                 }
             }
         }
