@@ -913,7 +913,7 @@ extension PostgresColumnChangeTests {
             """
             CREATE TABLE \(schema).t (
                 id int PRIMARY KEY, email text, code text, deleted_at date, starts int, ends int, seen int, base int,
-                twice int GENERATED ALWAYS AS (base * 2) STORED, "from" int DEFAULT 3,
+                twice int GENERATED ALWAYS AS (base * 2) STORED, "from" int DEFAULT 3, label text,
                 CONSTRAINT ordered CHECK (starts < ends), CONSTRAINT late CHECK ("from" > 1))
             """,
             "CREATE UNIQUE INDEX one_active ON \(schema).t (email) WHERE deleted_at IS NULL",
@@ -921,6 +921,12 @@ extension PostgresColumnChangeTests {
             "CREATE STATISTICS \(schema).pair ON starts, ends FROM \(schema).t",
             "CREATE VIEW \(schema).v AS SELECT seen FROM \(schema).t",
             "CREATE POLICY own ON \(schema).t USING (seen > 0)",
+            "CREATE FUNCTION \(schema).trimmed(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT btrim($1)'",
+            // It depends on the other function besides the column.
+            """
+            CREATE FUNCTION \(schema).labels() RETURNS SETOF text LANGUAGE sql
+            BEGIN ATOMIC SELECT \(schema).trimmed(label) FROM \(schema).t; END
+            """,
         ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
             #expect(try await fixture.uses(of: "deleted_at", in: table) == (["one_active"], []))
             #expect(try await fixture.uses(of: "code", in: table) == (["folded"], []))
@@ -928,6 +934,8 @@ extension PostgresColumnChangeTests {
             #expect(try await fixture.uses(of: "from", in: table) == (["late"], []))
             let seen = try await fixture.uses(of: "seen", in: table)
             #expect(seen.removed.isEmpty && seen.refused.count == 2)
+            let label = try await fixture.uses(of: "label", in: table)
+            #expect(label.removed.isEmpty && label.refused.count == 1 && label.refused.first?.contains("labels()") == true)
             // Before PostgreSQL 15 it would go too.
             let base = try await fixture.uses(of: "base", in: table)
             #expect(base.removed + base.refused == ["twice"])

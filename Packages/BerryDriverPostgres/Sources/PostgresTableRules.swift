@@ -78,7 +78,8 @@ extension PostgresIntrospector: TableRulesReading {
     /// (https://www.postgresql.org/docs/current/sql-altertable.html, and
     /// `ATExecDropColumn` in `tablecmds.c`): one with several parents loses it
     /// when all of them do. What a partition has only because its parent has
-    /// it is named at the parent.
+    /// it is named at the parent: a trigger there depends on that of the
+    /// parent. A function that depends on another one is not such a copy.
     public func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
         guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [] }
         let rows = try await connection.queryAll(
@@ -133,7 +134,7 @@ extension PostgresIntrospector: TableRulesReading {
                                      ELSE pg_describe_object(d.classid, d.objid, 0) END, false, false
                 FROM pg_rewrite r WHERE d.classid = 'pg_rewrite'::regclass AND r.oid = d.objid
                 UNION ALL
-                SELECT 'other', pg_describe_object(d.classid, d.objid, 0), false, EXISTS (
+                SELECT 'other', pg_describe_object(d.classid, d.objid, 0), false, d.classid = 'pg_trigger'::regclass AND EXISTS (
                     SELECT 1 FROM pg_depend u WHERE u.classid = d.classid AND u.objid = d.objid AND u.refclassid = d.classid)
                 WHERE d.classid IN ('pg_policy'::regclass, 'pg_trigger'::regclass, 'pg_proc'::regclass)
             ) o(kind, name, is_alone, is_inherited)
