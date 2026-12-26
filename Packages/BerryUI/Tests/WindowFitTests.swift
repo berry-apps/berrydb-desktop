@@ -407,8 +407,9 @@ struct WindowFitTests {
         vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
         let (_, window) = try WorkspacePanes.openSmallestWindow(vm, showsAIPanel: showsAssistant)
         defer { close(window) }
+        let workspace = try #require(vm.keyWorkspace)
         for part in [KeyValueWorkspace.Part.keys, .console, .server] {
-            try #require(vm.keyWorkspace).part = part
+            workspace.part = part
             try await expectFit("redis-\(part)-\(showsAssistant)", window, hasOnlyColumns: part != .keys)
         }
     }
