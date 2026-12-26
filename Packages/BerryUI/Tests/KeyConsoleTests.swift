@@ -233,7 +233,7 @@ struct KeyConsoleTests {
         let stopped = L("Stopped. The next command opens a new connection.") + " " + L("Whether the command was carried out is not known.")
         #expect(console.entries.dropLast().last?.outcome == .failed(stopped))
         await run("PING", in: console)
-        #expect(server.opened == [0, 3], "a new connection on the same database")
+        #expect(server.opened == [3, 3], "a new connection on the same database")
         #expect(server.sent.last == "PING")
     }
 
@@ -366,7 +366,7 @@ struct KeyConsoleTests {
         #expect(refusal.contains("SELECT 0"))
         server.keepDatabases(16)
         await run("FLUSHDB", in: console)
-        #expect(server.opened == [0, 3, 3])
+        #expect(server.opened == [3, 3, 3])
         #expect(server.sent.last == "FLUSHDB")
         #expect(prompter.prompts.flatMap(\.operations).map(\.display) == Array(repeating: "DB 3> FLUSHDB", count: 3))
     }
@@ -381,12 +381,22 @@ struct KeyConsoleTests {
         await run("GET k", in: console)
         for line in ["GET k", "SELECT 7"] {
             await run(line, in: console)
-            #expect(server.opened == [0], "\(line)")
+            #expect(server.opened == [3], "\(line)")
             #expect(console.state.prompt == "DB 3>", "\(line)")
         }
         await run("SELECT 1\nSET k v", in: console)
-        #expect(server.opened == [0, 1])
+        #expect(server.opened == [3, 1])
         #expect(server.sent.suffix(2) == ["SELECT 1", "SET k v"])
+        #expect(console.state.prompt == "DB 1>")
+    }
+
+    /// The connection is opened on the number that SELECT asks for, so it is
+    /// there also when that SELECT itself is refused.
+    @Test func aRefusedSelectOnANewConnectionLeavesThePromptRight() async {
+        let console = makeConsole()
+        server.answer("SELECT 1", .error("BUSY the server is running a script"))
+        await run("SELECT 1", in: console)
+        #expect(server.opened == [1])
         #expect(console.state.prompt == "DB 1>")
     }
 

@@ -238,8 +238,11 @@ final class KeyConsoleModel {
             } else {
                 // The number chosen before can be gone, as after a restart
                 // with fewer databases, and a SELECT leaves it anyway.
-                channel = try await open(command.selectedDatabase ?? state.database)
+                let database = command.selectedDatabase ?? state.database
+                channel = try await open(database)
                 self.channel = channel
+                // That is where it is, whatever becomes of the command.
+                state = KeyConsoleState(database: database)
             }
             wasSent = true
             let answer = try await access.send(step, channel, authorization)
