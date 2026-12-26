@@ -71,7 +71,7 @@ struct SchemaChangeOriginView: View {
                 L("What a function or a procedure did is not read from its call. Scripts run from a file, other connections and other apps are not in this history."),
             ].joined(separator: " ")
         case .unknown(.unsettled):
-            L("A statement that fits ran here, but it is not known whether its transaction was saved.") + " " + period
+            L("A statement that fits was sent from here, but it is not known whether its change was carried out and saved.") + " " + period
         case .unknown(.incomplete): L("The query history does not hold everything that ran in this period.") + " " + period
         case .unknown(.unread):
             L("What a statement did in this period cannot be read from its text, such as a call of a procedure or a block of code.")

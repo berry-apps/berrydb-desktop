@@ -2114,24 +2114,35 @@ public final class BerryStore: Sendable {
         }
     }
 
+    /// How long before a period a statement is looked for that was stopped
+    /// once it was sent. The server can go on with it until it notices, and
+    /// nothing says when that was.
+    static let stoppedStatementReach: TimeInterval = 86_400
+
+    /// The columns of the index come first in each condition, so that the row
+    /// of an old entry is not read.
     static let statementsSQL = """
         SELECT * FROM query_history INDEXED BY query_history_period
         WHERE profileID = ?1 AND startedAt <= ?2
-          AND (startedAt >= ?3 OR durationMS >= (julianday(?3) - julianday(startedAt)) * 86400000 - 1)
-          AND status = 'success' AND transactionState IS NOT 'undone'
+          AND (startedAt >= ?3 OR durationMS >= (julianday(?3) - julianday(startedAt)) * 86400000 - 1
+            OR startedAt >= ?4 AND status = 'unconfirmed')
+          AND status IN ('success', 'unconfirmed') AND transactionState IS NOT 'undone'
         ORDER BY startedAt, id
         """
 
-    /// The statements that succeeded and had not ended before `start` nor
-    /// began after `end`, oldest first, without those that were undone.
+    /// The statements that succeeded, or were stopped and can have been
+    /// carried out, and had not ended before `start` nor began after `end`,
+    /// oldest first, without those that were undone. The end of a stopped one
+    /// is not known, so it is also given when it began up to a day before.
     /// `isComplete` says whether the history holds all that was logged since
     /// `start`: it is cleared by the user, and it keeps a limited number.
     public func statements(
         profileID: UUID, from start: Date?, through end: Date
     ) throws -> (entries: [QueryHistoryEntry], isComplete: Bool) {
         try read { db in
+            let first = start ?? .distantPast
             let entries = try QueryHistoryEntry.fetchAll(
-                db, sql: Self.statementsSQL, arguments: [profileID, end, start ?? .distantPast]
+                db, sql: Self.statementsSQL, arguments: [profileID, end, first, first.addingTimeInterval(-Self.stoppedStatementReach)]
             )
             let kept = try Row.fetchOne(db, sql: """
                 SELECT COUNT(*) AS count, MIN(startedAt) AS oldest FROM query_history INDEXED BY query_history_period
@@ -2145,7 +2156,7 @@ public final class BerryStore: Sendable {
             guard let start else { return (entries, false) }
             let limits = [from, oldest].compactMap { $0 }
             return (
-                entries.filter { $0.startedAt.addingTimeInterval(Double($0.durationMS) / 1000) >= start },
+                entries.filter { $0.status == "unconfirmed" || $0.startedAt.addingTimeInterval(Double($0.durationMS) / 1000) >= start },
                 limits.allSatisfy { $0 <= start }
             )
         }

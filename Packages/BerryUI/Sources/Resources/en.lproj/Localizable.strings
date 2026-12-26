@@ -2287,7 +2287,7 @@
 "Origin not known" = "Origin not known";
 "These statements fit the change, but it is not certain that they made it." = "These statements fit the change, but it is not certain that they made it.";
 "No statement that fits is known to have been saved." = "No statement that fits is known to have been saved.";
-"A statement that fits ran here, but it is not known whether its transaction was saved." = "A statement that fits ran here, but it is not known whether its transaction was saved.";
+"A statement that fits was sent from here, but it is not known whether its change was carried out and saved." = "A statement that fits was sent from here, but it is not known whether its change was carried out and saved.";
 "What a function or a procedure did is not read from its call. Scripts run from a file, other connections and other apps are not in this history." = "What a function or a procedure did is not read from its call. Scripts run from a file, other connections and other apps are not in this history.";
 "What a statement did in this period cannot be read from its text, such as a call of a procedure or a block of code." = "What a statement did in this period cannot be read from its text, such as a call of a procedure or a block of code.";
 "The query history does not hold everything that ran in this period." = "The query history does not hold everything that ran in this period.";

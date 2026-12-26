@@ -2287,7 +2287,7 @@
 "Origin not known" = "Không rõ nguồn gốc";
 "These statements fit the change, but it is not certain that they made it." = "Các câu lệnh này khớp với thay đổi, nhưng không chắc chắn chúng đã tạo ra nó.";
 "No statement that fits is known to have been saved." = "Không có câu lệnh phù hợp nào được biết là đã lưu.";
-"A statement that fits ran here, but it is not known whether its transaction was saved." = "Một câu lệnh phù hợp đã chạy tại đây, nhưng không rõ giao dịch của nó có được lưu hay không.";
+"A statement that fits was sent from here, but it is not known whether its change was carried out and saved." = "Một câu lệnh phù hợp đã được gửi từ đây, nhưng không rõ thay đổi của nó có được thực hiện và lưu lại hay không.";
 "What a function or a procedure did is not read from its call. Scripts run from a file, other connections and other apps are not in this history." = "Lời gọi hàm hay thủ tục không cho biết hàm hay thủ tục đó đã làm gì. Tập lệnh chạy từ tệp, các kết nối khác và ứng dụng khác không có trong lịch sử này.";
 "What a statement did in this period cannot be read from its text, such as a call of a procedure or a block of code." = "Trong khoảng thời gian này có câu lệnh mà nội dung không cho biết nó đã làm gì, chẳng hạn lời gọi thủ tục hoặc một khối mã.";
 "The query history does not hold everything that ran in this period." = "Lịch sử truy vấn không có đủ mọi câu lệnh đã chạy trong khoảng thời gian này.";

@@ -18,8 +18,8 @@ enum SchemaChangeOrigin: Equatable, Sendable {
 
     /// Why it cannot be said that nothing here made the change.
     enum Gap: Equatable, Sendable {
-        /// A statement fits of which it is not known whether its transaction
-        /// was saved.
+        /// A statement fits of which it is not known whether it was carried
+        /// out, or whether its transaction was saved.
         case unsettled
         /// Part of the period is not in the history.
         case incomplete
@@ -39,7 +39,8 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         let sql: String
         let at: Date
         let database: String?
-        /// Whether what it did is known to have been saved.
+        /// Whether it is known to have been carried out and saved. A stopped
+        /// one is not, also when its transaction was saved.
         let isSaved: Bool
         let changes: [SchemaStatement.Change]
 
@@ -48,7 +49,7 @@ struct SchemaChangeOrigins: Equatable, Sendable {
             sql = entry.sql
             at = entry.startedAt
             database = entry.databaseName
-            isSaved = entry.transactionState == .saved
+            isSaved = entry.status == ExecutedStatement.Status.success.rawValue && entry.transactionState == .saved
             changes = SchemaStatement.changes(in: entry.sql, driver: driver)
         }
 

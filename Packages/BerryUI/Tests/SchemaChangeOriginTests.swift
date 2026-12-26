@@ -17,14 +17,14 @@ struct SchemaChangeOriginTests {
 
     private func history(
         _ driver: DriverID, database: String? = "shop", complete: Bool = true, names: [String: Int]? = ["orders": 1],
-        _ statements: [(sql: String, database: String?, state: QueryHistoryEntry.TransactionState?)]
+        status: String = "success", _ statements: [(sql: String, database: String?, state: QueryHistoryEntry.TransactionState?)]
     ) -> SchemaChangeOrigins {
         SchemaChangeOrigins(
             after: Self.start, until: Self.start.addingTimeInterval(600), isComplete: complete,
             statements: statements.enumerated().map { index, statement in
                 SchemaChangeOrigins.Statement(QueryHistoryEntry(
                     profileID: nil, sql: statement.sql, startedAt: Self.start.addingTimeInterval(Double(index + 1)), durationMS: 1,
-                    status: "success", databaseName: statement.database, transactionState: statement.state
+                    status: status, databaseName: statement.database, transactionState: statement.state
                 ), driver: driver)
             },
             place: .init(driver: driver, database: driver == .mysql ? nil : database, namesakes: names)
@@ -92,6 +92,17 @@ struct SchemaChangeOriginTests {
         }
         #expect(origin(noteAdded, in: history(.postgres, complete: false, [])) == "unknown, incomplete")
         #expect(origin(noteAdded, in: history(.postgres, complete: false, [(add, "shop", .saved)])) == "made 1")
+    }
+
+    /// The server can have finished what was stopped here, also when the
+    /// transaction around it was saved.
+    @Test func aStoppedStatementLeavesTheOriginOpen() {
+        let states: [QueryHistoryEntry.TransactionState?] = [.saved, .open, nil]
+        for state in states {
+            let stopped = history(.postgres, status: "unconfirmed", [("ALTER TABLE public.orders ADD COLUMN note text", "shop", state)])
+            #expect(origin(noteAdded, in: stopped) == "unknown, unsettled")
+            #expect(origin(SchemaChangeRow(kind: .added, subject: .column("other")), in: stopped) == "not found")
+        }
     }
 
     @Test func namesAreComparedAsTheEngineDoes() {
@@ -436,9 +447,13 @@ struct StatementOriginStoreTests {
         try record("inside", at: 5)
         try record("failed", at: 6, status: "failed")
         try record("undone", at: 7, .undone)
+        try record("stopped", at: 8, status: "unconfirmed", nil)
+        try record("stopped earlier", at: -3600, status: "unconfirmed", nil)
+        try record("stopped long ago", at: -200_000, status: "unconfirmed", nil)
+        try record("not sent", at: 9, status: "not_sent", nil)
         try record("late", at: 100)
         let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50))
-        #expect(found.entries.map(\.sql) == ["long", "inside"])
+        #expect(found.entries.map(\.sql) == ["stopped earlier", "long", "inside", "stopped"])
         #expect(found.isComplete)
         #expect(try !store.statements(profileID: profileID, from: nil, through: start).isComplete)
     }
