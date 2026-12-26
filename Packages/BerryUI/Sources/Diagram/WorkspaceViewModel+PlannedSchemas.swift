@@ -297,7 +297,13 @@ extension WorkspaceViewModel {
         edits.forget(run.removed)
         edits.follow(changes, of: alteration)
         var after = PlanAfterRun()
-        for draft in edits.drafts {
+        // In the order of the renames, in which each new name was free: two
+        // designers with one id would stand for each other in the panes.
+        let renamed = changes.compactMap { change -> TableRef? in
+            if case .renameTable(let table, _) = change { table } else { nil }
+        }
+        func turn(of draft: TableDesignDraft) -> Int { renamed.firstIndex(of: draft.original.plainRef) ?? renamed.count }
+        for draft in edits.drafts.sorted(by: { turn(of: $0) < turn(of: $1) }) {
             if run.touched.contains(draft.id), let now = run.tables.first(where: { $0.id == draft.id }) {
                 if draft.createsTable {
                     moveDesigner(of: draft, to: edits.adoptMade(now, for: draft))

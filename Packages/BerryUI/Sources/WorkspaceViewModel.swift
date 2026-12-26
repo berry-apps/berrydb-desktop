@@ -3380,7 +3380,7 @@ public final class WorkspaceViewModel {
     /// each other.
     private func followRenames(among changes: [SchemaChange], in database: String?) {
         guard let session else { return }
-        for change in changes {
+        for (step, change) in changes.enumerated() {
             closeTabs(endedBy: change, in: database)
             guard case .renameTable(let table, let name) = change else { continue }
             let old = TableRef(database: table.database, name: table.name, catalog: database)
@@ -3393,10 +3393,9 @@ public final class WorkspaceViewModel {
                     // table, and stay to be read or discarded.
                     guard state.pendingCount == 0, !state.isApplying else { continue }
                     state.buffer.cancel()
-                    let names = [table, TableRef(database: table.database, name: name)]
                     renamed = .table(TableTabState(
                         following: state, as: object,
-                        sortColumn: state.sortColumn.flatMap { Self.name(of: $0, in: names, after: changes) }
+                        sortColumn: state.sortColumn.flatMap { Self.name(of: $0, renamingTableAt: step, in: changes) }
                     ))
                 case .diagram(let state):
                     guard case .table(let subject) = state.subject, subject.ref == old else { continue }
@@ -3451,12 +3450,15 @@ public final class WorkspaceViewModel {
         }
     }
 
-    /// What `column` of the table with one of `names` is called after
-    /// `changes`, nil once it is gone. A table changes its columns only once
-    /// in a run, so the first change that names it decides, also when two
-    /// columns swap their names.
-    private static func name(of column: String, in names: [TableRef], after changes: [SchemaChange]) -> String? {
-        for change in changes where names.contains(change.table) {
+    /// What `column` is called after `changes`, nil once it is gone. Its
+    /// table is the one that change number `step` renames. Before that step
+    /// another table can have had the new name, and after it the old one. A
+    /// table changes its columns only once in a run, so the first change that
+    /// names one decides, also when two columns swap their names.
+    private static func name(of column: String, renamingTableAt step: Int, in changes: [SchemaChange]) -> String? {
+        guard case .renameTable(let former, let name) = changes[step] else { return column }
+        let now = TableRef(database: former.database, name: name)
+        for (place, change) in changes.enumerated() where change.table == (place < step ? former : now) {
             switch change {
             case .renameColumn(_, let from, let to) where from == column: return to
             case .alterColumn(_, let from, let to) where from.name == column: return to.name

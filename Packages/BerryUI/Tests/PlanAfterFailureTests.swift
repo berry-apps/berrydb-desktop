@@ -325,6 +325,32 @@ struct PlanAfterFailureTests {
         vm.disconnect()
     }
 
+    /// The column with a new name is of the table that took the name of the
+    /// first one.
+    @Test func aGridIsOrderedByItsOwnColumnAfterTheRenames() async throws {
+        let server = Server([
+            [Server.table("a", ["x"]), Server.table("b", ["x"])], [Server.table("b", ["x"]), Server.table("c", ["x"])],
+            [Server.table("a", ["z"]), Server.table("c", ["x"])],
+        ])
+        let vm = try await server.workspace()
+        let session = try #require(vm.session)
+        for name in ["a", "b"] { try await openGrid(name, in: vm).sort(by: "x", ascending: true, session: session) }
+        let edits = try await plan(for: ["a", "b"], in: vm)
+        edits.change { edited, _ in
+            edited.tables[0].name = "c"
+            edited.tables[1].name = "a"
+            edited.tables[1].columns[1].name = "z"
+        }
+        let review = try await run(edits, in: vm)
+        #expect(review.error == nil)
+        expectTabs(["c", "a"].map { WorkspaceTab.tableID(of: object($0)) }, in: vm)
+        let order = vm.tabs.map { tab -> String? in
+            if case .table(let grid) = tab { grid.sortColumn } else { nil }
+        }
+        #expect(order == ["x", "z"])
+        vm.disconnect()
+    }
+
     /// Nobody else has the name, so the edits stay to be read.
     @Test func theGridOfARemovedTableKeepsItsEdits() async throws {
         let vm = try await Server([[Server.table("a", ["x"]), Server.table("b")], [Server.table("b")]]).workspace()
@@ -529,6 +555,30 @@ struct PlanAfterFailureTests {
         expectTabs([WorkspaceTab.alterTable(renamed).id], in: vm)
         guard case .alterTable(let left)? = vm.tabs.first else { Issue.record("no designer is left"); return }
         #expect(left === renamed && left.original.name == "a")
+        vm.disconnect()
+    }
+
+    /// Each designer stays in its pane under the new name, also when the
+    /// table that takes a name was planned before the one that gives it up.
+    @Test func theDesignersOfRenamedTablesBothStay() async throws {
+        let (first, second, third) = (Server.table("a", ["x"]), Server.table("b", ["y"]), Server.table("d"))
+        let (moved, taking) = (Server.table("c", ["x"]), Server.table("a", ["y"]))
+        let server = Server(
+            [[first, second, third], [second, moved, third], [taking, moved, third]], failure: .init(statement: 3)
+        )
+        let vm = try await server.workspace()
+        let edits = try await plan(for: ["b", "a", "d"], in: vm)
+        edits.change { edited, _ in
+            edited.tables[0].name = "a"
+            edited.tables[1].name = "c"
+            edited.tables[2].columns.append(ColumnDesign(name: "z", type: "integer"))
+        }
+        let designers = Array(edits.drafts.prefix(2))
+        for draft in designers { vm.showDesigner(draft) }
+        let review = try await run(edits, in: vm)
+        #expect(review.isPartlyApplied)
+        #expect(designers.map(\.original.name) == ["a", "c"])
+        expectTabs(designers.map { WorkspaceTab.alterID(of: $0.original) }, in: vm)
         vm.disconnect()
     }
 
