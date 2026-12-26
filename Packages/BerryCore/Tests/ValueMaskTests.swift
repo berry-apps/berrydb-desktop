@@ -62,6 +62,13 @@ struct ValueMaskTests {
         ("CREATE TABLE city PARTITION OF people FOR VALUES IN (Max)", .postgres, "CREATE TABLE city PARTITION OF people FOR VALUES NAME_1 (NAME_2)"),
         // A `;` that came too early, and the data of a dump.
         ("INSERT INTO people VALUES (1); (2, Max)", .postgres, "INSERT INTO people VALUES (VALUE_1); (VALUE_2, NAME_1)"),
+        ("INSERT INTO people (1, 'x'); 2, Max)", .mysql, "NAME_1 NAME_2 NAME_3 (VALUE_1, 'VALUE_2'); VALUE_3, NAME_4)"),
+        ("INSERT INTO people (1, 'x'); Max, 2)", .sqlite, "NAME_1 NAME_2 NAME_3 (VALUE_1, 'VALUE_2'); NAME_4, VALUE_3)"),
+        ("INSERT INTO people VALUES; Max, 5", .postgres, "INSERT INTO people VALUES; NAME_1, VALUE_1"),
+        ("INSERT INTO people VALUES; ROW(5, Max)", .mysql, "INSERT INTO people VALUES; NAME_1(VALUE_1, NAME_2)"),
+        ("INSERT INTO people VALUES (1, 'x'); 2, Long", .sqlserver, "INSERT INTO people VALUES (VALUE_1, 'VALUE_2'); VALUE_3, NAME_1"),
+        ("INSERT INTO people VALUES (1); SELECT id FROM people", .postgres, "INSERT INTO people VALUES (VALUE_1); SELECT id FROM people"),
+        ("5\tMax\temail", .postgres, "VALUE_1\tNAME_1\tNAME_2"),
         ("(SELECT id FROM people) UNION (SELECT id FROM users)", .postgres, nil), ("COPY people FROM stdin", .postgres, nil),
         ("COPY people FROM stdin;\n1\tMax", .postgres, "COPY people FROM stdin;\nVALUE_1\tNAME_1"),
         ("SELECT x.id FROM (VALUES (1, Max)) x WHERE id > 1", .postgres, "SELECT NAME_1.id FROM (VALUES (VALUE_1, NAME_2)) NAME_1 WHERE id > VALUE_1"),
@@ -523,6 +530,7 @@ struct ValueMaskTests {
         "INSERT INTO people VALUES (5; ?)", "INSERT INTO people (id) VAL (5, ?) ON CONFLICT (id) DO UPDATE SET id = 5",
         "WITH x AS (INSERT INTO people (5, ?) RETURNING id) SELECT id FROM x", "INSERT INTO people DEFAULT VALUES (5, ?)", "INSERT people (id) (5, ?)",
         "MERGE people USING users ON 1 = 1 WHEN NOT MATCHED THEN INSERT (id) (5, ?)", "SELECT * FROM (VALUES 5, ?) x", rowAlone,
+        "INSERT INTO people (5, 'x'); 6, ?)", "INSERT INTO people VALUES; ROW(5, ?)",
     ]
     private static let rowAlone = "(5, ?)"
 

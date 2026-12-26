@@ -322,14 +322,24 @@ package struct ValueMask: Sendable {
         } else if let lacking {
             rows.found.formUnion(lacking..<statement.upperBound)
         }
-        rows.isBalanced = rows.isBalanced && balance == 0
+        // The rows can go on behind a `;` that came too early: without the
+        // word `VALUES` when a bracket there does not match, and in any case
+        // when no bracket follows that word.
+        if isUnknown { rows.start = rows.start ?? statement.lowerBound }
+        rows.start = rows.start ?? lacking
+        let lacksBracket = isInRows && !isBeforeRow(begin)
+        rows.isBalanced = rows.isBalanced && balance == 0 && !lacksBracket
         return rows
     }
 
-    /// A row behind a `;` that came too early. A query can be in brackets too.
+    /// A row behind a `;` that came too early, or a line of data. A query can
+    /// be in brackets too, but none begins with a number or a text.
     private func isRowAlone(_ tokens: Tokens) -> Bool {
         let statement = tokens.range
         let head = tokens.isMark(";", statement.lowerBound) ? statement.lowerBound + 1 : statement.lowerBound
+        guard statement.contains(head) else { return false }
+        if tokens.kinds[head] == .number || tokens.kinds[head] == .text { return true }
+        if tokens.word(head) == "row", tokens.isMark("(", head + 1) { return true }
         guard tokens.isMark("(,", head) else { return false }
         let lead = statement.first { !tokens.isMark(";(", $0) } ?? head
         return !Self.queries.contains(tokens.word(lead))
