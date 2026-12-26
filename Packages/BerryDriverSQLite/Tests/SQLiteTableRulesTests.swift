@@ -54,6 +54,18 @@ struct SQLiteTableRulesTests {
         #expect(all[TableRef(name: "t")]?.constraints.first?.columns == ["b c", "a"])
     }
 
+    /// Built again without it, the index would take the collation of the
+    /// column.
+    @Test func aCollationNamedInAnIndexIsKeptInItsRules() async throws {
+        let all = try await rules([
+            "CREATE TABLE t (a TEXT COLLATE NOCASE, b TEXT)", "CREATE UNIQUE INDEX exact ON t (a COLLATE BINARY, b)",
+            "CREATE INDEX folded ON t (a, b)",
+        ], of: ["t"])
+        let indexes = try #require(all[TableRef(name: "t")]?.indexes)
+        #expect(indexes.map(\.name) == ["exact", "folded"])
+        #expect(indexes.map { $0.parts.map(\.options) } == [["COLLATE BINARY", nil], ["COLLATE NOCASE", nil]])
+    }
+
     @Test func aTableOfAModuleHasNoRulesOfItsOwn() async throws {
         let all = try await rules(["CREATE VIRTUAL TABLE f USING fts5(a, b)"], of: ["f"])
         #expect(all[TableRef(name: "f")] == TableRules())

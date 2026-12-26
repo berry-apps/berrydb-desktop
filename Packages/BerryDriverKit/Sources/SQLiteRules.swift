@@ -43,7 +43,12 @@ package struct SQLiteRules: Sendable {
             let place = indexes.count - 1
             let written = indexes[place].text?.parts.dropFirst(indexes[place].index.parts.count).first
             var options: [String] = []
-            if let collation = row.text(8), collation.uppercased() != "BINARY" { options.append("COLLATE \(collation)") }
+            // Left out of the statement, the collation is that of the column.
+            let words = row.text(5) == nil ? [] : CatalogToken.all(in: written ?? "")
+            let namesCollation = words.contains { $0.isWord("COLLATE") }
+            if let collation = row.text(8), namesCollation || collation.uppercased() != "BINARY" {
+                options.append("COLLATE \(collation)")
+            }
             if row.integer(7) == 1 { options.append("DESC") }
             indexes[place].index.parts.append(.init(
                 row.text(5) ?? written ?? "", isExpression: row.text(5) == nil,
