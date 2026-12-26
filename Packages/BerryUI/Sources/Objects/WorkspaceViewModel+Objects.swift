@@ -16,26 +16,33 @@ extension WorkspaceViewModel {
     /// Opens the tab of an object at a section, or shows the one that is
     /// open. Both read what the server says now.
     func showObject(_ object: SchemaObject, at section: ObjectTabState.Section) {
-        guard let session, let catalog else { return }
+        guard session != nil, catalog != nil else { return }
         let id = WorkspaceTab.objectID(of: object)
         if case .object(let shown)? = tab(for: id) {
             shown.show(section)
             activeTabID = id
             return
         }
-        // The controller is replaced on every connect and disconnect.
-        let isTransactionOpen: @MainActor @Sendable () -> Bool = { [weak self] in self?.transaction.isActive ?? false }
-        let state = ObjectTabState(
-            object, at: section, driver: session.config.driver, database: databaseName(of: object, in: session),
-            reader: ObjectReader(
-                session: session, catalog: catalog, connections: objectConnections, isTransactionOpen: isTransactionOpen
-            ),
-            isTransactionOpen: isTransactionOpen
-        )
+        guard let state = newObjectState(of: object, at: section) else { return }
         let opened = WorkspaceTab.object(state)
         openTab(opened)
         logWorkspaceAction("tab_opened", description: "Opened tab \"\(opened.title)\"")
         state.show(section)
+    }
+
+    /// What a tab of the object holds, before anything is read. Nil without a
+    /// connection.
+    func newObjectState(of object: SchemaObject, at section: ObjectTabState.Section) -> ObjectTabState? {
+        guard let session, let catalog else { return nil }
+        // The controller is replaced on every connect and disconnect.
+        let isTransactionOpen: @MainActor @Sendable () -> Bool = { [weak self] in self?.transaction.isActive ?? false }
+        let reader = ObjectReader(
+            session: session, catalog: catalog, connections: objectConnections, isTransactionOpen: isTransactionOpen
+        )
+        return ObjectTabState(
+            object, at: section, driver: session.config.driver, database: databaseName(of: object, in: session), reader: reader,
+            isTransactionOpen: isTransactionOpen
+        )
     }
 
     /// Says what the new list means for each open object tab. One that is
