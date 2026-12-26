@@ -86,6 +86,52 @@ extension SchemaDesign {
     }
 }
 
+// MARK: - Renaming
+
+extension SchemaDesign {
+    /// This design with another name for the table `id`. The keys that were
+    /// pointed at it by its present name follow. Those that nobody edited have
+    /// the name from `original`, which the plan understands.
+    public func renaming(table id: UUID, to name: String, from original: SchemaDesign) -> SchemaDesign {
+        var result = self
+        guard let place = tables.firstIndex(where: { $0.id == id }) else { return result }
+        let former = tables[place].plainRef
+        result.tables[place].name = name
+        if !former.name.isBlank { result.renameInKeys(former, to: name, except: original) }
+        return result
+    }
+
+    /// This design with another name for a column. New and edited indexes and
+    /// keys on it follow, as for a table.
+    public func renaming(column id: UUID, of table: UUID, to name: String, from original: SchemaDesign) -> SchemaDesign {
+        var result = self
+        guard let place = tables.firstIndex(where: { $0.id == table }),
+              let position = tables[place].columns.firstIndex(where: { $0.id == id }) else { return result }
+        let owner = tables[place]
+        let former = owner.columns[position].name
+        result.tables[place].columns[position].name = name
+        // A name that two columns have for a moment says nothing.
+        guard !former.isBlank, former != name, !result.tables[place].columns.contains(where: { $0.name == former }) else { return result }
+        let before = original.tables.first { $0.id == table }
+        for index in owner.indexes.indices where before?.indexes.contains(owner.indexes[index]) != true {
+            result.tables[place].indexes[index].columns = owner.indexes[index].columns.map { $0 == former ? name : $0 }
+        }
+        for other in tables.indices {
+            let known = original.tables.first { $0.id == tables[other].id }?.foreignKeys ?? []
+            for (key, design) in tables[other].foreignKeys.enumerated() where !known.contains(design) {
+                let refers = design.refers(to: owner.plainRef, from: tables[other])
+                for pair in design.pairs.indices {
+                    if other == place, design.pairs[pair].column == former { result.tables[other].foreignKeys[key].pairs[pair].column = name }
+                    if refers, design.pairs[pair].referencedColumn == former {
+                        result.tables[other].foreignKeys[key].pairs[pair].referencedColumn = name
+                    }
+                }
+            }
+        }
+        return result
+    }
+}
+
 // MARK: - Taking one edit back
 
 extension SchemaDesign {

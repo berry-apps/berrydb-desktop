@@ -129,6 +129,13 @@ public actor SchemaCatalog {
         return found
     }
 
+    /// The foreign keys of a table and those that refer to it, from any
+    /// schema of its database.
+    public func keys(touching table: TableRef) async throws -> [ForeignKeyConstraint] {
+        let plain = TableRef(database: table.database, name: table.name)
+        return try await read(table.catalog) { try await $0.foreignKeyConstraints(.touching([plain])) }
+    }
+
     /// The table as the designer edits it.
     public func tableDesign(_ ref: TableRef) async throws -> TableDesign {
         try await read(ref.catalog, quietly: false) { try await TableDesign.load(ref, from: $0) }
