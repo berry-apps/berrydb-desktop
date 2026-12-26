@@ -61,9 +61,14 @@ struct DataSourceBackupSheet: View {
             .padding(12)
             Divider()
 
-            Form { BackupDestinationFields(name: $name, isCompressed: $isCompressed, location: $location, locations: locations) }
-                .disabled(isRunning)
-                .padding(.horizontal, 12).padding(.top, 8)
+            Form {
+                BackupDestinationFields(name: $name, isCompressed: $isCompressed, location: $location, locations: locations)
+                if session.kind != .document {
+                    Text(roundingText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .disabled(isRunning)
+            .padding(.horizontal, 12).padding(.top, 8)
 
             HStack {
                 Text(L("Collections")).font(.caption).foregroundStyle(.secondary)

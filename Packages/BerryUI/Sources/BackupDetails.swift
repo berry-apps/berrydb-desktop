@@ -11,6 +11,8 @@ struct BackupDetails: Hashable, Sendable {
         case incomplete
         /// Its end is missing, or it cannot be read.
         case cutOff
+        /// Not on this Mac, so it was not read.
+        case notDownloaded
         case unknown
     }
 
@@ -33,6 +35,8 @@ struct BackupDetails: Hashable, Sendable {
     var isOneMoment: Bool?
     /// Tables that are not, though the backup is.
     var withoutTransactions: [String] = []
+    /// Its engine hands out numbers as JSON, see `roundingText`.
+    var roundsNumbers = false
 
     init() {}
 
@@ -63,6 +67,7 @@ struct BackupDetails: Hashable, Sendable {
         case .complete: L("Complete")
         case .incomplete: L("Incomplete")
         case .cutOff: L("Damaged")
+        case .notDownloaded: L("Not downloaded")
         case .unknown: L("unknown")
         }
     }
@@ -93,6 +98,12 @@ func leftOutReason(_ item: SchemaDump.LeftOut) -> String {
     case .hiddenRows: L("A row security policy may hide rows of it from this user.")
     case .unknownPosition: L("This user may not read it, so the sequence starts again after a restore.")
     }
+}
+
+/// What a backup of Qdrant or Elasticsearch changes. Its documents are read as
+/// `BerryDocument`, which keeps 64-bit integers and `Double`.
+var roundingText: String {
+    L("Whole numbers beyond 64 bits and decimal numbers with more than 17 digits are rounded.")
 }
 
 /// How a check of a backup ended, in words.
@@ -199,8 +210,11 @@ struct BackupDetailsView: View {
                 if !details.withoutTransactions.isEmpty {
                     Text(BackupReadingText.exceptions(details.withoutTransactions)).font(.caption)
                 }
+                if details.roundsNumbers { Text(roundingText).font(.caption) }
                 switch details.state {
                 case .complete: Text(L("Nothing was left out.")).font(.caption)
+                case .notDownloaded:
+                    Text(L("It is not on this Mac, so it was not read. Check and Restore download it.")).font(.caption)
                 case .unknown: if details.objects == nil { Text(L("This backup does not say what it holds.")).font(.caption) }
                 case .cutOff: Text(L("Its end is missing. It may have been cut off.")).font(.caption)
                 case .incomplete:
@@ -229,6 +243,8 @@ struct BackupDestinationFields: View {
     /// Nil where the folder is fixed.
     let locations: BackupLocations?
     @State private var problem: String?
+    /// The folder chosen for this connection, while it cannot be reached.
+    @State private var unreachable: String?
 
     var body: some View {
         TextField(L("Name"), text: $name)
@@ -242,9 +258,18 @@ struct BackupDestinationFields: View {
                     Button(L("Choose…")) { pick(in: locations) }
                 }
             }
+            .onAppear { unreachable = locations.unreachable.first(where: \.isCurrent)?.path }
             if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
+            if let unreachable {
+                Text(L("“\(unreachable)” cannot be reached now. This backup goes to the folder named above."))
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
         }
         Toggle(L("Compress"), isOn: $isCompressed)
+        if isCompressed {
+            Text(L("Earlier versions of BerryDB cannot restore a compressed backup."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func pick(in locations: BackupLocations) {
@@ -260,7 +285,7 @@ struct BackupDestinationFields: View {
         do {
             try locations.choose(folder)
             location = locations.current
-            problem = nil
+            (problem, unreachable) = (nil, nil)
         } catch { problem = error.localizedDescription }
     }
 }

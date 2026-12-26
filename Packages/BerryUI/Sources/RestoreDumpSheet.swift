@@ -48,6 +48,8 @@ public struct RestoreDumpSheet: View {
     @State private var fraction: Double?
     /// The backup has times of a zone it does not name.
     @State private var lacksTimeZone = false
+    /// Whether the tables of the backup are from one moment, in words.
+    @State private var momentText: String?
     /// What the bundle at `fileURL` holds, once that is read.
     @State private var bundle: BundleRestoreChoices?
 
@@ -100,11 +102,11 @@ public struct RestoreDumpSheet: View {
                                     .font(.callout)
                             }
                         }
-                        if let moment = fileURL.flatMap(BackupFileHeader.of).map(Self.moment) {
+                        if let momentText {
                             HStack {
                                 Text(L("Moment:"))
                                 Spacer()
-                                Text(moment).font(.callout)
+                                Text(momentText).font(.callout)
                             }
                         }
                     }
@@ -195,9 +197,15 @@ public struct RestoreDumpSheet: View {
         .task { if let fileURL { inspect(fileURL) } }
         .task(id: fileURL) {
             lacksTimeZone = false
-            guard let fileURL, let driver = session?.config.driver else { return }
-            let isUnnamed = (try? await BackupFileHeader.lacksTimeZone(fileURL, for: driver)) ?? false
+            momentText = nil
+            guard let fileURL else { return }
+            // Not on the main thread, since the file can be on a slow volume.
+            let header = await Task.detached { BackupFileHeader.of(fileURL) }.value
             // Another file was chosen meanwhile.
+            guard !Task.isCancelled else { return }
+            momentText = header.map { Self.moment(of: $0) }
+            guard let driver = session?.config.driver else { return }
+            let isUnnamed = (try? await BackupFileHeader.lacksTimeZone(fileURL, for: driver)) ?? false
             if !Task.isCancelled { lacksTimeZone = isUnnamed }
         }
     }

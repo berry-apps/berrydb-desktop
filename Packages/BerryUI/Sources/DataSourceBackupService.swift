@@ -315,6 +315,7 @@ enum DataSourceBackupService {
         details.hasStructure = entries.contains { $0.definition != nil }
         details.missing = (manifest.missing ?? []).map(\.item)
         details.missingCount = details.missing.count
+        details.roundsNumbers = manifest.kind != DataSourceKind.document.rawValue
         let isThere = entries.allSatisfy {
             FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent(manifest.file(of: $0)).path)
         }

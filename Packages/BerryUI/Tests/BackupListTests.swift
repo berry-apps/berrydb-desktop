@@ -71,6 +71,25 @@ struct BackupListTests {
         }
         // A folder that is gone.
         #expect(locations.all.map(\.isChosen) == [false])
+        let gone = try #require(locations.unreachable.first)
+        #expect(locations.unreachable.count == 1 && gone.isCurrent && gone.path.contains("berry-list-"))
+        locations.forget(gone)
+        #expect(locations.unreachable.isEmpty && locations.all.map(\.isChosen) == [false])
+    }
+
+    /// To read one would wait for its download.
+    @Test func aBackupThatIsNotOnThisMacIsNotRead() async throws {
+        try await inFolder { folder in
+            let session = BundleTestConnection(documents: [.object([("a", .int(1))])]).session(kind: .vector)
+            try await DataSourceBackupService.backup(session: session, to: folder.appendingPathComponent("points"), createdAt: "")
+            try Data("-- BerryDB backup — shop\n".utf8).write(to: folder.appendingPathComponent("shop.sql"))
+            let away = BackupsFolder.list(in: folder, onlyRecognized: true, isDownloaded: { _ in false })
+            #expect(Set(away.map(\.name)) == ["points", "shop.sql"])
+            #expect(away.allSatisfy { $0.details.state == .notDownloaded && $0.details.objects == nil })
+            let here = BackupsFolder.list(in: folder, onlyRecognized: true)
+            #expect(here.count == 2 && here.allSatisfy { $0.details.state != .notDownloaded })
+            #expect(here.first { $0.isBundle }?.details.roundsNumbers == true)
+        }
     }
 
     @Test(arguments: [false, true])

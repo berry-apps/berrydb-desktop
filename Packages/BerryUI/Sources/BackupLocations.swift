@@ -15,6 +15,17 @@ struct BackupLocation: Sendable {
     }
 }
 
+/// A folder that a person chose and that cannot be reached now, as on a disk
+/// that is not connected.
+struct UnreachableBackupFolder: Identifiable, Equatable, Sendable {
+    fileprivate let bookmark: Data
+    let path: String
+    /// It was to get the next backup.
+    let isCurrent: Bool
+
+    var id: Data { bookmark }
+}
+
 /// Where the backups of one connection are: the app's own folder and those a
 /// person chose for it. Kept in user defaults per connection, so the store
 /// needs no migration.
@@ -37,13 +48,23 @@ struct BackupLocations {
     private var own: BackupLocation { BackupLocation(url: BackupsFolder.directory(forKey: key)) }
 
     /// The folder for the next backup first, and always the app's own. One
-    /// that cannot be reached now, as on a disk that is not connected, is
-    /// left out and stays stored.
+    /// that cannot be reached now is in `unreachable` instead.
     var all: [BackupLocation] {
         var locations = stored.compactMap { $0.isEmpty ? own : Self.location($0) }
         if !locations.contains(where: { !$0.isChosen }) { locations.append(own) }
         return locations
     }
+
+    var unreachable: [UnreachableBackupFolder] {
+        stored.enumerated().compactMap { index, bookmark in
+            guard !bookmark.isEmpty, Self.location(bookmark) == nil else { return nil }
+            let values = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: bookmark)
+            return UnreachableBackupFolder(bookmark: bookmark, path: values?.path ?? L("unknown"), isCurrent: index == 0)
+        }
+    }
+
+    /// Its backups stay where they are.
+    func forget(_ folder: UnreachableBackupFolder) { stored = stored.filter { $0 != folder.bookmark } }
 
     var current: BackupLocation { all[0] }
 
