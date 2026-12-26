@@ -364,6 +364,9 @@ struct OnlineSchemaChangeTests {
         let built = postgres([.fails("CREATE INDEX", with: DriverError.cancelled), index(isValid: true)])
         let error = try await #require(throws: UnfinishedChangeError.self) { try await apply(alteration(.postgres, addIndex), on: built) }
         #expect(error.remains == .completedStep(done: 1, total: 1) && error.removal == nil)
+        // An index of the name on another table is not the one that was built.
+        let look = try #require(built.statementsWithoutProbe.first { $0.contains("pg_index") })
+        #expect(look.contains(#"indrelid = to_regclass('"users"')"#) && look.contains("relname = 'idx_new'"))
 
         let removal = alteration(.postgres) { $0.indexes = [] }
         let removed = postgres([.fails("DROP INDEX", with: DriverError.cancelled)])

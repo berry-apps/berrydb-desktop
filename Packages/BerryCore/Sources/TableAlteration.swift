@@ -246,7 +246,12 @@ public struct TableAlteration: Sendable {
             if case DriverError.queryFailed(_, _, let fields?) = failure, fields.code == "42P07" { return cause }
             let name = dialect.qualifiedName(of: index)
             let removal = "DROP INDEX CONCURRENTLY \(name)"
-            let sql = "SELECT indisvalid FROM pg_catalog.pg_index WHERE indexrelid = to_regclass(\(dialect.stringLiteral(name)))"
+            // Of this table: another one in the schema can have an index of
+            // the name, and it says nothing about a build that was stopped
+            // before the server refused it.
+            let table = step.changes.first.map { dialect.qualifiedName(of: $0.table) } ?? ""
+            let sql = "SELECT i.indisvalid FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid "
+                + "WHERE i.indrelid = to_regclass(\(dialect.stringLiteral(table))) AND c.relname = \(dialect.stringLiteral(index.name))"
             guard let found = await Task(operation: { try? await rows(sql, on: session) }).value else {
                 return left(.possibleIndex(index.name), removal: removal)
             }
