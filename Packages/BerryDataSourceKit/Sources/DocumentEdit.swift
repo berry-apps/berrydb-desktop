@@ -92,12 +92,12 @@ public struct DocumentEdit: Sendable {
             var target = ElasticsearchDocumentID(opened)
             target?.condition = .version(nil)
             let patch = Self.partial(difference.changes[...], in: after)
-            try Self.requireExact(patch, opened: Self.fields(of: opened, kind: kind))
+            try Self.requireExact(patch, opened: Self.fields(of: opened, kind: kind), kind: kind)
             command = .update(collection: collection, id: target?.document ?? id, patch: patch)
         case .vector:
             let payload = try Self.payload(difference.changes, in: after)
             let written = BerryDocument.object(payload)["payload"] ?? .null
-            try Self.requireExact(written, opened: Self.fields(of: opened, kind: kind))
+            try Self.requireExact(written, opened: Self.fields(of: opened, kind: kind), kind: kind)
             command = .update(collection: collection, id: id, patch: .object(Self.patch(of: vectors) + payload))
         }
     }
@@ -186,20 +186,34 @@ public struct DocumentEdit: Sendable {
     /// payload to Qdrant, with the numbers in it that nobody touched. A whole
     /// number that `Int64` has no room for was read as the nearest `Double`,
     /// so 12345678901234567890 would become 12345678901234567168.
-    private static func requireExact(_ sent: BerryDocument, opened: BerryDocument) throws {
+    private static func requireExact(_ sent: BerryDocument, opened: BerryDocument, kind: DataSourceKind) throws {
         var read: Set<Double> = []
-        collectLargeNumbers(in: opened, into: &read)
+        collectLargeNumbers(in: opened, kind: kind, into: &read)
         guard !read.isEmpty, let path = placeOfNumber(in: sent, among: read) else { return }
         throw Problem.inexactNumber(DocumentChange(path: path, old: nil, new: nil).name)
     }
 
-    private static func collectLargeNumbers(in value: BerryDocument, into numbers: inout Set<Double>) {
+    private static func collectLargeNumbers(
+        in value: BerryDocument, kind: DataSourceKind, into numbers: inout Set<Double>
+    ) {
         switch value {
-        case .double(let number): if number.magnitude >= 0x1p63 { numbers.insert(number) }
-        case .array(let items): for item in items { collectLargeNumbers(in: item, into: &numbers) }
-        case .object(let fields): for field in fields { collectLargeNumbers(in: field.1, into: &numbers) }
+        case .double(let number): if canBeRounded(number, kind: kind) { numbers.insert(number) }
+        case .array(let items): for item in items { collectLargeNumbers(in: item, kind: kind, into: &numbers) }
+        case .object(let fields): for field in fields { collectLargeNumbers(in: field.1, kind: kind, into: &numbers) }
         default: break
         }
+    }
+
+    /// Elasticsearch keeps the digits of a number as they were sent, so
+    /// 100000000000000000001 can stand behind 1e20. Qdrant keeps whole
+    /// numbers up to 2^64 and makes a `Double` of any other number that
+    /// `Int64` has no room for
+    /// (https://docs.rs/serde_json/1.0.117/serde_json/struct.Number.html), so
+    /// those are read as they are stored. The largest whole number is
+    /// rounded to 2^64 itself.
+    private static func canBeRounded(_ number: Double, kind: DataSourceKind) -> Bool {
+        if kind == .vector { return number >= 0x1p63 && number <= 0x1p64 }
+        return number.magnitude >= 0x1p63
     }
 
     /// Where `value` first holds one of `numbers`.

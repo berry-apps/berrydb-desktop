@@ -321,7 +321,9 @@ struct DocumentEditTests {
             (#"{"lines":[1,\#(line)]}"#, #"{"lines":[2,\#(line)]}"#, "lines.1.id"),
             (#"{"lines":[1,\#(line)]}"#, #"{"lines":[\#(line)]}"#, "lines.0.id"),
             // Another name makes another field of the same value.
-            (#"{"old":-\#(large)}"#, #"{"new":-\#(large)}"#, "new"),
+            (#"{"old":\#(large)}"#, #"{"new":\#(large)}"#, "new"),
+            // The largest whole number that Qdrant keeps.
+            (#"{"a":[18446744073709551615,1]}"#, #"{"a":[18446744073709551615,2]}"#, "a.0"),
         ]
         for (opened, edited, name) in refused {
             #expect(throws: DocumentEdit.Problem.inexactNumber(name)) { try edit(opened, edited) }
@@ -334,6 +336,16 @@ struct DocumentEditTests {
             (#"{"a":[1]}"#, #"{"a":[1e20]}"#),
         ]
         for (opened, edited) in allowed { #expect(try edit(opened, edited) != nil) }
+        // Qdrant keeps these as a Double, so they were read exactly.
+        // Elasticsearch keeps the digits, which can be others.
+        for number in ["1.7976931348623157e308", "6.022e23", "-\(large)", "100000000000000000000"] {
+            let opened = #"{"a":[\#(number),1]}"#, edited = #"{"a":[\#(number),2]}"#
+            if kind == .vector {
+                #expect(try edit(opened, edited) != nil)
+            } else {
+                #expect(throws: DocumentEdit.Problem.inexactNumber("a.0")) { try edit(opened, edited) }
+            }
+        }
         // Elasticsearch takes a part of an object, Qdrant only the whole.
         let inside = (#"{"a":{"id":\#(large),"n":1}}"#, #"{"a":{"id":\#(large),"n":2}}"#)
         if kind == .search {
