@@ -29,8 +29,8 @@ struct SQLiteSchemaChangeEmitter: StatementPerChangeEmitter {
         for (place, change) in plan.changes.enumerated() {
             if place == firstBreaking { statements.append(PlannedStatement(sql: Self.checksOthers, changes: [change])) }
             guard case .rebuildTable(let table, let rebuild) = change else {
-                let sql = try sql(for: change, dialect: dialect)
-                statements.append(PlannedStatement(sql: sql, risks: plan.risks(of: change), changes: [change]))
+                let text = try sql(for: change, dialect: dialect)
+                statements.append(PlannedStatement(sql: text, risks: plan.risks(of: change), changes: [change]))
                 continue
             }
             guard let steps = rebuild.statements(for: table, dialect: dialect) else { throw SchemaChangeNotExpressible(change: change) }

@@ -97,7 +97,7 @@ struct SQLiteRebuildRun {
             var areKeysCompared = false
             for (place, statement) in planned.enumerated() where !Self.isSetting(statement.sql) {
                 await onStep?(place)
-                if statement.sql.hasPrefix(TableRebuild.checksKeys) {
+                if statement.sql.hasPrefix(TableRebuild.keyCheck) {
                     // The answer is compared with the one from before.
                     if !areKeysCompared { try await compareKeys(of: tables, with: broken) }
                     areKeysCompared = true

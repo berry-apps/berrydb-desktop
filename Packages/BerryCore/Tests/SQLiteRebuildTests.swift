@@ -216,7 +216,7 @@ struct SQLiteRebuildTests {
                 let session = fixture.session
                 let run = Task {
                     try await change.apply(on: session) { step in
-                        if step == place { _ = withUnsafeCurrentTask { $0?.cancel() } }
+                        if step == place { withUnsafeCurrentTask { task in task?.cancel() } }
                     }
                 }
                 await #expect(throws: (any Error).self, "step \(place)") { try await run.value }
@@ -327,8 +327,26 @@ struct SQLiteRebuildTests {
             #expect(costs[0] == nil && costs[3] == StatementCost(blocked: .writes, work: .writesRows))
             #expect(ChangedName.all(in: planned) == [ChangedName(table: Self.orders, column: "code")])
             // It is asked about as removing a table is.
-            #expect(QueryService.level(of: ["DROP TABLE orders"], on: fixture.session) != .safe)
-            #expect(QueryService.level(of: sqls, on: fixture.session) != .safe)
+            let open = fixture.session
+            let production = Session(
+                id: UUID(), profileID: nil, isProduction: true, config: open.config, connection: open.connection,
+                capabilities: open.capabilities, dialect: open.dialect, driverDisplayName: "Production", tunnel: nil,
+                recordHistory: false
+            )
+            for session in [open, production] {
+                let removing = QueryService.level(of: ["DROP TABLE orders"], on: session)
+                #expect(Self.strictness(of: removing) > 0)
+                #expect(Self.strictness(of: QueryService.level(of: sqls, on: session)) >= Self.strictness(of: removing))
+            }
+            #expect(Self.strictness(of: QueryService.level(of: sqls, on: production)) == 2)
+        }
+    }
+
+    private static func strictness(of level: DangerLevel) -> Int {
+        switch level {
+        case .safe: 0
+        case .confirm: 1
+        case .typedConfirm: 2
         }
     }
 
