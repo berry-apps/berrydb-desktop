@@ -48,7 +48,7 @@ struct AccessChangeSheet: View {
                         section(L("With this change"), AccessChangeText.effects(
                             change, scope: planner.scope, concernsReader: planner.concernsReader
                         ))
-                        if change.canApply { statements(change.statements) }
+                        if change.canApply { StatementPreview(statements: change.statements) }
                     } else {
                         Text(L("There is no database or schema to choose.")).foregroundStyle(.secondary)
                     }
@@ -101,19 +101,6 @@ struct AccessChangeSheet: View {
         }
     }
 
-    private func statements(_ statements: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(L("Statements")).font(.subheadline).fontWeight(.semibold)
-            Text(verbatim: statements.map { $0 + ";" }.joined(separator: "\n"))
-                .font(.system(.caption, design: .monospaced))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
-                .background(Color(nsColor: .textBackgroundColor))
-                .cornerRadius(6)
-        }
-    }
-
     private var footer: some View {
         HStack {
             Spacer()
@@ -128,5 +115,23 @@ struct AccessChangeSheet: View {
             .startsWrite()
         }
         .padding(10)
+    }
+}
+
+/// The statements as they will be sent, to read and to copy.
+struct StatementPreview: View {
+    let statements: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L("Statements")).font(.subheadline).fontWeight(.semibold)
+            Text(verbatim: statements.map { $0 + ";" }.joined(separator: "\n"))
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(Color(nsColor: .textBackgroundColor))
+                .cornerRadius(6)
+        }
     }
 }

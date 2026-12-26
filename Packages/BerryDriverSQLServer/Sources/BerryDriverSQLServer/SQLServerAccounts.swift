@@ -64,7 +64,7 @@ extension SQLServerDialect: AccountReading {
     /// user and group, a Microsoft Entra user and group. Certificates and
     /// keys sign code and are left out
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-server-principals-transact-sql).
-    private static let accountTypes = "'S', 'U', 'G', 'E', 'X'"
+    static let accountTypes = "'S', 'U', 'G', 'E', 'X'"
 
     public func accounts(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [AccountInfo] {
         let logins = scope.product == .sqlServer ? try await self.logins(server) : []

@@ -10,6 +10,9 @@ struct AccountAccessView: View {
     let open: (AccountName) -> Void
     /// Nil where the engine has no such change.
     let onChange: (() -> Void)?
+    /// Nil where the account is no login, or the engine has none.
+    var databases: LoginDatabasesModel?
+    var onOpenDatabases: () -> Void = {}
     /// The statements that give the account its own privileges again.
     let statements: () -> [String]
     @State private var filter = ""
@@ -51,6 +54,7 @@ struct AccountAccessView: View {
                 if access.account.kind == .role, access.members.isEmpty {
                     Text(L("Nobody is in this role.")).foregroundStyle(.secondary)
                 }
+                if let databases { LoginDatabasesSection(model: databases, onOpen: onOpenDatabases) }
                 Section(L("Access")) {
                     if objects.isEmpty {
                         Text(access.objects.isEmpty ? L("No privileges are recorded for this account.") : L("No object matches the filter."))

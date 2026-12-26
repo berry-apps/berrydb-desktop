@@ -25,9 +25,25 @@ struct UserManagementView: View {
     let onClose: () -> Void
     @State private var dropError: String?
     @State private var droppingUser: AccountName?
-    @State private var showCreateSheet = false
+    @State private var creating: NewAccount?
     @State private var changingPassword: PasswordChangeModel?
     @State private var changingAccess: AccessChangeModel?
+    @State private var openingDatabases: LoginDatabasesModel?
+    @State private var droppingLogin: LoginDrop?
+    @State private var reconnecting: UserReconnectModel?
+
+    private struct NewAccount: Identifiable {
+        let id = UUID()
+        /// The databases to open to it, nil where accounts are no logins.
+        let databases: LoginDatabasesModel?
+    }
+
+    private struct LoginDrop: Identifiable {
+        let account: AccountInfo
+        let databases: LoginDatabasesModel
+
+        var id: AccountName { account.name }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,13 +61,14 @@ struct UserManagementView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear(perform: onReload)
-        .sheet(isPresented: $showCreateSheet) {
+        .sheet(item: $creating) { account in
             UserDesignerSheet(
                 session: session,
                 driver: driver,
                 grantOptions: grantOptions,
                 preview: designPreview,
                 rejection: designRejection,
+                databases: account.databases,
                 onApply: { design in
                     let error = await onCreate(design)
                     // After an error too: MySQL keeps a user whose GRANT
@@ -59,7 +76,10 @@ struct UserManagementView: View {
                     onReload()
                     return error
                 },
-                onClose: { showCreateSheet = false }
+                onClose: {
+                    creating = nil
+                    if account.databases?.hasSent == true { onReload() }
+                }
             )
         }
         .sheet(item: $changingPassword) { change in
@@ -74,6 +94,24 @@ struct UserManagementView: View {
                 if change.hasSent { onReload() }
             }
         }
+        .sheet(item: $openingDatabases) { databases in
+            LoginDatabasesSheet(session: session, model: databases) {
+                openingDatabases = nil
+                if databases.hasSent { onReload() }
+            }
+        }
+        .sheet(item: $droppingLogin) { drop in
+            LoginDropSheet(session: session, account: drop.account, model: drop.databases) {
+                droppingLogin = nil
+                if drop.databases.hasSent { onReload() }
+            }
+        }
+        .sheet(item: $reconnecting) { reconnection in
+            UserReconnectSheet(session: session, model: reconnection) {
+                reconnecting = nil
+                if reconnection.hasSent { onReload() }
+            }
+        }
     }
 
     private var header: some View {
@@ -83,10 +121,12 @@ struct UserManagementView: View {
             if model.isLoading, model.listing != nil { ProgressView().controlSize(.small) }
             Spacer()
             Button {
-                showCreateSheet = true
+                creating = NewAccount(databases: model.logins(for: nil))
             } label: {
                 Label(L("New User…"), systemImage: "plus")
             }
+            // Which kind of account the server takes is known with its list.
+            .disabled(hasLogins && model.listing == nil && model.loadError == nil)
             .startsWrite()
             ReloadButton {
                 dropError = nil
@@ -148,6 +188,8 @@ struct UserManagementView: View {
             }
         }
     }
+
+    private var hasLogins: Bool { session?.dialect is any LoginMapping }
 
     private var accountList: some View {
         let shown = model.shownAccounts
@@ -212,12 +254,29 @@ struct UserManagementView: View {
             .disabled(passwordRefusal != nil)
             .startsWrite()
             if let passwordRefusal { Text(verbatim: passwordRefusal) }
-            Divider()
         }
+        let isLogin = hasLogins && LoginDatabasesModel.isLogin(account)
+        if isLogin {
+            Button(L("Choose Databases…")) { openingDatabases = model.logins(for: account.name) }
+                .startsWrite()
+        }
+        if hasLogins, account.kind == .databaseUser(orphaned: true) {
+            Button(L("Connect to a Login…")) { reconnecting = model.reconnection(of: account) }
+                .startsWrite()
+        }
+        if session?.dialect is any PasswordChanging { Divider() }
         let refusal = UserAccessText.dropRefusal(account)
-        Button(account.kind == .role ? L("Drop Role") : L("Drop User"), role: .destructive) { drop(account) }
-            .disabled(droppingUser != nil || refusal != nil)
-            .startsWrite()
+        Group {
+            if isLogin {
+                Button(L("Drop Login…"), role: .destructive) {
+                    droppingLogin = model.logins(for: account.name).map { LoginDrop(account: account, databases: $0) }
+                }
+            } else {
+                Button(account.kind == .role ? L("Drop Role") : L("Drop User"), role: .destructive) { drop(account) }
+            }
+        }
+        .disabled(droppingUser != nil || refusal != nil)
+        .startsWrite()
         // A line of a menu is always visible, where a tooltip is not.
         if let refusal { Text(verbatim: refusal) }
         ReadOnlyMenuNote()
@@ -257,7 +316,8 @@ struct UserManagementView: View {
             reading(model.access, hint: L("Choose a user to see what it can do.")) { access in
                 AccountAccessView(
                     access: access, readAt: model.readAt, open: { model.open($0) },
-                    onChange: session?.dialect is any AccessChanging ? { changeAccess(of: access.account) } : nil
+                    onChange: session?.dialect is any AccessChanging ? { changeAccess(of: access.account) } : nil,
+                    databases: model.databases, onOpenDatabases: { openingDatabases = model.logins(for: access.account.name) }
                 ) {
                     (session?.dialect as? any AccountReading).map(access.statements) ?? []
                 }

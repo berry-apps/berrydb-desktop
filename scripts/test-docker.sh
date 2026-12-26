@@ -145,6 +145,7 @@ Grid save on SQL Server
 KnownHosts over a real SSH connection
 libSQL driver conformance
 Load more rows from DynamoDB
+Logins on SQL Server
 Manual transaction on libSQL
 MCP live reads on MySQL and MariaDB
 MCP live reads on PostgreSQL

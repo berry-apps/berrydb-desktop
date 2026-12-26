@@ -34,6 +34,10 @@ enum AccessChangeText {
         }
     }
 
+    static var ownLoss: String {
+        L("You are signed in with this account, or have rights through it. What is taken away stops working for this connection as well, and you may not be able to give it back to yourself.")
+    }
+
     static func preset(_ preset: AccessPreset) -> String {
         switch preset {
         case .readOnly: L("Read only")
@@ -71,7 +75,7 @@ enum AccessChangeText {
         }
         var lines: [Line] = []
         if concernsReader, change.takesAccess {
-            lines.append(Line(L("You are signed in with this account, or have rights through it. What is taken away stops working for this connection as well, and you may not be able to give it back to yourself."), .warning))
+            lines.append(Line(ownLoss, .warning))
         }
         lines += administrator(change.after)
         lines += changes(change)

@@ -16,6 +16,8 @@ struct DatabaseUsersSource: Sendable {
     var accounts: @Sendable () async throws -> AccountListing
     var access: @Sendable (AccountInfo, AccountListing) async throws -> AccountAccess
     var tableAccess: @Sendable (TableRef, AccountListing) async throws -> [TableAccess]
+    /// Nil where the engine has no logins apart from its users.
+    var logins: (@Sendable (AccountListing) -> LoginDatabasesSource)?
 }
 
 /// The accounts of a server and the access of the one, or to the table, that
@@ -43,6 +45,10 @@ final class DatabaseUsersModel {
     private(set) var loadError: String?
     private(set) var access: Reading<AccountAccess> = .none
     private(set) var tableAccess: Reading<[TableAccess]> = .none
+    /// The databases of the chosen account when it is a login. They are read
+    /// for the chosen one alone and after its access, since a server can have
+    /// hundreds.
+    private(set) var databases: LoginDatabasesModel?
     /// When the access that is shown was read.
     private(set) var readAt = Date.distantPast
     var subject = Subject.accounts
@@ -93,6 +99,7 @@ final class DatabaseUsersModel {
         listing = nil
         loadError = nil
         (access, tableAccess) = (.none, .none)
+        databases = nil
         (selection, table) = (nil, nil)
         filter = ""
     }
@@ -106,6 +113,7 @@ final class DatabaseUsersModel {
         guard selection != account else { return }
         selection = account
         access = .none
+        databases = nil
         readChoice()
     }
 
@@ -144,14 +152,18 @@ final class DatabaseUsersModel {
         case .accounts:
             guard let account = selectedAccount else {
                 access = .none
+                databases = nil
                 return
             }
             if access.value == nil { access = .running }
+            let ofLogin = LoginDatabasesModel.isLogin(account) ? logins(for: account.name) : nil
+            databases = ofLogin
             reading = Task { [weak self] in
                 let result = await Self.read { try await source.access(account, listing) }
                 guard let self, !Task.isCancelled else { return }
                 self.access = result
                 self.readAt = Date()
+                await ofLogin?.read()
             }
         case .tables:
             guard let table else { return }
@@ -163,6 +175,19 @@ final class DatabaseUsersModel {
                 self.readAt = Date()
             }
         }
+    }
+
+    /// What a sheet about `login` works with, or about one that is still to be
+    /// made. Nil where the engine has no logins apart from its users.
+    func logins(for login: AccountName?) -> LoginDatabasesModel? {
+        guard let listing, let source = source?.logins?(listing) else { return nil }
+        return LoginDatabasesModel(login: login, source: source)
+    }
+
+    /// The sheet that gives `user` another login, nil where it has one.
+    func reconnection(of user: AccountInfo) -> UserReconnectModel? {
+        guard user.kind == .databaseUser(orphaned: true), let listing, let source = source?.logins?(listing) else { return nil }
+        return UserReconnectModel(user: user.name, accounts: listing.accounts, source: source)
     }
 
     private static func read<Value: Sendable>(_ body: () async throws -> Value) async -> Reading<Value> {
