@@ -229,9 +229,11 @@ struct CostlyStatementsTests {
         #expect(listing.statements.map(\.text) == ["SELECT a FROM o WHERE " + listed])
     }
 
-    @Test func aCommentThatMayHoldAValueIsLeftOut() {
-        let text = ListedStatementText.withoutValues("SELECT a /* id = 42 */ FROM o -- of the shop", driver: .sqlserver)
-        #expect(text == "SELECT a FROM o -- of the shop")
+    /// Whatever is in it: a name has neither a digit nor a quote.
+    @Test(arguments: [DriverID.postgres, .sqlserver])
+    func commentsAreLeftOut(driver: DriverID) {
+        let sent = "SELECT a /* for ann, token abcdef */ FROM o -- of the shop\nWHERE b/**/IS NULL -- ann"
+        #expect(ListedStatementText.withoutValues(sent, driver: driver) == "SELECT a FROM o\nWHERE b IS NULL")
     }
 
     @Test(arguments: [

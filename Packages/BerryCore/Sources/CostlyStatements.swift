@@ -323,13 +323,12 @@ enum ListedStatementText {
         return tokens[index - 1].kind == .punctuation(reference)
     }
 
-    /// What stands between two tokens: space and comments. A comment can hold
-    /// values too, such as a statement that was commented out or the number of
-    /// a request, so one with a digit or a quote goes.
+    /// What stands between two tokens, without comments: any word in one can be
+    /// a value, such as the name of a customer.
     private static func gap(_ range: Range<String.Index>, in text: String) -> String {
-        let gap = String(text.unicodeScalars[range])
-        let mayHoldValue = gap.unicodeScalars.contains { isDigit($0) || $0 == "'" || $0 == "\"" }
-        return mayHoldValue ? " " : gap
+        let gap = text.unicodeScalars[range]
+        guard !gap.allSatisfy(\.properties.isWhitespace) else { return String(gap) }
+        return gap.contains("\n") ? "\n" : " "
     }
 
     /// The last token of the value that begins at `index`. Nil where none does.
