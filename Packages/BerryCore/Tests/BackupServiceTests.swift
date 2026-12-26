@@ -56,27 +56,6 @@ struct BackupServiceTests {
         ])
     }
 
-    /// Neither has a plain spelling in SQL. The second database keeps its text
-    /// in UTF-16.
-    @Test func textWithANULAndInfinityComeBack() async throws {
-        let (source, sp) = try await makeSession()
-        defer { try? FileManager.default.removeItem(atPath: sp) }
-        try await exec("CREATE TABLE odd (id INTEGER PRIMARY KEY, name TEXT, size REAL)", on: source)
-        try await exec("INSERT INTO odd VALUES (1, 'é' || char(0) || 'b''c', 9e999), (2, char(0), -9e999)", on: source)
-        #expect(try await exec("SELECT name FROM odd WHERE id = 1", on: source) == [[.text("é\0b'c")]])
-
-        let dump = tempURL()
-        defer { try? FileManager.default.removeItem(at: dump) }
-        try await BackupService.backupSQL(session: source, to: dump)
-        let (target, tp) = try await makeSession()
-        defer { try? FileManager.default.removeItem(atPath: tp) }
-        try await exec("PRAGMA encoding = 'UTF-16'", on: target)
-        let restored = try await SQLScriptRunner.run(dump, on: target, options: .restore(on: target))
-        #expect(restored.isComplete, "restore failures: \(restored)")
-        #expect(try await exec("PRAGMA encoding", on: target) == [[.text("UTF-16le")]])
-        let values = "SELECT id, name, size, typeof(name), typeof(size) FROM odd ORDER BY id"
-        #expect(try await exec(values, on: target) == exec(values, on: source))
-    }
 
     /// The database file is damaged past its first pages, so the backup starts
     /// and then fails while it reads the rows.
@@ -163,6 +142,28 @@ struct BackupServiceTests {
         let text = try String(contentsOf: dump, encoding: .utf8)
         let rows = try #require(text.range(of: "INSERT INTO")), trigger = try #require(text.range(of: "CREATE TRIGGER"))
         #expect(rows.lowerBound < trigger.lowerBound)
+    }
+
+    /// Neither has a plain spelling in SQL. The second database keeps its text
+    /// in UTF-16.
+    @Test func textWithANULAndInfinityComeBack() async throws {
+        let (source, sp) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: sp) }
+        try await exec("CREATE TABLE odd (id INTEGER PRIMARY KEY, name TEXT, size REAL)", on: source)
+        try await exec("INSERT INTO odd VALUES (1, 'é' || char(0) || 'b''c', 9e999), (2, char(0), -9e999)", on: source)
+        #expect(try await exec("SELECT name FROM odd WHERE id = 1", on: source) == [[.text("é\0b'c")]])
+
+        let dump = tempURL()
+        defer { try? FileManager.default.removeItem(at: dump) }
+        try await BackupService.backupSQL(session: source, to: dump)
+        let (target, tp) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: tp) }
+        try await exec("PRAGMA encoding = 'UTF-16'", on: target)
+        let restored = try await SQLScriptRunner.run(dump, on: target, options: .restore(on: target))
+        #expect(restored.isComplete, "restore failures: \(restored)")
+        #expect(try await exec("PRAGMA encoding", on: target) == [[.text("UTF-16le")]])
+        let values = "SELECT id, name, size, typeof(name), typeof(size) FROM odd ORDER BY id"
+        #expect(try await exec(values, on: target) == exec(values, on: source))
     }
 
     /// The statements of a trigger's body are valid on their own, so a

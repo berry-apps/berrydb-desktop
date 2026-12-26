@@ -606,6 +606,26 @@ struct BundleRestoreTests {
         }
     }
 
+    /// The box names the first five, so the sixth does not change its text.
+    @Test func theTickIsForTheChoicesItWasGivenFor() {
+        let names = (1...7).map { "c\($0)" }
+        let entries = names.map { DataSourceBackupService.Entry(name: $0, definition: "{}") }
+        var choices = BundleRestoreChoices(kind: .search, entries: entries, existing: Set(names))
+        #expect(!choices.isReady && !choices.dropsFirst)
+        for name in names.dropLast() { choices.choices[name] = .add }
+        choices.isAgreed = true
+        #expect(choices.isReady)
+        let text = choices.confirmation
+        choices.choices["c6"] = .skip
+        choices.choices["c7"] = .add
+        #expect(choices.confirmation == text && !choices.isReady)
+        choices.isAgreed = true
+        choices.choose(.replace)
+        #expect(!choices.isReady && choices.dropsFirst)
+        let documents = BundleRestoreChoices(kind: .document, entries: entries, existing: Set(names))
+        #expect(!documents.dropsFirst && documents.replaceText != choices.replaceText)
+    }
+
     @Test(arguments: [DataSourceKind.document, .vector, .search])
     func aBundleOfAnEarlierVersionSaysWhatItLacks(kind: DataSourceKind) {
         let old = BundleRestoreChoices(kind: kind, entries: [.init(name: "users")], existing: ["users"])

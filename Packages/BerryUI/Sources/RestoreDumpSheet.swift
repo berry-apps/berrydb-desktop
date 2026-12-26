@@ -132,14 +132,16 @@ public struct RestoreDumpSheet: View {
 
                 if let session, runsScript { scriptToggles(session) }
 
-                if bundle == nil { confirmation(L("I understand this operation will overwrite existing database data")) }
+                if bundle == nil {
+                    confirmation(L("I understand this operation will overwrite existing database data"), isOn: $confirmDanger)
+                }
             }
             .padding(16)
 
             if let bundle = Binding($bundle) {
                 VStack(alignment: .leading, spacing: 10) {
                     BundleRestoreView(bundle: bundle).disabled(isRestoring || isFinished)
-                    if let changes = bundle.wrappedValue.confirmation { confirmation(changes) }
+                    if let changes = bundle.wrappedValue.confirmation { confirmation(changes, isOn: bundle.isAgreed) }
                 }
                 .padding(.horizontal, 16).padding(.bottom, 12)
             }
@@ -198,9 +200,6 @@ public struct RestoreDumpSheet: View {
             // Another file was chosen meanwhile.
             if !Task.isCancelled { lacksTimeZone = isUnnamed }
         }
-        // Agreed to what the box said before. It names only the first
-        // collections, so its text can stay the same.
-        .onChange(of: bundle?.choices) { confirmDanger = false }
     }
 
     private var height: CGFloat {
@@ -208,17 +207,15 @@ public struct RestoreDumpSheet: View {
         return (restoreLog == nil ? 400 : 520) + (lacksTimeZone ? 72 : 0)
     }
 
-    private func confirmation(_ text: String) -> some View {
-        Toggle(text, isOn: $confirmDanger)
+    private func confirmation(_ text: String, isOn: Binding<Bool>) -> some View {
+        Toggle(text, isOn: isOn)
             .disabled(isRestoring)
             .foregroundStyle(.red)
     }
 
     private var canRestore: Bool {
         guard fileURL != nil else { return false }
-        guard dataSourceSession != nil else { return confirmDanger }
-        guard let bundle, bundle.restoresAny else { return false }
-        return confirmDanger || bundle.confirmation == nil
+        return dataSourceSession == nil ? confirmDanger : bundle?.isReady == true
     }
 
     /// The file is a SQL script, which `SQLScriptRunner` reads.
@@ -317,7 +314,6 @@ public struct RestoreDumpSheet: View {
                 let found = try await BundleRestoreChoices(of: url, for: session)
                 guard fileURL == url else { return }
                 bundle = found
-                confirmDanger = false
             } catch {
                 if fileURL == url { statusMessage = error.localizedDescription }
             }
@@ -378,7 +374,10 @@ public struct RestoreDumpSheet: View {
         statusMessage = L("Starting restore…")
 
         let isUndone = session?.undoesAll == true && scriptOptions.wrapInTransaction
-        running.start(.runningRestore(of: url.lastPathComponent, isUndone: isUndone)) { work in
+        let file = url.lastPathComponent
+        let dropsFirst = bundle?.dropsFirst == true
+        let item: UnsavedWork.Item = dropsFirst ? .runningReplace(of: file) : .runningRestore(of: file, isUndone: isUndone)
+        running.start(item) { work in
             do {
                 if let session = session {
                     if state.inspectionResult?.format == .berryBundle {

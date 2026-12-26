@@ -1456,6 +1456,7 @@
 "Backup “%@”: it stops, and no backup is saved" = "Backup “%@”: it stops, and no backup is saved";
 "Restore of “%@”: it stops and is undone" = "Restore of “%@”: it stops and is undone";
 "Restore of “%@”: it stops, and what is already committed stays" = "Restore of “%@”: it stops, and what is already committed stays";
+"Restore of “%@”: it stops, and a collection that was dropped to be replaced stays empty or incomplete" = "Restore of “%@”: it stops, and a collection that was dropped to be replaced stays empty or incomplete";
 "Import of “%@”: it stops and is undone" = "Import of “%@”: it stops and is undone";
 "Import of “%@”: it stops, and what is already committed stays" = "Import of “%@”: it stops, and what is already committed stays";
 "%@ with “%@”: BerryDB cannot stop it, so it may go on by itself" = "%@ with “%@”: BerryDB cannot stop it, so it may go on by itself";
@@ -2304,6 +2305,8 @@
 "Add documents to: %@" = "Add documents to: %@";
 "Replace drops the old collection before the new one is filled. If the restore is cut off then, the old data is gone." = "Replace drops the old collection before the new one is filled. If the restore is cut off then, the old data is gone.";
 "Replace fills a new collection first and then puts it in the place of the old one. If that fails, the old one stays." = "Replace fills a new collection first and then puts it in the place of the old one. If that fails, the old one stays.";
+"Until then the server needs room for both." = "Until then the server needs room for both.";
+"If BerryDB is closed meanwhile, a collection with “-berry-restore-” in its name can stay behind." = "If BerryDB is closed meanwhile, a collection with “-berry-restore-” in its name can stay behind.";
 "A view or a time series is dropped first; if the restore is cut off then, its data is gone." = "A view or a time series is dropped first; if the restore is cut off then, its data is gone.";
 "Every collection is skipped, so there is nothing to restore." = "Every collection is skipped, so there is nothing to restore.";
 "It cannot be replaced. %@" = "It cannot be replaced. %@";

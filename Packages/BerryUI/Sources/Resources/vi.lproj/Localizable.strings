@@ -1456,6 +1456,7 @@
 "Backup “%@”: it stops, and no backup is saved" = "Sao lưu “%@”: sẽ dừng, không có bản sao lưu nào được lưu";
 "Restore of “%@”: it stops and is undone" = "Khôi phục từ “%@”: sẽ dừng và được hoàn tác";
 "Restore of “%@”: it stops, and what is already committed stays" = "Khôi phục từ “%@”: sẽ dừng, phần đã commit vẫn giữ nguyên";
+"Restore of “%@”: it stops, and a collection that was dropped to be replaced stays empty or incomplete" = "Phục hồi “%@”: việc này dừng lại, và collection đã bị xoá để thay thế sẽ trống hoặc thiếu dữ liệu";
 "Import of “%@”: it stops and is undone" = "Nhập “%@”: sẽ dừng và được hoàn tác";
 "Import of “%@”: it stops, and what is already committed stays" = "Nhập “%@”: sẽ dừng, phần đã commit vẫn giữ nguyên";
 "%@ with “%@”: BerryDB cannot stop it, so it may go on by itself" = "%@ với “%@”: BerryDB không dừng được, nên có thể vẫn tự chạy tiếp";
@@ -2304,6 +2305,8 @@
 "Add documents to: %@" = "Thêm tài liệu vào: %@";
 "Replace drops the old collection before the new one is filled. If the restore is cut off then, the old data is gone." = "“Thay thế” xoá collection cũ trước khi ghi dữ liệu vào collection mới. Nếu lượt khôi phục bị ngắt lúc đó, dữ liệu cũ sẽ mất.";
 "Replace fills a new collection first and then puts it in the place of the old one. If that fails, the old one stays." = "“Thay thế” ghi đủ dữ liệu vào collection mới rồi mới đặt vào chỗ collection cũ. Nếu không thành công, collection cũ được giữ nguyên.";
+"Until then the server needs room for both." = "Trong lúc đó, server cần đủ chỗ cho cả hai.";
+"If BerryDB is closed meanwhile, a collection with “-berry-restore-” in its name can stay behind." = "Nếu BerryDB bị đóng giữa chừng, một collection có “-berry-restore-” trong tên có thể còn sót lại.";
 "A view or a time series is dropped first; if the restore is cut off then, its data is gone." = "View và time series bị xoá trước; nếu lượt khôi phục bị ngắt lúc đó, dữ liệu của chúng sẽ mất.";
 "Every collection is skipped, so there is nothing to restore." = "Mọi collection đều bị bỏ qua, nên không có gì để khôi phục.";
 "It cannot be replaced. %@" = "Không thể thay thế. %@";

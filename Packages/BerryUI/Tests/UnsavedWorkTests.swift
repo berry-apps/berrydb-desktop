@@ -996,6 +996,7 @@ struct UnsavedWorkQuestionTests {
         let items: [UnsavedWork.Item] = [
             .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .document(in: "x"),
             .cellText, .openTransaction, .runningBackup(of: "x"), .runningClient("psql", file: "x"), .runningScript(in: "x"),
+            .runningReplace(of: "x"),
         ] + [true, false].flatMap { isUndone -> [UnsavedWork.Item] in
             [.runningRestore(of: "x", isUndone: isUndone), .runningImport(of: "x", isUndone: isUndone)]
         }

@@ -11,7 +11,13 @@ struct BundleRestoreChoices {
     let existing: Set<String>
     /// By name, for every collection: one that appears after the question was
     /// shown is left alone too.
-    var choices: [String: DataSourceBackupService.Existing]
+    var choices: [String: DataSourceBackupService.Existing] {
+        // It was agreed to what the box said before. The box names only the
+        // first collections, so its text can stay the same.
+        didSet { isAgreed = false }
+    }
+    /// The box with what changes is ticked.
+    var isAgreed = false
 
     init(
         kind: DataSourceKind, entries: [DataSourceBackupService.Entry], missing: [DataSourceBackupService.Missing] = [],
@@ -67,7 +73,6 @@ struct BundleRestoreChoices {
         }
         let replaced = names(.replace), added = names(.add)
         let lost = missing.filter { $0.part == .other && replaced.contains($0.name) }.map(\.item.name)
-        let dropsFirst = entries.contains { choices[$0.name] == .replace && DataSourceBackupService.dropsFirst($0, kind: kind) }
         var lines: [String] = []
         if !replaced.isEmpty { lines.append(L("Drop with everything in them: \(list(replaced))")) }
         if !replaced.isEmpty, dropsFirst {
@@ -78,8 +83,15 @@ struct BundleRestoreChoices {
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
+    /// Whether a collection is dropped before the new one is filled.
+    var dropsFirst: Bool {
+        entries.contains { choices[$0.name] == .replace && DataSourceBackupService.dropsFirst($0, kind: kind) }
+    }
+
     /// Whether a restore has anything to do.
     var restoresAny: Bool { entries.contains { !existing.contains($0.name) || choices[$0.name] != .skip } }
+
+    var isReady: Bool { restoresAny && (isAgreed || confirmation == nil) }
 
     /// Why the copies will not be like the originals.
     var note: String? {
@@ -97,13 +109,19 @@ struct BundleRestoreChoices {
     }
 
     var replaceText: String {
+        let leftover = L("If BerryDB is closed meanwhile, a collection with “-berry-restore-” in its name can stay behind.")
         if kind != .document {
             return L("Replace drops the old collection before the new one is filled. If the restore is cut off then, the old data is gone.")
+                + " " + leftover
         }
-        let text = L("Replace fills a new collection first and then puts it in the place of the old one. If that fails, the old one stays.")
-        let dropsFirst = entries.contains { existing.contains($0.name) && DataSourceBackupService.dropsFirst($0, kind: kind) }
-        guard dropsFirst else { return text }
-        return text + " " + L("A view or a time series is dropped first; if the restore is cut off then, its data is gone.")
+        var lines = [
+            L("Replace fills a new collection first and then puts it in the place of the old one. If that fails, the old one stays."),
+            L("Until then the server needs room for both."),
+        ]
+        if entries.contains(where: { existing.contains($0.name) && DataSourceBackupService.dropsFirst($0, kind: kind) }) {
+            lines.append(L("A view or a time series is dropped first; if the restore is cut off then, its data is gone."))
+        }
+        return (lines + [leftover]).joined(separator: " ")
     }
 }
 
