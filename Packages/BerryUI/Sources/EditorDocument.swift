@@ -101,6 +101,9 @@ public final class EditorDocument: Identifiable {
         mark.message = String(failure.message.prefix(1_000))
         return mark
     }
+    /// Whether the last run started a statement that can have changed the
+    /// list of tables.
+    @ObservationIgnored private(set) var mayHaveChangedSchema = false
     let parameters = EditorParameters()
     /// The statement Run takes at the caret, for the mark beside it.
     var statementAtCaret: NSRange?
@@ -485,6 +488,7 @@ public final class EditorDocument: Identifiable {
         for result in results { result.buffer.cancel() }
         results = []
         (startedCount, notRunCount) = (0, 0)
+        mayHaveChangedSchema = false
         failurePlace = nil
         failedText = nil
         mark = nil
@@ -559,6 +563,7 @@ public final class EditorDocument: Identifiable {
                         rounds[source.range.location] = (index: self.results.count, history: history)
                     }
                     self.results.append(result)
+                    if Self.changesSchema(statement) { self.mayHaveChangedSchema = true }
                 }
                 self.startedCount += 1
                 let run = StatementRun()
@@ -585,6 +590,11 @@ public final class EditorDocument: Identifiable {
             self.isRunning = false
             onCompleted?()
         }
+    }
+
+    private static func changesSchema(_ sql: String) -> Bool {
+        let upper = sql.uppercased()
+        return ["CREATE ", "DROP ", "ALTER ", "TRUNCATE ", "RENAME "].contains { upper.contains($0) }
     }
 
     /// Stops the run for the user, who then sees how its statement ended.

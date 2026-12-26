@@ -145,6 +145,19 @@ struct EditorParameterTests {
         #expect(parameters.inputs[":a"]?.text == "y")
     }
 
+    /// The list of tables is read again after a run that changed it.
+    @Test func aRunWithValuesCanChangeTheSchema() async throws {
+        try await withSession { session in
+            let document = EditorDocument(title: "Query", text: "SELECT :a")
+            document.parameters.inputs[":a"] = ParameterInput(text: "x")
+            try await run(document, on: session)
+            #expect(!document.mayHaveChangedSchema)
+            document.text = "CREATE TABLE made (a TEXT); INSERT INTO made VALUES (:a)"
+            try await run(document, on: session)
+            #expect(document.mayHaveChangedSchema)
+        }
+    }
+
     @Test func theConfirmationShowsTheValues() async throws {
         try await withSession(isProduction: true) { session in
             let document = EditorDocument(title: "Query", text: "DELETE FROM people WHERE name = :name OR id = :id OR id = :id")

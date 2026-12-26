@@ -813,16 +813,10 @@ struct EditorTabView: View {
         // actually waiting on. Running now always wins.
         warmTask?.cancel()
         let handleCompletion = {
-            // The text can have changed since the run into one that cannot
-            // be cut.
-            let statements = (try? document.statements(for: mode, driver: session.config.driver)) ?? []
-            let hasDDL = statements.contains { sql in
-                let upper = sql.uppercased()
-                return upper.contains("CREATE ") || upper.contains("DROP ") || upper.contains("ALTER ") || upper.contains("TRUNCATE ") || upper.contains("RENAME ")
-            }
-            if hasDDL {
+            let isElsewhere = document.results.contains { $0.buffer.stats?.database != listedDatabase }
+            if document.mayHaveChangedSchema {
                 onRefreshSchema?()
-            } else if document.results.contains(where: { $0.buffer.stats?.database != listedDatabase }) {
+            } else if isElsewhere {
                 onDatabaseMayHaveChanged?()
             }
         }
