@@ -187,7 +187,8 @@ public enum StatementParameters {
         }
         let name = tokens[first..<comparison].map { $0.text(in: text) }.joined()
         let parts = tokens[comparison..<place].map { $0.text(in: text).uppercased() }
-        return name + " " + parts.joined(separator: tokens[comparison].kind == .word ? " " : "")
+        let separator = tokens[comparison].kind == .word ? " " : ""
+        return name + " " + parts.joined(separator: separator)
     }
 
     private static func isOperand(_ token: SQLToken) -> Bool {

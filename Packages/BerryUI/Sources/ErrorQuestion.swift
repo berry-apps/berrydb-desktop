@@ -349,7 +349,7 @@ extension EditorDocument: FailedQueryTab {
             let range = NSRange(location: end - length, length: length)
             if whole.substring(with: range) == query.statement { return range }
         }
-        let same = (try? StatementSplitter.split(text, driver: driver).filter { $0.sql == query.statement }) ?? []
+        let same = (try? StatementSplitter.split(text, driver: driver, listsRounds: false).filter { $0.sql == query.statement }) ?? []
         return same.count == 1 ? same[0].range : nil
     }
 
