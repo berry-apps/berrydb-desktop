@@ -201,7 +201,10 @@ struct CostlyStatementsPostgresTests {
 
     @Test(arguments: without)
     func aServerWithoutTheLibraryIsNamed(server: TestServer) async throws {
-        try await StatementScene.run(server, .postgres) { #expect(try await $0.missing().state == .notLoaded) }
+        try await StatementScene.run(server, .postgres) { scene in
+            let missing = try await scene.missing()
+            #expect(missing.state == .notLoaded)
+        }
     }
 
     @Test(arguments: recording)
