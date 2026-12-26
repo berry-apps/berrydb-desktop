@@ -384,14 +384,53 @@ struct OnlineSchemaChangeTests {
         #expect(slow.statementsWithoutProbe.contains { $0.contains("VALIDATE CONSTRAINT") })
     }
 
+    /// What the server says of a constraint that has all its rows checked or
+    /// not.
+    private func constraint(isChecked: Bool) -> RecordedConnection.Reply {
+        .rows("pg_constraint", columns: ["convalidated"], rows: [[.bool(isChecked)]])
+    }
+
     /// The row was written after the look.
     @Test func aConstraintThatARowBreaksStaysUnchecked() async throws {
-        let connection = postgres([.fails("VALIDATE CONSTRAINT")])
+        let connection = postgres([.fails("VALIDATE CONSTRAINT"), constraint(isChecked: false)])
         let added = alteration(.postgres) { design in
             design.foreignKeys = [ForeignKeyDesign(column: "id", referencedTable: "ages", referencedColumn: "id")]
         }
         let error = try await #require(throws: UnfinishedChangeError.self) { try await apply(added, on: connection) }
         #expect(error.remains == .uncheckedConstraint("users_id_fkey") && error.removal == #"ALTER TABLE "users" DROP CONSTRAINT "users_id_fkey""#)
         #expect((error.cause as? PartialApplyError)?.applied.count == 1)
+        let look = try #require(connection.statementsWithoutProbe.first { $0.contains("pg_constraint") })
+        #expect(look.contains(#"to_regclass('"users"')"#) && look.contains("conname = 'users_id_fkey'"))
+
+        // Lost with the connection, the answer is not taken for a no.
+        let gone = DriverError.connectionLost("gone")
+        let lost = postgres([.fails("VALIDATE CONSTRAINT", with: gone), .fails("pg_constraint", with: gone)])
+        let unknown = try await #require(throws: UnfinishedChangeError.self) { try await apply(added, on: lost) }
+        #expect(unknown.remains == .possibleConstraint("users_id_fkey") && unknown.removal == error.removal)
+    }
+
+    /// The answer was lost when the rows were checked already, so nothing is offered
+    /// for removal.
+    @Test func aCheckedConstraintIsNotCalledUnchecked() async throws {
+        let connection = postgres([.fails("VALIDATE CONSTRAINT", with: DriverError.connectionLost("gone")), constraint(isChecked: true)])
+        let added = alteration(.postgres) { design in
+            design.foreignKeys = [ForeignKeyDesign(column: "id", referencedTable: "ages", referencedColumn: "id")]
+        }
+        let error = try await #require(throws: PartialApplyError.self) { try await apply(added, on: connection) }
+        #expect(error.applied.count == 1)
+    }
+
+    /// The step before the limit has succeeded, so what is said of the
+    /// failure is not about it.
+    @Test func aLimitThatFailsIsNotTheFaultOfTheStepBefore() async throws {
+        let left = RecordedConnection.Reply.rows("pg_index", columns: ["?column?"], rows: [[.int(1)]])
+        let connection = postgres([.fails("SET lock_timeout = '5s'"), left])
+        let change = alteration(.postgres) { design in
+            design.columns.append(ColumnDesign(name: "age", type: "integer"))
+            design.indexes = []
+        }
+        let error = try await #require(throws: PartialApplyError.self) { try await apply(change, on: connection) }
+        #expect(error.applied.count == 1 && error.failedStatement.contains("ADD COLUMN"))
+        #expect(!connection.statementsWithoutProbe.contains { $0.contains("pg_index") || $0.contains("ADD COLUMN") })
     }
 }

@@ -346,6 +346,9 @@ public struct UnfinishedChangeError: LocalizedError, Sendable {
         case possibleIndex(String)
         /// No query uses it, and every write still has to update it.
         case invalidIndex(String)
+        /// The connection was lost, so nobody could look whether the
+        /// constraint is there and unchecked.
+        case possibleConstraint(String)
         /// It holds for new rows, and the old ones were not all checked.
         case uncheckedConstraint(String)
     }
@@ -366,6 +369,8 @@ public struct UnfinishedChangeError: LocalizedError, Sendable {
         case .possibleIndex(let name):
             "The index \"\(name)\" may be left behind incomplete. \(removal) removes it. \(cause.localizedDescription)"
         case .invalidIndex(let name): "The index \"\(name)\" is incomplete. \(removal) removes it. \(cause.localizedDescription)"
+        case .possibleConstraint(let name):
+            "The constraint \"\(name)\" may be left behind unchecked. \(removal) removes it. \(cause.localizedDescription)"
         case .uncheckedConstraint(let name):
             "The constraint \"\(name)\" was not checked against all rows. \(removal) removes it. \(cause.localizedDescription)"
         }

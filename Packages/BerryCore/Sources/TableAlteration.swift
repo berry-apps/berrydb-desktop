@@ -170,6 +170,9 @@ public struct TableAlteration: Sendable {
             }
             let beforeEach: @Sendable (Int) async throws -> Void = { step in
                 let place = places[step]
+                // While the limit is set, the step before has ended and this
+                // one was not sent, so a failure leaves nothing to explain.
+                begun.withLock { $0 = nil }
                 if place > 0, planned[place - 1].online?.isSetting == true {
                     _ = try await rows(planned[place - 1].sql, on: session)
                     try Task.checkCancellation()
@@ -240,7 +243,16 @@ public struct TableAlteration: Sendable {
             return found.isEmpty ? cause : UnfinishedChangeError(remains: .invalidIndex(index.name), removal: removal, cause: cause)
         case .validation(let name):
             guard let table = step.changes.first?.table else { return cause }
-            let removal = "ALTER TABLE \(dialect.qualifiedName(of: table)) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
+            let tableName = dialect.qualifiedName(of: table)
+            let removal = "ALTER TABLE \(tableName) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
+            // The answer can be lost, or a stop can come, after the check of
+            // the rows has succeeded.
+            let sql = "SELECT convalidated FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass(\(dialect.stringLiteral(tableName))) "
+                + "AND conname = \(dialect.stringLiteral(name))"
+            guard let found = await Task(operation: { try? await rows(sql, on: session) }).value else {
+                return UnfinishedChangeError(remains: .possibleConstraint(name), removal: removal, cause: cause)
+            }
+            guard found.first?.first == .bool(false) else { return cause }
             return UnfinishedChangeError(remains: .uncheckedConstraint(name), removal: removal, cause: cause)
         case .lockLimit, .noLockLimit, .unvalidated, .onlineOrRefused, nil:
             return cause

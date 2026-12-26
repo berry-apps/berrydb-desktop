@@ -50,6 +50,8 @@ func writeFailureMessage(
             String(localized: "The connection was lost, so whether the index \"\(name)\" was left on the table incomplete is not known. If it was, this statement removes it:", bundle: bundle)
         case .invalidIndex(let name):
             String(localized: "The index \"\(name)\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:", bundle: bundle)
+        case .possibleConstraint(let name):
+            String(localized: "The connection was lost, so whether the constraint \"\(name)\" was left on the table without a check of all rows is not known. If it was, this statement removes it:", bundle: bundle)
         case .uncheckedConstraint(let name):
             String(localized: "The constraint \"\(name)\" was added but not checked against all rows. It holds for new and changed rows. This statement removes it:", bundle: bundle)
         }

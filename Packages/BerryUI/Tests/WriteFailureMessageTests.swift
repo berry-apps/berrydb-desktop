@@ -65,7 +65,7 @@ struct WriteFailureMessageTests {
         #expect(message.hasPrefix("Something that was to be replaced is gone") && message.contains("Restore what was removed"))
     }
 
-    @Test(arguments: [UnfinishedChangeError.Remains.invalidIndex("i"), .possibleIndex("i"), .uncheckedConstraint("c")])
+    @Test(arguments: [UnfinishedChangeError.Remains.invalidIndex("i"), .possibleIndex("i"), .uncheckedConstraint("c"), .possibleConstraint("c")])
     func namesWhatAFailedStepLeft(remains: UnfinishedChangeError.Remains) throws {
         let removal = "DROP INDEX CONCURRENTLY i"
         let error = UnfinishedChangeError(remains: remains, removal: removal, cause: refused)
