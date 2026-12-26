@@ -136,11 +136,7 @@ private struct PlannedTableRow: View {
             }
             ForEach(table.errors, id: \.self) { problem(designErrorMessage($0)) }
             ForEach(table.blocked) { edit in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    problem(blockedEditMessage(edit))
-                    Spacer(minLength: 4)
-                    Button(L("Undo This Edit")) { edits.change { $0 = $0.taking(back: edit, of: table.id, from: $1) } }
-                }
+                BlockedEditRow(message: blockedEditMessage(edit)) { edits.change { $0 = $0.taking(back: edit, of: table.id, from: $1) } }
             }
             confirmations
         }

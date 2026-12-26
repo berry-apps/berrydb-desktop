@@ -18,7 +18,8 @@ extension DiagramScene {
         static let distanceOnLine: CGFloat = 27
 
         let mark: DiagramMark
-        /// Its middle: in the margin of a card, or on a line.
+        /// Its middle: on the edge of a card for the table, in the margin
+        /// for a column, or on a line.
         let place: CGPoint
         /// The corner of the card, where it is when only names are drawn. A
         /// line has none then.
@@ -38,7 +39,8 @@ extension DiagramScene {
         }
         for card in cards {
             guard let table = tables[card.id], let mark = table.mark else { continue }
-            let place = CGPoint(x: card.frame.minX + CGFloat(CardShape.margin) / 2, y: card.name.middle)
+            // No line ends beside the name, which begins where the margin does.
+            let place = CGPoint(x: card.frame.minX, y: card.name.middle)
             badges.append(Badge(mark: mark, place: place, corner: card.frame.origin))
             for row in card.rows.indices {
                 let name = card.rows[row].name.string

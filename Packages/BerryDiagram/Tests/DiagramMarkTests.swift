@@ -59,10 +59,9 @@ struct DiagramMarkTests {
         let row = try #require(card.rows.first { $0.name.string == "customer_id" })
         #expect(scene.badges.map(\.mark) == [.changed, .removed])
         #expect(scene.badges.map(\.place.y) == [card.name.middle, row.name.middle])
-        // In the margin, so that it hides neither the name nor the symbol.
-        for badge in scene.badges {
-            #expect(badge.place.x > card.frame.minX && badge.place.x < card.frame.minX + CGFloat(CardShape.margin))
-        }
+        // Neither hides a name or a symbol: one is on the edge, one in the margin.
+        #expect(scene.badges[0].place.x == card.frame.minX)
+        #expect(scene.badges[1].place.x == card.frame.minX + CGFloat(CardShape.margin) / 2)
         #expect(scene.badges.map { $0.corner == nil } == [false, true])
     }
 
