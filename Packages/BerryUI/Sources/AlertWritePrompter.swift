@@ -228,6 +228,7 @@ public struct AlertWritePrompter: WritePrompter {
         case .schemaDrop(.drop): "DROP"
         case .schemaDrop(.truncate): "TRUNCATE"
         case .schemaDrop(.database): String(localized: "database emptied", bundle: berryModuleBundle)
+        case .schemaDrop(.server): String(localized: "all databases emptied", bundle: berryModuleBundle)
         case .schemaDrop(.records): String(localized: "server record cleared", bundle: berryModuleBundle)
         case .privilege: String(localized: "privilege change", bundle: berryModuleBundle)
         case .accountDrop: String(localized: "account drop", bundle: berryModuleBundle)
@@ -265,7 +266,9 @@ public struct AlertWritePrompter: WritePrompter {
         case .dropAccount:
             String(localized: "This drops a database account.", bundle: berryModuleBundle)
         case .emptyDatabase:
-            String(localized: "This removes every key of a database, or replaces all data of the server.", bundle: berryModuleBundle)
+            String(localized: "This removes every key of the database.", bundle: berryModuleBundle)
+        case .emptyServer:
+            String(localized: "This removes or replaces every key of ALL databases of the server, whichever one is chosen.", bundle: berryModuleBundle)
         case .clearRecords:
             String(localized: "This clears a record that the server keeps, for everyone who looks at it.", bundle: berryModuleBundle)
         case .unrecognizedOnProduction:

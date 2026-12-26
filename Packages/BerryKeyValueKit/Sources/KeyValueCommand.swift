@@ -24,7 +24,7 @@ public struct KeyValueCommand: Sendable, Equatable {
 
     private var effect: WriteEffect {
         let words = words
-        if words.starts(with: ["DEBUG", "FLUSHALL"]) { return .schemaDrop(.database) }
+        if words.starts(with: ["DEBUG", "FLUSHALL"]) { return .schemaDrop(.server) }
         guard let info else { return .unknown }
         switch info.name {
         case "GEORADIUS", "GEORADIUSBYMEMBER":
@@ -46,6 +46,7 @@ public struct KeyValueCommand: Sendable, Equatable {
         case .remove: return .dataWrite(.delete, hasTopLevelWhere: true)
         case .dropKeys, .dropKey, .dropCode: return .schemaDrop(.drop)
         case .emptyDatabase: return .schemaDrop(.database)
+        case .emptyServer: return .schemaDrop(.server)
         case .clearRecords: return .schemaDrop(.records)
         case .server: return .serverSideEffect
         case .endSession: return .sessionControl

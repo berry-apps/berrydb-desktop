@@ -3068,11 +3068,14 @@
 "AUTH had signed in as %@. The new connection is signed in as the settings of the connection say." = "AUTH đã đăng nhập bằng %@. Kết nối mới đăng nhập theo cài đặt của kết nối.";
 
 /* Confirmations of the console */
-"This removes every key of a database, or replaces all data of the server." = "Lệnh này xóa mọi key của một cơ sở dữ liệu, hoặc thay toàn bộ dữ liệu của máy chủ.";
+"This removes every key of the database." = "Lệnh này xóa mọi key của cơ sở dữ liệu.";
+"This removes or replaces every key of ALL databases of the server, whichever one is chosen." = "Lệnh này xóa hoặc thay mọi key của TẤT CẢ cơ sở dữ liệu trên máy chủ, dù đang chọn cơ sở dữ liệu nào.";
 "This clears a record that the server keeps, for everyone who looks at it." = "Lệnh này xóa một nhật ký do máy chủ lưu, với mọi người xem nhật ký đó.";
 "database emptied" = "xóa sạch cơ sở dữ liệu";
+"all databases emptied" = "xóa sạch mọi cơ sở dữ liệu";
 "server record cleared" = "xóa nhật ký máy chủ";
 "Removes every key of a database" = "Xóa mọi key của một cơ sở dữ liệu";
+"Removes every key of all databases" = "Xóa mọi key của tất cả cơ sở dữ liệu";
 "Clears a record of the server" = "Xóa một nhật ký của máy chủ";
 
 /* The state of a key-value server */

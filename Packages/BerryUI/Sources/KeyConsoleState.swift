@@ -155,7 +155,8 @@ struct KeyConsoleState: Equatable {
 }
 
 /// A command together with where it is to run. The question before it names
-/// that, and an approval holds only there.
+/// that, and an approval holds only there. One that reaches all databases of
+/// the server is shown without a database, which would say the opposite.
 struct KeyCommandStep {
     let command: KeyValueCommand
     /// Nil for a command that does the same wherever it runs.
@@ -166,7 +167,7 @@ struct KeyCommandStep {
 
     var operation: ClassifiedOperation {
         let operation = command.operation
-        guard let prompt else { return operation }
+        guard let prompt, operation.effect != .schemaDrop(.server) else { return operation }
         return ClassifiedOperation(effect: operation.effect, display: "\(prompt) \(operation.display)", typedName: operation.typedName)
     }
 

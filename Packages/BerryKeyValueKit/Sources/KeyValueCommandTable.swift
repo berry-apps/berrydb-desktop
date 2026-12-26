@@ -18,6 +18,8 @@ public struct KeyValueCommandInfo: Sendable {
         /// Deletes stored code.
         case dropCode = "L"
         case emptyDatabase = "F"
+        /// Removes or replaces the keys of all databases, whichever is chosen.
+        case emptyServer = "W"
         case clearRecords = "C"
         case server = "S"
         case endSession = "E"
@@ -258,7 +260,7 @@ public struct KeyValueCommandInfo: Sendable {
     U MIGRATE | host port key | "" database timeout [COPY] [REPLACE] [AUTH password | AUTH2 user password] [KEYS key …]
     U SWAPDB | database1 database2
     F FLUSHDB | [ASYNC | SYNC]
-    F FLUSHALL | [ASYNC | SYNC]
+    W FLUSHALL | [ASYNC | SYNC]
     J EVAL | script count [key …] [argument …]
     J EVALSHA | sha1 count [key …] [argument …]
     J FCALL | function count [key …] [argument …]
@@ -362,7 +364,7 @@ public struct KeyValueCommandInfo: Sendable {
     R CLUSTER KEYSLOT | key
     R CLUSTER COUNTKEYSINSLOT | slot
     R CLUSTER GETKEYSINSLOT | slot count
-    F CLUSTER RESET | [HARD | SOFT]
+    W CLUSTER RESET | [HARD | SOFT]
     R MODULE LIST
     S MODULE LOAD | path [argument …]
     S MODULE UNLOAD | name
@@ -376,8 +378,8 @@ public struct KeyValueCommandInfo: Sendable {
     S SAVE
     S BGSAVE | [SCHEDULE]
     S BGREWRITEAOF
-    F REPLICAOF | host port | NO ONE
-    F SLAVEOF | host port | NO ONE
+    W REPLICAOF | host port | NO ONE
+    W SLAVEOF | host port | NO ONE
     E FAILOVER | [TO host port [FORCE]] [ABORT] [TIMEOUT milliseconds]
     E SHUTDOWN | [NOSAVE | SAVE] [NOW] [FORCE] [ABORT]
     N SUBSCRIBE | channel [channel …]

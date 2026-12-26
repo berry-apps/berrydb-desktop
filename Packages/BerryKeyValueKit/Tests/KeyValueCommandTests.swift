@@ -65,8 +65,9 @@ struct KeyValueCommandTests {
         ("DEL k", .schemaDrop(.drop)),
         ("EXPIRE k 1", .schemaDrop(.drop)),
         ("FLUSHDB", .schemaDrop(.database)),
-        ("flushall async", .schemaDrop(.database)),
-        ("REPLICAOF host 1", .schemaDrop(.database)),
+        ("flushall async", .schemaDrop(.server)),
+        ("REPLICAOF host 1", .schemaDrop(.server)),
+        ("CLUSTER RESET", .schemaDrop(.server)),
         ("REPLICAOF no one", .serverSideEffect),
         ("SLOWLOG RESET", .schemaDrop(.records)),
         ("ACL LOG", .read),
@@ -90,7 +91,7 @@ struct KeyValueCommandTests {
         ("CLIENT", .unknown),
         ("CONFIG FROB", .unknown),
         ("DEBUG SLEEP 1", .unknown),
-        ("debug flushall", .schemaDrop(.database)),
+        ("debug flushall", .schemaDrop(.server)),
         ("\"\"", .unknown),
     ])
     func whatACommandDoes(_ line: String, _ effect: WriteEffect) throws {

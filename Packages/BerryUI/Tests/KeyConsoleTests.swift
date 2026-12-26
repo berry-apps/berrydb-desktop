@@ -164,8 +164,12 @@ struct KeyConsoleTests {
     @Test(arguments: [true, false])
     func emptyingADatabaseIsTypedEverywhere(_ isProduction: Bool) async {
         let wrong = GateTestPrompter(.type("other"))
-        await run("FLUSHALL", in: makeConsole(isProduction: isProduction, wrong))
-        #expect(wrong.levels == [.typedConfirm(objectName: GateTestSessions.connectionName, reason: .emptyDatabase)])
+        let console = makeConsole(isProduction: isProduction, wrong)
+        for line in ["FLUSHDB", "FLUSHALL"] { await run(line, in: console) }
+        let name = GateTestSessions.connectionName
+        #expect(wrong.levels == [.typedConfirm(objectName: name, reason: .emptyDatabase), .typedConfirm(objectName: name, reason: .emptyServer)])
+        // "DB 0> FLUSHALL" would read as if it emptied that one alone.
+        #expect(wrong.prompts.flatMap(\.operations).map(\.display) == ["DB 0> FLUSHDB", "FLUSHALL"])
         #expect(server.sent.isEmpty)
         await run("FLUSHDB", in: makeConsole(isProduction: isProduction, GateTestPrompter(.approve)))
         #expect(server.sent == ["FLUSHDB"])
