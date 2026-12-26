@@ -224,6 +224,34 @@ struct AccessChangeModelTests {
         #expect(!open.contains(L("It can still change rows, because this stays:")))
     }
 
+    /// What the sheet says on MySQL about an account that has `grants`.
+    private func textsOnMySQL(_ grants: [String: [String]], _ preset: AccessPreset, reader: String = "root") -> [String] {
+        let scope = AccessScope(reader: AccountName(reader, host: "%"), product: .mysql(matchesWildcards: true))
+        let place = AccessObject(.database, database: "my_shop"), account = AccountInfo(AccountName("app", host: "%"))
+        let words = ["SELECT", "SHOW VIEW", "INSERT", "UPDATE", "DELETE"]
+        let facts = AccessChangeFacts(places: [place], passable: [AccessGrant(scope.reader, words, on: place, isGrantable: true)])
+        let held = grants.sorted { $0.key < $1.key }.map { pattern, words in
+            AccessGrant(account.name, words, on: AccessObject(.database, database: pattern))
+        }
+        let basis = AccessChangeBasis(accounts: [account], memberships: [], grants: held, active: [account.name], facts: facts)
+        let planner = AccessChangePlanner(account: account, scope: scope, basis: basis, dialect: MySQLDialect())
+        let change = planner.change(preset, in: place)
+        return AccessChangeText.effects(change, scope: scope, concernsReader: planner.concernsReader).map(\.text)
+    }
+
+    /// Access that the change itself opens is not listed as access that
+    /// stays, and the end is not called an end of all access.
+    @Test func aWiderGrantThatComesIntoUseIsNamed() {
+        let opened = L("This database loses its own grant. The server then uses the one on “\("my%")” here, so the account can do what that one allows: \("SELECT, INSERT")")
+        let stays = L("It keeps access, because this stays:"), gone = L("Afterwards nothing gives it access to these rows.")
+        let both = textsOnMySQL([#"my\_shop"#: ["SELECT"], "my%": ["SELECT", "INSERT"]], .noAccess)
+        #expect(both.contains(opened) && !both.contains(stays) && !both.contains(gone))
+        let narrow = textsOnMySQL([#"my\_shop"#: ["SELECT"]], .noAccess)
+        #expect(narrow.contains(gone) && !narrow.contains(opened))
+        let wide = textsOnMySQL(["my%": ["SELECT", "INSERT"]], .noAccess)
+        #expect(wide.contains(stays) && !wide.contains(opened))
+    }
+
     @Test func theMissingPrivilegeIsNamed() async throws {
         let model = await prepared(Record(), Self.planner(isGrantable: false))
         model.choose(Self.schema("sales"))

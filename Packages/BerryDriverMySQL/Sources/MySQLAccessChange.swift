@@ -82,9 +82,20 @@ extension MySQLDialect: AccessChanging {
         // The texts of grants that name this database alone. A wider pattern
         // is about other databases too and stays.
         let named = own.filter { $0.object.level == .database && Self.names($0.object.database ?? "", database, scope: scope) }
+        let granted = named.filter { $0.kind == .granted }
+        let wider = own.filter { grant in
+            guard grant.kind == .granted, grant.object.level == .database else { return false }
+            let pattern = grant.object.database ?? ""
+            return !Self.names(pattern, database, scope: scope) && scope.covers(pattern, database: database)
+        }
 
         takeBack(request, own: own, named: named, basis: basis, scope: scope, into: &proposal)
-        guard request.preset != .noAccess else { return proposal }
+        guard request.preset != .noAccess else {
+            // The first matching row alone counts, so what a wider pattern
+            // gives was out of use here until now (see `carry`).
+            if proposal.missing.isEmpty, !granted.isEmpty { proposal.uncovered = wider }
+            return proposal
+        }
         let words = request.preset == .readOnly ? Self.reading : Self.writing
         let lacking = words.filter { !Self.canPass($0, on: request.place, basis) }
         guard lacking.isEmpty else {
@@ -101,15 +112,8 @@ extension MySQLDialect: AccessChanging {
             part.privileges = grant.privileges.filter(words.contains)
             return part.privileges.isEmpty ? nil : part
         }
-        let granted = named.filter { $0.kind == .granted }
         // Without a grant for this database one on a pattern counts here.
-        var patterns: [AccessGrant] = []
-        if granted.isEmpty {
-            patterns = own.filter { grant in
-                guard grant.kind == .granted, grant.object.level == .database else { return false }
-                return scope.covers(grant.object.database ?? "", database: database)
-            }
-        }
+        let patterns = granted.isEmpty ? wider : []
         let held = Set((granted + patterns).flatMap(\.privileges))
         var isGiven = held.isSuperset(of: words)
         if !patterns.isEmpty {
@@ -129,8 +133,10 @@ extension MySQLDialect: AccessChanging {
     /// What `patterns` give and the preset leaves, to be given again with the
     /// new grant. MySQL uses the first row that matches a database, the most
     /// specific one, and not the wider ones behind it
-    /// (https://dev.mysql.com/doc/refman/8.4/en/request-access.html), so a
-    /// grant for the one database would end what a pattern gives in it. With
+    /// (https://dev.mysql.com/doc/refman/8.4/en/request-access.html), and so
+    /// does MariaDB (`acl_get` in
+    /// https://github.com/MariaDB/server/blob/11.4/sql/sql_acl.cc). A grant
+    /// for the one database would end what a pattern gives in it. With
     /// several patterns only what all of them give is sure to hold now.
     /// What cannot be carried over is named in `proposal`.
     private func carry(

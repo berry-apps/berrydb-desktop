@@ -1504,6 +1504,7 @@
 "Lifts the denial of %@ on %@" = "Lifts the denial of %@ on %@";
 "Rights that it gave to others with GRANT OPTION are taken from them too." = "Rights that it gave to others with GRANT OPTION are taken from them too.";
 "This database gets a grant of its own. The server may then ignore the one on “%@” here, and these stop working: %@" = "This database gets a grant of its own. The server may then ignore the one on “%@” here, and these stop working: %@";
+"This database loses its own grant. The server then uses the one on “%@” here, so the account can do what that one allows: %@" = "This database loses its own grant. The server then uses the one on “%@” here, so the account can do what that one allows: %@";
 "%lld tables or sequences of “%@” stay as they are, because you have no right to grant on them." = "%lld tables or sequences of “%@” stay as they are, because you have no right to grant on them.";
 "Afterwards it can read and not change rows." = "Afterwards it can read and not change rows.";
 "It can still change rows, because this stays:" = "It can still change rows, because this stays:";

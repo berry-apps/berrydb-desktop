@@ -95,8 +95,16 @@ public struct AccessChange: Sendable {
     }
 
     /// The ways to more than is wanted that are there afterwards, and those
-    /// of them that a statement names and may take away after all.
+    /// of them that a statement names and may take away after all. Without
+    /// the grants that come into use only by the change.
     public var staying: (certain: [PlaceAccess.Source], doubtful: [PlaceAccess.Source]) {
+        let apart = Set(proposal.uncovered.map(GrantKey.init))
+        let (certain, doubtful) = remaining
+        return (certain.filter { !apart.contains(GrantKey($0.entry.grant)) }, doubtful)
+    }
+
+    /// Every way to more than is wanted that the catalog lists afterwards.
+    private var remaining: (certain: [PlaceAccess.Source], doubtful: [PlaceAccess.Source]) {
         let named = Set(proposal.doubtful.map(GrantKey.init))
         let all = after.sources(beyond: wanted)
         return (
@@ -105,7 +113,7 @@ public struct AccessChange: Sendable {
     }
 
     /// What `actual`, the access the server has once the change was made,
-    /// gives beyond what was said to stay, and what of the wanted access it
+    /// gives beyond what was said to be there, and what of the wanted access it
     /// does not give although nothing was said. Nil when it is as forecast.
     /// Compared by what can be done with each grant: the server can list the
     /// same grant in other words.
@@ -115,7 +123,7 @@ public struct AccessChange: Sendable {
             let object: AccessObject
         }
         var expected: [Way: Set<AccessVerb>] = [:]
-        for source in staying.certain {
+        for source in remaining.certain {
             let grant = source.entry.grant
             expected[Way(holder: grant.holder, object: grant.object), default: []].formUnion(source.verbs)
         }

@@ -173,6 +173,9 @@ public struct AccessProposal: Sendable {
     /// Privileges on a wider pattern of databases that the new grant for the
     /// one database may put out of use there: MySQL and MariaDB.
     public var replaced: [AccessGrant] = []
+    /// Grants on a wider pattern of databases that come into use in the one
+    /// database when it loses its own: MySQL and MariaDB.
+    public var uncovered: [AccessGrant] = []
     /// The objects the reader has no right to grant on, by their owner. The
     /// statements leave them out.
     public var leftOut: [AccountName: Int] = [:]

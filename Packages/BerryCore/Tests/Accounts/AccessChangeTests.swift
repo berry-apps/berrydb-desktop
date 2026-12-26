@@ -409,6 +409,30 @@ struct AccessChangeTests {
         let change = planner.change(.noAccess, in: place)
         #expect(change.statements.isEmpty)
         #expect(change.after.sources.map(\.entry.grant.object) == [Self.on("my%"), .server])
+        #expect(change.proposal.uncovered.isEmpty)
+        #expect(change.staying.certain.map(\.entry.grant.object) == [Self.on("my%"), .server])
+    }
+
+    /// The server used the grant for the database alone. Without it the wider
+    /// one is in use there, which is new and not something that stays.
+    @Test func mysqlNamesTheWiderGrantThatComesIntoUse() {
+        let place = Self.on("my_shop"), ann = Self.ann.name
+        let narrow = AccessGrant(ann, ["SELECT"], on: Self.on(#"my\_shop"#))
+        let wide = AccessGrant(ann, ["SELECT", "INSERT", "UPDATE", "DELETE", "DROP"], on: Self.on("my%"))
+        let elsewhere = AccessGrant(ann, ["DROP"], on: Self.on("other%"))
+        for product in [AccessScope.Product.mysql(matchesWildcards: true), .mariadb] {
+            let change = Self.mysql([narrow, wide, elsewhere], product: product).change(.noAccess, in: place)
+            #expect(change.statements == [#"REVOKE SELECT ON `my\_shop`.* FROM \#(Self.annText)"#])
+            #expect(change.proposal.uncovered == [wide])
+            #expect(change.staying.certain.isEmpty && change.staying.doubtful.isEmpty)
+            // The catalog lists it as before, which is no surprise.
+            #expect(change.difference(from: change.after) == nil)
+        }
+        #expect(Self.mysql([narrow]).change(.noAccess, in: place).proposal.uncovered.isEmpty)
+        #expect(Self.mysql([narrow, wide]).change(.readOnly, in: place).proposal.uncovered.isEmpty)
+        // Nothing is sent, so nothing comes into use.
+        let refused = Self.mysql([narrow, wide], passable: []).change(.noAccess, in: place)
+        #expect(!refused.canApply && refused.proposal.uncovered.isEmpty)
     }
 
     /// The server uses the grant for one database instead of a wider one, so

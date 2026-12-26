@@ -189,6 +189,36 @@ struct AccessChangeServerTests {
         await server.clean("DROP USER \(text)", "DROP DATABASE \(db)")
         await server.close()
     }
+
+    /// Of a grant for the database and one on a wider pattern the server uses
+    /// the first alone, and the second once the first is gone.
+    @Test(arguments: TestServer.mysqlFamily)
+    func mysqlUsesAWiderGrantOnceTheNarrowOneIsGone(server: TestServer) async throws {
+        let server = try await AccountServer(server)
+        let user = server.name("app"), database = server.name("my_shop"), password = AccountServer.password()
+        let account = AccountName(user, host: "%"), place = AccessObject(.database, database: database)
+        let text = String(try #require(server.dialect.dropUserSQL(username: user, host: "%")).dropFirst("DROP USER ".count))
+        let escaped = database.replacingOccurrences(of: "_", with: #"\_"#), wide = #"my%\_"# + server.suffix
+        let db = server.quoted(database)
+        func can(_ sql: String) async -> Bool { (try? await server.signIn(user, password, database: "", run: sql)) != nil }
+        do {
+            try await server.run(
+                "CREATE DATABASE \(db)", "CREATE TABLE \(db).orders (id int)",
+                "CREATE USER \(text) IDENTIFIED BY \(server.dialect.stringLiteral(password))",
+                "GRANT SELECT ON \(server.quoted(escaped)).* TO \(text)", "GRANT SELECT, INSERT, DROP ON \(server.quoted(wide)).* TO \(text)"
+            )
+            #expect(await can("SELECT * FROM \(db).orders"))
+            #expect(await !can("INSERT INTO \(db).orders VALUES (1)"))
+            let planned = try await Self.planner(account, on: server.session, server).change(.noAccess, in: place)
+            #expect(planned.proposal.uncovered.map(\.object.database) == [wide])
+            _ = try await Self.set(.noAccess, of: account, in: place, on: server.session, server)
+            #expect(await can("INSERT INTO \(db).orders VALUES (1)"))
+        } catch {
+            Issue.record(error)
+        }
+        await server.clean("DROP USER \(text)", "DROP DATABASE \(db)")
+        await server.close()
+    }
 }
 
 /// Apart from the other engines for the reason `UserAccessSQLServerTests`
