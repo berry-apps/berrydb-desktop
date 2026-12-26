@@ -46,6 +46,37 @@ enum ColumnTypeRules {
         return ["smallint", "integer"].contains(name) && PostgresType(new).name != name && isWidening(from: old, to: new)
     }
 
+    /// PostgreSQL numbers the rows of a column of these types.
+    static func isSerial(_ type: String) -> Bool {
+        ["smallserial", "serial", "bigserial", "serial2", "serial4", "serial8"].contains(base(type))
+    }
+
+    /// Whether the type is one of PostgreSQL's own. Another one can be a
+    /// domain, which may have a check.
+    static func isBuiltIn(_ type: String) -> Bool {
+        let others: Set<String> = [
+            "smallint", "integer", "bigint", "int", "int2", "int4", "int8", "real", "double", "float", "float4", "float8", "numeric",
+            "decimal", "money", "boolean", "bool", "date", "time", "timetz", "timestamp", "timestamptz", "interval", "uuid", "json",
+            "jsonb", "xml", "bytea", "bit", "varbit", "inet", "cidr", "macaddr", "text", "varchar", "character", "char", "bpchar",
+        ]
+        return others.contains(base(type)) || isSerial(type)
+    }
+
+    /// Whether InnoDB makes a column longer without writing its rows again:
+    /// a longer VARCHAR whose length still takes as many bytes, one for up to
+    /// 255 bytes and two above
+    /// (https://dev.mysql.com/doc/refman/8.4/en/innodb-online-ddl-operations.html).
+    /// A character has up to four bytes. Nil when that is not enough to tell,
+    /// and for a list of values, which may only have got longer.
+    static func isLongerInPlace(from old: String, to new: String) -> Bool? {
+        let bases = [base(old), base(new)]
+        if bases == ["enum", "enum"] || bases == ["set", "set"] { return nil }
+        guard bases == ["varchar", "varchar"] else { return false }
+        guard let before = PostgresType(old).length, let after = PostgresType(new).length else { return nil }
+        if after < before { return false }
+        return after * 4 <= 255 || before > 255 ? true : nil
+    }
+
     private struct PostgresType: Equatable {
         let name: String
         let length: Int?

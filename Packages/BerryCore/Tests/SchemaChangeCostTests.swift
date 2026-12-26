@@ -1,0 +1,291 @@
+import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
+import BerryDriverSQLServer
+import BerryDriverSQLite
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+/// What each engine's manual says a change does to others and to the rows.
+@Suite("Cost of a schema change")
+struct SchemaChangeCostTests {
+    private static let orders = TableRef(database: "shop", name: "orders")
+    private static let index = SchemaChange.createIndex(orders, IndexSpec(name: "by_total", columns: ["total"]))
+
+    private func statement(_ changes: SchemaChange..., sql: String = "x") -> PlannedStatement { PlannedStatement(sql: sql, changes: changes) }
+
+    private func cost(
+        _ change: SchemaChange, on driver: DriverID, _ version: String?, storage: String? = nil, sql: String = "x"
+    ) -> StatementCost? {
+        let server = SchemaServer(driver: driver, version: version)
+        let stored: [TableRef: String] = storage.map { [Self.orders: $0] } ?? [:]
+        return server.costs(of: [statement(change, sql: sql)], storage: stored).first ?? nil
+    }
+
+    @Test func aNewIndexBlocksWritesWhereItDoes() {
+        let blocksWrites = StatementCost(blocked: .writes, work: .readsRows)
+        let blocksNobody = StatementCost(blocked: .nothing, work: .readsRows)
+        #expect(cost(Self.index, on: .postgres, "16.4 (Debian 16.4-1.pgdg120+1)") == blocksWrites)
+        #expect(cost(Self.index, on: .sqlserver, "16.0.4135.4") == blocksWrites)
+        #expect(cost(Self.index, on: .mysql, "8.4.13", storage: "InnoDB") == blocksNobody)
+        #expect(cost(Self.index, on: .mysql, "11.8.10-MariaDB-log", storage: "InnoDB") == blocksNobody)
+        #expect(cost(Self.index, on: .sqlite, "3.54.0", storage: "wal") == blocksWrites)
+        #expect(cost(Self.index, on: .sqlite, "3.54.0", storage: "delete") == StatementCost(blocked: .everything, work: .readsRows))
+    }
+
+    /// Nothing is made up for what was not read or is not documented.
+    @Test func whatIsNotKnownIsSaidToBeUnknown() {
+        #expect(cost(Self.index, on: .postgres, nil) == .unknown)
+        #expect(cost(Self.index, on: .postgres, "11.22") == .unknown)
+        #expect(cost(Self.index, on: .mysql, "8.4.13") == .unknown)
+        #expect(cost(Self.index, on: .mysql, "8.4.13", storage: "MyISAM") == .unknown)
+        #expect(cost(Self.index, on: .mysql, "5.7.44", storage: "InnoDB") == .unknown)
+        #expect(cost(Self.index, on: .libsql, "3.45.1") == .unknown)
+        #expect(cost(Self.index, on: .sqlite, "3.54.0")?.blocked == nil)
+        let renamed = SchemaChange.renameTable(Self.orders, to: "sales")
+        #expect(cost(renamed, on: .sqlserver, "16.0.4135.4") == .unknown)
+    }
+
+    @Test func aVersionIsReadFromTheServersText() {
+        #expect(SchemaServer(driver: .mysql, version: "5.5.5-10.11.6-MariaDB-1:10.11.6+maria~ubu2204").version == [10, 11, 6])
+        #expect(SchemaServer(driver: .mysql, version: "8.0.36-28").version == [8, 0, 36])
+        #expect(SchemaServer(driver: .postgres, version: "19beta1").version == [19])
+        #expect(SchemaServer(driver: .postgres, version: "19.0").isAtLeast(12))
+        #expect(!SchemaServer(driver: .mysql, version: "8.0.11").isAtLeast(8, 0, 12))
+        #expect(SchemaServer(driver: .postgres, version: "20.1").isNewerThanRules)
+        #expect(!SchemaServer(driver: .postgres, version: "19.0").isNewerThanRules)
+        #expect(!SchemaServer(driver: .postgres, version: nil).isNewerThanRules)
+    }
+
+    @Test func aNewTableAndItsIndexCostNothing() {
+        let spec = TableSpec(columns: [ColumnSpec(name: "id", type: "int")])
+        let statements = [statement(.createTable(Self.orders, spec)), statement(Self.index)]
+        let server = SchemaServer(driver: .postgres, version: "16.4")
+        #expect(server.costs(of: statements) == [nil, nil])
+        #expect(server.requirements(of: statements, dialect: PostgresDialect()).allSatisfy(\.isEmpty))
+        #expect(SchemaServer.tables(before: statements).isEmpty)
+    }
+
+    @Test func aStatementCostsWhatItsWorstPartDoes() {
+        let retyped = SchemaChange.alterColumn(
+            Self.orders, from: ColumnSpec(name: "total", type: "int"), to: ColumnSpec(name: "total", type: "bigint")
+        )
+        let server = SchemaServer(driver: .mysql, version: "8.4.13")
+        let storage = [Self.orders: "InnoDB"]
+        #expect(server.costs(of: [statement(Self.index, retyped)], storage: storage) == [StatementCost(blocked: .writes, work: .writesRows)])
+        // An unknown part is not hidden by a harmless one.
+        let added = SchemaChange.addColumn(Self.orders, ColumnSpec(name: "note", type: "text"))
+        #expect(server.costs(of: [statement(Self.index, added)], storage: storage) == [StatementCost(blocked: .nothing, work: nil)])
+    }
+
+    private static let typeChanges: [(String, String, Bool, StatementCost.Work)] = [
+        ("varchar(20)", "varchar(40)", true, .definition), ("varchar(20)", "text", true, .definition),
+        ("integer", "bigint", true, .writesRows), ("numeric(10,2)", "numeric(8,2)", true, .writesRows),
+        ("text", "text", false, .readsRows),
+    ]
+
+    @Test(arguments: typeChanges)
+    func postgresWritesTheTableAgainOnlyForSomeTypes(old: String, new: String, isNullable: Bool, work: StatementCost.Work) {
+        let change = SchemaChange.alterColumn(
+            Self.orders, from: ColumnSpec(name: "a", type: old), to: ColumnSpec(name: "a", type: new, isNullable: isNullable)
+        )
+        #expect(cost(change, on: .postgres, "19.0") == StatementCost(blocked: .everything, work: work))
+    }
+
+    @Test func aDefaultThatIsWorkedOutForEachRowIsNotCalledHarmless() {
+        func work(_ type: String, _ value: String?) -> StatementCost.Work? {
+            cost(.addColumn(Self.orders, ColumnSpec(name: "a", type: type, defaultValue: value)), on: .postgres, "16.4")?.work
+        }
+        #expect(work("integer", nil) == .definition)
+        #expect(work("integer", "0") == .definition)
+        #expect(work("timestamptz", "now()") == .definition)
+        #expect(work("uuid", "gen_random_uuid()") == nil)
+        #expect(work("bigserial", nil) == .writesRows)
+        #expect(work("shop.price", nil) == nil)
+    }
+
+    @Test func aLongerTextIsWrittenAgainOnlyWhereItsLengthTakesMoreBytes() {
+        #expect(ColumnTypeRules.isLongerInPlace(from: "varchar(20)", to: "varchar(60)") == true)
+        #expect(ColumnTypeRules.isLongerInPlace(from: "varchar(300)", to: "varchar(400)") == true)
+        #expect(ColumnTypeRules.isLongerInPlace(from: "varchar(60)", to: "varchar(100)") == nil)
+        #expect(ColumnTypeRules.isLongerInPlace(from: "varchar(60)", to: "varchar(20)") == false)
+        #expect(ColumnTypeRules.isLongerInPlace(from: "int", to: "bigint") == false)
+    }
+
+    @Test func theParentOfANewKeyWaitsTooOnPostgres() {
+        let key = statement(.addForeignKey(Self.orders, ForeignKeySpec(column: "user_id", referencedTable: "users", referencedColumn: "id")))
+        #expect(SchemaServer(driver: .postgres, version: "16.4").otherTablesWaiting(for: key) == ["users"])
+        #expect(SchemaServer(driver: .sqlserver, version: "16.0").otherTablesWaiting(for: key).isEmpty)
+    }
+}
+
+/// The rows a change needs, and looking for one that is in its way.
+@Suite("Rows in the way of a schema change", .serialized)
+struct RowRequirementTests {
+    private static let orders = TableRef(name: "orders")
+
+    private func requirement(
+        _ changes: [SchemaChange], on driver: DriverID = .sqlite, dialect: any SQLDialect = SQLiteDialect()
+    ) throws -> RowRequirement {
+        let statements = changes.map { PlannedStatement(sql: "x", changes: [$0]) }
+        let all = SchemaServer(driver: driver, version: nil).requirements(of: statements, dialect: dialect).flatMap { $0 }
+        return try #require(all.first)
+    }
+
+    private func onFile(_ setup: [String], _ body: (AlterationFixture, PlanRouter) async throws -> Void) async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let path = NSTemporaryDirectory() + "berrydb-rows-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try await AlterationFixture.run(.sqlite(path: path), setup: setup, cleanup: []) { fixture in
+            let router = PlanRouter()
+            try await body(fixture, router)
+            await router.closeAll()
+        }
+    }
+
+    private static let unique = SchemaChange.createIndex(orders, IndexSpec(name: "u", columns: ["code"], isUnique: true))
+    private static let required = SchemaChange.alterColumn(
+        orders, from: ColumnSpec(name: "note", type: "TEXT"), to: ColumnSpec(name: "note", type: "TEXT", isNullable: false)
+    )
+    private static let key = SchemaChange.addForeignKey(
+        orders, ForeignKeySpec(column: "user_id", referencedTable: "users", referencedColumn: "id")
+    )
+
+    @Test func rowsInTheWayAreFound() async throws {
+        let setup = [
+            "CREATE TABLE users (id INTEGER PRIMARY KEY)", "INSERT INTO users VALUES (1)",
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, code TEXT, note TEXT, user_id INT)",
+            "INSERT INTO orders (code, note, user_id) VALUES (NULL, 'a', NULL), (NULL, 'b', 1), ('x', 'c', 1)",
+        ]
+        try await onFile(setup) { fixture, router in
+            let changes = [Self.unique, Self.required, Self.key]
+            for change in changes {
+                #expect(await router.check(try requirement([change]), rows: 3, on: fixture.session) == .noneFound, "\(change)")
+            }
+            try await fixture.rows("INSERT INTO orders (code, note, user_id) VALUES ('x', NULL, 9)")
+            for change in changes {
+                #expect(await router.check(try requirement([change]), rows: 4, on: fixture.session) == .found, "\(change)")
+            }
+            let required = SchemaChange.addColumn(Self.orders, ColumnSpec(name: "n", type: "INT", isNullable: false))
+            #expect(await router.check(try requirement([required]), rows: nil, on: fixture.session) == .found)
+        }
+    }
+
+    @Test func whatWasNotLookedAtIsNotCalledClean() async throws {
+        try await onFile(["CREATE TABLE orders (id INTEGER PRIMARY KEY, code TEXT)"]) { fixture, router in
+            let unique = try requirement([Self.unique])
+            #expect(await router.check(unique, rows: 2_000_000, on: fixture.session) == .notChecked(.tooManyRows))
+            try await fixture.rows("BEGIN")
+            #expect(await router.check(unique, rows: 1, on: fixture.session) == .notChecked(.openTransaction))
+            try await fixture.rows("ROLLBACK")
+            #expect(await router.check(unique, rows: 1, on: fixture.session) == .noneFound)
+            let missing = SchemaChange.createIndex(TableRef(name: "gone"), IndexSpec(name: "u", columns: ["a"], isUnique: true))
+            guard case .notChecked(.failed) = await router.check(try requirement([missing]), rows: 1, on: fixture.session) else {
+                Issue.record("a table that cannot be read passed for one without such rows")
+                return
+            }
+        }
+    }
+
+    @Test func aColumnOfTheSameReviewIsNotAsked() throws {
+        let added = SchemaChange.addColumn(Self.orders, ColumnSpec(name: "code", type: "TEXT"))
+        #expect(try requirement([added, Self.unique]).queries == nil)
+    }
+
+    @Test func theQueriesUseTheNamesOfNow() throws {
+        let new = TableRef(name: "sales")
+        let changes: [SchemaChange] = [
+            .renameTable(Self.orders, to: "sales"), .renameColumn(new, from: "code", to: "sku"),
+            .createIndex(new, IndexSpec(name: "u", columns: ["sku"], isUnique: true)),
+        ]
+        let found = try requirement(changes)
+        #expect(found.rule == .unique(columns: ["sku"]))
+        #expect(found.tableNow == Self.orders)
+        #expect(found.queries?.first == #"SELECT 1 FROM "orders" WHERE "code" IS NOT NULL GROUP BY "code" HAVING COUNT(*) > 1 LIMIT 1"#)
+    }
+
+    /// There NULL is a value that two rows cannot share.
+    @Test func sqlServerCountsNullAsAValue() throws {
+        let found = try requirement([Self.unique], on: .sqlserver, dialect: SQLServerDialect())
+        #expect(found.queries?.first == "SELECT TOP (1) 1 FROM [orders] GROUP BY [code] HAVING COUNT(*) > 1")
+    }
+
+    @Test func innoDBFillsARequiredColumnItself() {
+        let added = PlannedStatement(sql: "x", changes: [.addColumn(Self.orders, ColumnSpec(name: "n", type: "int", isNullable: false))])
+        #expect(SchemaServer(driver: .mysql, version: "8.4.13").requirements(of: [added], dialect: MySQLDialect()) == [[]])
+        #expect(SchemaServer(driver: .postgres, version: "16").requirements(of: [added], dialect: PostgresDialect()).flatMap { $0 }.count == 1)
+    }
+
+    @Test func theFactsOfAFileAreCounted() async throws {
+        let setup = ["PRAGMA journal_mode = WAL", "CREATE TABLE orders (id INTEGER PRIMARY KEY)", "INSERT INTO orders VALUES (1), (2)"]
+        try await onFile(setup) { fixture, router in
+            let server = SchemaServer(driver: .sqlite, version: nil)
+            let facts = await router.schemaFacts(of: [Self.orders], on: fixture.session, server: server)
+            #expect(facts.tables[Self.orders]?.rows == 2)
+            #expect(facts.tables[Self.orders]?.isCounted == true)
+            #expect(facts.tables[Self.orders]?.storage == "wal")
+            #expect(facts.replicas == nil)
+        }
+    }
+}
+
+/// Who uses the names that a change touches.
+@Suite("Reach of a schema change")
+struct SchemaReachTests {
+    private static let orders = TableRef(database: "shop", name: "orders")
+    private static let users = TableRef(database: "shop", name: "users")
+    private static let objects = [
+        SchemaObject(kind: .table, name: "orders", database: "shop"), SchemaObject(kind: .table, name: "users", database: "shop"),
+        SchemaObject(kind: .view, name: "open_orders", database: "shop"), SchemaObject(kind: .view, name: "secret", database: "shop"),
+    ]
+
+    private func found(for changes: [SchemaChange], statements: [String]? = []) -> SchemaReach {
+        let key = ForeignKeyConstraint(
+            source: Self.orders, target: Self.users, name: "k", ordinal: 0, pairs: [.init(column: "user_id", referencedColumn: "id")],
+            onDelete: .noAction, onUpdate: .noAction, isEnforced: true, isValidated: true
+        )
+        let rules: [(ref: TableRef, rules: TableRules)] = [
+            (Self.orders, TableRules(foreignKeys: [TableRules.ForeignKey(key)])), (Self.users, TableRules()),
+            (TableRef(database: "shop", name: "open_orders"), TableRules(viewText: "SELECT o.id, o.total FROM shop.orders o")),
+            (TableRef(database: "shop", name: "secret"), TableRules(unknown: ["view_text"])),
+        ]
+        return SchemaReach(
+            of: ChangedName.all(in: changes.map { PlannedStatement(sql: "x", changes: [$0]) }), objects: Self.objects, rules: rules,
+            statements: statements, names: TableNames(Self.objects, defaultSchema: "shop"), driver: .postgres
+        )
+    }
+
+    @Test func aColumnIsFoundWhereItIsNamedBesideItsTable() {
+        let dropped = SchemaChange.dropColumn(Self.orders, ColumnSpec(name: "total", type: "int"))
+        let reach = found(for: [dropped], statements: [
+            "SELECT \"Total\" FROM orders", "SELECT id FROM orders", "SELECT total FROM users", "select total from shop.orders",
+            "select total from shop.orders",
+        ])
+        #expect(reach.views.map(\.name) == ["open_orders"])
+        #expect(reach.tables.isEmpty)
+        #expect(reach.queries == ["SELECT \"Total\" FROM orders", "select total from shop.orders"])
+        #expect(reach.unreadViews == 1)
+        #expect(reach.isSchemaRead)
+    }
+
+    @Test func aRenamedTableReachesTheKeysThatReferToIt() {
+        let reach = found(for: [.renameTable(Self.users, to: "people")], statements: ["SELECT * FROM users"])
+        #expect(reach.tables == [Self.orders])
+        #expect(reach.queries == ["SELECT * FROM users"])
+    }
+
+    @Test func aHistoryThatIsOffIsNotAnEmptyOne() {
+        #expect(found(for: [.renameTable(Self.users, to: "people")], statements: nil).queries == nil)
+        #expect(!SchemaReach().isSchemaRead)
+    }
+
+    @Test func newPartsBreakNothing() {
+        let added = PlannedStatement(sql: "x", changes: [
+            .addColumn(Self.orders, ColumnSpec(name: "a", type: "int")), .createIndex(Self.orders, IndexSpec(name: "i", columns: ["a"])),
+        ])
+        #expect(ChangedName.all(in: [added]).isEmpty)
+    }
+}

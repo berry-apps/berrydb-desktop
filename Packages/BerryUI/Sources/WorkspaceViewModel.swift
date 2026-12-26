@@ -2969,8 +2969,10 @@ public final class WorkspaceViewModel {
         apply: @escaping ReviewChangesSheetModel.Run
     ) -> ReviewChangesSheetModel? {
         guard let session, !statements.isEmpty else { return nil }
+        let bound = session.requiring(database: database)
         return ReviewChangesSheetModel(
-            statements: statements, notes: notes, changesSchema: true, session: session.requiring(database: database)
+            statements: statements, notes: notes, changesSchema: true, details: schemaReviewDetails(of: statements, on: bound),
+            session: bound
         ) { [weak self] authorization in
             guard self?.session?.id == session.id else { return L("No connection") }
             if let error = await apply(authorization) { return error }

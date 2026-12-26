@@ -1,0 +1,255 @@
+import BerryCore
+import BerryDriverKit
+import Foundation
+
+/// The words of `SchemaReviewDetails`. `bundle` holds the translations; tests
+/// pass a single language's.
+enum SchemaReviewText {
+    // MARK: Beside a statement
+
+    /// Filled for what the manual of the engine says, hollow when the server
+    /// is newer than that manual, and dashed where a part of it is not known.
+    /// - Parameter others: the tables that wait like `table`.
+    static func note(
+        of cost: StatementCost, on table: String, and others: [String] = [], isOlderRule: Bool = false, bundle: Bundle = berryModuleBundle
+    ) -> SchemaNote {
+        var sentences = [blocked(cost.blocked, on: table, bundle)]
+        if cost.blocked != nil {
+            sentences += others.map { String(localized: "The same goes for \"\($0)\", which the key refers to.", bundle: bundle) }
+        }
+        sentences.append(work(cost.work, bundle))
+        var mark = EvidenceMark.measured
+        if isOlderRule { mark = .estimated }
+        if cost.blocked == nil || cost.work == nil { mark = .notChecked }
+        return SchemaNote(mark: mark, text: sentences.joined(separator: " "))
+    }
+
+    private static func blocked(_ blocked: StatementCost.Blocked?, on table: String, _ bundle: Bundle) -> String {
+        switch blocked {
+        case .nothing: String(localized: "Others can read and change \"\(table)\" while this runs.", bundle: bundle)
+        case .writes: String(localized: "Blocks writes: others can read \"\(table)\" while this runs, but not change it.", bundle: bundle)
+        case .everything: String(localized: "Blocks reads and writes: nobody else can use \"\(table)\" while this runs.", bundle: bundle)
+        case nil: String(localized: "Whether others have to wait for \"\(table)\" is not known for this server.", bundle: bundle)
+        }
+    }
+
+    private static func work(_ work: StatementCost.Work?, _ bundle: Bundle) -> String {
+        switch work {
+        case .definition: String(localized: "Only the definition changes, so the number of rows doesn't matter.", bundle: bundle)
+        case .readsRows: String(localized: "The server reads every row, so it takes longer the larger the table is.", bundle: bundle)
+        case .writesRows: String(localized: "The server writes every row again, so it takes longer the larger the table is.", bundle: bundle)
+        case nil: String(localized: "Whether the server goes through every row is not known.", bundle: bundle)
+        }
+    }
+
+    static func note(of requirement: RowRequirement, result: RowCheckResult?, bundle: Bundle = berryModuleBundle) -> SchemaNote {
+        let table = requirement.table.name
+        let rule: String = switch requirement.rule {
+        case .noRows(let column):
+            String(localized: "Can fail on existing rows: column \"\(column)\" takes no NULL and has no default, so \"\(table)\" must be empty.", bundle: bundle)
+        case .noNull(let column):
+            String(localized: "Can fail on existing rows: \"\(column)\" in \"\(table)\" must not hold NULL.", bundle: bundle)
+        case .unique(let columns):
+            String(localized: "Can fail on existing rows: no two rows of \"\(table)\" may have the same \(columns.joined(separator: ", ")).", bundle: bundle)
+        case .reference(let columns, let parent):
+            String(localized: "Can fail on existing rows: each \(columns.joined(separator: ", ")) in \"\(table)\" must be in \"\(parent)\".", bundle: bundle)
+        }
+        guard let result else { return SchemaNote(mark: .notChecked, text: rule) }
+        let query = result == .noneFound ? nil : requirement.queries?.list
+        return SchemaNote(mark: mark(of: result), text: rule + " " + text(of: result, bundle), query: query)
+    }
+
+    private static func mark(of result: RowCheckResult) -> EvidenceMark {
+        switch result {
+        case .found, .noneFound: .measured
+        case .notChecked: .notChecked
+        }
+    }
+
+    private static func text(of result: RowCheckResult, _ bundle: Bundle) -> String {
+        switch result {
+        case .found: String(localized: "There are rows in the way.", bundle: bundle)
+        case .noneFound: String(localized: "No row is in the way.", bundle: bundle)
+        case .notChecked(.openTransaction):
+            String(localized: "Not checked: a transaction is open, and the connection for checks cannot see rows that are not committed. Commit it or roll it back first.", bundle: bundle)
+        case .notChecked(.noReadOnlyConnection):
+            String(localized: "Not checked, because this database has no read-only connection here.", bundle: bundle)
+        case .notChecked(.tooManyRows):
+            String(localized: "Not checked, because the table has too many rows to compare.", bundle: bundle)
+        case .notChecked(.tookTooLong):
+            String(localized: "Not checked, because the server took too long.", bundle: bundle)
+        case .notChecked(.notYetThere):
+            String(localized: "Not checked, because it depends on another change here.", bundle: bundle)
+        case .notChecked(.failed(let message)):
+            String(localized: "Not checked: \(message)", bundle: bundle)
+        }
+    }
+
+    /// The names that stop working with the statement.
+    static func oldNames(in statement: PlannedStatement, bundle: Bundle = berryModuleBundle) -> [SchemaNote] {
+        guard !statement.sql.hasPrefix("PRAGMA ") else { return [] }
+        return statement.changes.compactMap { change -> String? in
+            switch change {
+            case .renameTable(let table, let name):
+                String(localized: "Breaks code that uses the old name: table \"\(table.name)\" becomes \"\(name)\".", bundle: bundle)
+            case .renameColumn(let table, let from, let to):
+                renamed(from, to: to, in: table, bundle)
+            case .alterColumn(let table, let old, let new) where old.name != new.name:
+                renamed(old.name, to: new.name, in: table, bundle)
+            case .dropColumn(let table, let column):
+                String(localized: "Breaks code that uses column \"\(column.name)\" of \"\(table.name)\".", bundle: bundle)
+            default: nil
+            }
+        }.map { SchemaNote(mark: .measured, text: $0) }
+    }
+
+    private static func renamed(_ from: String, to: String, in table: TableRef, _ bundle: Bundle) -> String {
+        String(localized: "Breaks code that uses the old name: column \"\(from)\" of \"\(table.name)\" becomes \"\(to)\".", bundle: bundle)
+    }
+
+    // MARK: About the tables
+
+    /// What the server said about each table, and whether the statements can
+    /// be undone. No server and no manual tells how long a change will take,
+    /// so that is said too.
+    static func facts(
+        _ facts: SchemaFacts, of tables: [TableRef], on server: SchemaServer, ddl: TransactionDialect.DDLBehavior,
+        bundle: Bundle = berryModuleBundle
+    ) -> [SchemaNote] {
+        let engine = server.engine
+        var notes: [SchemaNote] = []
+        for table in tables {
+            let read = facts.tables[table] ?? SchemaFacts.Table()
+            notes.append(size(read, of: table.name, bundle))
+            // SQLite cannot say who holds a file.
+            if engine != .sqlite { notes.append(use(read.use, of: table.name, bundle)) }
+        }
+        if engine != .sqlite {
+            if let replicas = facts.replicas {
+                if replicas > 0 {
+                    notes.append(SchemaNote(
+                        mark: .measured, text: String(localized: "Replicas of this server: \(replicas). They make the same change after it.", bundle: bundle)
+                    ))
+                }
+            } else {
+                notes.append(SchemaNote(mark: .notChecked, text: String(localized: "Whether this server has replicas was not read.", bundle: bundle)))
+            }
+        }
+        if let text = undone(ddl, bundle) { notes.append(SchemaNote(mark: .measured, text: text)) }
+        notes.append(SchemaNote(
+            mark: .notChecked, text: String(localized: "How long the statements will take is not known before they run.", bundle: bundle)
+        ))
+        if server.isNewerThanRules, let version = server.newestKnown {
+            notes.append(SchemaNote(
+                mark: .estimated,
+                text: String(localized: "This server is newer than the manual that the notes on waiting come from (version \(version)).", bundle: bundle)
+            ))
+        }
+        return notes
+    }
+
+    private static func size(_ table: SchemaFacts.Table, of name: String, _ bundle: Bundle) -> SchemaNote {
+        var parts: [String] = []
+        if let rows = table.rows {
+            let count = rows.formatted()
+            parts.append(table.isCounted
+                ? String(localized: "Rows: \(count)", bundle: bundle) : String(localized: "Rows: about \(count)", bundle: bundle))
+        }
+        if let bytes = table.bytes {
+            let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)
+            parts.append(String(localized: "Size: \(size)", bundle: bundle))
+        }
+        guard !parts.isEmpty else {
+            return SchemaNote(mark: .notChecked, text: String(localized: "The size of \"\(name)\" was not read.", bundle: bundle))
+        }
+        return SchemaNote(mark: table.isCounted ? .measured : .estimated, text: ([name] + parts).joined(separator: " · "))
+    }
+
+    private static func use(_ use: SchemaFacts.Use?, of name: String, _ bundle: Bundle) -> SchemaNote {
+        guard let use else {
+            return SchemaNote(
+                mark: .notChecked, text: String(localized: "Whether open transactions hold \"\(name)\" was not read.", bundle: bundle)
+            )
+        }
+        guard use.sessions > 0 else {
+            return SchemaNote(
+                mark: .measured, text: String(localized: "No other session holds \"\(name)\" in a transaction right now.", bundle: bundle)
+            )
+        }
+        var text = String(localized: "Other sessions that hold \"\(name)\" in a transaction right now: \(use.sessions).", bundle: bundle)
+        if let oldest = use.oldest {
+            text += " " + String(localized: "The oldest has been open for \(ProcessListText.age(oldest)).", bundle: bundle)
+        }
+        text += " " + String(localized: "The change waits for them, and later statements wait behind it.", bundle: bundle)
+        return SchemaNote(mark: .measured, text: text)
+    }
+
+    private static func undone(_ ddl: TransactionDialect.DDLBehavior, _ bundle: Bundle) -> String? {
+        switch ddl {
+        case .transactional: String(localized: "If a statement fails, all of them are undone.", bundle: bundle)
+        case .implicitCommit: String(localized: "Each statement is permanent as soon as it has run. None can be rolled back.", bundle: bundle)
+        case .notApplicable: nil
+        }
+    }
+
+    // MARK: What this touches
+
+    /// How many queries and names are listed before the rest is counted.
+    static let listedQueries = 5
+    static let listedNames = 20
+
+    /// For the head of the sheet, since the list is below the statements.
+    static func summary(of reach: SchemaReach, bundle: Bundle = berryModuleBundle) -> String {
+        var parts: [String] = []
+        if reach.isSchemaRead {
+            parts.append(String(localized: "Views: \(reach.views.count)", bundle: bundle))
+            parts.append(String(localized: "Tables: \(reach.tables.count)", bundle: bundle))
+        }
+        if let queries = reach.queries { parts.append(String(localized: "Your queries: \(queries.count)", bundle: bundle)) }
+        if parts.isEmpty { parts.append(String(localized: "Not checked", bundle: bundle)) }
+        return String(localized: "What this touches", bundle: bundle) + ": " + parts.joined(separator: " · ")
+    }
+
+    /// The queries themselves are listed by the view.
+    static func notes(of reach: SchemaReach, bundle: Bundle = berryModuleBundle) -> [SchemaNote] {
+        var notes: [SchemaNote] = []
+        func add(_ mark: EvidenceMark, _ text: String) { notes.append(SchemaNote(mark: mark, text: text)) }
+        if reach.isSchemaRead {
+            if reach.views.isEmpty {
+                add(.estimated, String(localized: "No view names it.", bundle: bundle))
+            } else {
+                add(.estimated, String(localized: "Views that name it: \(names(reach.views, bundle))", bundle: bundle))
+            }
+            if reach.unreadViews > 0 {
+                add(.notChecked, String(localized: "Views whose query was not read: \(reach.unreadViews)", bundle: bundle))
+            }
+            if reach.tables.isEmpty {
+                add(.measured, String(localized: "No other table has a foreign key to it.", bundle: bundle))
+            } else {
+                add(.measured, String(localized: "Tables with a foreign key to it: \(names(reach.tables, bundle))", bundle: bundle))
+            }
+        } else {
+            add(.notChecked, String(localized: "Views and foreign keys were not checked, because the schema has not been read yet.", bundle: bundle))
+        }
+        switch reach.queries?.count {
+        case nil:
+            add(.notChecked, String(localized: "Your queries were not checked, because queries of this connection are not logged.", bundle: bundle))
+        case 0?:
+            add(.estimated, String(localized: "None of your last \(DiagramText.checkedQueries) queries names it.", bundle: bundle))
+        case let count?:
+            add(.estimated, String(localized: "Queries of yours that name it: \(count)", bundle: bundle))
+        }
+        add(.notChecked, String(localized: "Triggers, routines and other applications were not checked. They may use it too.", bundle: bundle))
+        return notes
+    }
+
+    private static func names(_ tables: [TableRef], _ bundle: Bundle) -> String {
+        let listed = tables.prefix(listedNames).map { table in table.database.map { "\($0).\(table.name)" } ?? table.name }
+        let rest = tables.count - listed.count
+        return listed.joined(separator: ", ") + (rest > 0 ? " " + more(rest, bundle) : "")
+    }
+
+    static func more(_ count: Int, _ bundle: Bundle = berryModuleBundle) -> String {
+        String(localized: "and \(count) others", bundle: bundle)
+    }
+}

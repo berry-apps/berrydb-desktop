@@ -227,6 +227,9 @@ Rules of a table on Postgres
 Rules of a table on SQL Server
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
+Schema facts on MySQL and MariaDB
+Schema facts on Postgres
+Schema facts on SQL Server
 SQL Server app transactions
 SQL Server backup round trip
 SQL Server bulk introspection

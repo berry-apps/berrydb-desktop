@@ -1,0 +1,189 @@
+import BerryDriverKit
+import BerryDriverSQLite
+import Foundation
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// What the review of a schema change says beside and below its statements.
+@MainActor
+@Suite("Notes of a schema review")
+struct SchemaReviewTests {
+    private static let orders = TableRef(database: "shop", name: "orders")
+    private static let unique = PlannedStatement(
+        sql: "CREATE UNIQUE INDEX u ON orders (code)",
+        changes: [.createIndex(orders, IndexSpec(name: "u", columns: ["code"], isUnique: true))]
+    )
+
+    private func bundle(_ language: String) throws -> Bundle {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        return try #require(Bundle(path: path))
+    }
+
+    private func made(
+        _ statements: [PlannedStatement], version: String? = "16.4", facts: SchemaFacts = SchemaFacts(),
+        check: @escaping @MainActor (RowRequirement, Int64?) async -> RowCheckResult = { _, _ in .noneFound },
+        open: @escaping @MainActor (String) -> Void = { _ in }
+    ) -> SchemaReviewDetails {
+        SchemaReviewDetails(
+            statements: statements, driver: .postgres, dialect: SQLiteDialect(),
+            sources: .init(version: { version }, facts: { _, _ in facts }, reach: { _ in SchemaReach() }, check: check, open: open)
+        )
+    }
+
+    @Test func theNotesComeWithTheirStatement() async {
+        let details = made([Self.unique], facts: SchemaFacts(tables: [Self.orders: .init(rows: 12)], replicas: 0))
+        // Before anything was read only what the statement itself needs is said.
+        #expect(details.notes(at: 0).map(\.mark) == [.notChecked])
+        await details.load()
+        let notes = details.notes(at: 0)
+        #expect(notes.map(\.mark) == [.measured, .notChecked])
+        #expect(notes[0].text.contains("Blocks writes") && notes[0].text.contains("reads every row"))
+        #expect(notes[1].text.hasPrefix("Can fail on existing rows"))
+    }
+
+    @Test func aNewerServerMakesTheRuleAnEstimate() async {
+        let details = made([Self.unique], version: "23.1")
+        await details.load()
+        #expect(details.notes(at: 0).first?.mark == .estimated)
+        let facts = SchemaReviewText.facts(SchemaFacts(), of: [Self.orders], on: details.server, ddl: .transactional)
+        #expect(facts.contains { $0.mark == .estimated && $0.text.contains("newer than the manual") })
+    }
+
+    @Test func aCheckSaysThatRowsExistAndOpensThemElsewhere() async throws {
+        var opened: [String] = []
+        let details = made([Self.unique], check: { _, _ in .found }, open: { opened.append($0) })
+        await details.load()
+        await details.check()?.value
+        let note = try #require(details.notes(at: 0).last)
+        #expect(note.mark == .measured && note.text.hasSuffix("There are rows in the way."))
+        let query = try #require(note.query)
+        #expect(opened.isEmpty)
+        details.open(query)
+        #expect(opened == [query + ";"])
+    }
+
+    /// The task of a check that is no longer wanted ends at its next answer.
+    @Test func aStoppedCheckLeavesNoResult() async {
+        let gate = AsyncStream<Void>.makeStream()
+        let details = made([Self.unique], check: { _, _ in
+            for await _ in gate.stream { break }
+            return .noneFound
+        })
+        let work = details.check()
+        #expect(details.isChecking)
+        #expect(details.check() == nil)
+        details.stop()
+        gate.continuation.finish()
+        await work?.value
+        #expect(!details.isChecking)
+        #expect(details.results.isEmpty)
+    }
+
+    /// The notes inform. What is asked before Commit stays with the gate.
+    @Test func theNotesDecideNothing() async throws {
+        try await SQLiteGridFixture.with(["CREATE TABLE orders (code TEXT)"]) { fixture in
+            let details = made([Self.unique], check: { _, _ in .found })
+            let plain = ReviewChangesSheetModel(statements: [Self.unique], changesSchema: true, session: fixture.session) { _ in nil }
+            let noted = ReviewChangesSheetModel(
+                statements: [Self.unique], changesSchema: true, details: details, session: fixture.session
+            ) { _ in nil }
+            await details.load()
+            await details.check()?.value
+            #expect(noted.level == plain.level)
+            #expect(noted.canCommit == plain.canCommit)
+            #expect(noted.warnings == plain.warnings)
+        }
+    }
+
+    /// In English a missing entry reads the same as a present one, so the
+    /// texts are compared with the Vietnamese ones.
+    @Test func everyTextIsTranslated() throws {
+        let (english, vietnamese) = (try bundle("en"), try bundle("vi"))
+        func expectTranslated(_ text: (Bundle) -> [String]) {
+            for (one, other) in zip(text(english), text(vietnamese)) { #expect(one != other) }
+        }
+        let blocked: [StatementCost.Blocked?] = StatementCost.Blocked.allCases + [nil]
+        let work: [StatementCost.Work?] = StatementCost.Work.allCases + [nil]
+        for level in blocked {
+            for amount in work {
+                let cost = StatementCost(blocked: level, work: amount)
+                expectTranslated { [SchemaReviewText.note(of: cost, on: "t", and: ["p"], bundle: $0).text] }
+            }
+        }
+        let results: [RowCheckResult] = [
+            .found, .noneFound, .notChecked(.openTransaction), .notChecked(.noReadOnlyConnection), .notChecked(.tooManyRows),
+            .notChecked(.tookTooLong), .notChecked(.notYetThere), .notChecked(.failed("x")),
+        ]
+        let rules: [RowRequirement.Rule] = [
+            .noRows(newColumn: "c"), .noNull(column: "c"), .unique(columns: ["c"]), .reference(columns: ["c"], table: "p"),
+        ]
+        for rule in rules {
+            let requirement = RowRequirement(table: Self.orders, tableNow: Self.orders, rule: rule, queries: nil)
+            for result in results { expectTranslated { [SchemaReviewText.note(of: requirement, result: result, bundle: $0).text] } }
+        }
+        let column = ColumnSpec(name: "a", type: "int")
+        let named = PlannedStatement(sql: "x", changes: [
+            .renameTable(Self.orders, to: "sales"), .renameColumn(Self.orders, from: "a", to: "b"), .dropColumn(Self.orders, column),
+        ])
+        #expect(SchemaReviewText.oldNames(in: named).count == 3)
+        expectTranslated { bundle in SchemaReviewText.oldNames(in: named, bundle: bundle).map(\.text) }
+
+        var reach = SchemaReach()
+        expectTranslated { bundle in SchemaReviewText.notes(of: reach, bundle: bundle).map(\.text) }
+        reach.isSchemaRead = true
+        reach.queries = []
+        expectTranslated { bundle in SchemaReviewText.notes(of: reach, bundle: bundle).map(\.text) }
+        (reach.views, reach.tables, reach.queries, reach.unreadViews) = ([Self.orders], [Self.orders], ["SELECT 1"], 2)
+        expectTranslated { bundle in SchemaReviewText.notes(of: reach, bundle: bundle).map(\.text) }
+        expectTranslated { [SchemaReviewText.summary(of: reach, bundle: $0), SchemaReviewText.more(3, $0)] }
+
+        let server = SchemaServer(driver: .postgres, version: "23")
+        let used = SchemaFacts.Table(rows: 3, bytes: 4_096, use: .init(sessions: 2, oldest: .seconds(90)))
+        for facts in [SchemaFacts(), SchemaFacts(tables: [Self.orders: used], replicas: 2)] {
+            for ddl in [TransactionDialect.DDLBehavior.transactional, .implicitCommit] {
+                expectTranslated { bundle in
+                    SchemaReviewText.facts(facts, of: [Self.orders], on: server, ddl: ddl, bundle: bundle).map(\.text)
+                }
+            }
+        }
+    }
+
+    /// The parts put together: the version, the counted rows, the stored
+    /// schema and a check of a real file.
+    @Test func theWorkspaceLooksThemUp() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-notes-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let database = folder.appendingPathComponent("data.sqlite").path
+        FileManager.default.createFile(atPath: database, contents: nil)
+        let setup = try await SQLiteDriver().connect(.sqlite(path: database))
+        for sql in ["CREATE TABLE t (id INTEGER PRIMARY KEY, code TEXT)", "INSERT INTO t (code) VALUES ('a'), ('a')"] {
+            for try await _ in setup.execute(sql) {}
+        }
+        await setup.close()
+        let workspace = try WorkspaceViewModel(storePath: folder.appendingPathComponent("store.sqlite").path)
+        await workspace.openSQLiteFile(at: URL(fileURLWithPath: database))
+        let table = try #require(workspace.objects.first { $0.name == "t" })
+        let original = try #require(await workspace.tableDesign(of: table))
+        var edited = original
+        edited.indexes.append(IndexDesign(name: "u", columns: ["code"], isUnique: true))
+        let review = try #require(workspace.reviewAlteration(original: original, edited: edited) {})
+        let details = try #require(review.details)
+
+        await details.load()
+        #expect(details.facts?.tables.values.first?.rows == 2)
+        #expect(details.costs.count == 1 && details.costs[0]?.work == .readsRows)
+        #expect(details.canCheck)
+        await details.check()?.value
+        #expect(Array(details.results.values) == [.found])
+
+        let query = try #require(details.notes(at: 0).last?.query)
+        details.open(query)
+        guard case .editor(let document)? = workspace.activeTab else { Issue.record("no editor tab"); return }
+        #expect(document.text == query + ";")
+        workspace.disconnect()
+    }
+}

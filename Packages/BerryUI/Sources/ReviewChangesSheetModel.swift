@@ -26,6 +26,8 @@ final class ReviewChangesSheetModel: Identifiable {
     let explanation: String?
     /// What the statements cost beyond what they say.
     let warnings: [String]
+    /// What a schema change costs and touches, where that is looked up.
+    let details: SchemaReviewDetails?
     let session: Session
     let target: WriteTarget
 
@@ -42,13 +44,14 @@ final class ReviewChangesSheetModel: Identifiable {
 
     init(
         statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, explanation: String? = nil,
-        changesSchema: Bool = false, session: Session,
+        changesSchema: Bool = false, details: SchemaReviewDetails? = nil, session: Session,
         progress: @escaping @MainActor () -> ApplyProgress? = { nil }, run: @escaping Run
     ) {
         self.statements = statements
         self.notes = notes
         self.summary = summary
         self.explanation = explanation
+        self.details = details
         self.session = session
         target = WriteTarget(session: session)
         level = QueryService.level(of: statements.map(\.sql), on: session)
@@ -107,6 +110,8 @@ final class ReviewChangesSheetModel: Identifiable {
         guard canCommit else { return nil }
         isCommitting = true
         error = nil
+        // A check reads the table that the statements are about to lock.
+        details?.stop()
         return Task {
             if let authorization = await authorize() {
                 error = await run(authorization)

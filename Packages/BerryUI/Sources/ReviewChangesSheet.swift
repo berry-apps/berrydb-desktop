@@ -19,6 +19,8 @@ struct ReviewChangesSheet: View {
         .connectionWaitBanner(model.session)
         .frame(width: 720, height: 520)
         .interactiveDismissDisabled(model.isCommitting)
+        .task { await model.details?.load() }
+        .onDisappear { model.details?.stop() }
     }
 
     private var header: some View {
@@ -40,6 +42,9 @@ struct ReviewChangesSheet: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let reach = model.details?.reach {
+                Text(verbatim: SchemaReviewText.summary(of: reach)).font(.caption)
+            }
             ForEach(model.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle")
                     .font(.caption)
@@ -57,10 +62,11 @@ struct ReviewChangesSheet: View {
                 ForEach(model.statements.indices, id: \.self) { index in
                     ReviewedStatementRow(
                         number: index + 1, total: model.statements.count, sql: model.statements[index].sql,
-                        note: model.notes[index]
+                        note: model.notes[index], costs: model.details?.notes(at: index) ?? [], open: { model.details?.open($0) }
                     )
                     Divider()
                 }
+                if let details = model.details { SchemaReviewSection(details: details) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -110,6 +116,13 @@ struct ReviewChangesSheet: View {
                     NSPasteboard.general.setString(model.script, forType: .string)
                 }
                 .accessibilityHint(L("Copies every statement shown here."))
+                if let details = model.details, details.canCheck {
+                    Button(L("Check the Data")) { details.check() }
+                        .disabled(details.isChecking || model.isCommitting)
+                        .help(L("Looks for rows that would make a statement fail. It only reads, on a connection of its own."))
+                        .accessibilityHint(L("Looks for rows that would make a statement fail. It only reads, on a connection of its own."))
+                    if details.isChecking { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                }
                 Spacer()
                 if let progress = model.progress {
                     Text(BufferStatusBar.pendingText(count: progress.total, progress: progress))
@@ -144,6 +157,8 @@ private struct ReviewedStatementRow: View {
     let total: Int
     let sql: String
     let note: String?
+    let costs: [SchemaNote]
+    let open: (String) -> Void
     @State private var showsAll = false
 
     var body: some View {
@@ -160,10 +175,11 @@ private struct ReviewedStatementRow: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(L("Statement \(number) of \(total)"))
-                    .accessibilityValue(shown.text)
+                    .accessibilityValue(([shown.text] + costs.map(\.text)).joined(separator: "\n"))
                 if let note {
                     Text(verbatim: note).font(.caption).foregroundStyle(.secondary)
                 }
+                SchemaStatementNotes(notes: costs, open: open)
                 if shown.isShortened {
                     Button(L("Show the whole statement")) { showsAll = true }
                         .buttonStyle(.link)

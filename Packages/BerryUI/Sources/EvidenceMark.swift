@@ -22,9 +22,11 @@ enum EvidenceMark {
 struct EvidenceLabel: View {
     let mark: EvidenceMark
     let text: String
+    /// `.firstTextBaseline` for a text of several lines.
+    var alignment: VerticalAlignment = .center
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(alignment: alignment, spacing: 5) {
             Image(systemName: mark.symbolName)
                 .imageScale(.small)
                 .accessibilityHidden(true)
