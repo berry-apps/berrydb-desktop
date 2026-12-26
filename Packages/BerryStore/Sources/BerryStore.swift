@@ -1264,6 +1264,7 @@ public final class BerryStore: Sendable {
             try db.alter(table: "query_history") { t in
                 t.add(column: "sessionID", .blob)
                 t.add(column: "transactionState", .text)
+                t.add(column: "settledAt", .datetime)
             }
             // The statements of one connection in a period. The duration is
             // there to find those that began before it and ran into it.
@@ -2106,31 +2107,31 @@ public final class BerryStore: Sendable {
     /// Records how the open transaction of a session ended for the
     /// statements that ran in it. One that lost its connection ran in none
     /// that the session can still end.
-    public func endTransaction(sessionID: UUID, isSaved: Bool) throws {
+    public func endTransaction(sessionID: UUID, isSaved: Bool, at end: Date = Date()) throws {
         try write { db in
             try db.execute(sql: """
-                UPDATE query_history INDEXED BY query_history_open SET transactionState = ?
+                UPDATE query_history INDEXED BY query_history_open SET transactionState = ?, settledAt = ?
                 WHERE sessionID = ? AND transactionState = 'open' AND status != 'failed'
-                """, arguments: [isSaved ? "saved" : "undone", sessionID])
+                """, arguments: [isSaved ? "saved" : "undone", end, sessionID])
         }
     }
 
     /// Records that a part of the open transaction of a session was undone.
     /// Which of its statements that were is not known, also once the rest of
     /// it is saved.
-    public func leaveTransactionUnsettled(sessionID: UUID) throws {
+    public func leaveTransactionUnsettled(sessionID: UUID, at rollback: Date = Date()) throws {
         try write { db in
             try db.execute(sql: """
-                UPDATE query_history INDEXED BY query_history_open SET transactionState = NULL
+                UPDATE query_history INDEXED BY query_history_open SET transactionState = NULL, settledAt = ?
                 WHERE sessionID = ? AND transactionState = 'open' AND status != 'failed'
-                """, arguments: [sessionID])
+                """, arguments: [rollback, sessionID])
         }
     }
 
     /// How long before a period a statement is looked for whose end is not
-    /// known (`QueryHistoryEntry.hasUnknownEnd`). The server goes on with it
-    /// until it notices that nobody waits, and an index of a large table can
-    /// take hours.
+    /// known (`QueryHistoryEntry.hasUnknownEnd`), or whose transaction ended
+    /// later than it did. The server goes on with the first until it notices
+    /// that nobody waits, and an index of a large table can take hours.
     static let unknownEndReach: TimeInterval = 86_400
 
     /// The columns of the index come first in each condition, so that the row
@@ -2139,15 +2140,17 @@ public final class BerryStore: Sendable {
         SELECT * FROM query_history INDEXED BY query_history_period
         WHERE profileID = ?1 AND startedAt <= ?2
           AND (startedAt >= ?3 OR durationMS >= (julianday(?3) - julianday(startedAt)) * 86400000 - 1
-            OR startedAt >= ?4 AND (status = 'unconfirmed' OR status = 'failed' AND transactionState = 'open'))
+            OR startedAt >= ?4 AND (status = 'unconfirmed' OR transactionState = 'open'
+              OR settledAt >= ?3 OR transactionState IS NULL AND settledAt IS NOT NULL))
           AND status IN ('success', 'unconfirmed', 'failed') AND transactionState IS NOT 'undone'
         ORDER BY startedAt, id
         """
 
     /// The statements that were sent and had not ended before `start` nor
     /// began after `end`, oldest first, without those that were undone. One
-    /// that failed is among them, since it can have done a part. One whose end
-    /// is not known is also given when it began up to a day before.
+    /// that failed is among them, since it can have done a part. One that
+    /// began up to a day before is also given when its end is not known, or
+    /// when its transaction had not ended before `start`.
     /// `isComplete` says whether the history holds all that was logged since
     /// `start`: it is cleared by the user, and it keeps a limited number.
     public func statements(
@@ -2170,7 +2173,7 @@ public final class BerryStore: Sendable {
             guard let start else { return (entries, false) }
             let limits = [from, oldest].compactMap { $0 }
             return (
-                entries.filter { $0.hasUnknownEnd || $0.startedAt.addingTimeInterval(Double($0.durationMS) / 1000) >= start },
+                entries.filter { $0.canShow(since: start) },
                 limits.allSatisfy { $0 <= start }
             )
         }

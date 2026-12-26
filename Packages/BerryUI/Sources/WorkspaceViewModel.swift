@@ -2953,10 +2953,9 @@ public final class WorkspaceViewModel {
     /// origin, or as a possible one. False when there is none.
     func openSchemaChange(madeBy entry: QueryHistoryEntry) async -> Bool {
         guard let marks = try? await timelineSnapshots() else { return false }
-        let end = entry.startedAt.addingTimeInterval(Double(entry.durationMS) / 1000)
         for (place, mark) in marks.enumerated().reversed() where (mark.finishedAt ?? mark.at) >= entry.startedAt {
             let earlier = marks.dropFirst(place + 1).first
-            if let after = mark.previousCheckAt ?? earlier?.at, after > end { continue }
+            if let after = mark.previousCheckAt ?? earlier?.at, !entry.canShow(since: after) { continue }
             guard let id = mark.id, id != SchemaHistoryModel.firstRecord(in: marks),
                   case let .known(origins)? = await schemaChangeOrigins(of: mark, after: earlier) else { continue }
             var groups = SchemaChangeGroups()
