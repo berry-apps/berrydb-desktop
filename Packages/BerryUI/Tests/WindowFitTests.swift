@@ -259,6 +259,14 @@ struct WindowFitTests {
             guard case .alterTable(let draft)? = vm.activeTab else { throw DriverError.notConnected }
             draft.design.columns.removeLast()
             vm.openMermaidDiagram(source: "graph TD; A-->B")
+            vm.showObject(table, at: .overview)
+            let view = try #require(vm.objects.first { $0.kind == .view })
+            vm.showObject(view, at: .definition)
+            let charted = try #require(vm.tabs.lazy.compactMap { tab -> EditorDocument? in
+                guard case .editor(let document) = tab, document.title == "results" else { return nil }
+                return document
+            }.first)
+            vm.openChart(of: try #require(charted.results.first), in: charted)
             // SQLite has no sessions and no users.
             for kind in WorkspaceToolKind.allCases where kind != .processes && kind != .users { vm.openTool(kind) }
             for tab in vm.tabs {
@@ -267,6 +275,8 @@ struct WindowFitTests {
                 case .diagram: names[tab.id] = "diagram"
                 case .alterTable: names[tab.id] = "alter"
                 case .mermaidDiagram: names[tab.id] = "mermaid"
+                case .object(let state): names[tab.id] = "object-\(state.section.rawValue)"
+                case .chart: names[tab.id] = "chart"
                 case .tool(let kind): names[tab.id] = "tool-\(kind.rawValue)"
                 default: break
                 }

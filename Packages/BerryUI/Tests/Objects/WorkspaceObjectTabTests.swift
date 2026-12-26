@@ -1,0 +1,250 @@
+import AppKit
+import BerryDriverKit
+import BerryDriverTestKit
+import BerryStore
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// Object tabs in a workspace on a SQLite file: how they are opened, what
+/// leads from one to another, and what else sees them.
+@MainActor
+@Suite("Object tabs in the workspace")
+struct WorkspaceObjectTabTests {
+    private static let setup = [
+        "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES Customers(id) ON DELETE CASCADE)",
+        "INSERT INTO customers (name) VALUES ('An'), ('Binh')",
+        "CREATE VIEW names AS SELECT name FROM customers",
+        "CREATE TRIGGER touch AFTER INSERT ON orders BEGIN SELECT 1; END",
+    ]
+
+    private func withWorkspace(_ body: (WorkspaceViewModel, SQLiteGridFixture) async throws -> Void) async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let vm = try WorkspaceViewModel(storePath: ":memory:")
+            vm.session = fixture.session
+            vm.catalog = SchemaCatalog(session: fixture.session)
+            try await vm.refreshObjects()
+            try await body(vm, fixture)
+        }
+    }
+
+    private func listed(_ name: String, in vm: WorkspaceViewModel) throws -> SchemaObject {
+        try #require(vm.objects.first { $0.name == name })
+    }
+
+    private func shown(_ vm: WorkspaceViewModel) throws -> ObjectTabState {
+        guard case .object(let state)? = vm.activeTab else { throw DriverError.notConnected }
+        return state
+    }
+
+    // MARK: Opening
+
+    @Test func anObjectHasOneTabForBothSections() async throws {
+        try await withWorkspace { vm, _ in
+            let customers = try listed("customers", in: vm)
+            vm.showObject(customers, at: .overview)
+            let state = try shown(vm)
+            await state.waitUntilRead()
+            #expect(vm.tabs.map(\.title) == ["customers – Details"])
+            #expect(state.detail.value?.columns.map(\.name) == ["id", "name"])
+            #expect(state.stats.value?.estimatedRowCount == 2)
+            #expect(state.keys.value?.outgoing.isEmpty == true)
+            #expect(state.keys.value?.incoming.map(\.source.name) == ["orders"])
+
+            vm.newEditorTab(text: "SELECT 1")
+            vm.showObject(customers, at: .definition)
+            #expect(vm.tabs.count == 2)
+            #expect(try shown(vm) === state)
+            #expect(state.section == .definition)
+            await state.waitUntilRead()
+            #expect(state.definition.value?.contains("CREATE TABLE customers") == true)
+        }
+    }
+
+    @Test func whatHasNoColumnsOpensAtItsDefinition() async throws {
+        try await withWorkspace { vm, _ in
+            vm.showObject(try listed("touch", in: vm), at: .definition)
+            let state = try shown(vm)
+            await state.waitUntilRead()
+            #expect(!state.hasOverview)
+            #expect(state.definition.value?.contains("CREATE TRIGGER touch") == true)
+        }
+    }
+
+    /// Two databases, or two kinds of one name, are two objects, and none of
+    /// them is the tab with the rows.
+    @Test func eachObjectHasATabOfItsOwn() {
+        let objects = [
+            ObjectSamples.object("orders", schema: "dbo", catalog: "one"), ObjectSamples.object("orders", schema: "dbo", catalog: "two"),
+            ObjectSamples.object("orders", schema: "sales", catalog: "one"),
+            ObjectSamples.object("orders", .function, schema: "dbo", catalog: "one"),
+        ]
+        let ids = objects.map { WorkspaceTab.objectID(of: $0) }
+        #expect(Set(ids).count == 4)
+        #expect(Set(ids).isDisjoint(with: objects.map { WorkspaceTab.tableID(of: $0) }))
+    }
+
+    @Test func nothingOpensWithoutAConnection() throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.showObject(ObjectSamples.object(), at: .overview)
+        #expect(vm.tabs.isEmpty)
+        #expect(vm.showDDL == nil)
+        #expect(vm.quickInfo == nil)
+    }
+
+    // MARK: What leads on
+
+    /// The key spells the table `Customers`, and SQLite reports it like that.
+    @Test func aForeignKeyLeadsToTheTabOfTheOtherTable() async throws {
+        try await withWorkspace { vm, _ in
+            vm.showObject(try listed("orders", in: vm), at: .overview)
+            let orders = try shown(vm)
+            await orders.waitUntilRead()
+            let key = try #require(orders.keys.value?.outgoing.first)
+            #expect(key.onDelete == .cascade)
+
+            vm.perform(.showDetails(key.target), on: orders)
+            let customers = try shown(vm)
+            #expect(customers.object.name == "customers")
+            await customers.waitUntilRead()
+            let back = try #require(customers.keys.value?.incoming.first)
+
+            vm.perform(.showDetails(back.source), on: customers)
+            #expect(try shown(vm) === orders)
+            #expect(vm.tabs.count == 2)
+
+            vm.perform(.openData(key.target), on: orders)
+            guard case .table(let rows)? = vm.activeTab else { throw DriverError.notConnected }
+            #expect(rows.object.name == "customers")
+        }
+    }
+
+    @Test func theDefinitionOpensInAQueryTab() async throws {
+        try await withWorkspace { vm, _ in
+            vm.showObject(try listed("names", in: vm), at: .definition)
+            let state = try shown(vm)
+            await state.waitUntilRead()
+            vm.perform(.openDefinitionInQueryTab, on: state)
+            guard case .editor(let document)? = vm.activeTab else { throw DriverError.notConnected }
+            #expect(document.title == "names")
+            #expect(document.text == state.definition.value)
+        }
+    }
+
+    /// The menu acts on the tab in front, and on the sidebar when that is no
+    /// object.
+    @Test func theMenuFindsTheObjectAtHand() async throws {
+        try await withWorkspace { vm, _ in
+            let customers = try listed("customers", in: vm), trigger = try listed("touch", in: vm)
+            #expect(vm.objectTarget == nil)
+            vm.selectedObjectIDs = [trigger.id]
+            #expect(vm.objectTarget == trigger)
+            #expect(vm.showDDL != nil)
+            #expect(vm.quickInfo == nil)
+
+            vm.select(customers)
+            #expect(vm.objectTarget == customers)
+            let showInfo = try #require(vm.quickInfo)
+            showInfo()
+            #expect(try shown(vm).section == .overview)
+            let showDefinition = try #require(vm.showDDL)
+            showDefinition()
+            #expect(try shown(vm).section == .definition)
+            #expect(vm.tabs.count == 2)
+
+            vm.newEditorTab(text: "SELECT 1")
+            vm.selectedObjectIDs = [customers.id, trigger.id]
+            #expect(vm.objectTarget == nil)
+        }
+    }
+
+    // MARK: Changes and the end
+
+    @Test func aChangeOfTheSchemaReachesTheOpenTab() async throws {
+        try await withWorkspace { vm, fixture in
+            vm.showObject(try listed("customers", in: vm), at: .overview)
+            let state = try shown(vm)
+            await state.waitUntilRead()
+
+            try await fixture.behindTheGrid("ALTER TABLE customers ADD COLUMN email TEXT")
+            try await vm.refreshObjects()
+            state.readIfNeeded()
+            await state.waitUntilRead()
+            #expect(state.detail.value?.columns.map(\.name) == ["id", "name", "email"])
+
+            try await fixture.behindTheGrid("DROP TABLE customers")
+            state.read()
+            await state.waitUntilRead()
+            #expect(state.isGone)
+            #expect(state.detail.value?.columns.count == 3)
+        }
+    }
+
+    @Test func theTabEndsWithTheConnection() async throws {
+        try await withWorkspace { vm, _ in
+            vm.showObject(try listed("customers", in: vm), at: .overview)
+            let state = try shown(vm)
+            vm.disconnect()
+            #expect(vm.tabs.isEmpty)
+            #expect(!state.isReading)
+        }
+    }
+
+    @Test func theAssistantAndTheLogKnowTheTab() async throws {
+        let path = NSTemporaryDirectory() + "berry-object-tabs-\(UUID().uuidString).sqlite"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let vm = try WorkspaceViewModel(storePath: path)
+            vm.session = fixture.session
+            vm.catalog = SchemaCatalog(session: fixture.session)
+            vm.showObject(ObjectSamples.object("customers", schema: nil), at: .overview)
+            #expect(vm.openTabsSnapshot()?.panes.map(\.kind) == ["object"])
+            #expect(vm.unsavedWork(before: .closingTabs).items.isEmpty)
+            vm.closeTab(id: try #require(vm.activeTabID))
+            let actions = try BerryStore(path: path).recentWorkspaceActions(profileID: nil)
+            #expect(Set(actions.map(\.kind)) == ["tab_opened", "tab_closed"])
+            #expect(actions.allSatisfy { $0.description.contains("customers – Details") })
+        }
+    }
+}
+
+/// Find and the menu commands over a definition, which can only be read.
+@MainActor
+@Suite("Definition in the editor's text view", .serialized)
+struct ReadOnlyEditorTests {
+    private func open(isEditable: Bool) throws -> (window: NSWindow, editor: NumberedEditorView) {
+        let view = SQLEditorTextView(
+            text: .constant("CREATE TABLE orders (id integer);"), onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {},
+            isEditable: isEditable
+        )
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.contentView?.layoutSubtreeIfNeeded()
+        return (window, try #require(PaneKeyboard.editor(in: window)))
+    }
+
+    @Test(arguments: [true, false])
+    func replaceIsOfferedOnlyWhereTheTextCanChange(_ isEditable: Bool) throws {
+        let (window, editor) = try open(isEditable: isEditable)
+        defer { window.contentView = nil }
+        #expect(editor.textView.isEditable == isEditable)
+        editor.lastFind = LastFind()
+        EditorCommand.replace.send(in: window)
+        let bar = try #require(editor.finder?.bar)
+        #expect(bar.isReplacing == isEditable)
+        #expect(bar.disclosure.isHidden == !isEditable)
+    }
+
+    /// ⌘C stays the copy of the selected text.
+    @Test func theTextCanBeSelected() throws {
+        let (window, editor) = try open(isEditable: false)
+        defer { window.contentView = nil }
+        #expect(editor.textView.isSelectable)
+        #expect(!editor.gutter.isHidden)
+    }
+}

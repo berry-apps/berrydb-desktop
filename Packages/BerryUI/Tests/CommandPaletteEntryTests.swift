@@ -88,6 +88,11 @@ struct CommandPaletteEntryTests {
         openDiagram?.perform()
         #expect(didRun == ["newSQLTab", "openDiagram"])
 
+        // No object and no result is at hand -> disabled, but there.
+        for action in ["quick_info", "show_ddl", "visualize_result"] {
+            #expect(built.first { $0.action == action }?.isEnabled == false)
+        }
+
         // No editor is in front -> "Go to Line…" is disabled, but there.
         let goToLine = built.first { $0.action == "go_to_line" }
         #expect(goToLine?.isEnabled == false)

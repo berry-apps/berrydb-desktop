@@ -204,6 +204,15 @@ struct ReviewChangesSheetModelTests {
             #expect(SaveCommand(activeTab: .editor(document), hasSession: true) == .saveSQL(isEnabled: true))
             #expect(SaveCommand(activeTab: .tool(.newTable), hasSession: true) == .saveSQL(isEnabled: false))
             #expect(SaveCommand(activeTab: nil, hasSession: true) == .saveSQL(isEnabled: false))
+
+            let details = ObjectTabState(
+                SchemaObject(kind: .table, name: "t"), at: .overview, driver: .sqlite, database: "shop",
+                reader: ObjectReader(catalog: SchemaCatalog(session: fixture.session))
+            )
+            #expect(SaveCommand(activeTab: .object(details), hasSession: true) == .saveDefinition(isEnabled: false))
+            details.show(.definition)
+            await details.waitUntilRead()
+            #expect(SaveCommand(activeTab: .object(details), hasSession: true) == .saveDefinition(isEnabled: true))
         }
     }
 }

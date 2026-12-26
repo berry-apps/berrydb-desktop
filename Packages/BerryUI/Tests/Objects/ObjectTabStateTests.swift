@@ -1,0 +1,364 @@
+import AppKit
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// What the tab of an object reads and when, against a server that answers
+/// from memory.
+@MainActor
+@Suite("Object tab")
+struct ObjectTabStateTests {
+    private func makeState(
+        of object: SchemaObject = ObjectSamples.object(), at section: ObjectTabState.Section = .overview, driver: DriverID = .postgres,
+        _ server: ObjectServer, pasteboard: NSPasteboard = .withUniqueName()
+    ) -> ObjectTabState {
+        ObjectTabState(
+            object, at: section, driver: driver, database: "shop", reader: server.reader, pasteboard: pasteboard,
+            now: { ObjectSamples.day }
+        )
+    }
+
+    private func wait(_ location: SourceLocation = #_sourceLocation, until isTrue: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + hangLimit
+        while !isTrue(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(isTrue(), sourceLocation: location)
+    }
+
+    // MARK: Reading
+
+    @Test func theOverviewReadsColumnsThenKeysThenNumbers() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        #expect(server.asked.isEmpty)
+        state.show(.overview)
+        #expect(state.isReading)
+        #expect(!state.hasContent)
+        await state.waitUntilRead()
+
+        #expect(server.asked == [.detail, .keys, .stats])
+        #expect(!state.isReading)
+        #expect(state.detail.value?.columns.count == 5)
+        #expect(state.stats.value?.estimatedRowCount == 1_284_000)
+        #expect(state.readAt == ObjectSamples.day)
+        #expect(!state.wantsFocus)
+    }
+
+    @Test func keysAreToldApartByTheirDirection() {
+        let own = ObjectSamples.key("orders", ["parent_id"], to: "orders")
+        let hidden = ObjectSamples.key("orders", ["owner_id"], to: nil, nil)
+        let keys = ObjectKeys(ObjectSamples.orderKeys + [own, hidden], of: TableRef(database: "public", name: "orders", catalog: "shop"))
+        #expect(keys.outgoing.flatMap { $0.pairs.map(\.column) } == ["customer_id", "parent_id", "owner_id"])
+        #expect(keys.incoming.map(\.source.name) == ["order_items", "refunds", "orders"])
+    }
+
+    @Test func aSectionIsReadWhenItIsShownForTheFirstTime() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        state.section = .definition
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .keys, .stats, .definition])
+        #expect(state.lineCount == 3)
+
+        state.section = .overview
+        state.section = .definition
+        #expect(!state.isReading)
+        #expect(server.asked.count == 4)
+    }
+
+    /// The menu asks for what the server says now, also when the tab is open.
+    @Test func openingItAgainReadsItAgain() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.definition)
+        await state.waitUntilRead()
+        #expect(state.wantsFocus)
+        server.change { $0.definition = "CREATE TABLE orders (id bigint);" }
+        state.show(.definition)
+        #expect(state.definition.value?.contains("integer") == true)
+        await state.waitUntilRead()
+
+        #expect(server.asked == [.definition, .definition])
+        #expect(state.definition.value == "CREATE TABLE orders (id bigint);")
+        #expect(state.lineCount == 1)
+    }
+
+    /// Counting the rows of a large SQLite table can take minutes.
+    @Test func theDefinitionDoesNotWaitForTheNumbers() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.ignore([.stats])
+        state.show(.overview)
+        try await wait { server.isHolding }
+        #expect(state.hasContent)
+        #expect(state.keys.value != nil)
+
+        state.section = .definition
+        await state.waitUntilRead()
+        #expect(state.definition.value != nil)
+        #expect(state.stats.isReading)
+
+        server.answer()
+        try await wait { !state.stats.isReading }
+        #expect(state.stats.value != nil)
+    }
+
+    /// The schema is listed again after each statement that changes it, and
+    /// rows are not counted for that.
+    @Test func aNewListOfTheSchemaReadsTheStructureAgain() async {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        let revision = state.revision
+
+        state.schemaWasListed()
+        #expect(state.revision == revision + 1)
+        #expect(!state.isReading)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .keys, .stats, .detail, .keys])
+        #expect(state.stats.value != nil)
+        state.readIfNeeded()
+        #expect(!state.isReading)
+    }
+
+    @Test func aClosedTabStopsReading() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.ignore([.detail])
+        state.show(.overview)
+        try await wait { server.isHolding }
+        state.close()
+        #expect(!state.isReading)
+        server.answer()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(state.detail.value == nil)
+        #expect(server.asked == [.detail])
+    }
+
+    // MARK: Kinds of objects
+
+    @Test(arguments: [SchemaObjectKind.function, .procedure, .trigger])
+    func aRoutineHasOnlyItsDefinition(_ kind: SchemaObjectKind) async {
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object("refresh", kind), server)
+        #expect(!state.hasOverview)
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.section == .definition)
+        #expect(server.asked == [.definition])
+    }
+
+    /// SQLite counts the rows, and for a view that means to run it.
+    @Test(arguments: [DriverID.sqlite, .libsql, .postgres])
+    func aViewIsNotRunToCountItsRows(_ driver: DriverID) async {
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object("daily", .view), driver: driver, server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(server.asked == (driver == .postgres ? [.detail, .stats] : [.detail]))
+        let rows = ObjectText.facts(of: state.object, on: driver, state.stats, isRead: state.readsStats).first
+        #expect(rows?.mark == (driver == .postgres ? .estimated : .notChecked))
+    }
+
+    // MARK: Failures
+
+    @Test func aFailureKeepsWhatWasReadBefore() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        server.fail(.detail, with: DriverError.queryFailed(message: "permission denied", code: nil))
+        state.read()
+        await state.waitUntilRead()
+
+        #expect(state.hasContent)
+        #expect(!state.isGone)
+        #expect(!state.isReading)
+        #expect(state.failure?.message.contains("permission denied") == true)
+
+        server.fail(.detail, with: nil)
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.failure == nil)
+    }
+
+    /// The columns are worth showing without the numbers.
+    @Test func eachPartFailsOnItsOwn() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.fail(.keys, with: DriverError.queryFailed(message: "no keys", code: nil))
+        server.fail(.stats, with: DriverError.queryFailed(message: "no numbers", code: nil))
+        state.show(.overview)
+        await state.waitUntilRead()
+
+        #expect(state.hasContent)
+        #expect(state.failure == nil)
+        #expect(state.keys.failure?.message.contains("no keys") == true)
+        let rows = try #require(ObjectText.facts(of: state.object, on: .postgres, state.stats, isRead: true).first)
+        #expect(rows.value == nil)
+        #expect(rows.mark == .notChecked)
+        #expect(rows.note?.contains("no numbers") == true)
+    }
+
+    @Test(arguments: ObjectTabState.Section.allCases)
+    func aDroppedObjectIsSaidToBeGone(_ section: ObjectTabState.Section) async {
+        let server = ObjectServer(), state = makeState(at: section, server)
+        state.show(section)
+        await state.waitUntilRead()
+        let failing: ObjectServer.Question = section == .overview ? .detail : .definition
+        server.fail(failing, with: DriverError.queryFailed(message: "does not exist", code: nil))
+        server.change { $0.isListed = false }
+        state.read()
+        await state.waitUntilRead()
+
+        #expect(state.isGone)
+        #expect(state.hasContent)
+        #expect(!state.isReading)
+
+        // Created again under the same name.
+        server.fail(failing, with: nil)
+        state.read()
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+    }
+
+    /// `PRAGMA table_info` answers for a missing table with no rows.
+    @Test func aTableWithoutColumnsIsLookedUp() async {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        server.change {
+            $0.detail = ObjectSamples.detail("orders", [])
+            $0.isListed = false
+        }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .listing])
+        #expect(state.isGone)
+        #expect(!state.hasContent)
+    }
+
+    /// A server that answers nothing has not said that the object is gone.
+    @Test func aLostConnectionIsNotADroppedObject() async {
+        let server = ObjectServer(), state = makeState(server)
+        server.fail(.definition, with: DriverError.notConnected)
+        server.fail(.listing, with: DriverError.notConnected)
+        state.show(.definition)
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+        #expect(state.failure != nil)
+    }
+
+    // MARK: The definition
+
+    @Test func theDefinitionIsCopiedAndSaved() async throws {
+        let server = ObjectServer(), pasteboard = NSPasteboard.withUniqueName()
+        let state = makeState(at: .definition, server, pasteboard: pasteboard)
+        #expect(!state.canCopy)
+        state.show(.definition)
+        await state.waitUntilRead()
+        let text = try #require(state.definition.value)
+
+        state.copyDefinition()
+        #expect(pasteboard.string(forType: .string) == text)
+        #expect(state.message == "Definition copied.")
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-ddl-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var proposed: String?
+        state.saveDefinition {
+            proposed = $0
+            return nil
+        }
+        #expect(proposed == "orders")
+        #expect(state.message == "Definition copied.")
+        state.saveDefinition { _ in file }
+        #expect(try String(contentsOf: file, encoding: .utf8) == text + "\n")
+        #expect(state.message == "Saved as \(file.lastPathComponent).")
+
+        state.saveDefinition { _ in URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)/orders.sql") }
+        #expect(state.message?.hasPrefix("Saved") == false)
+    }
+
+    @Test(arguments: [("", 1), ("a", 1), ("a\nb", 2), ("a\r\nb\n", 3)])
+    func linesAreCountedAsTheEditorNumbersThem(_ text: String, _ count: Int) {
+        #expect(ObjectTabState.lines(in: text) == count)
+    }
+}
+
+@Suite("Texts of an object tab")
+struct ObjectTextTests {
+    private func facts(_ driver: DriverID, _ stats: TableStats, _ kind: SchemaObjectKind = .table) -> [ObjectFact] {
+        var reading = ObjectReading<TableStats>()
+        reading.finish(stats, at: ObjectSamples.day)
+        return ObjectText.facts(of: ObjectSamples.object("orders", kind), on: driver, reading, isRead: true)
+    }
+
+    private func stats(rows: Int64? = 1_500, size: Int64? = 1_024, engine: String? = nil, undoes: Bool? = nil, comment: String? = nil) -> TableStats {
+        TableStats(estimatedRowCount: rows, sizeBytes: size, engine: engine, engineSupportsTransactions: undoes, comment: comment)
+    }
+
+    @Test func aNumberSaysWhetherItIsAnEstimate() {
+        #expect(facts(.sqlite, stats()).map(\.mark) == [.measured, .measured])
+        #expect(facts(.postgres, stats(comment: "x")).map(\.mark) == [.estimated, .measured])
+        #expect(facts(.mysql, stats(engine: "InnoDB", undoes: true, comment: "x")).map(\.mark) == [.estimated, .estimated, nil])
+        #expect(facts(.dynamodb, stats()).map(\.mark) == [.estimated, .estimated])
+    }
+
+    /// Never a dash without a reason.
+    @Test func whatTheServerDidNotGiveIsSaid() {
+        for driver in [DriverID.postgres, .mysql, .sqlserver, .sqlite, .libsql, .dynamodb] {
+            for fact in facts(driver, stats(rows: nil, size: nil)) {
+                #expect(fact.value == nil)
+                #expect(fact.note?.isEmpty == false, "\(driver) \(fact.kind)")
+            }
+        }
+    }
+
+    @Test func anEngineThatCannotUndoSaysSo() throws {
+        let myISAM = try #require(facts(.mysql, stats(engine: "MyISAM", undoes: false)).first { $0.kind == .engine })
+        #expect(myISAM.note == "Cannot undo changes")
+        let innoDB = try #require(facts(.mysql, stats(engine: "InnoDB", undoes: true)).first { $0.kind == .engine })
+        #expect(innoDB.note == nil)
+        #expect(!facts(.postgres, stats(engine: "heap")).contains { $0.kind == .engine })
+    }
+
+    /// MySQL answers VIEW as the comment of each view.
+    @Test func aCommentIsOneSomebodyWrote() {
+        let view = ObjectSamples.object("daily", .view), table = ObjectSamples.object()
+        #expect(ObjectText.comment(of: view, on: .mysql, stats(comment: "VIEW")) == nil)
+        #expect(ObjectText.comment(of: table, on: .mysql, stats(comment: "VIEW")) == "VIEW")
+        #expect(ObjectText.comment(of: table, on: .postgres, stats(comment: "")) == nil)
+        #expect(facts(.postgres, stats()).last?.kind == .comment)
+        #expect(!facts(.sqlite, stats()).contains { $0.kind == .comment })
+    }
+
+    @Test func theHeadlineSaysWhatItIsAndWhere() {
+        let table = ObjectSamples.object(schema: "sales")
+        #expect(ObjectText.headline(of: table, in: "shop", driver: .postgres) == "Table in schema sales of database shop")
+        #expect(ObjectText.headline(of: table, in: "sales", driver: .mysql) == "Table in database sales")
+        #expect(ObjectText.headline(of: ObjectSamples.object("v", .view, schema: nil), in: "shop.db", driver: .sqlite) == "View in shop.db")
+        #expect(ObjectText.place(of: table, in: "shop") == "shop › sales")
+        #expect(ObjectText.place(of: table, in: "sales") == "sales")
+    }
+
+    @Test func theRulesOfAKeyLeaveOutTheOrdinary() {
+        let plain = ObjectSamples.key("a", ["b_id"], to: "b")
+        #expect(ObjectText.rules(of: plain) == "a_b_id_fkey")
+        let loose = ObjectSamples.key("a", ["b_id"], to: "b", onDelete: .setNull, isEnforced: false, isValidated: false)
+        #expect(ObjectText.rules(of: loose) == "a_b_id_fkey · ON DELETE SET NULL · Not enforced · Existing rows not checked")
+    }
+
+    /// A key of two columns is one line, and one column of it the server does
+    /// not name makes the list useless.
+    @Test func theColumnsOfAKeyStayTogether() {
+        let both = ObjectSamples.key("lines", ["order_id", "shop_id"], to: "orders", ["id", "shop"])
+        #expect(ObjectText.columns(both.pairs.map(\.column)) == "(order_id, shop_id)")
+        #expect(ObjectText.referenced(by: both) == "(id, shop)")
+        #expect(ObjectText.referenced(by: ObjectSamples.key("lines", ["order_id"], to: nil, nil)) == nil)
+        let other = TableRef(database: "sales", name: "orders")
+        #expect(ObjectText.name(of: other, besides: ObjectSamples.object(schema: "sales")) == "orders")
+        #expect(ObjectText.name(of: other, besides: ObjectSamples.object(schema: "public")) == "sales.orders")
+    }
+
+    @Test func aColumnSaysWhichKeysItIsPartOf() {
+        let keys = ObjectKeys(ObjectSamples.orderKeys, of: TableRef(database: "public", name: "orders"))
+        let roles = ObjectSamples.orders.columns.map { ObjectText.role(of: $0, in: ObjectSamples.orders, keys: keys) }
+        #expect(roles == ["Primary key", "Foreign key", nil, nil, nil])
+    }
+}

@@ -9,7 +9,7 @@ import Testing
 
 /// Orders by month and status, the result the split is for.
 @MainActor
-private enum ChartSamples {
+enum ChartSamples {
     static let columns = ["month", "status", "total", "note"].map { ColumnMeta(name: $0, declaredType: "") }
 
     static let orders: [[BerryValue]] = {
@@ -32,6 +32,29 @@ private enum ChartSamples {
         await model.waitUntilLoaded()
         return model
     }
+
+    /// The tab of a chart of these rows, drawn. No query tab stands behind it.
+    static func tab(
+        _ rows: [[BerryValue]] = orders, isCutOff: Bool = false, title: String = "Revenue by month",
+        sql: String = "SELECT to_char(ordered_at, 'YYYY-MM') AS month, status, sum(total) AS total, note FROM orders GROUP BY 1, 2, 4",
+        _ change: (inout ResultChart.Request) -> Void = { _ in }
+    ) async -> ChartTabState {
+        let buffer = ResultBuffer(), columns = Self.columns
+        buffer.consume(AsyncThrowingStream { continuation in
+            continuation.yield(.columns(columns))
+            continuation.yield(.rows(rows))
+            continuation.finish()
+        })
+        await buffer.waitUntilFinished()
+        let result = EditorResult(sql: sql, buffer: buffer, origin: .run, sessionID: nil, rowLimit: isCutOff ? rows.count : nil)
+        let state = ChartTabState(
+            result, in: EditorDocument(title: title), driver: .postgres, pasteboard: .withUniqueName(), now: { ObjectSamples.day }
+        )
+        change(&state.model.request)
+        state.model.start()
+        await state.model.waitUntilLoaded()
+        return state
+    }
 }
 
 @MainActor
@@ -51,9 +74,8 @@ struct ResultChartViewTests {
         #expect(ResultChartModel.firstRequest(columnCount: 1, rows: [[.int(1)]]) == .init(kind: .histogram, x: 0, y: 0))
     }
 
-    /// A view makes its model again whenever its parent is drawn, so making
-    /// one must not read the rows.
-    @Test func theRowsAreReadWhenTheSheetAppears() async {
+    /// Making a model is cheap; the rows are read when it starts.
+    @Test func theRowsAreReadWhenTheChartStarts() async {
         let model = ResultChartModel(columns: ChartSamples.columns, rows: ChartSamples.orders, isCutOff: false, pasteboard: .withUniqueName())
         #expect(!model.isLoading)
 
@@ -76,7 +98,7 @@ struct ResultChartViewTests {
         #expect(model.chart?.points.count == 12)
     }
 
-    /// The sheet is there before the chart: the rows are read on another
+    /// The tab is there before the chart: the rows are read on another
     /// thread, and what comes back is small enough to draw.
     @Test(.timeLimit(.minutes(1)))
     func aLargeResultIsReadAwayFromTheMainActor() async throws {
@@ -163,17 +185,18 @@ struct ResultChartViewTests {
     }
 }
 
-/// Every state of Visualize Result and the end of a workbook export, for a
+/// Every state of a chart tab and the end of a workbook export, for a
 /// person to look at.
 @MainActor
 @Suite("Result chart pictures", .enabled(if: ViewSnapshot.folder != nil), .serialized)
 struct ResultChartPictures {
-    private static let size = CGSize(width: 760, height: 560)
-    /// The smallest size the sheet takes.
-    private static let smallest = CGSize(width: 640, height: 520)
+    private static let size = CGSize(width: 900, height: 600)
+    private static let small = CGSize(width: 520, height: 420)
+    /// The narrowest pane a window can have.
+    private static let narrowest = CGSize(width: 320, height: 480)
 
-    private func write(_ name: String, _ model: ResultChartModel, size: CGSize = size, looks: [ViewSnapshot.Look] = [.light]) async throws {
-        try await ViewSnapshot.write(name, size: size, looks: looks, settle: .milliseconds(400), VisualizeResultView(model: model, onClose: {}))
+    private func write(_ name: String, _ tab: ChartTabState, size: CGSize = size, looks: [ViewSnapshot.Look] = [.light]) async throws {
+        try await ViewSnapshot.write(name, size: size, looks: looks, settle: .milliseconds(400), ChartTabView(state: tab))
     }
 
     /// The picture as it is copied, and once more without its colours.
@@ -194,48 +217,62 @@ struct ResultChartPictures {
 
     @Test func kindsOfChart() async throws {
         for kind in ResultChart.Kind.allCases {
-            let model = await ChartSamples.model(isCutOff: true) { request in
+            let tab = await ChartSamples.tab(isCutOff: true) { request in
                 request.kind = kind
                 request.split = 1
             }
-            try await write("chart-\(kind.rawValue)-split", model, looks: ViewSnapshot.Look.allCases)
-            try writePicture("chart-\(kind.rawValue)-split", model)
+            try await write("chart-\(kind.rawValue)-split", tab, looks: ViewSnapshot.Look.allCases)
+            try writePicture("chart-\(kind.rawValue)-split", tab.model)
         }
-        try await write("chart-bar-plain", await ChartSamples.model())
-        try await write("chart-line-narrow", await ChartSamples.model { $0.kind = .line }, size: Self.smallest)
-        try await write("chart-bar-split-narrow", await ChartSamples.model(isCutOff: true) { $0.split = 1 }, size: Self.smallest)
+        try await write("chart-bar-plain", await ChartSamples.tab())
+        try await write("chart-line-narrow", await ChartSamples.tab { $0.kind = .line }, size: Self.small)
+        try await write("chart-bar-split-narrow", await ChartSamples.tab(isCutOff: true) { $0.split = 1 }, size: Self.small)
+        try await write(
+            "chart-narrowest", await ChartSamples.tab(isCutOff: true, title: "Doanh thu theo tháng của tất cả các cửa hàng") { $0.split = 1 },
+            size: Self.narrowest, looks: ViewSnapshot.Look.allCases
+        )
     }
 
     /// Thirteen groups without their colours, times and long names under
-    /// bars at the smallest size of the sheet, and totals of nine digits.
+    /// bars in a small pane, and totals of nine digits.
     @Test func manyGroupsLongNamesAndLargeTotals() async throws {
         var groups: [[BerryValue]] = []
         for group in 0 ..< 14 {
             for x in 0 ..< 6 { groups.append([.int(Int64(x)), .text("group \(group)"), .double(Double(group * 3 + x)), .null]) }
         }
         for kind in [ResultChart.Kind.scatter, .line, .bar] {
-            let model = await ChartSamples.model(groups) { $0 = .init(kind: kind, x: 0, y: 2, split: 1, combine: kind == .bar ? .sum : .none) }
-            try await write("chart-13-groups-\(kind.rawValue)", model, size: Self.smallest)
-            try writePicture("chart-13-groups-\(kind.rawValue)", model)
+            let tab = await ChartSamples.tab(groups) { $0 = .init(kind: kind, x: 0, y: 2, split: 1, combine: kind == .bar ? .sum : .none) }
+            try await write("chart-13-groups-\(kind.rawValue)", tab, size: Self.small)
+            try writePicture("chart-13-groups-\(kind.rawValue)", tab.model)
         }
         let start = Date(timeIntervalSince1970: 1_704_067_200)
         func bars(_ count: Int, _ x: (Int) -> BerryValue) -> [[BerryValue]] {
             (0 ..< count).map { [x($0), .text("s"), .double(Double($0 % 7 + 1) * 150_000_000), .null] }
         }
         let times = bars(30) { .timestamp(start.addingTimeInterval(Double($0) * 5_400), hasTimezone: false) }
-        try await write("chart-times-under-bars", await ChartSamples.model(times), size: Self.smallest)
+        try await write("chart-times-under-bars", await ChartSamples.tab(times), size: Self.small)
         let months = bars(12) { .timestamp(start.addingTimeInterval(Double($0) * 86_400 * 31), hasTimezone: true) }
-        try await write("chart-months-under-bars", await ChartSamples.model(months), size: Self.smallest)
+        try await write("chart-months-under-bars", await ChartSamples.tab(months), size: Self.small)
         let names = bars(9) { .text("Công ty Trách nhiệm hữu hạn Thương mại và Dịch vụ số \($0 + 1)") }
-        try await write("chart-long-names-under-bars", await ChartSamples.model(names), size: Self.smallest)
+        try await write("chart-long-names-under-bars", await ChartSamples.tab(names), size: Self.small)
     }
 
     @Test func statesWithoutAChart() async throws {
-        try await write("chart-no-rows", await ChartSamples.model([]))
-        try await write("chart-no-values", await ChartSamples.model { $0.y = 3 })
-        let model = await ChartSamples.model()
-        model.copyPicture()
-        try await write("chart-copied", model)
+        try await write("chart-no-rows", await ChartSamples.tab([]))
+        try await write("chart-no-values", await ChartSamples.tab { $0.y = 3 })
+        let tab = await ChartSamples.tab()
+        tab.model.copyPicture()
+        try await write("chart-copied", tab)
+    }
+
+    /// The query tab ran again after the chart was opened.
+    @Test func aNewerResult() async throws {
+        let document = EditorDocument(title: "Revenue by month")
+        let state = try await ChartTabTests.chart(in: document, ["10", "20", "15"])
+        try await ChartTabTests.load(["10", "20", "15", "40"], in: document)
+        await state.model.waitUntilLoaded()
+        try await write("chart-newer-result", state, looks: ViewSnapshot.Look.allCases)
+        try await write("chart-newer-result-narrow", state, size: Self.narrowest)
     }
 
     @Test func manyRowsAndManyGroups() async throws {
@@ -244,13 +281,13 @@ struct ResultChartPictures {
         }
         let clock = ContinuousClock()
         let start = clock.now
-        let scatter = await ChartSamples.model(rows, isCutOff: true) { $0 = .init(kind: .scatter, x: 0, y: 2) }
+        let scatter = await ChartSamples.tab(rows, isCutOff: true) { $0 = .init(kind: .scatter, x: 0, y: 2) }
         let reading = clock.now - start
         try await write("chart-100000-scatter", scatter)
         let drawing = clock.now - start - reading
-        let split = await ChartSamples.model(rows) { $0 = .init(kind: .line, x: 0, y: 2, split: 1) }
+        let split = await ChartSamples.tab(rows) { $0 = .init(kind: .line, x: 0, y: 2, split: 1) }
         try await write("chart-100000-line-groups", split)
-        try writePicture("chart-100000-line-groups", split)
+        try writePicture("chart-100000-line-groups", split.model)
         let folder = try #require(ViewSnapshot.folder)
         try Data("100,000 rows: read in \(reading), drawn with the wait of the picture in \(drawing)\n".utf8)
             .write(to: folder.appendingPathComponent("chart-timing.txt"))

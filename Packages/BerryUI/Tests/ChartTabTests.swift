@@ -1,0 +1,178 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// Which rows a chart tab draws, when it offers others, and when it lets
+/// them go.
+@MainActor
+@Suite("Chart tab")
+struct ChartTabTests {
+    private static let sql = "SELECT day, total FROM sales"
+
+    /// Puts a result into the query tab as another run does, in place of the
+    /// ones before.
+    static func load(_ totals: [String], sql: String = sql, columns: [String] = ["day", "total"], in document: EditorDocument) async throws {
+        document.loadSnapshotResults([(sql: sql, columns: columns, rows: totals.enumerated().map { ["day \($0.offset)", $0.element] })])
+        for result in document.results { await result.buffer.waitUntilFinished() }
+    }
+
+    static func chart(in document: EditorDocument, _ totals: [String]) async throws -> ChartTabState {
+        try await load(totals, in: document)
+        let result = try #require(document.results.first)
+        let state = ChartTabState(result, in: document, driver: .sqlite, pasteboard: .withUniqueName(), now: { ObjectSamples.day })
+        state.model.start()
+        await state.model.waitUntilLoaded()
+        return state
+    }
+
+    private func wait(_ location: SourceLocation = #_sourceLocation, until isTrue: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + hangLimit
+        while !isTrue(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(isTrue(), sourceLocation: location)
+    }
+
+    // MARK: Which rows
+
+    @Test func theChartKeepsItsRowsUntilItTakesTheNewerOnes() async throws {
+        let document = EditorDocument(title: "Sales")
+        let state = try await Self.chart(in: document, ["1", "2"])
+        #expect(state.source.name == "Result 1")
+        #expect(state.source.title == "Sales")
+        #expect(state.newerResult == nil)
+        let id = state.id
+        state.model.request.kind = .line
+        await state.model.waitUntilLoaded()
+
+        try await Self.load(["1", "2", "3"], in: document)
+        #expect(state.source.rowCount == 2)
+        #expect(state.model.chart?.points.count == 2)
+        let newer = try #require(state.newerResult)
+
+        state.take(newer)
+        await state.model.waitUntilLoaded()
+        #expect(state.id == id)
+        #expect(state.source.rowCount == 3)
+        #expect(state.model.chart?.points.count == 3)
+        #expect(state.model.request.kind == .line)
+        #expect(state.newerResult == nil)
+    }
+
+    @Test func rowsLoadedLaterAreOffered() async throws {
+        let document = EditorDocument(title: "Sales")
+        let state = try await Self.chart(in: document, ["1", "2"])
+        let buffer = try #require(document.results.first).buffer
+        buffer.append(AsyncThrowingStream { continuation in
+            continuation.yield(.rows([[.text("day 2"), .text("3")]]))
+            continuation.finish()
+        })
+        // The rows are still arriving.
+        #expect(state.newerResult == nil)
+        await buffer.waitUntilFinished()
+        #expect(state.newerResult?.id == state.source.resultID)
+    }
+
+    /// Another statement now stands where the drawn one was.
+    @Test func otherColumnsStartWithChoicesOfTheirOwn() async throws {
+        let document = EditorDocument(title: "Sales")
+        let state = try await Self.chart(in: document, ["1", "2"])
+        state.model.request.combine = .maximum
+        try await Self.load(["5"], sql: "SELECT shop, stock FROM shops", columns: ["shop", "stock"], in: document)
+        state.take(try #require(state.newerResult))
+        #expect(state.model.columns == ["shop", "stock"])
+        #expect(state.model.request.combine != .maximum)
+    }
+
+    @Test func aResultWithoutRowsIsNotOffered() async throws {
+        let document = EditorDocument(title: "Sales")
+        let state = try await Self.chart(in: document, ["1"])
+        try await Self.load([], in: document)
+        #expect(state.newerResult == nil)
+        #expect(document.results.first?.canBeCharted == false)
+    }
+
+    // MARK: Memory
+
+    /// The rows of a large result must not live on in a tab that is closed,
+    /// and the chart must not keep those of the query tab.
+    @Test func theRowsGoWithTheTab() async throws {
+        weak var closed: ResultChartModel?
+        weak var query: EditorDocument?
+        do {
+            let document = EditorDocument(title: "Sales")
+            let state = try await Self.chart(in: document, ["1", "2"])
+            closed = state.model
+            query = document
+            state.close()
+            #expect(!state.model.hasRows)
+        }
+        try await wait { closed == nil && query == nil }
+    }
+
+    @Test func takingANewerResultLetsTheOlderRowsGo() async throws {
+        let document = EditorDocument(title: "Sales")
+        let state = try await Self.chart(in: document, ["1", "2"])
+        let older = state.model
+        try await Self.load(["3"], in: document)
+        state.take(try #require(state.newerResult))
+        #expect(!older.hasRows)
+        #expect(state.model.hasRows)
+    }
+
+    @Test func aChartWithoutItsQueryTabStays() async throws {
+        let state = try await Self.chart(in: EditorDocument(title: "Sales"), ["1", "2"])
+        #expect(state.newerResult == nil)
+        #expect(state.model.canCopy)
+    }
+
+    // MARK: In the workspace
+
+    @Test func aResultHasOneChartTab() async throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.newEditorTab(text: Self.sql, title: "Sales")
+        guard case .editor(let document)? = vm.activeTab else { throw DriverError.notConnected }
+        #expect(vm.visualizeResult == nil)
+        try await Self.load(["1", "2"], in: document)
+        let visualize = try #require(vm.visualizeResult)
+        visualize()
+
+        #expect(vm.tabs.map(\.title) == ["Sales", "Sales – Chart"])
+        guard case .chart(let state)? = vm.activeTab else { throw DriverError.notConnected }
+        #expect(vm.openTabsSnapshot()?.panes.map(\.kind) == ["chart"])
+        #expect(vm.visualizeResult == nil)
+        await state.model.waitUntilLoaded()
+        #expect(SaveCommand(activeTab: vm.activeTab, hasSession: false) == .saveChart(isEnabled: true))
+
+        vm.activeTabID = WorkspaceTab.editor(document).id
+        visualize()
+        #expect(vm.tabs.count == 2)
+        #expect(vm.activeTabID == WorkspaceTab.chart(state).id)
+
+        // The chart outlives the query it was made from, not its own tab.
+        vm.closeTab(id: WorkspaceTab.editor(document).id)
+        #expect(state.model.hasRows)
+        vm.closeTab(id: WorkspaceTab.chart(state).id)
+        #expect(!state.model.hasRows)
+    }
+
+    // MARK: Words and picture
+
+    @Test func theLineAtTheBottomSaysWhetherRowsAreMissing() async {
+        let all = await ChartSamples.tab(), first = await ChartSamples.tab(isCutOff: true)
+        #expect(ChartText.rows(of: all.source) == "All 37 rows")
+        #expect(ChartText.rows(of: first.source) == "First 37 rows")
+        #expect(ChartText.origin(of: all.source) == "Result 1 of “Revenue by month”")
+        let one = await ChartSamples.tab([[.text("a"), .text("b"), .int(1), .null]])
+        #expect(ChartText.rows(of: one.source) == "1 row")
+    }
+
+    @Test func theCopyCommandTakesThePicture() async throws {
+        let state = await ChartSamples.tab()
+        let provider = try #require(state.model.pictureToCopy().first)
+        #expect(provider.registeredTypeIdentifiers == ["public.png"])
+        #expect(state.model.message == "Picture copied.")
+    }
+}
