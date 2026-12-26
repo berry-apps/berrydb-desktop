@@ -19,6 +19,15 @@ struct PostgresTableOptionsTests {
         #expect(options("v").isEmpty)
     }
 
+    @Test func aDefaultCollationNamesItsProvider() {
+        func collation(_ provider: String?, _ collate: String, _ ctype: String, _ locale: String? = nil) -> String? {
+            PostgresIntrospector.collation(provider: provider, collate: collate, ctype: ctype, locale: locale, rules: nil)
+        }
+        #expect(collation("c", "en_US.utf8", "en_US.utf8") == collation(nil, "en_US.UTF-8", "en_US.UTF-8"))
+        #expect(collation("c", "C", "en_US.UTF-8") == "C, LC_CTYPE en_US.UTF-8")
+        #expect(collation("i", "C", "C", "de") == "ICU de, C" && collation("b", "C", "C", "C.UTF-8") == "builtin C.UTF-8, C")
+    }
+
     @Test func howATableIsStoredIsNoOption() {
         #expect(options("r", ["fillfactor=70"]).isEmpty && options("m", ["fillfactor=70"]).isEmpty)
         #expect(options("r", isUnlogged: true, isSecured: true) == ["UNLOGGED", "ROW LEVEL SECURITY"])

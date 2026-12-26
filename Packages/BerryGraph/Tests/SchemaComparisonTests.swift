@@ -33,9 +33,15 @@ enum Compared {
         )
     }
 
-    static func snapshot(_ engine: SchemaSnapshot.Engine, _ objects: [SchemaSnapshot.Object]) -> SchemaSnapshot {
+    /// Of an account that sees everything.
+    static func snapshot(
+        _ engine: SchemaSnapshot.Engine, _ objects: [SchemaSnapshot.Object], database: String? = nil, collation: String? = "C"
+    ) -> SchemaSnapshot {
         let schemas = Set(objects.compactMap(\.key.database)).sorted()
-        return SchemaSnapshot(engine: engine, version: "1", readAt: Date(timeIntervalSince1970: 0), schemas: schemas, objects: objects)
+        return SchemaSnapshot(
+            engine: engine, version: "1", readAt: Date(timeIntervalSince1970: 0), schemas: schemas, objects: objects,
+            facts: CatalogFacts(database: database, collation: collation, seesEverything: true)
+        )
     }
 
     static func key(
@@ -172,6 +178,65 @@ struct SchemaComparisonTests {
             let shown = SchemaComparison.Side.allCases.map { result.compared(entry, on: $0)?.rules?.viewText }
             #expect((shown[0] == shown[1]) == areEqual, "\(shown)")
         }
+    }
+
+    /// Two databases of SQL Server, whose schemas can have one name. A query
+    /// that names its own database reads the same on both sides, and one that
+    /// names that of the other side does not.
+    @Test(arguments: [
+        ("SELECT id FROM shop_dev.dbo.orders", "SELECT id FROM shop_staging.dbo.orders", true),
+        ("SELECT id FROM shop_dev.dbo.orders", "SELECT id FROM shop_dev.dbo.orders", false),
+        ("SELECT id FROM shop_staging.dbo.orders", "SELECT id FROM shop_staging.dbo.orders", false),
+        ("SELECT id FROM [Shop_Dev]..orders", "SELECT id FROM [Shop_Dev]..orders", false),
+        ("SELECT id FROM [shop_dev]..orders", "SELECT id FROM [shop_staging]..orders", true),
+        ("SELECT id FROM shop_dev.dbo.orders", "SELECT id FROM shop_staging.sales.orders", false),
+        // A third database is one for both, and so is one of another server.
+        ("SELECT id FROM archive.dbo.orders", "SELECT id FROM archive.dbo.orders", true),
+        ("SELECT id FROM far.shop_dev.dbo.orders", "SELECT id FROM far.shop_dev.dbo.orders", true),
+    ])
+    func aQueryThatNamesADatabaseIsEqualOnlyWhenItIsItsOwn(one: String, other: String, areEqual: Bool) throws {
+        func side(_ database: String, _ query: String) -> SchemaSnapshot {
+            Compared.snapshot(.sqlserver, [
+                Compared.table("orders", in: "dbo", [Compared.column("id")]), Compared.view("v", in: "dbo", query),
+            ], database: database)
+        }
+        for settings in [SchemaComparison.Settings(), .init(sourceSchemas: ["dbo"], targetSchemas: ["dbo"])] {
+            let result = try SchemaComparison(source: side("shop_dev", one), target: side("shop_staging", other), settings: settings)
+            #expect(result.isClean == areEqual)
+            let entry = try #require(result.entries.first { $0.id.name == "v" })
+            let shown = SchemaComparison.Side.allCases.map { result.compared(entry, on: $0)?.rules?.viewText }
+            #expect((shown[0] == shown[1]) == areEqual, "\(shown)")
+        }
+    }
+
+    /// The names of the database and of the schema differ at once, or the
+    /// database has one name on two servers.
+    @Test func aDatabaseAndItsSchemaAreFollowedTogether() throws {
+        func areEqual(_ names: [(database: String, schema: String)], _ queries: [String]) throws -> Bool {
+            let sides = zip(names, queries).map { name, query in
+                Compared.snapshot(.sqlserver, [
+                    Compared.table("orders", in: name.schema, [Compared.column("id")]), Compared.view("v", in: name.schema, query),
+                ], database: name.database)
+            }
+            let settings = SchemaComparison.Settings(sourceSchemas: [names[0].schema], targetSchemas: [names[1].schema])
+            return try SchemaComparison(source: sides[0], target: sides[1], settings: settings).isClean
+        }
+        let both = [(database: "shop_dev", schema: "dev"), (database: "shop_staging", schema: "staging")]
+        let own = "SELECT id FROM shop_dev.dev.orders"
+        #expect(try areEqual(both, [own, "SELECT id FROM shop_staging.staging.orders"]))
+        #expect(try !areEqual(both, [own, own]))
+        #expect(try !areEqual(both, [own, "SELECT id FROM shop_staging.dev.orders"]))
+        // A schema of that name in a third database is no own one.
+        #expect(try areEqual(both, ["SELECT id FROM archive.dev.orders", "SELECT id FROM archive.dev.orders"]))
+        let same = [(database: "shop", schema: "dbo"), (database: "shop", schema: "dbo")]
+        #expect(try areEqual(same, ["SELECT id FROM shop.dbo.orders", "SELECT id FROM shop.dbo.orders"]))
+        let one = [(database: "shop", schema: "dev"), (database: "shop", schema: "staging")]
+        #expect(try areEqual(one, ["SELECT id FROM shop.dev.orders", "SELECT id FROM shop.staging.orders"]))
+        #expect(try !areEqual(one, ["SELECT id FROM shop.dev.orders", "SELECT id FROM shop.dev.orders"]))
+        // A schema that is called like the database, and a column of a table.
+        let namesake = [(database: "shop", schema: "shop"), (database: "store", schema: "shop")]
+        let column = "SELECT shop.orders.id FROM shop.orders"
+        #expect(try areEqual(namesake, [column, column]))
     }
 
     @Test func whatDiffersInAQueryIsShownWithoutTheOwnSchema() throws {
@@ -480,6 +545,37 @@ struct SchemaComparisonTests {
         #expect(try compare(.mysql, table("utf8mb4_bin"), table("utf8mb4_0900_ai_ci"), .init(ignored: [.collation])).differences == 0)
     }
 
+    /// A SQL Server column names its collation only when it is not that of the
+    /// database.
+    @Test func theCollationOfADatabaseCountsForItsColumns() throws {
+        func side(_ collation: String?, own: String? = nil) -> SchemaSnapshot {
+            var name = TableRules.Column(name: "name")
+            name.collation = own
+            let columns = [Compared.column("id", "int"), Compared.column("name", "nvarchar(20)")]
+            let rules = TableRules(columns: own == nil ? [] : [name])
+            return Compared.snapshot(.sqlserver, [Compared.table("t", in: "dbo", columns, rules: rules)], collation: collation)
+        }
+        let differing = try SchemaComparison(source: side("Latin1_General_CI_AS"), target: side("Latin1_General_BIN2"))
+        let entry = try #require(differing.entries.first)
+        #expect(entry.rules.map(\.name) == ["name"] && facts(entry.rules.first) == ["collation"])
+        #expect(try SchemaComparison(source: side("Latin1_General_CI_AS"), target: side("Latin1_General_CI_AS")).isClean)
+        // The same collation, which only one side has to name.
+        #expect(try SchemaComparison(source: side("A"), target: side("B", own: "A")).isClean)
+        let unread = try SchemaComparison(source: side("A"), target: side(nil))
+        #expect(unread.differences == 0 && unread.doubts == [.collations(source: "A", target: nil)])
+    }
+
+    /// PostgreSQL has it at the database alone, so it is said once and not at
+    /// every column.
+    @Test func otherDefaultsOfTwoDatabasesAreADoubt() throws {
+        let objects = [Compared.table("t", [Compared.column("name", "text")])]
+        let (one, other) = (Compared.snapshot(.postgres, objects), Compared.snapshot(.postgres, objects, collation: "en_US.UTF-8"))
+        let result = try SchemaComparison(source: one, target: other)
+        #expect(!result.isClean && result.doubts == [.collations(source: "C", target: "en_US.UTF-8")])
+        #expect(try SchemaComparison(source: one, target: other, settings: .init(ignored: [.collation])).isClean)
+        #expect(try SchemaComparison(source: one, target: one).isClean)
+    }
+
     @Test func whatIsIgnoredIsNoDifference() throws {
         var comment = TableRules.Column(name: "a")
         comment.comment = "in cents"
@@ -494,6 +590,23 @@ struct SchemaComparisonTests {
     }
 
     // MARK: Not compared
+
+    /// These servers leave out a table or a check without a word.
+    @Test(arguments: SchemaSnapshot.Engine.allCases)
+    func anAccountThatMayNotSeeEverythingIsADoubt(engine: SchemaSnapshot.Engine) throws {
+        func side(_ seesEverything: Bool?) -> SchemaSnapshot {
+            SchemaSnapshot(
+                engine: engine, version: "1", readAt: Date(timeIntervalSince1970: 0), schemas: ["public"],
+                objects: [Compared.table("t", [Compared.column("a")])],
+                facts: seesEverything.map { CatalogFacts(database: "shop", collation: "C", seesEverything: $0) }
+            )
+        }
+        #expect(try SchemaComparison(source: side(true), target: side(true)).isClean)
+        let doubts = try SchemaComparison(source: side(true), target: side(false)).doubts
+        #expect(doubts == (engine.hidesObjectsWithoutRights ? [.rights([.target])] : []))
+        let unread = try SchemaComparison(source: side(nil), target: side(nil))
+        #expect(unread.isClean == (engine == .sqlite))
+    }
 
     /// Nothing that was not read may pass for equal.
     @Test func whatWasNotReadIsNeverEqual() throws {

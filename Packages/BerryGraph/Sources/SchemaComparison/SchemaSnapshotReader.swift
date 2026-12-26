@@ -40,6 +40,7 @@ public struct SchemaSnapshotReader: Sendable {
         let scope: SchemaScope = schemas.map(SchemaScope.schemas) ?? .allUserSchemas
         let readAt = now()
         let listed = try await scoped { try await introspector.objectSummaries(scope: scope) }
+        let facts = try await self.facts(scope)
         progress(Progress(done: 0, total: listed.count))
         var objects: [SchemaSnapshot.Object] = []
         objects.reserveCapacity(listed.count)
@@ -51,7 +52,21 @@ public struct SchemaSnapshotReader: Sendable {
         }
         try Task.checkCancellation()
         let found = Set(listed.compactMap(\.ref.database))
-        return SchemaSnapshot(engine: engine, version: version, readAt: readAt, schemas: schemas ?? found.sorted(), objects: objects)
+        return SchemaSnapshot(
+            engine: engine, version: version, readAt: readAt, schemas: schemas ?? found.sorted(), objects: objects, facts: facts
+        )
+    }
+
+    /// Nil when the server refuses them, which the comparison then says.
+    private func facts(_ scope: SchemaScope) async throws -> CatalogFacts? {
+        guard let reading = introspector as? any CatalogFactsReading else { return nil }
+        do {
+            return try await scoped { try await reading.catalogFacts(scope: scope) }
+        } catch {
+            try Task.checkCancellation()
+            if Self.endsTheReading(error) { throw error }
+            return nil
+        }
     }
 
     private func scoped<T: Sendable>(_ body: () async throws -> T) async throws -> T {

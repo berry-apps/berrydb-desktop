@@ -231,7 +231,7 @@ struct SchemaCompareView: View {
             ForEach(doubts, id: \.self) { doubt in
                 Text(doubt).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            Text(L("Source: \(outcome.source.fullName). Target: \(outcome.target.fullName)."))
+            Text(L("Source: \(outcome.fullName(.source)). Target: \(outcome.fullName(.target))."))
                 .font(.caption).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if !model.ignored.isEmpty {
                 let ignored = SchemaComparison.Ignorable.allCases.filter(model.ignored.contains).map { SchemaCompareText.title($0) }

@@ -112,6 +112,8 @@ struct SchemaComparisonServerTests {
             try await exec(cleanUp + Self.schemas.flatMap { create($0, driver) })
             let equal = try await compare()
             #expect(equal.entries.count == 3 && equal.isComplete, "\(equal.entries.flatMap(\.gaps))")
+            // The account of these tests is the administrator.
+            #expect(equal.doubts.isEmpty, "\(equal.doubts)")
             let found = equal.entries.filter { $0.outcome != .equal }
             #expect(found.isEmpty, "\(found.map { "\($0.id.name): \(String(describing: $0.definition)) \($0.rules)" })")
 

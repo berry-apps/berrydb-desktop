@@ -58,9 +58,12 @@ enum SchemaCompareText {
     }
 
     /// Connection, database and schema.
-    static func fullName(_ label: String, of profile: ConnectionProfile, schema: String?) -> String {
+    ///
+    /// - Parameter current: the database the server chose, for a connection
+    ///   that names none.
+    static func fullName(_ label: String, of profile: ConnectionProfile, schema: String?, current: String? = nil) -> String {
         let isMySQL = profile.driver == .mysql
-        let database = databaseName(of: profile, schema: schema) ?? (isMySQL ? L("all databases") : L("default database"))
+        let database = databaseName(of: profile, schema: schema) ?? current ?? (isMySQL ? L("all databases") : L("default database"))
         let own = isMySQL ? nil : schema
         return [label, database, own].compactMap { $0 }.joined(separator: " · ")
     }
@@ -143,8 +146,12 @@ enum SchemaCompareText {
         let differences = comparison.differences
         if count == 0 { return L("Neither side has a table or view that its account can see.") }
         if comparison.isClean { return L("No differences. Tables and views compared: \(count).") }
-        return differences == 0 ? L("No differences in what could be compared.")
-            : L("Tables and views that differ: \(differences) of \(count).")
+        guard differences == 0 else { return L("Tables and views that differ: \(differences) of \(count).") }
+        // Everything that was listed is the same, and more can be there.
+        if comparison.doubts.allSatisfy({ if case .rights = $0 { true } else { false } }) {
+            return L("No differences in what these accounts can see. Tables and views compared: \(count).")
+        }
+        return L("No differences in what could be compared.")
     }
 
     static func symbol(of comparison: SchemaComparison) -> String {
@@ -154,14 +161,24 @@ enum SchemaCompareText {
 
     /// Why there can be more differences, a line for each reason.
     static func doubts(of comparison: SchemaComparison, _ source: String, _ target: String) -> [String] {
-        comparison.doubts.map { doubt in
+        comparison.doubts.flatMap { doubt -> [String] in
             switch doubt {
             case let .notRead(open):
-                return L("Not complete: \(open) could not be compared in full, so there can be more differences.")
+                return [L("Not complete: \(open) could not be compared in full, so there can be more differences.")]
             case let .shared(names):
                 let listed = names.prefix(5).map { $0.side == .source ? "\($0.name) (\(source))" : "\($0.name) (\(target))" }
                 let text = listed.joined(separator: ", ") + (names.count > listed.count ? ", …" : "")
-                return L("Used by both sides, but in the schema of one: \(text). Check that the other side is meant to use it.")
+                return [L("Used by both sides, but in the schema of one: \(text). Check that the other side is meant to use it.")]
+            case let .rights(sides):
+                return sides.map { side in
+                    let name = side == .source ? source : target
+                    return L("It cannot be told whether the account of “\(name)” sees everything. The server leaves out what an account has no rights to, so there can be more differences.")
+                }
+            case let .collations(one, other):
+                guard let one, let other else {
+                    return [L("The default collation of a database could not be read. Columns without a collation of their own follow it, so they can sort and compare text differently.")]
+                }
+                return [L("The databases have different default collations: \(one) (\(source)) and \(other) (\(target)). Columns without a collation of their own sort and compare text differently.")]
             }
         }
     }

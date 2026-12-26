@@ -131,6 +131,8 @@ public struct SchemaComparison: Sendable, Equatable {
     /// The schemas of different names that were compared with each other.
     public let schemaPair: SchemaPair?
     private let spelling: ComparablePair
+    /// Those that no single table or view tells of.
+    private let doubtsOfDatabases: [Doubt]
 
     public struct SchemaPair: Sendable, Equatable {
         public let source: String
@@ -143,12 +145,20 @@ public struct SchemaComparison: Sendable, Equatable {
         /// So many tables and views were not read in full.
         case notRead(Int)
         case shared([SharedName])
+        /// The server leaves out what an account has no right to, and it
+        /// cannot be told that these accounts see everything.
+        case rights([Side])
+        /// The databases sort and compare text by different defaults, which
+        /// the columns without a collation of their own follow. Nil for one
+        /// that was not read.
+        case collations(source: String?, target: String?)
     }
 
     public var doubts: [Doubt] {
         var doubts: [Doubt] = []
         let open = entries.filter { !$0.gaps.isEmpty && $0.source != nil && $0.target != nil }.count
         if open > 0 { doubts.append(.notRead(open)) }
+        doubts += doubtsOfDatabases
         let shared = entries.reduce(into: Set<SharedName>()) { $0.formUnion($1.shared) }
         if !shared.isEmpty { doubts.append(.shared(shared.sorted { $0.name < $1.name })) }
         return doubts
@@ -188,6 +198,7 @@ public struct SchemaComparison: Sendable, Equatable {
         schemaPair = pair
         let matching = Matching(source, target, pair: pair, settings: settings)
         spelling = matching.spelling
+        doubtsOfDatabases = Self.doubts(about: source, target, settings)
         var targets = Dictionary(
             target.objects.map { (matching.place(ofTarget: $0.key), $0) }, uniquingKeysWith: { first, _ in first }
         )
@@ -205,6 +216,28 @@ public struct SchemaComparison: Sendable, Equatable {
             if first.database != second.database { return (first.database ?? "") < (second.database ?? "") }
             return first.name == second.name ? first.kind < second.kind : first.name < second.name
         }
+    }
+
+    /// On SQL Server the collations are compared column by column, once both
+    /// defaults are known.
+    private static func doubts(about source: SchemaSnapshot, _ target: SchemaSnapshot, _ settings: Settings) -> [Doubt] {
+        var doubts: [Doubt] = []
+        if source.engine.hidesObjectsWithoutRights {
+            var unsure: [Side] = []
+            if source.facts?.seesEverything != true { unsure.append(.source) }
+            if target.facts?.seesEverything != true { unsure.append(.target) }
+            if !unsure.isEmpty { doubts.append(.rights(unsure)) }
+        }
+        let one = source.facts?.collation
+        let other = target.facts?.collation
+        let isUnread = one == nil || other == nil
+        let isOpen = switch source.engine {
+        case .postgres: isUnread || one != other
+        case .sqlserver: isUnread
+        case .mysql, .mariadb, .sqlite: false
+        }
+        if isOpen, !settings.ignored.contains(.collation) { doubts.append(.collations(source: one, target: other)) }
+        return doubts
     }
 
     /// The two schemas to compare although their names differ.
@@ -242,6 +275,11 @@ private struct Matching {
         self.settings = settings
         func own(_ schema: String?, in snapshot: SchemaSnapshot) -> ComparableSpelling {
             var side = ComparableSpelling(engine: snapshot.engine, ignored: settings.ignored, ownSchema: schema)
+            side.ownDatabase = snapshot.engine == .sqlserver ? snapshot.facts?.database : nil
+            if let database = side.ownDatabase?.lowercased() {
+                let namesakes = snapshot.objects.filter { $0.key.database?.lowercased() == database }
+                side.objectsInNamesake = Set(namesakes.map { $0.key.name.lowercased() })
+            }
             guard let schema else { return side }
             side.ownObjects = Set(snapshot.objects.filter { $0.key.database == schema }.map { $0.key.name.lowercased() })
             return side
@@ -256,7 +294,12 @@ private struct Matching {
             let table = tables.first { $0.schema == rename.schema && $0.table == rename.table }?.target ?? rename.table
             return ComparableSpelling.ColumnRename(schema: schema(rename), table: table, here: rename.target, name: column)
         }
-        spelling = ComparablePair(source: own(pair?.source, in: one), target: target)
+        var source = own(pair?.source, in: one)
+        // Those of the same default would only be written at every column.
+        if one.engine == .sqlserver, let first = one.facts?.collation, let second = snapshot.facts?.collation, first != second {
+            (source.defaultCollation, target.defaultCollation) = (first, second)
+        }
+        spelling = ComparablePair(source: source, target: target)
     }
 
     /// Without the renames that no longer fit the target. One to a name that

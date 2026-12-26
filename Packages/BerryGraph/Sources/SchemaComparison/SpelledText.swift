@@ -17,8 +17,8 @@ struct SpelledText: Sendable {
         var reference: Reference?
     }
 
-    /// The name of the own schema in front of something, or in a text that is
-    /// read as a name: `'app.orders_id_seq'::regclass`.
+    /// The name of the own schema or database in front of something, or in a
+    /// text that is read as a name: `'app.orders_id_seq'::regclass`.
     struct Reference: Sendable {
         /// With the schema, for a person to read.
         let name: String
@@ -27,7 +27,8 @@ struct SpelledText: Sendable {
         /// names this one means something else. A type or a function can be
         /// one that both share, such as those of an extension.
         let isOwnObject: Bool
-        /// False behind the name of a database, which can be the same or not.
+        /// False behind the name of a database when it is not known whether it
+        /// is the own one.
         let hasCounterpart: Bool
         /// What is left of the piece without the schema. Empty for a word,
         /// and then the dot behind it goes too.

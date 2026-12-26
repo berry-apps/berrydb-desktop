@@ -18,6 +18,15 @@ struct ComparableSpelling: Sendable, Equatable {
     /// The tables and views in it, in lower case: a doubt about the case is
     /// better a difference than none.
     var ownObjects: Set<String> = []
+    /// The database of this side, on SQL Server, where a query can name it:
+    /// `shop.dbo.orders`. Nil when it is not known.
+    var ownDatabase: String?
+    /// The tables and views in a schema that has the name of the database, in
+    /// lower case.
+    var objectsInNamesake: Set<String> = []
+    /// The collation of the text columns that name none, where that is said
+    /// of the whole database and is another one on the other side.
+    var defaultCollation: String?
     /// The tables that go by another name here, with the name to use.
     var tables: [TableRename] = []
     /// The same for the columns of each table, by the name the table has
@@ -137,10 +146,11 @@ struct ComparableSpelling: Sendable, Equatable {
         of object: SchemaSnapshot.Object, _ rules: TableRules, _ names: [String: String]
     ) -> [TableRules.Column] {
         var known = rules.columns
-        // Where a table has a collation of its own, its columns name theirs
-        // only when it is another one. Two tables with different collations
-        // would then have the same columns.
-        if let collation = rules.collation, let definition = object.definition {
+        // Where a table or its database has a collation, the columns name
+        // theirs only when it is another one. Two tables with different
+        // collations would then have the same columns.
+        let isTable = object.key.kind == SchemaObjectKind.table.rawValue
+        if let collation = rules.collation ?? (isTable ? defaultCollation : nil), let definition = object.definition {
             let listed = Set(known.map(\.name))
             for column in definition.columns where !listed.contains(column.name) && Self.holdsText(column.type) {
                 known.append(TableRules.Column(name: column.name))
@@ -164,11 +174,13 @@ struct ComparableSpelling: Sendable, Equatable {
         }
     }
 
-    private static let textTypes = ["char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set"]
+    private static let textTypes = ["char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set", "nchar", "nvarchar", "ntext", "sysname"]
 
-    /// Of MySQL and MariaDB, the engines whose tables have a collation.
+    /// Of MySQL, MariaDB and SQL Server, where a table or its database has a
+    /// collation. A type of the user, which has a schema in front, can be one
+    /// of text.
     private static func holdsText(_ type: String) -> Bool {
-        textTypes.contains(String(type.lowercased().prefix { $0.isLetter }))
+        type.contains(".") || textTypes.contains(String(type.lowercased().prefix { $0.isLetter }))
     }
 
     /// MySQL 8.0.30 and MariaDB 10.6 began to write `utf8mb3` where they
@@ -288,6 +300,7 @@ struct ComparableSpelling: Sendable, Equatable {
     }
 
     private func reference(at place: Int, in tokens: [Token], isAlsoATable: Bool) -> SpelledText.Reference? {
+        if let database = databaseReference(at: place, in: tokens) { return database }
         guard let ownSchema else { return nil }
         let token = tokens[place]
         switch token.kind {
@@ -296,6 +309,9 @@ struct ComparableSpelling: Sendable, Equatable {
             let isInside = place > 0 && tokens[place - 1].text == "."
             // On the others only a schema stands in front of a table.
             if isInside, engine != .sqlserver { return nil }
+            // Behind another database it is another schema.
+            let isInOwnDatabase = place > 1 && databaseReference(at: place - 2, in: tokens) != nil
+            if isInside, ownDatabase != nil, !isInOwnDatabase { return nil }
             let name = tokens[place + 2].name
             let before = tokens[..<place].suffix(2).map { $0.text.lowercased() }
             // `NEXT VALUE FOR app.numbers`, and MariaDB's `nextval(`app`.`numbers`)`.
@@ -303,7 +319,9 @@ struct ComparableSpelling: Sendable, Equatable {
             let isObject = isSequence || ownObjects.contains(name.lowercased())
             let isCalled = place + 3 < tokens.count && tokens[place + 3].text == "("
             guard isObject || isCalled || before == [":", ":"] || !isAlsoATable else { return nil }
-            return SpelledText.Reference(name: "\(ownSchema).\(name)", isOwnObject: isObject, hasCounterpart: !isInside, rest: "")
+            return SpelledText.Reference(
+                name: "\(ownSchema).\(name)", isOwnObject: isObject, hasCounterpart: !isInside || isInOwnDatabase, rest: ""
+            )
         case .string:
             // `nextval('app.orders_id_seq'::regclass)`
             let quoted = ownSchema.replacingOccurrences(of: "\"", with: "\"\"").replacingOccurrences(of: "'", with: "''")
@@ -317,6 +335,26 @@ struct ComparableSpelling: Sendable, Equatable {
             )
         case .comment, .symbol: return nil
         }
+    }
+
+    /// The own database in front of a schema, or of two dots for the schema a
+    /// user has by default. What stands in it has a counterpart in the
+    /// database of the other side, so a query there that names this one reads
+    /// something else.
+    private func databaseReference(at place: Int, in tokens: [Token]) -> SpelledText.Reference? {
+        guard let ownDatabase, place + 3 < tokens.count, tokens[place].isName, tokens[place + 1].text == "." else { return nil }
+        guard place == 0 || tokens[place - 1].text != "." else { return nil }
+        guard tokens[place].name.compare(ownDatabase, options: .caseInsensitive) == .orderedSame else { return nil }
+        let isShort = tokens[place + 2].text == "."
+        if isShort {
+            guard tokens[place + 3].isName else { return nil }
+        } else {
+            guard place + 4 < tokens.count, tokens[place + 2].isName, tokens[place + 3].text == ".", tokens[place + 4].isName else { return nil }
+            // `shop.orders.id` is a column where a schema is called `shop`.
+            if objectsInNamesake.contains(tokens[place + 2].name.lowercased()) { return nil }
+        }
+        let rest = tokens[(place + 2)...].prefix(isShort ? 2 : 3).map(\.name).joined()
+        return SpelledText.Reference(name: "\(ownDatabase).\(rest)", isOwnObject: true, hasCounterpart: true, rest: "")
     }
 
     /// The others can show what was typed, in whatever case.

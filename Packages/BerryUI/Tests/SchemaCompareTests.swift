@@ -23,7 +23,10 @@ enum ComparedShops {
     }
 
     static func snapshot(_ objects: [SchemaSnapshot.Object], version: String = "17.2") -> SchemaSnapshot {
-        SchemaSnapshot(engine: .postgres, version: version, readAt: Date(timeIntervalSince1970: 0), schemas: ["public"], objects: objects)
+        SchemaSnapshot(
+            engine: .postgres, version: version, readAt: Date(timeIntervalSince1970: 0), schemas: ["public"], objects: objects,
+            facts: CatalogFacts(database: "shop", collation: "C", seesEverything: true)
+        )
     }
 
     static func profile(
@@ -219,6 +222,35 @@ struct SchemaCompareModelTests {
         #expect(lines.count == 1 && lines.first?.contains("public.state (Dev)") == true)
     }
 
+    /// The banner says it, and not only the list of what is never compared.
+    @Test func whatADatabaseOrAnAccountLeavesOpenIsSaid() throws {
+        func result(_ engine: SchemaSnapshot.Engine, _ one: CatalogFacts?, _ other: CatalogFacts?) throws -> SchemaComparison {
+            func snapshot(_ facts: CatalogFacts?) -> SchemaSnapshot {
+                SchemaSnapshot(
+                    engine: engine, version: "1", readAt: Date(timeIntervalSince1970: 0), schemas: ["public"],
+                    objects: [ComparedShops.table("orders", [("id", "integer")])], facts: facts
+                )
+            }
+            return try SchemaComparison(source: snapshot(one), target: snapshot(other))
+        }
+        let whole = CatalogFacts(database: "a", collation: "C", seesEverything: true)
+        let part = CatalogFacts(database: "b", collation: "C", seesEverything: false)
+        let rights = try result(.mysql, whole, part)
+        #expect(rights.differences == 0 && !rights.isClean)
+        #expect(SchemaCompareText.symbol(of: rights) == "exclamationmark.triangle")
+        #expect(SchemaCompareText.summary(of: rights) == L("No differences in what these accounts can see. Tables and views compared: \(1)."))
+        let lines = SchemaCompareText.doubts(of: rights, "Dev", "Staging")
+        #expect(lines.count == 1 && lines.first?.contains("“Staging”") == true)
+        #expect(try SchemaCompareText.doubts(of: result(.mysql, nil, part), "Dev", "Staging").count == 2)
+
+        let sorted = CatalogFacts(database: "b", collation: "en_US.UTF-8", seesEverything: true)
+        let collations = try result(.postgres, whole, sorted)
+        let told = SchemaCompareText.doubts(of: collations, "Dev", "Staging")
+        #expect(!collations.isClean && told.count == 1 && told.first?.contains("en_US.UTF-8 (Staging)") == true)
+        #expect(SchemaCompareText.summary(of: collations) == L("No differences in what could be compared."))
+        #expect(try SchemaCompareText.doubts(of: result(.postgres, whole, nil), "Dev", "Staging").count == 1)
+    }
+
     @Test func anAnswerAboutARenameIsWorkedOutWithoutReadingAgain() async throws {
         let shops = snapshots
         let reads = Counter()
@@ -357,7 +389,7 @@ struct SchemaCompareModelTests {
         try await wait { model.phase == .done }
         let outcome = try #require(model.outcome)
         #expect(outcome.name(.source) == "Shop (db1:5432/shop)" && outcome.name(.target) == "Shop (db1:5432/archive) · public")
-        #expect(outcome.target.fullName == "Shop (db1:5432/archive) · archive · public")
+        #expect(outcome.fullName(.target) == "Shop (db1:5432/archive) · archive · public")
     }
 
     @Test func theDatabaseThatIsReadIsNamed() {
@@ -368,6 +400,8 @@ struct SchemaCompareModelTests {
         #expect(names(one, "public") == ["Dev · shop · public", named("shop")])
         let bare = ComparedShops.profile("Dev", database: nil)
         #expect(names(bare) == ["Dev · \(L("default database"))", L("This connection names no database, so the default one of its account is read.")])
+        let read = SchemaCompareText.fullName(bare.name, of: bare, schema: nil, current: "postgres")
+        #expect(read == "Dev · postgres")
         // There the schema is the database.
         let mysql = ComparedShops.profile("Dev", driver: "mysql"), all = ComparedShops.profile("Dev", driver: "mysql", database: "")
         #expect(names(mysql) == ["Dev · shop", named("shop")])

@@ -73,12 +73,15 @@ public struct SchemaSnapshot: Sendable, Equatable {
     /// Those that were asked for, or else those that hold an object.
     public let schemas: [String]
     public let objects: [Object]
+    /// Nil when the server did not tell, or the engine has nothing to tell.
+    public let facts: CatalogFacts?
 
-    public init(engine: Engine, version: String, readAt: Date, schemas: [String], objects: [Object]) {
+    public init(engine: Engine, version: String, readAt: Date, schemas: [String], objects: [Object], facts: CatalogFacts? = nil) {
         self.engine = engine
         self.version = version
         self.readAt = readAt
         self.schemas = schemas
         self.objects = objects
+        self.facts = facts
     }
 }

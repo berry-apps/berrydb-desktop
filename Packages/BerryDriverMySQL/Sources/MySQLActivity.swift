@@ -75,7 +75,7 @@ extension MySQLDialect {
 
     /// The signed-in account as `USER_PRIVILEGES.GRANTEE` spells it. A user
     /// name can hold an `@`, a host cannot.
-    private static let currentGrantee = """
+    static let currentGrantee = """
         CONCAT('''', SUBSTRING(CURRENT_USER(), 1, CHAR_LENGTH(CURRENT_USER()) - CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)) - 1), \
         '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')
         """

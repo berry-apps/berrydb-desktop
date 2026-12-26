@@ -22,10 +22,8 @@ final class SchemaCompareModel {
         /// The name of the connection, with more where another has the same.
         let label: String
 
-        /// Short, for headings: the database is in `fullName`.
+        /// Short, for headings: the database is in `Outcome.fullName`.
         var name: String { schema.map { "\(label) · \($0)" } ?? label }
-        /// With the database that is read.
-        var fullName: String { SchemaCompareText.fullName(label, of: profile, schema: schema) }
         var schemas: [String]? { schema.map { [$0] } }
     }
 
@@ -43,6 +41,12 @@ final class SchemaCompareModel {
         let rows: [Row]
 
         func name(_ side: SchemaComparison.Side) -> String { side == .source ? source.name : target.name }
+        /// With the database that was read.
+        func fullName(_ side: SchemaComparison.Side) -> String {
+            let one = side == .source ? source : target
+            let snapshot = side == .source ? snapshots.source : snapshots.target
+            return SchemaCompareText.fullName(one.label, of: one.profile, schema: one.schema, current: snapshot.facts?.database)
+        }
     }
 
     /// One table or view of the list.
