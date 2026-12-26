@@ -166,6 +166,47 @@ struct ElasticsearchConformanceTests {
         }
     }
 
+    /// A list goes to the server as a whole, so what the opened document
+    /// lacks of it would be deleted.
+    @Test func theVectorsInAListOutliveAnEditBesideThem() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8).lowercased())"
+        let connection = try makeConnection()
+        defer { Task { await connection.close(); await deleteIndex(name) } }
+        var request = URLRequest(url: try #require(URL(string: "http://\(server.host):\(server.port)/\(name)")))
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // An indexed vector is kept at unit length and comes back rounded.
+        let vector = #""embedding":{"type":"dense_vector","dims":2,"index":false}"#
+        let chunks = #""chunks":{"type":"nested","properties":{"text":{"type":"text"},\#(vector)}}"#
+        request.httpBody = Data(#"{"mappings":{"properties":{"title":{"type":"text"},\#(vector),\#(chunks)}}}"#.utf8)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+
+        let id = BerryDocument.string("1")
+        let first = #"{"title":"a","embedding":[0.5,0.25],"chunks":[{"text":"x","embedding":[0.75,0.5]},{"text":"y"}]}"#
+        guard case .object(let fields) = try ExtendedJSON.read(first, as: .plainJSON) else { return }
+        _ = try await connection.write(.insert(collection: name, document: .object([("_id", id)] + fields)))
+        // Otherwise the test shows nothing.
+        let shown = try #require(try await scrollAll(connection, index: name).first)
+        #expect(shown["_source"]?["chunks"]?.value(at: ["0", "embedding"]) == nil)
+
+        for (old, new) in [("\"x\"", "\"edited\""), ("\"a\"", "\"b\"")] {
+            let read = try #require(try await connection.document(id, in: name))
+            #expect(read["_source"]?.value(at: ["embedding", "1"]) == .double(0.25))
+            #expect(read["_source"]?.value(at: ["chunks", "0", "embedding", "0"]) == .double(0.75))
+            let opened = ElasticsearchDocumentID.withoutVersion(read)
+            let source = ExtendedJSON.text(opened["_source"] ?? .null).replacingOccurrences(of: old, with: new)
+            let edited = try BerryDocument.object([("_id", id), ("_source", ExtendedJSON.read(source, as: .plainJSON))])
+            let edit = try #require(try DocumentEdit(of: opened, to: edited, in: name, kind: .search))
+            #expect(edit.changes.count == 1)
+            #expect(try await connection.write(edit.command(on: read)).affectedCount == 1)
+            let stored = try #require(try await connection.document(id, in: name))
+            #expect(edit.isApplied(to: stored, kind: .search))
+            let others = DocumentDifference(from: opened["_source"] ?? .null, to: stored["_source"] ?? .null, kind: .search)
+            #expect(others.changes.map(\.path) == edit.changes.map(\.path))
+        }
+    }
+
     @Test func aNewDocumentLeavesTheOneWithItsID() async throws {
         let name = "berry_conf_\(UUID().uuidString.prefix(8).lowercased())"
         let connection = try makeConnection()

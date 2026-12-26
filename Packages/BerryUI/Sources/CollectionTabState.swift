@@ -57,8 +57,9 @@ public final class CollectionTabState: @preconcurrency Identifiable {
 
     /// Whether the document sheet holds text that was not saved.
     var isEditingDocument = false
-    /// Why the last delete failed, until the collection is read again. It is
-    /// kept here because the view goes away with the tab.
+    /// Why the last delete failed or a document was not opened, until the
+    /// collection is read again. It is kept here because the view goes away
+    /// with the tab.
     private(set) var writeError: String?
     /// The `_id` of the MongoDB document being inserted. It is chosen before
     /// the first attempt: one that the connection was lost on may have
@@ -365,6 +366,25 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         writeError = nil
         readAgain()
         if case .failed(let message) = batch.outcome { writeError = message }
+    }
+
+    /// The document to open, with all that a save would write back. The pages
+    /// of Elasticsearch come without vectors, and it takes a list only as a
+    /// whole: one that was edited as the page has it would lose the vectors in
+    /// it. Nil when the document cannot be read, with the reason in
+    /// `writeError`.
+    func whole(_ document: BerryDocument) async -> BerryDocument? {
+        guard kind == .search, connection is any DocumentLookup else { return document }
+        writeError = nil
+        var reason = L("The server did not find this document, so it was not opened. Reload the collection.")
+        do {
+            if let stored = try await readStored(document) { return ElasticsearchDocumentID.withoutVersion(stored) }
+        } catch {
+            reason = error.localizedDescription
+        }
+        // Another document was opened in the meantime.
+        if !Task.isCancelled { writeError = reason }
+        return nil
     }
 
     func documentSheetClosed() {

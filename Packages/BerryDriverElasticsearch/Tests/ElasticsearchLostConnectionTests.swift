@@ -67,12 +67,34 @@ struct ElasticsearchLostConnectionTests {
         let stored = try await within { try await connection.document(.string("1"), in: "i") }
         #expect(stored?["_source"] == .object([("a", .int(1))]))
         let request = try #require(server.requests(to: "/i/_mget").first)
-        #expect(String(decoding: request.body, as: UTF8.self) == #"{"ids":["1"]}"#)
+        #expect(String(decoding: request.body, as: UTF8.self) == #"{"docs":[{"_id":"1"}]}"#)
+        // Without this a server from 9.2 on leaves the vectors out.
+        #expect(request.line.contains("_source_exclude_vectors=false"))
         let gone = try await within { try await connection.document(.string("1"), in: "gone") }
         #expect(gone == nil)
         await #expect(throws: DataSourceError.self) {
             try await within { try await connection.document(.string("1"), in: "closed") }
         }
+    }
+
+    /// A server before 9.2 does not know the parameter and leaves no vectors
+    /// out. After any other refusal they would be missing without a word.
+    @Test func onlyAServerThatDoesNotKnowVectorsIsAskedWithoutThem() async throws {
+        let unknown = #"request [/old/_mget] contains unrecognized parameter: [_source_exclude_vectors]"#
+        let server = try LoopbackHTTPStub { request in
+            guard request.line.contains("/_mget") else { return .answer(Self.answer) }
+            if request.line.contains("/old/_mget?") { return .answer(#"{"error":{"reason":"\#(unknown)"}}"#, status: 400) }
+            if request.line.contains("/other/_mget?") { return .answer(#"{"error":{"reason":"no"}}"#, status: 400) }
+            return .answer(#"{"docs":[{"_id":"1","found":true,"_source":{"a":[0.5]}}]}"#)
+        }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        let stored = try await within { try await connection.document(.string("1"), in: "old") }
+        #expect(stored?["_source"] == .object([("a", .array([.double(0.5)]))]))
+        await #expect(throws: DataSourceError.self) {
+            try await within { try await connection.document(.string("1"), in: "other") }
+        }
+        #expect(server.requests(to: "/other/_mget").count == 1)
     }
 
     private static let version = ElasticsearchDocumentID.Version(sequenceNumber: 7, primaryTerm: 2)
@@ -154,7 +176,9 @@ struct ElasticsearchLostConnectionTests {
             try await connection.write(.update(collection: "logs", id: versioned.document, patch: .object([("a", .int(1))])))
         }
         _ = try await within { try await connection.write(.delete(collection: "logs", id: id.document)) }
-        for path in ["POST /logs-1/_mget?", "POST /logs-1/_update/1?", "DELETE /logs-1/_doc/1?"] {
+        let lookup = try #require(server.requests(to: "POST /logs-1/_mget?").first)
+        #expect(String(decoding: lookup.body, as: UTF8.self).contains(#""routing":"a+b""#))
+        for path in ["POST /logs-1/_update/1?", "DELETE /logs-1/_doc/1?"] {
             let request = try #require(server.requests(to: path).first, "\(path)")
             #expect(request.line.contains("routing=a%2Bb"))
         }

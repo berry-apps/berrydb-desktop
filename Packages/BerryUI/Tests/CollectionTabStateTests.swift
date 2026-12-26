@@ -294,6 +294,40 @@ struct CollectionTabStateTests {
         #expect(await connection.lookups == [ElasticsearchDocumentID(id: "1", routing: "x").document])
     }
 
+    /// The page lacks the vectors of the list. They are read when the
+    /// document is opened, and so are in the list that is sent.
+    @Test func aDocumentOfElasticsearchIsOpenedWithItsVectors() async throws {
+        func hit(_ text: String, vector: Bool, version: Int64? = nil) -> BerryDocument {
+            var chunk: [(String, BerryDocument)] = [("text", .string(text))]
+            if vector { chunk.append(("embedding", .array([.double(0.5)]))) }
+            var parts: [(String, BerryDocument)] = [("_id", .string("1"))]
+            parts.append(("_source", .object([("chunks", .array([.object(chunk)]))])))
+            if let version { parts += [("_seq_no", .int(version)), ("_primary_term", .int(1))] }
+            return .object(parts)
+        }
+        let connection = VersionsConnection([hit("a", vector: true, version: 7)])
+        let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .search, connection: connection)
+        let opened = try #require(await state.whole(hit("a", vector: false)))
+        #expect(opened == hit("a", vector: true))
+        let saved = try await saveInSearch(connection, opened: opened, edited: hit("b", vector: true))
+        #expect(saved.result == .saved)
+        guard case .update(_, _, let patch)? = saved.changes.first else {
+            Issue.record("expected an update by id")
+            return
+        }
+        #expect(patch == hit("b", vector: true)["_source"])
+    }
+
+    @Test func aDocumentThatCannotBeReadIsNotOpened() async {
+        let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .search, connection: VersionsConnection([nil]))
+        #expect(await state.whole(Self.hit("ann")) == nil)
+        #expect(state.writeError != nil)
+        // The pages of the other stores have the whole document.
+        let mongo = CollectionTabState(ref: CollectionRef(name: "users"), kind: .document, connection: RecordingConnection())
+        #expect(await mongo.whole(Self.opened) == Self.opened)
+        #expect(mongo.writeError == nil)
+    }
+
     /// The document got another version between the read and the write.
     @Test func anElasticsearchUpdateThatFoundAnotherVersionIsLookedAtAgain() async throws {
         let ann = Self.hit("ann", version: 7)

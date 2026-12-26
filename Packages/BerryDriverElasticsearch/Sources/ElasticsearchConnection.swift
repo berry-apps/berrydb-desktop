@@ -242,6 +242,9 @@ extension ElasticsearchConnection: DocumentLookup {
     public func document(_ id: BerryDocument, in collection: String) async throws -> BerryDocument? {
         guard !isClosed else { throw DataSourceError.notConnected }
         guard let target = ElasticsearchDocumentID(id) else { return nil }
-        return try await client.document(index: collection, id: target)
+        let found = try await client.documents(
+            index: target.index ?? collection, shownAs: collection, ids: [target], withVectors: true
+        )
+        return found.first ?? nil
     }
 }

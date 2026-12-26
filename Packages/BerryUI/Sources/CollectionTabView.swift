@@ -17,6 +17,8 @@ struct CollectionTabView: View {
 
     /// The document in the sheet.
     @State private var editor: DocumentEditor?
+    /// Reads the document that was chosen last.
+    @State private var opening: Task<Void, Never>?
 
  /// Label mode for the exec cluster — shared app-wide setting,
     /// matches `EditorTabView`/`MongoShellTabView`'s toolbar.
@@ -35,8 +37,17 @@ struct CollectionTabView: View {
         }
     }
 
-    private func open(_ document: BerryDocument, isNew: Bool = false) {
-        editor = DocumentEditor(document, isNew: isNew, canWrite: canWrite, collection: state)
+    private func open(_ document: BerryDocument) {
+        opening?.cancel()
+        opening = Task {
+            guard let whole = await state.whole(document), !Task.isCancelled else { return }
+            editor = DocumentEditor(whole, isNew: false, canWrite: canWrite, collection: state)
+        }
+    }
+
+    private func openNew() {
+        opening?.cancel()
+        editor = DocumentEditor(.object([]), isNew: true, canWrite: canWrite, collection: state)
     }
 
     @Environment(\.isReadOnlyConnection) private var isReadOnly
@@ -60,7 +71,7 @@ struct CollectionTabView: View {
             }
 
             Button {
-                open(.object([]), isNew: true)
+                openNew()
             } label: {
                 Label(L("Insert…"), systemImage: "plus")
             }

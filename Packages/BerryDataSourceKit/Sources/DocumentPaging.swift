@@ -50,11 +50,12 @@ public protocol DocumentPaging: Actor {
     func estimatedCount(of collection: String) async -> Int64?
 }
 
-/// A store whose searches do not see the latest writes, and which reads one
-/// document by its id as it is now.
+/// A store whose searches do not see the latest writes and can leave out
+/// parts of a document, and which reads one by its id as it is now.
 public protocol DocumentLookup: Actor {
-    /// Nil when there is no document with this id. `id` is the one of a change
-    /// set. What is returned also has the version that
+    /// The whole document, with its vectors, or an error when the store does
+    /// not hand them out. Nil when there is no document with this id. `id` is
+    /// the one of a change set. What is returned also has the version that
     /// `DocumentEdit.command(on:)` asks for.
     func document(_ id: BerryDocument, in collection: String) async throws -> BerryDocument?
 }
