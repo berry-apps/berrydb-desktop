@@ -126,7 +126,7 @@ struct SchemaSidesReaderTests {
     }
 }
 
-@MainActor private final class Counter {
+@MainActor private final class CallCount {
     var count = 0
 }
 
@@ -253,7 +253,7 @@ struct SchemaCompareModelTests {
 
     @Test func anAnswerAboutARenameIsWorkedOutWithoutReadingAgain() async throws {
         let shops = snapshots
-        let reads = Counter()
+        let reads = CallCount()
         let model = makeModel { _, _, _ in
             reads.count += 1
             return shops
@@ -315,7 +315,7 @@ struct SchemaCompareModelTests {
     }
 
     @Test func aCancelledReadingLeavesNoResult() async throws {
-        let asked = Counter()
+        let asked = CallCount()
         let model = makeModel { _, _, _ in
             asked.count += 1
             try await Task.sleep(for: .seconds(600))
@@ -375,7 +375,7 @@ struct SchemaCompareModelTests {
         let orders = ComparedShops.table("orders", [("id", "integer")])
         let hidden = ComparedShops.table("orders", [], unread: .refused("no"))
         let whole = ComparedShops.snapshot([orders]), open = ComparedShops.snapshot([hidden]), empty = ComparedShops.snapshot([])
-        let reads = Counter()
+        let reads = CallCount()
         let model = makeModel { _, _, _ in
             reads.count += 1
             return (source: whole, target: reads.count == 1 ? open : empty)
@@ -406,7 +406,7 @@ struct SchemaCompareModelTests {
     /// after a connection was changed.
     @Test func twoEnginesAreRefusedBeforeAnythingIsOpened() {
         let lite = ComparedShops.profile("File", driver: "sqlite")
-        let reads = Counter()
+        let reads = CallCount()
         let model = makeModel([one, lite]) { _, _, _ in
             reads.count += 1
             throw CancellationError()
