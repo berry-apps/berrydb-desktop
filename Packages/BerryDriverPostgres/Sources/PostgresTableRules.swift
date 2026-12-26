@@ -6,6 +6,10 @@ extension PostgresIntrospector: TableRulesReading {
     public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
         let relations = try await self.relations(refs)
         guard !relations.isEmpty else { return [:] }
+        // The server leaves out the schema of a name that the path finds, so
+        // another path would read as another query or check. The setting ends
+        // with the transaction of the scope; without one there is none.
+        if CatalogReadScope.current != nil { _ = try await connection.queryAll("SET LOCAL search_path = ''") }
         let reader = try await PostgresCatalogReader(connection: connection, relations: relations.map(\.oid))
         var rules = Dictionary(relations.map { ($0.oid, TableRules()) }, uniquingKeysWith: { first, _ in first })
         for relation in try await reader.relations() where relation.isView {
