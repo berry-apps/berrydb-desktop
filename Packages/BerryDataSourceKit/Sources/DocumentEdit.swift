@@ -72,7 +72,9 @@ public struct DocumentEdit: Sendable {
         guard !difference.isEmpty || vector != nil else { return nil }
         changes = difference.changes
         isReordered = difference.isReordered
-        whole = nil
+        // The new order of the fields counts as well, and a vector is written
+        // with its point.
+        whole = difference.isReordered || vector != nil ? edited : nil
         switch kind {
         case .document:
             command = MongoDocumentEdit.command(for: difference, from: opened, to: edited, in: collection)
@@ -341,7 +343,6 @@ public struct DocumentEdit: Sendable {
     /// Whether `stored` already holds these changes, as after an attempt
     /// whose answer was lost.
     public func isApplied(to stored: BerryDocument, kind: DataSourceKind) -> Bool {
-        guard !isReordered, vector == nil else { return false }
         let fields = Self.fields(of: stored, kind: kind)
         if let whole {
             let isSame = DocumentDifference(from: Self.fields(of: whole, kind: kind), to: fields, kind: kind).isEmpty

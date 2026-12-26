@@ -307,6 +307,25 @@ struct DocumentEditTests {
         #expect(made.isApplied(to: both, kind: .document))
     }
 
+    /// Otherwise the own write is shown as the change of somebody else.
+    @Test func aWriteOfTheWholeIsKnownAgain() throws {
+        let first = #"{"_id":1,"a":1,"b":2}"#, moved = #"{"_id":1,"b":2,"a":1}"#
+        let order = try #require(try edit(first, moved, .document))
+        #expect(try order.isApplied(to: read(moved, .document), kind: .document))
+        #expect(try !order.isApplied(to: read(first, .document), kind: .document))
+        #expect(try !order.isApplied(to: read(#"{"_id":1,"b":2,"a":1,"c":3}"#, .document), kind: .document))
+
+        let new = Self.point.replacingOccurrences(of: "[0.25,1]", with: "[0.1,2]")
+        let vector = try #require(try edit(Self.point, new, .vector))
+        let payload = try read(new, .vector)["payload"] ?? .null
+        func stored(_ floats: [Float], _ payload: BerryDocument) -> BerryDocument {
+            .object([("id", .int(1)), ("payload", payload), ("vector", .vector(floats))])
+        }
+        #expect(vector.isApplied(to: stored([0.1, 2], payload), kind: .vector))
+        #expect(!vector.isApplied(to: stored([0.25, 1], payload), kind: .vector))
+        #expect(!vector.isApplied(to: stored([0.1, 2], .object([])), kind: .vector))
+    }
+
     /// Another item may be at the position now.
     @Test(arguments: [#"{"_id":1,"list":[2,1]}"#, #"{"_id":1,"list":[1]}"#, #"{"_id":1,"list":3}"#, #"{"_id":1}"#])
     func anItemThatIsNoLongerThereIsNotGuessed(theirs: String) throws {
