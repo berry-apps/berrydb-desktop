@@ -59,6 +59,17 @@ struct WorkspaceObjectTabTests {
         for try await _ in fixture.session.connection.execute(sql) {}
     }
 
+    /// A SQLite connection answers nothing while it scans.
+    private func waitForScan(on connection: any DriverConnection, _ location: SourceLocation = #_sourceLocation) async {
+        let deadline = ContinuousClock.now + hangLimit
+        var isScanning = false
+        while !isScanning, ContinuousClock.now < deadline {
+            let answer = try? await within(.milliseconds(200)) { await connection.ping() }
+            isScanning = answer == nil
+        }
+        #expect(isScanning, sourceLocation: location)
+    }
+
     private func listed(_ name: String, in vm: WorkspaceViewModel) throws -> SchemaObject {
         try #require(vm.objects.first { $0.name == name })
     }
@@ -121,6 +132,11 @@ struct WorkspaceObjectTabTests {
                 return rows
             }
             #expect(rows == [[.int(2)]])
+            // Nor does the short count of another table wait for it.
+            let counting = try await connections.counts.connection(for: session)
+            await waitForScan(on: counting)
+            let short = try await within { try await connections.count(ref, for: session, isAsked: false) }
+            #expect(short.estimatedRowCount == 2)
 
             // Stopped, it lets go of the file: a change that needs it alone
             // goes through.
@@ -149,14 +165,7 @@ struct WorkspaceObjectTabTests {
             // Whatever goes wrong, the connection can be closed.
             defer { session.connection.cancelCurrentQuery() }
             state.countRows()
-            // The connection answers nothing while it scans.
-            let deadline = ContinuousClock.now + hangLimit
-            var isScanning = false
-            while !isScanning, ContinuousClock.now < deadline {
-                let answer = try? await within(.milliseconds(200)) { await session.connection.ping() }
-                isScanning = answer == nil
-            }
-            #expect(isScanning)
+            await waitForScan(on: session.connection)
             #expect(state.isCounting)
             state.stopCounting()
             #expect(state.uncounted == .stopped)
@@ -202,6 +211,76 @@ struct WorkspaceObjectTabTests {
             await #expect(throws: ObjectReader.Refusal.countTookTooLong) {
                 _ = try await within { try await connections.count(TableRef(name: "endless"), for: session, isAsked: false) }
             }
+            await connections.closeAll()
+        }
+    }
+
+    /// What reads an object of the fixture's session.
+    private func makeReader(_ connections: ObjectConnections, _ fixture: SQLiteGridFixture, isTransactionOpen: Bool = false) -> ObjectReader {
+        ObjectReader(
+            session: fixture.session, catalog: SchemaCatalog(session: fixture.session), connections: connections,
+            isTransactionOpen: { isTransactionOpen }
+        )
+    }
+
+    /// A server closes a connection that was idle for long, which only the
+    /// next read finds out.
+    @Test func aConnectionThatHasDiedIsOpenedAgain() async throws {
+        try await withSideConnections { vm, fixture in
+            let connections = vm.objectConnections, session = fixture.session
+            let reader = makeReader(connections, fixture), ref = TableRef(name: "customers")
+            _ = try await reader.detail(ref, .apart)
+            _ = try await reader.stats(ref, .apart, true)
+
+            for side in [connections.reads, connections.counts] {
+                let connection = try await side.connection(for: session)
+                await connection.close()
+            }
+            #expect(try await reader.detail(ref, .apart).columns.count == 2)
+            #expect(try await reader.stats(ref, .apart, true).estimatedRowCount == 2)
+        }
+    }
+
+    /// One that is gone without a word would let the first read wait for its
+    /// whole limit, so it is asked before that.
+    @Test func anIdleConnectionIsAskedWhetherItStillAnswers() async throws {
+        try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
+            let connections = ObjectConnections(
+                reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
+                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), checkAfter: .zero
+            )
+            let session = fixture.session
+            _ = try await makeReader(connections, fixture).detail(TableRef(name: "customers"), .apart)
+            let first = try await connections.reads.connection(for: session)
+            #expect(try await connections.canRead(session))
+            #expect(try await connections.reads.connection(for: session).id == first.id)
+
+            _ = try await makeReader(connections, fixture).detail(TableRef(name: "customers"), .apart)
+            await first.close()
+            #expect(try await connections.canRead(session))
+            #expect(try await connections.reads.connection(for: session).id != first.id)
+            await connections.closeAll()
+        }
+    }
+
+    /// Without another connection the person's own one is read, and not
+    /// while a transaction is open there.
+    @Test func aRefusedConnectionLeavesTheOnlyOne() async throws {
+        try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
+            // Without a driver no connection can be opened.
+            let connections = ObjectConnections(
+                reads: MetadataConnections(driverType: { _ in nil }), counts: MetadataConnections(driverType: { _ in nil })
+            )
+            let ref = TableRef(name: "customers")
+            #expect(try await connections.canRead(fixture.session) == false)
+            let free = makeReader(connections, fixture)
+            #expect(try await free.detail(ref, .apart).columns.count == 2)
+            await #expect(throws: ObjectReader.Refusal.countsOnlyWhenAsked) { _ = try await free.stats(ref, .apart, false) }
+            #expect(try await free.stats(ref, .apart, true).estimatedRowCount == 2)
+
+            let busy = makeReader(connections, fixture, isTransactionOpen: true)
+            await #expect(throws: ObjectReader.Refusal.transactionIsOpen) { _ = try await busy.detail(ref, .apart) }
+            #expect(try await busy.detail(ref, .inTransaction).columns.count == 2)
             await connections.closeAll()
         }
     }

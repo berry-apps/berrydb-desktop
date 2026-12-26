@@ -123,7 +123,7 @@ actor DiagramReader {
     /// What `work` answers, unless the limit passes or the caller is cancelled
     /// before. `work` runs in a task of its own and may go on after that; a
     /// task group would wait for it.
-    private static func answer<T: Sendable>(
+    static func answer<T: Sendable>(
         within limit: Duration, _ work: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         let answer = FirstAnswer<Result<T, any Error>>()

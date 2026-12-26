@@ -40,8 +40,9 @@ struct ObjectReader: Sendable {
 /// statements nor becomes part of their transaction, which an error of the
 /// server could end.
 ///
-/// Rows are counted on a connection of their own: SQLite reads a whole table
-/// for that, and the columns of another table must not wait for it.
+/// Rows that somebody asked to be counted are counted on a connection of
+/// their own: SQLite reads a whole table for that, and neither the columns
+/// nor the short count of another table must wait for it.
 actor ObjectConnections {
     /// A count that nobody asked for ends after this. While SQLite reads a
     /// file that is not in write-ahead mode, a COMMIT of another connection
@@ -50,6 +51,12 @@ actor ObjectConnections {
     private let countLimit: Duration
     /// A connection that the server refused is asked for again after this.
     private static let retryAfter: Duration = .seconds(60)
+    /// A connection that was idle for this long is asked whether it still
+    /// answers. A router or a firewall forgets an idle connection without a
+    /// word, and so does a server while the Mac sleeps; the first read would
+    /// then wait for its whole time limit.
+    private let checkAfter: Duration
+    private static let checkLimit: Duration = .seconds(3)
 
     nonisolated let reads: MetadataConnections
     nonisolated let counts: MetadataConnections
@@ -57,15 +64,18 @@ actor ObjectConnections {
     private nonisolated let counter: DiagramReader
     private var refused: [UUID: ContinuousClock.Instant] = [:]
     private var readCount = 0
+    /// When the last read ended, until something reads again.
+    private var idleSince: ContinuousClock.Instant?
     /// To be released once the last read has ended.
     private var unneeded: Session?
     private var releasing: Task<Void, Never>?
 
     init(
         reads: MetadataConnections = MetadataConnections(), counts: MetadataConnections = MetadataConnections(),
-        countLimit: Duration = .seconds(1)
+        countLimit: Duration = .seconds(1), checkAfter: Duration = .seconds(60)
     ) {
         self.countLimit = countLimit
+        self.checkAfter = checkAfter
         self.reads = reads
         self.counts = counts
         reader = DiagramReader(connections: reads)
@@ -80,7 +90,11 @@ actor ObjectConnections {
         if let last = refused[session.id], last.duration(to: .now) < Self.retryAfter { return false }
         await waitForRelease()
         do {
-            _ = try await reads.connection(for: session, within: MetadataConnections.statementTimeout)
+            let connection = try await reads.connection(for: session, within: MetadataConnections.statementTimeout)
+            if await !stillAnswers(connection) {
+                await reads.abandon(sessionID: session.id)
+                _ = try await reads.connection(for: session, within: MetadataConnections.statementTimeout)
+            }
             refused[session.id] = nil
             return true
         } catch let error as CancellationError {
@@ -89,6 +103,20 @@ actor ObjectConnections {
             if Task.isCancelled { throw CancellationError() }
             refused[session.id] = .now
             return false
+        }
+    }
+
+    /// Asks only a connection that nothing reads on, since the question would
+    /// wait for the read. The sleep of the Mac counts as idle time.
+    private func stillAnswers(_ connection: any DriverConnection) async -> Bool {
+        guard readCount == 0, let since = idleSince, since.duration(to: .now) >= checkAfter else { return true }
+        // One caller asks.
+        idleSince = nil
+        do {
+            return try await DiagramReader.answer(within: Self.checkLimit) { await connection.ping() }
+        } catch {
+            // A caller that was cancelled has not learned anything.
+            return error is CancellationError
         }
     }
 
@@ -105,7 +133,9 @@ actor ObjectConnections {
     func count(_ table: TableRef, for session: Session, isAsked: Bool) async throws -> TableStats {
         await begin()
         defer { end() }
-        let counter = counter
+        // A short one runs between the other reads, so that it does not wait
+        // for the end of a long one.
+        let counter = isAsked ? counter : reader
         let limit: Duration = isAsked ? .seconds(24 * 60 * 60) : countLimit
         return try await Self.inWords {
             do {
@@ -136,11 +166,13 @@ actor ObjectConnections {
     private func begin() async {
         await waitForRelease()
         unneeded = nil
+        idleSince = nil
         readCount += 1
     }
 
     private func end() {
         readCount -= 1
+        if readCount == 0 { idleSince = .now }
         guard readCount == 0, let session = unneeded else { return }
         unneeded = nil
         release(session)
@@ -234,15 +266,16 @@ extension ObjectReader {
             apart: @escaping @Sendable (any Introspector) async throws -> Value,
             shared: @escaping @Sendable (SchemaCatalog) async throws -> Value
         ) async throws -> Value {
-            if access == .apart, try await connections.canRead(session) {
-                return try await connections.read(for: session, in: database, apart)
+            if access == .apart, let value = try await readApart({ try await connections.read(for: session, in: database, apart) }) {
+                return value
             }
             return try await readShared(access, shared)
         }
 
         func count(_ table: TableRef, _ access: Access, isAsked: Bool) async throws -> TableStats {
-            if access == .apart, try await connections.canRead(session) {
-                return try await connections.count(table, for: session, isAsked: isAsked)
+            if access == .apart,
+               let stats = try await readApart({ try await connections.count(table, for: session, isAsked: isAsked) }) {
+                return stats
             }
             guard isAsked else { throw Refusal.countsOnlyWhenAsked }
             let session = session
@@ -255,6 +288,20 @@ extension ObjectReader {
                 } onCancel: {
                     if session.config.driver == .sqlite { session.connection.cancelCurrentQuery() }
                 }
+            }
+        }
+
+        /// Nil where there is no other connection. One that the server closed
+        /// while it was idle, or that broke, fails with the first read on it.
+        /// That says nothing about the server, so another one is opened and
+        /// asked once.
+        private func readApart<Value: Sendable>(_ read: @Sendable () async throws -> Value) async throws -> Value? {
+            guard try await connections.canRead(session) else { return nil }
+            do {
+                return try await read()
+            } catch let error where QueryFailure(error).isConnectionLost {
+                guard try await connections.canRead(session) else { return nil }
+                return try await read()
             }
         }
 
