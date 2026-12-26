@@ -25,7 +25,7 @@ struct MySQLSessionZone: Sendable {
         }
     }
 
-    /// Zones that these names may stand for, to be proven by `isProven`. The
+    /// Zones that these names may stand for, to be proven by `proof`. The
     /// name of a region can have other rules in the tables of the server, and
     /// an abbreviation such as `CST` is that of several zones. A server often
     /// runs where the app does.
