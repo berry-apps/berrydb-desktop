@@ -170,7 +170,7 @@ public enum QueryService {
         let policy = policy(for: session)
         let tableName = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
         if mode != .add {
-            let rows = try await estimate(of: mode, rowCount: rowCount, table, named: tableName, on: session, policy: policy)
+            let rows = try await Self.estimate(of: mode, rowCount: rowCount, table, named: tableName, on: session, policy: policy)
             return await ProtectionGate.authorize(
                 rows, from: file, policy: policy, target: WriteTarget(session: session), presenter: presenter
             )
