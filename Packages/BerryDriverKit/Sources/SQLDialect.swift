@@ -473,6 +473,9 @@ public protocol MomentLiteralWriting: SQLDialect {
     /// An expression for how many other moments the clock of the session shows
     /// as it shows `literal`: 0, and 1 for an hour that comes twice.
     func countOfSameTime(as literal: String) -> String
+    /// An expression for the time zone of the session, as in
+    /// `QueryStats.timestampZones`.
+    var sessionTimeZone: String { get }
 }
 
 extension MomentLiteralWriting {

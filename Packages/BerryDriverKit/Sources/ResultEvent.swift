@@ -29,6 +29,11 @@ public struct QueryStats: Sendable {
     /// and not times as the server sent them. With the statistics and not
     /// with the columns, since an empty result has none of these.
     public var showsTimestampsInUTC = false
+    /// The time zones of the session in which the values of a MySQL
+    /// `TIMESTAMP` were sent that are no moments: one, or more once pages are
+    /// joined. An empty name stands for a zone that is not known. Empty when
+    /// all are moments, and on a server that does not tell its zone.
+    public var timestampZones: Set<String> = []
 
     public init(
         rowsAffected: Int64?, duration: Duration, resume: PageCursor? = nil, consumedCapacity: Double? = nil,

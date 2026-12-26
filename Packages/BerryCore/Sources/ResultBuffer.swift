@@ -320,6 +320,7 @@ public final class ResultBuffer {
             database: newStats?.database
         )
         total.showsTimestampsInUTC = stats?.showsTimestampsInUTC == true && newStats?.showsTimestampsInUTC == true
+        total.timestampZones = (stats?.timestampZones ?? []).union(newStats?.timestampZones ?? [])
         stats = total
     }
 
@@ -420,6 +421,7 @@ extension QueryStats {
             rowsAffected: rowsAffected, duration: duration, consumedCapacity: consumedCapacity, database: database
         )
         stats.showsTimestampsInUTC = showsTimestampsInUTC
+        stats.timestampZones = timestampZones
         return stats
     }
 }

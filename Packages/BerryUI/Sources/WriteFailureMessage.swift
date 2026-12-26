@@ -59,6 +59,11 @@ func writeFailureMessage(
         return message(for: conflict, bundle: bundle)
     case let repeated as RepeatedHourError:
         return message(for: repeated, bundle: bundle)
+    case is TimeZoneChangedError:
+        return String(
+            localized: "Not saved: the time zone of the connection may not be the one these rows were read in, so a time without a zone could mean another row. Reload the rows and make the change again.",
+            bundle: bundle
+        )
     case let changed as TableChangedError:
         return String(
             localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
@@ -150,9 +155,9 @@ private func message(for repeated: RepeatedHourError, bundle: Bundle) -> String 
     let (value, column) = (repeated.value, repeated.column)
     guard let line = repeated.line else {
         return String(
-            localized: "Not saved: “\(value)” in “\(column)” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could take one for the other. Run SET time_zone = '+00:00' and reload the rows to tell them apart.",
+            localized: "Not saved: “\(value)” in “\(column)” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could take one for the other. Run SET time_zone = '+00:00' and reload the rows, which tells them apart, then make the change again.",
             bundle: bundle
-        ) + " " + String(localized: "Nothing was saved and your changes are kept.", bundle: bundle)
+        )
     }
     return String(
         localized: "Line \(line): “\(value)” for “\(column)” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could store the other one. Run SET time_zone = '+00:00' before the import. Nothing was imported.",

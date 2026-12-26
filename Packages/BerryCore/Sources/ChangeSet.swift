@@ -49,6 +49,9 @@ public struct ChangeSet: Sendable {
     /// has an unknown type, which a dialect must take as such.
     public let catalogTypes: [String: String]
     public private(set) var changes: [Change] = []
+    /// `QueryStats.timestampZones` of the rows. A save in another zone is
+    /// refused when it has a time without one. Empty compares nothing.
+    public var timestampZones: Set<String> = []
 
     public init(table: TableRef, pkColumns: [String], catalogTypes: [String: String] = [:]) {
         self.table = table
@@ -240,7 +243,8 @@ public struct ChangeSet: Sendable {
     /// for: `RowConflictError` says which one did not, and nothing is saved.
     /// Inside a transaction that was already open only the statements of this
     /// change set are undone, and it stays open. `RepeatedHourError` refuses a
-    /// time that the server could take for another moment.
+    /// time that the server could take for another moment, and
+    /// `TimeZoneChangedError` one that was read in another time zone.
     ///
     /// On an engine without transactions the rows are not counted, and a
     /// failure after the first statement is a `PartialApplyError`, which says

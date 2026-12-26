@@ -171,6 +171,8 @@ public struct MySQLDialect: SQLDialect, BitLiteralWriting, MomentLiteralWriting 
 
     public func countOfSameTime(as literal: String) -> String { MySQLMoment.countOfSameTime(as: literal) }
 
+    public var sessionTimeZone: String { "@@SESSION.time_zone" }
+
     /// A key that was typed is a text, with the zone it was typed with.
     public func literal(_ value: BerryValue, catalogType: String?) -> String {
         let isTimestamp = catalogType.map(isMomentType) ?? false

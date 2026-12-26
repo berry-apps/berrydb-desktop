@@ -22,6 +22,17 @@ public struct RepeatedHourError: LocalizedError, Equatable {
     }
 }
 
+/// The time zone of the session is not the one that the rows of a grid were
+/// read in, or that one is not known. A key without a zone could then find
+/// another row. Nothing was saved.
+public struct TimeZoneChangedError: LocalizedError, Equatable {
+    public init() {}
+
+    public var errorDescription: String? {
+        "The time zone of the session is not known to be the one that the rows were read in. Read them again before changing them."
+    }
+}
+
 /// MySQL reads what is written to a `TIMESTAMP` and compared with one as the
 /// clock of the session shows it
 /// (https://dev.mysql.com/doc/refman/8.4/en/datetime.html). When the clocks go
@@ -29,7 +40,13 @@ public struct RepeatedHourError: LocalizedError, Equatable {
 /// and a value be stored as the other moment. No form of a literal that all
 /// versions take tells them apart. A change with such a time is refused.
 enum RepeatedHours {
-    typealias Place = (literal: String, error: RepeatedHourError)
+    struct Place {
+        let literal: String
+        let error: RepeatedHourError
+        /// The time has `Z` or an offset, so its literal is one moment in
+        /// whatever zone.
+        let isMoment: Bool
+    }
 
     /// Each is a subquery of its own.
     private static let timesPerStatement = 50
@@ -46,26 +63,32 @@ enum RepeatedHours {
             let chunk = Array(literals[start..<min(start + timesPerStatement, literals.count)])
             let questions = chunk.enumerated().map { "\(dialect.countOfSameTime(as: $0.element)) AS time\($0.offset)" }
             let sql = "SELECT " + questions.joined(separator: ", ")
-            var answers: [BerryValue] = []
-            let events = QueryService.execute(
-                sql, on: session, autoLimit: nil, recordHistory: false,
-                authorization: authorization.covering(rowCheck: sql, driver: session.config.driver)
-            )
-            for try await event in events {
-                if case .rows(let rows) = event { answers += rows.first ?? [] }
-            }
-            // A stream that is cancelled ends without an error.
-            try Task.checkCancellation()
+            let answers = try await firstRow(of: sql, on: session, authorization: authorization)
             for (index, literal) in chunk.enumerated() where !answers.indices.contains(index) || answers[index] != .int(0) {
                 if let error = errors[literal] { throw error }
             }
         }
     }
+
+    static func firstRow(of sql: String, on session: Session, authorization: WriteAuthorization) async throws -> [BerryValue] {
+        var row: [BerryValue] = []
+        let events = QueryService.execute(
+            sql, on: session, autoLimit: nil, recordHistory: false,
+            authorization: authorization.covering(rowCheck: sql, driver: session.config.driver)
+        )
+        for try await event in events {
+            if case .rows(let rows) = event { row += rows.first ?? [] }
+        }
+        // A stream that is cancelled ends without an error.
+        try Task.checkCancellation()
+        return row
+    }
 }
 
 extension ChangeSet {
     /// Throws `RepeatedHourError` when a key or a new value is a time that
-    /// comes twice.
+    /// comes twice, and `TimeZoneChangedError` when one has no zone and was
+    /// read in another than the session has now.
     func requireSingleMoments(on session: Session, authorization: WriteAuthorization) async throws {
         guard let dialect = session.dialect as? any MomentLiteralWriting else { return }
         var places: [RepeatedHours.Place] = []
@@ -79,6 +102,11 @@ extension ChangeSet {
             add(values.map { ($0.key, $0.value) }, to: &places, dialect: dialect)
         }
         guard !places.isEmpty else { return }
+        if !timestampZones.isEmpty, places.contains(where: { !$0.isMoment }) {
+            let sql = "SELECT \(dialect.sessionTimeZone) AS zone"
+            let answer = try await RepeatedHours.firstRow(of: sql, on: session, authorization: authorization)
+            guard let zone = answer.first?.displayString, timestampZones == [zone] else { throw TimeZoneChangedError() }
+        }
         try await RepeatedHours.requireNone(in: places, dialect: dialect, on: session, authorization: authorization)
     }
 
@@ -87,8 +115,13 @@ extension ChangeSet {
     ) {
         for (column, value) in values where !value.isNull {
             guard let type = catalogType(of: column), dialect.isMomentType(type) else { continue }
+            let isMoment = switch value {
+            case .timestamp(_, let hasTimezone): hasTimezone
+            case .text(let text): dialect.momentLiteral(text) != nil
+            default: false
+            }
             let error = RepeatedHourError(column: column, value: value.displayString ?? "")
-            places.append((literal: dialect.literal(value, catalogType: type), error: error))
+            places.append(.init(literal: dialect.literal(value, catalogType: type), error: error, isMoment: isMoment))
         }
     }
 }

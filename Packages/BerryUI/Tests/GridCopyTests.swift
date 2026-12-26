@@ -163,6 +163,7 @@ struct GridCopyTests {
             let buffer = ResultBuffer(), staging = GridEditStaging()
             var stats = QueryStats(rowsAffected: nil, duration: .zero)
             stats.showsTimestampsInUTC = inUTC
+            stats.timestampZones = inUTC ? [] : ["Europe/Berlin"]
             let end = stats
             let columns = [ColumnMeta(name: "id", declaredType: ""), ColumnMeta(name: "at", declaredType: "")]
             buffer.consume(AsyncThrowingStream { continuation in
@@ -186,6 +187,7 @@ struct GridCopyTests {
                 #expect(staging.editError == nil)
                 #expect(staging.displayValue(row: row, column: 1) == .text(sent), "\(inUTC) \(row)")
             }
+            #expect(staging.combinedChangeSet()?.timestampZones == (inUTC ? [""] : ["Europe/Berlin"]))
             // The text that is opened for editing is no edit.
             let opened = try #require(CellTarget.from(buffer: buffer, row: 0, column: 1, in: staging))
             #expect(opened.value == .text("2024-01-02T03:04:05.000"))

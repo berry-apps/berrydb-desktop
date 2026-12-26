@@ -28,11 +28,15 @@ struct MySQLTemporalLiteralTests {
 
     /// What an empty result says of the times it would have.
     private static func tellsMoments(_ sql: String, on session: Session) async throws -> Bool {
-        var tells = false
+        try await stats(of: sql, on: session).showsTimestampsInUTC
+    }
+
+    private static func stats(of sql: String, on session: Session) async throws -> QueryStats {
+        var found = QueryStats(rowsAffected: nil, duration: .zero)
         for try await event in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {
-            if case .complete(let stats) = event { tells = stats.showsTimestampsInUTC }
+            if case .complete(let stats) = event { found = stats }
         }
-        return tells
+        return found
     }
 
     /// The question for the zone does not run between two statements of the
@@ -153,12 +157,12 @@ struct MySQLTemporalLiteralTests {
             username: server.username, password: server.password, database: server.database
         ))
         let name = "berry_tz_\(String(UUID().uuidString.prefix(8)).lowercased())"
-        let types = ["at": "timestamp", "note": "varchar(20)"]
+        let types = ["at": "timestamp", "note": "varchar(40)"]
         let empty = ChangeSet(table: TableRef(name: name), pkColumns: ["at"], catalogTypes: types)
         var failure: (any Error)?
         do {
             _ = try await MySQLBackslash.rows("SET time_zone = '+00:00'", on: session)
-            _ = try await MySQLBackslash.rows("CREATE TABLE `\(name)` (at TIMESTAMP NOT NULL PRIMARY KEY, note VARCHAR(20) NULL)", on: session)
+            _ = try await MySQLBackslash.rows("CREATE TABLE `\(name)` (at TIMESTAMP NOT NULL PRIMARY KEY, note VARCHAR(40) NULL)", on: session)
             _ = try await MySQLBackslash.rows(
                 "INSERT INTO `\(name)` VALUES ('2024-10-27 00:30:00', 'a'), ('2024-10-27 01:30:00', 'b'), ('2024-10-27 02:30:00', 'c')", on: session
             )
@@ -188,7 +192,24 @@ struct MySQLTemporalLiteralTests {
                 try await CSVImporter.import(records: [record], into: empty.table, mapping: mapping, on: session)
             }
 
+            // In UTC the text of the first two rows is the key of the third.
+            let select = "SELECT at FROM `\(name)`"
+            #expect(try await Self.stats(of: select, on: session).timestampZones == ["Europe/Berlin"], "\(server.label)")
+            _ = try await MySQLBackslash.rows("SET time_zone = '+00:00'", on: session)
+            // The first result after the SET is still without a zone.
+            #expect(try await Self.stats(of: select, on: session).timestampZones == ["+00:00"], "\(server.label)")
+            #expect(try await Self.stats(of: select, on: session).timestampZones == [], "\(server.label)")
+            let others: [Set<String>] = [["Europe/Berlin"], [""], ["Europe/Berlin", "+00:00"]]
+            for zones in others {
+                var stale = refused[0]
+                stale.timestampZones = zones
+                let changes = stale
+                await #expect(throws: TimeZoneChangedError.self, "\(server.label): \(zones)") { try await changes.apply(on: session) }
+            }
+            _ = try await MySQLBackslash.rows("SET time_zone = 'Europe/Berlin'", on: session)
+
             var allowed = empty
+            allowed.timestampZones = ["Europe/Berlin"]
             allowed.stageUpdate(pk: ["at": read[2]], column: "note", value: .text("d"))
             for value in ["2024-10-27T03:30:00+00:00", "2024-03-31T01:30:00+00:00", "2024-07-01T10:00:00"] {
                 allowed.stageInsert(values: ["at": .text(value), "note": .text(value)])

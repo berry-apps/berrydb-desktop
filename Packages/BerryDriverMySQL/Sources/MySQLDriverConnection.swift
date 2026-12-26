@@ -238,6 +238,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// The time zone of the session, nil while it is not certain which one it
     /// is.
     private var sessionZone: MySQLSessionZone?
+    /// What the server calls it, also where that is no certain zone.
+    private var zoneName: String?
     /// A statement that may have changed it ran since it was read. Stays
     /// false on a server that does not know the variables.
     private var isZoneUnread = false
@@ -644,16 +646,20 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         guard let row = try? await connection.simpleQuery(sql).get().first else { return nil }
         if let session = row.column("session_zone")?.string, let system = row.column("system_zone")?.string {
             sessionZone = MySQLSessionZone(session: session, system: system)
+            zoneName = session
             knowsZoneVariables = true
         }
         return row
     }
 
-    /// For a statement that is about to run.
-    private func forgetZone(before statement: String) {
+    /// For a statement that is about to run. The zone is read again only with
+    /// the database, so what may change the zone alone forgets both.
+    private func forgetDatabaseAndZone(before statement: String) {
         guard Self.mayChangeZone(statement) else { return }
         sessionZone = nil
+        zoneName = nil
         isZoneUnread = knowsZoneVariables
+        current = .unknown
     }
 
     /// The current database, and the time zone with it when that is unread.
@@ -666,7 +672,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private func databaseAndZone() async throws -> String? {
         guard isZoneUnread else { return try await currentDatabase() }
         guard let row = try await queryAll("SELECT DATABASE() AS db, \(Self.zoneVariables)").first, row.count == 3 else { return nil }
-        sessionZone = MySQLSessionZone(session: row[1].displayString, system: row[2].displayString)
+        zoneName = row[1].displayString
+        sessionZone = MySQLSessionZone(session: zoneName, system: row[2].displayString)
         isZoneUnread = false
         return row[0].displayString
     }
@@ -675,6 +682,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// certain.
     private func zoneOfRows(in statement: String) -> MySQLSessionZone? {
         Self.keepsZone(statement) ? sessionZone : nil
+    }
+
+    /// For `QueryStats.timestampZones`, after `statement` ran, when its rows
+    /// were read in `zone`. The name can have been read since.
+    private func timestampZones(of statement: String, readIn zone: MySQLSessionZone?) -> Set<String> {
+        guard zone == nil, knowsZoneVariables else { return [] }
+        return [Self.keepsZone(statement) ? zoneName ?? "" : ""]
     }
 
     /// What cannot change the database cannot change the time zone either,
@@ -836,8 +850,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             }
             if !parameters.isEmpty { try await requirePlaceholders(in: statement, for: parameters.count) }
             let zone = zoneOfRows(in: statement)
-            if Self.mayChangeDatabase(statement) { current = .unknown }
-            forgetZone(before: statement)
+            forgetDatabaseAndZone(before: statement)
             isAlone = try await enterReadOnlyMode(for: statement)
             var stats = try await stream(
                 bounded(statement), binds: Self.binds(for: parameters), zone: zone, owner: statementTurn, clock: clock,
@@ -850,6 +863,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             if isAlone { _ = try? await connection.simpleQuery("COMMIT").get() }
             let database = Self.reads.contains(lead) || lead == "USE" ? await databaseOfLastStatement() : nil
             if lead != "USE" { stats.database = database }
+            stats.timestampZones = timestampZones(of: statement, readIn: zone)
             writer.yield(.complete(stats))
             writer.finish()
         } catch {
@@ -2073,12 +2087,13 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
         do {
             let sql = Self.statement(statement, form: form, timeout: timeout, groupConcatMaxLength: nil)
             let zone = zoneOfRows(in: statement)
-            forgetZone(before: statement)
+            forgetDatabaseAndZone(before: statement)
             var stats = try await stream(
                 sql, binds: Self.binds(for: parameters), zone: zone, owner: statementTurn, clock: clock, started: started,
                 into: writer
             )
             stats.showsTimestampsInUTC = zone != nil
+            stats.timestampZones = timestampZones(of: statement, readIn: zone)
             // Before COMMIT, which a KILL on its way could end.
             await cancelBox.ended(by: statementTurn)
             _ = try? await connection.simpleQuery("COMMIT").get()

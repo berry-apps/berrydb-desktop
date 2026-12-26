@@ -532,12 +532,15 @@ public enum CSVImporter {
         authorization: WriteAuthorization
     ) async throws {
         guard let dialect = session.dialect as? any MomentLiteralWriting else { return }
-        let columns = mapping.filter { $0.catalogType.map(dialect.isMomentType) == true }
+        let columns = mapping.filter { column in column.catalogType.map { dialect.isMomentType($0) } == true }
         var places: [RepeatedHours.Place] = []
         for record in batch {
             for column in columns {
-                guard let text = column.text(in: record, nullMarker: nullMarker), let literal = dialect.momentLiteral(text) else { continue }
-                places.append((literal, RepeatedHourError(column: column.tableColumn, value: text, line: record.line)))
+                guard let text = column.text(in: record, nullMarker: nullMarker),
+                      let literal = dialect.momentLiteral(text)
+                else { continue }
+                let error = RepeatedHourError(column: column.tableColumn, value: text, line: record.line)
+                places.append(.init(literal: literal, error: error, isMoment: true))
             }
         }
         guard !places.isEmpty else { return }
