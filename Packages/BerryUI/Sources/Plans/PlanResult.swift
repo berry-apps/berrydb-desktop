@@ -18,7 +18,7 @@ struct PlanResult {
     let parameter: String?
     /// The statement has parameters, and the plan is not the one for their
     /// values: SQL Server plans no statement with values apart from it.
-    let isForAnyValue: Bool
+    private(set) var isForAnyValue = false
     /// Whether the statement asks for a plan by itself, which cannot be
     /// planned again.
     let isExplain: Bool
