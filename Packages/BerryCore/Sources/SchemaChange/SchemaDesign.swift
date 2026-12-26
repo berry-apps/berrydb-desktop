@@ -29,7 +29,7 @@ struct TableChanges {
 }
 
 /// What the tables of a design are called before and after the change.
-struct TableNames {
+struct DesignNames {
     private var renamed: [TableRef: String] = [:]
     private var final: Set<TableRef> = []
 
