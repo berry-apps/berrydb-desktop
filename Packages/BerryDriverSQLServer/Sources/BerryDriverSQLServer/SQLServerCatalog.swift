@@ -229,15 +229,15 @@ struct SQLServerCatalogReader: Sendable {
     /// The object, its columns, keys, checks and indexes.
     func table() async throws -> SQLServerCatalog {
         var catalog = SQLServerCatalog()
-        let texts = try await texts()
-        catalog.objects = try await objects(texts)
-        catalog.columns = try await columns(texts)
-        catalog.indexes = try await indexes(texts)
+        let names = try await texts()
+        catalog.objects = try await objects(names)
+        catalog.columns = try await columns(names)
+        catalog.indexes = try await indexes(names)
         catalog.foreignKeys = try await foreignKeys()
-        let checks = try await checks(texts)
-        catalog.checks = checks.filter(\.isReadable)
-        catalog.unreadableChecks = checks.filter { !$0.isReadable }
-        catalog.properties = try await properties(texts)
+        let found = try await checks(names)
+        catalog.checks = found.filter(\.isReadable)
+        catalog.unreadableChecks = found.filter { !$0.isReadable }
+        catalog.properties = try await properties(names)
         return catalog
     }
 

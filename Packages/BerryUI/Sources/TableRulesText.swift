@@ -63,8 +63,8 @@ struct TableRulesText: Equatable {
         if constraint.kind == .check, let definition = constraint.definition, !definition.uppercased().hasPrefix("CHECK") {
             text = "CHECK " + (definition.hasPrefix("(") ? definition : "(\(definition))")
         }
-        let state = state(isEnforced: constraint.isEnforced, isValidated: constraint.isValidated)
-        return (constraint.name ?? "", text, state + unknown(constraint.unknown))
+        let notes = state(isEnforced: constraint.isEnforced, isValidated: constraint.isValidated)
+        return (constraint.name ?? "", text, notes + unknown(constraint.unknown))
     }
 
     private static func entry(_ key: TableRules.ForeignKey) -> (String, String, [String]) {

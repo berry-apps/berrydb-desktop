@@ -127,7 +127,10 @@ struct SchemaChangeGroups: Equatable, Sendable {
         case .changed: .changed
         case .removed: .removed
         }
-        let name = change.name ?? change.facts.lazy.compactMap { $0.after ?? $0.before }.first ?? ""
+        var name = change.name ?? ""
+        if change.name == nil, let fact = change.facts.first(where: { $0.after != nil || $0.before != nil }) {
+            name = fact.after ?? fact.before ?? ""
+        }
         let subject: SchemaChangeRow.Subject = switch change.part {
         case .foreignKey: .foreignKey((change.relation ?? name).replacingOccurrences(of: " -> ", with: " → "))
         case .index: .index(name)

@@ -119,7 +119,10 @@ extension GraphReader {
         var entries = try entries(for: slots.prefix(pageSize))
         var bytes = 0
         let end = entries.firstIndex { entry in
-            bytes += (entry.rules ?? []).flatMap(\.facts).reduce(0) { $0 + ($1.before?.utf8.count ?? 0) + ($1.after?.utf8.count ?? 0) }
+            for fact in (entry.rules ?? []).flatMap(\.facts) {
+                bytes += fact.before?.utf8.count ?? 0
+                bytes += fact.after?.utf8.count ?? 0
+            }
             return bytes > Self.maximumRulesBytes
         }
         if let end { entries.removeLast(entries.count - max(end, 1)) }

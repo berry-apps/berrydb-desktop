@@ -21,7 +21,10 @@ struct MySQLColumnRulesTests {
 
     @Test func aGeneratedColumnWithoutItsExpressionSaysSo() {
         let known = MySQLIntrospector.column("a", collation: nil, comment: "c", extra: "STORED GENERATED", expression: "`b` + 1")
-        #expect(known.generation == .stored && known.expression == "`b` + 1" && known.comment == "c" && known.unknown == nil)
+        #expect(known.generation == .stored)
+        #expect(known.expression == "`b` + 1")
+        #expect(known.comment == "c")
+        #expect(known.unknown == nil)
         let hidden = MySQLIntrospector.column("a", collation: nil, comment: nil, extra: "VIRTUAL GENERATED", expression: nil)
         #expect(hidden.generation == .virtual && hidden.unknown == ["expression"])
     }

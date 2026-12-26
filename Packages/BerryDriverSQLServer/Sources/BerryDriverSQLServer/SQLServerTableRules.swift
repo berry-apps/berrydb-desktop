@@ -6,25 +6,24 @@ extension SQLServerIntrospector: TableRulesReading {
     /// catalog, without an error
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration).
     public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
-        let catalog = try await catalog(of: refs)
-        guard let catalog else { return [:] }
+        guard let found = try await catalog(of: refs) else { return [:] }
         let ids = Dictionary(
-            catalog.objects.map { (TableRef(database: $0.schema, name: $0.name), $0) }, uniquingKeysWith: { first, _ in first }
+            found.objects.map { (TableRef(database: $0.schema, name: $0.name), $0) }, uniquingKeysWith: { first, _ in first }
         )
-        var rules = Dictionary(uniqueKeysWithValues: catalog.objects.map { object in
+        var rules = Dictionary(uniqueKeysWithValues: found.objects.map { object in
             (object.id, TableRules(
                 viewText: object.isView ? object.definition : nil,
                 unknown: object.isView && object.definition == nil ? ["view_text"] : nil
             ))
         })
         let comments = Dictionary(
-            catalog.properties.compactMap { property -> (String, String)? in
+            found.properties.compactMap { property -> (String, String)? in
                 guard property.name == "MS_Description", let object = property.object, property.levels.count == 6,
                       property.levels[4] == "COLUMN" else { return nil }
                 return ("\(object).\(property.levels[5])", property.value)
             }, uniquingKeysWith: { first, _ in first }
         )
-        for column in catalog.columns {
+        for column in found.columns {
             var facts = TableRules.Column(name: column.name)
             facts.collation = column.collation
             facts.comment = comments["\(column.object).\(column.name)"]
@@ -39,7 +38,7 @@ extension SQLServerIntrospector: TableRulesReading {
             }
             if !facts.isPlain { rules[column.object]?.columns.append(facts) }
         }
-        for index in catalog.indexes {
+        for index in found.indexes {
             if let type = index.constraintType {
                 rules[index.object]?.constraints.append(.init(
                     name: index.name, kind: type == "PK" ? .primaryKey : .unique, columns: index.columns.map(\.name)
@@ -47,7 +46,7 @@ extension SQLServerIntrospector: TableRulesReading {
             }
             rules[index.object]?.indexes.append(Self.index(index))
         }
-        for check in catalog.checks + catalog.unreadableChecks {
+        for check in found.checks + found.unreadableChecks {
             var constraint = TableRules.Constraint(
                 name: check.name, kind: .check, definition: check.isReadable ? check.definition : nil
             )
