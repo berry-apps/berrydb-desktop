@@ -420,12 +420,17 @@ struct StatementTransactionTests {
     }
 
     /// What ends a transaction, and whether that saved it. A stopped COMMIT
-    /// can have gone through, and MySQL commits before DDL that then fails;
-    /// an UPDATE that fails in a deadlock undoes it.
+    /// can have gone through, MySQL commits before DDL that then fails, and so
+    /// does a text whose COMMIT stands before what fails. An UPDATE that fails
+    /// in a deadlock undoes it, and a COMMIT that is refused does too.
     private static let endings: [(DriverID, String, DriverError, Bool?)] = [
         (.postgres, "COMMIT", .cancelled, nil),
         (.mysql, "ALTER TABLE t ADD a int", .queryFailed(message: "Duplicate column name 'a'", code: 1060), nil),
         (.mysql, "UPDATE t SET a = 1", .queryFailed(message: "Deadlock found", code: 1213), false),
+        (.sqlserver, "COMMIT; SELECT 1/0", .queryFailed(message: "Divide by zero", code: 8134), nil),
+        (.sqlserver, "COMMIT SELECT 1/0", .queryFailed(message: "Divide by zero", code: 8134), nil),
+        (.sqlserver, "INSERT INTO t VALUES (2); SELECT 1/0", .queryFailed(message: "Divide by zero", code: 8134), false),
+        (.postgres, "COMMIT", .queryFailed(message: "duplicate key value", code: nil), false),
     ]
 
     @Test(arguments: endings)

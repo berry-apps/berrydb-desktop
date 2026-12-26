@@ -483,6 +483,19 @@ public enum QueryService {
                     SingleQuery(sql, driver: driver, leads: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"])?.mayLeadOn != false
                 }
 
+                /// Whether the text has a COMMIT beside other statements,
+                /// which can have gone through before one of them failed. A
+                /// COMMIT alone that the server refuses has saved nothing.
+                func holdsCommitAmongOthers() -> Bool {
+                    let statements = SQLLexer.lex(sql, driver: driver).statements
+                    let isUnseparated = driver == .sqlserver && statements.first?.transactSQLBoundaries.isEmpty == false
+                    guard statements.count > 1 || isUnseparated else { return false }
+                    return statements.contains { statement in
+                        let words = statement.tokens.filter { $0.kind == .word }.map { $0.text(in: sql).uppercased() }
+                        return words.first == "END" || words.contains("COMMIT")
+                    }
+                }
+
                 /// Whether a transaction that is open behind the text can be
                 /// another than the one before it: with autocommit off the
                 /// server opens the next by itself, and COMMIT AND CHAIN and
@@ -640,7 +653,7 @@ public enum QueryService {
                         // A driver reports this inside a transaction only for
                         // a text that can end it.
                         isTransactionEndUnknown = error.isWriteOutcomeUnknown
-                        mayHaveCommitted = session.dialect.transactions.mayCommitImplicitly(sql)
+                        mayHaveCommitted = session.dialect.transactions.mayCommitImplicitly(sql) || holdsCommitAmongOthers()
                     }
                     if tracksSessionState, case .commitRolledBack = error {
                         // The answer itself says what became of the
