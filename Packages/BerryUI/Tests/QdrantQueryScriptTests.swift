@@ -165,7 +165,7 @@ struct QdrantQueryScriptTests {
     }
 
     @Test func writesAVectorWithoutLosingDigits() throws {
-        let numbers: [Float] = [0.1, 1e-7, -3, 16_777_217, .greatestFiniteMagnitude]
+        let numbers: [Float] = [0.1, 1e-7, -3, 16_777_216, .greatestFiniteMagnitude]
         let text = QdrantQueryScript.text(of: .dense(numbers))
         #expect(text.hasPrefix("[0.1, "))
         guard case let .search(_, vector, _, _, _) = try QdrantQueryScript.parse("{\"collection\": \"docs\", \"vector\": \(text)}") else {
