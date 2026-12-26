@@ -154,8 +154,10 @@ struct DiagramTabView: View {
                     .overlay(alignment: .top) { if !tables.isEmpty { search(tables) } }
                 if !isWide, showsChanges, let changes, !planned.isEmpty {
                     Divider()
+                    // In a low pane both give way, or the canvas is left
+                    // without a height and is drawn over the bars.
                     SchemaChangesList(changes: changes, tables: planned, onShow: show)
-                        .frame(height: 180)
+                        .frame(minHeight: 60, maxHeight: 180)
                 }
             } else {
                 search(tables)
@@ -224,7 +226,7 @@ struct DiagramTabView: View {
         .id(ObjectIdentifier(state))
         .overlay { DiagramNoteView(controls: controls) }
         .overlay(alignment: .bottomTrailing) {
-            if showsOverview, !controls.isNarrow, let drawing = state.drawing { DiagramOverview(drawing: drawing, controls: controls) }
+            if showsOverview, !controls.isSmall, let drawing = state.drawing { DiagramOverview(drawing: drawing, controls: controls) }
         }
     }
 
@@ -355,7 +357,7 @@ struct DiagramTabView: View {
                 .buttonStyle(.plain)
                 .help(showsOverview ? L("Hide Overview") : L("Show Overview"))
                 .accessibilityHidden(true)
-                .disabled(controls.isNarrow)
+                .disabled(controls.isSmall)
                 .layoutPriority(2)
             zoomButtons
         }

@@ -141,14 +141,17 @@ struct DiagramCanvasTests {
         #expect(abs(later.scroll.magnification - sized.scroll.magnification) < 0.01)
     }
 
-    @Test func aNarrowCanvasHasNoRoomForAMap() throws {
+    @Test func aSmallCanvasHasNoRoomForAMap() throws {
         let canvas = Canvas(size: CGSize(width: 480, height: 400)), controls = DiagramCanvasControls()
         controls.view = canvas.scroll
         controls.updateVisible()
-        #expect(controls.isNarrow)
+        #expect(controls.isSmall)
         canvas.scroll.setFrameSize(CGSize(width: 900, height: 400))
         controls.updateVisible()
-        #expect(!controls.isNarrow)
+        #expect(!controls.isSmall)
+        canvas.scroll.setFrameSize(CGSize(width: 900, height: 200))
+        controls.updateVisible()
+        #expect(controls.isSmall)
     }
 
     // MARK: Moving

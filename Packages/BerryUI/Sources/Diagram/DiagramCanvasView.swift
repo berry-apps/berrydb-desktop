@@ -85,11 +85,12 @@ final class DiagramCanvasControls {
     /// The part of the scene that is shown.
     private(set) var visible = CGRect.zero
     /// Whether a map would cover too much of the canvas.
-    private(set) var isNarrow = false
+    private(set) var isSmall = false
 
     func updateVisible() {
         guard let view else { return }
-        if isNarrow != (view.bounds.width < 500) { isNarrow.toggle() }
+        let hasNoRoom = view.bounds.width < 500 || view.bounds.height < 280
+        if isSmall != hasNoRoom { isSmall = hasNoRoom }
         guard view.contentView.bounds != visible else { return }
         visible = view.contentView.bounds
     }
