@@ -2639,9 +2639,13 @@ public final class WorkspaceViewModel {
     /// Reveals the one table or view Graph Explorer shows, not another of
     /// the same name.
     func revealObject(_ object: GraphObject) {
-        let key = SchemaObjectKey(database: object.database, name: object.name, kind: object.isView ? "view" : "table")
-        guard let listed = listedObject(key) else { return }
-        select(listed)
+        if let listed = listedObject(object.key) { select(listed) }
+    }
+
+    /// The ids of those of `shown` that `revealObject` finds.
+    func listedObjects(among shown: [GraphObject]) -> Set<String> {
+        let listed = Set(objects.filter(isOfProfileDatabase).map(SchemaObjectKey.init))
+        return Set(shown.filter { listed.contains($0.key) }.map(\.id))
     }
 
     /// The tables and views of the active profile's stored schema, for the

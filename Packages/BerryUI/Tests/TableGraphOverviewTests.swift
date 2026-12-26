@@ -77,7 +77,7 @@ struct GraphExplorerPictures {
             try await ViewSnapshot.write(name, size: size, settle: .milliseconds(400), GraphExplorerView(
                 schema: .checked, selected: id, objects: { GraphObject.all(in: Fixture.graph) },
                 overview: { TableGraphOverview(of: $0, in: Fixture.graph) }, simulateImpact: { _ in nil },
-                onReveal: { _ in }, onClose: {}
+                revealable: { shown in name == "graph-narrow" ? [] : Set(shown.map(\.id)) }, onReveal: { _ in }, onClose: {}
             ))
         }
     }

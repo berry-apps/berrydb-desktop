@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryGraph
+import BerryStore
 
 /// A table or view of the stored schema, as Graph Explorer lists it.
 public struct GraphObject: Identifiable, Hashable, Sendable {
@@ -11,6 +12,8 @@ public struct GraphObject: Identifiable, Hashable, Sendable {
     public let isView: Bool
     /// The name, with its schema where another object has the same name.
     public let title: String
+
+    var key: SchemaObjectKey { SchemaObjectKey(database: database, name: name, kind: isView ? "view" : "table") }
 
     /// Every table and view of `graph` by name.
     static func all(in graph: SchemaGraph) -> [GraphObject] {

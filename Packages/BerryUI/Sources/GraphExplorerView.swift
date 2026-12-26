@@ -21,6 +21,8 @@ struct GraphExplorerView: View {
     let simulateImpact: (String) async -> ImpactSimulator.Report?
     /// By node id; nil while the rules of the object have not been read.
     let rules: (String) async -> TableRules?
+    /// The ids of those that the object list of the connection has.
+    let revealable: ([GraphObject]) -> Set<String>
     let onReveal: (GraphObject) -> Void
     let onClose: () -> Void
 
@@ -29,6 +31,7 @@ struct GraphExplorerView: View {
         let overview: TableGraphOverview?
         let impact: ImpactSimulator.Report?
         let rules: TableRulesText?
+        let revealable: Set<String>
     }
 
     private struct DetailKey: Equatable {
@@ -47,6 +50,7 @@ struct GraphExplorerView: View {
         overview: @escaping (String) async -> TableGraphOverview?,
         simulateImpact: @escaping (String) async -> ImpactSimulator.Report?,
         rules: @escaping (String) async -> TableRules? = { _ in nil },
+        revealable: @escaping ([GraphObject]) -> Set<String> = { Set($0.map(\.id)) },
         onReveal: @escaping (GraphObject) -> Void, onClose: @escaping () -> Void
     ) {
         self.schema = schema
@@ -55,6 +59,7 @@ struct GraphExplorerView: View {
         self.overview = overview
         self.simulateImpact = simulateImpact
         self.rules = rules
+        self.revealable = revealable
         self.onReveal = onReveal
         self.onClose = onClose
         _selected = State(initialValue: selected)
@@ -97,9 +102,16 @@ struct GraphExplorerView: View {
             let impact = await simulateImpact(selected)
             let text = await rules(selected).map(TableRulesText.init)
             guard !Task.isCancelled else { return }
-            detailShown = Detail(id: selected, overview: dependencies, impact: impact, rules: text)
+            var shown = dependencies?.blastRadius ?? []
+            shown += (dependencies?.dependsOn ?? []).map(\.object)
+            shown += (dependencies?.dependents ?? []).map(\.object)
+            detailShown = Detail(
+                id: selected, overview: dependencies, impact: impact, rules: text, revealable: revealable(shown)
+            )
         }
     }
+
+    private func isListed(_ object: GraphObject) -> Bool { detailShown?.revealable.contains(object.id) ?? false }
 
     private var picker: some View {
         List(listed, selection: $selected) { label($0) }
@@ -182,6 +194,8 @@ struct GraphExplorerView: View {
                         }
                         .buttonStyle(.borderless)
                         .font(.callout)
+                        .disabled(!isListed(entry.object))
+                        .help(isListed(entry.object) ? L("Show in the sidebar") : L("Not in the object list of this connection."))
                     }
                 }
             }
