@@ -206,6 +206,7 @@ Rules of a table on Postgres
 Rules of a table on SQL Server
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
+Schema comparison on servers
 SQL Server app transactions
 SQL Server backup round trip
 SQL Server bulk introspection
