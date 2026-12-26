@@ -241,6 +241,23 @@ struct CollectionPagesTests {
         #expect(state.buffer.itemCount == 900 && state.filterText == "{ active: ")
     }
 
+    /// The server can have made the change that it answers with an error to.
+    @Test func aWriteThatFailedIsReadAgain() async throws {
+        let connection = PagedConnection { _ in Self.documents(3) }
+        let state = tab(connection)
+        state.run()
+        await state.buffer.waitUntilFinished()
+        let opened = state.buffer.items[0]
+        let edited = BerryDocument.object([("_id", .int(0)), ("name", .string("An")), ("address", opened["address"] ?? .null)])
+        connection.answer { _ in [edited] }
+        let result = try await state.save(edited, opened: opened) { _ in
+            DataSourceBatchOutcome(succeeded: 0, outcome: .failed("waiting for replication timed out"))
+        }
+        #expect(result == .refused("waiting for replication timed out"))
+        await state.buffer.waitUntilFinished()
+        #expect(state.buffer.items == [edited])
+    }
+
     @Test func aFilterWithoutAMatchIsTakenBack() async {
         let connection = PagedConnection { request in request.filter == .object([]) ? Self.documents(3) : [] }
         let state = tab(connection)

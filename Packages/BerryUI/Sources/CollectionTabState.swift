@@ -362,6 +362,9 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         case .cancelled:
             return .refused(WriteNotApprovedError().localizedDescription)
         case .failed(let message):
+            // The server can have made the change and still answer with an
+            // error, as when a replica did not confirm it in time.
+            readAgain()
             guard insertsSecondTime(edit.command, refusal: message) else { return .refused(message) }
             return .refused(L("An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it."))
         case .succeeded:
