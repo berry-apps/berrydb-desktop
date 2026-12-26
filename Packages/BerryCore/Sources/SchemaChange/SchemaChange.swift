@@ -190,6 +190,10 @@ public enum ChangeRisk: Sendable, Hashable {
     case valuesReplaced(column: String)
     /// Every value is kept, and the server writes the whole table again.
     case tableRewritten
+    /// PostgreSQL: the sequence that numbers a widened column is not widened
+    /// with it, and can end where the old type did
+    /// (https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-SERIAL).
+    case sequenceKept(column: String)
     /// Views, routines and applications can still use the old name.
     case tableRenamed
     /// The old key is gone before the new one is there, and stays gone when

@@ -207,6 +207,12 @@ func alterationWarnings(
             bundle: bundle
         ))
     }
+    if risks.contains(where: { if case .sequenceKept = $0 { true } else { false } }) {
+        warnings.append(String(
+            localized: "The default of a widened column takes its numbers from a sequence, and the sequence keeps its own type. One that serial made still ends at the largest number of the old type, until ALTER SEQUENCE … AS bigint raises it.",
+            bundle: bundle
+        ))
+    }
     if risks.contains(.tableRenamed) {
         warnings.append(String(
             localized: "Views, routines and applications may still use the old name of the table. They are not changed here.",

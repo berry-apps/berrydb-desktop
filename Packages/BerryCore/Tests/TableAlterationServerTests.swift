@@ -730,6 +730,28 @@ struct MySQLColumnChangeTests {
     }
 }
 
+extension PostgresColumnChangeTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func aWidenedSerialColumnKeepsItsSequence(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_serial")
+        try await AlterationFixture.run(config(.postgres, server), setup: [
+            "CREATE SCHEMA \(schema)", "CREATE TABLE \(schema).t (id serial PRIMARY KEY)",
+        ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
+            let table = TableRef(database: schema, name: "t")
+            let original = try await fixture.design(table)
+            var edited = original
+            edited.columns[0].type = "bigint"
+            let planned = try TableAlteration(original: original, edited: edited, driver: .postgres)
+                .plannedStatements(dialect: fixture.session.dialect)
+            #expect(planned.contains { $0.risks.contains(.sequenceKept(column: "id")) })
+            try await fixture.change("id", of: table) { $0.type = "bigint" }
+            #expect(try await fixture.design(table).columns.map(\.type) == ["bigint"])
+            #expect(try await fixture.rows("SELECT data_type::text FROM pg_sequences WHERE schemaname = '\(schema)'") == [[.text("integer")]])
+        }
+    }
+}
+
 extension MySQLColumnChangeTests {
     /// The servers write the quote in each of these as `\'`. Read as the end
     /// of the string, it would make the columns behind it unreadable.

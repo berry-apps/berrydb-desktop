@@ -92,6 +92,20 @@ struct ColumnChangeTests {
         #expect(planned.changes.map { planned.risks(of: $0) } == [risks])
     }
 
+    /// The usual reason to widen a serial column is that its numbers run out,
+    /// and the sequence ends where it did. An identity column takes its own
+    /// along.
+    @Test(arguments: [
+        ("nextval('t_a_seq'::regclass)", "bigint", true), ("7", "bigint", false), (nil, "bigint", false),
+        ("nextval('t_a_seq'::regclass)", "integer", false),
+    ] as [(String?, String, Bool)])
+    func aWidenedSerialColumnKeepsItsSequence(value: String?, type: String, isNamed: Bool) {
+        let column = ColumnDefinition(name: "a", type: "integer", isNullable: false, defaultValue: value)
+        let planned = plan(.postgres, column) { ($0.name, $0.type) = ("b", type) }
+        let risks = planned.changes.reduce(into: Set<ChangeRisk>()) { $0.formUnion(planned.risks(of: $1)) }
+        #expect(risks.contains(.sequenceKept(column: "b")) == isNamed)
+    }
+
     /// A new type resets how values are stored, unless the statement says it.
     @Test func storageSettingsAreGivenAgainWithANewType() throws {
         var column = ColumnDefinition(name: "a", type: "character varying(20)", isNullable: true)

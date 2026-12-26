@@ -39,7 +39,10 @@ public struct SchemaChangePlan: Sendable, Equatable {
             old.definition?.replacesValues == true
                 ? [.valuesConverted(column: column.name), .valuesReplaced(column: column.name)]
                 : [.valuesConverted(column: column.name)]
-        case .alterColumn(_, let old, let new) where ColumnTypeRules.isWiderInteger(new.type, than: old.type): [.tableRewritten]
+        case .alterColumn(_, let old, let new) where ColumnTypeRules.isWiderInteger(new.type, than: old.type):
+            new.defaultValue?.contains("nextval(") == true
+                ? [.tableRewritten, .sequenceKept(column: new.name)]
+                : [.tableRewritten]
         case .renameTable: [.tableRenamed]
         case .dropTable(_, let table): Set(table.columns.map { .dataLoss(column: $0.name) })
         case .dropIndex(_, let index) where rebuiltIndexes.contains(index.name): [.indexRebuild]
