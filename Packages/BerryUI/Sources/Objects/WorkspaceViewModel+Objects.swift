@@ -81,16 +81,11 @@ extension WorkspaceViewModel {
     }
 
     /// The table of a foreign key, also one in a schema that the sidebar does
-    /// not list. A key does not say in which catalog its tables are, and on
-    /// SQLite it can spell the name in other letters than the table does.
+    /// not list. A key does not say in which catalog its tables are.
     private func object(at table: TableRef?, beside object: SchemaObject) -> SchemaObject {
         guard let table else { return object }
         let wanted = TableRef(database: table.database, name: table.name, catalog: object.catalog)
-        let known = objects.filter { $0.kind.isRelational }
-        if let listed = known.first(where: { $0.ref == wanted }) { return listed }
-        let driver = session?.config.driver
-        if driver == .sqlite || driver == .libsql,
-           let listed = known.first(where: { $0.name.caseInsensitiveCompare(table.name) == .orderedSame }) { return listed }
-        return SchemaObject(kind: .table, name: table.name, database: table.database, catalog: object.catalog)
+        let listed = objects.first { $0.kind.isRelational && $0.ref == wanted }
+        return listed ?? SchemaObject(kind: .table, name: table.name, database: table.database, catalog: object.catalog)
     }
 }

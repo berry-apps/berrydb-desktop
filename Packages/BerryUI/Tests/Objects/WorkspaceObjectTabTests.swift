@@ -98,7 +98,8 @@ struct WorkspaceObjectTabTests {
 
     // MARK: What leads on
 
-    /// The key spells the table `Customers`, and SQLite reports it like that.
+    /// The key spells the table `Customers`, and the driver names it as it was
+    /// created.
     @Test func aForeignKeyLeadsToTheTabOfTheOtherTable() async throws {
         try await withWorkspace { vm, _ in
             vm.showObject(try listed("orders", in: vm), at: .overview)
