@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDataSourceKit
 import Foundation
@@ -40,6 +41,14 @@ public final class QdrantQueryTabState: Identifiable {
     /// cannot be.
     private(set) var vectorFields: [VectorField] = []
     var vectorField: VectorField? { vectorFields.first { $0.name == vectorName } }
+    /// The collection that `vectorFields` belongs to.
+    private var fieldsCollection = ""
+
+    /// The collection of the points on screen; empty when there are none.
+    private(set) var resultCollection = ""
+    private(set) var resultFields: [VectorField] = []
+    /// Why a vector of the result could not be copied.
+    private(set) var copyError: String?
 
     public private(set) var isRunning = false
     /// Parse/apply error to surface without running (e.g. malformed JSON).
@@ -155,6 +164,7 @@ public final class QdrantQueryTabState: Identifiable {
         collection = name
         vectorName = nil
         vectorFields = []
+        fieldsCollection = ""
     }
 
     /// The collection that the form or the text of the JSON editor names.
@@ -172,11 +182,14 @@ public final class QdrantQueryTabState: Identifiable {
         let asked = editedCollection
         guard !asked.isEmpty, let store = session?.connection as? any VectorSearching else {
             vectorFields = []
+            fieldsCollection = ""
             return
         }
         let fields = try? await store.vectorFields(of: asked)
         guard asked == editedCollection, !Task.isCancelled else { return }
         vectorFields = fields ?? []
+        fieldsCollection = asked
+        if asked == resultCollection { resultFields = vectorFields }
         chooseFirstVector()
     }
 
@@ -202,6 +215,7 @@ public final class QdrantQueryTabState: Identifiable {
         guard !isRunning else { return }
         if mode == .form { syncFormToJSON() }
         lastError = nil
+        copyError = nil
         ranText = rawJSON
         runID = UUID()
         lastSession = session
@@ -214,6 +228,8 @@ public final class QdrantQueryTabState: Identifiable {
             return
         }
 
+        resultCollection = query.isWrite ? "" : query.collection
+        resultFields = fieldsCollection == resultCollection ? vectorFields : []
         isRunning = true
         let startedAt = Date()
         let clock = ContinuousClock()
@@ -245,6 +261,14 @@ public final class QdrantQueryTabState: Identifiable {
     private static func message(of error: any Error) -> String {
         if case .queryFailed(let message)? = error as? DataSourceError { return message }
         return error.localizedDescription
+    }
+
+    func copyVector(
+        _ field: VectorField, of document: BerryDocument, on session: DataSourceSession, to pasteboard: NSPasteboard = .general
+    ) async {
+        copyError = await PointGrid.copy(
+            field, of: document, in: resultCollection, on: session.connection, to: pasteboard
+        )
     }
 
     public func cancel() {

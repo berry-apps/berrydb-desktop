@@ -1266,6 +1266,15 @@
 "sparse" = "sparse";
 "several lists" = "several lists";
 "no name" = "no name";
+"Find Similar" = "Find Similar";
+"Copy Vector" = "Copy Vector";
+"not loaded" = "not loaded";
+"Similar to %@" = "Similar to %@";
+"Load Vectors" = "Load Vectors";
+"Shows the vectors of the points, which can take much longer to read" = "Shows the vectors of the points, which can take much longer to read";
+"This point is no longer in the collection." = "This point is no longer in the collection.";
+"This point has no such vector." = "This point has no such vector.";
+"The vectors of this point were not read, so nothing was saved. Close this window and open the point again." = "The vectors of this point were not read, so nothing was saved. Close this window and open the point again.";
 "Payload filter" = "Payload filter";
 "%@ — optional" = "%@ — optional";
 "Switch to JSON for upsert/delete (write) queries." = "Switch to JSON for upsert/delete (write) queries.";

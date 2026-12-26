@@ -17,6 +17,8 @@ public struct DocumentGridView: NSViewRepresentable {
     private let buffer: DataSourceResultBuffer
     var onViewDocument: ((BerryDocument) -> Void)?
     var onDelete: (([BerryDocument]) -> Void)?
+    /// For a store of vectors.
+    var points: PointGrid?
 
     public init(
         buffer: DataSourceResultBuffer,
@@ -71,6 +73,8 @@ public struct DocumentGridView: NSViewRepresentable {
         /// document keeps its row.
         private var drawnRead = 0
         private var columns: [String] = []
+        /// Shown after `columns`, in place of the field that holds them.
+        private var vectors: [VectorField] = []
         /// Guards against SwiftUI re-invoking `updateNSView` (→ `sync` → `reloadData`)
         /// while a reload is already in flight — AppKit flags that as a "reentrant
         /// operation in its NSTableView delegate". The nested call is deferred to
@@ -97,8 +101,11 @@ public struct DocumentGridView: NSViewRepresentable {
 
             self.buffer = buffer
             drawnRead = buffer.readCount
-            columns = buffer.columns
-            if columnsChanged(columns, in: tableView) { rebuildColumns(columns, in: tableView) }
+            // The answer to a write has no points.
+            vectors = buffer.columns.contains("id") ? parent?.points?.fields ?? [] : []
+            columns = buffer.columns.filter { $0 != PointGrid.key || vectors.isEmpty }
+            let titles = columns + vectors.map(PointGrid.title(of:))
+            if columnsChanged(titles, in: tableView) { rebuildColumns(titles, in: tableView) }
             // Also for as many rows as before: another buffer, or the same one
             // read again, can hold other documents.
             tableView.reloadData()
@@ -137,7 +144,7 @@ public struct DocumentGridView: NSViewRepresentable {
         ) -> NSView? {
             guard let tableColumn,
                   let columnIndex = Int(tableColumn.identifier.rawValue.dropFirst(3)), // "col<i>" → i, O(1)
-                  let buffer, row < buffer.itemCount, columnIndex < columns.count
+                  let buffer, row < buffer.itemCount, columnIndex < columns.count + vectors.count
             else { return nil }
 
             let identifier = NSUserInterfaceItemIdentifier("cell")
@@ -152,6 +159,12 @@ public struct DocumentGridView: NSViewRepresentable {
                 cell.maximumNumberOfLines = 1
                 cell.isBordered = false
                 cell.drawsBackground = false
+            }
+            if columnIndex >= columns.count {
+                let text = PointGrid.text(of: vectors[columnIndex - columns.count], in: buffer.items[row])
+                cell.stringValue = text ?? L("not loaded")
+                cell.textColor = text == nil ? .tertiaryLabelColor : .labelColor
+                return cell
             }
             let value = buffer.items[row][columns[columnIndex]] ?? .null
             cell.stringValue = value.gridCellString
@@ -188,8 +201,14 @@ extension DocumentGridView.Coordinator: NSMenuDelegate {
             menu.addItem(view)
         }
 
+        let clicked = tableView.clickedColumn - columns.count
+        let vector = vectors.indices.contains(clicked) ? vectors[clicked] : nil
+        for item in parent.points?.menuItems(for: buffer.items[tableView.clickedRow], field: vector) ?? [] {
+            menu.addItem(item)
+        }
+
         guard parent.onDelete != nil else { return }
-        if parent.onViewDocument != nil { menu.addItem(.separator()) }
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
         let selected = tableView.selectedRowIndexes
         let rows = selected.contains(tableView.clickedRow) ? selected : [tableView.clickedRow]
         let documents = rows.filter(buffer.items.indices.contains).map { buffer.items[$0] }

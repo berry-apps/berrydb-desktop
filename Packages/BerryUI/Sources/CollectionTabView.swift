@@ -11,6 +11,7 @@ struct CollectionTabView: View {
     @Bindable var state: CollectionTabState
     let session: DataSourceSession?
     let onWrite: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
+    var onFindSimilar: ((PointID, VectorField, String) -> Void)?
 
     @State private var viewerTarget: DocumentTarget?
     @State private var showInsertSheet = false
@@ -26,6 +27,10 @@ struct CollectionTabView: View {
             grid
             statusBar
         }
+        .task(id: state.buffer.state) {
+            if state.buffer.state == .complete { await state.readVectorFields() }
+        }
+        .onChange(of: state.loadsVectors) { state.run() }
         .sheet(item: $viewerTarget) { target in
             DocumentCellViewerSheet(
                 title: state.ref.name,
@@ -78,6 +83,13 @@ struct CollectionTabView: View {
             .disabled(!canWrite)
             .startsWrite()
 
+            if state.kind == .vector {
+                Toggle(L("Load Vectors"), isOn: $state.loadsVectors)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .help(L("Shows the vectors of the points, which can take much longer to read"))
+            }
+
             Spacer()
         }
         .padding(.horizontal, 6)
@@ -92,16 +104,31 @@ struct CollectionTabView: View {
         if case .failed(let message) = state.buffer.state {
             QueryErrorView(message: message)
         } else {
-            DocumentGridView(
-                buffer: state.buffer,
-                onViewDocument: { document in
-                    viewerTarget = DocumentTarget(
-                        id: CollectionTabState.id(of: document, kind: state.kind), document: document, editable: canWrite
-                    )
-                },
-                onDelete: { documents in Task { await state.delete(documents, write: onWrite) } }
+            documents
+        }
+    }
+
+    private var documents: DocumentGridView {
+        var grid = DocumentGridView(
+            buffer: state.buffer,
+            onViewDocument: { document in Task { await open(document) } },
+            onDelete: { documents in Task { await state.delete(documents, write: onWrite) } }
+        )
+        if let onFindSimilar, !state.vectorFields.isEmpty {
+            grid.points = PointGrid(
+                fields: state.vectorFields,
+                onFindSimilar: { id, field in onFindSimilar(id, field, state.ref.name) },
+                onCopyVector: { document, field in Task { await state.copyVector(field, of: document) } }
             )
         }
+        return grid
+    }
+
+    private func open(_ document: BerryDocument) async {
+        guard let whole = await state.whole(document) else { return }
+        viewerTarget = DocumentTarget(
+            id: CollectionTabState.id(of: whole, kind: state.kind), document: whole, editable: canWrite
+        )
     }
 
     private var statusBar: some View {

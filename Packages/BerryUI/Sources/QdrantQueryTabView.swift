@@ -12,6 +12,7 @@ struct QdrantQueryTabView: View {
     let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
     var onSave: (() -> Void)? = nil
+    var onFindSimilar: ((PointID, VectorField, String) -> Void)? = nil
 
     @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
@@ -218,11 +219,23 @@ struct QdrantQueryTabView: View {
             ))
         } else {
             VStack(spacing: 0) {
-                DocumentGridView(buffer: state.buffer)
+                points
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                DataSourceStatusBar(buffer: state.buffer, isRunning: state.isRunning)
+                DataSourceStatusBar(buffer: state.buffer, writeError: state.copyError, isRunning: state.isRunning)
             }
         }
+    }
+
+    private var points: DocumentGridView {
+        var grid = DocumentGridView(buffer: state.buffer)
+        guard let session, let onFindSimilar, !state.resultFields.isEmpty else { return grid }
+        let collection = state.resultCollection
+        grid.points = PointGrid(
+            fields: state.resultFields,
+            onFindSimilar: { id, field in onFindSimilar(id, field, collection) },
+            onCopyVector: { document, field in Task { await state.copyVector(field, of: document, on: session) } }
+        )
+        return grid
     }
 
     private func run() {

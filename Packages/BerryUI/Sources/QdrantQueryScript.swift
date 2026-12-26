@@ -201,6 +201,12 @@ public enum QdrantQueryScript {
         return String(decoding: data, as: UTF8.self)
     }
 
+    static func similar(to id: PointID, by field: VectorField, in collection: String) -> String {
+        json(for: .search(
+            collection: collection, vector: VectorQuery(.point(id), using: field.name), filter: nil, topK: 10, scoreThreshold: nil
+        ))
+    }
+
     // MARK: - Form-field helpers (Form ⇄ JSON sync)
 
     /// The value of a form field for a script; nil when the field is blank.

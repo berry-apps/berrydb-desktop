@@ -2705,7 +2705,8 @@ public struct WorkspaceView: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
+                onWrite: { changes in await viewModel.applyCollectionWrites(changes) },
+                onFindSimilar: { viewModel.findSimilar(to: $0, by: $1, in: $2) }
             )
             .id(ObjectIdentifier(state))
         case .mongoShell(let state):
@@ -2723,7 +2724,8 @@ public struct WorkspaceView: View {
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },
-                onSave: { viewModel.saveActiveQdrantQuery() }
+                onSave: { viewModel.saveActiveQdrantQuery() },
+                onFindSimilar: { viewModel.findSimilar(to: $0, by: $1, in: $2) }
             )
         case .elasticsearchQuery(let state):
             ElasticsearchQueryTabView(

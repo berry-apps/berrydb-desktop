@@ -179,7 +179,9 @@ struct CollectionTabStateTests {
 
     /// Qdrant and Elasticsearch hold plain JSON, where `$date` is a name.
     @Test func otherStoresStayPlainJSON() async throws {
-        let opened = BerryDocument.object([("id", .int(1)), ("payload", .object([("$date", .string("x"))]))])
+        let opened = BerryDocument.object([
+            ("id", .int(1)), ("payload", .object([("$date", .string("x"))])), ("vector", .vector([0.5])),
+        ])
         let typed = DocumentCellViewerSheet.text(of: opened, kind: .vector)
         let parsed = try DocumentCellViewerSheet.parse(typed, kind: .vector, replacing: opened)
         let result = await save(parsed, opened: opened, kind: .vector)
@@ -187,7 +189,7 @@ struct CollectionTabStateTests {
             Issue.record("expected an update by id")
             return
         }
-        #expect(patch == .object([("payload", .object([("$date", .string("x"))]))]))
+        #expect(patch["payload"] == .object([("$date", .string("x"))]))
         #expect(throws: ExtendedJSONError.notADocument) {
             try DocumentCellViewerSheet.parse("[1]", kind: .vector, replacing: opened)
         }

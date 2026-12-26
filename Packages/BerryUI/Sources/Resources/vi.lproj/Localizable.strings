@@ -1266,6 +1266,15 @@
 "sparse" = "thưa";
 "several lists" = "nhiều danh sách";
 "no name" = "không có tên";
+"Find Similar" = "Tìm point tương tự";
+"Copy Vector" = "Sao chép vector";
+"not loaded" = "chưa tải";
+"Similar to %@" = "Tương tự %@";
+"Load Vectors" = "Tải vector";
+"Shows the vectors of the points, which can take much longer to read" = "Hiển thị vector của các point, có thể mất nhiều thời gian đọc hơn";
+"This point is no longer in the collection." = "Point này không còn trong collection.";
+"This point has no such vector." = "Point này không có vector đó.";
+"The vectors of this point were not read, so nothing was saved. Close this window and open the point again." = "Chưa đọc được vector của point này nên chưa lưu gì. Hãy đóng cửa sổ này rồi mở lại point.";
 "Payload filter" = "Payload filter";
 "%@ — optional" = "%@ — tùy chọn";
 "Switch to JSON for upsert/delete (write) queries." = "Chuyển sang JSON cho truy vấn ghi (upsert/delete).";

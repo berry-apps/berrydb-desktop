@@ -1,4 +1,6 @@
+import AppKit
 import BerryDataSourceKit
+import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -157,5 +159,189 @@ struct QdrantQueryTabTests {
         #expect(title.isNearestSmallest)
         #expect(!plain.isNearestSmallest)
         #expect(title.summary.contains("title · ") && title.summary.hasSuffix(" · 2 · Euclid"))
+    }
+}
+
+@Suite("Points of a Qdrant collection")
+@MainActor
+struct QdrantPointTests {
+    private static let whole = BerryDocument.object([
+        ("id", .int(-1)), ("payload", .object([("lang", .string("vi"))])),
+        ("vector", .object([
+            ("title", .vector([0.1, 2, 3, 4])),
+            ("words", .object([("indices", .array([.int(7), .int(4_294_967_295)])), ("values", .vector([0.5, 1]))])),
+        ])),
+    ])
+    /// As the grid has it when the vectors were not asked for.
+    private static let bare = BerryDocument.object([("id", .int(-1)), ("payload", .object([("lang", .string("vi"))]))])
+
+    private func collection(_ store: PointStore) -> CollectionTabState {
+        CollectionTabState(ref: CollectionRef(name: "docs"), kind: .vector, connection: store)
+    }
+
+    private func buffer(_ documents: [BerryDocument]) async -> DataSourceResultBuffer {
+        let buffer = DataSourceResultBuffer()
+        buffer.consume(AsyncThrowingStream {
+            $0.yield(.items(documents))
+            $0.finish()
+        })
+        await buffer.waitUntilFinished()
+        return buffer
+    }
+
+    private final class ClickedTable: NSTableView {
+        var column = -1
+        override var clickedRow: Int { 0 }
+        override var clickedColumn: Int { column }
+    }
+
+    @Test func eachVectorHasAColumnOfItsName() async throws {
+        let several = BerryDocument.object([("id", .int(2)), ("vector", .object([("pages", .array([.vector([1, 2]), .vector([3, 4])]))]))])
+        let documents = await buffer([Self.whole, Self.bare, several])
+        let coordinator = DocumentGridView.Coordinator(), table = NSTableView()
+        coordinator.tableView = table
+        var grid = DocumentGridView(buffer: documents)
+        let pages = VectorField(name: "pages", kind: .multi, size: 2)
+        grid.points = PointGrid(fields: [title, words, pages], onFindSimilar: { _, _ in }, onCopyVector: { _, _ in })
+        coordinator.parent = grid
+        coordinator.sync(buffer: documents)
+        #expect(table.tableColumns.map(\.title) == ["id", "payload", "title", "words", "pages"])
+        @MainActor func text(_ row: Int, _ column: Int) -> String? {
+            let cell = coordinator.tableView(table, viewFor: table.tableColumns[column], row: row) as? NSTextField
+            return cell?.stringValue
+        }
+        #expect(text(0, 2) == "[0.1, 2, 3, …] (4)")
+        #expect(text(0, 3) == "{7: 0.5, 4294967295: 1} (2)")
+        #expect(text(0, 4) == "NULL")
+        #expect(text(1, 2) == L("not loaded"))
+        #expect(text(2, 4) == "2 × [1, 2] (2)")
+
+        grid.points = nil
+        coordinator.parent = grid
+        coordinator.sync(buffer: documents)
+        #expect(table.tableColumns.map(\.title) == ["id", "payload", "vector"])
+    }
+
+    @Test func theMenuOffersEachVectorOrTheClickedOne() async throws {
+        let documents = await buffer([Self.whole])
+        let coordinator = DocumentGridView.Coordinator(), table = ClickedTable(), menu = NSMenu()
+        var similar: [(PointID, VectorField)] = [], copied: [VectorField] = []
+        coordinator.tableView = table
+        var grid = DocumentGridView(buffer: documents)
+        grid.points = PointGrid(
+            fields: [title, words], onFindSimilar: { similar.append(($0, $1)) }, onCopyVector: { copied.append($1) }
+        )
+        coordinator.parent = grid
+        coordinator.sync(buffer: documents)
+
+        coordinator.menuNeedsUpdate(menu)
+        #expect(menu.items.map(\.title) == [L("Find Similar"), L("Copy Vector")])
+        let vectors = try #require(menu.items.first?.submenu)
+        #expect(vectors.items.map(\.title) == [title.summary, words.summary])
+        vectors.performActionForItem(at: 1)
+
+        table.column = 2
+        coordinator.menuNeedsUpdate(menu)
+        #expect(menu.items.map(\.title) == ["\(L("Find Similar")): title", "\(L("Copy Vector")): title"])
+        menu.performActionForItem(at: 0)
+        menu.performActionForItem(at: 1)
+        #expect(similar.map(\.0) == [.number(.max), .number(.max)])
+        #expect(similar.map(\.1) == [words, title])
+        #expect(copied == [title])
+    }
+
+    /// The search names the point by its id, and Qdrant leaves that point out.
+    @Test func similarPointsAreSearchedByTheID() async throws {
+        let text = QdrantQueryScript.similar(to: .number(.max), by: words, in: "docs")
+        #expect(try search(text) == VectorQuery(.point(.number(.max)), using: "words"))
+        let store = PointStore(fields: [title, words])
+        let session = GateTestSessions.dataSource(store, protection: ConnectionProtection(isReadOnly: true), kind: .vector)
+        let tab = QdrantQueryTabState(title: "Q", rawJSON: text)
+        tab.run(session: session, applyWrites: { _ in DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled) })
+        #expect(!tab.isDirty)
+        await tab.buffer.waitUntilFinished()
+        guard case .qdrantSearch("docs", let vector, _, 10, nil)? = store.queries.first else {
+            Issue.record("no search")
+            return
+        }
+        #expect(vector == VectorQuery(.point(.number(.max)), using: "words"))
+        // The columns come when the vectors are read after the search.
+        #expect(tab.resultFields.isEmpty)
+        await tab.readVectorFields(on: session)
+        #expect(tab.resultFields == [title, words])
+        #expect(await store.writes.isEmpty)
+    }
+
+    @Test func aVectorThatWasNotLoadedIsCopiedWhole() async throws {
+        let store = PointStore(points: [.number(.max): Self.whole])
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let state = collection(store)
+        await state.copyVector(title, of: Self.bare, to: pasteboard)
+        #expect(state.writeError == nil)
+        #expect(pasteboard.string(forType: .string) == "[0.1, 2.0, 3.0, 4.0]")
+        await state.copyVector(words, of: Self.whole, to: pasteboard)
+        #expect(pasteboard.string(forType: .string) == "{\"indices\": [7, 4294967295], \"values\": [0.5, 1.0]}")
+        await state.copyVector(plain, of: Self.whole, to: pasteboard)
+        #expect(state.writeError == PointProblem.noVector.errorDescription)
+        await collection(PointStore()).copyVector(title, of: Self.bare, to: pasteboard)
+        #expect(pasteboard.string(forType: .string)?.hasPrefix("{") == true)
+    }
+
+    /// A payload without the vectors is merged into the stored one, where a
+    /// field that was removed would stay.
+    @Test func aPointIsOpenedAndSavedWhole() async {
+        let state = collection(PointStore(points: [.number(.max): Self.whole]))
+        #expect(await state.whole(Self.bare) == Self.whole)
+        #expect(await state.whole(.object([("id", .int(5))])) == nil)
+        #expect(state.writeError == PointProblem.gone.errorDescription)
+
+        var sent: [DataSourceChangeSet] = []
+        let write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome = { changes in
+            sent += changes
+            return DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded)
+        }
+        #expect(await state.save(Self.bare, opened: Self.bare, write: write) == PointProblem.vectorsNotRead.errorDescription)
+        #expect(sent.isEmpty)
+        #expect(await state.save(Self.whole, opened: Self.whole, write: write) == nil)
+        #expect(sent.count == 1)
+    }
+
+    @Test func browsingAsksForTheVectorsOnlyWhenTheyAreShown() async {
+        let store = PointStore(fields: [title])
+        let state = collection(store)
+        state.run()
+        await state.buffer.waitUntilFinished()
+        state.loadsVectors = true
+        state.run()
+        await state.buffer.waitUntilFinished()
+        let asked = store.queries.map { query -> Bool? in
+            guard case .qdrantScroll(_, _, _, let withVectors) = query else { return nil }
+            return withVectors
+        }
+        #expect(asked == [false, true])
+        await state.readVectorFields()
+        #expect(state.vectorFields == [title])
+    }
+
+    /// The same gate as every other write: read-only mode refuses it, and
+    /// without an answer nothing is written.
+    @Test(arguments: [true, false])
+    func aWriteOfTheTabGoesThroughTheGate(isReadOnly: Bool) async throws {
+        let store = PointStore()
+        let session = GateTestSessions.dataSource(
+            store, isProduction: true, protection: isReadOnly ? ConnectionProtection(isReadOnly: true) : nil, kind: .vector
+        )
+        for text in [#"{"op": "delete", "collection": "docs", "ids": [1]}"#,
+                     #"{"op": "upsert", "collection": "docs", "points": [{"id": 1, "vector": {"title": [1, 2]}}]}"#] {
+            let tab = QdrantQueryTabState(title: "Q", rawJSON: text)
+            tab.mode = .json
+            tab.run(session: session, applyWrites: { await DataSourceWriteGate.apply($0, on: session, presenter: nil) })
+            try await within {
+                while await tab.isRunning { try await Task.sleep(nanoseconds: 10_000_000) }
+            }
+            #expect(store.queries.isEmpty)
+        }
+        #expect(await store.writes.isEmpty)
     }
 }
