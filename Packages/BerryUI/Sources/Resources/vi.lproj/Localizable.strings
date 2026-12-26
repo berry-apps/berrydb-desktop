@@ -2961,6 +2961,7 @@
 "The calendar cannot show this value. It can be edited as text." = "Lịch không hiển thị được giá trị này. Có thể sửa dưới dạng văn bản.";
 "Press Return to choose a value" = "Nhấn Return để chọn giá trị";
 "Costly Statements" = "Câu lệnh tốn kém";
+"What the server's statements cost" = "Chi phí của các câu lệnh trên máy chủ";
 "This server does not record what its statements cost." = "Máy chủ này không ghi lại chi phí của các câu lệnh.";
 "The library %@ is not loaded. The owner of the server adds it to shared_preload_libraries and restarts the server." = "Thư viện %@ chưa được nạp. Người quản lý máy chủ thêm nó vào shared_preload_libraries rồi khởi động lại máy chủ.";
 "The extension %@ is not in the database “%@”." = "Phần mở rộng %@ không có trong cơ sở dữ liệu “%@”.";

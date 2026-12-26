@@ -2961,6 +2961,7 @@
 "The calendar cannot show this value. It can be edited as text." = "The calendar cannot show this value. It can be edited as text.";
 "Press Return to choose a value" = "Press Return to choose a value";
 "Costly Statements" = "Costly Statements";
+"What the server's statements cost" = "What the server's statements cost";
 "This server does not record what its statements cost." = "This server does not record what its statements cost.";
 "The library %@ is not loaded. The owner of the server adds it to shared_preload_libraries and restarts the server." = "The library %@ is not loaded. The owner of the server adds it to shared_preload_libraries and restarts the server.";
 "The extension %@ is not in the database “%@”." = "The extension %@ is not in the database “%@”.";
