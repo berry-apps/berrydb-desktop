@@ -99,6 +99,40 @@ struct SchemaReviewPictures {
         }
     }
 
+    /// A table of a SQLite file that has to be copied, as the designer reviews
+    /// it: the settings, the steps and the warnings before them.
+    @Test func pictureOfACopiedTable() async throws {
+        let setup = [
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT, total INT CHECK (total >= 0))",
+            "CREATE UNIQUE INDEX orders_code ON orders (code)", "INSERT INTO orders (code, total) VALUES ('7', 1), ('8', 2)",
+            "CREATE TABLE lines (id INTEGER PRIMARY KEY, order_id INT REFERENCES orders (id))",
+        ]
+        try await SQLiteGridFixture.with(setup) { fixture in
+            let table = TableRef(name: "orders")
+            let original = try await TableDesign.load(table, from: fixture.session.introspector)
+            var edited = original
+            let place = try #require(edited.columns.firstIndex { $0.name == "code" })
+            edited.columns[place].type = "INTEGER"
+            let change = TableAlteration(original: original, edited: edited, driver: .sqlite)
+            let planned = try change.plannedStatements(dialect: SQLiteDialect())
+            #expect(SchemaReviewText.copiesTable(planned))
+            let facts = SchemaFacts(tables: [table: .init(rows: 2, isCounted: true, storage: "delete")])
+            let details = SchemaReviewDetails(
+                statements: planned, driver: .sqlite, dialect: SQLiteDialect(),
+                sources: .init(
+                    version: { "3.54.0" }, facts: { _, _ in facts }, reach: { _ in SchemaReach() },
+                    check: { _, _ in .noneFound }, open: { _ in }
+                )
+            )
+            await details.load()
+            let model = ReviewChangesSheetModel(
+                statements: planned, changesSchema: true, details: details, session: fixture.session
+            ) { _ in nil }
+            let size = CGSize(width: 820, height: 600)
+            try await ViewSnapshot.write("schema-review-copied-table", size: size, ReviewChangesSheet(model: model))
+        }
+    }
+
     /// The option above the statements, in both positions.
     @Test func picturesOfTheOption() async throws {
         let table = Self.orders

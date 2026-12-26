@@ -98,6 +98,27 @@ struct SQLiteRebuildTests {
         }
     }
 
+    /// The words behind the columns come along, and a table without a row
+    /// number is copied without one.
+    @Test(arguments: [("WITHOUT ROWID", 1, 0), ("STRICT", 0, 1), ("STRICT, WITHOUT ROWID", 1, 1)] as [(String, Int64, Int64)])
+    func aTableOfAnotherKindStaysOne(kind: String, isWithoutRowNumber: Int64, isStrict: Int64) async throws {
+        let setup = [
+            "CREATE TABLE stock (place TEXT NOT NULL, code TEXT NOT NULL, amount TEXT, PRIMARY KEY (place, code)) \(kind)",
+            "INSERT INTO stock VALUES ('b', '1', '7'), ('a', '2', NULL)", "CREATE INDEX by_amount ON stock (amount)",
+        ]
+        try await onFile(setup) { fixture, _ in
+            try await alteration(fixture, of: TableRef(name: "stock")) { design in
+                try update("amount", in: &design) { $0.type = "INTEGER" }
+            }.apply(on: fixture.session)
+            #expect(try await fixture.rows("SELECT place, code, amount FROM stock ORDER BY place") == [
+                [.text("a"), .text("2"), .null], [.text("b"), .text("1"), .int(7)],
+            ])
+            let kinds = try await fixture.rows("SELECT wr, strict FROM pragma_table_list WHERE name = 'stock'")
+            #expect(kinds == [[.int(isWithoutRowNumber), .int(isStrict)]])
+            #expect(try await fixture.rows("SELECT name FROM sqlite_schema WHERE sql LIKE 'CREATE INDEX%'") == [[.text("by_amount")]])
+        }
+    }
+
     /// The renames follow the copy, which goes by the old names.
     @Test func aTableIsRetypedAndRenamedAtOnce() async throws {
         try await onFile { fixture, _ in
