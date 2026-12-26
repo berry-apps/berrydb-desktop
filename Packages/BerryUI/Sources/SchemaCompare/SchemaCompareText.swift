@@ -193,12 +193,13 @@ enum SchemaCompareText {
         ]
         switch engine {
         case .postgres:
-            limits.append(L("On PostgreSQL also not compared: the policies of row security, and MATCH FULL of foreign keys."))
+            limits.append(L("On PostgreSQL also not compared: the policies of row security, MATCH FULL of foreign keys, the start and step of identity columns, inheritance, NOT NULL that was not validated, rules, the encoding of the database, and whether every partition has its part of an index."))
         case .mysql, .mariadb:
-            limits.append(L("On \(Self.engine(engine)) also not compared: the definer and the algorithm of a view, and columns left out of system versioning."))
+            limits.append(L("On \(Self.engine(engine)) also not compared: the definer and the algorithm of a view, columns left out of system versioning, the SRID of a spatial column, the parser of a full-text index, the default collation of a table, and comments of indexes."))
         case .sqlserver:
-            limits.append(L("On SQL Server also not compared: masked, encrypted and sparse columns, the period of a temporal table, NOT FOR REPLICATION, the names of default constraints, and synonyms."))
-        case .sqlite: break
+            limits.append(L("On SQL Server also not compared: masked, encrypted and sparse columns, the XML schema collection of a column, FILESTREAM, how XML, spatial and JSON indexes are built, full-text indexes, the period of a temporal table and a history table that the server named, memory-optimized, ledger and graph tables, rules bound with sp_bindrule, NOT FOR REPLICATION, the names of default constraints, and synonyms."))
+        case .sqlite:
+            limits.append(L("On SQLite also not compared: ON CONFLICT of NOT NULL."))
         }
         switch engine {
         case .sqlserver:

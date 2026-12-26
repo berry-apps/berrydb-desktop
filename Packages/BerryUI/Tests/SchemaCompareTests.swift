@@ -491,6 +491,13 @@ struct SchemaCompareModelTests {
         func text(_ engine: SchemaSnapshot.Engine) -> String { SchemaCompareText.limits(of: engine).joined(separator: "\n") }
         #expect(text(.postgres).contains("MATCH FULL") && text(.mariadb).contains("system versioning"))
         #expect(text(.sqlserver).contains("NOT FOR REPLICATION"))
+        let named: [(SchemaSnapshot.Engine, [String])] = [
+            (.postgres, ["identity", "rule"]), (.mysql, ["SRID", "parser"]), (.mariadb, ["SRID", "collation"]),
+            (.sqlserver, ["XML schema collection", "FILESTREAM", "sp_bindrule", "ledger"]), (.sqlite, ["ON CONFLICT"]),
+        ]
+        for (engine, words) in named {
+            for word in words { #expect(text(engine).contains(word), "\(engine) \(word)") }
+        }
         // These two are compared.
         #expect(!text(.postgres).contains("NULLS NOT DISTINCT") && !text(.sqlserver).contains("IGNORE_DUP_KEY"))
         let guessed = L("Names of constraints and indexes that the server chose are not compared. Names that look numbered by the server are taken for such.")
