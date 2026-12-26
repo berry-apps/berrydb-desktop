@@ -68,6 +68,17 @@ private struct ImportModeCheck {
 
     static let before = ["1 a old1 keep1", "2 b old2 keep2"]
 
+    /// Puts another table in the place of the first, with one unique index
+    /// over `key` and a row for each of `codes`.
+    func makeTable(code type: String, key: String, holding codes: [String]) async throws {
+        try await send("DROP TABLE \(name)")
+        try await send("CREATE TABLE \(name) (id INT, code \(type), v VARCHAR(20), kept VARCHAR(20))")
+        try await send("CREATE UNIQUE INDEX \(session.dialect.quoteIdentifier("key of " + table.name)) ON \(name) (\(key))")
+        for (index, code) in codes.enumerated() {
+            try await send("INSERT INTO \(name) VALUES (\(index + 1), '\(code)', 'old', 'keep')")
+        }
+    }
+
     /// Imports lines of `id code v`, the first of them line 2, in batches of
     /// two rows, and expects to be asked once.
     func importing(
@@ -192,6 +203,18 @@ private struct ImportModeCheck {
         if let failure { throw failure }
     }
 
+    /// The rows that are there can be updated by a key that the server gives
+    /// out, and a new one is refused without blaming a line. `type` is that of
+    /// the key.
+    func updatesByAGeneratedKey(_ type: String) async throws {
+        try await send("DROP TABLE \(name)")
+        try await send("CREATE TABLE \(name) (id \(type) PRIMARY KEY, code VARCHAR(20), v VARCHAR(20), kept VARCHAR(20))")
+        try await send("INSERT INTO \(name) (code, v, kept) VALUES ('a', 'old1', 'keep1')")
+        #expect(try await importing(["1 b new1"], .update(key: ["id"])).changes?.updated == 1)
+        await #expect(throws: DriverError.self) { try await importing(["1 c new2", "7 d new7"], .update(key: ["id"])) }
+        #expect(try await stored() == ["1 b new1 keep1"])
+    }
+
     static func all(_ config: ConnectionConfig, options: String = "") async throws {
         for part in [
             updatesByKey, skipsByKey, replaces, aFailedImportChangesNothing, anOpenTransactionCanUndoTheImport, tellsWhatElseChanges,
@@ -221,6 +244,57 @@ struct SQLiteCSVImportModeTests {
             let updated = try await check.importing(["1 A new1"], .update(key: ["code"]))
             #expect(updated.changes?.updated == 1)
             #expect(try await check.stored() == ["1 a new1 keep1"])
+        }
+    }
+
+    /// The index takes `A` and `a` for one key, although the column does not.
+    @Test func aKeyIsComparedAsItsIndexDoes() async throws {
+        for mode in [CSVImporter.Mode.update(key: ["code"]), .skip(key: ["code"])] {
+            try await ImportModeCheck.run(.sqlite(path: ":memory:")) { check in
+                try await check.makeTable(code: "TEXT", key: "code COLLATE NOCASE", holding: ["a"])
+                // Another index does not decide how this key is compared.
+                try await check.send("CREATE UNIQUE INDEX lowered ON \(check.name) (code, lower(v))")
+                let twice = try await check.importing(["3 b x", "4 B x"], mode)
+                #expect(twice.failure?.kind == .duplicateKey)
+                let result = try await check.importing(["1 A new1"], mode)
+                #expect(result.failure == nil)
+                #expect(result.insertedRows == 0)
+                #expect(try await check.stored() == (mode == .skip(key: ["code"]) ? ["1 a old keep"] : ["1 a new1 keep"]))
+            }
+        }
+    }
+
+    /// The index keeps `A` and `a` apart, although the column takes them for
+    /// one. A row with the other key is not the one of the file.
+    @Test func aRowWithAnotherKeyIsLeftAlone() async throws {
+        for other in ["CREATE INDEX plain ON", "CREATE UNIQUE INDEX pair ON"] {
+            try await ImportModeCheck.run(.sqlite(path: ":memory:")) { check in
+                try await check.makeTable(code: "TEXT COLLATE NOCASE", key: "code COLLATE BINARY", holding: ["a", "A"])
+                // Another index does not decide how this key is compared.
+                try await check.send("\(other) \(check.name) (code, id)")
+                let updated = try await check.importing(["2 A new2"], .update(key: ["code"]))
+                #expect(updated.changes == .init(updated: 1))
+                #expect(try await check.stored() == ["1 a old keep", "2 A new2 keep"])
+                try await check.send("DELETE FROM \(check.name) WHERE id = 2")
+                let skipped = try await check.importing(["2 A new2"], .skip(key: ["code"]))
+                #expect(skipped.insertedRows == 1)
+                #expect(skipped.changes == .init(skipped: 0))
+            }
+        }
+    }
+
+    /// No line of the file is to blame for a statement that is refused
+    /// whatever the rows are.
+    @Test func aRefusalThatNoRowCausedNamesNoLine() async throws {
+        try await ImportModeCheck.run(.sqlite(path: ":memory:")) { check in
+            try await check.send("DROP TABLE \(check.name)")
+            try await check.send("CREATE TABLE \(check.name) (id INT PRIMARY KEY, code TEXT, v TEXT AS (code || 'x'), kept TEXT)")
+            try await check.send("INSERT INTO \(check.name) (id, code) VALUES (1, 'a')")
+            for line in ["1 b x", "2 b x"] {
+                let error = await #expect(throws: DriverError.self) { try await check.importing([line], .update(key: ["id"])) }
+                #expect(error?.localizedDescription.contains("generated column") == true)
+            }
+            #expect(try await check.stored() == ["1 a ax -"])
         }
     }
 
@@ -278,6 +352,39 @@ struct PostgresCSVImportModeTests {
     }
 }
 
+extension PostgresCSVImportModeTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func rowsAreUpdatedByAnIdentityColumn(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        try await ImportModeCheck.run(GridFilterCheck.config(.postgres, server)) {
+            try await $0.updatesByAGeneratedKey("INT GENERATED ALWAYS AS IDENTITY")
+        }
+    }
+
+    /// As on SQLite, where the collation of an index and that of its column
+    /// differ.
+    @Test(arguments: TestServer.postgresFamily)
+    func aKeyIsComparedAsItsIndexDoes(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        try await ImportModeCheck.run(GridFilterCheck.config(.postgres, server)) { check in
+            let loose = check.session.dialect.quoteIdentifier("loose " + check.table.name)
+            try await check.send("CREATE COLLATION \(loose) (provider = icu, locale = 'und-u-ks-level2', deterministic = false)")
+
+            try await check.makeTable(code: "TEXT", key: "code COLLATE \(loose)", holding: ["a"])
+            #expect(try await check.importing(["3 b x", "4 B x"], .skip(key: ["code"])).failure?.kind == .duplicateKey)
+            #expect(try await check.importing(["1 A new1"], .update(key: ["code"])).changes == .init(updated: 1))
+            #expect(try await check.stored() == ["1 a new1 keep"])
+
+            try await check.makeTable(code: "TEXT COLLATE \(loose)", key: "code COLLATE \"C\"", holding: ["a", "A"])
+            #expect(try await check.importing(["2 A new2"], .update(key: ["code"])).changes == .init(updated: 1))
+            #expect(try await check.stored() == ["1 a old keep", "2 A new2 keep"])
+
+            try await check.send("DROP TABLE \(check.name)")
+            try await check.send("DROP COLLATION \(loose)")
+        }
+    }
+}
+
 @Suite("CSV import over existing rows, MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
 struct MySQLCSVImportModeTests {
     @Test(arguments: TestServer.mysqlFamily)
@@ -308,17 +415,11 @@ struct SQLServerCSVImportModeTests {
         try await ImportModeCheck.all(GridFilterCheck.config(.sqlserver, server))
     }
 
-    /// The identity column takes no value, and none is given to it when every
-    /// key is in the table.
     @Test(arguments: TestServer.sqlServerFamily)
     func rowsAreUpdatedByAnIdentityColumn(server: TestServer) async throws {
         DriverRegistry.register(SQLServerDriver.self)
-        try await ImportModeCheck.run(GridFilterCheck.config(.sqlserver, server)) { check in
-            try await check.send("DROP TABLE \(check.name)")
-            try await check.send("CREATE TABLE \(check.name) (id INT IDENTITY PRIMARY KEY, code VARCHAR(20), v VARCHAR(20), kept VARCHAR(20))")
-            try await check.send("INSERT INTO \(check.name) (code, v, kept) VALUES ('a', 'old1', 'keep1')")
-            #expect(try await check.importing(["1 b new1"], .update(key: ["id"])).changes?.updated == 1)
-            #expect(try await check.stored() == ["1 b new1 keep1"])
+        try await ImportModeCheck.run(GridFilterCheck.config(.sqlserver, server)) {
+            try await $0.updatesByAGeneratedKey("INT IDENTITY")
         }
     }
 }
@@ -331,6 +432,42 @@ struct LibSQLCSVImportModeTests {
         try await ImportModeCheck.all(.libsql(
             host: "http://\(server.host):\(server.port)", port: server.port, authToken: server.authToken, tlsMode: .disable
         ))
+    }
+}
+
+@Suite("CSV import over existing rows, answers of the server")
+struct RecordedCSVImportModeTests {
+    private func update(_ replies: [RecordedConnection.Reply]) async throws -> CSVImporter.Result {
+        let session = Session(
+            id: UUID(), profileID: UUID(), isProduction: false, config: ConnectionConfig(driver: .postgres, name: "Shop"),
+            connection: RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)] + replies),
+            capabilities: Capabilities(transactions: true), dialect: PostgresDialect(), driverDisplayName: "Recorded",
+            tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        return try await CSVImporter.import(
+            records: [CSVParser.Record(line: 2, fields: ["1", "x"])], into: TableRef(name: "t"),
+            mapping: [.init(csvIndex: 0, tableColumn: "id"), .init(csvIndex: 1, tableColumn: "v")],
+            mode: .update(key: ["id"]), on: session, presenter: nil
+        )
+    }
+
+    private static let noneKnown = RecordedConnection.Reply.rows("SELECT COUNT(*)", columns: ["n"], rows: [[.int(0)]])
+
+    /// The COMMIT was not sent, so nothing of it can have been saved.
+    @Test func aConnectionLostBeforeTheCommitSavedNothing() async throws {
+        let result = try await update([
+            Self.noneKnown, .fails(#"ORDER BY "berrydb_line""#, with: DriverError.connectionLost("gone")),
+            .fails("ROLLBACK", with: DriverError.notConnected),
+        ])
+        #expect(result.failure?.cause == .failed)
+        #expect(result.failure?.line == nil)
+    }
+
+    @Test func anUnreadableAnswerAboutDuplicatesStopsTheImport() async throws {
+        await #expect(throws: DriverError.self) {
+            try await update([.rows("HAVING", columns: ["a", "b"], rows: [[.text("2"), .text("3")]]), Self.noneKnown])
+        }
     }
 }
 

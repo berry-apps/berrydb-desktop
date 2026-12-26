@@ -148,6 +148,9 @@ struct CSVImportStaging: Sendable {
     /// Of the temporary table. A user's open transaction can hold the one of
     /// another import, so each has a name of its own.
     let staged: TableRef
+    /// What the columns of the key are compared by where the server would not
+    /// do it by itself, written as an identifier.
+    var collations: [String: String] = [:]
 
     private static let line = "berrydb_line"
     /// 1 for a row whose key is in the table.
@@ -217,23 +220,69 @@ struct CSVImportStaging: Sendable {
 
     // MARK: Comparing
 
-    /// The collations that SQLite's unique indexes compare text by where it is
-    /// not byte by byte: `CREATE TABLE … AS` does not copy them
+    /// The collation of each column in each unique index, and whether two texts
+    /// are equal by it only if their bytes are. An index can have another one
+    /// than its column
+    /// (https://www.sqlite.org/lang_createindex.html#collations,
+    /// https://www.postgresql.org/docs/current/indexes-collations.html), and
+    /// SQLite's `CREATE TABLE … AS` does not copy that of the column either
     /// (https://www.sqlite.org/lang_createtable.html#create_table_as_select_statements).
+    /// Nil on the engines whose indexes compare as their columns do.
     var collationsQuery: String? {
-        guard driver == .sqlite || driver == .libsql else { return nil }
-        return """
-            SELECT c.name, c.coll FROM pragma_index_list(\(dialect.stringLiteral(table.name))) i, pragma_index_xinfo(i.name) c \
-            WHERE i."unique" = 1 AND c.key = 1 AND c.coll <> 'BINARY'
+        switch driver {
+        case .sqlite, .libsql:
             """
+            SELECT i.name, c.name, '"' || replace(c.coll, '"', '""') || '"', c.coll = 'BINARY' \
+            FROM pragma_index_list(\(dialect.stringLiteral(table.name))) i, pragma_index_xinfo(i.name) c \
+            WHERE i."unique" = 1 AND i.partial = 0 AND c.key = 1
+            """
+        case .postgres:
+            // Before version 12 every collation compared the bytes, and the
+            // catalog has no column that says so.
+            """
+            SELECT i.indexrelid::text, a.attname::text, quote_ident(n.nspname) || '.' || quote_ident(c.collname), \
+            CASE WHEN to_jsonb(c) ->> 'collisdeterministic' = 'false' THEN 0 ELSE 1 END::bigint \
+            FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey::int2[], i.indcollation::oid[]) WITH ORDINALITY k(attnum, coll, place) \
+            LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
+            LEFT JOIN pg_collation c ON c.oid = k.coll LEFT JOIN pg_namespace n ON n.oid = c.collnamespace \
+            WHERE i.indrelid = \(dialect.stringLiteral(target))::regclass AND i.indisunique AND i.indisvalid \
+            AND i.indpred IS NULL AND k.place <= i.indnkeyatts
+            """
+        default:
+            nil
+        }
+    }
+
+    /// The collations of the unique index over the columns of the key. When
+    /// there are several, the strictest: a row that it finds has the same key
+    /// by the others too. `rows` answer `collationsQuery`.
+    static func indexCollations(over key: [String], from rows: [[BerryValue]]) -> [String: String] {
+        struct Index {
+            var collations: [String: String?] = [:]
+            var exactCount = 0
+        }
+        var indexes: [String: Index] = [:]
+        for row in rows where row.count == 4 {
+            // An expression in an index has no name, and makes it one over
+            // other values than the key.
+            guard let index = row[0].displayString else { continue }
+            let column = row[1].displayString ?? ""
+            indexes[index, default: Index()].collations.updateValue(row[2].displayString, forKey: column)
+            if case .int(1) = row[3] { indexes[index]?.exactCount += 1 }
+        }
+        let fitting: [Index] = indexes.values.filter { Set($0.collations.keys) == Set(key) }
+        guard let strictest = fitting.max(by: { $0.exactCount < $1.exactCount }) else { return [:] }
+        return strictest.collations.compactMapValues { $0 }
+    }
+
+    private func collated(_ column: String, _ expression: String) -> String {
+        collations[column].map { "\(expression) COLLATE \($0)" } ?? expression
     }
 
     /// Answers the first and the last line of the first key that the file has
     /// more than once, and nothing without one.
-    func duplicatesQuery(collations: [String: String]) -> String {
-        let compared = key.map { column in
-            collations[column].map { "\(name(column)) COLLATE \(name($0))" } ?? name(column)
-        }
+    var duplicatesQuery: String {
+        let compared = key.map { collated($0, name($0)) }
         let line = name(Self.line)
         return "SELECT MIN(\(line)), MAX(\(line)) FROM \(stage) GROUP BY \(compared.joined(separator: ", "))"
             + " HAVING COUNT(*) > 1 ORDER BY 1 \(dialect.limitClause(1))"
@@ -241,10 +290,11 @@ struct CSVImportStaging: Sendable {
 
     private static let row = "berrydb_row"
 
-    /// The table's own column comes first: SQLite takes its collation
+    /// The table's own column comes first: without a collation for the key
+    /// SQLite takes that of the column
     /// (https://www.sqlite.org/datatype3.html#assigning_collating_sequences_from_sql).
     private var isSameKey: String {
-        key.map { "\(Self.row).\(name($0)) = \(stage).\(name($0))" }.joined(separator: " AND ")
+        key.map { "\(Self.row).\(name($0)) = " + collated($0, "\(stage).\(name($0))") }.joined(separator: " AND ")
     }
 
     var marking: String {
@@ -317,15 +367,21 @@ extension CSVImportStaging {
         _ runner: TransactionScopeRunner, on session: Session, authorization: WriteAuthorization,
         lines: ClosedRange<Int>, count: Int
     ) async throws -> (added: Int?, changes: CSVImporter.Changes) {
-        var collations: [String: String] = [:]
+        var staging = self
         if let collationsQuery {
-            for row in try await runner.rows(of: collationsQuery) {
-                guard let column = row.first?.displayString, let collation = row.last?.displayString else { continue }
-                collations[column] = collation
-            }
+            staging.collations = Self.indexCollations(over: key, from: try await runner.rows(of: collationsQuery))
         }
-        if let twice = try await runner.rows(of: duplicatesQuery(collations: collations)).first,
-           case .int(let first)? = twice.first, case .int(let last)? = twice.last {
+        return try await staging.move(runner, on: session, authorization: authorization, lines: lines, count: count)
+    }
+
+    private func move(
+        _ runner: TransactionScopeRunner, on session: Session, authorization: WriteAuthorization,
+        lines: ClosedRange<Int>, count: Int
+    ) async throws -> (added: Int?, changes: CSVImporter.Changes) {
+        if let twice = try await runner.rows(of: duplicatesQuery).first {
+            guard case .int(let first)? = twice.first, case .int(let last)? = twice.last else {
+                throw DriverError.queryFailed(message: "The server did not answer which lines have the same key.", code: nil)
+            }
             throw CSVImporter.Refusal(failure: .init(line: Int(first), lastLine: Int(last), message: "", kind: .duplicateKey))
         }
 
@@ -373,6 +429,10 @@ extension CSVImportStaging {
             do {
                 return try await session.runCountingApart(statement(nil), authorization: authorization)
             } catch let error as DriverError where error.isRefusal {
+                // No row is on line 0. Refused without a row, as for a missing
+                // privilege or a column that takes no value, the statement
+                // has no line to blame.
+                guard try await refusal(of: statement(0...0)) == nil else { throw error }
                 var low = lines.lowerBound, high = lines.upperBound
                 // The rows that go in stay, for a later one can depend on them.
                 while low < high {

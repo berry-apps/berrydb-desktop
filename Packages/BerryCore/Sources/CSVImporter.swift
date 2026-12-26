@@ -414,6 +414,7 @@ public enum CSVImporter {
         var sent: [CSVParser.Record] = []
         // Of all rows sent.
         var firstLine: Int?, lastLine: Int?
+        var isReadyToCommit = false
         // Nothing says how many of the rows stayed.
         func unconfirmed(_ error: any Error) -> Result {
             let failure = Failure(FailedBatch(records: sent, error: error), on: session, undoesRows: true)
@@ -457,6 +458,7 @@ public enum CSVImporter {
                         changes = applied.changes
                         added = applied.added
                     }
+                    isReadyToCommit = true
                     return (nil, .commit)
                 } catch let ended as TransactionEndedByServer {
                     // The scope has nothing left to roll back.
@@ -475,9 +477,10 @@ public enum CSVImporter {
                 failure: isComplete ? nil : Failure(FailedBatch(records: sent, error: error), on: session, undoesRows: false)
             )
         } catch where !error.isCancellation && Failure.isUnanswered(error, on: session) && inserted == records.count {
-            return Result(
-                insertedRows: 0, failure: Failure(line: nil, message: error.localizedDescription, cause: .unanswered)
-            )
+            // The transaction went with the connection unless it was the
+            // COMMIT that got no answer.
+            let cause: Failure.Cause = isReadyToCommit ? .unanswered : .failed
+            return Result(insertedRows: 0, failure: Failure(line: nil, message: error.localizedDescription, cause: cause))
         }
         guard let failed = outcome.value else {
             let mayOutlive = session.supportsTransactions && undoesRows != true
