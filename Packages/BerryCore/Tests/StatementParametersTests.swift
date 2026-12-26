@@ -86,6 +86,13 @@ struct StatementParametersTests {
         #expect(StatementParameters.refusal(of: sql, driver: .sqlserver) == nil)
     }
 
+    /// It reads like a parameter.
+    @Test(arguments: [(":r setup.sql", ":r"), ("-- first\n:SETVAR city Oslo\nSELECT 1", ":setvar")])
+    func aLineForSqlcmdIsNamedAsOne(sql: String, command: String) {
+        #expect(StatementParameters.refusal(of: sql, driver: .sqlserver) == .clientCommand(command))
+        #expect(StatementParameters.refusal(of: sql, driver: .sqlite) != .clientCommand(command))
+    }
+
     @Test func eachEngineIsSentItsOwnPlaceholders() throws {
         let sql = "SELECT :a, :b::text, :a"
         let given = [text(":a", "x"), text(":b", "y"), text(":other", "z")]

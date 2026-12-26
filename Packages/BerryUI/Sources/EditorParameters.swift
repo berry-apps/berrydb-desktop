@@ -18,6 +18,8 @@ final class EditorParameters {
     private(set) var problems: [String: ParameterInput.Problem] = [:]
     /// The field the keyboard goes to after such a run.
     var fieldToFill: String?
+    /// Why a statement of the text cannot be run with values.
+    private(set) var refusal: ParameterRefusal?
     @ObservationIgnored private var bareCount = 0
     /// The values for the bare `?` of a text, by how many it has.
     @ObservationIgnored private var bareInputs: [Int: [String: ParameterInput]] = [:]
@@ -33,6 +35,9 @@ final class EditorParameters {
     /// Where the parameters of a text stand.
     struct Places: Sendable {
         var names: [String] = []
+        /// Of the first statement that takes no values. Its parameters are
+        /// not among `names`, since nothing could be done with a value.
+        var refusal: ParameterRefusal?
         /// By where they begin, in UTF-16 units of the text.
         fileprivate var byStart: [Int: String] = [:]
         fileprivate var bareCount = 0
@@ -47,7 +52,14 @@ final class EditorParameters {
             places.add(text, at: 0, driver: driver)
             return places
         }
-        for statement in once(statements) { places.add(statement.sql, at: statement.range.location, driver: driver) }
+        for statement in once(statements) {
+            if let driver, let reason = StatementParameters.refusal(of: statement.sql, driver: driver) {
+                places.refusal = places.refusal
+                    ?? ParameterRefusal(reason: reason, driver: driver, lineNumber: line(of: statement, in: text))
+            } else {
+                places.add(statement.sql, at: statement.range.location, driver: driver)
+            }
+        }
         return places
     }
 
@@ -60,6 +72,7 @@ final class EditorParameters {
 
     func show(_ places: Places) {
         if places.names != names { names = places.names }
+        if places.refusal != refusal { refusal = places.refusal }
         // Another `?` in the text can have moved each value to the next one,
         // so the values are shown again only beside as many as before.
         if places.bareCount != bareCount {
@@ -120,7 +133,7 @@ final class EditorParameters {
         return values
     }
 
-    private static func line(of statement: StatementSplitter.Statement, in text: String) -> Int {
+    private nonisolated static func line(of statement: StatementSplitter.Statement, in text: String) -> Int {
         LineStartIndex(text as NSString).line(at: statement.range.location)
     }
 }
@@ -154,21 +167,26 @@ private extension EditorParameters.Places {
 struct ValuesMissing: Error {}
 
 /// Why a statement with parameters was not run.
-struct ParameterRefusal: LocalizedError {
+struct ParameterRefusal: LocalizedError, Equatable {
     let reason: StatementParameters.Refusal
     let driver: DriverID
     let lineNumber: Int
 
-    var errorDescription: String? {
+    var errorDescription: String? { L("Nothing was run.") + " " + text }
+
+    /// The same before a run.
+    var text: String {
         let name = DriverRegistry.driverType(for: driver)?.displayName ?? driver.rawValue
         let line = String(lineNumber)
         return switch reason {
         case .engine:
-            L("Nothing was run. Line \(line): \(name) takes no values apart from the statement. Write the value into the statement.")
+            L("Line \(line): \(name) takes no values apart from the statement. Write the value into the statement.")
         case .statement(let lead):
-            L("Nothing was run. Line \(line): \(name) takes no parameters in a \(lead) statement. Write the value into the statement.")
+            L("Line \(line): \(name) takes no parameters in a \(lead) statement. Write the value into the statement.")
         case .temporaryTable:
-            L("Nothing was run. Line \(line): SQL Server would drop this temporary table as soon as a statement with parameters ends. Create the table first, and fill it with INSERT.")
+            L("Line \(line): SQL Server would drop this temporary table as soon as a statement with parameters ends. Create the table first, and fill it with INSERT.")
+        case .clientCommand(let command):
+            L("Line \(line): \(command) is a sqlcmd command, not SQL. Remove the line, or run the script with sqlcmd.")
         }
     }
 }

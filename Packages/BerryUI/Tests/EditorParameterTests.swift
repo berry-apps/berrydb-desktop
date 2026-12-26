@@ -74,6 +74,26 @@ struct EditorParameterTests {
         #expect(EditorParameters.places(in: "SELECT :a", driver: nil).names.isEmpty)
     }
 
+    /// A value would not help there, so the panel says why in place of a
+    /// field.
+    @Test func aStatementThatTakesNoValuesHasNoField() {
+        let refused: [(text: String, names: [String], refusal: ParameterRefusal)] = [
+            ("SELECT :a;\nCREATE TABLE t AS SELECT :b", [":a"],
+             ParameterRefusal(reason: .statement(lead: "CREATE"), driver: .sqlite, lineNumber: 2)),
+            ("SELECT * FROM t WHERE id = ?", [], ParameterRefusal(reason: .engine, driver: .dynamodb, lineNumber: 1)),
+            ("SELECT :a\nGO\n:setvar city Oslo", [":a"],
+             ParameterRefusal(reason: .clientCommand(":setvar"), driver: .sqlserver, lineNumber: 3)),
+        ]
+        for (text, names, refusal) in refused {
+            let parameters = EditorParameters()
+            parameters.show(EditorParameters.places(in: text, driver: refusal.driver))
+            #expect(parameters.names == names, "\(text)")
+            #expect(parameters.refusal == refusal, "\(text)")
+            parameters.show(EditorParameters.places(in: "SELECT 1", driver: refusal.driver))
+            #expect(parameters.refusal == nil)
+        }
+    }
+
     @Test func eachRoundOfABatchHasTheValues() throws {
         let text = "INSERT INTO t VALUES (:a); INSERT INTO u VALUES (:b)\nGO 3\nSELECT 1"
         let statements = try StatementSplitter.split(text, driver: .sqlserver)
@@ -276,9 +296,11 @@ struct EditorParameterTests {
 @MainActor
 @Suite("Parameter panel pictures", .enabled(if: ViewSnapshot.folder != nil), .serialized)
 struct ParameterPanelPictures {
-    private func panel(_ text: String, _ inputs: [String: ParameterInput], run: Bool = false) throws -> some View {
+    private func panel(
+        _ text: String, _ inputs: [String: ParameterInput], run: Bool = false, driver: DriverID = .postgres
+    ) throws -> some View {
         let parameters = EditorParameters()
-        parameters.show(EditorParameters.places(in: text, driver: .postgres))
+        parameters.show(EditorParameters.places(in: text, driver: driver))
         parameters.inputs = inputs
         if run {
             let statements = try StatementSplitter.split(text, driver: .postgres)
@@ -286,7 +308,7 @@ struct ParameterPanelPictures {
         }
         return VStack(spacing: 0) {
             Color.clear
-            ParameterPanel(parameters: parameters, text: text, driver: .postgres)
+            ParameterPanel(parameters: parameters, text: text, driver: driver)
         }
     }
 
@@ -306,6 +328,16 @@ struct ParameterPanelPictures {
             try await ViewSnapshot.write("parameters-\(name)-wrong", size: size, panel(text, wrong, run: true))
         }
         try await ViewSnapshot.write("parameters-one", size: CGSize(width: 760, height: 100), panel("SELECT :id", [:]))
+        let refused: [(String, String, DriverID, Double)] = [
+            ("engine", "SELECT * FROM orders WHERE id = ?", .dynamodb, 760),
+            ("statement", "SELECT :id;\nCREATE TABLE new_orders AS SELECT * FROM orders WHERE city = :city", .postgres, 760),
+            ("table", "DECLARE @day date = :day; SELECT * INTO #today FROM orders WHERE day = @day", .sqlserver, 400),
+            ("sqlcmd", ":r setup.sql", .sqlserver, 400),
+        ]
+        for (name, sql, driver, width) in refused {
+            let size = CGSize(width: width, height: 110)
+            try await ViewSnapshot.write("parameters-refused-\(name)", size: size, panel(sql, [:], driver: driver))
+        }
         try await ViewSnapshot.write("parameters-none", size: CGSize(width: 760, height: 60), panel("SELECT 1", [:]))
     }
 }

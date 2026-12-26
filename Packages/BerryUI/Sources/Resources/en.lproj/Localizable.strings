@@ -2212,7 +2212,6 @@
 "Value of %@" = "Value of %@";
 "%@ is NULL" = "%@ is NULL";
 "Not filled in" = "Not filled in";
-"Empty Text" = "Empty Text";
 "Use a text without characters as the value" = "Use a text without characters as the value";
 "Whole number" = "Whole number";
 "Decimal" = "Decimal";
@@ -2227,9 +2226,11 @@
 "This database keeps no offset from UTC. Leave out the part after the time." = "This database keeps no offset from UTC. Leave out the part after the time.";
 "Nothing was run. Fill in the marked parameters." = "Nothing was run. Fill in the marked parameters.";
 "Parameter values:" = "Parameter values:";
-"Nothing was run. Line %@: %@ takes no values apart from the statement. Write the value into the statement." = "Nothing was run. Line %@: %@ takes no values apart from the statement. Write the value into the statement.";
-"Nothing was run. Line %@: %@ takes no parameters in a %@ statement. Write the value into the statement." = "Nothing was run. Line %@: %@ takes no parameters in a %@ statement. Write the value into the statement.";
-"Nothing was run. Line %@: SQL Server would drop this temporary table as soon as a statement with parameters ends. Create the table first, and fill it with INSERT." = "Nothing was run. Line %@: SQL Server would drop this temporary table as soon as a statement with parameters ends. Create the table first, and fill it with INSERT.";
+"Line %@: %@ takes no values apart from the statement. Write the value into the statement." = "Line %@: %@ takes no values apart from the statement. Write the value into the statement.";
+"Line %@: %@ takes no parameters in a %@ statement. Write the value into the statement." = "Line %@: %@ takes no parameters in a %@ statement. Write the value into the statement.";
+"Line %@: SQL Server would drop this temporary table as soon as a statement with parameters ends. Create the table first, and fill it with INSERT." = "Line %@: SQL Server would drop this temporary table as soon as a statement with parameters ends. Create the table first, and fill it with INSERT.";
+"Line %@: %@ is a sqlcmd command, not SQL. Remove the line, or run the script with sqlcmd." = "Line %@: %@ is a sqlcmd command, not SQL. Remove the line, or run the script with sqlcmd.";
+"Nothing was run." = "Nothing was run.";
 "Date only" = "Date only";
 "Not formatted: a routine or a trigger keeps the layout it is written in." = "Not formatted: a routine or a trigger keeps the layout it is written in.";
 "The other statements were formatted." = "The other statements were formatted.";

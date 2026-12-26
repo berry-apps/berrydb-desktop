@@ -22,6 +22,8 @@ public enum StatementParameters {
         /// It fills a temporary table, which SQL Server drops as the call
         /// that carries the values ends.
         case temporaryTable
+        /// It starts with a command that only `sqlcmd` runs, such as `:r`.
+        case clientCommand(String)
     }
 
     /// The parameters of one statement, in the order they are written. `:name` on
@@ -135,6 +137,9 @@ public enum StatementParameters {
         guard let taking = leads[driver] else { return .engine }
         let parts = SQLLexer.lex(statement, driver: driver).statements.map(\.tokens)
         let lead = parts.first?.first { $0.kind == .word }?.text(in: statement).uppercased() ?? ""
+        if driver == .sqlserver, parts.first?.first?.kind == .punctuation(":"), clientCommands.contains(lead) {
+            return .clientCommand(":" + lead.lowercased())
+        }
         guard taking.contains(lead) else { return .statement(lead: lead) }
         // Statements that share a variable are sent as one text.
         if driver == .sqlserver, parts.contains(where: { makesTemporaryTable($0, in: statement) }) { return .temporaryTable }
@@ -155,6 +160,12 @@ public enum StatementParameters {
         .sqlite: common.union(["REPLACE"]),
         .libsql: common.union(["REPLACE"]),
         .sqlserver: common.subtracting(["EXPLAIN"]).union(["MERGE", "EXEC", "EXECUTE", "DECLARE", "IF", "WHILE", "PRINT"]),
+    ]
+
+    /// https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-commands
+    private static let clientCommands: Set<String> = [
+        "CONNECT", "ED", "ERROR", "EXIT", "HELP", "LIST", "LISTVAR", "ON", "OUT", "PERFTRACE", "QUIT", "R", "RESET",
+        "SERVERLIST", "SETVAR", "XML",
     ]
 
     /// Whether a `CREATE TABLE` or a `SELECT … INTO` makes a `#table`. One
@@ -323,6 +334,7 @@ extension StatementParameters.Refusal: LocalizedError {
         case .engine: "This database takes no values apart from the statement."
         case .statement(let lead): "\(lead) takes no values apart from the statement."
         case .temporaryTable: "SQL Server drops the temporary table as soon as a statement with values ends."
+        case .clientCommand(let command): "\(command) is a command of sqlcmd, not SQL."
         }
     }
 }

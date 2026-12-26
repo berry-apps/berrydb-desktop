@@ -2212,7 +2212,6 @@
 "Value of %@" = "Giá trị của %@";
 "%@ is NULL" = "%@ là NULL";
 "Not filled in" = "Chưa điền";
-"Empty Text" = "Chuỗi rỗng";
 "Use a text without characters as the value" = "Dùng một chuỗi không có ký tự nào làm giá trị";
 "Whole number" = "Số nguyên";
 "Decimal" = "Số thập phân";
@@ -2227,9 +2226,11 @@
 "This database keeps no offset from UTC. Leave out the part after the time." = "Cơ sở dữ liệu này không lưu độ lệch so với UTC. Hãy bỏ phần sau giờ.";
 "Nothing was run. Fill in the marked parameters." = "Chưa chạy gì. Hãy điền các tham số được đánh dấu.";
 "Parameter values:" = "Giá trị tham số:";
-"Nothing was run. Line %@: %@ takes no values apart from the statement. Write the value into the statement." = "Chưa chạy gì. Dòng %@: %@ không nhận giá trị tách khỏi câu lệnh. Hãy viết giá trị vào câu lệnh.";
-"Nothing was run. Line %@: %@ takes no parameters in a %@ statement. Write the value into the statement." = "Chưa chạy gì. Dòng %@: %@ không nhận tham số trong câu lệnh %@. Hãy viết giá trị vào câu lệnh.";
-"Nothing was run. Line %@: SQL Server would drop this temporary table as soon as a statement with parameters ends. Create the table first, and fill it with INSERT." = "Chưa chạy gì. Dòng %@: SQL Server sẽ xoá bảng tạm này ngay khi câu lệnh có tham số kết thúc. Hãy tạo bảng trước rồi thêm dữ liệu bằng INSERT.";
+"Line %@: %@ takes no values apart from the statement. Write the value into the statement." = "Dòng %@: %@ không nhận giá trị tách khỏi câu lệnh. Hãy viết giá trị vào câu lệnh.";
+"Line %@: %@ takes no parameters in a %@ statement. Write the value into the statement." = "Dòng %@: %@ không nhận tham số trong câu lệnh %@. Hãy viết giá trị vào câu lệnh.";
+"Line %@: SQL Server would drop this temporary table as soon as a statement with parameters ends. Create the table first, and fill it with INSERT." = "Dòng %@: SQL Server sẽ xoá bảng tạm này ngay khi câu lệnh có tham số kết thúc. Hãy tạo bảng trước rồi thêm dữ liệu bằng INSERT.";
+"Line %@: %@ is a sqlcmd command, not SQL. Remove the line, or run the script with sqlcmd." = "Dòng %@: %@ là lệnh của sqlcmd, không phải SQL. Hãy xoá dòng này, hoặc chạy script bằng sqlcmd.";
+"Nothing was run." = "Chưa chạy gì.";
 "Date only" = "Chỉ có ngày";
 "Not formatted: a routine or a trigger keeps the layout it is written in." = "Chưa định dạng: hàm, thủ tục hoặc trigger giữ nguyên bố cục đã viết.";
 "The other statements were formatted." = "Các câu lệnh khác đã được định dạng.";

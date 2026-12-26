@@ -16,17 +16,22 @@ struct ParameterPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !parameters.names.isEmpty { panel }
+            if isShown { panel }
         }
         .task(id: Reading(text: text, driver: driver)) {
             // nanoseconds, not Task.sleep(for:), as in
             // `EditorTabView.schedulePersist`.
-            if !parameters.names.isEmpty || text.utf8.count > 10_000 { try? await Task.sleep(nanoseconds: 250_000_000) }
+            if isShown || text.utf8.count > 10_000 { try? await Task.sleep(nanoseconds: 250_000_000) }
             guard !Task.isCancelled else { return }
             let reading = Task.detached { [text, driver] in EditorParameters.places(in: text, driver: driver) }
             let places = await reading.value
             if !Task.isCancelled { parameters.show(places) }
         }
+    }
+
+    private var isShown: Bool {
+        if parameters.refusal != nil { return true }
+        return !parameters.names.isEmpty
     }
 
     private struct Reading: Equatable {
@@ -39,25 +44,25 @@ struct ParameterPanel: View {
             Divider()
             HStack(spacing: BerryTheme.Space.sm) {
                 Text(L("Parameters")).fontWeight(.medium)
-                Text(L("Values are never saved. They are gone when this tab closes."))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(L("Values are never saved. They are gone when this tab closes."))
+                if !parameters.names.isEmpty {
+                    Text(L("Values are never saved. They are gone when this tab closes."))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(L("Values are never saved. They are gone when this tab closes."))
+                }
             }
             .font(.caption)
             .padding(.horizontal, BerryTheme.Space.md)
-            ScrollView {
-                VStack(spacing: BerryTheme.Space.xs) {
-                    ForEach(parameters.names, id: \.self) { name in
-                        ParameterRow(
-                            name: name, input: input(name), problem: parameters.problems[name], focused: $focused
-                        )
-                    }
-                }
-                .padding(.horizontal, BerryTheme.Space.md)
+            if let refusal = parameters.refusal {
+                Label(refusal.text, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .help(refusal.text)
+                    .padding(.horizontal, BerryTheme.Space.md)
             }
-            .frame(height: height)
+            if !parameters.names.isEmpty { fields }
         }
         .padding(.bottom, BerryTheme.Space.xs)
         .controlSize(.small)
@@ -68,6 +73,18 @@ struct ParameterPanel: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L("Parameters"))
+    }
+
+    private var fields: some View {
+        ScrollView {
+            VStack(spacing: BerryTheme.Space.xs) {
+                ForEach(parameters.names, id: \.self) { name in
+                    ParameterRow(name: name, input: input(name), problem: parameters.problems[name], focused: $focused)
+                }
+            }
+            .padding(.horizontal, BerryTheme.Space.md)
+        }
+        .frame(height: height)
     }
 
     private var height: CGFloat {
@@ -148,7 +165,7 @@ private struct ParameterRow: View {
                 // room for the field.
                 Button { input.text = "" } label: { Text(verbatim: "''").monospaced() }
                     .help(L("Use a text without characters as the value"))
-                    .accessibilityLabel(L("Empty Text"))
+                    .accessibilityLabel(L("Empty text"))
                     .fixedSize()
             }
         }
