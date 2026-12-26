@@ -238,7 +238,7 @@ public struct ChangeSet: Sendable {
             ?? catalogTypes.first { $0.key.caseInsensitiveCompare(column) == .orderedSame }?.value
     }
 
-    private func isKey(_ column: String) -> Bool {
+    func isKey(_ column: String) -> Bool {
         pkColumns.contains { $0.caseInsensitiveCompare(column) == .orderedSame }
     }
 

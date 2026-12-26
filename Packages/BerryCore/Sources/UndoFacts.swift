@@ -18,14 +18,9 @@ public struct UndoFacts: Sendable {
         self.rules = rules
     }
 
-    /// The names of the triggers that ran for a row of this kind.
-    func triggers(on kind: LastSave.Kind) -> [String] {
-        let event: TableTrigger.Event = switch kind {
-        case .changed: .update
-        case .added: .insert
-        case .deleted: .delete
-        }
-        return triggers.filter { $0.events.contains(event) }.map(\.name)
+    /// The names of the triggers that run for any of `events`.
+    func triggers(on events: Set<TableTrigger.Event>) -> [String] {
+        triggers.filter { !$0.events.isDisjoint(with: events) }.map(\.name)
     }
 
     private var incoming: [ForeignKeyConstraint] { keys.filter { $0.isEnforced != false && isTable($0.target) } }
@@ -49,9 +44,11 @@ public struct UndoFacts: Sendable {
 
     /// The tables with rows that refer to each of `rows`, for those that have
     /// any. With `thatFollow` only those the server deletes or changes along
-    /// with the row.
+    /// with the row. With `approval`, that of the statements that follow, no
+    /// row comes to refer to them until the transaction ends, provided that
+    /// `rows` are locked.
     func referring(
-        to rows: [Int: SavedRowReader.Row], thatFollow: Bool, on session: Session
+        to rows: [Int: SavedRowReader.Row], thatFollow: Bool, on session: Session, approval: WriteAuthorization? = nil
     ) async throws -> [Int: [String]] {
         guard !rows.isEmpty else { return [:] }
         var names: [Int: [String]] = [:]
@@ -66,7 +63,7 @@ public struct UndoFacts: Sendable {
                 let known = values.compactMap(\.self)
                 if known.count == values.count { wanted[index] = known } else { names[index, default: []].append(key.source.name) }
             }
-            for index in try await Self.found(wanted, in: key.pairs.map(\.column), of: key.source, on: session) {
+            for index in try await Self.found(wanted, in: key.pairs.map(\.column), of: key.source, on: session, approval: approval) {
                 names[index, default: []].append(key.source.name)
             }
         }
@@ -93,9 +90,29 @@ public struct UndoFacts: Sendable {
     }
 
     /// Which of `wanted` a row of `table` has in `columns`.
+    ///
+    /// With `approval` the read sees what others have committed, and keeps
+    /// them from adding such a row. A lock on the row referred to does the
+    /// latter on PostgreSQL and MySQL, whose foreign key checks lock it too
+    /// (https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS,
+    /// https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html).
+    /// - PostgreSQL sees the rows in READ COMMITTED. In a stricter isolation
+    ///   it refuses to cascade to a row the transaction cannot see
+    ///   (`ri_PerformCheck` in `src/backend/utils/adt/ri_triggers.c`).
+    /// - MySQL reads a transaction's snapshot, unless the read locks
+    ///   (https://dev.mysql.com/doc/refman/8.4/en/innodb-consistent-read.html).
+    /// - SQL Server's check only shares the lock of the row referred to, so
+    ///   the range of the referring keys is locked instead
+    ///   (https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table).
     private static func found(
-        _ wanted: [Int: [BerryValue]], in columns: [String], of table: TableRef, on session: Session
+        _ wanted: [Int: [BerryValue]], in columns: [String], of table: TableRef, on session: Session,
+        approval: WriteAuthorization? = nil
     ) async throws -> Set<Int> {
+        let (hint, end) = switch session.config.driver {
+        case .mysql where approval != nil: ("", " LOCK IN SHARE MODE")
+        case .sqlserver where approval != nil: (" WITH (HOLDLOCK)", "")
+        default: ("", "")
+        }
         let dialect = session.dialect
         let list = columns.map(dialect.quoteIdentifier).joined(separator: ", ")
         let other = ChangeSet(table: table, pkColumns: columns)
@@ -107,9 +124,12 @@ public struct UndoFacts: Sendable {
                 let key = Dictionary(zip(columns, row.value)) { first, _ in first }
                 return "(\(other.whereClause(pk: key, dialect: dialect)))"
             }
-            let sql = "SELECT DISTINCT \(list) FROM \(dialect.qualifiedName(of: table)) WHERE "
-                + conditions.joined(separator: " OR ")
-            for row in try await SavedRowReader.rows(of: sql, on: session) {
+            let sql = "SELECT DISTINCT \(list) FROM \(dialect.qualifiedName(of: table))\(hint) WHERE "
+                + conditions.joined(separator: " OR ") + end
+            let read = try await SavedRowReader.guarded(on: session) {
+                try await SavedRowReader.query(sql, on: session, approval: approval)
+            }
+            for row in read {
                 let values = row.values.map(SavedRowReader.comparable)
                 let same = chunk.filter { $0.value.map(SavedRowReader.comparable) == values }.map(\.key)
                 // A collation can take two texts for one, and then it may be
@@ -129,11 +149,19 @@ extension [String] {
 }
 
 extension SchemaCatalog {
-    /// Nil when the catalog does not say all of it.
-    public func undoFacts(of table: TableRef) async -> UndoFacts? {
+    /// Nil when the catalog does not say all of it within `bound`: a save
+    /// waits for the answer.
+    public func undoFacts(of table: TableRef, within bound: Duration = .seconds(10)) async -> UndoFacts? {
         // It has neither triggers nor foreign keys.
         if driver == .dynamodb { return UndoFacts(table: table) }
-        return try? await read(table.catalog) { introspector -> UndoFacts? in
+        let facts = try? await boundedResult(within: bound) {
+            try await SavedRowReader.guarded(on: self.session) { try await self.readUndoFacts(of: table) }
+        }
+        return facts ?? nil
+    }
+
+    private func readUndoFacts(of table: TableRef) async throws -> UndoFacts? {
+        try await read(table.catalog) { introspector -> UndoFacts? in
             guard let triggers = introspector as? any TableTriggerReading, let dump = introspector as? any SchemaDumping
             else { return nil }
             let keys = try await introspector.foreignKeyConstraints(.touching([TableRef(database: table.database, name: table.name)]))

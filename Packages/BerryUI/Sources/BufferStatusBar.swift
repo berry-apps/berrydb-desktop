@@ -30,6 +30,8 @@ struct BufferStatusBar: View {
     var applyProgress: ApplyProgress? = nil
     /// Opens the statements that take the last save back; nil without one.
     var onUndoSave: (() -> Void)? = nil
+    /// The rows are being read for that.
+    var isPreparingUndo: Bool = false
     /// Which rows do not show what the server holds after a save.
     var savedRowsNote: String? = nil
 
@@ -128,9 +130,9 @@ struct BufferStatusBar: View {
             }
 
             if let onUndoSave {
-                Button(L("Undo Last Save…"), action: onUndoSave)
+                Button(isPreparingUndo ? L("Reading the saved rows…") : L("Undo Last Save…"), action: onUndoSave)
                     .buttonStyle(.link)
-                    .disabled(pendingCount > 0 || isApplying)
+                    .disabled(pendingCount > 0 || isApplying || isPreparingUndo)
                     .help(pendingCount > 0
                         ? L("Save or discard the pending changes first")
                         : L("Shows the SQL that puts the earlier values back. Nothing runs before you commit it."))

@@ -58,14 +58,31 @@ public enum SavedRowReader {
     /// (https://www.sqlite.org/limits.html#max_expr_depth).
     static let keysPerStatement = 100
 
+    /// Keeps rows as they are read until the transaction ends.
+    struct Lock: Sendable {
+        /// Of the statements that follow.
+        let approval: WriteAuthorization
+        /// False where the rows stay and keep their key. On PostgreSQL the
+        /// lock then does not wait for transactions that only added rows
+        /// referring to them, as the UPDATE itself does not
+        /// (https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS).
+        var coversKey = true
+        /// The columns to read, nil for all.
+        var columns: [String]?
+    }
+
     /// The rows with `keys`, by position in `keys`. A row that is not found
     /// is left out. The reads are not recorded in the query history: the user
     /// wrote none of them. Inside an open transaction they run behind a
-    /// savepoint, since on PostgreSQL a failed read would end it. With
-    /// `locking`, the approval of the statements that follow, the rows stay
-    /// as they are read until the transaction ends.
+    /// savepoint where a failed read would end it.
     public static func rows(
-        withKeys keys: [ChangeSet.RowKey], of changes: ChangeSet, on session: Session, locking: WriteAuthorization? = nil
+        withKeys keys: [ChangeSet.RowKey], of changes: ChangeSet, on session: Session
+    ) async throws -> [Int: Row] {
+        try await rows(withKeys: keys, of: changes, on: session, lock: nil)
+    }
+
+    static func rows(
+        withKeys keys: [ChangeSet.RowKey], of changes: ChangeSet, on session: Session, lock: Lock?
     ) async throws -> [Int: Row] {
         guard !keys.isEmpty else { return [:] }
         let session = session.requiring(database: changes.table.catalog)
@@ -77,14 +94,17 @@ public enum SavedRowReader {
             var found: [Int: Row] = [:]
             for start in stride(from: 0, to: keys.count, by: size) {
                 let chunk = Array(start..<min(start + size, keys.count))
-                try await read(chunk, of: keys, changes: changes, on: session, locking: locking, into: &found)
+                try await read(chunk, of: keys, changes: changes, on: session, lock: lock, into: &found)
             }
             return found
         }
     }
 
-    /// Runs `read` behind a savepoint of the transaction that is open.
-    private static func guarded<Value: Sendable>(on session: Session, _ read: () async throws -> Value) async throws -> Value {
+    /// Runs `read` behind a savepoint of the transaction that is open, on
+    /// PostgreSQL. Elsewhere a refused read leaves the transaction as it is,
+    /// and the savepoint would only cost round trips.
+    static func guarded<Value: Sendable>(on session: Session, _ read: () async throws -> Value) async throws -> Value {
+        guard session.dialect.transactions.failedStatementBlocksTransaction else { return try await read() }
         var options = TransactionScope.Options(recordHistory: false)
         options.joinsOnly = true
         return try await TransactionScope.run(on: session, options: options) { _ -> (Value, TransactionScope.End) in (try await read(), .commit) }.value
@@ -97,14 +117,17 @@ public enum SavedRowReader {
     /// The key the server made for the row that was inserted last with
     /// `values`; nil when it does not say. A server can also name the row of
     /// an earlier insert, so the row there has to be compared with `values`.
+    /// `hasAnswered` says that the same question was answered before in this
+    /// transaction. It cannot fail then, and is asked without a savepoint.
     static func generatedKey(
-        ofInserted values: ChangeSet.RowKey, in changes: ChangeSet, on session: Session
+        ofInserted values: ChangeSet.RowKey, in changes: ChangeSet, on session: Session, hasAnswered: Bool
     ) async throws -> ChangeSet.RowKey? {
         var key = values.filter { sent in changes.pkColumns.contains { $0.caseInsensitiveCompare(sent.key) == .orderedSame } && !sent.value.isNull }
         let missing = changes.pkColumns.filter { column in !key.keys.contains { $0.caseInsensitiveCompare(column) == .orderedSame } }
-        guard missing.count == 1, let column = missing.first, let dialect = session.dialect as? any GeneratedKeyReading,
-              let made = try await rows(of: dialect.generatedKeySQL(of: column, in: changes.table), on: session).first?.values.first, !made.isNull
-        else { return nil }
+        guard missing.count == 1, let column = missing.first, let dialect = session.dialect as? any GeneratedKeyReading else { return nil }
+        let sql = dialect.generatedKeySQL(of: column, in: changes.table)
+        let answer = hasAnswered ? try await query(sql, on: session) : try await rows(of: sql, on: session)
+        guard let made = answer.first?.values.first, !made.isNull else { return nil }
         key[column] = made
         return key
     }
@@ -115,10 +138,10 @@ public enum SavedRowReader {
     /// key explains, the keys still without one are read one by one, where
     /// the row that comes back is the one asked for.
     private static func read(
-        _ chunk: [Int], of keys: [ChangeSet.RowKey], changes: ChangeSet, on session: Session, locking: WriteAuthorization?,
+        _ chunk: [Int], of keys: [ChangeSet.RowKey], changes: ChangeSet, on session: Session, lock: Lock?,
         into found: inout [Int: Row]
     ) async throws {
-        let rows = try await select(chunk.map { keys[$0] }, changes: changes, on: session, locking: locking)
+        let rows = try await select(chunk.map { keys[$0] }, changes: changes, on: session, lock: lock)
         if chunk.count == 1 {
             if rows.count == 1 { found[chunk[0]] = rows[0] }
             return
@@ -134,7 +157,7 @@ public enum SavedRowReader {
         }
         guard hasUnexplainedRow else { return }
         for position in chunk where found[position] == nil {
-            let rows = try await select([keys[position]], changes: changes, on: session, locking: locking)
+            let rows = try await select([keys[position]], changes: changes, on: session, lock: lock)
             if rows.count == 1 { found[position] = rows[0] }
         }
     }
@@ -150,27 +173,31 @@ public enum SavedRowReader {
     }
 
     private static func select(
-        _ keys: [ChangeSet.RowKey], changes: ChangeSet, on session: Session, locking: WriteAuthorization?
+        _ keys: [ChangeSet.RowKey], changes: ChangeSet, on session: Session, lock: Lock?
     ) async throws -> [Row] {
         let dialect = session.dialect
         let conditions = keys.map { changes.whereClause(pk: $0, dialect: dialect) }
         let condition = conditions.count == 1 ? conditions[0] : conditions.map { "(\($0))" }.joined(separator: " OR ")
-        guard let locking else {
+        guard let lock else {
             return try await query(dialect.select(from: changes.table, whereClause: condition, orderBy: nil, limit: nil), on: session)
         }
         // SQLite has one writer at a time, and refuses a write on a snapshot
         // that is not the latest one
         // (https://www.sqlite.org/rescode.html#busy_snapshot).
         let (hint, end) = switch session.config.driver {
-        case .postgres, .mysql: ("", " FOR UPDATE")
+        case .postgres: ("", lock.coversKey ? " FOR UPDATE" : " FOR NO KEY UPDATE")
+        case .mysql: ("", " FOR UPDATE")
         case .sqlserver: (" WITH (UPDLOCK)", "")
         default: ("", "")
         }
-        let sql = "SELECT * FROM \(dialect.qualifiedName(of: changes.table))\(hint) WHERE \(condition)\(end)"
-        return try await query(sql, on: session, authorization: locking.covering(rowCheck: sql, driver: session.config.driver))
+        let columns = lock.columns?.map(dialect.quoteIdentifier).joined(separator: ", ") ?? "*"
+        let sql = "SELECT \(columns) FROM \(dialect.qualifiedName(of: changes.table))\(hint) WHERE \(condition)\(end)"
+        return try await query(sql, on: session, approval: lock.approval)
     }
 
-    private static func query(_ sql: String, on session: Session, authorization: WriteAuthorization? = nil) async throws -> [Row] {
+    /// `approval` is that of the statements `sql` reads for, when it locks.
+    static func query(_ sql: String, on session: Session, approval: WriteAuthorization? = nil) async throws -> [Row] {
+        let authorization = approval?.covering(rowCheck: sql, driver: session.config.driver)
         var columns: [String] = []
         var rows: [Row] = []
         for try await event in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false, authorization: authorization) {

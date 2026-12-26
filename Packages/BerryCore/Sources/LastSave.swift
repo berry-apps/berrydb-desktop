@@ -71,13 +71,10 @@ public struct LastSave: Sendable {
 
     /// The table and its key, without a change.
     let table: ChangeSet
+    /// As they were when it was saved.
     let facts: UndoFacts?
     /// In the order they were saved in.
     public internal(set) var rows: [Row]
-
-    /// Whether anything of it can be taken back, as far as is known without
-    /// asking the server.
-    public var canBeUndone: Bool { rows.contains { $0.obstacle == nil } }
 }
 
 /// Watches a save from inside its transaction, where the engine has one.
@@ -101,6 +98,7 @@ public actor SaveRecorder: SaveObserver {
     private var after: [Int: SavedRowReader.Row]?
     private var followers: [Int: [String]]?
     private var keys: [Int: ChangeSet.RowKey] = [:]
+    private var serverNamedAKey = false
     private var isTooLarge = false
 
     public init(facts: UndoFacts?) { self.facts = facts }
@@ -110,23 +108,49 @@ public actor SaveRecorder: SaveObserver {
         self.session = session
         isTooLarge = changes.count > LastSave.mostChanges || changes.payloadBytes > LastSave.largestSize
         guard !isTooLarge else { return }
-        var stored: [Int] = [], wanted: [ChangeSet.RowKey] = [], deleted: Set<Int> = []
+        var edited: [Int] = [], deleted: [Int] = [], columns = changes.pkColumns, changesKey = false
         for (index, change) in changes.changes.enumerated() {
-            guard let key = change.key else { continue }
-            stored.append(index)
-            wanted.append(key)
-            if case .delete = change { deleted.insert(index) }
+            switch change {
+            case .insert: break
+            case .delete: deleted.append(index)
+            case .update(_, let cells):
+                edited.append(index)
+                for cell in cells {
+                    if changes.isKey(cell.column) { changesKey = true } else if !columns.contains(cell.column) { columns.append(cell.column) }
+                }
+            }
         }
-        let keys = wanted
-        let read = try await attempt {
-            try await SavedRowReader.rows(withKeys: keys, of: changes, on: session, locking: approval)
-        }
-        guard let read else { return }
-        let before = Dictionary(uniqueKeysWithValues: read.map { (stored[$0.key], $0.value) })
-        self.before = before
+        // An item of DynamoDB says by its columns which it has.
+        let read = session.supportsTransactions ? columns : nil
+        let edits = SavedRowReader.Lock(approval: approval, coversKey: changesKey, columns: read)
+        guard let changed = try await earlierRows(edited, lock: edits),
+              let gone = try await earlierRows(deleted, lock: SavedRowReader.Lock(approval: approval))
+        else { return }
+        before = changed.merging(gone) { row, _ in row }
         guard let facts else { return }
-        let gone = before.filter { deleted.contains($0.key) }
         followers = try await attempt { try await facts.referring(to: gone, thatFollow: true, on: session) }
+    }
+
+    /// The rows of the changes at `positions`, by position. Nil when a read
+    /// failed, or when they are more than is kept: the rest is then not read.
+    private func earlierRows(_ positions: [Int], lock: SavedRowReader.Lock) async throws -> [Int: SavedRowReader.Row]? {
+        guard let changes, let session else { return nil }
+        var rows: [Int: SavedRowReader.Row] = [:], size = 0
+        for start in stride(from: 0, to: positions.count, by: SavedRowReader.keysPerStatement) {
+            let chunk = Array(positions[start..<min(start + SavedRowReader.keysPerStatement, positions.count)])
+            let keys = chunk.compactMap { changes.changes[$0].key }
+            let read = try await attempt { try await SavedRowReader.rows(withKeys: keys, of: changes, on: session, lock: lock) }
+            guard let read else { return nil }
+            for (index, row) in read {
+                rows[chunk[index]] = row
+                size += row.values.payloadBytes
+            }
+            guard size <= LastSave.largestSize else {
+                isTooLarge = true
+                return nil
+            }
+        }
+        return rows
     }
 
     func didRun(_ index: Int) async throws {
@@ -135,9 +159,14 @@ public actor SaveRecorder: SaveObserver {
             keys[index] = key
             return
         }
-        let made = try await attempt { try await SavedRowReader.generatedKey(ofInserted: values, in: changes, on: session) }
+        let hasAnswered = serverNamedAKey
+        let made = try await attempt {
+            try await SavedRowReader.generatedKey(ofInserted: values, in: changes, on: session, hasAnswered: hasAnswered)
+        }
+        guard let key = made ?? nil else { return }
+        serverNamedAKey = true
         // A server that made no key for this row can still name the last one.
-        if let key = made ?? nil, !keys.values.contains(key) { keys[index] = key }
+        if !keys.values.contains(key) { keys[index] = key }
     }
 
     func willCommit(_ changes: ChangeSet, on session: Session) async throws {
@@ -162,9 +191,22 @@ public actor SaveRecorder: SaveObserver {
             return try await read()
         } catch {
             if error is OpenTransactionLost || error.isCancellation || error.isLostConnection { throw error }
+            guard let session, session.supportsTransactions else { return nil }
+            // A deadlock, for one, undoes the whole transaction.
+            var options = TransactionScope.Options(recordHistory: false)
+            options.joinsOnly = true
+            let isOpen = try? await TransactionScope.run(on: session, options: options) { runner -> (Bool, TransactionScope.End) in
+                (await runner.isAtomic, .commit)
+            }.value
+            guard isOpen == true else { throw error }
             return nil
         }
     }
+
+    /// The rows as the save left them, by the position of their change, which
+    /// spares the grid a read. Nil when they were not read, and when a trigger
+    /// can change them once more at the commit.
+    public var savedRows: [Int: SavedRowReader.Row]? { facts?.triggers.isEmpty == true ? after : nil }
 
     /// The first `count` changes, which were saved. Nil when they changed
     /// nothing.
@@ -213,10 +255,21 @@ public actor SaveRecorder: SaveObserver {
                 row.obstacle = .notRead
                 return row
             }
-            row.cells.append(LastSave.Cell(column: cell.column, earlier: earlier.value(of: cell.column), saved: saved))
+            // DynamoDB can answer with an older version of the item, and the
+            // save does not compare it there.
+            let value = earlier.value(of: cell.column)
+            if !session.supportsTransactions, let original = cell.original, !original.isIdentical(to: value) {
+                row.obstacle = .notRead
+                return row
+            }
+            row.cells.append(LastSave.Cell(column: cell.column, earlier: value, saved: saved))
         }
         if let after = after?[index] { row = LastSave.Row(kind: .changed, key: changes.key(of: after) ?? newKey, cells: row.cells) }
-        let names = facts?.keysChanged(by: cells.map(\.column)) ?? []
+        guard let facts else {
+            row.obstacle = .effectsUnknown
+            return row
+        }
+        let names = facts.keysChanged(by: cells.map(\.column))
         let inexact = unwritable(row.cells, on: session) ?? indistinct(row.cells, on: session)
         row.obstacle = names.isEmpty ? inexact : .changedOtherTables(names)
         return row
@@ -252,7 +305,7 @@ public actor SaveRecorder: SaveObserver {
             row.obstacle = .effectsUnknown
             return row
         }
-        let triggers = facts.triggers(on: .deleted)
+        let triggers = facts.triggers(on: [.delete])
         if !triggers.isEmpty {
             row.obstacle = .ranTriggers(triggers)
         } else if let names = followers[index] {

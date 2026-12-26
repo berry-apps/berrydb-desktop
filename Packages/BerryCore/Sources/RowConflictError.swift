@@ -24,6 +24,8 @@ public struct RowConflictError: LocalizedError, Sendable {
         /// The undo of a save did not give these columns their earlier values,
         /// as when a trigger stores others.
         case notRestored(columns: [String])
+        /// Rows of these tables refer to the row that an undo would delete.
+        case isReferenced(tables: [String])
     }
 
     public struct ChangedCell: Equatable, Sendable {
@@ -75,6 +77,7 @@ public struct RowConflictError: LocalizedError, Sendable {
         case .notDeleted: "was not deleted by the server"
         case .notInserted: "was not added by the server"
         case .notRestored(let columns): "did not get its earlier values back (\(columns.joined(separator: ", ")))"
+        case .isReferenced(let tables): "is referred to by rows in \(tables.joined(separator: ", "))"
         }
         return "\(row) \(what). Nothing was saved."
     }

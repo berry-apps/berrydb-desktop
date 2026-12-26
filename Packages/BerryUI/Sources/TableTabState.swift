@@ -275,10 +275,9 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// Opens the SQL of the staged edits for review. Nothing runs before the
     /// sheet's Commit.
     func openReview(session: Session) {
-        let table = object.ref
-        let facts = catalog.map { catalog in Task { await catalog.undoFacts(of: table) } }
+        guard canReview else { return }
         staging.openReview(
-            on: session, facts: facts ?? Task { nil },
+            on: session, facts: undoFacts(),
             readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
             onSaved: { [weak self] in self?.noteOpenTransaction(session) }, onEnded: { [weak self] in self?.payOwedRead() }
         )
@@ -287,10 +286,16 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// Opens the statements that take the last save back.
     @discardableResult
     func openUndo(session: Session) -> Task<Void, Never>? {
-        staging.openUndo(
-            on: session, readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
+        guard staging.canUndoSave else { return nil }
+        return staging.openUndo(
+            on: session, facts: undoFacts(), readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
             onSaved: { [weak self] in self?.noteOpenTransaction(session) }, onEnded: { [weak self] in self?.payOwedRead() }
         )
+    }
+
+    private func undoFacts() -> Task<UndoFacts?, Never> {
+        let table = object.ref
+        return Task { [catalog] in await catalog?.undoFacts(of: table) }
     }
 
     private func noteOpenTransaction(_ session: Session) {

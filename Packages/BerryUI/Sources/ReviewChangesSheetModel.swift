@@ -25,6 +25,8 @@ final class ReviewChangesSheetModel: Identifiable {
     let summary: String?
     /// What happens around the statements that they do not show.
     let explanation: String?
+    /// What Cancel leaves behind.
+    let cancelHint: String
     /// What the statements cost beyond what they say.
     let warnings: [String]
     /// The rows of an undone save that stay as they are.
@@ -45,7 +47,8 @@ final class ReviewChangesSheetModel: Identifiable {
 
     init(
         title: String = L("Review Changes"), statements: [PlannedStatement], notes: [Int: String] = [:],
-        summary: String? = nil, explanation: String? = nil, notices: [String] = [], leftOut: [RowLeftOut] = [],
+        summary: String? = nil, explanation: String? = nil, cancelHint: String = L("Runs nothing and keeps the changes."),
+        notices: [String] = [], leftOut: [RowLeftOut] = [],
         changesSchema: Bool = false, session: Session,
         progress: @escaping @MainActor () -> ApplyProgress? = { nil }, run: @escaping Run
     ) {
@@ -55,6 +58,7 @@ final class ReviewChangesSheetModel: Identifiable {
         self.notes = notes
         self.summary = summary
         self.explanation = explanation
+        self.cancelHint = cancelHint
         self.session = session
         target = WriteTarget(session: session)
         level = QueryService.level(of: statements.map(\.sql), on: session)

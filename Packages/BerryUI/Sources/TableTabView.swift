@@ -53,6 +53,7 @@ struct TableTabView: View {
                 onUndoSave: state.staging.lastSave.map { _ in
                     { if let session { state.openUndo(session: session) } }
                 },
+                isPreparingUndo: state.staging.undoPreparation != nil,
                 savedRowsNote: state.staging.savedRowsNote
             )
         }

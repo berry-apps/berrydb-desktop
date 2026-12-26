@@ -9,26 +9,31 @@ public struct SaveUndo: Sendable {
     /// What stays as it is, and why.
     public let leftOut: [LastSave.Row]
     /// The triggers that ran with the save. What they did in other rows stays.
-    public let triggers: [String]
+    public let ranTriggers: [String]
+    /// Those that run with `changes`.
+    public let runsTriggers: [String]
     /// The rows of `changes`, in the same order.
     let rows: [LastSave.Row]
+    /// As they are now.
+    let facts: UndoFacts?
 }
 
 extension LastSave {
-    /// Reads the rows and changes nothing.
-    public func undo(on session: Session) async throws -> SaveUndo {
+    /// Reads the rows and changes nothing. `facts` are those of the table as
+    /// it is now: a foreign key or a trigger can have come since the save.
+    public func undo(on session: Session, facts now: UndoFacts?) async throws -> SaveUndo {
         let session = session.requiring(database: table.table.catalog)
         var rows = rows
-        let now = try await current(rows, on: session)
-        try await findReferences(of: &rows, now: now, on: session)
+        let current = try await currentRows(of: rows, on: session)
+        try await findReferences(of: &rows, current: current, facts: now, on: session)
 
         var changes = table
-        changes.insertRules = facts?.rules ?? TableInsertRules()
+        changes.insertRules = (now ?? facts)?.rules ?? TableInsertRules()
         var undone: [Row] = [], leftOut: [Row] = []
         var freed: Set<ChangeSet.RowKey> = []
         for index in rows.indices.reversed() {
             var row = rows[index]
-            if row.obstacle == nil { row.obstacle = obstacle(to: row, now: now[index], freed: freed) }
+            if row.obstacle == nil { row.obstacle = obstacle(to: row, current: current[index], freed: freed) }
             guard row.obstacle == nil, let key = row.key else {
                 leftOut.append(row)
                 continue
@@ -36,14 +41,15 @@ extension LastSave {
             if row.kind != .deleted { freed.insert(key) }
             if stage(row, at: key, in: &changes) { undone.append(row) }
         }
-        let triggers = Set(undone.map(\.kind)).flatMap { facts?.triggers(on: $0) ?? [] }
+        let kinds = Set(undone.map(\.kind))
         return SaveUndo(
-            changes: changes, leftOut: leftOut.reversed(), triggers: Set(triggers).sorted(), rows: undone
+            changes: changes, leftOut: leftOut.reversed(), ranTriggers: facts?.triggers(on: Set(kinds.map(\.event))) ?? [],
+            runsTriggers: now?.triggers(on: Set(kinds.map(\.undoingEvent))) ?? [], rows: undone, facts: now
         )
     }
 
     /// By the position of the row.
-    private func current(_ rows: [Row], on session: Session) async throws -> [Int: SavedRowReader.Row] {
+    private func currentRows(of rows: [Row], on session: Session) async throws -> [Int: SavedRowReader.Row] {
         let known = rows.indices.filter { rows[$0].obstacle == nil && rows[$0].key != nil }
         let read = try await SavedRowReader.rows(withKeys: known.compactMap { rows[$0].key }, of: table, on: session)
         return Dictionary(uniqueKeysWithValues: read.map { (known[$0.key], $0.value) })
@@ -51,11 +57,13 @@ extension LastSave {
 
     /// The server would refuse to delete a row that others refer to, or
     /// delete those as well, and to put back one that refers to nothing.
-    private func findReferences(of rows: inout [Row], now: [Int: SavedRowReader.Row], on session: Session) async throws {
+    private func findReferences(
+        of rows: inout [Row], current: [Int: SavedRowReader.Row], facts: UndoFacts?, on session: Session
+    ) async throws {
         var added: [Int: SavedRowReader.Row] = [:], returning: [Int: SavedRowReader.Row] = [:]
         for index in rows.indices where rows[index].obstacle == nil {
             switch rows[index].kind {
-            case .added: added[index] = now[index]
+            case .added: added[index] = current[index]
             case .changed, .deleted:
                 let cells = rows[index].cells
                 returning[index] = SavedRowReader.Row(columns: cells.map(\.column), values: cells.map { $0.earlier ?? .null })
@@ -75,7 +83,7 @@ extension LastSave {
 
     /// `freed` are the keys that the undo takes from their rows: the save can
     /// have given the key of a deleted row to another one.
-    private func obstacle(to row: Row, now current: SavedRowReader.Row?, freed: Set<ChangeSet.RowKey>) -> Obstacle? {
+    private func obstacle(to row: Row, current: SavedRowReader.Row?, freed: Set<ChangeSet.RowKey>) -> Obstacle? {
         if row.kind == .deleted {
             let isFree = current == nil || row.key.map(freed.contains) == true
             return isFree ? nil : .keyTaken
@@ -103,6 +111,24 @@ extension LastSave {
         let saved = row.cells.compactMap { cell in cell.saved.map { ChangeSet.Cell(column: cell.column, value: $0) } }
         if !saved.isEmpty { changes.expected[key] = saved }
         return true
+    }
+}
+
+extension LastSave.Kind {
+    fileprivate var event: TableTrigger.Event {
+        switch self {
+        case .changed: .update
+        case .added: .insert
+        case .deleted: .delete
+        }
+    }
+
+    fileprivate var undoingEvent: TableTrigger.Event {
+        switch self {
+        case .changed: .update
+        case .added: .delete
+        case .deleted: .insert
+        }
     }
 }
 
@@ -157,16 +183,18 @@ extension SaveUndo {
 }
 
 /// Looks at the rows in the transaction of an undo: before it, under a lock,
-/// that they still hold what was saved, and after it, that they hold what they
-/// did before the save. A trigger can store something else.
+/// that they still hold what was saved and that nothing refers to those it
+/// deletes, and after it, that they hold what they did before the save. A
+/// trigger can store something else.
 private struct UndoCheck: SaveObserver {
     let undo: SaveUndo
 
     func willSave(_ changes: ChangeSet, on session: Session, approval: WriteAuthorization) async throws {
         let rows = undo.rows.filter { $0.kind != .deleted }
         let read = try await SavedRowReader.rows(
-            withKeys: rows.compactMap(\.key), of: changes, on: session, locking: approval
+            withKeys: rows.compactMap(\.key), of: changes, on: session, lock: SavedRowReader.Lock(approval: approval)
         )
+        var added: [Int: SavedRowReader.Row] = [:]
         for (index, row) in rows.enumerated() {
             guard let current = read[index] else {
                 throw RowConflictError(table: changes.table, key: row.key, reason: .missing)
@@ -177,6 +205,12 @@ private struct UndoCheck: SaveObserver {
             guard changed.isEmpty else {
                 throw RowConflictError(table: changes.table, key: row.key, reason: .changed(changed))
             }
+            if row.kind == .added { added[index] = current }
+        }
+        guard let facts = undo.facts else { return }
+        let referring = try await facts.referring(to: added, thatFollow: false, on: session, approval: approval)
+        if let first = referring.min(by: { $0.key < $1.key }) {
+            throw RowConflictError(table: changes.table, key: rows[first.key].key, reason: .isReferenced(tables: first.value))
         }
     }
 

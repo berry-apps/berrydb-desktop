@@ -1783,6 +1783,7 @@
 "Copy SQL" = "Sao chép SQL";
 "Copies every statement shown here." = "Sao chép mọi câu lệnh đang hiện ở đây.";
 "Runs nothing and keeps the changes." = "Không chạy gì và giữ lại các thay đổi.";
+"Runs nothing." = "Không chạy gì.";
 "Runs the statements shown here." = "Chạy các câu lệnh đang hiện ở đây.";
 "Statement %lld of %lld" = "Câu lệnh %1$lld trên %2$lld";
 "Show the whole statement" = "Hiện toàn bộ câu lệnh";
@@ -2962,9 +2963,11 @@
 "Press Return to choose a value" = "Nhấn Return để chọn giá trị";
 "Undo Last Save" = "Hoàn tác lần lưu gần nhất";
 "Undo Last Save…" = "Hoàn tác lần lưu gần nhất…";
+"Reading the saved rows…" = "Đang đọc các hàng đã lưu…";
 "Save or discard the pending changes first" = "Hãy lưu hoặc bỏ các thay đổi đang chờ trước";
 "Shows the SQL that puts the earlier values back. Nothing runs before you commit it." = "Hiển thị câu SQL đưa các giá trị trước đó trở lại. Chưa có gì chạy trước khi bạn thực hiện.";
 "The save ran triggers. What they changed in other rows is not undone: %@." = "Lần lưu đã chạy trigger. Những gì chúng thay đổi ở các hàng khác không được hoàn tác: %@.";
+"Commit runs triggers, which can change other rows: %@." = "Commit sẽ chạy trigger, chúng có thể thay đổi các hàng khác: %@.";
 "Nothing is undone if one of these rows is changed before you commit." = "Không có gì được hoàn tác nếu một trong các hàng này bị thay đổi trước khi bạn thực hiện.";
 "It was changed after the save." = "Hàng đã bị thay đổi sau lần lưu.";
 "It was deleted after the save." = "Hàng đã bị xoá sau lần lưu.";
@@ -2979,7 +2982,8 @@
 "The server made its key and did not say which." = "Máy chủ tự tạo khoá của hàng và không cho biết khoá nào.";
 "It could not be found out whether rows of other tables changed with it." = "Không xác định được các hàng của bảng khác có thay đổi theo hay không.";
 "Its values could not be read when it was saved." = "Không đọc được các giá trị của hàng khi lưu.";
-"Nothing was undone: the server did not store the earlier values of the row “%@” (%@). A trigger may set others." = "Chưa hoàn tác gì: máy chủ không lưu các giá trị trước đó của hàng “%1$@” (%2$@). Có thể một trigger đặt giá trị khác.";
+"Nothing was undone: the server did not store the earlier values of the row “%@” (%@). A trigger or a setting of the session may set others." = "Chưa hoàn tác gì: máy chủ không lưu các giá trị trước đó của hàng “%1$@” (%2$@). Có thể một trigger hoặc một thiết lập của phiên đặt giá trị khác.";
+"Nothing was undone: rows in %@ refer to the row “%@” now, and deleting it could change them." = "Chưa hoàn tác gì: các hàng trong %1$@ hiện tham chiếu đến hàng “%2$@”, và xoá hàng này có thể làm chúng thay đổi.";
 "Nothing was undone: the row “%@” was changed or deleted while this list was open. Close it and undo again to see the current values." = "Chưa hoàn tác gì: hàng “%@” đã bị thay đổi hoặc xoá khi danh sách này đang mở. Hãy đóng danh sách rồi hoàn tác lại để xem giá trị hiện tại.";
 "Not undone: %lld" = "Không hoàn tác: %lld";
 "Saved" = "Đã lưu";

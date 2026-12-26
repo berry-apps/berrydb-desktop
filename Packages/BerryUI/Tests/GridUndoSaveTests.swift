@@ -144,6 +144,55 @@ struct GridUndoSaveTests {
         }
     }
 
+    /// The check runs with the statements, not only when the review opens.
+    @Test func aRowThatRefersMeanwhileStopsTheUndo() async throws {
+        let child = ["CREATE TABLE child (n INTEGER PRIMARY KEY, t_id INTEGER REFERENCES t(id) ON DELETE CASCADE)"]
+        try await SQLiteGridFixture.with(Self.setup + child) { fixture in
+            for try await _ in fixture.session.connection.execute("PRAGMA foreign_keys = ON") {}
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            grid.addInsertRow()
+            grid.stageEdit(row: 3, column: 1, text: "four")
+            await grid.save(on: fixture.session)
+            await undo(grid, on: fixture.session)
+            #expect(grid.staging.review?.leftOut.isEmpty == true)
+            try await fixture.behindTheGrid("INSERT INTO child VALUES (1, 4)")
+            await grid.staging.commitReview()
+            #expect(grid.staging.review?.error?.contains("child") == true)
+            #expect(try await fixture.behindTheGrid("SELECT t_id FROM child") == [[.int(4)]])
+            #expect(try await fixture.behindTheGrid(Self.names) == [[.text("new")], [.text("two")], [.text("three")], [.text("four")]])
+        }
+    }
+
+    @Test func aForeignKeyMadeSinceTheSaveCounts() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.addInsertRow()
+            grid.stageEdit(row: 3, column: 1, text: "four")
+            await grid.save(on: fixture.session)
+            try await fixture.behindTheGrid("CREATE TABLE child (n INTEGER PRIMARY KEY, t_id INTEGER REFERENCES t(id))")
+            try await fixture.behindTheGrid("INSERT INTO child VALUES (1, 4)")
+            await undo(grid, on: fixture.session)
+            #expect(grid.staging.review?.leftOut.first?.reason.contains("child") == true)
+        }
+    }
+
+    /// Taking an added row back deletes it.
+    @Test func triggersOfTheUndoAreNamedBeforeItRuns() async throws {
+        let trigger = "CREATE TRIGGER gone AFTER DELETE ON t BEGIN SELECT 1; END"
+        try await SQLiteGridFixture.with(Self.setup + [trigger]) { fixture in
+            let grid = try await fixture.openTable()
+            grid.addInsertRow()
+            grid.stageEdit(row: 3, column: 1, text: "four")
+            await grid.save(on: fixture.session)
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.warnings.filter { $0.contains("gone") }.count == 1)
+            await grid.staging.commitReview()
+            #expect(try await fixture.behindTheGrid(Self.names).count == 3)
+        }
+    }
+
     /// The columns of an added row that the save did not name count too.
     @Test func anAddedRowThatWasUsedSinceStays() async throws {
         try await SQLiteGridFixture.with(Self.setup) { fixture in
@@ -280,7 +329,6 @@ struct GridUndoSaveTests {
             let grid = try await fixture.openTable()
             grid.stageDeleteRows(Array(0..<600))
             await grid.save(on: fixture.session)
-            #expect(grid.staging.lastSave?.canBeUndone == false)
             #expect(grid.staging.lastSave?.rows.allSatisfy { $0.obstacle == .tooLarge && $0.cells.isEmpty } == true)
         }
     }
@@ -302,7 +350,8 @@ struct GridUndoSaveTests {
             let grid = TableTabState(object: SchemaObject(kind: .table, name: "t"))
             grid.load(session: session, catalog: SchemaCatalog(session: session))
             await grid.buffer.waitUntilFinished()
-            while !grid.detailLoaded { try await Task.sleep(for: .milliseconds(1)) }
+            for _ in 0..<5_000 where !grid.detailLoaded { try await Task.sleep(for: .milliseconds(1)) }
+            try #require(grid.detailLoaded)
             for (row, text) in ["new", "bad", "new"].enumerated() { grid.stageEdit(row: row, column: 1, text: text) }
             await grid.save(on: session)
             #expect(grid.pendingCount == 2)

@@ -76,7 +76,13 @@ func undoFailureMessage(_ error: any Error, on session: Session, bundle: Bundle 
     let row = conflict.rowName ?? String(localized: "new row", bundle: bundle)
     if case .notRestored(let columns) = conflict.reason {
         return String(
-            localized: "Nothing was undone: the server did not store the earlier values of the row “\(row)” (\(columns.joined(separator: ", "))). A trigger may set others.",
+            localized: "Nothing was undone: the server did not store the earlier values of the row “\(row)” (\(columns.joined(separator: ", "))). A trigger or a setting of the session may set others.",
+            bundle: bundle
+        )
+    }
+    if case .isReferenced(let tables) = conflict.reason {
+        return String(
+            localized: "Nothing was undone: rows in \(tables.joined(separator: ", ")) refer to the row “\(row)” now, and deleting it could change them.",
             bundle: bundle
         )
     }

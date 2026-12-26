@@ -265,6 +265,62 @@ private struct GridOnServer {
         }
     }
 
+    /// Somebody adds a row that refers to the added one while the review is
+    /// open, the second time beside a transaction that read before that.
+    func aRowThatRefersMeanwhileStopsTheUndo() async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { table in
+            let child = table + "_child"
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one')")
+            try await behindTheGrid("""
+                CREATE TABLE \(child) (n INT NOT NULL PRIMARY KEY, p INT NULL,
+                FOREIGN KEY (p) REFERENCES \(table)(id) ON DELETE CASCADE)
+                """)
+            do {
+                for (id, isInTransaction) in [(2, false), (3, true)] {
+                    let grid = try await open(table)
+                    grid.addInsertRow()
+                    grid.stageEdit(row: grid.buffer.rowCount, column: 0, text: "\(id)")
+                    await grid.save(on: session)
+                    let transaction = TransactionController(session: session)
+                    if isInTransaction { #expect(await transaction.begin(session: session)) }
+                    await grid.openUndo(session: session)?.value
+                    let review = try #require(grid.staging.review)
+                    #expect(review.leftOut.isEmpty)
+                    try await behindTheGrid("INSERT INTO \(child) VALUES (\(id), \(id))")
+                    await grid.staging.commitReview()
+                    #expect(review.error?.contains(child) == true, "\(review.error ?? "")")
+                    if isInTransaction { #expect(await transaction.rollback(session: session)) }
+                    #expect(try await behindTheGrid("SELECT p FROM \(child) WHERE n = \(id)") == [[.int(Int64(id))]])
+                    grid.staging.review = nil
+                }
+            } catch {
+                _ = try? await behindTheGrid("DROP TABLE \(child)")
+                throw error
+            }
+            try await behindTheGrid("DROP TABLE \(child)")
+        }
+    }
+
+    /// The transaction that added a row referring to the edited one is still
+    /// open. `limit` ends a wait for its lock with an error.
+    func anEditPassesRowsThatReferToIt(limit: String) async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { table in
+            let child = table + "_child"
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one')")
+            try await behindTheGrid("CREATE TABLE \(child) (n INT NOT NULL PRIMARY KEY, p INT NULL, FOREIGN KEY (p) REFERENCES \(table)(id))")
+            let grid = try await open(table)
+            _ = try await Self.rows(session.connection.execute(limit))
+            try await behindTheGrid("BEGIN")
+            try await behindTheGrid("INSERT INTO \(child) VALUES (1, 1)")
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            try await behindTheGrid("ROLLBACK")
+            #expect(try await behindTheGrid("SELECT name FROM \(table)") == [[.text("new")]])
+            try await behindTheGrid("DROP TABLE \(child)")
+        }
+    }
+
     /// The rows a foreign key can refer to are found beside the user's open
     /// transaction, by a part of a name in any letter case and by key.
     func aReferencedRowIsFound() async throws {
@@ -933,6 +989,16 @@ struct GridSavePostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func aRowThatRefersMeanwhileStopsTheUndo(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowThatRefersMeanwhileStopsTheUndo() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func anEditPassesRowsThatReferToIt(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.anEditPassesRowsThatReferToIt(limit: "SET lock_timeout = '2s'") }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func aReferencedRowIsFound(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aReferencedRowIsFound() }
     }
@@ -1103,6 +1169,11 @@ struct GridSaveMySQLTests {
         try await GridOnServer.with(spelling, server) {
             try await $0.whatADeleteTookWithItIsNamed(trigger: ["CREATE TRIGGER {t}_gone AFTER DELETE ON {t} FOR EACH ROW SET @berry_gone = 1"])
         }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aRowThatRefersMeanwhileStopsTheUndo(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowThatRefersMeanwhileStopsTheUndo() }
     }
 
     @Test(arguments: TestServer.mysqlFamily)
@@ -1291,6 +1362,11 @@ struct GridSaveSQLServerTests {
         try await GridOnServer.with(spelling, server) {
             try await $0.whatADeleteTookWithItIsNamed(trigger: ["CREATE TRIGGER {t}_gone ON {t} AFTER DELETE AS SET NOCOUNT ON"])
         }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aRowThatRefersMeanwhileStopsTheUndo(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowThatRefersMeanwhileStopsTheUndo() }
     }
 
     @Test(arguments: TestServer.sqlServerFamily)

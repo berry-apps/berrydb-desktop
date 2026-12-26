@@ -10,7 +10,7 @@ import Foundation
 /// It does not depend on the user's transaction, so it also runs when that
 /// was undone during the wait.
 public actor SchemaCatalog {
-    private let session: Session
+    let session: Session
     private var cachedObjects: [SchemaObject]?
     /// The database `cachedObjects` was read from, on a connection that can
     /// change its current one.
