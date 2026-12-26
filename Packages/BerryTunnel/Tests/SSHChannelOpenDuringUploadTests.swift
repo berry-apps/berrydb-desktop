@@ -139,11 +139,14 @@ struct SSHChannelOpenDuringUploadTests {
         try await waitUntil { try await waitingOpens(on: connection) == 1 }
         #expect(try await waitingOpens(on: connection) == 1)
 
+        // The tunnel signs in again by itself, and a try that failed replaces
+        // the reason, so the status is read from the stream of all of them.
+        let statuses = tunnel.statuses()
         await server.close()
         try await second.end().get()
         #expect(channels.all.count == 1)
-        try await waitUntil { !tunnel.isConnected && tunnel.status.problem != nil }
-        #expect(tunnel.status.problem == .ended(.connectionClosed))
+        let dropped = await statuses.first { !$0.isConnected }
+        #expect(dropped?.problem == .ended(.connectionClosed))
         await tunnel.close()
     }
 
