@@ -115,8 +115,8 @@ struct DiagramSchemaTests {
             form.save()
             await shop.workspace.reviewPlannedSchema(on: shop.state)
             let review = try #require(shop.state.schemaReview, "\(shop.edits.failure ?? "no review")")
-            #expect(review.statements.count == 1)
-            #expect(review.statements.first?.sql.contains("RENAME TO") == true)
+            // The first one makes SQLite check the views and triggers.
+            #expect(review.statements.map(\.sql) == ["PRAGMA legacy_alter_table = OFF", #"ALTER TABLE "notes" RENAME TO "memos""#])
             await review.commit()?.value
             #expect(review.error == nil)
             #expect(try await shop.columns(of: "memos") == [.text("id"), .text("body")])

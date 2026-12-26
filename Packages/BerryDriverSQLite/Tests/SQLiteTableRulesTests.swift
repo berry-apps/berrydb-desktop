@@ -80,9 +80,33 @@ struct SQLiteTableRulesTests {
         let introspector = try #require(connection.introspector as? any TableRulesReading)
         let rules = try #require(try await introspector.tableRules([TableRef(name: "t")])[TableRef(name: "t")])
         let dependents = rules.dependents(of: ["a", "b", "c", "d"])
-        #expect(dependents.filter { $0.column == "b" } == [ColumnDependent(column: "b", kind: .constraint, name: "own", outcome: .removed)])
+        let own = ColumnDependent(column: "b", kind: .constraint, name: "own", outcome: .removed, columns: ["b"], owners: ["b"])
+        #expect(dependents.filter { $0.column == "b" } == [own])
         #expect(dependents.filter { $0.column == "a" }.map(\.outcome) == [nil])
         #expect(dependents.filter { $0.column == "c" }.map(\.name) == ["some", "d"])
+        await connection.close()
+    }
+
+    /// `quoted` goes on without the column and gives the text `b`.
+    @Test func viewsAndTriggersThatNameAColumnAreFound() async throws {
+        let connection = try SQLiteConnection(path: ":memory:")
+        for sql in [
+            "CREATE TABLE t (a INT, b INT, c INT)", "CREATE TABLE other (b INT)",
+            "CREATE VIEW direct AS SELECT t.b FROM t -- not c", "CREATE VIEW over AS SELECT B FROM direct",
+            #"CREATE VIEW quoted AS SELECT a, "b" AS x FROM t"#, #"CREATE VIEW qualified AS SELECT t."b" FROM t"#,
+            "CREATE VIEW elsewhere AS SELECT b FROM other",
+            "CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO other VALUES (NEW.b); END",
+        ] { for try await _ in connection.execute(sql) {} }
+        let introspector = try #require(connection.introspector as? any TableRulesReading)
+        let table = TableRef(name: "t")
+        let rules = try await introspector.rulesWithoutKeys(of: [table])[table]
+        let found = try #require(try await introspector.columnDependents(of: table, columns: ["a", "b", "c"], rules: rules))
+        #expect(found.map { "\($0.column): \($0.name)" } == [
+            "b: view direct", "b: view over", "b: view qualified", "a: view quoted", "b: view quoted", "b: trigger tr",
+        ])
+        #expect(found.filter { $0.outcome == .broken }.map(\.name) == ["view quoted"])
+        #expect(found.allSatisfy { !$0.isCertain })
+        #expect(try await introspector.columnDependents(of: table, columns: ["a"], rules: nil) == nil)
         await connection.close()
     }
 

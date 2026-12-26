@@ -223,6 +223,34 @@ struct ColumnChangeTests {
         #expect(try sqls(.sqlserver, column) { $0.defaultValue = "" } == [alter + "DROP CONSTRAINT [df_a]"])
     }
 
+    /// The server keeps a column as long as it has a default.
+    @Test func sqlServerTakesTheDefaultOffARemovedColumn() throws {
+        func plan(_ column: ColumnDefinition, isRead: Bool = true) -> (plan: SchemaChangePlan, original: TableDesign, edited: TableDesign) {
+            var original = design(column)
+            if !isRead { original.columns[0].definition = nil }
+            var edited = original
+            edited.columns = []
+            return (DesignEditDiff.plan(original: original, edited: edited, driver: .sqlserver), original, edited)
+        }
+        var column = ColumnDefinition(name: "a", type: "int", isNullable: false, defaultValue: "((1))")
+        column.defaultConstraint = "df_a"
+        let emitter = try #require(DriverID.sqlserver.schemaChangeEmitter)
+        let removal = plan(column).plan
+        #expect(removal.blocked.isEmpty)
+        #expect(try emitter.statements(for: removal, dialect: DriverID.sqlserver.testDialect).map(\.sql)
+            == ["ALTER TABLE [s].[t] DROP CONSTRAINT [df_a]", "ALTER TABLE [s].[t] DROP COLUMN [a]"])
+
+        let unread = plan(column, isRead: false)
+        #expect(unread.plan.blocked.map(\.reason) == [.columnKept(by: "DEFAULT")] && unread.plan.changes.isEmpty)
+        #expect(unread.plan.blocked.first?.reverted(in: unread.edited, original: unread.original) == unread.original)
+        var bound = ColumnDefinition(name: "a", type: "int", isNullable: false)
+        bound.obstacle = .attribute("sp_bindefault")
+        #expect(plan(bound).plan.blocked.map(\.reason) == [.columnKept(by: "sp_bindefault")])
+        // Others go with the column.
+        bound.obstacle = .attribute("SPARSE")
+        #expect(plan(bound).plan.blocked.isEmpty)
+    }
+
     // MARK: Refusals
 
     @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])
