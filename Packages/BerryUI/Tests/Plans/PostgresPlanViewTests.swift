@@ -348,10 +348,8 @@ struct PostgresPlanViewTests {
         func title(_ statement: String, _ message: String) -> String? {
             PlanResult(statement: statement, session: session()).failureTitle(for: message)
         }
-        let unbound = "bind message supplies 0 parameters, but prepared statement \"\" requires 1"
-        #expect(title("SELECT $1", unbound)?.hasPrefix("This statement has parameters such as $1.") == true)
-        #expect(title("SELECT $1", "Connection lost: reset by peer") == nil)
-        #expect(title("SELECT 1", unbound) == nil)
+        // Its values are filled in, so there is nothing to add.
+        #expect(title("SELECT $1", "could not determine data type of parameter $1") == nil)
         #expect(title("explain SELECT 1", "syntax error at or near \"explain\"")?.hasPrefix("This text already starts with EXPLAIN.") == true)
         for word in ["VACUUM", "SELCT"] {
             #expect(title("\(word) a", "syntax error at or near \"\(word)\"")?.hasPrefix("Only statements such as SELECT") == true)
@@ -463,8 +461,6 @@ struct PostgresPlanViewTests {
             "Execution Time": 506.3}]
             """, missingRowLimit: nil))
         for (name, statement, message) in [
-            ("error-parameter", "SELECT * FROM orders WHERE id = $1",
-             "bind message supplies 0 parameters, but prepared statement \"\" requires 1"),
             ("error", "SELECT * FROM nope", "relation \"nope\" does not exist"),
             ("error-explain", "EXPLAIN SELECT 1", "syntax error at or near \"EXPLAIN\""),
         ] {
