@@ -39,7 +39,8 @@ public struct SchemaSnapshotReader: Sendable {
     ) async throws -> SchemaSnapshot {
         let scope: SchemaScope = schemas.map(SchemaScope.schemas) ?? .allUserSchemas
         let readAt = now()
-        let listed = try await scoped { try await introspector.objectSummaries(scope: scope) }
+        let summaries = try await scoped { try await introspector.objectSummaries(scope: scope) }
+        let listed = engine == .sqlserver ? summaries.filter { !Self.isUnnamedHistory($0.ref.name) } : summaries
         let facts = try await self.facts(scope)
         progress(Progress(done: 0, total: listed.count))
         var objects: [SchemaSnapshot.Object] = []
@@ -51,10 +52,18 @@ public struct SchemaSnapshotReader: Sendable {
             progress(Progress(done: objects.count, total: listed.count))
         }
         try Task.checkCancellation()
-        let found = Set(listed.compactMap(\.ref.database))
+        let found = Set(summaries.compactMap(\.ref.database))
         return SchemaSnapshot(
             engine: engine, version: version, readAt: readAt, schemas: schemas ?? found.sorted(), objects: objects, facts: facts
         )
+    }
+
+    /// The history table of a temporal table that was declared without a name
+    /// for it. SQL Server puts the object id into the name, which differs in
+    /// every database, and keeps its columns like those of the table
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/tables/creating-a-system-versioned-temporal-table).
+    private static func isUnnamedHistory(_ name: String) -> Bool {
+        name.range(of: #"^MSSQL_TemporalHistoryFor_\d+(_[0-9A-Fa-f]+)?$"#, options: .regularExpression) != nil
     }
 
     /// Nil when the server refuses them, which the comparison then says.

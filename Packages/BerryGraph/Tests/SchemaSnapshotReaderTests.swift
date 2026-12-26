@@ -45,6 +45,19 @@ struct SchemaSnapshotReaderTests {
         #expect(fake.catalog.scopes == [.schemas(["other"])])
     }
 
+    /// Its name has the object id, so two databases of one script differ in it.
+    @Test func aHistoryTableThatTheServerNamedIsLeftOut() async throws {
+        let names = ["MSSQL_TemporalHistoryFor_901578250", "MSSQL_TemporalHistoryFor_901578250_9A1B2C3D", "MSSQL_TemporalHistoryFor_orders"]
+        for (engine, count) in [(SchemaSnapshot.Engine.sqlserver, 2), (.postgres, 4)] {
+            let fake = await catalog(tables: 1)
+            fake.catalog.summaries += names.map {
+                SchemaObjectSummary(ref: TableRef(database: "shop", name: $0), kind: .table, fingerprint: "fp")
+            }
+            let snapshot = try await SchemaSnapshotReader(introspector: fake, engine: engine, version: "1").read(schemas: nil)
+            #expect(snapshot.objects.count == count && snapshot.objects.first?.key.name == "t0")
+        }
+    }
+
     /// One table without rights does not take the others of its chunk along.
     @Test func aRefusedTableIsMarkedAndTheOthersAreRead() async throws {
         let fake = await catalog(tables: 4)
