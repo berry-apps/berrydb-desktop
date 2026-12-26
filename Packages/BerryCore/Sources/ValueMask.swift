@@ -323,6 +323,7 @@ package struct ValueMask: Sendable {
         }
 
         var rows = Rows(), begin = -1, depth = 0, balance = 0, lacking: Int?
+        var tableEnd = statement.lowerBound
         var isInRows = false, hasRows = false, isOther = false, isMixed = false, hasNext = false
         /// Behind rows that are inserted `on` begins only two clauses, and
         /// `from` none, unless what looked like rows was a function.
@@ -345,6 +346,10 @@ package struct ValueMask: Sendable {
                 rows.isBeforeData = true
             }
             if word == "values", !isColumn(index), !isFunction(index) { rows.start = rows.start ?? index }
+            if index >= tableEnd, let end = endOfRowTable(behind: index, tokens) {
+                rows.found.formUnion(index + 1..<end)
+                tableEnd = end
+            }
             if isInRows {
                 depth = max(0, depth + step)
                 // A comma between two rows can be missing, and a word there a value.
@@ -399,6 +404,24 @@ package struct ValueMask: Sendable {
         return !Self.queries.contains(tokens.word(lead))
     }
 
+    /// Where the brackets behind `FROM`, `USING` or `JOIN` end when they hold
+    /// rows that lack `VALUES`. A table or a join begins with no number and no
+    /// text, and in two brackets no comma follows its first word.
+    private func endOfRowTable(behind index: Int, _ tokens: Tokens) -> Int? {
+        guard Self.tableLeads.contains(tokens.words[index]), tokens.isMark("(", index + 1) else { return nil }
+        var item = index + 2
+        while tokens.isMark("(", item) { item += 1 }
+        guard tokens.range.contains(item) else { return nil }
+        let isLiteral = tokens.kinds[item] == .number || tokens.kinds[item] == .text
+        guard isLiteral || item > index + 2 && tokens.isMark(",", item + 1) else { return nil }
+        var end = index + 1, depth = 0
+        repeat {
+            depth += tokens.steps[end]
+            end += 1
+        } while depth > 0 && tokens.range.contains(end)
+        return end
+    }
+
     /// Whether the word at `index` inserts into a table and the list behind
     /// its name can be the row, as no rows and no query stand behind it.
     private func lacksRows(_ index: Int, _ tokens: Tokens, _ beginsRows: (Int) -> Bool) -> Bool {
@@ -448,6 +471,7 @@ package struct ValueMask: Sendable {
         "as", "binary", "csv", "delimiter", "encoding", "escape", "false", "force", "format", "freeze", "header", "null", "off", "quote", "text",
         "true", "with",
     ]
+    private static let tableLeads: Set<String> = ["from", "join", "using"]
     private static let queries: Set<String> = ["select", "table", "values", "with"]
     private static let operators: Set<String> = ["and", "case", "else", "not", "or", "then", "when"]
     private static let columnLeads: Set<String> = ["and", "by", "distinct", "or", "select", "where"]
