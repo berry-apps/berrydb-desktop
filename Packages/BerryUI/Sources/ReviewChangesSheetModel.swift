@@ -69,7 +69,6 @@ final class ReviewChangesSheetModel: Identifiable {
     @ObservationIgnored private let savedSoFar: @MainActor () -> ApplyProgress?
     @ObservationIgnored private let keepsPart: @MainActor () -> Bool
     @ObservationIgnored private var run: Run
-    @ObservationIgnored private let changesSchema: Bool
     /// What was made for either position of the option, so that switching back
     /// asks the server nothing again.
     @ObservationIgnored private var contents: [Bool: Content] = [:]
@@ -86,7 +85,6 @@ final class ReviewChangesSheetModel: Identifiable {
         self.summary = summary
         self.explanation = explanation
         self.details = details
-        self.changesSchema = changesSchema
         onlineChoice = nil
         self.session = session
         target = WriteTarget(session: session)
@@ -113,7 +111,6 @@ final class ReviewChangesSheetModel: Identifiable {
         isOnline = choice.isOn
         summary = nil
         explanation = nil
-        changesSchema = true
         self.session = session
         target = WriteTarget(session: session)
         level = QueryService.level(of: content.statements.map(\.sql), on: session)
