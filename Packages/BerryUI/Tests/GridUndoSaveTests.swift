@@ -113,6 +113,37 @@ struct GridUndoSaveTests {
         }
     }
 
+    /// Both spellings of the letter look alike, and `==` takes them as equal.
+    @Test func anotherSpellingIsAChange() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 1, text: "\u{E9}")
+            await grid.save(on: fixture.session)
+            try await fixture.behindTheGrid("UPDATE t SET name = 'e' || char(769) WHERE id = 1")
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(review.leftOut.first?.cells.map(\.column) == ["name"])
+        }
+    }
+
+    /// A NUL ends a statement of SQLite, and none of its literals is infinite.
+    @Test func aValueThatCannotBeWrittenIsNamed() async throws {
+        let rows = "INSERT INTO t VALUES (4, 'a' || char(0) || 'b', 1), (5, 'five', 9e999), (6, 'e' || char(769), 6)"
+        try await SQLiteGridFixture.with(Self.setup + [rows]) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageDeleteRows([3, 4, 5])
+            await grid.save(on: fixture.session)
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.leftOut.map(\.name) == ["id = 4", "id = 5"])
+            #expect(review.leftOut.map { $0.reason.contains("name") } == [true, false])
+            #expect(review.leftOut.last?.reason.contains("score") == true)
+            await grid.staging.commitReview()
+            #expect(try await fixture.behindTheGrid("SELECT id, hex(name) FROM t WHERE id > 3") == [[.int(6), .text("65CC81")]])
+        }
+    }
+
     /// The columns of an added row that the save did not name count too.
     @Test func anAddedRowThatWasUsedSinceStays() async throws {
         try await SQLiteGridFixture.with(Self.setup) { fixture in

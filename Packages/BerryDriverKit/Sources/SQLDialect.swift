@@ -503,8 +503,13 @@ public struct SQLiteDialect: SQLDialect {
     /// `'…'` with `'` doubled: inside a string literal SQLite reads only a
     /// doubled quote as special, and a backslash as itself
     /// (https://www.sqlite.org/lang_expr.html#literal_values_constants_).
+    /// A NUL would end the statement, so it is written as `char(0)`
+    /// (https://www.sqlite.org/nulinstr.html).
     public func stringLiteral(_ s: String) -> String {
-        SQLQuoting.quoted(s, open: "'", close: "'")
+        let quoted = SQLQuoting.quoted(s, open: "'", close: "'")
+        guard s.utf8.contains(0) else { return quoted }
+        let pieces = quoted.unicodeScalars.split(separator: "\0", omittingEmptySubsequences: false)
+        return "(" + pieces.map { String($0) }.joined(separator: "'||char(0)||'") + ")"
     }
 
     public func plainQuotedString(_ s: String) -> String {

@@ -188,6 +188,35 @@ private struct GridOnServer {
         #expect(counted.applyError == nil)
     }
 
+    /// A type, a stored value as SQL, what is typed over it, and the column as
+    /// the server itself shows it, `{c}` being its name.
+    typealias KeptValue = (type: String, stored: String, typed: String, shown: String)
+
+    /// A deleted row and edited cells hold the same as before the save, down
+    /// to what the driver could have rounded.
+    func everyValueComesBack(_ columns: [KeptValue]) async throws {
+        let definitions = columns.enumerated().map { "c\($0.offset) \($0.element.type) NULL" }.joined(separator: ", ")
+        try await withTable("_v", definitions) { table in
+            let values = columns.map(\.stored).joined(separator: ", ")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, \(values)), (2, \(values))")
+            let shown = columns.enumerated().map { $0.element.shown.replacingOccurrences(of: "{c}", with: "c\($0.offset)") }
+            let read = "SELECT id, \(shown.joined(separator: ", ")) FROM \(table) ORDER BY id"
+            let before = try await behindTheGrid(read)
+
+            let grid = try await open(table)
+            let edited = try row(.int(2), in: grid)
+            grid.stageDeleteRows([try row(.int(1), in: grid)])
+            for (index, column) in columns.enumerated() {
+                grid.stageEdit(row: edited, column: index + 1, text: column.typed)
+                #expect(grid.editError == nil, "\(column.type)")
+            }
+            await grid.save(on: session)
+            #expect(try await behindTheGrid(read) != before)
+            try await undo(grid)
+            #expect(try await behindTheGrid(read) == before)
+        }
+    }
+
     private func undo(_ grid: TableTabState) async throws {
         #expect(grid.applyError == nil)
         await grid.openUndo(session: session)?.value
@@ -881,6 +910,19 @@ struct GridSavePostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func everyValueComesBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.everyValueComesBack([
+                ("numeric", "1.50", "2", "{c}::text"), ("real", "0.1", "5", "{c}::text"),
+                ("double precision", "'NaN'", "5", "{c}::text"), ("double precision", "'-Infinity'", "5", "{c}::text"),
+                ("json", #"'{"b": 1, "a":  2}'"#, "{}", "{c}::text"), ("text", "'e' || chr(769)", "x", "encode(convert_to({c}, 'UTF8'), 'hex')"),
+                ("timestamptz", "'2037-12-31 23:59:59.999999+00'", "2024-03-01", "{c}::text"),
+                ("timestamp", "'9999-12-31 23:59:59.999999'", "2024-03-01", "{c}::text"), ("date", "'infinity'", "2024-03-01", "{c}::text"),
+            ])
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func whatADeleteTookWithItIsNamed(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) {
             try await $0.whatADeleteTookWithItIsNamed(trigger: [
@@ -1042,6 +1084,18 @@ struct GridSaveMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func aSaveIsUndone(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aSaveIsUndone() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func everyValueComesBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.everyValueComesBack([
+                ("FLOAT", "0.1", "5", "{c}"), ("DOUBLE", "0.30000000000000004", "5", "{c}"), ("DECIMAL(20,10)", "1.5", "2", "{c}"),
+                ("BIT(12)", "261", "1", "HEX({c})"), ("VARCHAR(20) CHARACTER SET utf8mb4", "CONVERT(X'65CC81' USING utf8mb4)", "x", "HEX({c})"),
+                ("DATETIME(6)", "'2024-03-10 23:30:00.123457'", "2024-03-01", "CAST({c} AS CHAR)"),
+                ("TIME(6)", "'-12:30:00.000001'", "11:00", "CAST({c} AS CHAR)"),
+            ])
+        }
     }
 
     @Test(arguments: TestServer.mysqlFamily)
@@ -1219,6 +1273,20 @@ struct GridSaveSQLServerTests {
     }
 
     @Test(arguments: TestServer.sqlServerFamily)
+    func everyValueComesBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.everyValueComesBack([
+                ("MONEY", "1.2345", "2", "CONVERT(DECIMAL(19, 4), {c})"), ("SMALLMONEY", "-1.2399", "3", "CONVERT(DECIMAL(19, 4), {c})"),
+                ("DECIMAL(38,20)", "-123456789012345678.12345678901234567890", "2", "CONVERT(VARCHAR(50), {c})"),
+                ("REAL", "0.1", "5", "{c}"), ("FLOAT", "0.1", "5", "{c}"), ("BIT", "1", "0", "{c}"),
+                ("DATETIME", "'2024-03-04T05:06:07.997'", "2024-03-01T00:00:00", "CONVERT(VARCHAR(40), {c}, 126)"),
+                ("DATETIMEOFFSET(7)", "'2024-03-04T00:06:07.1234567-05:30'", "2024-03-01", "CONVERT(VARCHAR(40), {c}, 126)"),
+                ("NVARCHAR(20)", "N'e' + NCHAR(769)", "x", "CONVERT(VARBINARY(40), {c})"),
+            ])
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
     func whatADeleteTookWithItIsNamed(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) {
             try await $0.whatADeleteTookWithItIsNamed(trigger: ["CREATE TRIGGER {t}_gone ON {t} AFTER DELETE AS SET NOCOUNT ON"])
@@ -1352,7 +1420,7 @@ struct GridSaveSQLServerTests {
             .init("INT", "5", "6"), .init("BIGINT", "9007199254740993", "1"), .init("BIT", "1", "0"),
             .init("DECIMAL(10,2)", "1.5", "1.2"), .init("NUMERIC(38,20)", "-123456789012345678.12345678901234567890", "2"),
             .init("NUMERIC(10,4)", "0.0001", "2"),
-            .init("MONEY", "1.2345", "2", compared: false), .init("FLOAT", "0.1", "0.2", compared: false),
+            .init("MONEY", "1.2345", "2"), .init("SMALLMONEY", "-1.2399", "2"), .init("FLOAT", "0.1", "0.2", compared: false),
             .init("REAL", "0.1", "0.2", compared: false),
             .init("VARCHAR(20)", "'Abc'", "x"), .init("VARCHAR(20)", "'a  '", "x"), .init("VARCHAR(20)", "''", "x"),
             .init("VARCHAR(20)", "'é'", "x"), .init("NVARCHAR(20)", "N'Ấn'", "x"), .init("NVARCHAR(20)", "N''", "x"),

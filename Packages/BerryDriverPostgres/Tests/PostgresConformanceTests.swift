@@ -52,10 +52,12 @@ struct PostgresConformanceTests {
         await connection.close()
     }
 
-    /// A `numeric` that `Decimal` cannot hold reads as the server prints it.
-    @Test func numericBeyondDecimalIsExact() async throws {
+    /// A `numeric` reads as the server prints it: with the zeros at its end,
+    /// and where `Decimal` cannot hold it.
+    @Test func numericReadsAsTheServerPrintsIt() async throws {
         let connection = try await harness.makeConnection()
         for value in [
+            "1.50", "0", "0.00", "-100", "10000.0000", "0.000012", "-7.0001", "99999999.9", "1234567890123456789012345678901234.50",
             "'NaN'", "'Infinity'", "'-Infinity'", "1e1000", "-1e-1000", "1e131071", "12345678901234567890123456789012345678901.50",
             "-0.0001234567890123456789012345678901234567890123", "1e200 + 0.5",
         ] {

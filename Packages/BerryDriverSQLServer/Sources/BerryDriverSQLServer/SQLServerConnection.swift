@@ -468,7 +468,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// numeric types decode directly from their known TDS wire layout;
     /// everything else (money, numeric/decimal) goes through `dbconvert()`
     /// to SYBCHAR — FreeTDS's own, already-correct conversion logic, instead
-    /// of hand-rolling TDS's binary decimal encodings here.
+    /// of hand-rolling TDS's binary decimal encodings here. It writes all four
+    /// decimals of `money` since release 1.1 (`NEWS.md` of FreeTDS 1.6.6).
     static func berryValue(_ dbproc: OpaquePointer, column: Int32) -> BerryValue {
         guard let data = dbdata(dbproc, column) else { return .null }
         let len = dbdatlen(dbproc, column)
@@ -506,7 +507,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         case SYBBINARY, SYBVARBINARY, SYBIMAGE:
             return .bytes(Data(bytes: data, count: Int(len)))
         case SYBMONEY, SYBMONEY4, SYBMONEYN, SYBNUMERIC, SYBDECIMAL:
-            return .decimal(convertToString(data, len: len, srcType: type) ?? "")
+            if let text = convertToString(data, len: len, srcType: type) { return .decimal(text) }
+            return .unknown(raw: Data(bytes: data, count: Int(len)), typeName: typeName(type))
         case SYBDATETIME:
             return .timestamp(Self.decodeDateTime(data), hasTimezone: false)
         case SYBDATETIME4:
@@ -525,7 +527,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// `dbconvert` — the safe way to render types (money, numeric/decimal,
     /// datetime) whose on-wire binary layout this driver doesn't decode by
     /// hand.
-    private static func convertToString(_ data: UnsafeMutablePointer<UInt8>, len: DBINT, srcType: Int32) -> String? {
+    static func convertToString(_ data: UnsafeMutablePointer<UInt8>, len: DBINT, srcType: Int32) -> String? {
         var buffer = [UInt8](repeating: 0, count: 64)
         let written = buffer.withUnsafeMutableBufferPointer { dest -> DBINT in
             dbconvert(nil, srcType, data, len, Int32(SYBCHAR), dest.baseAddress, DBINT(dest.count))

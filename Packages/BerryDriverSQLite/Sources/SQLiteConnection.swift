@@ -268,7 +268,11 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
             case SQLITE_FLOAT:
                 row.append(.double(sqlite3_column_double(stmt, col)))
             case SQLITE_TEXT:
-                row.append(.text(String(cString: sqlite3_column_text(stmt, col))))
+                // In this order. The text can hold a NUL
+                // (https://www.sqlite.org/c3ref/column_blob.html).
+                let start = sqlite3_column_text(stmt, col)
+                let bytes = UnsafeBufferPointer(start: start, count: Int(sqlite3_column_bytes(stmt, col)))
+                row.append(.text(String(decoding: bytes, as: UTF8.self)))
             case SQLITE_BLOB:
                 let count = Int(sqlite3_column_bytes(stmt, col))
                 let data = sqlite3_column_blob(stmt, col).map { Data(bytes: $0, count: count) } ?? Data()

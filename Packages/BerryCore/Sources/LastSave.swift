@@ -46,6 +46,8 @@ public struct LastSave: Sendable {
         case effectsUnknown
         /// No statement can write the earlier values of these columns.
         case unwritable([String])
+        /// The saved values of these columns can read the same as others.
+        case indistinct([String])
         /// The save touched more than is kept.
         case tooLarge
         /// The row could not be read while it was saved.
@@ -180,7 +182,7 @@ public actor SaveRecorder: SaveObserver {
             case .delete(let key):
                 // Another client had deleted it.
                 if let before, before[index] == nil { continue }
-                rows.append(deleted(index, key, dialect: session.dialect))
+                rows.append(deleted(index, key, on: session))
             }
         }
         guard !rows.isEmpty else { return nil }
@@ -215,7 +217,8 @@ public actor SaveRecorder: SaveObserver {
         }
         if let after = after?[index] { row = LastSave.Row(kind: .changed, key: changes.key(of: after) ?? newKey, cells: row.cells) }
         let names = facts?.keysChanged(by: cells.map(\.column)) ?? []
-        row.obstacle = names.isEmpty ? unwritable(row.cells, session.dialect) : .changedOtherTables(names)
+        let inexact = unwritable(row.cells, on: session) ?? indistinct(row.cells, on: session)
+        row.obstacle = names.isEmpty ? inexact : .changedOtherTables(names)
         return row
     }
 
@@ -225,7 +228,7 @@ public actor SaveRecorder: SaveObserver {
         guard session.supportsTransactions else {
             let cells = values.map { LastSave.Cell(column: $0.key, earlier: nil, saved: $0.value) }
             let key = SavedRowReader.key(ofInserted: values, in: changes, driver: session.config.driver)
-            return LastSave.Row(kind: .added, key: key, cells: cells, obstacle: key == nil ? .keyUnknown : nil)
+            return LastSave.Row(kind: .added, key: key, cells: cells, obstacle: key == nil ? .keyUnknown : indistinct(cells, on: session))
         }
         guard let key = keys[index] else { return LastSave.Row(kind: .added, key: nil, cells: [], obstacle: .keyUnknown) }
         guard let row = after?[index] else { return LastSave.Row(kind: .added, key: key, cells: [], obstacle: .notRead) }
@@ -235,10 +238,10 @@ public actor SaveRecorder: SaveObserver {
             return LastSave.Row(kind: .added, key: nil, cells: [], obstacle: .keyUnknown)
         }
         let cells = zip(row.columns, row.values).map { LastSave.Cell(column: $0, earlier: nil, saved: $1) }
-        return LastSave.Row(kind: .added, key: changes.key(of: row) ?? key, cells: cells)
+        return LastSave.Row(kind: .added, key: changes.key(of: row) ?? key, cells: cells, obstacle: indistinct(cells, on: session))
     }
 
-    private func deleted(_ index: Int, _ key: ChangeSet.RowKey, dialect: any SQLDialect) -> LastSave.Row {
+    private func deleted(_ index: Int, _ key: ChangeSet.RowKey, on session: Session) -> LastSave.Row {
         var row = LastSave.Row(kind: .deleted, key: key, cells: [])
         guard let earlier = before?[index] else {
             row.obstacle = .notRead
@@ -255,26 +258,37 @@ public actor SaveRecorder: SaveObserver {
         } else if let names = followers[index] {
             row.obstacle = .changedOtherTables(names)
         } else {
-            row.obstacle = unwritable(row.cells.filter { !facts.rules.generatedColumns.contains($0.column) }, dialect)
+            row.obstacle = unwritable(row.cells.filter { !facts.rules.generatedColumns.contains($0.column) }, on: session)
         }
         return row
     }
 
-    private func unwritable(_ cells: [LastSave.Cell], _ dialect: any SQLDialect) -> LastSave.Obstacle? {
-        let columns = cells.filter { !dialect.canPutBack($0) }.map(\.column)
+    private func unwritable(_ cells: [LastSave.Cell], on session: Session) -> LastSave.Obstacle? {
+        let columns = cells.filter { cell in cell.earlier.map(session.canPutBack) != true }.map(\.column)
         return columns.isEmpty ? nil : .unwritable(columns)
+    }
+
+    private func indistinct(_ cells: [LastSave.Cell], on session: Session) -> LastSave.Obstacle? {
+        let columns = cells.filter { cell in cell.saved.map(session.canCompare) != true }.map(\.column)
+        return columns.isEmpty ? nil : .indistinct(columns)
     }
 }
 
-extension SQLDialect {
+extension Session {
+    /// Only PostgreSQL reads the literals of the infinities and of NaN as
+    /// numbers.
+    fileprivate func canPutBack(_ value: BerryValue) -> Bool {
+        if case .double(let number) = value, !number.isFinite, config.driver != .postgres { return false }
+        return ReadValueExactness.canBeWrittenBack(value) && canCompare(value)
+    }
+
     /// Without a transaction the statement itself has to compare the row with
     /// what was saved, so that value has to be written too. A dialect that
     /// compares with a value also stores it as it was read, which DynamoDB's
     /// does not with a list or a map.
-    fileprivate func canPutBack(_ cell: LastSave.Cell) -> Bool {
-        guard let earlier = cell.earlier, ReadValueExactness.canBeWrittenBack(earlier) else { return false }
-        guard transactions.support != .sql else { return true }
-        return [earlier, cell.saved].compactMap(\.self).allSatisfy { nullSafeEquals(cell.column, $0, catalogType: nil) != nil }
+    fileprivate func canCompare(_ value: BerryValue) -> Bool {
+        guard supportsTransactions else { return dialect.nullSafeEquals("c", value, catalogType: nil) != nil }
+        return ReadValueExactness.isReadExactly(value)
     }
 }
 

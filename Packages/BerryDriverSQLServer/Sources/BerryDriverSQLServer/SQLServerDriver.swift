@@ -166,10 +166,11 @@ public struct SQLServerDialect: SQLDialect {
 
     /// Only for types the server compares by the very value the driver read.
     /// Left out: `text`, `ntext` and `xml`, which `=` does not take, `float`
-    /// and `real`, `money`, whose text DB-Library rounds, and the types the
-    /// driver hands on undecoded, such as `sql_variant`. Two values of
-    /// `datetimeoffset` are equal when they are the same moment, so the
-    /// offset is compared as well
+    /// and `real`, and the types the driver hands on undecoded, such as
+    /// `sql_variant`. `money` beside a `decimal` literal is compared as one
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-type-precedence-transact-sql).
+    /// Two values of `datetimeoffset` are equal when they are the same
+    /// moment, so the offset is compared as well
     /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetimeoffset-transact-sql).
     /// Text is compared by code point whatever the
     /// column's collation is, as in `literal(_:catalogType:)`, so that a
@@ -190,7 +191,7 @@ public struct SQLServerDialect: SQLDialect {
         let isComparable = switch value {
         case .int: ["tinyint", "smallint", "int", "bigint"].contains(type)
         case .bool: type == "bit"
-        case .decimal: ["decimal", "numeric"].contains(type)
+        case .decimal: ["decimal", "numeric", "money", "smallmoney"].contains(type)
         case .timestamp(let date, _): ["datetime", "smalldatetime"].contains(type) && ReadValueExactness.isExact(date)
         case .date: type == "date"
         case .uuid: type == "uniqueidentifier"

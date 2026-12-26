@@ -24,6 +24,7 @@ struct SQLiteDialectTests {
 
     @Test func stringLiteralDoublesQuotesOnly() {
         #expect(dialect.stringLiteral(#"C:\new\it's"#) == #"'C:\new\it''s'"#)
+        #expect(dialect.stringLiteral("a\0it's") == "('a'||char(0)||'it''s')")
         #expect(dialect.plainQuotedString(#"a\'b"#) == #"'a\''b'"#)
         #expect(dialect.literal(.text(#"x\"#)) == #"'x\'"#)
     }

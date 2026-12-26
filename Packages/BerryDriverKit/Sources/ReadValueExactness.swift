@@ -28,12 +28,23 @@ public enum ReadValueExactness {
         return farthest < 4_294_967_296 && seconds == seconds.rounded()
     }
 
-    /// Whether a literal of the value stores it again as it was read.
-    public static func canBeWrittenBack(_ value: BerryValue) -> Bool {
+    /// Whether two values that read the same are the same in the database.
+    public static func isReadExactly(_ value: BerryValue) -> Bool {
         switch value {
-        case .unknown: false
         case .timestamp(let date, _): isExact(date)
-        case .text(let text), .json(let text): !text.unicodeScalars.contains { $0 == "\u{FFFD}" || $0 == "\0" }
+        case .text(let text), .json(let text): !text.unicodeScalars.contains("\u{FFFD}")
+        default: true
+        }
+    }
+
+    /// Whether a literal of the value stores it again as it was read. That of
+    /// -0 is read as 0.
+    public static func canBeWrittenBack(_ value: BerryValue) -> Bool {
+        guard isReadExactly(value) else { return false }
+        return switch value {
+        case .unknown: false
+        case .double(let number): number != 0 || number.sign == .plus
+        case .text(let text), .json(let text): !text.utf8.contains(0)
         default: true
         }
     }

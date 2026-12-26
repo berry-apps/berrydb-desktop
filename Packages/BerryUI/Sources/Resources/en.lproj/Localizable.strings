@@ -2974,6 +2974,7 @@
 "Rows refer to it in: %@." = "Rows refer to it in: %@.";
 "The row it referred to is gone from: %@." = "The row it referred to is gone from: %@.";
 "The earlier values of these columns cannot be written back exactly: %@." = "The earlier values of these columns cannot be written back exactly: %@.";
+"A later change of these columns could not be told from what was saved: %@." = "A later change of these columns could not be told from what was saved: %@.";
 "The save was too large to keep its earlier values." = "The save was too large to keep its earlier values.";
 "The server made its key and did not say which." = "The server made its key and did not say which.";
 "It could not be found out whether rows of other tables changed with it." = "It could not be found out whether rows of other tables changed with it.";

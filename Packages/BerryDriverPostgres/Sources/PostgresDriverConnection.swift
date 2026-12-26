@@ -728,7 +728,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             case .float8:
                 return .double(try cell.decode(Double.self))
             case .numeric:
-                return try numericValue(from: cell)
+                return numericValue(from: cell)
             case .text, .varchar, .bpchar, .name:
                 return .text(try cell.decode(String.self))
             case .bytea:
@@ -772,28 +772,28 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         return String(digits.prefix(count))
     }
 
-    /// A `numeric`, exact. `Decimal` keeps 38 digits and exponents down to
-    /// -128 (https://developer.apple.com/documentation/foundation/decimal).
-    /// Beyond that PostgresNIO 1.33.0 rounds or, for `1e1000`, ends the
-    /// process (https://github.com/vapor/postgres-nio/pull/729), and it reads
-    /// `NaN` and the infinities as 0. Such a value is written out here. A
-    /// release with that pull request throws for `1e1000`, which cannot show
-    /// the value either, so this stays as long as `Decimal` is what the
-    /// library decodes to.
-    private static func numericValue(from cell: PostgresCell) throws -> BerryValue {
-        if cell.format == .binary, let bytes = cell.bytes, let text = numericBeyondDecimal(bytes) {
-            return .decimal(text)
-        }
-        return .decimal(String(describing: try cell.decode(Decimal.self)))
+    /// A `numeric` as the server prints it, `1.50` with its last zero.
+    /// PostgresNIO decodes one to a `Decimal`, which drops that zero and keeps
+    /// 38 digits and exponents down to -128
+    /// (https://developer.apple.com/documentation/foundation/decimal). Beyond
+    /// that version 1.33.0 rounds or, for `1e1000`, ends the process
+    /// (https://github.com/vapor/postgres-nio/pull/729), and it reads `NaN`
+    /// and the infinities as 0. A release with that pull request throws for
+    /// `1e1000`, which cannot show the value either, so this stays as long as
+    /// `Decimal` is what the library decodes to.
+    private static func numericValue(from cell: PostgresCell) -> BerryValue {
+        guard let bytes = cell.bytes else { return .null }
+        let text = cell.format == .binary
+            ? numericText(bytes) : bytes.getString(at: bytes.readerIndex, length: bytes.readableBytes)
+        return text.map(BerryValue.decimal) ?? unknownValue(from: cell)
     }
 
-    /// The text of a `numeric` as the server prints it, or nil for one that
-    /// `Decimal` holds exactly. The wire has the number of digit groups, the
-    /// position of the first one, the sign and the digits after the point,
-    /// each in 16 bits, then the groups of four decimal digits (`numeric_send`
-    /// and `NUMERIC_NAN`, `NUMERIC_PINF`, `NUMERIC_NINF` in PostgreSQL's
+    /// The wire has the number of digit groups, the position of the first
+    /// one, the sign and the digits after the point, each in 16 bits, then
+    /// the groups of four decimal digits (`numeric_send` and `NUMERIC_NAN`,
+    /// `NUMERIC_PINF`, `NUMERIC_NINF` in PostgreSQL's
     /// `src/backend/utils/adt/numeric.c`).
-    private static func numericBeyondDecimal(_ bytes: ByteBuffer) -> String? {
+    private static func numericText(_ bytes: ByteBuffer) -> String? {
         var bytes = bytes
         guard let count = bytes.readInteger(as: UInt16.self), let first = bytes.readInteger(as: Int16.self),
               let sign = bytes.readInteger(as: UInt16.self), let scale = bytes.readInteger(as: UInt16.self)
@@ -804,9 +804,6 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         case 0xF000: return "-Infinity"
         default: break
         }
-        // Nine groups are at most 36 digits, and 20 groups from the point at
-        // most 116 places, both within `Decimal`.
-        if count <= 9, (-20...20).contains(first) { return nil }
         let groups = (0..<Int(count)).map { _ in bytes.readInteger(as: UInt16.self) ?? 0 }
         func digits(at position: Int) -> String {
             let group = groups.indices.contains(position) ? String(groups[position]) : ""

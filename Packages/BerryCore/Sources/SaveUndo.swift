@@ -89,7 +89,7 @@ extension LastSave {
     private func stage(_ row: Row, at key: ChangeSet.RowKey, in changes: inout ChangeSet) -> Bool {
         switch row.kind {
         case .changed:
-            let cells = row.cells.filter { $0.earlier != $0.saved }
+            let cells = row.cells.filter { $0.earlier?.isIdentical(to: $0.saved) == false }
             for cell in cells {
                 changes.stageUpdate(pk: key, column: cell.column, value: cell.earlier ?? .null, original: cell.saved)
             }
@@ -111,8 +111,20 @@ extension LastSave.Row {
     fileprivate func changes(in current: SavedRowReader.Row) -> [LastSave.CurrentCell] {
         cells.compactMap { cell in
             let now = current.value(of: cell.column)
-            guard let saved = cell.saved, now != saved else { return nil }
+            guard let saved = cell.saved, !saved.isIdentical(to: now) else { return nil }
             return LastSave.CurrentCell(column: cell.column, earlier: cell.earlier, saved: saved, current: now)
+        }
+    }
+}
+
+extension BerryValue {
+    /// Stricter than `==`, which takes two spellings of one character and the
+    /// two zeros as equal, and a NaN as unlike itself.
+    func isIdentical(to other: BerryValue?) -> Bool {
+        switch (self, other) {
+        case (.double(let one), .double(let two)?): one.bitPattern == two.bitPattern
+        case (.text(let one), .text(let two)?), (.json(let one), .json(let two)?): one.utf8.elementsEqual(two.utf8)
+        default: self == other
         }
     }
 }
@@ -180,7 +192,7 @@ private struct UndoCheck: SaveObserver {
         for (index, row) in rows.enumerated() {
             let wrong = row.cells.filter { cell in
                 if changes.insertRules.generatedColumns.contains(cell.column) { return false }
-                return read[index]?.value(of: cell.column) != cell.earlier
+                return cell.earlier?.isIdentical(to: read[index]?.value(of: cell.column)) != true
             }
             guard wrong.isEmpty else {
                 let reason = RowConflictError.Reason.notRestored(columns: wrong.map(\.column))

@@ -56,6 +56,8 @@ extension LastSave.Row {
             String(localized: "The row it referred to is gone from: \(names.joined(separator: ", ")).", bundle: bundle)
         case .unwritable(let columns):
             String(localized: "The earlier values of these columns cannot be written back exactly: \(columns.joined(separator: ", ")).", bundle: bundle)
+        case .indistinct(let columns):
+            String(localized: "A later change of these columns could not be told from what was saved: \(columns.joined(separator: ", ")).", bundle: bundle)
         case .tooLarge:
             String(localized: "The save was too large to keep its earlier values.", bundle: bundle)
         case .keyUnknown:

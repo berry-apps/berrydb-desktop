@@ -2974,6 +2974,7 @@
 "Rows refer to it in: %@." = "Có hàng tham chiếu đến hàng này trong: %@.";
 "The row it referred to is gone from: %@." = "Hàng mà nó tham chiếu không còn trong: %@.";
 "The earlier values of these columns cannot be written back exactly: %@." = "Không thể ghi lại chính xác giá trị trước đó của các cột này: %@.";
+"A later change of these columns could not be told from what was saved: %@." = "Không thể phân biệt thay đổi về sau ở các cột này với giá trị đã lưu: %@.";
 "The save was too large to keep its earlier values." = "Lần lưu quá lớn nên không giữ được các giá trị trước đó.";
 "The server made its key and did not say which." = "Máy chủ tự tạo khoá của hàng và không cho biết khoá nào.";
 "It could not be found out whether rows of other tables changed with it." = "Không xác định được các hàng của bảng khác có thay đổi theo hay không.";
