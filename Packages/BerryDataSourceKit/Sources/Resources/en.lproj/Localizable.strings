@@ -29,6 +29,7 @@
 "No index can have the name %@. Nothing was sent." = "No index can have the name %@. Nothing was sent.";
 "A document with the id %@ cannot be written: a proxy on the way could read the id as the path of something else, even of the whole index. Nothing was sent." = "A document with the id %@ cannot be written: a proxy on the way could read the id as the path of something else, even of the whole index. Nothing was sent.";
 "The points of this collection have no vectors, so there is nothing to compare. Nothing was sent." = "The points of this collection have no vectors, so there is nothing to compare. Nothing was sent.";
+"The server did not say which vectors this collection has, so the search could not be checked. Nothing was sent." = "The server did not say which vectors this collection has, so the search could not be checked. Nothing was sent.";
 "The vectors of this collection have names. Choose the one to search by, in JSON with \"using\": %@. Nothing was sent." = "The vectors of this collection have names. Choose the one to search by, in JSON with \"using\": %@. Nothing was sent.";
 "This collection has no vector named %@: its only vector has no name. Leave out \"using\". Nothing was sent." = "This collection has no vector named %@: its only vector has no name. Leave out \"using\". Nothing was sent.";
 "This collection has no vector named %@. It has: %@. Nothing was sent." = "This collection has no vector named %@. It has: %@. Nothing was sent.";

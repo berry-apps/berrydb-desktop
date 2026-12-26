@@ -14,6 +14,8 @@ public enum QueryRefusal: Sendable, Equatable {
     /// the path.
     case idReadsAsPath(String)
     case collectionHasNoVectors
+    /// The server's description of the collection has no part for vectors.
+    case collectionNotDescribed
     /// The vectors of the collection have names, and the query gives none.
     case vectorNotChosen([String])
     /// `known` is empty when the one vector of the collection has no name.
@@ -62,6 +64,11 @@ public enum QueryRefusal: Sendable, Equatable {
         case .collectionHasNoVectors:
             return String(
                 localized: "The points of this collection have no vectors, so there is nothing to compare. Nothing was sent.",
+                bundle: dataSourceKitModuleBundle
+            )
+        case .collectionNotDescribed:
+            return String(
+                localized: "The server did not say which vectors this collection has, so the search could not be checked. Nothing was sent.",
                 bundle: dataSourceKitModuleBundle
             )
         case .vectorNotChosen(let names):

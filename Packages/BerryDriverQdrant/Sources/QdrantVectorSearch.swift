@@ -57,7 +57,10 @@ extension QdrantHTTPClient {
         let req = try request(method: "GET", path: "collections/\(collection)")
         let result = try await send(req, .reads)["result"] as? [String: Any]
         let config = result?["config"] as? [String: Any]
-        return QdrantWire.vectorFields(fromParams: config?["params"] as? [String: Any] ?? [:])
+        guard let params = config?["params"] as? [String: Any] else {
+            throw DataSourceError.refused(.collectionNotDescribed)
+        }
+        return QdrantWire.vectorFields(fromParams: params)
     }
 
     /// https://api.qdrant.tech/api-reference/points/get-points

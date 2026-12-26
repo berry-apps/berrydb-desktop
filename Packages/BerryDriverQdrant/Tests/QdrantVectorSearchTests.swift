@@ -207,6 +207,18 @@ struct QdrantVectorSearchTests {
         #expect(try await Server(params: #"{"vectors": {}}"#).connection.vectorFields(of: "docs").isEmpty)
     }
 
+    /// Not the same as a collection without vectors, which is empty here.
+    @Test func aCollectionWithoutADescriptionIsNamed() async throws {
+        let server = try Server(params: "null")
+        do {
+            try await server.search([1, 2])
+            Issue.record("the search ran")
+        } catch DataSourceError.queryFailed(let message) {
+            #expect(message == QueryRefusal.collectionNotDescribed.message)
+        }
+        #expect(server.paths == ["/collections/docs"])
+    }
+
     @Test func aScrollLoadsTheVectorsOnlyWhenAsked() async throws {
         let points = #"[{"id": 1, "vector": {"title": [0.5, 1], "pages": [[1, 2], [3, 4]], "words": {"indices": [7], "values": [2]}}}]"#
         let server = try Server(params: Self.named, points: points)
