@@ -1839,6 +1839,7 @@
 "A scroll reads the documents in the order they are stored and does not take %@. Remove \"op\": \"scroll\" to search with it. Nothing was sent." = "Lệnh scroll đọc tài liệu theo thứ tự lưu trữ và không nhận %@. Xoá \"op\": \"scroll\" để tìm kiếm với phần này. Chưa gửi gì đi.";
 "BerryDB does not support this part of a search: %@. Remove it to run the search. Nothing was sent." = "BerryDB không hỗ trợ phần này của lệnh tìm kiếm: %@. Xoá phần này để chạy tìm kiếm. Chưa gửi gì đi.";
 "Write \"sort\" as a list, such as [{\"a\": \"asc\"}, {\"b\": \"desc\"}], so that the order of its fields is kept. Nothing was sent." = "Viết \"sort\" dưới dạng danh sách, ví dụ [{\"a\": \"asc\"}, {\"b\": \"desc\"}], để giữ thứ tự các trường. Chưa gửi gì đi.";
+"\"%@\" has to be a whole number. Nothing was sent." = "\"%@\" phải là một số nguyên. Chưa gửi gì đi.";
 "Documents" = "Tài liệu";
 "Aggregations" = "Kết quả tổng hợp";
 "Copy Aggregations" = "Sao chép kết quả tổng hợp";

@@ -7,6 +7,7 @@ public enum QueryRefusal: Sendable, Equatable {
     case tooOldForESQL(version: String)
     /// The version has it, or is not known.
     case esqlNotOffered
+    case indexHasSlash(String)
 
     public var message: String {
         switch self {
@@ -24,6 +25,11 @@ public enum QueryRefusal: Sendable, Equatable {
         case .esqlNotOffered:
             return String(
                 localized: "This server does not offer ES|QL. An administrator can have switched it off (xpack.esql.enabled). Write the search as JSON instead.",
+                bundle: dataSourceKitModuleBundle
+            )
+        case .indexHasSlash(let index):
+            return String(
+                localized: "The name of an index cannot have a slash: \(index). Nothing was sent.",
                 bundle: dataSourceKitModuleBundle
             )
         }

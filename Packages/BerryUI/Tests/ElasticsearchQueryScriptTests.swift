@@ -59,6 +59,21 @@ struct ElasticsearchQueryScriptTests {
         #expect(refusal(#"{"index":"i","sort":{"a":"asc"}}"#) == nil)
     }
 
+    /// The size of the driver in its place would be a part left out.
+    @Test func aSizeIsAWholeNumber() throws {
+        func size(_ text: String) throws -> Int? {
+            guard case let .search(_, _, _, size, _) = try ElasticsearchQueryScript.parse(text) else { return nil }
+            return size
+        }
+        #expect(try size(#"{"index":"i","size":"20"}"#) == 20)
+        #expect(try size(#"{"index":"i","size":null}"#) == nil)
+        for wrong in ["1.5", "\"many\"", "[1]"] {
+            #expect(throws: ElasticsearchQueryError.needsWholeNumber("size")) {
+                try ElasticsearchQueryScript.parse(#"{"index":"i","size":\#(wrong)}"#)
+            }
+        }
+    }
+
     /// Read as "every document", this would empty the index.
     @Test func refusesAQueryThatIsNoObject() {
         #expect(throws: ElasticsearchQueryError.queryNotObject) {

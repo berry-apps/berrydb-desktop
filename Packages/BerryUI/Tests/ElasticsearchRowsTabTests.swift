@@ -20,10 +20,13 @@ private actor SearchConnection: RowQueryConnection {
         private let lock = NSLock()
         private var texts: [String] = []
         private var ends = 0
+        private var reads = 0
         var queries: [String] { lock.withLock { texts } }
         var ended: Int { lock.withLock { ends } }
+        var searches: Int { lock.withLock { reads } }
         func add(_ text: String) { lock.withLock { texts.append(text) } }
         func end() { lock.withLock { ends += 1 } }
+        func search() { lock.withLock { reads += 1 } }
     }
 
     nonisolated let id = UUID()
@@ -32,6 +35,7 @@ private actor SearchConnection: RowQueryConnection {
     nonisolated var queries: [String] { log.queries }
     /// How many streams ended, also those the reader left.
     nonisolated var ended: Int { log.ended }
+    nonisolated var searches: Int { log.searches }
 
     init(holds: Bool = false) { self.holds = holds }
 
@@ -50,7 +54,8 @@ private actor SearchConnection: RowQueryConnection {
     func listCollections() async throws -> [CollectionRef] { [CollectionRef(name: "logs")] }
     func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {}
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        AsyncThrowingStream {
+        log.search()
+        return AsyncThrowingStream {
             $0.yield(.items([.object([("_id", .string("1"))])]))
             $0.yield(.complete(DataSourceStats(itemsReturned: 1, duration: .zero)))
             $0.finish()
@@ -122,6 +127,17 @@ struct ElasticsearchRowsTabTests {
         #expect(!tab.ranESQL)
         #expect(tab.buffer.items.count == 1)
         #expect(connection.queries == [read])
+        #expect(connection.searches == 1)
+    }
+
+    @Test func aSearchWithAnUnknownPartIsNotSent() {
+        let connection = SearchConnection()
+        let tab = ElasticsearchQueryTabState(title: "test", rawJSON: #"{"index": "logs", "suggest": {}}"#)
+        let session = GateTestSessions.dataSource(connection, kind: .search)
+        tab.run(session: session, applyWrites: { _ in DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled) })
+        #expect(!tab.isRunning)
+        #expect(tab.failure?.message.contains("\"suggest\"") == true)
+        #expect(connection.searches == 0)
     }
 
     @Test func aReadIsNeverAskedAbout() async throws {

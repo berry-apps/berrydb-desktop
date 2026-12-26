@@ -75,6 +75,29 @@ struct ElasticsearchSearchBodyTests {
         #expect(document["_source"]?["m"] == .string("disk full"))
     }
 
+    /// `POST /logs/_doc/_search` would save a document.
+    @Test func aSearchIsNeverAnotherRequest() async throws {
+        let server = try LoopbackHTTPStub { _ in .answer(#"{"id":"1","hits":{"hits":[]}}"#) }
+        defer { server.stop() }
+        let connection = try ElasticsearchConnection(config: ConnectionConfig(
+            driver: .elasticsearch, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
+        ))
+        for index in ["logs/_doc", "logs/_create", "a/b"] {
+            let reads: [DataSourceQuery] = [
+                .esSearch(index: index, query: .null, from: 0, size: 10), .esScroll(index: index, query: .null, pageToken: nil),
+            ]
+            for read in reads {
+                do {
+                    try await within { for try await _ in connection.query(read) {} }
+                    Issue.record("\(index) was searched")
+                } catch DataSourceError.queryFailed(let message) {
+                    #expect(message == QueryRefusal.indexHasSlash(index).message)
+                }
+            }
+        }
+        #expect(server.requests.isEmpty)
+    }
+
     @Test(arguments: [
         (#"{"a":{"b":1},"b":[2, 3] }"#, "[2, 3] "),
         (#"{"a":"b","b":"x,}"}"#, #""x,}""#),

@@ -25,3 +25,4 @@
 "This server is %@, which has no ES|QL. Write the search as JSON instead." = "Máy chủ này là %@ và không có ES|QL. Hãy viết lệnh tìm kiếm dưới dạng JSON.";
 "ES|QL needs Elasticsearch 8.11 or later, and this server has %@. Write the search as JSON instead." = "ES|QL cần Elasticsearch 8.11 trở lên, còn máy chủ này dùng %@. Hãy viết lệnh tìm kiếm dưới dạng JSON.";
 "This server does not offer ES|QL. An administrator can have switched it off (xpack.esql.enabled). Write the search as JSON instead." = "Máy chủ này không cung cấp ES|QL. Quản trị viên có thể đã tắt tính năng này (xpack.esql.enabled). Hãy viết lệnh tìm kiếm dưới dạng JSON.";
+"The name of an index cannot have a slash: %@. Nothing was sent." = "Tên index không được có dấu gạch chéo: %@. Chưa gửi gì đi.";

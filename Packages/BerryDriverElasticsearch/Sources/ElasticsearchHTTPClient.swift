@@ -227,16 +227,27 @@ struct ElasticsearchHTTPClient: Sendable {
         subscript(position: Int) -> [String: Any] { hits[position] }
     }
 
+    /// The name of an index in the path of a read. A slash in it would make
+    /// that another request: a search of `logs/_doc` is
+    /// `POST /logs/_doc/_search`, which saves a document with the id `_search`
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-index),
+    /// and a read is never asked about.
+    private static func onePart(_ index: String) throws -> String {
+        guard !index.contains("/") else { throw DataSourceError.refused(.indexHasSlash(index)) }
+        return index
+    }
+
     /// `parts` holds the keys of the body other than `query`, `from` and
     /// `size`.
     func search(
         index: String, query: BerryDocument, from: Int, size: Int, parts: BerryDocument = .null
     ) async throws -> ElasticsearchSearchResults {
+        let name = try Self.onePart(index)
         var body = parts.jsonObject as? [String: Any] ?? [:]
         body["query"] = ElasticsearchWire.queryDSLBody(query)
         body["from"] = from
         body["size"] = size
-        let req = try request(method: "POST", path: "\(index)/_search", jsonBody: body)
+        let req = try request(method: "POST", path: "\(name)/_search", jsonBody: body)
         let reply = try await answer(to: req, .reads)
         let json = reply.json
         let hitsWrapper = json["hits"] as? [String: Any]
@@ -341,7 +352,8 @@ struct ElasticsearchHTTPClient: Sendable {
     private static let pitKeepAlive = "1m"
 
     private func openPIT(index: String) async throws -> String {
-        let req = try request(method: "POST", path: "\(index)/_pit", query: [URLQueryItem(name: "keep_alive", value: Self.pitKeepAlive)])
+        let name = try Self.onePart(index)
+        let req = try request(method: "POST", path: "\(name)/_pit", query: [URLQueryItem(name: "keep_alive", value: Self.pitKeepAlive)])
         let json = try await send(req, .reads)
         guard let id = json["id"] as? String else {
             throw DataSourceError.queryFailed("Elasticsearch did not return a point-in-time id")

@@ -87,6 +87,8 @@ public enum ElasticsearchQueryError: Error, Equatable, LocalizedError {
     /// `"sort": {"a": "asc", "b": "desc"}`: which of the two comes first is
     /// lost when the object is read.
     case sortNeedsList
+    /// `from` or `size`.
+    case needsWholeNumber(String)
 
     public var errorDescription: String? {
         switch self {
@@ -106,6 +108,7 @@ public enum ElasticsearchQueryError: Error, Equatable, LocalizedError {
                 : L("BerryDB does not support this part of a search: \(list). Remove it to run the search. Nothing was sent.")
         case .sortNeedsList:
             return L("Write \"sort\" as a list, such as [{\"a\": \"asc\"}, {\"b\": \"desc\"}], so that the order of its fields is kept. Nothing was sent.")
+        case .needsWholeNumber(let name): return L("\"\(name)\" has to be a whole number. Nothing was sent.")
         }
     }
 }
@@ -175,9 +178,10 @@ public enum ElasticsearchQueryScript {
             return .scroll(index: index, query: query ?? .null)
 
         case "search", nil:
-            let from = intValue(dict["from"]) ?? 0
+            let from = try wholeNumber("from", in: dict) ?? 0
+            let size = try wholeNumber("size", in: dict)
             let others = try parts(of: dict, isScroll: false)
-            return .search(index: index, query: query ?? .null, from: from, size: intValue(dict["size"]), parts: others)
+            return .search(index: index, query: query ?? .null, from: from, size: size, parts: others)
 
         default:
             throw ElasticsearchQueryError.invalidOp(op ?? "")
@@ -230,7 +234,11 @@ public enum ElasticsearchQueryScript {
         return object.isEmpty ? nil : BerryDocument(jsonObject: object)
     }
 
-    private static func intValue(_ value: Any?) -> Int? {
-        (value as? NSNumber)?.intValue
+    /// Elasticsearch also takes the number as text.
+    private static func wholeNumber(_ name: String, in dict: [String: Any]) throws -> Int? {
+        guard let value = dict[name], !(value is NSNull) else { return nil }
+        if let number = value as? NSNumber, let whole = Int(exactly: number.doubleValue) { return whole }
+        if let text = value as? String, let whole = Int(text) { return whole }
+        throw ElasticsearchQueryError.needsWholeNumber(name)
     }
 }

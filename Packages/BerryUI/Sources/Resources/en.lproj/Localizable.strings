@@ -1839,6 +1839,7 @@
 "A scroll reads the documents in the order they are stored and does not take %@. Remove \"op\": \"scroll\" to search with it. Nothing was sent." = "A scroll reads the documents in the order they are stored and does not take %@. Remove \"op\": \"scroll\" to search with it. Nothing was sent.";
 "BerryDB does not support this part of a search: %@. Remove it to run the search. Nothing was sent." = "BerryDB does not support this part of a search: %@. Remove it to run the search. Nothing was sent.";
 "Write \"sort\" as a list, such as [{\"a\": \"asc\"}, {\"b\": \"desc\"}], so that the order of its fields is kept. Nothing was sent." = "Write \"sort\" as a list, such as [{\"a\": \"asc\"}, {\"b\": \"desc\"}], so that the order of its fields is kept. Nothing was sent.";
+"\"%@\" has to be a whole number. Nothing was sent." = "\"%@\" has to be a whole number. Nothing was sent.";
 "Documents" = "Documents";
 "Aggregations" = "Aggregations";
 "Copy Aggregations" = "Copy Aggregations";
