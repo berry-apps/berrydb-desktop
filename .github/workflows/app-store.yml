@@ -206,6 +206,7 @@ jobs:
           test -s "$RUNNER_TEMP/BerryDB_Mac_App_Store.provisionprofile"
 
       - name: "Build, sign, package, validate and upload"
+        id: package
         env:
           BERRYDB_APPSTORE_PROFILE: ${{ runner.temp }}/BerryDB_Mac_App_Store.provisionprofile
           BERRYDB_UPLOAD: ${{ steps.version.outputs.upload }}
@@ -219,6 +220,18 @@ jobs:
         # No SU_* variable: the App Store build has no updater and
         # deploy/app-store.sh refuses a Sparkle key.
         run: bash deploy/app-store.sh "$VERSION" "$BUILD"
+
+      - name: "Keep the debug symbols"
+        # As in release.yml. Also after a failed step before: an upload that
+        # altool reports as failed may have reached App Store Connect, and
+        # that build then needs its symbols.
+        if: ${{ !cancelled() && steps.package.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: berrydb-symbols-app-store-${{ steps.version.outputs.version }}-${{ steps.version.outputs.build }}
+          path: dist/BerryDB-${{ steps.version.outputs.version }}-${{ steps.version.outputs.build }}-app-store.dSYM.zip
+          if-no-files-found: error
+          retention-days: ${{ steps.version.outputs.upload == '1' && 90 || 3 }}
 
       - name: "Upload the validated package of a manual run"
         if: steps.version.outputs.upload != '1'
