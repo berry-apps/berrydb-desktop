@@ -55,12 +55,7 @@ struct QueryResultContainerView<HeaderActions: View, Content: View>: View {
             VStack(alignment: .trailing, spacing: 0) {
                 tabLine(showsActions: false, isNarrow: true)
                 if !isCollapsed {
-                    // With no room for the words, a button shows its symbol.
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) { headerActions() }
-                        HStack(spacing: 6) { headerActions() }.labelStyle(.iconOnly)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) { headerActions() }.fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

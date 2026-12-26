@@ -332,6 +332,34 @@ struct GridUndoTests {
         }
     }
 
+    /// The grid is drawn again for many reasons, such as a change in another
+    /// row, and what is being typed goes on.
+    @Test func drawingTheGridDoesNotEndTyping() async throws {
+        try await with { _, grid in
+            try await inWindow(grid) { window, table in
+                let editor = try type("typ", in: table, row: 0, column: 1)
+                grid.stageEdit(row: 0, column: 2, text: "beside")
+                grid.stageEdit(row: 1, column: 1, text: "below")
+                func shown(_ row: Int, _ column: Int) -> String? {
+                    (table.view(atColumn: column, row: row, makeIfNecessary: false) as? NSTextField)?.stringValue
+                }
+                try await untilShown { shown(0, 2) == "beside" && shown(1, 1) == "below" }
+                #expect(window.firstResponder === editor)
+                editor.insertText("ed", replacementRange: editor.selectedRange())
+                window.makeFirstResponder(table)
+                try await untilShown { grid.pendingDisplay[0]?[1] == .text("typed") }
+                // One that was left as it was shows what it got meanwhile.
+                window.makeFirstResponder(table.view(atColumn: 1, row: 2, makeIfNecessary: false))
+                grid.stageEdit(row: 2, column: 1, text: "elsewhere")
+                grid.stageEdit(row: 2, column: 2, text: "beside")
+                try await untilShown { shown(2, 2) == "beside" }
+                #expect(shown(2, 1) == "three")
+                window.makeFirstResponder(table)
+                try await untilShown { shown(2, 1) == "elsewhere" }
+            }
+        }
+    }
+
     /// A rollback elsewhere has the rows read again while nothing is staged,
     /// and the row that was being edited can be another one then. How often the
     /// grid is drawn while they arrive differs, so this is done several times.

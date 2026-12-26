@@ -143,6 +143,9 @@ struct PaneFocusTests {
             let column = try #require(grid.columnIndexes(in: grid.visibleRect).dropFirst().first)
             try desk.click(grid, at: CGPoint(x: grid.rect(ofColumn: column).midX, y: grid.rect(ofRow: 1).midY))
             #expect(grid.lastColumn == column)
+            let header = try #require(grid.headerView)
+            try desk.click(header, at: CGPoint(x: header.headerRect(ofColumn: 0).midX, y: header.bounds.midY))
+            #expect(grid.lastColumn == column)
             #expect(grid.selectedRow == 1)
             #expect(desk.window.firstResponder === grid)
             try await wait("The table's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[0].id }

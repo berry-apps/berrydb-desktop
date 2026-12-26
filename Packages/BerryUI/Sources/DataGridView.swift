@@ -211,10 +211,14 @@ public struct DataGridView: NSViewRepresentable {
                 // Same row count but overlay may have changed — refresh visible rows.
                 let visibleRows = tableView.rows(in: tableView.visibleRect)
                 if visibleRows.location != NSNotFound && visibleRows.length > 0 {
-                    tableView.reloadData(
-                        forRowIndexes: IndexSet(integersIn: visibleRows.lowerBound ..< (visibleRows.lowerBound + visibleRows.length)),
-                        columnIndexes: IndexSet(0..<max(columnCount, 0))
-                    )
+                    var rows = IndexSet(integersIn: visibleRows.lowerBound ..< (visibleRows.lowerBound + visibleRows.length))
+                    // Reloading any cell of a row ends the editing in it, in
+                    // the middle of a word.
+                    if let window = tableView.window, let edited = GridEditStaging.cellInEditing(in: window), edited.isDescendant(of: tableView) {
+                        rows.remove(edited.row)
+                        for column in 0..<columnCount { redrawCell(row: edited.row, column: column) }
+                    }
+                    tableView.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(0..<max(columnCount, 0)))
                 }
             }
             showSort(in: tableView)
@@ -291,12 +295,13 @@ public struct DataGridView: NSViewRepresentable {
         }
 
         @objc func rememberClickedColumn() {
-            guard let table = tableView as? GridTableView, table.clickedColumn >= 0 else { return }
+            // A click on a header has a column and no row.
+            guard let table = tableView as? GridTableView, table.clickedRow >= 0, table.clickedColumn >= 0 else { return }
             table.lastColumn = table.clickedColumn
         }
 
         @objc func openClickedCell() {
-            guard let tableView, tableView.clickedColumn >= 0 else { return }
+            guard let tableView, tableView.clickedRow >= 0, tableView.clickedColumn >= 0 else { return }
             if hasInput(row: tableView.clickedRow, column: tableView.clickedColumn) {
                 openCell(row: tableView.clickedRow, column: tableView.clickedColumn)
             }
@@ -338,7 +343,7 @@ public struct DataGridView: NSViewRepresentable {
             }
             let popover = CellInputPopover(model) { [weak self, weak tableView] end in
                 guard let self, let tableView else { return }
-                reloadCell(row: row, column: column)
+                redrawCell(row: row, column: column)
                 // A click elsewhere has said where the keyboard goes.
                 if end != .left, let window = tableView.window, !(window.firstResponder is NSText) { window.makeFirstResponder(tableView) }
                 goOn(from: row, column, end)
@@ -390,11 +395,17 @@ public struct DataGridView: NSViewRepresentable {
                 cell.maximumNumberOfLines = 1
                 cell.delegate = self
             }
+            cell.isBordered = false
+            cell.drawsBackground = false
+            fill(cell, row: row, column: columnIndex)
+            return cell
+        }
+
+        private func fill(_ cell: EditableCellField, row: Int, column columnIndex: Int) {
+            guard let buffer, let parent, row < buffer.rowCount + parent.appendedRowCount, columnIndex < buffer.columns.count else { return }
             cell.row = row
             cell.columnIndex = columnIndex
             cell.stamp = parent.staging?.stamp(ofRow: row)
-            cell.isBordered = false
-            cell.drawsBackground = false
 
  // Appended (inserted) rows live only in the overlay.
             let isAppended = row >= buffer.rowCount
@@ -425,7 +436,6 @@ public struct DataGridView: NSViewRepresentable {
                 // NULL is clearly distinguished from an empty string.
                 cell.show("NULL", isPlaceholder: true, marks: marks)
             }
-            return cell
         }
 
         // MARK: NSTextFieldDelegate (inline edit → stage)
@@ -448,7 +458,6 @@ public struct DataGridView: NSViewRepresentable {
             let movement = notification.userInfo?["NSTextMovement"] as? Int
             let isReturn = movement == NSTextMovement.return.rawValue
             let isTab = movement == NSTextMovement.tab.rawValue, isBacktab = movement == NSTextMovement.backtab.rawValue
-            guard isChanged || isReturn || isTab || isBacktab else { return }
             let isLeaving = GridEditStaging.isEndingCellEditing
             DispatchQueue.main.async { [weak self] in
                 if isReturn, field.currentEditor() != nil {
@@ -457,12 +466,14 @@ public struct DataGridView: NSViewRepresentable {
                 }
                 let end: CellInputPopover.End = isTab ? .next : isBacktab ? .previous : .accepted
                 guard isChanged else {
-                    self?.goOn(from: row, col, end)
+                    // It was not drawn again while it was being edited.
+                    self?.redrawCell(row: row, column: col)
+                    if isReturn || isTab || isBacktab { self?.goOn(from: row, col, end) }
                     return
                 }
                 let isStill = parent.staging?.isStill(stamp, row: row) != false
                 if isStill { parent.onEdit?(row, col, val) }
-                self?.reloadCell(row: row, column: col)
+                self?.redrawCell(row: row, column: col)
                 // What a column of a known type refuses stays there to be
                 // corrected.
                 if isStill, !isLeaving, let problem = parent.staging?.editError, let input = self?.inputs[col]?.input, input != .text {
@@ -478,14 +489,12 @@ public struct DataGridView: NSViewRepresentable {
         /// refusal that repeats the previous error message changes no
         /// observed property, so SwiftUI does not call `updateNSView` and
         /// the cell would keep showing the refused text.
-        private func reloadCell(row: Int, column: Int) {
-            guard let tableView, row < tableView.numberOfRows else { return }
-            let tableColumn = tableView.column(withIdentifier: .init("col\(column)"))
-            guard tableColumn >= 0 else { return }
-            tableView.reloadData(
-                forRowIndexes: IndexSet(integer: row),
-                columnIndexes: IndexSet(integer: tableColumn)
-            )
+        private func redrawCell(row: Int, column: Int) {
+            guard let tableView, row < tableView.numberOfRows, column < tableView.numberOfColumns,
+                  let cell = tableView.view(atColumn: column, row: row, makeIfNecessary: false) as? EditableCellField,
+                  cell.currentEditor() == nil
+            else { return }
+            fill(cell, row: row, column: column)
         }
     }
 }
