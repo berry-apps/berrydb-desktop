@@ -3057,7 +3057,7 @@ public final class WorkspaceViewModel {
         _ alteration: TableAlteration, authorization: WriteAuthorization?, outcome: SchemaRunOutcome? = nil
     ) async -> String? {
         guard let session else { return L("No connection") }
-        let catalog = alteration.database
+        let catalog = databaseKey(alteration.database)
         let isPlanned = outcome?.isPlanned == true
         let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
         do {

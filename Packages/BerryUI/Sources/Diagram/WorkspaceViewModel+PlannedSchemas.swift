@@ -11,9 +11,19 @@ struct PlannedSchemaKey: Hashable {
 /// Where the changes that are planned for tables live, and what becomes of
 /// them when tabs close, a connection ends or statements ran.
 extension WorkspaceViewModel {
+    /// The database that objects, diagrams and plans are kept apart by, for a
+    /// name as in `TableRef.catalog`. Nil where the name of an object carries
+    /// its database already, as on MySQL: objects have no catalog there, and a
+    /// design that is about to run has one.
+    func databaseKey(_ database: String?) -> String? {
+        let connection = session?.connection as? any DatabaseSwitching
+        return connection?.objectNamesCarryDatabase == true ? nil : database
+    }
+
     /// What is planned for a database of the open connection. `database` is a
     /// name as in `TableRef.catalog`.
     func plannedSchema(in database: String?) -> SchemaEdits {
+        let database = databaseKey(database)
         let key = PlannedSchemaKey(profile: activeProfileID, database: database)
         if let known = plannedSchemas[key] { return known }
         let edits = SchemaEdits(database: database, driver: session?.config.driver ?? .sqlite)
@@ -33,8 +43,9 @@ extension WorkspaceViewModel {
     }
 
     private func diagrams(of database: String?) -> [DiagramTabState] {
-        tabs.compactMap { tab in
-            guard case .diagram(let state) = tab, state.subject.catalog == database else { return nil }
+        let database = databaseKey(database)
+        return tabs.compactMap { tab in
+            guard case .diagram(let state) = tab, databaseKey(state.subject.catalog) == database else { return nil }
             return state
         }
     }
@@ -67,7 +78,7 @@ extension WorkspaceViewModel {
     /// planned changes any more: those of an open designer stay with that,
     /// and the others were given up.
     func releasePlannedSchema(in database: String?) {
-        let key = PlannedSchemaKey(profile: activeProfileID, database: database)
+        let key = PlannedSchemaKey(profile: activeProfileID, database: databaseKey(database))
         guard let edits = plannedSchemas[key], diagrams(of: database).isEmpty else { return }
         let designers = openDrafts
         var given: Set<UUID> = []
@@ -197,7 +208,7 @@ extension WorkspaceViewModel {
     func followInPlans(
         _ run: SchemaRun, _ changes: [SchemaChange], of alteration: TableAlteration, isComplete: Bool, isPlanned: Bool
     ) async -> PlanAfterRun? {
-        let database = alteration.database
+        let database = databaseKey(alteration.database)
         guard let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: database)] else { return nil }
         let hadPlan = edits.hasEdits
         if isComplete {
@@ -251,7 +262,7 @@ extension WorkspaceViewModel {
 
     /// A run of the plan failed and left nothing behind.
     func confirmPlanAgain(_ alteration: TableAlteration) {
-        plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: alteration.database)]?.clearTicks()
+        plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: databaseKey(alteration.database))]?.clearTicks()
     }
 
     /// At once: what was applied would stand on a diagram twice otherwise,
