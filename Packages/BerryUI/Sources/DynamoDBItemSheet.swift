@@ -86,6 +86,8 @@ struct DynamoDBItemSheet: View {
                 }
                 Button(L("Cancel")) { if editor.isDirty { asksToDiscard = true } else { dismiss() } }
                     .keyboardShortcut(.cancelAction)
+                    // What a write that was sent came to is shown here.
+                    .disabled(editor.isBusy && !editor.isReading)
                 Button(editor.isNew ? L("Create") : L("Save"), action: save)
                     .keyboardShortcut("s", modifiers: .command)
                     .buttonStyle(.borderedProminent)

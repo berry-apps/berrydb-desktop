@@ -274,7 +274,12 @@ public final class DynamoDBQueryTabState: Identifiable {
             if request.operation.writes { outcome = .written(request.operation) }
             await show(response, of: request, isFirst: true)
         } catch {
-            if Task.isCancelled { outcome = .stopped } else { failure = QueryFailure(error) }
+            let wasStopped: Bool = switch error {
+            case is CancellationError, DriverError.cancelled: true
+            // A write that was sent runs on after Stop, so why it failed counts.
+            default: Task.isCancelled && !request.operation.writes
+            }
+            if wasStopped { outcome = .stopped } else { failure = QueryFailure(error) }
         }
     }
 
