@@ -110,6 +110,17 @@ struct SchemaRulesHistoryTests {
         #expect(try marks(store).map(\.at) == [t3, t2, t1])
     }
 
+    @Test func theStatementsOfAPeriodAreReadFromTheirIndex() throws {
+        let store = try BerryStore(path: ":memory:")
+        let plan = try store.read { db in
+            try Row.fetchAll(
+                db, sql: "EXPLAIN QUERY PLAN " + BerryStore.statementsSQL, arguments: StatementArguments(Array(repeating: 1, count: 4))
+            ).map { $0["detail"] as String }
+        }
+        let search = "SEARCH query_history USING INDEX query_history_period (profileID=? AND startedAt<?)"
+        #expect(plan.contains { $0.contains(search) }, "\(plan)")
+    }
+
     @Test func rulesOfOldChangesAreForgottenWithTheirChange() throws {
         let store = try store()
         try read(["a": "1", "b": "1"], at: t1, in: store)

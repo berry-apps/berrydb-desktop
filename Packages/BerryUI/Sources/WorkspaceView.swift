@@ -283,7 +283,7 @@ public struct WorkspaceView: View {
                         importSQLInitialURL = nil
                     },
                     onSuccess: {
-                        viewModel.refreshSchema(harvestReason: .ownDDL)
+                        viewModel.refreshSchemaAfterScript()
                     }
                 )
             }
@@ -295,7 +295,7 @@ public struct WorkspaceView: View {
                 running: viewModel.runningWork,
                 onDismiss: { showRestoreDumpSheet = false },
                 onSuccess: {
-                    viewModel.refreshSchema(harvestReason: .ownDDL)
+                    viewModel.refreshSchemaAfterScript()
                 }
             )
         }
@@ -2831,6 +2831,7 @@ public struct WorkspaceView: View {
                 overview: { await viewModel.graphOverview(of: $0) },
                 simulateImpact: { await viewModel.simulateImpact(ofNode: $0) },
                 rules: { await viewModel.storedRules(ofNode: $0) },
+                readsRules: viewModel.session?.introspector is any TableRulesReading,
                 revealable: { viewModel.listedObjects(among: $0) },
                 onReveal: { viewModel.revealObject($0) },
                 onClose: close

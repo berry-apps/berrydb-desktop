@@ -40,6 +40,9 @@ struct GraphExplorerView: View {
         let rulesRevision: Int
     }
 
+    /// Whether the driver of the connection reads rules at all.
+    private let readsRules: Bool
+
     @State private var listed: [GraphObject] = []
     @State private var isLoaded = false
     @State private var selected: String?
@@ -49,7 +52,7 @@ struct GraphExplorerView: View {
         schema: StoredSchemaPanel, rulesRevision: Int = 0, selected: String? = nil, objects: @escaping () async -> [GraphObject],
         overview: @escaping (String) async -> TableGraphOverview?,
         simulateImpact: @escaping (String) async -> ImpactSimulator.Report?,
-        rules: @escaping (String) async -> TableRules? = { _ in nil },
+        rules: @escaping (String) async -> TableRules? = { _ in nil }, readsRules: Bool = true,
         revealable: @escaping ([GraphObject]) -> Set<String> = { Set($0.map(\.id)) },
         onReveal: @escaping (GraphObject) -> Void, onClose: @escaping () -> Void
     ) {
@@ -59,6 +62,7 @@ struct GraphExplorerView: View {
         self.overview = overview
         self.simulateImpact = simulateImpact
         self.rules = rules
+        self.readsRules = readsRules
         self.revealable = revealable
         self.onReveal = onReveal
         self.onClose = onClose
@@ -225,6 +229,7 @@ struct GraphExplorerView: View {
     /// a refresh is no advice.
     private var rulesNotRead: String {
         if schema.status.situation == .production { return schema.status.explanation }
+        if !readsRules { return L("Constraints, indexes and column details are not read for this kind of database.") }
         return L("Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing.")
     }
 

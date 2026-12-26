@@ -2252,6 +2252,7 @@
 "Not used by the server" = "Máy chủ không dùng index này";
 "Rules" = "Quy tắc";
 "No constraints, indexes or column details." = "Không có ràng buộc, index hay chi tiết cột.";
+"Constraints, indexes and column details are not read for this kind of database." = "Ràng buộc, index và chi tiết cột không được đọc với loại cơ sở dữ liệu này.";
 "Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing." = "Chưa đọc. Ràng buộc, index và chi tiết cột được đọc sau các bảng. Làm mới schema nếu vẫn còn thiếu.";
 "Foreign key changed" = "Khóa ngoại thay đổi";
 "Query of the view changed" = "Truy vấn của view thay đổi";

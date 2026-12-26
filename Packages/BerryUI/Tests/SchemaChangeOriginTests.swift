@@ -334,6 +334,18 @@ struct SchemaChangeOriginTests {
         #expect(origin(collation, in: history(.postgres, [("ALTER TABLE public.orders ALTER note SET NOT NULL", "shop", .saved)])) == "not found")
     }
 
+    @Test func aValueThatWasSetBackIsThereAgainByAnotherHand() {
+        let required = SchemaChangeRow(
+            kind: .changed, subject: .column("note"), attributes: [.init(name: .nullable, before: .flag(true), after: .flag(false))]
+        )
+        func found(_ clauses: [String]) -> String {
+            origin(required, in: history(.postgres, clauses.map { ("ALTER TABLE public.orders ALTER COLUMN note " + $0, "shop", .saved) }))
+        }
+        #expect(found(["SET NOT NULL"]) == "made 1")
+        #expect(found(["SET NOT NULL", "DROP NOT NULL"]) == "possibly 1")
+        #expect(found(["DROP NOT NULL", "SET NOT NULL"]) == "made 2")
+    }
+
     /// A name that fits is not enough: somebody else can have changed the
     /// same object again before it was read.
     @Test func madeHereNeedsATextThatWritesWhatTheRowShows() {
@@ -535,6 +547,12 @@ struct SchemaChangeHistoryTests {
             #expect(await vm.openSchemaChange(madeBy: undone) == false)
             vm.openHistory(at: typed.id)
             #expect(vm.historyFocus == typed.id && vm.historyEntries.contains { $0.id == typed.id })
+
+            // A script of a file ran, and none of its statements is here.
+            vm.refreshSchemaAfterScript()
+            let afterScript = try await origins(in: vm)
+            #expect(afterScript["first.elsewhere"] == .unknown(.incomplete))
+            #expect(afterScript["first.typed"] == found["first.typed"])
 
             // Cleared, the changes stay and nothing of a statement does.
             let changes = try await vm.timelineSnapshots().count

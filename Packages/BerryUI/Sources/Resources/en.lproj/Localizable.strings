@@ -2252,6 +2252,7 @@
 "Not used by the server" = "Not used by the server";
 "Rules" = "Rules";
 "No constraints, indexes or column details." = "No constraints, indexes or column details.";
+"Constraints, indexes and column details are not read for this kind of database." = "Constraints, indexes and column details are not read for this kind of database.";
 "Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing." = "Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing.";
 "Foreign key changed" = "Foreign key changed";
 "Query of the view changed" = "Query of the view changed";

@@ -1183,6 +1183,13 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// Reads the schema again after a script of a file ran, whose statements
+    /// are not in the history. A change that is found now can be theirs.
+    func refreshSchemaAfterScript() {
+        if let profileID = activeProfileID { try? store?.noteHistoryGap(profileID: profileID) }
+        refreshSchema(harvestReason: .ownDDL)
+    }
+
     public typealias ConnectionGroup = (name: String?, profiles: [ConnectionProfile])
 
     /// Saved connections grouped by `groupName`. Ungrouped profiles come

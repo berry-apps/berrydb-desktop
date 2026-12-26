@@ -67,7 +67,7 @@ struct BackupManagerView: View {
                 session: viewModel.session, dataSourceSession: viewModel.dataSourceSession,
                 running: viewModel.runningWork, initialFileURL: request.file,
                 onDismiss: { restoreRequest = nil },
-                onSuccess: { viewModel.refreshSchema(harvestReason: .ownDDL) }
+                onSuccess: { viewModel.refreshSchemaAfterScript() }
             )
         }
         .confirmationDialog(
@@ -229,7 +229,7 @@ struct BackupManagerView: View {
                 } else {
                     status = L("This backup doesn't match the current connection type.")
                 }
-                viewModel.refreshSchema(harvestReason: .ownDDL)
+                viewModel.refreshSchemaAfterScript()
             } catch {
                 status = error.localizedDescription
             }

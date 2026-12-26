@@ -171,7 +171,7 @@ struct SchemaChangeOrigins: Equatable, Sendable {
     }
 
     private func isUndone(_ item: Item, in object: SchemaObjectKey, after statement: Statement) -> Bool {
-        guard let opposite = Self.reversed(item) else { return false }
+        let opposite = Self.reversed(item)
         return statements.contains { other in
             other.at > statement.at && other.changes.contains { change in
                 match(change, of: other, with: opposite, in: object).map { $0 >= .possible } ?? false
@@ -179,17 +179,19 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         }
     }
 
-    private static func reversed(_ item: Item) -> Item? {
-        func flipped(_ kind: SchemaChangeKind) -> SchemaChangeKind? {
+    private static func reversed(_ item: Item) -> Item {
+        func flipped(_ kind: SchemaChangeKind) -> SchemaChangeKind {
             switch kind {
             case .added: .removed
             case .removed: .added
-            case .changed: nil
+            case .changed: .changed
             }
         }
         switch item {
-        case .object(let kind): return flipped(kind).map(Item.object)
-        case .row(let row): return flipped(row.kind).map { .row(SchemaChangeRow(kind: $0, subject: row.subject)) }
+        case .object(let kind): return .object(flipped(kind))
+        case .row(let row):
+            let attributes = row.attributes.map { SchemaChangeRow.Attribute(name: $0.name, before: $0.after, after: $0.before) }
+            return .row(SchemaChangeRow(kind: flipped(row.kind), subject: row.subject, attributes: attributes))
         }
     }
 
