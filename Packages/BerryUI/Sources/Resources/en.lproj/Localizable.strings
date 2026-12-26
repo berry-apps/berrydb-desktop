@@ -2993,6 +2993,7 @@
 "The server did not find this document, so it was not opened. Reload the collection." = "The server did not find this document, so it was not opened. Reload the collection.";
 "At least one of these documents was changed or deleted on the server after it was read here, so nothing was deleted. The collection was read again. Look at the documents and delete them once more." = "At least one of these documents was changed or deleted on the server after it was read here, so nothing was deleted. The collection was read again. Look at the documents and delete them once more.";
 "Not all documents were deleted: at least one was changed or deleted on the server in the meantime. The collection was read again." = "Not all documents were deleted: at least one was changed or deleted on the server in the meantime. The collection was read again.";
+"The vector may already be saved. Before you try again, close this window, reload the collection and open the document again." = "The vector may already be saved. Before you try again, close this window, reload the collection and open the document again.";
 "This document was saved with a routing value that was not read with it, so the server did not find it by its _id. Nothing was saved. Close this window, reload the collection and open the document again." = "This document was saved with a routing value that was not read with it, so the server did not find it by its _id. Nothing was saved. Close this window, reload the collection and open the document again.";
 "Show as" = "Show as";
 "Fields" = "Fields";

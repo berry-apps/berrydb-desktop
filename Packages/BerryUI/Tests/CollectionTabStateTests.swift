@@ -283,6 +283,25 @@ struct CollectionTabStateTests {
         #expect(try await save([point("ann")]) == .refused("HTTP 404: Not found: No point with id 1 found"))
     }
 
+    /// The vector goes first in the request, and stays when the server then
+    /// refuses the payload.
+    @Test func aVectorThatMayBeSavedIsSaid() async throws {
+        func point(_ name: String, _ vector: [Float]) -> BerryDocument {
+            .object([("id", .int(1)), ("payload", .object([("name", .string(name))])), ("vector", .vector(vector))])
+        }
+        let ann = point("ann", [1, 0]), refusal = DataSourceBatchOutcome(succeeded: 0, outcome: .failed("no"))
+        let both = try await save(point("bob", [0, 1]), opened: ann, kind: .vector, stored: ann, answer: refusal)
+        guard case .refused(let reason)? = both.result else {
+            Issue.record("expected the reason")
+            return
+        }
+        #expect(reason.hasPrefix("no\n") && reason.count > 4)
+        for one in [point("bob", [1, 0]), point("ann", [0, 1])] {
+            let alone = try await save(one, opened: ann, kind: .vector, stored: ann, answer: refusal)
+            #expect(alone.result == .refused("no"))
+        }
+    }
+
     /// A document of Elasticsearch as it is opened, or as it is read by its
     /// id.
     private static func hit(_ name: String, version: Int64? = nil, routing: String? = "x") -> BerryDocument {

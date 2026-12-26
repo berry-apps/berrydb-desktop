@@ -506,7 +506,12 @@ public final class CollectionTabState: @preconcurrency Identifiable {
             // The server can have made the change and still answer with an
             // error, as when a replica did not confirm it in time.
             readAgain()
-            guard insertsSecondTime(edit.command, refusal: message) else { return .refused(message) }
+            guard insertsSecondTime(edit.command, refusal: message) else {
+                guard kind == .vector, !edit.vectors.isEmpty, !edit.changes.isEmpty else { return .refused(message) }
+                // Qdrant carries out the steps of the request in turn, the
+                // vector first, and keeps the ones before a refused one.
+                return .refused(message + "\n" + L("The vector may already be saved. Before you try again, close this window, reload the collection and open the document again."))
+            }
             return .refused(L("An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it."))
         case .succeeded:
             var result = SaveResult.saved
