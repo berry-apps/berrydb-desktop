@@ -1750,7 +1750,8 @@ struct QueryToolExecutorTests {
     }
 
     private func makeArtifactExecutor(
-        session: Session, gate: ScriptedGate, store: BerryStore, profileID: UUID, host: FakeTabHost
+        session: Session, gate: ScriptedGate, store: BerryStore, profileID: UUID, host: FakeTabHost,
+        withoutValues: @escaping (String) -> String? = { _ in nil }
     ) -> QueryToolExecutor {
         QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: gate,
@@ -1763,6 +1764,7 @@ struct QueryToolExecutorTests {
             store: store, profileID: profileID,
             resolveArtifactID: { tabID in tabID == host.tabID ? host.artifactID : nil },
             linkArtifact: { tabID, artifactID in if tabID == host.tabID { host.artifactID = artifactID } },
+            withoutValues: withoutValues,
             readOnlyRoute: sqliteReadOnlyRoute()
         )
     }
@@ -1925,6 +1927,24 @@ struct QueryToolExecutorTests {
         let obj = decode(outcome)
         #expect(obj["version_number"] as? Int == 1)
         #expect(obj["payload"] as? String == "SELECT 1")
+    }
+
+    /// Where the model gets a tab without its values, a version of it has none
+    /// either, nor does the result, which repeats the statements.
+    @Test(arguments: ["get_artifact", "get_artifact_overview", "read_artifact_chunk"])
+    func aSavedVersionIsReadWithoutItsValues(tool: String) async throws {
+        let store = try BerryStore(path: ":memory:"), artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "One")
+        try store.saveArtifact(artifact)
+        try store.appendArtifactVersion(
+            artifactID: artifact.id, payload: "SELECT 'zqann'", resultSnapshotJSON: #"{"statements":[{"sql":"SELECT 'zqann'"}]}"#
+        )
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(false), store: store, profileID: artifact.profileID,
+            host: FakeTabHost(tabID: "editor:unused", tabTitle: "One"), withoutValues: { $0.replacingOccurrences(of: "zqann", with: "VALUE_1") }
+        )
+        let outcome = await executor.execute(AIToolCall(id: "c", name: tool, args: ["artifact_id": artifact.id.uuidString, "chunk_index": "0"]))
+        #expect(!"\(outcome)".contains("zqann"))
+        #expect(tool != "get_artifact" || decode(outcome)["payload"] as? String == "SELECT 'VALUE_1'")
     }
 
     @Test func getArtifactOverviewReportsSingleChunkForAFlatResult() async throws {
