@@ -19,7 +19,7 @@ enum GridWindow {
         window.contentView = NSHostingView(rootView: view)
         defer { window.contentView = nil }
         window.contentView?.layoutSubtreeIfNeeded()
-        try await untilShown { table(in: window.contentView)?.numberOfRows == grid.buffer.rowCount + grid.insertedRows.count }
+        try await untilShown { Self.table(in: window.contentView)?.numberOfRows == grid.buffer.rowCount + grid.insertedRows.count }
         let table = try #require(Self.table(in: window.contentView))
         try await body(window, table)
     }

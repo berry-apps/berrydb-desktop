@@ -340,7 +340,7 @@ struct GridUndoTests {
                 let editor = try type("typ", in: table, row: 0, column: 1)
                 grid.stageEdit(row: 0, column: 2, text: "beside")
                 grid.stageEdit(row: 1, column: 1, text: "below")
-                func shown(_ row: Int, _ column: Int) -> String? {
+                @MainActor func shown(_ row: Int, _ column: Int) -> String? {
                     (table.view(atColumn: column, row: row, makeIfNecessary: false) as? NSTextField)?.stringValue
                 }
                 try await untilShown { shown(0, 2) == "beside" && shown(1, 1) == "below" }

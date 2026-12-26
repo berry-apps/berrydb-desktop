@@ -995,9 +995,13 @@ struct ProcessListPictures {
             let waiting = max(0, 12 - abs(step - 45) / 2)
             let running = 6 + (step * 7) % 5
             let open = step > 30 && step < 60 ? 3 : 1
-            server.sessions = (0..<running).map { Self.session(Int64(100 + $0), .active, running: 2) }
-                + (0..<waiting).map { Self.session(Int64(200 + $0), .waiting, running: 9, wait: "Lock: tuple", waits: true) }
-                + (0..<open).map { Self.session(Int64(300 + $0), .idleInTransaction, open: 80) }
+            var sessions: [SessionSnapshot] = []
+            for id in 0..<running { sessions.append(Self.session(Int64(100 + id), .active, running: 2)) }
+            for id in 0..<waiting {
+                sessions.append(Self.session(Int64(200 + id), .waiting, running: 9, wait: "Lock: tuple", waits: true))
+            }
+            for id in 0..<open { sessions.append(Self.session(Int64(300 + id), .idleInTransaction, open: 80)) }
+            server.sessions = sessions
             server.readAt = start.addingTimeInterval(Double(step) * 5)
             if step == 86 { model.close() }
             model.reload()
