@@ -195,9 +195,9 @@ private struct Comparison {
         renamedTable = TableRef(database: original.database, name: edited.name.isBlank ? original.name : edited.name)
         originalNames = ColumnNames(original.columns)
         editedNames = ColumnNames(edited.columns)
-        var names = editedNames.byID
-        for (id, name) in originalNames.byID where names[id]?.isBlank == true { names[id] = name }
-        finalNames = names
+        var namesByID = editedNames.byID
+        for (id, name) in originalNames.byID where namesByID[id]?.isBlank == true { namesByID[id] = name }
+        finalNames = namesByID
         rebuild = driver == .sqlite ? SQLiteRebuild(original) : nil
     }
 
@@ -292,7 +292,15 @@ private struct Comparison {
         let removed = original.columns.filter { editedNames.byID[$0.id] == nil }
         let computed = removed.filter { $0.definition?.obstacle == .generated }
         let others = removed.filter { $0.definition?.obstacle != .generated }
-        let dropped = (Array(computed.reversed()) + others).map { SchemaChange.dropColumn(table, ColumnSpec($0)) }
+        var dropped: [SchemaChange] = []
+        for column in Array(computed.reversed()) + others {
+            let spec = ColumnSpec(column)
+            if let holder = whatKeeps(spec) {
+                block(.column(column.id), column.name, .columnKept(by: holder))
+            } else {
+                dropped.append(.dropColumn(table, spec))
+            }
+        }
 
         var (ordered, cyclic) = Rename.runnable(renames)
         if driver == .mysql {
@@ -303,6 +311,17 @@ private struct Comparison {
             block(.column(first.id), first.from, .renameCycle(cyclic.map(\.from)))
         }
         return (dropped, ordered.map { .renameColumn(renamedTable, from: $0.from, to: $0.to) }, altered, added)
+    }
+
+    /// What SQL Server does not remove a column with and no statement here
+    /// takes off it: a default without a name to drop it by, or a default or
+    /// a rule that is an object of its own
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
+    private func whatKeeps(_ column: ColumnSpec) -> String? {
+        guard driver == .sqlserver else { return nil }
+        if case .attribute(let name) = column.definition?.obstacle, name.hasPrefix("sp_bind") { return name }
+        let isNamed = column.definition?.defaultConstraint != nil
+        return column.defaultValue != nil && !isNamed ? "DEFAULT" : nil
     }
 
     /// The change of a column's type, NULL rule and default, or nil when they
@@ -398,13 +417,15 @@ private struct Comparison {
             var uses: [ColumnDependent] = []
             for var use in dependents where use.column == column {
                 let isSettled = switch use.kind {
+                case _ where use.table != nil: false
                 case .index, .uniqueIndex: settled.contains(use.name)
                 case .generatedColumn: removed.contains(use.name)
                 case .constraint: settledChecks.contains(use.name)
                 case .statistics, .other: false
                 }
                 guard !isSettled else { continue }
-                use.outcome = outcome(of: use, among: dependents)
+                use.outcome = outcome(of: use)
+                if let all = use.columns, all.allSatisfy(isRemoved) { use.losesRule = false }
                 uses.append(use)
             }
             return uses.isEmpty ? nil : RemovedColumnUses(table: table, column: column, dependents: uses)
@@ -412,20 +433,21 @@ private struct Comparison {
     }
 
     /// PostgreSQL drops indexes and constraints with a column
-    /// (https://www.postgresql.org/docs/current/sql-altertable.html). MySQL
-    /// does so with a check that uses no other column
-    /// (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html). Otherwise
+    /// (https://www.postgresql.org/docs/current/sql-altertable.html). MariaDB
+    /// does so with a check once the column it is written at, or else every
+    /// column it uses, is removed, and one ALTER TABLE removes all that this
+    /// plan removes (`MySQLIntrospector.settled` answers for MySQL). Otherwise
     /// the server refuses, as do SQLite
     /// (https://www.sqlite.org/lang_altertable.html#altertabdropcol) and SQL
     /// Server
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
-    private func outcome(of use: ColumnDependent, among all: [ColumnDependent]) -> ColumnDependent.Outcome {
+    private func outcome(of use: ColumnDependent) -> ColumnDependent.Outcome {
         if let known = use.outcome { return known }
         switch driver {
         case .postgres: return .removed
         case .mysql where use.kind == .constraint:
-            let columns = all.filter { $0.kind == .constraint && $0.name == use.name }
-            return columns.count == 1 ? .removed : .refused
+            guard let columns = use.owners ?? use.columns else { return .unsettled }
+            return columns.allSatisfy(isRemoved) ? .removed : .refused
         default: return .refused
         }
     }

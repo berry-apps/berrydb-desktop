@@ -67,6 +67,56 @@ extension MySQLIntrospector: TableRulesReading {
         return CreateTableText(try await ddl(of: object), quotesNames: true).map(Self.indexProperties)
     }
 
+    public func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
+        guard let rules else { return nil }
+        let shape = try await catalogShape()
+        // MariaDB 10.2 and 10.3 had checks before they had this view, and
+        // then nothing here says that there is one.
+        if !shape.contains("CHECK_CONSTRAINTS.CHECK_CLAUSE") {
+            let version = try await connection.queryAll("SELECT VERSION()").first?.text(0) ?? ""
+            if version.contains("MariaDB") { return nil }
+        }
+        let found = rules.dependents(of: columns, quotesNames: true)
+        let namesLevel = shape.contains("CHECK_CONSTRAINTS.LEVEL")
+        return Self.settled(found, of: columns, isMariaDB: shape.isMariaDB, namesLevel: namesLevel)
+    }
+
+    /// Whether a check goes with a column.
+    ///
+    /// MySQL drops the check of one column with it, and refuses the column of
+    /// any other, also when a statement removes all its columns
+    /// (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html, and
+    /// `prepare_check_constraints_for_alter` in `sql/sql_table.cc` of 8.0.16,
+    /// the first version with checks, to 9.7).
+    ///
+    /// MariaDB drops the check that is written at a column with it, and one of
+    /// the table with the last of its columns, which one statement can do
+    /// (`mysql_prepare_alter_table` in `sql/sql_table.cc` from 10.2.8 on,
+    /// https://jira.mariadb.org/browse/MDEV-11114). That depends on what else
+    /// is removed, so `outcome` stays open there. Every version with
+    /// CHECK_CONSTRAINTS is newer than 10.2.8.
+    static func settled(
+        _ dependents: [ColumnDependent], of tableColumns: [String], isMariaDB: Bool, namesLevel: Bool
+    ) -> [ColumnDependent] {
+        dependents.map { found in
+            guard found.kind == .constraint, found.outcome == nil else { return found }
+            var dependent = found
+            guard let columns = found.columns else {
+                dependent.outcome = .unsettled
+                return dependent
+            }
+            if !isMariaDB {
+                dependent.outcome = columns.count == 1 ? .removed : .refused
+            } else if !namesLevel, tableColumns.contains(found.name), columns != [found.name] {
+                // Without a level, the name is all there is: a check written
+                // at a column has that of the column, and one of the table
+                // can have it too.
+                dependent.outcome = .unsettled
+            }
+            return dependent
+        }
+    }
+
     /// What follows the columns of each index, but for the usual USING BTREE.
     static func indexProperties(in table: CreateTableText) -> [String: [String]] {
         var properties: [String: [String]] = [:]
@@ -190,22 +240,28 @@ extension MySQLIntrospector: TableRulesReading {
         )
         guard !rows.isEmpty else { return [] }
         let owner = shape.isMariaDB ? "TABLE_NAME" : "NULL"
+        // MariaDB: `Column` for a check written at a column, whose name it has.
+        let level = shape.contains("CHECK_CONSTRAINTS.LEVEL") ? "`LEVEL`" : "NULL"
         let names = Set(rows.compactMap { $0.text(2) }).sorted().map { MySQLStringLiteral.render($0) }
         let schemas = Set(rows.compactMap { $0.text(4) }).sorted().map { MySQLStringLiteral.render($0) }
         var clauses: [[String?]: String] = [:]
+        var ofColumns: Set<[String?]> = []
         for row in try await connection.queryAll(
             """
-            SELECT CONSTRAINT_SCHEMA, \(owner), CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
+            SELECT CONSTRAINT_SCHEMA, \(owner), CONSTRAINT_NAME, CHECK_CLAUSE, \(level) FROM information_schema.CHECK_CONSTRAINTS
             WHERE CONSTRAINT_SCHEMA IN (\(schemas.joined(separator: ", "))) AND CONSTRAINT_NAME IN (\(names.joined(separator: ", ")))
             """
         ) {
-            clauses[[row.text(0), row.text(1), row.text(2)]] = row.text(3)
+            let key = [row.text(0), row.text(1), row.text(2)]
+            clauses[key] = row.text(3)
+            if row.text(4)?.uppercased() == "COLUMN" { ofColumns.insert(key) }
         }
         return rows.compactMap { row in
             guard let table = Self.table(row) else { return nil }
             let key = [row.text(4), shape.isMariaDB ? row.text(1) : nil, row.text(2)]
             let text = clauses[key].map { Self.unescaped($0, isMariaDB: shape.isMariaDB) }
             var check = TableRules.Constraint(name: row.text(2), kind: .check, definition: text)
+            if ofColumns.contains(key), let column = row.text(2) { check.columns = [column] }
             check.isEnforced = row.text(3).map { $0.uppercased() == "YES" }
             check.unknown = text == nil ? ["definition"] : nil
             return (table, check)

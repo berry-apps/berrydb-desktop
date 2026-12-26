@@ -85,8 +85,10 @@ extension TableRebuild {
     /// is not there (verified against SQLite 3.54.0).
     static let leavesNames = "PRAGMA legacy_alter_table = ON"
 
+    static let checksKeys = "PRAGMA foreign_key_check"
+
     static func checksKeys(of table: String, dialect: any SQLDialect) -> String {
-        "PRAGMA foreign_key_check(\(dialect.quoteIdentifier(table)))"
+        "\(checksKeys)(\(dialect.quoteIdentifier(table)))"
     }
 
     /// The order SQLite describes, without the settings before it and the

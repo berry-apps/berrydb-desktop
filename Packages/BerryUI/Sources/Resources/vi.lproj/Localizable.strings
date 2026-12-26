@@ -1888,6 +1888,7 @@
 "Copy SQL" = "Sao chép SQL";
 "Copies every statement shown here." = "Sao chép mọi câu lệnh đang hiện ở đây.";
 "Runs nothing and keeps the changes." = "Không chạy gì và giữ lại các thay đổi.";
+"Runs nothing more." = "Không chạy thêm gì.";
 "Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes." = "Một phần các câu lệnh này đã nằm trong cơ sở dữ liệu nên không thể chạy lại. Đóng trình thiết kế và mở lại bảng để làm các thay đổi còn lại.";
 "Runs the statements shown here." = "Chạy các câu lệnh đang hiện ở đây.";
 "Statement %lld of %lld" = "Câu lệnh %1$lld trên %2$lld";
@@ -2632,6 +2633,7 @@
 "The server did not give the whole definition of column \"%@\", so a change could lose a part of it." = "Máy chủ không cho đọc đủ định nghĩa của cột \"%@\", nên thay đổi có thể làm mất một phần định nghĩa.";
 "Column \"%@\" can't be changed here without changing more than its definition: %@." = "Không đổi được cột \"%1$@\" tại đây mà không làm thay đổi thêm phần khác: %2$@.";
 "A check of column \"%@\" uses its name. Apply the new name first, then the other changes." = "Một ràng buộc CHECK của cột \"%@\" dùng tên cột. Hãy áp dụng tên mới trước, rồi mới đến các thay đổi khác.";
+"The server does not remove column \"%@\" while it has this, which can't be taken off here: %@." = "Máy chủ không xoá cột \"%1$@\" khi cột còn có thuộc tính sau, và không gỡ được thuộc tính đó tại đây: %2$@.";
 "The server converts the values of a changed column and may lock the table while it does. Digits, times or text that the new type can't hold may be rounded or cut without an error." = "Máy chủ chuyển đổi giá trị của cột được sửa và có thể khoá bảng trong lúc đó. Chữ số, giờ hoặc văn bản mà kiểu mới không chứa được có thể bị làm tròn hoặc cắt bớt mà không báo lỗi.";
 "Strict mode is off for this connection (sql_mode), so the server doesn't refuse a value that the changed column can't hold. It stores another one, such as 0, an empty text or the beginning of the text." = "Kết nối này không bật chế độ strict (sql_mode), nên máy chủ không từ chối giá trị mà cột được sửa không chứa được. Máy chủ lưu một giá trị khác, chẳng hạn 0, chuỗi rỗng hoặc phần đầu của văn bản.";
 "Convert the values of column \"%@\"" = "Chuyển đổi giá trị của cột \"%@\"";
@@ -2640,6 +2642,9 @@
 "These may use column \"%@\" and are then removed with it: %@." = "Các đối tượng sau có thể dùng cột \"%1$@\" và khi đó bị xoá cùng cột: %2$@.";
 "Without its unique index the table accepts duplicate values that it refuses now." = "Khi mất index UNIQUE, bảng sẽ nhận các giá trị trùng lặp mà hiện nay nó từ chối.";
 "Without its constraint the table accepts rows that it refuses now." = "Khi mất ràng buộc, bảng sẽ nhận các dòng mà hiện nay nó từ chối.";
+"The server may remove these with column \"%@\", or keep the column because of them: %@." = "Máy chủ có thể xoá các đối tượng sau cùng cột \"%1$@\", hoặc giữ lại cột vì chúng: %2$@.";
+"These may use column \"%@\", and then stop working or give another result once it is removed: %@." = "Các đối tượng sau có thể đang dùng cột \"%1$@\", khi đó chúng sẽ lỗi hoặc cho kết quả khác sau khi cột bị xoá: %2$@.";
+"This server doesn't check whether views and triggers still work after a column is removed or renamed, so nothing was applied. Remove them first and create them again afterwards: %@" = "Máy chủ này không kiểm tra view và trigger còn chạy được sau khi xoá hoặc đổi tên cột, nên chưa có gì được áp dụng. Hãy xoá chúng trước rồi tạo lại sau: %@";
 "The values of a removed generated column are deleted too." = "Giá trị của cột tự tính bị xoá cũng mất theo.";
 "The server does not remove column \"%@\" as long as these use it: %@." = "Máy chủ không xoá cột \"%1$@\" khi các đối tượng sau còn dùng nó: %2$@.";
 "These may use column \"%@\", and the server then refuses to remove it: %@." = "Các đối tượng sau có thể dùng cột \"%1$@\", và khi đó máy chủ từ chối xoá cột: %2$@.";
@@ -2647,6 +2652,7 @@
 "unique index \"%@\"" = "index UNIQUE \"%@\"";
 "constraint \"%@\"" = "ràng buộc \"%@\"";
 "statistics \"%@\"" = "thống kê \"%@\"";
+"%lld more in partitions and child tables" = "%lld đối tượng khác trong các phân vùng và bảng con";
 "generated column \"%@\"" = "cột tự tính \"%@\"";
 "The foreign key on \"%@\" uses column \"%@\", which is being removed. Remove the whole key too, or change its columns." = "Khóa ngoại trên \"%1$@\" dùng cột \"%2$@\", là cột đang bị xoá. Hãy xoá cả khóa, hoặc đổi các cột của khóa.";
 "This database can't change the foreign key on \"%@\" of an existing table." = "Database này không sửa được khóa ngoại trên \"%@\" của bảng đã có.";
@@ -2658,6 +2664,7 @@
 "Moving a table to another schema isn't supported here." = "Chưa hỗ trợ chuyển bảng sang schema khác tại đây.";
 "Renaming a table isn't offered on libSQL: it isn't certain that the foreign keys and views of other tables would follow." = "Không hỗ trợ đổi tên bảng trên libSQL: không chắc khóa ngoại và view của các bảng khác sẽ theo tên mới.";
 "Views, routines and applications may still use the old name of the table. They are not changed here." = "View, thủ tục và ứng dụng có thể vẫn dùng tên cũ của bảng. BerryDB không sửa các phần đó.";
+"Views, triggers and routines may use a column that is removed or gets another name. This server doesn't check them, so they fail the next time they run." = "View, trigger và routine có thể đang dùng cột bị xoá hoặc đổi tên. Máy chủ này không kiểm tra chúng, nên chúng sẽ lỗi ở lần chạy kế tiếp.";
 "Rights that were granted on the table itself stay with its old name. Grant them again under the new name, or users lose access that they have now." = "Quyền đã cấp riêng cho bảng vẫn gắn với tên cũ. Cấp lại quyền theo tên mới, nếu không người dùng sẽ mất quyền truy cập đang có.";
 "The open tab of table \"%@\" has unsaved changes. Save or discard them before the table gets another name." = "Tab đang mở của bảng \"%@\" có thay đổi chưa lưu. Hãy lưu hoặc bỏ các thay đổi đó trước khi đổi tên bảng.";
 "Design another new table, to create both together" = "Thiết kế thêm một bảng mới, để tạo cả hai cùng lúc";

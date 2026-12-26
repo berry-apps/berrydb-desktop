@@ -106,6 +106,9 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
         case columnHas(String)
         /// Its own check names the column by the name it is losing.
         case checkNamesColumn
+        /// The server does not remove the column while it has this, and no
+        /// statement here takes it off.
+        case columnKept(by: String)
         case primaryKeyChanged
         /// Columns or indexes that take each other's names, listed by the
         /// names they had.
@@ -189,6 +192,8 @@ extension BlockedEdit {
         case (.table, _):
             design.name = original.name
             design.database = original.database
+        case (.column(let id), .columnKept):
+            Self.restore(id, in: &design.columns, from: original.columns)
         case (.column, .renameCycle(let names)):
             for column in original.columns where names.contains(column.name) {
                 Self.update(column.id, in: &design.columns) { $0.name = column.name }
@@ -244,8 +249,12 @@ extension BlockedEdit {
             case .nullabilityChanged: column.isNullable = before.isNullable
             case .defaultChanged: column.defaultValue = before.defaultValue
             case .primaryKeyChanged, .keyUnread: column.isPrimaryKey = before.isPrimaryKey
-            case .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas, .checkNamesColumn, .numbersItself,
-                 .tableIsVirtual, .tableUnreadable, .temporaryObject:
+            case .tableIsVirtual, .tableUnreadable, .temporaryObject:
+                column.isPrimaryKey = before.isPrimaryKey
+                column.type = before.type
+                column.isNullable = before.isNullable
+                column.defaultValue = before.defaultValue
+            case .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas, .checkNamesColumn, .numbersItself:
                 // A column of the primary key takes no NULL, which is then
                 // the change that was blocked.
                 if before.isNullable, !before.isPrimaryKey { column.isPrimaryKey = false }
@@ -289,6 +298,20 @@ public struct BlockedEditsError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         "The design has \(edits.count) edits that can't be applied, so nothing was changed."
+    }
+}
+
+/// The server does not check whether these views and triggers still work
+/// after the change, so nothing was sent.
+public struct UncheckedObjectsError: LocalizedError, Sendable, Equatable {
+    /// In the words of the catalog, such as `view v`.
+    public let objects: [String]
+
+    public init(objects: [String]) { self.objects = objects }
+
+    public var errorDescription: String? {
+        "The server does not check whether these still work after a column is removed or renamed, so nothing was applied: "
+            + objects.joined(separator: ", ")
     }
 }
 

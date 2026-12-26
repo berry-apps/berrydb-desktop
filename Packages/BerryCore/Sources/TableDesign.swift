@@ -249,8 +249,8 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
             if let reader = introspector as? any TableCheckReading, let rules {
                 try await design.takeConstraints(rules, properties: properties, of: ref, from: reader)
             }
-            let listed = try await orNil { try await reader.columnDependents(of: ref) } ?? nil
-            design.dependents = listed ?? rules?.dependents(of: design.columns.map(\.name))
+            let names = design.columns.map(\.name)
+            design.dependents = try await orNil { try await reader.columnDependents(of: ref, columns: names, rules: rules) } ?? nil
         }
         if let reader = introspector as? any TableSourceReading {
             design.rebuildSource = try await orNil { try await reader.tableSource(of: ref) } ?? nil

@@ -90,7 +90,6 @@ struct TableDesignerSheet: View {
     /// The notices have no room beside the form and are below it.
     @State private var isNarrow = false
     /// What the notices below the form need.
-    @State private var noticesHeight: CGFloat = 60
     /// From this width of the form on, one line holds a type such as
     /// `character varying(80)` and a default beside the other fields.
     private nonisolated static let oneLineWidth: CGFloat = 640
@@ -581,12 +580,10 @@ struct TableDesignerSheet: View {
     private func noticesBelow(original: TableDesign) -> some View {
         if hasNotices {
             Divider()
-            ScrollView {
+            CappedScrollView(limit: 160) {
                 noticesList(original: original)
                     .padding(.bottom, 8)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticesHeight = $0 }
             }
-            .frame(height: min(noticesHeight, 160))
             .background(.quaternary.opacity(0.15))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(L("Notices"))

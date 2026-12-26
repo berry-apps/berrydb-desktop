@@ -85,26 +85,33 @@ struct SQLiteRebuildRun {
         let tables = checkedTables
         _ = try await TransactionScope.run(on: session, options: options) { runner -> (Bool, TransactionScope.End) in
             try await check()
-            let broken = try await brokenKeys(in: tables)
-            for (place, statement) in planned.enumerated() where !Self.runsApart(statement.sql) {
+            var broken: [String: [Key: Int64]] = [:]
+            for table in tables {
+                do {
+                    broken[table] = try await brokenKeys(of: table)
+                } catch DriverError.queryFailed {
+                    // A key whose parent columns are not unique cannot be
+                    // checked, and this change can be the one that repairs it.
+                }
+            }
+            var areKeysCompared = false
+            for (place, statement) in planned.enumerated() where !Self.isSetting(statement.sql) {
                 await onStep?(place)
+                if statement.sql.hasPrefix(TableRebuild.checksKeys) {
+                    // The answer is compared with the one from before.
+                    if !areKeysCompared { try await compareKeys(of: tables, with: broken) }
+                    areKeysCompared = true
+                    continue
+                }
                 try await runner.run(statement.sql)
                 if statement.sql.hasPrefix(TableRebuild.copies) { try await compareRows(after: statement) }
-            }
-            if let last = planned.indices.last { await onStep?(last) }
-            let left = try await brokenKeys(in: tables)
-            for (key, rows) in left.sorted(by: { $0.key.table < $1.key.table }) where rows > broken[key] ?? 0 {
-                throw TableRebuildError.brokenKey(table: key.table, parent: key.parent, rows: rows)
             }
             return (true, .commit)
         }
     }
 
-    /// The settings, which do nothing in a transaction, and the check of the
-    /// keys, whose answer `brokenKeys` compares with the one from before.
-    private static func runsApart(_ sql: String) -> Bool {
-        sql == TableRebuild.leavesReferences || sql == TableRebuild.leavesNames || sql.hasPrefix("PRAGMA foreign_key_check")
-    }
+    /// Does nothing in a transaction, or comes before it.
+    private static func isSetting(_ sql: String) -> Bool { sql == TableRebuild.leavesReferences || sql == TableRebuild.leavesNames }
 
     // MARK: Settings
 
@@ -167,28 +174,41 @@ struct SQLiteRebuildRun {
     }
 
     private struct Key: Hashable {
-        let table: String
         let parent: String
         let columns: String
+    }
+
+    /// Throws for the first key with more broken rows than it had in
+    /// `before`, which has no entry for a table that could not be checked.
+    private func compareKeys(of tables: [String], with before: [String: [Key: Int64]]) async throws {
+        for table in tables {
+            let left: [Key: Int64]
+            do {
+                left = try await brokenKeys(of: table)
+            } catch DriverError.queryFailed where before[table] == nil {
+                continue
+            }
+            for (key, rows) in left where rows > before[table]?[key] ?? 0 {
+                throw TableRebuildError.brokenKey(table: table, parent: key.parent, rows: rows)
+            }
+        }
     }
 
     /// The rows whose foreign key leads nowhere, by the key. A file can have
     /// some, since SQLite looks only where the connection asks for it, and
     /// those are not the fault of the change.
-    private func brokenKeys(in tables: [String]) async throws -> [Key: Int64] {
+    private func brokenKeys(of table: String) async throws -> [Key: Int64] {
+        let name = session.dialect.stringLiteral(table)
+        let sql = """
+            SELECT c."parent", (
+                SELECT group_concat(k."from" || '>' || coalesce(k."to", ''), ',') FROM pragma_foreign_key_list(\(name)) k WHERE k.id = c.fkid
+            ), count(*)
+            FROM pragma_foreign_key_check(\(name)) c GROUP BY 1, 2
+            """
         var found: [Key: Int64] = [:]
-        for table in tables {
-            let name = session.dialect.stringLiteral(table)
-            let sql = """
-                SELECT c."parent", (
-                    SELECT group_concat(k."from" || '>' || coalesce(k."to", ''), ',') FROM pragma_foreign_key_list(\(name)) k WHERE k.id = c.fkid
-                ), count(*)
-                FROM pragma_foreign_key_check(\(name)) c GROUP BY 1, 2
-                """
-            for row in try await rows(sql) where row.count == 3 {
-                let key = Key(table: table, parent: row[0].displayString ?? "", columns: row[1].displayString ?? "")
-                found[key] = row[2].wholeNumber
-            }
+        for row in try await rows(sql) where row.count == 3 {
+            let key = Key(parent: row[0].displayString ?? "", columns: row[1].displayString ?? "")
+            found[key] = row[2].wholeNumber
         }
         return found
     }

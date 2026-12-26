@@ -90,6 +90,8 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         return text("Column \"\(name)\" can't be changed here without changing more than its definition: \(attribute).")
     case .checkNamesColumn:
         return text("A check of column \"\(name)\" uses its name. Apply the new name first, then the other changes.")
+    case .columnKept(let holder):
+        return text("The server does not remove column \"\(name)\" while it has this, which can't be taken off here: \(holder).")
     case .primaryKeyChanged:
         if case .index = edit.subject {
             return text("Index \"\(name)\" belongs to the primary key. Change the key with the PK boxes of the columns.")
@@ -163,7 +165,7 @@ func removedColumnNotes(_ uses: RemovedColumnUses, column: String, bundle: Bundl
     }
     func titles(_ outcome: ColumnDependent.Outcome, isCertain: Bool) -> String? {
         let some = dependents.filter { $0.outcome == outcome && $0.isCertain == isCertain }
-        return some.isEmpty ? nil : some.map { dependentTitle($0, bundle: bundle) }.joined(separator: ", ")
+        return some.isEmpty ? nil : dependentTitles(some, bundle: bundle)
     }
     var notes: [String] = []
     if let names = titles(.removed, isCertain: true) {
@@ -176,11 +178,21 @@ func removedColumnNotes(_ uses: RemovedColumnUses, column: String, bundle: Bundl
     if lost.contains(.uniqueIndex) {
         notes.append(text("Without its unique index the table accepts duplicate values that it refuses now."))
     }
-    if lost.contains(.constraint) {
+    if dependents.contains(where: { $0.outcome == .removed && $0.kind == .constraint && $0.losesRule }) {
         notes.append(text("Without its constraint the table accepts rows that it refuses now."))
     }
     if lost.contains(.generatedColumn) {
         notes.append(text("The values of a removed generated column are deleted too."))
+    }
+    let open = dependents.filter { $0.outcome == .unsettled }
+    if !open.isEmpty {
+        let names = dependentTitles(open, bundle: bundle)
+        notes.append(text("The server may remove these with column \"\(column)\", or keep the column because of them: \(names)."))
+    }
+    let broken = dependents.filter { $0.outcome == .broken }
+    if !broken.isEmpty {
+        let names = dependentTitles(broken, bundle: bundle)
+        notes.append(text("These may use column \"\(column)\", and then stop working or give another result once it is removed: \(names)."))
     }
     if let names = titles(.refused, isCertain: true) {
         notes.append(text("The server does not remove column \"\(column)\" as long as these use it: \(names)."))
@@ -191,8 +203,30 @@ func removedColumnNotes(_ uses: RemovedColumnUses, column: String, bundle: Bundl
     return notes
 }
 
+/// The titles in one line. A table can have hundreds of partitions with an
+/// index each, so of those only the first are named, the ones that keep rows
+/// out before the others.
+private func dependentTitles(_ dependents: [ColumnDependent], bundle: Bundle) -> String {
+    let own = dependents.filter { $0.table == nil }
+    let others = dependents.filter { $0.table != nil }
+    func isRule(_ dependent: ColumnDependent) -> Bool { dependent.kind == .uniqueIndex || dependent.kind == .constraint }
+    let named = (others.filter(isRule) + others.filter { !isRule($0) }).prefix(5)
+    var titles = (own + named).map { dependentTitle($0, bundle: bundle) }
+    let rest = others.count - named.count
+    if rest > 0 {
+        titles.append(String(localized: "\(rest) more in partitions and child tables", bundle: bundle))
+    }
+    return titles.joined(separator: ", ")
+}
+
 private func dependentTitle(_ dependent: ColumnDependent, bundle: Bundle) -> String {
     let name = dependent.name
+    // The server's own words for another object name its table.
+    if let table = dependent.table, dependent.kind != .other {
+        var alone = dependent
+        alone.table = nil
+        return "\(dependentTitle(alone, bundle: bundle)) (\(table))"
+    }
     return switch dependent.kind {
     case .index: String(localized: "index \"\(name)\"", bundle: bundle)
     case .uniqueIndex: String(localized: "unique index \"\(name)\"", bundle: bundle)
@@ -208,6 +242,21 @@ func unsavedGridMessage(_ table: String, bundle: Bundle = berryModuleBundle) -> 
         localized: "The open tab of table \"\(table)\" has unsaved changes. Save or discard them before the table gets another name.",
         bundle: bundle
     )
+}
+
+/// Whether a column has another name or is gone after the statement. MySQL,
+/// MariaDB and SQL Server then leave views, triggers and routines as they are
+/// (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html,
+/// https://mariadb.com/docs/server/reference/sql-statements/data-definition/alter/alter-table,
+/// https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-rename-transact-sql).
+private func takesColumnName(_ statement: PlannedStatement) -> Bool {
+    statement.changes.contains { change in
+        switch change {
+        case .dropColumn, .renameColumn: true
+        case .alterColumn(_, let old, let new): old.name != new.name
+        default: false
+        }
+    }
 }
 
 /// The warnings that do not hold back a schema change, each once however many
@@ -230,6 +279,12 @@ func alterationWarnings(
             localized: "SQLite can't make this change in the table itself. The table is made again under another name, its rows are copied, and the copy takes its place. All of it is one transaction: if a step fails or you stop it, the table is as it was. Make a backup first.",
             bundle: bundle
         ), at: 0)
+    }
+    if driver == .mysql || driver == .sqlserver, statements.contains(where: takesColumnName) {
+        warnings.append(String(
+            localized: "Views, triggers and routines may use a column that is removed or gets another name. This server doesn't check them, so they fail the next time they run.",
+            bundle: bundle
+        ))
     }
     let converts = risks.contains { if case .valuesConverted = $0 { true } else { false } }
     if converts, driver == .sqlite {
@@ -294,5 +349,7 @@ func alterationWarnings(
             bundle: bundle
         ))
     }
-    return warnings
+    // Two removed columns can mean the same for the table.
+    var said: Set<String> = []
+    return warnings.filter { said.insert($0).inserted }
 }

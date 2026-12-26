@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import BerryCore
@@ -13,6 +14,70 @@ struct ReviewChangesSheetModelTests {
         "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT CHECK (name <> 'bad'))",
         "INSERT INTO t VALUES (1, 'one'), (2, 'two')",
     ]
+
+    /// A review with more warnings and a longer error than the sheet has room
+    /// for, after a part of it was applied.
+    static func crowded(on session: Session) async -> ReviewChangesSheetModel {
+        var dependents: [ColumnDependent] = []
+        for outcome in [ColumnDependent.Outcome.removed, .refused, .unsettled, .broken] {
+            for kind in ColumnDependent.Kind.allCases {
+                for isCertain in [true, false] {
+                    dependents.append(ColumnDependent(
+                        column: "legacy_code", kind: kind, name: "orders_\(kind.rawValue)", outcome: outcome, isCertain: isCertain
+                    ))
+                }
+            }
+        }
+        let uses = RemovedColumnUses(table: TableRef(database: "shop", name: "orders"), column: "legacy_code", dependents: dependents)
+        let removal = PlannedStatement(
+            sql: #"ALTER TABLE "shop"."orders" DROP COLUMN "legacy_code""#,
+            risks: [.columnUsed(uses), .valuesConverted(column: "total"), .tableRewritten]
+        )
+        let line = "The server refused a statement because another object still uses the column that it removes."
+        let message = Array(repeating: line, count: 12).joined(separator: "\n")
+        let model = ReviewChangesSheetModel(
+            statements: [removal], changesSchema: true, session: session, keepsPart: { true }
+        ) { _ in message }
+        model.typedName = model.expectedName ?? ""
+        await model.commit()?.value
+        return model
+    }
+
+    /// The list of statements takes the room that is left, so it has none
+    /// before the buttons lose theirs.
+    @Test func manyWarningsAndALongErrorLeaveRoomForTheStatements() async throws {
+        try await SQLiteGridFixture.with(Self.setup, isProduction: true) { fixture in
+            let model = await Self.crowded(on: fixture.session)
+            #expect(model.warnings.count > 10 && model.error != nil && model.isPartlyApplied)
+
+            let host = NSHostingView(rootView: ReviewChangesSheet(model: model))
+            let frame = CGRect(x: 0, y: 0, width: 720, height: 520)
+            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil }
+
+            @MainActor func scrollViews(in view: NSView) -> [NSScrollView] {
+                var found: [NSScrollView] = []
+                if let scrollView = view as? NSScrollView { found.append(scrollView) }
+                for child in view.subviews { found += scrollViews(in: child) }
+                return found
+            }
+            // The statements go from edge to edge, the other two do not.
+            @MainActor func heights() -> (statements: CGFloat, others: [CGFloat]) {
+                host.layoutSubtreeIfNeeded()
+                let byWidth = scrollViews(in: host).sorted { $0.frame.width > $1.frame.width }
+                return (byWidth.first?.frame.height ?? 0, byWidth.dropFirst().map { $0.frame.height })
+            }
+            try await waitUntil {
+                let others = heights().others
+                return others.count == 2 && others.allSatisfy { $0 > 40 }
+            }
+            let shown = heights()
+            #expect(shown.others.count == 2 && shown.others.allSatisfy { $0 > 40 && $0 <= 100 })
+            #expect(shown.statements >= 80)
+        }
+    }
 
     /// Two writes on production run only once the database name is typed.
     @Test func commitRequiresAuthorization() async throws {

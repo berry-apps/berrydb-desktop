@@ -206,6 +206,10 @@ struct TableDesignerPictures {
             )
             let column = ReviewChangesSheetModel(statements: [removal], changesSchema: true, session: fixture.session) { _ in nil }
             try await ViewSnapshot.write("designer-review-removed", size: size, ReviewChangesSheet(model: column))
+            // The sheet itself is this wide and never narrower.
+            let crowded = await ReviewChangesSheetModelTests.crowded(on: fixture.session)
+            let own = CGSize(width: 720, height: 520)
+            try await ViewSnapshot.write("designer-review-crowded", size: own, ReviewChangesSheet(model: crowded))
         }
     }
 }

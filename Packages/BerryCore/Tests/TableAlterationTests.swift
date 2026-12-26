@@ -92,7 +92,9 @@ struct TableAlterationTests {
     func renameColumnEmitsNativeRenamePerEngine(driver: DriverID, expected: String) throws {
         var original = base()
         if driver != .sqlite, driver != .libsql { original.database = "sales" }
-        #expect(try statements(original, driver: driver) { $0.columns[1].name = "contact" } == [expected])
+        // SQLite looks at views and triggers only with this setting off.
+        let first = driver == .sqlite ? ["PRAGMA legacy_alter_table = OFF"] : []
+        #expect(try statements(original, driver: driver) { $0.columns[1].name = "contact" } == first + [expected])
     }
 
     @Test(arguments: [
@@ -181,7 +183,8 @@ struct TableAlterationTests {
             design.columns.remove(at: 1)
             design.indexes = []
         }
-        #expect(sqls.count == 2)
+        #expect(sqls.count == (driver == .sqlite ? 3 : 2))
+        #expect(driver != .sqlite || sqls[1] == "PRAGMA legacy_alter_table = OFF")
         #expect(sqls.first?.hasPrefix("DROP INDEX") == true)
         #expect(sqls.last?.contains("DROP COLUMN") == true)
     }
@@ -312,6 +315,34 @@ struct TableAlterationTests {
 
         #expect(connection.statementsWithoutProbe.count == 1)
         #expect(connection.statementsWithoutProbe.first?.hasPrefix("ALTER TABLE") == true)
+    }
+
+    /// A server that does not look at views and triggers would leave broken
+    /// ones behind without a word. The setting cannot be changed there.
+    @Test(arguments: [1, 0, nil] as [Int64?])
+    func libSQLChangesNoColumnWhileOthersAreUnchecked(legacyAlter: Int64?) async throws {
+        var replies: [RecordedConnection.Reply] = [
+            .rows("SELECT type || ' ' || name", columns: ["object"], rows: [[.text("view v")], [.text("trigger tr")]]),
+        ]
+        if let legacyAlter {
+            replies.append(.rows("PRAGMA legacy_alter_table", columns: ["legacy_alter_table"], rows: [[.int(legacyAlter)]]))
+        }
+        let connection = RecordedConnection(matching: .contains, replies: replies, tableDetail: Self.users)
+        var refused: UncheckedObjectsError?
+        do {
+            try await apply(driver: .libsql, connection: connection) { $0.columns[1].name = "contact" }
+        } catch let error as UncheckedObjectsError {
+            refused = error
+        }
+        #expect(refused == (legacyAlter == 0 ? nil : UncheckedObjectsError(objects: ["view v", "trigger tr"])))
+        let statements = connection.statementsWithoutProbe
+        #expect(statements.contains { $0.hasPrefix("ALTER TABLE") } == (legacyAlter == 0))
+        #expect(!statements.contains { $0.contains("legacy_alter_table =") })
+
+        // A new column takes nothing away.
+        let other = RecordedConnection(matching: .contains, replies: replies, tableDetail: Self.users)
+        try await apply(driver: .libsql, connection: other, addTwoColumns)
+        #expect(!other.statementsWithoutProbe.contains { $0.contains("legacy_alter_table") })
     }
 
     /// PostgreSQL undoes both, so the server's own error is enough.

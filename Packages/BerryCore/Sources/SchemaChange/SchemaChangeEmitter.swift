@@ -49,7 +49,8 @@ extension DriverID {
         switch self {
         case .postgres: PostgresSchemaChangeEmitter()
         case .mysql: MySQLSchemaChangeEmitter()
-        case .sqlite, .libsql: SQLiteSchemaChangeEmitter()
+        case .sqlite: SQLiteSchemaChangeEmitter(setsLegacyAlter: true)
+        case .libsql: SQLiteSchemaChangeEmitter(setsLegacyAlter: false)
         case .sqlserver: SQLServerSchemaChangeEmitter()
         case .dynamodb, .redis, .mongodb, .qdrant, .elasticsearch: nil
         }

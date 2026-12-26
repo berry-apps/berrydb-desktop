@@ -47,9 +47,22 @@ struct ColumnDependentTests {
             .init(name: nil, kind: .check, columns: ["code"], definition: "CHECK (code > id)"),
         ])
         #expect(dependents(rules, of: "code")
-            == [ColumnDependent(column: "code", kind: .constraint, name: "CHECK (code > id)", outcome: .removed)])
+            == [ColumnDependent(
+                column: "code", kind: .constraint, name: "CHECK (code > id)", outcome: .removed, columns: ["id", "code"], owners: ["code"]
+            )])
         #expect(dependents(rules, of: "id")
-            == [ColumnDependent(column: "id", kind: .constraint, name: "CHECK (code > id)", isCertain: false)])
+            == [ColumnDependent(
+                column: "id", kind: .constraint, name: "CHECK (code > id)", isCertain: false, columns: ["id", "code"], owners: ["code"]
+            )])
+    }
+
+    /// MySQL and MariaDB quote every name, and `code` is a word of the
+    /// expression here.
+    @Test func aBareWordIsNoColumnWhereNamesAreQuoted() {
+        let rules = TableRules(constraints: [.init(name: "c", kind: .check, definition: "(cast(`email` as code) > `id`)")])
+        #expect(rules.dependents(of: ["id", "email", "code"], quotesNames: true).map(\.column) == ["id", "email"])
+        #expect(rules.dependents(of: ["id", "email", "code"], quotesNames: true).first?.columns == ["id", "email"])
+        #expect(rules.dependents(of: ["id", "email", "code"]).map(\.column) == ["id", "email", "code"])
     }
 
     @Test func aGeneratedColumnUsesOthers() {

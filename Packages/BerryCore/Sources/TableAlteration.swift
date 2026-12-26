@@ -86,6 +86,7 @@ public struct TableAlteration: Sendable {
             if case .rebuildTable(let table, _) = change { table } else { nil }
         })
         let isSQLite = driver == .sqlite
+        let canBreakOthers = driver == .libsql && planned.flatMap(\.changes).contains(where: SQLiteSchemaChangeEmitter.canBreakOthers)
         let check: @Sendable () async throws -> Void = { [original] in
             for table in original.tables {
                 let current = try await TableDesign.load(table.ref, from: session.introspector)
@@ -96,18 +97,20 @@ public struct TableAlteration: Sendable {
                     throw TableChangedError(table: table.ref)
                 }
             }
+            if canBreakOthers { try await expectOthersAreChecked(on: session) }
             if isSQLite { try await Self.refuseNulls(for: planned, on: session) }
         }
         if !copied.isEmpty {
             return try await SQLiteRebuildRun(session: session, planned: planned, approval: approval, check: check, onStep: onStep).run()
         }
-        let legacyRename = await legacyRenameSetting(for: planned, on: session)
+        let turnsOffLegacyAlter = planned.contains { $0.sql == SQLiteSchemaChangeEmitter.checksOthers }
+        let wasLegacyAlter = turnsOffLegacyAlter ? await legacyAlter(on: session) == true : false
         do {
             let count = try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: check)
-            await restore(legacyRename, on: session)
+            if wasLegacyAlter { await restoreLegacyAlter(on: session) }
             return count
         } catch {
-            await restore(legacyRename, on: session)
+            if wasLegacyAlter { await restoreLegacyAlter(on: session) }
             guard var partial = error as? PartialApplyError else { throw error }
             partial.restoring = (try? restoring(planned, applied: partial.applied.count, dialect: session.dialect)) ?? []
             throw partial
@@ -116,24 +119,39 @@ public struct TableAlteration: Sendable {
 
     // MARK: SQLite
 
-    /// What the setting is that `SQLiteSchemaChangeEmitter.renamesEverywhere`
-    /// turns off, when it is among the statements. A rollback does not bring
-    /// it back (observed with SQLite 3.54.0).
-    private func legacyRenameSetting(for planned: [PlannedStatement], on session: Session) async -> Bool {
-        guard planned.contains(where: { $0.sql == SQLiteSchemaChangeEmitter.renamesEverywhere }) else { return false }
-        do {
-            for try await event in session.connection.execute("PRAGMA legacy_alter_table") {
-                if case .rows(let rows) = event { return rows.first?.first == .int(1) }
-            }
-        } catch {}
-        return false
+    /// Whether the setting that `SQLiteSchemaChangeEmitter.checksOthers`
+    /// turns off is on. A rollback does not bring it back (observed with
+    /// SQLite 3.54.0). Nil when there is no answer.
+    private func legacyAlter(on session: Session) async -> Bool? {
+        switch try? await rows("PRAGMA legacy_alter_table", on: session).first?.first {
+        case .int(let value): value != 0
+        default: nil
+        }
     }
 
-    private func restore(_ isOn: Bool, on session: Session) async {
-        guard isOn else { return }
+    private func restoreLegacyAlter(on session: Session) async {
         // In a task of its own: a cancelled run has to put it back too.
-        await Task {
-            do { for try await _ in session.connection.execute("PRAGMA legacy_alter_table = ON") {} } catch {}
-        }.value
+        await Task { _ = try? await rows("PRAGMA legacy_alter_table = ON", on: session) }.value
+    }
+
+    /// A libSQL server names the view or trigger that a change of a column
+    /// would break, unless it was built with the setting on. Only the server
+    /// can say which do use the column, so there the change is not sent while
+    /// it has any.
+    private func expectOthersAreChecked(on session: Session) async throws {
+        guard await legacyAlter(on: session) != false else { return }
+        let others = try await rows(
+            "SELECT type || ' ' || name FROM sqlite_schema WHERE type IN ('view', 'trigger') ORDER BY type DESC, name", on: session
+        )
+        let objects = others.compactMap { $0.first?.displayString }
+        guard objects.isEmpty else { throw UncheckedObjectsError(objects: objects) }
+    }
+
+    private func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
+        var rows: [[BerryValue]] = []
+        for try await event in session.connection.execute(sql) {
+            if case .rows(let batch) = event { rows += batch }
+        }
+        return rows
     }
 }
