@@ -69,7 +69,7 @@ public struct EditorResult: Identifiable {
     /// plan are never a table's, whatever `sql` names.
     func resolveEditing(objects: [SchemaObject], catalog: SchemaCatalog?) async {
         guard origin != .plan else { return }
-        await editing.resolve(sql: sql, buffer: buffer, objects: objects, catalog: catalog)
+        await editing.resolve(sql: sql, parameters: parameters, buffer: buffer, objects: objects, catalog: catalog)
     }
 }
 
