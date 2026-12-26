@@ -292,11 +292,22 @@ struct CrashDetailsTests {
         }
 
         func wait(until isDone: @MainActor (CGFloat) -> Bool) async throws {
-            for _ in 0..<2_000 where !isDone(contentHeight) {
-                window.contentView?.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            try await CrashDetailsTests.wait(window) { isDone(contentHeight) }
         }
+    }
+
+    private static func wait(_ window: NSWindow, until isDone: @MainActor () -> Bool) async throws {
+        for _ in 0..<2_000 where !isDone() {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private static func splitViews(in view: NSView?) -> [NSSplitView] {
+        var found: [NSSplitView] = []
+        if let split = view as? NSSplitView { found.append(split) }
+        for child in view?.subviews ?? [] { found += splitViews(in: child) }
+        return found
     }
 
     /// The details arrive after the windows opened. The notice takes a line
@@ -324,6 +335,33 @@ struct CrashDetailsTests {
         reports.dismiss(try #require(reports.details))
         try await second.wait { $0 == 400 }
         #expect(second.contentHeight == 400)
+    }
+
+    /// The assistant is shown by building the content of the window anew.
+    @Test func openingTheAssistantLeavesTheNoticeInItsWindow() async throws {
+        let reports = CrashReports(defaults: defaults)
+        let first = try WorkspacePanes.openSmallestWindow(WorkspaceViewModel(storePath: ":memory:"), crashReports: reports).window
+        defer { first.orderOut(nil); first.contentViewController = nil }
+        try await Self.wait(first) { reports.windows.count == 1 }
+        let second = try WorkspacePanes.openSmallestWindow(WorkspaceViewModel(storePath: ":memory:"), crashReports: reports).window
+        defer { second.orderOut(nil); second.contentViewController = nil }
+        try await Self.wait(second) { reports.windows.count == 2 }
+        let windows = reports.windows
+        #expect(windows.count == 2)
+
+        let columns = Self.splitViews(in: first.contentView).count
+        #expect(WindowCloseObserver.showAssistant(in: [first]))
+        try await Self.wait(first) { Self.splitViews(in: first.contentView).count > columns }
+        #expect(reports.windows == windows)
+
+        // The notice takes a line above the assistant as well.
+        let assistant = try #require(Self.splitViews(in: first.contentView).last)
+        let height = assistant.frame.height
+        try reports.receive([Self.details()])
+        try await Self.wait(first) { assistant.frame.height < height }
+        let top = assistant.convert(assistant.bounds, to: nil).maxY
+        #expect(top < first.contentLayoutRect.maxY)
+        #expect(reports.windows == windows)
     }
 
     @Test(.enabled(if: ViewSnapshot.folder != nil)) func pictures() async throws {

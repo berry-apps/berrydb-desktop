@@ -115,19 +115,21 @@ struct CrashNotice: ViewModifier {
     @State private var opened: Opened?
 
     func body(content: Content) -> some View {
-        content
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if reports.windows.first == id, let details = reports.details { notice(details) }
-            }
-            .sheet(item: $opened) { shown in
-                CrashDetailsSheet(details: shown.details.text) { reports.dismiss(shown.details) }
-            }
-            .onAppear { reports.enter(id) }
-            .onDisappear { reports.leave(id) }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-                guard let closing = note.object as? NSWindow, closing === window() else { return }
-                reports.leave(id)
-            }
+        // A row and not an inset of the safe area: the split view with the
+        // assistant goes on under such an inset, as it does under the toolbar.
+        VStack(spacing: 0) {
+            if reports.windows.first == id, let details = reports.details { notice(details) }
+            content
+        }
+        .sheet(item: $opened) { shown in
+            CrashDetailsSheet(details: shown.details.text) { reports.dismiss(shown.details) }
+        }
+        .onAppear { reports.enter(id) }
+        .onDisappear { reports.leave(id) }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            guard let closing = note.object as? NSWindow, closing === window() else { return }
+            reports.leave(id)
+        }
     }
 
     /// It has to say when: the details can arrive long after the app was
@@ -156,8 +158,10 @@ struct CrashNotice: ViewModifier {
 }
 
 extension View {
+    /// For a view that stays as long as its window: a view that is made anew
+    /// loses its turn to show the notice, and the open details.
     /// - Parameter window: the window this view is in.
-    func crashNotice(_ reports: CrashReports = .shared, in window: @escaping @MainActor () -> NSWindow?) -> some View {
+    func crashNotice(_ reports: CrashReports, in window: @escaping @MainActor () -> NSWindow?) -> some View {
         modifier(CrashNotice(reports: reports, window: window))
     }
 }
