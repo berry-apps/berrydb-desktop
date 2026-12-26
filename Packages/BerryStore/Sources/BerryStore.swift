@@ -1260,6 +1260,11 @@ public final class BerryStore: Sendable {
                 t.add(column: "sessionID", .blob)
                 t.add(column: "transactionState", .text)
             }
+            // The statements of one connection in a period. The duration is
+            // there to find those that began before it and ran into it.
+            try db.execute(sql: """
+                CREATE INDEX query_history_period ON query_history (profileID, startedAt, durationMS)
+                """)
             // Holds only the statements of transactions that have not ended.
             try db.execute(sql: """
                 CREATE INDEX query_history_open ON query_history (sessionID) WHERE transactionState = 'open'
@@ -2104,6 +2109,14 @@ public final class BerryStore: Sendable {
         }
     }
 
+    static let statementsSQL = """
+        SELECT * FROM query_history INDEXED BY query_history_period
+        WHERE profileID = ?1 AND startedAt <= ?2
+          AND (startedAt >= ?3 OR durationMS >= (julianday(?3) - julianday(startedAt)) * 86400000 - 1)
+          AND status = 'success' AND transactionState IS NOT 'undone'
+        ORDER BY startedAt, id
+        """
+
     /// The statements that succeeded and had not ended before `start` nor
     /// began after `end`, oldest first, without those that were undone.
     /// `isComplete` says whether the history holds all that was logged since
@@ -2112,15 +2125,13 @@ public final class BerryStore: Sendable {
         profileID: UUID, from start: Date?, through end: Date
     ) throws -> (entries: [QueryHistoryEntry], isComplete: Bool) {
         try read { db in
-            let entries = try QueryHistoryEntry.fetchAll(db, sql: """
-                SELECT * FROM query_history
-                WHERE profileID = ? AND startedAt <= ? AND status = 'success' AND transactionState IS NOT 'undone'
-                ORDER BY startedAt, id
-                """, arguments: [profileID, end])
-            let kept = try Row.fetchOne(
-                db, sql: "SELECT COUNT(*) AS count, MIN(startedAt) AS oldest FROM query_history WHERE profileID = ?",
-                arguments: [profileID]
+            let entries = try QueryHistoryEntry.fetchAll(
+                db, sql: Self.statementsSQL, arguments: [profileID, end, start ?? .distantPast]
             )
+            let kept = try Row.fetchOne(db, sql: """
+                SELECT COUNT(*) AS count, MIN(startedAt) AS oldest FROM query_history INDEXED BY query_history_period
+                WHERE profileID = ?
+                """, arguments: [profileID])
             let count: Int = kept?["count"] ?? 0
             let oldest: Date? = count >= Self.historyCapPerProfile ? kept?["oldest"] : nil
             let from = try Date.fetchOne(
@@ -2140,11 +2151,14 @@ public final class BerryStore: Sendable {
     public func history(around id: UUID, newer: Int = 10, limit: Int = 200) throws -> [QueryHistoryEntry]? {
         try read { db in
             guard let entry = try QueryHistoryEntry.fetchOne(db, key: id) else { return nil }
-            let ofProfile = QueryHistoryEntry.filter(Column("profileID") == entry.profileID)
-            let last = try ofProfile.filter(Column("startedAt") > entry.startedAt)
-                .order(Column("startedAt")).limit(newer).fetchAll(db).last ?? entry
-            return try ofProfile.filter(Column("startedAt") <= last.startedAt)
-                .order(Column("startedAt").desc, Column("id").desc).limit(limit).fetchAll(db)
+            let ofProfile = "SELECT * FROM query_history INDEXED BY query_history_period WHERE profileID IS ?"
+            let last = try QueryHistoryEntry.fetchAll(
+                db, sql: ofProfile + " AND startedAt > ? ORDER BY startedAt LIMIT ?", arguments: [entry.profileID, entry.startedAt, newer]
+            ).last ?? entry
+            return try QueryHistoryEntry.fetchAll(
+                db, sql: ofProfile + " AND startedAt <= ? ORDER BY startedAt DESC, id DESC LIMIT ?",
+                arguments: [entry.profileID, last.startedAt, limit]
+            )
         }
     }
 
