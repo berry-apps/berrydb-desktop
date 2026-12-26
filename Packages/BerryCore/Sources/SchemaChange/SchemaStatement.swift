@@ -338,7 +338,14 @@ private struct Reader {
         case "BEGIN" where isTransactSQL:
             // A block, which can belong to an IF, unless it opens a transaction.
             return ["TRAN", "TRANSACTION", "DISTRIBUTED"].contains(keyword()) ? .plain : .conditional
+        // MariaDB runs such a block outside of a procedure
+        // (https://mariadb.com/kb/en/begin-end/).
+        case "BEGIN" where driver == .mysql && keyword() == "NOT":
+            addUnread()
+            return .conditional
         case "BEGIN": break
+        // It saves what another session can have prepared.
+        case "COMMIT" where driver == .postgres && keyword() == "PREPARED": addUnread()
         case let word where Self.harmless.contains(word): break
         default: addUnread()
         }
