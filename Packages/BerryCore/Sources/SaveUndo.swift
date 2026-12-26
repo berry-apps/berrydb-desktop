@@ -1,0 +1,191 @@
+import BerryDriverKit
+import Foundation
+
+/// The statements that take a save back, made from the rows as they are now.
+public struct SaveUndo: Sendable {
+    /// The last change of the save comes first, so that a key is free again
+    /// before the row that had it returns.
+    public let changes: ChangeSet
+    /// What stays as it is, and why.
+    public let leftOut: [LastSave.Row]
+    /// The triggers that ran with the save. What they did in other rows stays.
+    public let triggers: [String]
+    /// The rows of `changes`, in the same order.
+    let rows: [LastSave.Row]
+}
+
+extension LastSave {
+    /// Reads the rows and changes nothing.
+    public func undo(on session: Session) async throws -> SaveUndo {
+        let session = session.requiring(database: table.table.catalog)
+        var rows = rows
+        let now = try await current(rows, on: session)
+        try await findReferences(of: &rows, now: now, on: session)
+
+        var changes = table
+        changes.insertRules = facts?.rules ?? TableInsertRules()
+        var undone: [Row] = [], leftOut: [Row] = []
+        var freed: Set<ChangeSet.RowKey> = []
+        for index in rows.indices.reversed() {
+            var row = rows[index]
+            if row.obstacle == nil { row.obstacle = obstacle(to: row, now: now[index], freed: freed) }
+            guard row.obstacle == nil, let key = row.key else {
+                leftOut.append(row)
+                continue
+            }
+            if row.kind != .deleted { freed.insert(key) }
+            if stage(row, at: key, in: &changes) { undone.append(row) }
+        }
+        let triggers = Set(undone.map(\.kind)).flatMap { facts?.triggers(on: $0) ?? [] }
+        return SaveUndo(
+            changes: changes, leftOut: leftOut.reversed(), triggers: Set(triggers).sorted(), rows: undone
+        )
+    }
+
+    /// By the position of the row.
+    private func current(_ rows: [Row], on session: Session) async throws -> [Int: SavedRowReader.Row] {
+        let known = rows.indices.filter { rows[$0].obstacle == nil && rows[$0].key != nil }
+        let read = try await SavedRowReader.rows(withKeys: known.compactMap { rows[$0].key }, of: table, on: session)
+        return Dictionary(uniqueKeysWithValues: read.map { (known[$0.key], $0.value) })
+    }
+
+    /// The server would refuse to delete a row that others refer to, or
+    /// delete those as well, and to put back one that refers to nothing.
+    private func findReferences(of rows: inout [Row], now: [Int: SavedRowReader.Row], on session: Session) async throws {
+        var added: [Int: SavedRowReader.Row] = [:], returning: [Int: SavedRowReader.Row] = [:]
+        for index in rows.indices where rows[index].obstacle == nil {
+            switch rows[index].kind {
+            case .added: added[index] = now[index]
+            case .changed, .deleted:
+                let cells = rows[index].cells
+                returning[index] = SavedRowReader.Row(columns: cells.map(\.column), values: cells.map { $0.earlier ?? .null })
+            }
+        }
+        guard let facts else {
+            for index in added.keys { rows[index].obstacle = .effectsUnknown }
+            return
+        }
+        for (index, names) in try await facts.referring(to: added, thatFollow: false, on: session) {
+            rows[index].obstacle = .isReferenced(names)
+        }
+        for (index, names) in try await facts.missing(for: returning, on: session) {
+            rows[index].obstacle = .refersToNothing(names)
+        }
+    }
+
+    /// `freed` are the keys that the undo takes from their rows: the save can
+    /// have given the key of a deleted row to another one.
+    private func obstacle(to row: Row, now current: SavedRowReader.Row?, freed: Set<ChangeSet.RowKey>) -> Obstacle? {
+        if row.kind == .deleted {
+            let isFree = current == nil || row.key.map(freed.contains) == true
+            return isFree ? nil : .keyTaken
+        }
+        guard let current else { return .gone }
+        let changed = row.changes(in: current)
+        return changed.isEmpty ? nil : .changedSince(changed)
+    }
+
+    /// False when there is nothing to change.
+    private func stage(_ row: Row, at key: ChangeSet.RowKey, in changes: inout ChangeSet) -> Bool {
+        switch row.kind {
+        case .changed:
+            let cells = row.cells.filter { $0.earlier != $0.saved }
+            for cell in cells {
+                changes.stageUpdate(pk: key, column: cell.column, value: cell.earlier ?? .null, original: cell.saved)
+            }
+            if cells.isEmpty { return false }
+        case .added:
+            changes.stageDelete(pk: key)
+        case .deleted:
+            let written = row.cells.filter { !changes.insertRules.generatedColumns.contains($0.column) }
+            changes.stageInsert(values: Dictionary(written.map { ($0.column, $0.earlier ?? .null) }) { first, _ in first })
+        }
+        let saved = row.cells.compactMap { cell in cell.saved.map { ChangeSet.Cell(column: cell.column, value: $0) } }
+        if !saved.isEmpty { changes.expected[key] = saved }
+        return true
+    }
+}
+
+extension LastSave.Row {
+    /// The cells that `current` no longer has as they were saved.
+    fileprivate func changes(in current: SavedRowReader.Row) -> [LastSave.CurrentCell] {
+        cells.compactMap { cell in
+            let now = current.value(of: cell.column)
+            guard let saved = cell.saved, now != saved else { return nil }
+            return LastSave.CurrentCell(column: cell.column, earlier: cell.earlier, saved: saved, current: now)
+        }
+    }
+}
+
+extension SaveUndo {
+    /// As `ChangeSet.apply`, and saves nothing when a row was changed since it
+    /// was read for this, or does not get its earlier values back.
+    @discardableResult
+    public func apply(
+        on session: Session, authorization: WriteAuthorization? = nil, onSaved: (@Sendable (Int) async -> Void)? = nil
+    ) async throws -> ChangeSet.Applied {
+        do {
+            return try await changes.apply(
+                on: session, authorization: authorization, onSaved: onSaved, observer: UndoCheck(undo: self)
+            )
+        } catch {
+            await endIdentityInsert(on: session)
+            throw error
+        }
+    }
+
+    /// An error can end the batch between the two settings, and a rollback
+    /// does not change them. The session would then refuse rows without a
+    /// value for the column.
+    private func endIdentityInsert(on session: Session) async {
+        guard let off = changes.identityInsertOff(dialect: session.dialect) else { return }
+        let session = session.requiring(database: changes.table.catalog)
+        _ = try? await SavedRowReader.rows(of: off, on: session)
+    }
+}
+
+/// Looks at the rows in the transaction of an undo: before it, under a lock,
+/// that they still hold what was saved, and after it, that they hold what they
+/// did before the save. A trigger can store something else.
+private struct UndoCheck: SaveObserver {
+    let undo: SaveUndo
+
+    func willSave(_ changes: ChangeSet, on session: Session, approval: WriteAuthorization) async throws {
+        let rows = undo.rows.filter { $0.kind != .deleted }
+        let read = try await SavedRowReader.rows(
+            withKeys: rows.compactMap(\.key), of: changes, on: session, locking: approval
+        )
+        for (index, row) in rows.enumerated() {
+            guard let current = read[index] else {
+                throw RowConflictError(table: changes.table, key: row.key, reason: .missing)
+            }
+            let changed = row.changes(in: current).map { cell in
+                RowConflictError.ChangedCell(column: cell.column, read: cell.saved, current: cell.current ?? .null)
+            }
+            guard changed.isEmpty else {
+                throw RowConflictError(table: changes.table, key: row.key, reason: .changed(changed))
+            }
+        }
+    }
+
+    func didRun(_ index: Int) async throws {}
+
+    func willCommit(_ changes: ChangeSet, on session: Session) async throws {
+        let rows = undo.rows.filter { $0.kind != .added }
+        let keys = rows.map { row in
+            let earlier = row.cells.map { ChangeSet.Cell(column: $0.column, value: $0.earlier ?? .null) }
+            return changes.key(row.key ?? [:], after: earlier)
+        }
+        let read = try await SavedRowReader.rows(withKeys: keys, of: changes, on: session)
+        for (index, row) in rows.enumerated() {
+            let wrong = row.cells.filter { cell in
+                if changes.insertRules.generatedColumns.contains(cell.column) { return false }
+                return read[index]?.value(of: cell.column) != cell.earlier
+            }
+            guard wrong.isEmpty else {
+                let reason = RowConflictError.Reason.notRestored(columns: wrong.map(\.column))
+                throw RowConflictError(table: changes.table, key: keys[index], reason: reason)
+            }
+        }
+    }
+}

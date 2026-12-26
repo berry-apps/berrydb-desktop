@@ -129,7 +129,7 @@ struct RowCheck: Sendable {
     /// Whether `row` has every value that was sent. A value the server
     /// stored in another form counts as another one, which is the safe side:
     /// it is asked only when the server did not confirm the write.
-    private static func holds(_ sent: [(column: String, value: BerryValue)], in row: SavedRowReader.Row) -> Bool {
+    static func holds(_ sent: [(column: String, value: BerryValue)], in row: SavedRowReader.Row) -> Bool {
         sent.allSatisfy { column, value in row.value(of: column).map { isSame(value, $0) } ?? false }
     }
 

@@ -1,0 +1,339 @@
+import BerryDriverDynamoDB
+@testable import BerryDriverKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// Taking back what a table tab saved last.
+@MainActor
+@Suite("Undo of the last save")
+struct GridUndoSaveTests {
+    private static let setup = [
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, score REAL, twice REAL GENERATED ALWAYS AS (score * 2))",
+        "INSERT INTO t VALUES (1, 'one', 1.5), (2, 'two', 2.5), (3, 'three', NULL)",
+    ]
+    private static let names = "SELECT name FROM t ORDER BY id"
+
+    private func undo(_ grid: TableTabState, on session: Session) async {
+        await grid.openUndo(session: session)?.value
+    }
+
+    @Test func editedColumnsGetTheirEarlierValuesAndNoOther() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            for row in 0..<3 { grid.stageEdit(row: row, column: 1, text: "new") }
+            await grid.save(on: fixture.session)
+            try await fixture.behindTheGrid("UPDATE t SET score = 9 WHERE id = 2")
+
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.count == 3)
+            #expect(review.leftOut.isEmpty)
+            #expect(try await fixture.behindTheGrid(Self.names) == Array(repeating: [.text("new")], count: 3))
+
+            await grid.staging.commitReview()
+            #expect(review.error == nil)
+            #expect(grid.staging.review == nil)
+            #expect(try await fixture.behindTheGrid(Self.names) == [[.text("one")], [.text("two")], [.text("three")]])
+            #expect(try await fixture.behindTheGrid("SELECT score FROM t WHERE id = 2") == [[.double(9)]])
+            #expect(grid.buffer.rows.map { $0[1] } == [.text("one"), .text("two"), .text("three")])
+            #expect(grid.staging.lastSave == nil)
+        }
+    }
+
+    @Test func aDeletedRowComesBackAndANewOneGoes() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageDeleteRows([1])
+            grid.addInsertRow()
+            grid.stageEdit(row: 3, column: 1, text: "four")
+            await grid.save(on: fixture.session)
+            #expect(try await fixture.behindTheGrid(Self.names).count == 3)
+
+            await undo(grid, on: fixture.session)
+            #expect(grid.staging.review?.leftOut.isEmpty == true)
+            await grid.staging.commitReview()
+            let rows = try await fixture.behindTheGrid("SELECT * FROM t ORDER BY id")
+            #expect(rows == [
+                [.int(1), .text("one"), .double(1.5), .double(3)], [.int(2), .text("two"), .double(2.5), .double(5)],
+                [.int(3), .text("three"), .null, .null],
+            ])
+            #expect(grid.buffer.rows.count == 3)
+        }
+    }
+
+    /// The key of the edited row goes to a new one in the same save.
+    @Test func aKeyThatMovedMovesBack() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 0, text: "7")
+            grid.addInsertRow()
+            grid.stageEdit(row: 3, column: 0, text: "1")
+            await grid.save(on: fixture.session)
+            #expect(grid.applyError == nil)
+            await undo(grid, on: fixture.session)
+            await grid.staging.commitReview()
+            #expect(try await fixture.behindTheGrid(Self.names) == [[.text("one")], [.text("two")], [.text("three")]])
+        }
+    }
+
+    @Test func aRowChangedSinceIsShownAndNotOverwritten() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            for row in 0..<3 { grid.stageEdit(row: row, column: 1, text: "new") }
+            await grid.save(on: fixture.session)
+            try await fixture.behindTheGrid("UPDATE t SET name = 'theirs' WHERE id = 1")
+            try await fixture.behindTheGrid("DELETE FROM t WHERE id = 3")
+
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.count == 1)
+            #expect(review.leftOut.map(\.name) == ["id = 1", "id = 3"])
+            let cell = try #require(review.leftOut.first?.cells.first)
+            #expect([cell.column, cell.saved, cell.current, cell.earlier] == ["name", "new", "theirs", "one"])
+            await grid.staging.commitReview()
+            #expect(try await fixture.behindTheGrid(Self.names) == [[.text("theirs")], [.text("two")]])
+        }
+    }
+
+    /// The same cells, changed between the review and its commit.
+    @Test func aChangeWhileTheReviewIsOpenUndoesNothing() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageDeleteRows([1])
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: fixture.session)
+            await undo(grid, on: fixture.session)
+            try await fixture.behindTheGrid("UPDATE t SET name = 'theirs' WHERE id = 1")
+            await grid.staging.commitReview()
+            #expect(grid.staging.review?.error?.contains("id = 1") == true)
+            #expect(try await fixture.behindTheGrid(Self.names) == [[.text("theirs")], [.text("three")]])
+        }
+    }
+
+    /// The columns of an added row that the save did not name count too.
+    @Test func anAddedRowThatWasUsedSinceStays() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.addInsertRow()
+            grid.stageEdit(row: 3, column: 1, text: "four")
+            await grid.save(on: fixture.session)
+            try await fixture.behindTheGrid("UPDATE t SET score = 1 WHERE id = 4")
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(!review.canCommit)
+            #expect(review.leftOut.first?.cells.map(\.column) == ["score"])
+        }
+    }
+
+    @Test func aDeleteThatTookOtherRowsWithItIsRefused() async throws {
+        let child = [
+            "PRAGMA foreign_keys = ON", "CREATE TABLE child (n INTEGER PRIMARY KEY, t_id INTEGER REFERENCES t(id) ON DELETE CASCADE)",
+            "INSERT INTO child VALUES (1, 2)",
+        ]
+        try await SQLiteGridFixture.with(Self.setup + child) { fixture in
+            for try await _ in fixture.session.connection.execute("PRAGMA foreign_keys = ON") {}
+            let grid = try await fixture.openTable()
+            grid.stageDeleteRows([1, 2])
+            await grid.save(on: fixture.session)
+            #expect(try await fixture.behindTheGrid("SELECT * FROM child").isEmpty)
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.count == 1)
+            #expect(review.leftOut.map(\.name) == ["id = 2"])
+            #expect(review.leftOut.first?.reason.contains("child") == true)
+        }
+    }
+
+    /// Found when the review opens, not by the server when it runs.
+    @Test func anAddedRowThatOthersReferToStays() async throws {
+        let child = ["CREATE TABLE child (n INTEGER PRIMARY KEY, t_id INTEGER REFERENCES t(id))"]
+        try await SQLiteGridFixture.with(Self.setup + child) { fixture in
+            let grid = try await fixture.openTable()
+            grid.addInsertRow()
+            grid.stageEdit(row: 3, column: 1, text: "four")
+            await grid.save(on: fixture.session)
+            try await fixture.behindTheGrid("INSERT INTO child VALUES (1, 4)")
+            await undo(grid, on: fixture.session)
+            #expect(grid.staging.review?.leftOut.first?.reason.contains("child") == true)
+        }
+    }
+
+    @Test func aRowWhoseParentIsGoneStaysDeleted() async throws {
+        let setup = [
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY)", "INSERT INTO parent VALUES (1), (2)",
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent(id))", "INSERT INTO t VALUES (1, 1), (2, 2), (3, NULL)",
+        ]
+        try await SQLiteGridFixture.with(setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageDeleteRows([0, 1, 2])
+            await grid.save(on: fixture.session)
+            try await fixture.behindTheGrid("DELETE FROM parent WHERE id = 1")
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.leftOut.map(\.name) == ["id = 1"])
+            #expect(review.leftOut.first?.reason.contains("parent") == true)
+            await grid.staging.commitReview()
+            #expect(try await fixture.behindTheGrid("SELECT id FROM t ORDER BY id") == [[.int(2)], [.int(3)]])
+        }
+    }
+
+    @Test func triggersOfADeleteRefuseItAndOthersAreNamed() async throws {
+        let triggers = [
+            "CREATE TABLE log (what TEXT)",
+            "CREATE TRIGGER \"on delete\" AFTER DELETE ON t BEGIN INSERT INTO log VALUES ('gone'); END",
+            "CREATE TRIGGER edited AFTER UPDATE OF name ON t BEGIN INSERT INTO log VALUES ('edited'); END",
+        ]
+        try await SQLiteGridFixture.with(Self.setup + triggers) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageDeleteRows([1])
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: fixture.session)
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.leftOut.first?.reason.contains("on delete") == true)
+            #expect(review.warnings.contains { $0.contains("edited") && !$0.contains("on delete") })
+        }
+    }
+
+    /// The save itself stored something else than the undo would.
+    @Test func aTriggerThatStoresOtherValuesUndoesNothing() async throws {
+        let trigger = "CREATE TRIGGER loud AFTER UPDATE OF name ON t BEGIN UPDATE t SET name = upper(new.name) WHERE id = new.id; END"
+        try await SQLiteGridFixture.with(Self.setup + [trigger]) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: fixture.session)
+            await undo(grid, on: fixture.session)
+            await grid.staging.commitReview()
+            #expect(grid.staging.review?.error?.contains("name") == true)
+            #expect(try await fixture.behindTheGrid("SELECT name FROM t WHERE id = 1") == [[.text("NEW")]])
+        }
+    }
+
+    @Test func aRollbackEndsTheOffer() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let controller = TransactionController(session: fixture.session)
+            let grid = try await fixture.openTable()
+            #expect(await controller.begin(session: fixture.session))
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: fixture.session)
+            #expect(grid.staging.lastSave != nil)
+            #expect(await controller.rollback(session: fixture.session))
+            grid.transactionRolledBack(session: fixture.session)
+            #expect(grid.staging.lastSave == nil)
+        }
+    }
+
+    @Test func productionAsksAsForAnyWrite() async throws {
+        try await SQLiteGridFixture.with(Self.setup, isProduction: true) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: fixture.session)
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.expectedName == "shop")
+            #expect(!review.canCommit)
+            await grid.staging.commitReview()
+            #expect(try await fixture.behindTheGrid(Self.names).first == [.text("one")])
+        }
+    }
+
+    /// Nothing is read for a save that is not kept.
+    @Test func aLargeSaveIsNamedAndNotKept() async throws {
+        let rows = (1...600).map { "(\($0), 'x')" }.joined(separator: ", ")
+        let setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)", "INSERT INTO t VALUES \(rows)"]
+        try await SQLiteGridFixture.with(setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageDeleteRows(Array(0..<600))
+            await grid.save(on: fixture.session)
+            #expect(grid.staging.lastSave?.canBeUndone == false)
+            #expect(grid.staging.lastSave?.rows.allSatisfy { $0.obstacle == .tooLarge && $0.cells.isEmpty } == true)
+        }
+    }
+
+    /// Without a transaction the statements before the failure stay saved, and
+    /// only those are taken back, each only over the value that was saved.
+    @Test func afterAPartialSaveOnlySavedRowsAreUndone() async throws {
+        let setup = [
+            "CREATE TABLE t (id TEXT PRIMARY KEY, name TEXT CHECK (name <> 'bad'))",
+            "INSERT INTO t VALUES ('a', 'old'), ('b', 'old'), ('c', 'old')",
+        ]
+        try await SQLiteGridFixture.with(setup) { fixture in
+            let session = Session(
+                id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .libsql, name: "partial"),
+                connection: fixture.session.connection, capabilities: DynamoDBDriver.capabilities, dialect: OneByOneDialect(),
+                driverDisplayName: "One by one", tunnel: nil, recordHistory: false
+            )
+            defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+            let grid = TableTabState(object: SchemaObject(kind: .table, name: "t"))
+            grid.load(session: session, catalog: SchemaCatalog(session: session))
+            await grid.buffer.waitUntilFinished()
+            while !grid.detailLoaded { try await Task.sleep(for: .milliseconds(1)) }
+            for (row, text) in ["new", "bad", "new"].enumerated() { grid.stageEdit(row: row, column: 1, text: text) }
+            await grid.save(on: session)
+            #expect(grid.pendingCount == 2)
+            grid.discard()
+
+            await undo(grid, on: session)
+            let review = try #require(grid.staging.review)
+            #expect(review.leftOut.isEmpty)
+            #expect(review.statements.map(\.sql) == [#"UPDATE "t" SET "name" = 'old' WHERE "id" = 'a' AND "name" = 'new'"#])
+            await grid.staging.commitReview()
+            #expect(try await fixture.behindTheGrid(Self.names) == Array(repeating: [.text("old")], count: 3))
+        }
+    }
+
+    @Test(arguments: [
+        ("CREATE TRIGGER a DELETE ON t BEGIN SELECT 1; END", "DELETE"),
+        ("create trigger if not exists main.\"insert on\" /* update */ instead of update of a, b on t begin end", "UPDATE"),
+        ("CREATE TEMP TRIGGER [a b] -- c\n BEFORE INSERT ON t BEGIN END", "INSERT"), ("nonsense", ""),
+    ])
+    func theEventOfATriggerIsRead(sql: String, event: String) {
+        #expect(SQLiteSchemaDump.event(ofTrigger: sql) == event)
+    }
+}
+
+@MainActor
+@Suite("Undo pictures", .enabled(if: ViewSnapshot.folder != nil), .serialized)
+struct GridUndoPictures {
+    @Test func reviewAndStatusBar() async throws {
+        let setup = [
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, score REAL)",
+            "INSERT INTO t VALUES (1, 'one', 1.5), (2, 'two', 2.5), (3, 'three', NULL), (4, 'four', 4)",
+            "CREATE TABLE child (n INTEGER PRIMARY KEY, t_id INTEGER REFERENCES t(id) ON DELETE CASCADE)", "INSERT INTO child VALUES (1, 4)",
+            "CREATE TRIGGER edited AFTER UPDATE ON t BEGIN SELECT 1; END",
+        ]
+        try await SQLiteGridFixture.with(setup) { fixture in
+            let grid = try await fixture.openTable()
+            for row in 0..<2 { grid.stageEdit(row: row, column: 1, text: "a new name") }
+            grid.stageEdit(row: 1, column: 2, text: "7")
+            grid.stageDeleteRows([2, 3])
+            await grid.save(on: fixture.session)
+            for width in [900, 460] {
+                try await ViewSnapshot.write("undo-grid-\(width)", size: CGSize(width: width, height: 220), settle: .milliseconds(400), GridWindow.tab(of: grid))
+            }
+            try await fixture.behindTheGrid("UPDATE t SET name = 'a name that somebody else gave it', score = 9 WHERE id = 2")
+            await grid.openUndo(session: fixture.session)?.value
+            let review = try #require(grid.staging.review)
+            try await ViewSnapshot.write("undo-review", size: CGSize(width: 720, height: 520), settle: .milliseconds(400), ReviewChangesSheet(model: review))
+        }
+    }
+}
+
+/// SQLite's language on a connection without transactions.
+private struct OneByOneDialect: SQLDialect {
+    private let base = SQLiteDialect()
+    var transactions: TransactionDialect { .none }
+
+    func quoteIdentifier(_ identifier: String) -> String { base.quoteIdentifier(identifier) }
+    func limitClause(_ limit: Int) -> String { base.limitClause(limit) }
+    func stringLiteral(_ s: String) -> String { base.stringLiteral(s) }
+    func plainQuotedString(_ s: String) -> String { base.plainQuotedString(s) }
+    func likePattern(_ value: String, match: LikeMatch) -> String? { base.likePattern(value, match: match) }
+    func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
+        base.nullSafeEquals(column, value, catalogType: catalogType)
+    }
+}

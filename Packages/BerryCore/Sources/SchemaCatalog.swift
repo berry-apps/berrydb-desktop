@@ -168,7 +168,7 @@ public actor SchemaCatalog {
         return (Dictionary(inputs) { first, _ in first }, isComplete)
     }
 
-    private func read<Value: Sendable>(
+    func read<Value: Sendable>(
         _ database: String?, quietly: Bool = false, _ body: @Sendable (any Introspector) async throws -> Value
     ) async throws -> Value {
         let hold = try await enter(quietly: quietly)

@@ -16,6 +16,7 @@ final class ReviewChangesSheetModel: Identifiable {
     /// with it; until then the statements can be committed again.
     typealias Run = @MainActor (WriteAuthorization) async -> String?
 
+    let title: String
     /// Exactly what runs, in this order.
     let statements: [PlannedStatement]
     /// What a statement does not say plainly, by its position.
@@ -26,6 +27,8 @@ final class ReviewChangesSheetModel: Identifiable {
     let explanation: String?
     /// What the statements cost beyond what they say.
     let warnings: [String]
+    /// The rows of an undone save that stay as they are.
+    let leftOut: [RowLeftOut]
     let session: Session
     let target: WriteTarget
 
@@ -41,10 +44,13 @@ final class ReviewChangesSheetModel: Identifiable {
     @ObservationIgnored private let run: Run
 
     init(
-        statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, explanation: String? = nil,
+        title: String = L("Review Changes"), statements: [PlannedStatement], notes: [Int: String] = [:],
+        summary: String? = nil, explanation: String? = nil, notices: [String] = [], leftOut: [RowLeftOut] = [],
         changesSchema: Bool = false, session: Session,
         progress: @escaping @MainActor () -> ApplyProgress? = { nil }, run: @escaping Run
     ) {
+        self.title = title
+        self.leftOut = leftOut
         self.statements = statements
         self.notes = notes
         self.summary = summary
@@ -55,7 +61,7 @@ final class ReviewChangesSheetModel: Identifiable {
         savedSoFar = progress
         self.run = run
 
-        var warnings = alterationWarnings(for: statements)
+        var warnings = notices + alterationWarnings(for: statements)
         if SessionStateTracker.shared.state(for: session.id).hasOpenTransaction {
             let transactions = session.dialect.transactions
             // The banner's words for a transaction that stays open would read

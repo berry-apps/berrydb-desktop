@@ -1,3 +1,36 @@
+/// A trigger of a table and the statements that run it.
+public struct TableTrigger: Sendable, Hashable {
+    public enum Event: String, Sendable, CaseIterable {
+        case insert = "INSERT", update = "UPDATE", delete = "DELETE"
+    }
+
+    public let name: String
+    public let events: Set<Event>
+
+    public init(name: String, events: Set<Event>) {
+        self.name = name
+        self.events = events
+    }
+
+    /// From rows of a trigger's name and one event.
+    public static func reading(_ rows: [[BerryValue]]) -> [TableTrigger] {
+        var events: [String: Set<Event>] = [:]
+        for row in rows where row.count > 1 {
+            guard case .text(let name) = row[0], case .text(let text) = row[1] else { continue }
+            events[name, default: []].formUnion(Event(rawValue: text).map { [$0] } ?? Event.allCases)
+        }
+        return events.map { TableTrigger(name: $0.key, events: $0.value) }.sorted { $0.name < $1.name }
+    }
+}
+
+/// An introspector of an engine with triggers.
+public protocol TableTriggerReading: Introspector {
+    /// The triggers that run when a row of `table` is written, without those
+    /// that are turned off and those that the server checks its constraints
+    /// with.
+    func triggers(of table: TableRef) async throws -> [TableTrigger]
+}
+
 /// The type whose values a column holds, where the type `tableDetail` names
 /// is one over it (a domain, an alias type) or lacks what it keeps.
 public struct ColumnValueType: Sendable, Equatable {

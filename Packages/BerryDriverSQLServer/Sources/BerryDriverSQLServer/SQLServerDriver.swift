@@ -167,7 +167,7 @@ public struct SQLServerDialect: SQLDialect {
     /// Only for types the server compares by the very value the driver read.
     /// Left out: `text`, `ntext` and `xml`, which `=` does not take, `float`
     /// and `real`, `money`, whose text DB-Library rounds, and the types the
-    /// driver hands on undecoded, such as `uniqueidentifier`. Two values of
+    /// driver hands on undecoded, such as `sql_variant`. Two values of
     /// `datetimeoffset` are equal when they are the same moment, so the
     /// offset is compared as well
     /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetimeoffset-transact-sql).
@@ -193,6 +193,7 @@ public struct SQLServerDialect: SQLDialect {
         case .decimal: ["decimal", "numeric"].contains(type)
         case .timestamp(let date, _): ["datetime", "smalldatetime"].contains(type) && ReadValueExactness.isExact(date)
         case .date: type == "date"
+        case .uuid: type == "uniqueidentifier"
         case .text(let text):
             ["char", "varchar", "nchar", "nvarchar", "sysname"].contains(type) && ReadValueExactness.isExact(text)
         default: false
@@ -341,4 +342,10 @@ public struct SQLServerDialect: SQLDialect {
         ORDER BY sr.name
         """
     }
+}
+
+extension SQLServerDialect: GeneratedKeyReading {
+    /// Unlike `@@IDENTITY` it leaves out what a trigger inserted
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/scope-identity-transact-sql).
+    public func generatedKeySQL(of column: String, in table: TableRef) -> String { "SELECT CAST(SCOPE_IDENTITY() AS bigint)" }
 }

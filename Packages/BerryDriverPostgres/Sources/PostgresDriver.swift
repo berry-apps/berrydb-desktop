@@ -201,3 +201,11 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
         """
     }
 }
+
+extension PostgresDialect: GeneratedKeyReading {
+    /// NULL for a column whose default is not a sequence of its own
+    /// (https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-INFO-CATALOG).
+    public func generatedKeySQL(of column: String, in table: TableRef) -> String {
+        "SELECT currval(pg_get_serial_sequence(\(stringLiteral(qualifiedName(of: table))), \(stringLiteral(column))))"
+    }
+}

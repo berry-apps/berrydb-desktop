@@ -28,6 +28,16 @@ public enum ReadValueExactness {
         return farthest < 4_294_967_296 && seconds == seconds.rounded()
     }
 
+    /// Whether a literal of the value stores it again as it was read.
+    public static func canBeWrittenBack(_ value: BerryValue) -> Bool {
+        switch value {
+        case .unknown: false
+        case .timestamp(let date, _): isExact(date)
+        case .text(let text), .json(let text): !text.unicodeScalars.contains { $0 == "\u{FFFD}" || $0 == "\0" }
+        default: true
+        }
+    }
+
     /// `catalogType` in lower case without its length or precision:
     /// `timestamp(3) without time zone` gives `timestamp without time zone`.
     public static func typeName(_ catalogType: String) -> String {

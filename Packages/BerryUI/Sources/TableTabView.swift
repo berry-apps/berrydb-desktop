@@ -50,6 +50,9 @@ struct TableTabView: View {
                 canLoadMore: state.canLoadMore,
                 savesOneByOne: session?.supportsTransactions == false,
                 applyProgress: state.applyProgress,
+                onUndoSave: state.staging.lastSave.map { _ in
+                    { if let session { state.openUndo(session: session) } }
+                },
                 savedRowsNote: state.staging.savedRowsNote
             )
         }
