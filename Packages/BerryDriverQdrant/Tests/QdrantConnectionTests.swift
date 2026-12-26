@@ -228,11 +228,13 @@ struct QdrantConnectionTests {
 
     // MARK: write — update
 
-    @Test func updateWithVectorPatchUpserts() async throws {
+    /// An upsert would write the payload too, and make a point again that
+    /// somebody has deleted.
+    @Test func updateWithVectorPatchWritesOnlyTheVector() async throws {
         let host = "qdrant-\(UUID().uuidString)".lowercased()
         let connection = try makeConnection(host: host) { request in
             #expect(request.httpMethod == "PUT")
-            #expect(request.url?.path == "/collections/docs/points")
+            #expect(request.url?.path == "/collections/docs/points/vectors")
             return (stubResponse(request.url!, status: 200), stubJSONData(["result": ["status": "acknowledged"]]))
         }
         let patch = BerryDocument.object([("vector", .vector([0.5]))])
@@ -248,7 +250,7 @@ struct QdrantConnectionTests {
             "id": 1, "payload": ["a": 1], "vector": ["image": [0.5, 1], "words": ["indices": [7], "values": [0.25]]] as [String: Any],
         ]
         let connection = try makeConnection(host: host) { request in
-            #expect(request.httpMethod == "PUT")
+            #expect(request.url?.path == "/collections/docs/points/vectors")
             return (stubResponse(request.url!, status: 200), stubJSONData(["result": [:]]))
         }
         let opened = QdrantWire.document(fromPointJSON: point)
@@ -265,9 +267,29 @@ struct QdrantConnectionTests {
             Issue.record("expected one point")
             return
         }
-        #expect(first["vector"]?["image"] == .array([.double(0.75), .int(1)]))
-        #expect(first["vector"]?["words"]?["indices"] == .array([.int(7)]))
-        #expect(first["payload"] == .object([("a", .int(1))]))
+        #expect(first["vector"] == .object([("image", .array([.double(0.75), .int(1)]))]))
+        #expect(first["payload"] == nil)
+    }
+
+    /// The vector stands first: the server stops at what it refuses, and it
+    /// can refuse one for its size.
+    @Test func severalChangesOfAPointGoInOneRequest() async throws {
+        let host = "qdrant-\(UUID().uuidString)".lowercased()
+        let connection = try makeConnection(host: host) { request in
+            #expect(request.url?.path == "/collections/docs/points/batch")
+            return (stubResponse(request.url!, status: 200), stubJSONData(["result": []]))
+        }
+        let patch = BerryDocument.object([
+            ("payload", .object([("a", .int(2))])), ("removedPayload", .array([.string("b")])),
+            ("vector", .object([("image", .vector([0.5]))])), ("removedVectors", .array([.string("text")])),
+        ])
+        _ = try await connection.write(.update(collection: "docs", id: .int(1), patch: patch))
+        let body = try #require(QdrantStubURLProtocol.bodies(for: host).last)
+        let sent = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let operations = try #require(sent["operations"] as? [[String: Any]])
+        #expect(operations.flatMap(\.keys) == ["update_vectors", "delete_vectors", "set_payload", "delete_payload"])
+        let removed = try #require(operations[1]["delete_vectors"] as? [String: Any])
+        #expect(removed["vector"] as? [String] == ["text"] && removed["points"] as? [Int] == [1])
     }
 
     /// Merging the payload instead would leave the vector as it is and look

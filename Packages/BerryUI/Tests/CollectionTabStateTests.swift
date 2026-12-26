@@ -240,6 +240,23 @@ struct CollectionTabStateTests {
         #expect(patch == (kind == .search ? name : .object([("payload", name)])))
     }
 
+    /// A point that was deleted between the read and the write is an error of
+    /// the server, and told apart from another one by reading again.
+    @Test func aPointThatIsGoneAtTheWriteIsDeleted() async throws {
+        func point(_ name: String) -> BerryDocument {
+            .object([("id", .int(1)), ("payload", .object([("name", .string(name))])), ("vector", .vector([1, 0]))])
+        }
+        func save(_ versions: [BerryDocument?]) async throws -> CollectionTabState.SaveResult? {
+            let connection = VersionsConnection(versions)
+            let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .vector, connection: connection)
+            return try await state.save(point("bob"), opened: point("ann")) { _ in
+                DataSourceBatchOutcome(succeeded: 0, outcome: .failed("HTTP 404: Not found: No point with id 1 found"))
+            }
+        }
+        #expect(try await save([point("ann"), nil]) == .deletedMeanwhile)
+        #expect(try await save([point("ann")]) == .refused("HTTP 404: Not found: No point with id 1 found"))
+    }
+
     /// A document of Elasticsearch as it is opened, or as it is read by its
     /// id.
     private static func hit(_ name: String, version: Int64? = nil, routing: String? = "x") -> BerryDocument {

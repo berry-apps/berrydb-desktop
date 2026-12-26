@@ -130,6 +130,52 @@ struct QdrantConformanceTests {
         #expect(afterDelete.count == 2)
     }
 
+    /// Two people change two vectors of one point. Neither write takes the
+    /// other one back, and none makes a deleted point again.
+    @Test func aNamedVectorIsWrittenWithoutTheOthers() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8))"
+        var request = URLRequest(url: try #require(URL(string: "http://\(server.host):\(server.port)/collections/\(name)")))
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let named = ["image", "text"].map { #""\#($0)":{"size":2,"distance":"Dot"}"# }.joined(separator: ",")
+        request.httpBody = Data(#"{"vectors":{\#(named)}}"#.utf8)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+        defer { Task { await deleteCollection(name) } }
+        let connection = try makeConnection()
+        defer { Task { await connection.close() } }
+
+        func point(image: [Float], text: [Float]?, tag: String = "x") -> BerryDocument {
+            var vectors: [(String, BerryDocument)] = [("image", .vector(image))]
+            if let text { vectors.append(("text", .vector(text))) }
+            return .object([("id", .int(1)), ("payload", .object([("tag", .string(tag))])), ("vector", .object(vectors))])
+        }
+        func write(_ opened: BerryDocument, _ edited: BerryDocument) async throws {
+            let edit = try #require(try DocumentEdit(of: opened, to: edited, in: name, kind: .vector))
+            _ = try await connection.write(edit.command)
+        }
+        let first = point(image: [1, 0], text: [0, 1])
+        _ = try await connection.write(.insert(collection: name, document: first))
+        try await write(first, point(image: [1, 0], text: [0, 5]))
+        try await write(first, point(image: [7, 0], text: [0, 1]))
+        #expect(try await scrollAll(connection, collection: name) == [point(image: [7, 0], text: [0, 5])])
+
+        // A vector that goes, another one and the payload in one request.
+        try await write(point(image: [7, 0], text: [0, 5]), point(image: [8, 0], text: nil, tag: "y"))
+        #expect(try await scrollAll(connection, collection: name) == [point(image: [8, 0], text: nil, tag: "y")])
+
+        // A vector of another size is refused, and the payload stays.
+        let wrong = point(image: [1, 2, 3], text: nil, tag: "z")
+        await #expect(throws: DataSourceError.self) { try await write(point(image: [8, 0], text: nil, tag: "y"), wrong) }
+        #expect(try await scrollAll(connection, collection: name) == [point(image: [8, 0], text: nil, tag: "y")])
+
+        _ = try await connection.write(.delete(collection: name, id: .int(1)))
+        for edited in [point(image: [9, 0], text: [0, 1]), point(image: [1, 0], text: [0, 1], tag: "y")] {
+            await #expect(throws: DataSourceError.self) { try await write(first, edited) }
+        }
+        #expect(try await scrollAll(connection, collection: name).isEmpty)
+    }
+
     @Test func deleteWithoutIDDeletesWholeCollection() async throws {
         let name = "berry_conf_\(UUID().uuidString.prefix(8))"
         try await createCollection(name)

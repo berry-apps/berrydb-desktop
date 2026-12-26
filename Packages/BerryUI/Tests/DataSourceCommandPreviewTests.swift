@@ -69,8 +69,13 @@ struct DataSourceCommandPreviewTests {
         #expect(render(.object([payload, ("removedPayload", .array([.string("tag")]))])).contains(
             #"{"set_payload":{"payload":{"a":1},"points":[5]}},{"delete_payload""#
         ))
-        #expect(render(.object([payload, ("vector", .array([.int(1)]))]))
-            == "PUT /collections/vecs/points\n" + #"{"points":[{"id":5,"payload":{"a":1},"vector":[1]}]}"#)
+        let vector = ("vector", BerryDocument.array([.int(1)]))
+        #expect(render(.object([vector]))
+            == "PUT /collections/vecs/points/vectors\n" + #"{"points":[{"id":5,"vector":[1]}]}"#)
+        let removed = ("removedVectors", BerryDocument.array([.string("text")]))
+        #expect(render(.object([vector, removed, payload])) == "POST /collections/vecs/points/batch\n"
+            + #"{"operations":[{"update_vectors":{"points":[{"id":5,"vector":[1]}]}},"#
+            + #"{"delete_vectors":{"points":[5],"vector":["text"]}},{"set_payload":{"payload":{"a":1},"points":[5]}}]}"#)
     }
 
     @Test func elasticsearchInsertRendersTheRequestThatIsSent() {

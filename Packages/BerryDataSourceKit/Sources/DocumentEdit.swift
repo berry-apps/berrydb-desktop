@@ -20,8 +20,9 @@ public struct DocumentEdit: Sendable {
     /// Named from the document on, or from its payload or `_source` in the
     /// stores that keep the fields there.
     public let changes: [DocumentChange]
-    /// The vector of a Qdrant point, when it was changed as well.
-    public let vector: DocumentChange?
+    /// The vectors of a Qdrant point that were changed: `vector`, or one path
+    /// with the name for each when the point has named ones.
+    public let vectors: [DocumentChange]
     /// Whether the document is written as a whole, see
     /// `DocumentDifference.isReordered`.
     public let isReordered: Bool
@@ -37,7 +38,7 @@ public struct DocumentEdit: Sendable {
         var fields: [(String, BerryDocument)] = []
         if case .object(let all) = document { fields = all }
         changes = fields.map { DocumentChange(path: [$0.0], old: nil, new: $0.1) }
-        vector = nil
+        vectors = []
         isReordered = false
         guard kind == .search else {
             whole = document
@@ -68,13 +69,12 @@ public struct DocumentEdit: Sendable {
         try Self.requireFields(after, kind: kind)
         try Self.requireSameOthers(opened, edited, kind: kind)
         let difference = DocumentDifference(from: Self.fields(of: opened, kind: kind), to: after, kind: kind)
-        vector = kind == .vector ? try Self.vectorChange(from: opened, to: edited) : nil
-        guard !difference.isEmpty || vector != nil else { return nil }
+        vectors = kind == .vector ? try Self.editedVectors(from: opened, to: edited) : []
+        guard !difference.isEmpty || !vectors.isEmpty else { return nil }
         changes = difference.changes
         isReordered = difference.isReordered
-        // The new order of the fields counts as well, and a vector is written
-        // with its point.
-        whole = difference.isReordered || vector != nil ? edited : nil
+        // The new order of the fields counts as well.
+        whole = difference.isReordered ? edited : nil
         switch kind {
         case .document:
             command = MongoDocumentEdit.command(for: difference, from: opened, to: edited, in: collection)
@@ -83,15 +83,8 @@ public struct DocumentEdit: Sendable {
             target?.condition = .version(nil)
             command = .update(collection: collection, id: target?.document ?? id, patch: Self.partial(difference.changes[...], in: after))
         case .vector:
-            // A vector that changed is written with the whole point. Without
-            // one only the payload is written, field by field.
-            var patch: [(String, BerryDocument)] = [("payload", after)]
-            if let new = vector?.new {
-                patch.append(("vector", new))
-            } else {
-                patch = try Self.payload(difference.changes, in: after)
-            }
-            command = .update(collection: collection, id: id, patch: .object(patch))
+            let payload = try Self.payload(difference.changes, in: after)
+            command = .update(collection: collection, id: id, patch: .object(Self.patch(of: vectors) + payload))
         }
     }
 
@@ -175,11 +168,67 @@ public struct DocumentEdit: Sendable {
         }
     }
 
-    private static func vectorChange(from opened: BerryDocument, to edited: BerryDocument) throws -> DocumentChange? {
-        let new = numbers(in: edited["vector"] ?? .null)
-        guard !DocumentDifference(from: numbers(in: opened["vector"] ?? .null), to: new, kind: .vector).isEmpty else { return nil }
-        guard isVector(new) else { throw Problem.noVector }
-        return DocumentChange(path: ["vector"], old: opened["vector"], new: new)
+    private static func editedVectors(from opened: BerryDocument, to edited: BerryDocument) throws -> [DocumentChange] {
+        let changes = vectorChanges(from: opened, to: edited)
+        guard changes.isEmpty || isVector(numbers(in: edited["vector"] ?? .null)) else { throw Problem.noVector }
+        return changes
+    }
+
+    /// Each vector that differs between two versions of a point.
+    public static func vectorChanges(from old: BerryDocument, to new: BerryDocument) -> [DocumentChange] {
+        let before = vectorsByName(of: old), after = vectorsByName(of: new)
+        let areNamed = [old, new].contains { point in
+            if case .object? = point["vector"] { true } else { false }
+        }
+        func change(_ name: String, _ opened: BerryDocument?, _ edited: BerryDocument?) -> DocumentChange {
+            DocumentChange(path: areNamed ? ["vector", name] : ["vector"], old: opened, new: edited.map { numbers(in: $0) })
+        }
+        var changes: [DocumentChange] = []
+        for (name, vector) in after {
+            let opened = BerryDocument.object(before).field(named: name)
+            let isSame = opened.map { DocumentDifference(from: numbers(in: $0), to: numbers(in: vector), kind: .vector).isEmpty }
+            if isSame != true { changes.append(change(name, opened, vector)) }
+        }
+        for (name, vector) in before where BerryDocument.object(after).field(named: name) == nil {
+            changes.append(change(name, vector, nil))
+        }
+        return changes
+    }
+
+    /// The vector of a point at the path of one of `vectorChanges`.
+    public static func vector(at path: [String], of point: BerryDocument) -> BerryDocument? {
+        BerryDocument.object(vectorsByName(of: point)).field(named: path.count > 1 ? path[1] : "")
+    }
+
+    /// The vector without a name has the empty one, as on the server, which
+    /// gives it back like that beside sparse vectors
+    /// (https://qdrant.tech/documentation/manage-data/vectors/).
+    private static func vectorsByName(of point: BerryDocument) -> [(String, BerryDocument)] {
+        switch point["vector"] {
+        case nil, .null?: []
+        case .object(let named)?: named
+        case let vector?: [("", vector)]
+        }
+    }
+
+    /// Only the vectors that changed. Qdrant keeps the others and refuses the
+    /// request for a point that is gone
+    /// (https://qdrant.tech/documentation/manage-data/points/#update-vectors,
+    /// since 1.2).
+    private static func patch(of vectors: [DocumentChange]) -> [(String, BerryDocument)] {
+        var named: [(String, BerryDocument)] = []
+        var removed: [BerryDocument] = []
+        var patch: [(String, BerryDocument)] = []
+        for change in vectors {
+            if let new = change.new {
+                if change.path.count > 1 { named.append((change.path[1], new)) } else { patch.append(("vector", new)) }
+            } else if change.path.count > 1 {
+                removed.append(.string(change.path[1]))
+            }
+        }
+        if !named.isEmpty { patch.append(("vector", .object(named))) }
+        if !removed.isEmpty { patch.append(("removedVectors", .array(removed))) }
+        return patch
     }
 
     /// Vectors as a text gives them back: lists of numbers, under their names
@@ -346,20 +395,21 @@ public struct DocumentEdit: Sendable {
         let fields = Self.fields(of: stored, kind: kind)
         if let whole {
             let isSame = DocumentDifference(from: Self.fields(of: whole, kind: kind), to: fields, kind: kind).isEmpty
-            return isSame && (kind != .vector || Self.hasSameVector(whole, stored))
+            return isSame && (kind != .vector || Self.isSameVector(whole["vector"], stored["vector"]))
         }
-        return changes.allSatisfy { change in
+        let hasVectors = vectors.allSatisfy { Self.isSameVector($0.new, Self.vector(at: $0.path, of: stored)) }
+        return hasVectors && changes.allSatisfy { change in
             let current = fields.value(at: change.path)
             guard let new = change.new, let held = current else { return change.new == nil && current == nil }
             return DocumentDifference(from: held, to: new, kind: kind).isEmpty
         }
     }
 
-    /// Whether two points have one vector as Qdrant keeps it, which is with
-    /// the precision of a `Float`.
-    private static func hasSameVector(_ one: BerryDocument, _ other: BerryDocument) -> Bool {
-        let first = floats(in: one["vector"] ?? .null), second = floats(in: other["vector"] ?? .null)
-        return DocumentDifference(from: first, to: second, kind: .vector).isEmpty
+    /// Whether two vectors are one as Qdrant keeps it, which is with the
+    /// precision of a `Float`.
+    private static func isSameVector(_ one: BerryDocument?, _ other: BerryDocument?) -> Bool {
+        guard let one, let other else { return one == nil && other == nil }
+        return DocumentDifference(from: floats(in: one), to: floats(in: other), kind: .vector).isEmpty
     }
 
     private static func floats(in value: BerryDocument) -> BerryDocument {
@@ -378,8 +428,8 @@ public struct DocumentEdit: Sendable {
 
     /// `stored` with these changes made to it, which were made to `opened`.
     /// Nil when it has no place for one of them, when it is not certain which
-    /// item of a list one was made to, or when one would replace an object or
-    /// a list that is another one by now.
+    /// item of a list one was made to, or when one would replace an object, a
+    /// list or a vector that is another one by now.
     public func applied(to stored: BerryDocument, from opened: BerryDocument, kind: DataSourceKind) -> BerryDocument? {
         guard !isReordered else { return nil }
         let before = Self.fields(of: opened, kind: kind), theirs = Self.fields(of: stored, kind: kind)
@@ -397,10 +447,34 @@ public struct DocumentEdit: Sendable {
         guard kind != .document else { return fields }
         guard case .object(var parts) = stored else { return nil }
         let name = kind == .search ? "_source" : "payload"
-        parts.removeAll { $0.0 == name || ($0.0 == "vector" && vector != nil) }
+        parts.removeAll { $0.0 == name || ($0.0 == "vector" && !vectors.isEmpty) }
         parts.append((name, fields))
-        if let vector { parts.append(("vector", vector.new ?? .null)) }
+        if !vectors.isEmpty {
+            guard let merged = vectorsMade(to: stored) else { return nil }
+            parts.append(("vector", merged))
+        }
         return .object(parts)
+    }
+
+    /// The vectors of `stored` with these changes. The others stay as they
+    /// are there. Nil when somebody else changed one of the same.
+    private func vectorsMade(to stored: BerryDocument) -> BerryDocument? {
+        var named = Self.vectorsByName(of: stored)
+        for change in vectors {
+            let now = Self.vector(at: change.path, of: stored)
+            guard Self.isSameVector(change.old, now) || Self.isSameVector(change.new, now) else { return nil }
+            let name = change.path.count > 1 ? change.path[1] : ""
+            let index = named.firstIndex { $0.0.utf8.elementsEqual(name.utf8) }
+            if let index, let new = change.new {
+                named[index].1 = new
+            } else if let index {
+                named.remove(at: index)
+            } else if let new = change.new {
+                named.append((name, new))
+            }
+        }
+        if named.count == 1, named[0].0.isEmpty { return named[0].1 }
+        return .object(named)
     }
 
     /// `path` as far as it leads to the same place in both versions: up to

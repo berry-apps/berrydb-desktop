@@ -830,8 +830,7 @@ final class DocumentEditor: Identifiable {
                 return
             }
             typedName = ""
-            var changes = edit.changes
-            if let vector = edit.vector { changes.append(vector) }
+            let changes = edit.changes + edit.vectors
             let lines = changes.map { ReviewLine($0, kind: kind) }
             review = Review(
                 edit: edit, lines: lines, command: DataSourceCommandPreview.render(edit.command, kind: kind),
@@ -924,10 +923,13 @@ final class DocumentEditor: Identifiable {
                     name: name, opened: old.value(at: path), theirs: new.value(at: path), mine: mine.value(at: path), kind: kind
                 ))
             }
-            if edit.vector != nil {
-                fields.append(Field(
-                    name: "vector", opened: opened["vector"], theirs: theirs["vector"], mine: edited["vector"], kind: kind
-                ))
+            if !edit.vectors.isEmpty {
+                let own = Set(edit.vectors.map(\.path))
+                let others = DocumentEdit.vectorChanges(from: opened, to: theirs).filter { !own.contains($0.path) }
+                for vector in edit.vectors + others {
+                    let versions = [opened, theirs, edited].map { DocumentEdit.vector(at: vector.path, of: $0) }
+                    fields.append(Field(name: vector.name, opened: versions[0], theirs: versions[1], mine: versions[2], kind: kind))
+                }
             }
             self.fields = fields
         }

@@ -717,6 +717,36 @@ struct DocumentEditorTests {
         #expect(patch == .object([("payload", .object([("tag", .string("y"))]))]))
     }
 
+    /// The vector that somebody else wrote is shown, and no request of the
+    /// person puts the old one back.
+    @Test func aConflictOfNamedVectorsWritesOnlyTheOwnOne() async throws {
+        func point(image: Float, text: Float) -> BerryDocument {
+            let vectors = BerryDocument.object([("image", .vector([image, 0])), ("text", .vector([0, text]))])
+            return .object([("id", .int(1)), ("vector", vectors), ("payload", .object([("tag", .string("x"))]))])
+        }
+        let connection = OneDocumentConnection(stored: point(image: 3, text: 9))
+        let session = GateTestSessions.dataSource(connection, kind: .vector)
+        let editor = makeEditor(point(image: 3, text: 2), kind: .vector, connection: connection)
+        editor.show(.text)
+        editor.text = editor.text.replacingOccurrences(of: "3", with: "4")
+        editor.startReview(on: session)
+        #expect(editor.review?.lines.map(\.name) == ["vector.image"])
+        await save(editor, on: session)
+        let conflict = try #require(editor.conflict)
+        #expect(conflict.fields.map(\.name) == ["vector.image", "vector.text"])
+        #expect(conflict.fields[1].theirs == .vector([0, 9]) && conflict.fields[1].opened == .vector([0, 2]))
+
+        editor.applyToTheirs(on: session)
+        #expect(editor.review?.lines.map(\.name) == ["vector.image"])
+        await save(editor, on: session)
+        #expect(editor.isFinished)
+        guard case .update("users", .int(1), let patch)? = await connection.writes.first else {
+            Issue.record("expected an update by id")
+            return
+        }
+        #expect(patch == .object([("vector", .object([("image", .array([.int(4), .int(0)]))]))]))
+    }
+
     // MARK: Pictures
 
     private func sheet(_ editor: DocumentEditor, on session: DataSourceSession, canWrite: Bool = true) -> DocumentCellViewerSheet {

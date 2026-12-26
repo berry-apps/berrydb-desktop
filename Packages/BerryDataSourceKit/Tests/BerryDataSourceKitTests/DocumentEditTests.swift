@@ -227,10 +227,12 @@ struct DocumentEditTests {
         #expect(try DocumentEdit(of: opened, to: typed, in: "c", kind: .vector) == nil)
     }
 
-    @Test func aChangedVectorIsWrittenWithTheWholePayload() throws {
+    @Test func aChangedVectorIsWrittenWithoutThePayload() throws {
         let edited = Self.point.replacingOccurrences(of: "0.25", with: "0.75")
-        #expect(try patch(Self.point, edited, .vector) == #"{"payload":{"a":{"b":1},"tag":"x"},"vector":[0.75,1]}"#)
-        #expect(try edit(Self.point, edited, .vector)?.vector != nil)
+        #expect(try patch(Self.point, edited, .vector) == #"{"vector":[0.75,1]}"#)
+        #expect(try edit(Self.point, edited, .vector)?.vectors.map(\.path) == [["vector"]])
+        let both = edited.replacingOccurrences(of: #""tag":"x""#, with: #""tag":"y""#)
+        #expect(try patch(Self.point, both, .vector) == #"{"vector":[0.75,1],"payload":{"tag":"y"}}"#)
         for wrong in [
             "[]", #"["a"]"#, "null", #""x""#, "{}", "[[1],2]", "[[[1]]]", #"{"a":{"b":[1]}}"#, #"{"a":{"indices":[1],"values":[1,2]}}"#,
         ] {
@@ -245,8 +247,50 @@ struct DocumentEditTests {
         #"{"words":{"indices":[7,4294967295],"values":[0.5,1]}}"#,
     ]) func aVectorOfAnyFormIsWritten(vector: String) throws {
         let edited = Self.point.replacingOccurrences(of: "[0.25,1]", with: vector)
-        #expect(try patch(Self.point, edited, .vector) == #"{"payload":{"a":{"b":1},"tag":"x"},"vector":\#(vector)}"#)
+        let written = try read(patch(Self.point, edited, .vector), .vector)
+        #expect(try written["vector"] == read(vector, .vector))
+        #expect(written["payload"] == nil)
         #expect(try edit(edited, edited, .vector) == nil)
+    }
+
+    private static func named(_ vectors: String, tag: String = "x") -> String {
+        #"{"id":7,"vector":{\#(vectors)},"payload":{"tag":"\#(tag)"}}"#
+    }
+
+    /// The vectors beside the edited one are in no request, so none of them
+    /// can be put back to what it was.
+    @Test func onlyTheNamedVectorThatWasEditedIsWritten() throws {
+        let first = Self.named(#""image":[1,0],"text":[0,1]"#)
+        #expect(try patch(first, Self.named(#""image":[1,2],"text":[0,1]"#), .vector) == #"{"vector":{"image":[1,2]}}"#)
+        #expect(try patch(first, Self.named(#""image":[1,0]"#), .vector) == #"{"removedVectors":["text"]}"#)
+        #expect(try patch(first, Self.named(#""image":[1,2],"new":[5]"#), .vector)
+            == #"{"vector":{"image":[1,2],"new":[5]},"removedVectors":["text"]}"#)
+        #expect(try patch(first, Self.named(#""image":[1,0],"text":[0,1]"#, tag: "y"), .vector) == #"{"payload":{"tag":"y"}}"#)
+        // Without any vector the point is not one that can be read again.
+        #expect(throws: DocumentEdit.Problem.noVector) { try self.edit(first, Self.named(""), .vector) }
+    }
+
+    @Test func anotherVectorOfTheServerStays() throws {
+        let first = Self.named(#""image":[1,0],"text":[0,1]"#)
+        let opened = try read(first, .vector)
+        let made = try #require(try edit(first, Self.named(#""image":[1,2],"text":[0,1]"#), .vector))
+        func merged(_ theirs: String) throws -> BerryDocument? {
+            try made.applied(to: read(theirs, .vector), from: opened, kind: .vector)
+        }
+        let theirs = Self.named(#""image":[1,0],"text":[9,9]"#, tag: "y")
+        let both = try #require(try merged(theirs))
+        #expect(try both["vector"]?["image"] == read("[1,2]", .vector) && both["vector"]?["text"] == read("[9,9]", .vector))
+        #expect(both["payload"]?["tag"] == .string("y"))
+        // What is sent then is still the own vector alone.
+        let again = try #require(try DocumentEdit(of: read(theirs, .vector), to: both, in: "c", kind: .vector))
+        #expect(again.vectors.map(\.path) == [["vector", "image"]] && again.changes.isEmpty)
+        // The same one, changed or removed by somebody else.
+        #expect(try merged(Self.named(#""image":[5,5],"text":[0,1]"#)) == nil)
+        #expect(try merged(Self.named(#""text":[0,1]"#)) == nil)
+        // Written by the own attempt already.
+        #expect(try merged(Self.named(#""image":[1,2],"text":[9,9]"#)) != nil)
+        #expect(try made.isApplied(to: read(Self.named(#""image":[1,2],"text":[9,9]"#), .vector), kind: .vector))
+        #expect(try !made.isApplied(to: opened, kind: .vector))
     }
 
     @Test func aNameQdrantCannotReadIsRefusedBeforeItIsSent() throws {
@@ -317,13 +361,12 @@ struct DocumentEditTests {
 
         let new = Self.point.replacingOccurrences(of: "[0.25,1]", with: "[0.1,2]")
         let vector = try #require(try edit(Self.point, new, .vector))
-        let payload = try read(new, .vector)["payload"] ?? .null
-        func stored(_ floats: [Float], _ payload: BerryDocument) -> BerryDocument {
-            .object([("id", .int(1)), ("payload", payload), ("vector", .vector(floats))])
+        func stored(_ floats: [Float]) -> BerryDocument {
+            .object([("id", .int(1)), ("payload", .object([])), ("vector", .vector(floats))])
         }
-        #expect(vector.isApplied(to: stored([0.1, 2], payload), kind: .vector))
-        #expect(!vector.isApplied(to: stored([0.25, 1], payload), kind: .vector))
-        #expect(!vector.isApplied(to: stored([0.1, 2], .object([])), kind: .vector))
+        // The payload is no part of what was written.
+        #expect(vector.isApplied(to: stored([0.1, 2]), kind: .vector))
+        #expect(!vector.isApplied(to: stored([0.25, 1]), kind: .vector))
     }
 
     /// Another item may be at the position now.

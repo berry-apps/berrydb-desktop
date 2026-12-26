@@ -83,26 +83,35 @@ public enum DataSourceCommandPreview {
         }
     }
 
-    /// The request `QdrantConnection` makes of a patch: the whole point with
-    /// its vector, or only fields of its payload.
+    /// The request `QdrantConnection` makes of a patch: only the vectors and
+    /// the fields of the payload that are in it.
     private static func qdrantUpdate(_ collection: String, _ id: BerryDocument, _ patch: BerryDocument) -> String {
-        if patch["vector"] != nil, case .object(let fields) = patch {
-            let point = BerryDocument.object([("id", id)] + fields)
-            return "PUT /collections/\(collection)/points\n\(json(.object([("points", .array([point]))])))"
-        }
         let points = ("points", BerryDocument.array([id]))
-        let set = patch["payload"].map { BerryDocument.object([("payload", $0), points]) }
-        guard case .array(let names)? = patch["removedPayload"] else {
-            return "POST /collections/\(collection)/points/payload\n\(json(set ?? .null))"
+        var operations: [(name: String, body: BerryDocument)] = []
+        if let vector = patch["vector"] {
+            let point = BerryDocument.object([("id", id), ("vector", vector)])
+            operations.append((name: "update_vectors", body: .object([("points", .array([point]))])))
         }
-        let keys = names.compactMap { name -> BerryDocument? in
-            guard case .string(let text) = name else { return nil }
-            return DocumentFilter.payloadKey(text).map { .string($0) }
+        if let names = patch["removedVectors"] {
+            operations.append((name: "delete_vectors", body: .object([points, ("vector", names)])))
         }
-        var operations: [BerryDocument] = []
-        if let set { operations.append(.object([("set_payload", set)])) }
-        operations.append(.object([("delete_payload", .object([("keys", .array(keys)), points]))]))
-        return "POST /collections/\(collection)/points/batch\n\(json(.object([("operations", .array(operations))])))"
+        if let payload = patch["payload"] {
+            operations.append((name: "set_payload", body: .object([("payload", payload), points])))
+        }
+        if case .array(let names)? = patch["removedPayload"] {
+            let keys = names.compactMap { name -> BerryDocument? in
+                guard case .string(let text) = name else { return nil }
+                return DocumentFilter.payloadKey(text).map { .string($0) }
+            }
+            operations.append((name: "delete_payload", body: .object([("keys", .array(keys)), points])))
+        }
+        let path = "/collections/\(collection)/points"
+        if operations.count == 1, let only = operations.first {
+            if only.name == "update_vectors" { return "PUT \(path)/vectors\n\(json(only.body))" }
+            if only.name == "set_payload" { return "POST \(path)/payload\n\(json(only.body))" }
+        }
+        let all = operations.map { BerryDocument.object([($0.name, $0.body)]) }
+        return "POST \(path)/batch\n\(json(.object([("operations", .array(all))])))"
     }
 
     private static func elasticsearch(_ change: DataSourceChangeSet) -> String {

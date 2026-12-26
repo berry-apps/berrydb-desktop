@@ -417,6 +417,11 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         case .cancelled:
             return .refused(WriteNotApprovedError().localizedDescription)
         case .failed(let message):
+            // For Qdrant a change of a point that is gone is an error.
+            if kind == .vector, let opened, !batch.isConnectionLost, case .ended(.deletedMeanwhile) = await find(opened, edit) {
+                readAgain()
+                return .deletedMeanwhile
+            }
             // The server can have made the change and still answer with an
             // error, as when a replica did not confirm it in time.
             readAgain()
@@ -466,9 +471,9 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         if edit.isApplied(to: stored, kind: kind) { return .ended(.saved) }
         let before = DocumentEdit.fields(of: opened, kind: kind), now = DocumentEdit.fields(of: stored, kind: kind)
         let isSame = DocumentDifference(from: before, to: now, kind: kind).isEmpty
-        // The vector counts only for an edit that would replace it.
-        let isSameVector = edit.vector == nil || stored["vector"] == opened["vector"]
-        if isSame && isSameVector { return .asOpened(stored) }
+        // The vectors count only for an edit of one of them.
+        let haveSameVectors = edit.vectors.isEmpty || DocumentEdit.vectorChanges(from: opened, to: stored).isEmpty
+        if isSame && haveSameVectors { return .asOpened(stored) }
         return .ended(.changedMeanwhile(kind == .search ? ElasticsearchDocumentID.withoutVersion(stored) : stored))
     }
 

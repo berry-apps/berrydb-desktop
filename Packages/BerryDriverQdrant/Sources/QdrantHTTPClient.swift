@@ -263,13 +263,40 @@ struct QdrantHTTPClient: Sendable {
         _ = try await send(req, .writesTheSame)
     }
 
-    /// Sets and removes fields of a payload in one request
-    /// (https://api.qdrant.tech/api-reference/points/batch-update).
-    func changePayload(collection: String, id: Any, set: [String: Any]?, removed: [String]) async throws {
+    /// Replaces only the vectors in `vector`, which has the forms of
+    /// `upsertPoint`. The other named ones and the payload stay, and a point
+    /// that is gone is an error and not made again
+    /// (https://qdrant.tech/documentation/manage-data/points/#update-vectors,
+    /// since 1.2).
+    func updateVectors(collection: String, id: Any, vector: Any) async throws {
+        let point: [String: Any] = ["id": id, "vector": vector]
+        let req = try request(
+            method: "PUT", path: "collections/\(collection)/points/vectors",
+            query: Self.waitForResult, jsonBody: ["points": [point]]
+        )
+        _ = try await send(req, .writesTheSame)
+    }
+
+    /// Several changes of one point in one request
+    /// (https://api.qdrant.tech/api-reference/points/batch-update). The
+    /// server carries them out in this order and stops at one that it
+    /// refuses. A vector can be refused for its size, so it comes first.
+    func changePoint(
+        collection: String, id: Any, vector: Any?, removedVectors: [String], payload: [String: Any]?, removedPayload: [String]
+    ) async throws {
         var operations: [[String: Any]] = []
-        if let set { operations.append(["set_payload": ["payload": set, "points": [id]] as [String: Any]]) }
-        let keys = removed.compactMap(DocumentFilter.payloadKey)
-        operations.append(["delete_payload": ["keys": keys, "points": [id]] as [String: Any]])
+        if let vector {
+            let point: [String: Any] = ["id": id, "vector": vector]
+            operations.append(["update_vectors": ["points": [point]]])
+        }
+        if !removedVectors.isEmpty {
+            operations.append(["delete_vectors": ["points": [id], "vector": removedVectors] as [String: Any]])
+        }
+        if let payload { operations.append(["set_payload": ["payload": payload, "points": [id]] as [String: Any]]) }
+        if !removedPayload.isEmpty {
+            let keys = removedPayload.compactMap(DocumentFilter.payloadKey)
+            operations.append(["delete_payload": ["keys": keys, "points": [id]] as [String: Any]])
+        }
         let req = try request(
             method: "POST", path: "collections/\(collection)/points/batch",
             query: Self.waitForResult, jsonBody: ["operations": operations]

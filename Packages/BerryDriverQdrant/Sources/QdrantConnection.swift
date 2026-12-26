@@ -184,31 +184,45 @@ public actor QdrantConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: 1, insertedID: idDoc)
     }
 
-    /// `patch` supplying `"vector"` does a full upsert (replaces the point);
-    /// a payload-only patch uses the dedicated set-payload endpoint instead so
-    /// it can never accidentally wipe the point's vector. `"removedPayload"`
-    /// names the payload fields to remove.
+    /// Changes only what `patch` names: the vectors in `"vector"`, the fields
+    /// in `"payload"`, and what `"removedVectors"` and `"removedPayload"`
+    /// list by name. It never makes a point.
     private func update(collection: String, id: BerryDocument, patch: BerryDocument) async throws -> DataSourceWriteResult {
         let pointID = QdrantWire.pointID(from: id)
         let payload = try Self.payloadDict(from: patch["payload"])
+        var vector: Any?
         if let vectorDoc = patch["vector"] {
             // Without it the payload would be merged and the vector stay,
             // which is not what the patch says.
-            guard let vector = QdrantWire.vectorValue(from: vectorDoc) else {
+            guard let value = QdrantWire.vectorValue(from: vectorDoc) else {
                 throw DataSourceError.queryFailed("Update patch has a \"vector\" that is none")
             }
-            try await client.upsertPoint(collection: collection, id: pointID, vector: vector, payload: payload)
-        } else if case .array(let names)? = patch["removedPayload"] {
-            let removed = names.compactMap { name -> String? in
-                if case .string(let text) = name { text } else { nil }
-            }
-            try await client.changePayload(collection: collection, id: pointID, set: payload, removed: removed)
-        } else if let payload {
-            try await client.setPayload(collection: collection, id: pointID, payload: payload)
-        } else {
+            vector = value
+        }
+        let removedVectors = Self.names(in: patch["removedVectors"])
+        let removedPayload = Self.names(in: patch["removedPayload"])
+        let removesNothing = removedVectors.isEmpty && removedPayload.isEmpty
+        if removesNothing, vector == nil, payload == nil {
             throw DataSourceError.queryFailed("Update patch must include \"vector\" and/or \"payload\"")
         }
+        if removesNothing, payload == nil, let vector {
+            try await client.updateVectors(collection: collection, id: pointID, vector: vector)
+        } else if removesNothing, vector == nil, let payload {
+            try await client.setPayload(collection: collection, id: pointID, payload: payload)
+        } else {
+            try await client.changePoint(
+                collection: collection, id: pointID, vector: vector, removedVectors: removedVectors,
+                payload: payload, removedPayload: removedPayload
+            )
+        }
         return DataSourceWriteResult(affectedCount: 1)
+    }
+
+    private static func names(in list: BerryDocument?) -> [String] {
+        guard case .array(let names)? = list else { return [] }
+        return names.compactMap { name in
+            if case .string(let text) = name { text } else { nil }
+        }
     }
 
     /// The caller has confirmed the write before it gets here.

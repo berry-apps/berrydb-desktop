@@ -195,7 +195,9 @@ struct QdrantHTTPClientTests {
             #expect(removed?["points"] as? [String] == ["p1"])
             return (stubResponse(request.url!, status: 200), stubJSONData(["result": [], "status": "ok"]))
         }
-        try await client.changePayload(collection: "docs", id: "p1", set: ["city": "Saigon"], removed: ["tag", "a b"])
+        try await client.changePoint(
+            collection: "docs", id: "p1", vector: nil, removedVectors: [], payload: ["city": "Saigon"], removedPayload: ["tag", "a b"]
+        )
     }
 
     @Test func deleteByIDsBuildsPointsArray() async throws {
