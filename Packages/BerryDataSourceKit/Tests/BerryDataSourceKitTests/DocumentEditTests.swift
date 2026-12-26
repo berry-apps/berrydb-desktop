@@ -15,8 +15,8 @@ struct DocumentEditTests {
 
     /// The patch as text.
     private func patch(_ opened: String, _ edited: String, _ kind: DataSourceKind) throws -> String {
-        let edit = try #require(try edit(opened, edited, kind))
-        guard case .update("c", _, let patch) = edit.command else {
+        let made = try #require(try edit(opened, edited, kind))
+        guard case .update("c", _, let patch) = made.command else {
             Issue.record("expected an update by id")
             return ""
         }
@@ -26,19 +26,19 @@ struct DocumentEditTests {
     // MARK: What a person reviews
 
     @Test func theReviewNamesEachChangedField() throws {
-        let edit = try #require(try edit(
+        let made = try #require(try edit(
             #"{"_id":1,"a":{"b":1,"c.d":2},"list":[1,{"x":1}],"old":true}"#,
             #"{"_id":1,"a":{"b":{"$numberLong":"1"},"c.d":3},"list":[1,{"x":2}],"new":null}"#, .document
         ))
-        #expect(edit.changes == [
+        #expect(made.changes == [
             DocumentChange(path: ["a", "b"], old: .int(1), new: .int64(1)),
             DocumentChange(path: ["a", "c.d"], old: .int(2), new: .int(3)),
             DocumentChange(path: ["list", "1", "x"], old: .int(1), new: .int(2)),
             DocumentChange(path: ["new"], old: nil, new: .null),
             DocumentChange(path: ["old"], old: .bool(true), new: nil),
         ])
-        #expect(edit.changes.map(\.name) == ["a.b", #"a."c.d""#, "list.1.x", "new", "old"])
-        #expect(!edit.isReordered)
+        #expect(made.changes.map(\.name) == ["a.b", #"a."c.d""#, "list.1.x", "new", "old"])
+        #expect(!made.isReordered)
     }
 
     @Test func aNewDocumentIsAddedFieldByField() {
@@ -70,11 +70,11 @@ struct DocumentEditTests {
 
     /// A partial document cannot take a field away.
     @Test func aFieldElasticsearchRemovesTakesAScript() throws {
-        let edit = try #require(try edit(
+        let made = try #require(try edit(
             #"{"_id":"1","_source":{"a":{"b":1,"c.d":2},"n":5}}"#, #"{"_id":"1","_source":{"a":{"b":1},"n":{"x":[1]}}}"#,
             .search
         ))
-        guard case .update(_, .string("1"), let patch) = edit.command else {
+        guard case .update(_, .string("1"), let patch) = made.command else {
             Issue.record("expected an update by id")
             return
         }
@@ -147,28 +147,28 @@ struct DocumentEditTests {
     // MARK: Another version on the server
 
     @Test func theSameEditIsMadeToAnotherVersion() throws {
-        let edit = try #require(try edit(
+        let made = try #require(try edit(
             #"{"_id":1,"a":1,"b":{"c":1},"list":[1,2],"old":1}"#, #"{"_id":1,"a":2,"b":{"c":1,"d":3},"list":[1,5]}"#, .document
         ))
         let theirs = try read(#"{"_id":1,"a":9,"b":{"c":4},"list":[7,2],"old":1,"more":true}"#, .document)
         let both = try read(#"{"_id":1,"a":2,"b":{"c":4,"d":3},"list":[7,5],"more":true}"#, .document)
-        #expect(edit.applied(to: theirs, kind: .document) == both)
-        #expect(!edit.isApplied(to: theirs, kind: .document))
-        #expect(edit.isApplied(to: both, kind: .document))
+        #expect(made.applied(to: theirs, kind: .document) == both)
+        #expect(!made.isApplied(to: theirs, kind: .document))
+        #expect(made.isApplied(to: both, kind: .document))
     }
 
     /// Another item may be at the position now.
     @Test(arguments: [#"{"_id":1,"list":[2,1]}"#, #"{"_id":1,"list":[1]}"#, #"{"_id":1,"list":3}"#, #"{"_id":1}"#])
     func anItemThatIsNoLongerThereIsNotGuessed(theirs: String) throws {
-        let edit = try #require(try edit(#"{"_id":1,"list":[1,2]}"#, #"{"_id":1,"list":[1,5]}"#, .document))
-        #expect(try edit.applied(to: read(theirs, .document), kind: .document) == nil)
+        let made = try #require(try edit(#"{"_id":1,"list":[1,2]}"#, #"{"_id":1,"list":[1,5]}"#, .document))
+        #expect(try made.applied(to: read(theirs, .document), kind: .document) == nil)
     }
 
     @Test func theVersionOfAPointKeepsItsVector() throws {
         let edited = Self.point.replacingOccurrences(of: #""b":1"#, with: #""b":2"#)
-        let edit = try #require(try edit(Self.point, edited, .vector))
+        let made = try #require(try edit(Self.point, edited, .vector))
         let theirs = try read(#"{"id":7,"vector":[3,4],"payload":{"a":{"b":1},"tag":"y"}}"#, .vector)
-        let both = try #require(edit.applied(to: theirs, kind: .vector))
+        let both = try #require(made.applied(to: theirs, kind: .vector))
         #expect(both["vector"] == theirs["vector"])
         #expect(both["payload"] == (try read(#"{"a":{"b":2},"tag":"y"}"#, .vector)))
     }
