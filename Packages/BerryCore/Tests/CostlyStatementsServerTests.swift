@@ -1,5 +1,4 @@
 import BerryDriverKit
-import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverSQLServer
 import BerryDriverTestKit
@@ -7,6 +6,7 @@ import Foundation
 import Testing
 
 @testable import BerryCore
+@testable import BerryDriverMySQL
 
 /// The record of a real server, read through the reader of an app session.
 /// Each scene has a database of its own and looks for the statements on its
