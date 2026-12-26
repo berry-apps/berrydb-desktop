@@ -49,6 +49,8 @@ struct ObjectTemplateTests {
         ("CREATE TABLE IF NOT EXISTS shop.orders (id int)", "TABLE shop.orders"),
         ("CREATE DEFINER=`a`@`%` TRIGGER `t` BEFORE INSERT ON b FOR EACH ROW SET @a = 1", "TRIGGER `t`"),
         ("CREATE UNIQUE INDEX i ON t (a)", "INDEX i"),
+        ("CREATE ALGORITHM = MERGE DEFINER = CURRENT_USER SQL SECURITY INVOKER VIEW v AS SELECT 1", "VIEW v"),
+        ("CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO SELECT 1", "EVENT e"),
     ])
     func anObjectIsNamedAsItIsWritten(sql: String, name: String) {
         #expect(CreatedObject(sql, driver: .mysql)?.name == name)
@@ -59,6 +61,18 @@ struct ObjectTemplateTests {
             #expect(CreatedObject(sql, driver: .postgres) == nil)
         }
         #expect(CreatedObject("create or alter proc dbo.[a b] as select 1", driver: .sqlserver)?.name == "PROCEDURE dbo.[a b]")
+        // The kind is not that of what is created or changed, or has no name.
+        for sql in [
+            "CREATE PUBLICATION p FOR TABLE t", "ALTER ROLE bob IN DATABASE sales SET x = 1", "ALTER EXTENSION x ADD TABLE t",
+            "CREATE INDEX ON t (a)", "CREATE SCHEMA AUTHORIZATION joe", "ALTER DEFAULT PRIVILEGES IN SCHEMA s GRANT SELECT ON TABLES TO u",
+        ] {
+            #expect(CreatedObject(sql, driver: .postgres) == nil, "\(sql)")
+        }
+        #expect(CreatedObject("ALTER INDEX ALL ON t REBUILD", driver: .sqlserver) == nil)
+        #expect(CreatedObject("ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = 1", driver: .sqlserver) == nil)
+        #expect(CreatedObject("CREATE EVENT TRIGGER x ON ddl_command_end EXECUTE FUNCTION f()", driver: .postgres)?.name == "EVENT TRIGGER x")
+        #expect(CreatedObject("CREATE MATERIALIZED VIEW IF NOT EXISTS v AS SELECT 1", driver: .postgres)?.name == "VIEW v")
+        #expect(CreatedObject("ALTER TABLE ONLY t ADD a int", driver: .postgres)?.name == "TABLE t")
         #expect(CreatedObject("create or alter proc p as select 1", driver: .sqlserver)?.change == .createsOrReplaces)
     }
 }

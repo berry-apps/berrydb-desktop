@@ -25,12 +25,33 @@ public struct CreatedObject: Hashable, Sendable {
         case "ALTER": change = .changes
         default: return nil
         }
-        // A `DEFINER` or `TEMPORARY` can stand between.
-        guard let kindIndex = tokens.indices.prefix(20).first(where: { word($0).map(Self.kinds.contains) ?? false }),
-              let kind = word(kindIndex) else { return nil }
-        var start = kindIndex + 1
-        while let next = word(start), ["IF", "NOT", "EXISTS", "CONCURRENTLY"].contains(next) { start += 1 }
-        guard tokens.indices.contains(start) else { return nil }
+        var index = 1
+        while let next = word(index), !Self.kinds.contains(next) {
+            switch next {
+            // `ALGORITHM = MERGE` and `SQL SECURITY INVOKER` of MySQL.
+            case "ALGORITHM", "SQL": index += 3
+            // An account takes up to five tokens.
+            case "DEFINER":
+                let rest = tokens.indices.dropFirst(index + 1).prefix(6)
+                guard let after = rest.first(where: { word($0) == "SQL" || Self.kinds.contains(word($0) ?? "") }) else {
+                    return nil
+                }
+                index = after
+            case _ where Self.modifiers.contains(next): index += 1
+            // Another kind, such as a publication, can name a table later.
+            default: return nil
+            }
+        }
+        guard var kind = word(index) else { return nil }
+        var start = index + 1
+        if kind == "EVENT", word(start) == "TRIGGER" {
+            kind = "EVENT TRIGGER"
+            start += 1
+        }
+        while let next = word(start), ["IF", "NOT", "EXISTS", "CONCURRENTLY", "ONLY"].contains(next) { start += 1 }
+        guard tokens.indices.contains(start), !["ON", "ALL", "AUTHORIZATION", "SCOPED", "CURRENT"].contains(word(start)) else {
+            return nil
+        }
         var end = start
         // The parts of the name, joined by periods.
         while end + 2 < tokens.count, tokens[end + 1].kind == .punctuation(".") { end += 2 }
@@ -43,5 +64,11 @@ public struct CreatedObject: Hashable, Sendable {
 
     private static let kinds: Set<String> = [
         "FUNCTION", "PROCEDURE", "PROC", "TRIGGER", "VIEW", "EVENT", "TABLE", "INDEX", "TYPE", "SEQUENCE", "SCHEMA", "DATABASE",
+    ]
+    /// What can stand before the kind without being one.
+    private static let modifiers: Set<String> = [
+        "OR", "REPLACE", "ALTER", "TEMP", "TEMPORARY", "GLOBAL", "LOCAL", "UNLOGGED", "UNIQUE", "FULLTEXT", "SPATIAL",
+        "CLUSTERED", "NONCLUSTERED", "COLUMNSTORE", "PRIMARY", "XML", "MATERIALIZED", "RECURSIVE", "CONSTRAINT",
+        "VIRTUAL", "FOREIGN", "EXTERNAL", "AGGREGATE",
     ]
 }
