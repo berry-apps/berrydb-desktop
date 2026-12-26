@@ -12,9 +12,13 @@ import Testing
 struct SchemaStatementTests {
     private typealias Action = SchemaStatement.Action
 
-    /// Each change as `target: action`, with a `?` when it is not certain.
     private func read(_ sql: String, _ driver: DriverID) -> [String] {
-        SchemaStatement.changes(in: sql, driver: driver).map { change in
+        lines(SchemaStatement.changes(in: sql, driver: driver))
+    }
+
+    /// Each change as `target: action`, with a `?` when it is not certain.
+    private func lines(_ changes: [SchemaStatement.Change]) -> [String] {
+        changes.map { change in
             let target = switch change.target {
             case .object(let name): [name.catalog, name.schema, name.name].compactMap { $0 }.joined(separator: ".")
             case .schema(let name): "schema \(name)"
@@ -278,6 +282,31 @@ struct SchemaStatementTests {
         for sql in statements { #expect(read(sql, driver).contains("unread"), "\(sql): \(read(sql, driver))") }
     }
 
+    /// A server undoes one statement that fails, but not the ones before it,
+    /// and some work in steps.
+    @Test(arguments: [
+        (DriverID.postgres, "ALTER TABLE t ADD c int", []),
+        (.postgres, "CREATE INDEX i ON t (a)", []),
+        (.postgres, "CREATE INDEX CONCURRENTLY i ON t (a)", ["t: index i added"]),
+        (.postgres, "REINDEX TABLE CONCURRENTLY t", ["unread"]),
+        (.postgres, "ALTER TABLE t ADD c int; COMMIT; SELECT 1 / 0", ["t: column c added"]),
+        (.postgres, "CALL p()", ["unread"]),
+        (.postgres, "CREATE EXTENSION postgis", []),
+        (.postgres, "SELCT 1", []),
+        (.mysql, "DROP TABLE a", []),
+        (.mysql, "DROP TABLE a, b", ["a: dropped", "b: dropped"]),
+        (.mysql, "DROP DATABASE shop", ["schema shop: dropped?"]),
+        (.mysql, "ALTER TABLE t ADD c int, DROP COLUMN d", []),
+        (.sqlserver, "ALTER TABLE t ADD c int", []),
+        (.sqlserver, "DECLARE @a int = 1 ALTER TABLE t ADD c int ALTER TABLE t ADD c int", ["t: column c added", "t: column c added"]),
+        (.sqlserver, "EXEC tidy_up", ["unread"]),
+        (.sqlserver, "EXEC sp_rename 't.a', 'b', 'COLUMN'", []),
+        (.sqlite, "ALTER TABLE t ADD c int; ALTER TABLE t ADD c int", ["t: column c added", "t: column c added"]),
+    ] as [(DriverID, String, [String])])
+    func aTextThatFailedCanHaveDoneAPart(driver: DriverID, sql: String, left: [String]) {
+        #expect(lines(SchemaStatement.changes(leftByFailed: sql, driver: driver)) == left)
+    }
+
     @Test func typesAndValuesAreComparedByMeaning() {
         #expect(ColumnText.isSameType("VARCHAR ( 20 )", "character varying(20)"))
         #expect(ColumnText.isSameType("timestamptz(3)", "timestamp(3) with time zone"))
@@ -324,6 +353,24 @@ struct StatementTransactionTests {
         #expect(ends.all == [true, false, false, true])
         #expect(recorded.filter { $0.sql.hasPrefix("ALTER") }.map(\.transaction) == [.saved, .open, .open, .open, .open])
         #expect(recorded.allSatisfy { $0.sessionID == session.id })
+    }
+
+    /// The server can go on with a statement whose connection is gone, which
+    /// one that it refused cannot.
+    @Test func aStatementThatLostItsConnectionHasNoKnownEnd() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .fails("ADD a", with: DriverError.connectionLost("closed")), .fails("ADD b"),
+        ])
+        let session = makeSession(connection, .postgres)
+        let recorded = try await RecordedHistory.statements(of: session) {
+            for sql in ["ALTER TABLE t ADD a int", "ALTER TABLE t ADD b int"] {
+                await #expect(throws: DriverError.self) {
+                    for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+                }
+            }
+        }
+        #expect(recorded.map(\.status) == [.failed, .failed])
+        #expect(recorded.map(\.transaction) == [.open, nil])
     }
 }
 

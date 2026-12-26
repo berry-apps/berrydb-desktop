@@ -119,6 +119,35 @@ public enum SchemaStatement {
         return words.contains { $0.text(in: sql).uppercased() == "END" }
     }
 
+    /// What a text that failed can have done all the same. Of several
+    /// statements those before the error stay, unless a transaction held them.
+    /// A single one is undone whole, except for those that work in steps.
+    public static func changes(leftByFailed sql: String, driver: DriverID) -> [Change] {
+        let found = changes(in: sql, driver: driver)
+        let statements = SQLLexer.lex(sql, driver: driver).statements
+        guard statements.count == 1, let only = statements.first else { return found }
+        if driver == .sqlserver, !only.transactSQLBoundaries.isEmpty { return found }
+        let words = only.tokens.filter { $0.kind == .word }.map { $0.text(in: sql).uppercased() }
+        let isConcurrent = driver == .postgres && words.contains("CONCURRENTLY")
+        switch words.first {
+        // An index that could not be built stays, marked as invalid, and so
+        // does the new one of a REINDEX under a name of its own
+        // (https://www.postgresql.org/docs/current/sql-reindex.html#SQL-REINDEX-CONCURRENTLY).
+        case "CREATE" where isConcurrent, "DROP" where isConcurrent: return found
+        case "REINDEX" where isConcurrent: return [Change(target: .anything, action: .unread, isCertain: false)]
+        // MySQL 5.7 and MariaDB drop those of a list that exist and fail for
+        // the others
+        // (https://dev.mysql.com/doc/refman/5.7/en/drop-table.html).
+        case "DROP" where driver == .mysql:
+            let isDatabase = words.count > 1 && ["DATABASE", "SCHEMA"].contains(words[1])
+            return found.count > 1 || isDatabase ? found : []
+        case "DROP" where driver == .sqlserver: return found.count > 1 ? found : []
+        // What a procedure or a block saved before the error is not told.
+        case "CALL", "DO", "EXEC", "EXECUTE", "BEGIN": return found.filter { $0.action == .unread }
+        default: return []
+        }
+    }
+
     /// Whether the text starts like one that changes a table or a view. Only
     /// its start is read.
     public static func leadsWithChange(_ sql: String) -> Bool {

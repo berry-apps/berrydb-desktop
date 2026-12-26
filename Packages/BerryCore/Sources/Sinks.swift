@@ -36,7 +36,9 @@ public struct ExecutedStatement: Sendable {
     public let rowCount: Int?
     public let errorMessage: String?
     /// As it was when the statement had ended. Nil for one that did not run
-    /// to its end on the session's own connection.
+    /// to its end on the session's own connection. Beside a failure it is
+    /// `open` when the connection was lost, so that nothing says whether the
+    /// server went on.
     public let transaction: Transaction?
 
     public init(

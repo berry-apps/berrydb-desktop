@@ -105,6 +105,21 @@ struct SchemaChangeOriginTests {
         }
     }
 
+    /// A batch that failed can have done what stands before the error, which
+    /// a single statement cannot.
+    @Test func aFailedTextIsNeverNamed() {
+        let add = "ALTER TABLE dbo.orders ADD note text"
+        func found(_ sql: String, _ state: QueryHistoryEntry.TransactionState?) -> String {
+            origin(noteAdded, schema: "dbo", in: history(.sqlserver, status: "failed", [(sql, "shop", state)]))
+        }
+        #expect(found(add, nil) == "not found")
+        #expect(found(add + " SELECT 1 / 0", nil) == "unknown, unsettled")
+        #expect(found("ALTER TABLE dbo.orders ADD other text SELECT 1 / 0", nil) == "not found")
+        #expect(found("EXEC tidy_up", nil) == "unread")
+        // Its connection was lost.
+        #expect(found(add, .open) == "unknown, unsettled")
+    }
+
     @Test func namesAreComparedAsTheEngineDoes() {
         func added(_ driver: DriverID, _ sql: String, ranIn database: String?, schema: String?) -> String {
             origin(noteAdded, schema: schema, in: history(driver, [(sql, database, .saved)]))
@@ -470,15 +485,17 @@ struct StatementOriginStoreTests {
         try record("early", at: -10)
         try record("long", at: -10, ms: 20_000)
         try record("inside", at: 5)
-        try record("failed", at: 6, status: "failed")
+        try record("failed", at: 6, status: "failed", nil)
         try record("undone", at: 7, .undone)
         try record("stopped", at: 8, status: "unconfirmed", nil)
         try record("stopped earlier", at: -3600, status: "unconfirmed", nil)
         try record("stopped long ago", at: -200_000, status: "unconfirmed", nil)
         try record("not sent", at: 9, status: "not_sent", nil)
+        try record("lost earlier", at: -3000, status: "failed", .open)
+        try record("failed earlier", at: -3000, status: "failed", nil)
         try record("late", at: 100)
         let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50))
-        #expect(found.entries.map(\.sql) == ["stopped earlier", "long", "inside", "stopped"])
+        #expect(found.entries.map(\.sql) == ["stopped earlier", "lost earlier", "long", "inside", "failed", "stopped"])
         #expect(found.isComplete)
         #expect(try !store.statements(profileID: profileID, from: nil, through: start).isComplete)
     }
@@ -513,6 +530,15 @@ struct StatementOriginStoreTests {
         #expect(entries.map(\.transactionState) == [.undone, .open, .saved])
         try store.endTransaction(sessionID: other, isSaved: true)
         #expect(try store.history(for: .profile(profileID)).reversed().map(\.transactionState) == [.undone, .saved, .saved])
+    }
+
+    /// The transaction that ends is another one: that of a statement whose
+    /// connection was lost is gone with it.
+    @Test func aLostStatementKeepsItsUnknownEnd() throws {
+        let session = UUID()
+        try record("lost", at: 1, status: "failed", session: session, .open)
+        try store.endTransaction(sessionID: session, isSaved: false)
+        #expect(try store.history(for: .profile(profileID)).map(\.transactionState) == [.open])
     }
 
     @Test func clearingTheHistoryLeavesAGap() throws {

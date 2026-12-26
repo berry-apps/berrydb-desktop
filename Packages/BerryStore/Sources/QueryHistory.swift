@@ -23,6 +23,13 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
     /// recorded, as in an entry of an earlier version.
     public var transactionState: TransactionState?
 
+    /// Whether nothing says how the statement ended: it was stopped, or its
+    /// connection was lost, once it was sent. The server can have finished it
+    /// later.
+    public var hasUnknownEnd: Bool {
+        status == "unconfirmed" || status == "failed" && transactionState == .open
+    }
+
     public enum TransactionState: String, Codable, Sendable {
         case saved, undone
         /// Its transaction had not ended when it was last heard of.

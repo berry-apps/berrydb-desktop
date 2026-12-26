@@ -39,9 +39,10 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         let sql: String
         let at: Date
         let database: String?
-        /// Whether it is known to have been carried out and saved. A stopped
-        /// one is not, also when its transaction was saved.
+        /// Whether it is known to have been carried out and saved. One that
+        /// was stopped or failed is not, also when its transaction was saved.
         let isSaved: Bool
+        /// Of one that failed, those it can have made all the same.
         let changes: [SchemaStatement.Change]
 
         init(_ entry: QueryHistoryEntry, driver: DriverID) {
@@ -50,7 +51,9 @@ struct SchemaChangeOrigins: Equatable, Sendable {
             at = entry.startedAt
             database = entry.databaseName
             isSaved = entry.status == ExecutedStatement.Status.success.rawValue && entry.transactionState == .saved
-            changes = SchemaStatement.changes(in: entry.sql, driver: driver)
+            let hasFailed = entry.status == ExecutedStatement.Status.failed.rawValue && !entry.hasUnknownEnd
+            changes = hasFailed
+                ? SchemaStatement.changes(leftByFailed: entry.sql, driver: driver) : SchemaStatement.changes(in: entry.sql, driver: driver)
         }
 
         static func == (one: Self, other: Self) -> Bool { one.id == other.id }

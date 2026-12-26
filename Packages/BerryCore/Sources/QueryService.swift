@@ -491,10 +491,10 @@ public enum QueryService {
                     report(status, transaction: settleTransaction(succeeded: true))
                     finish()
                 } catch let error as DriverError {
-                    if case .cancelled = error {
-                        report(run.cancellation())
-                    } else {
-                        report(.failed, error: error.localizedDescription)
+                    switch error {
+                    case .cancelled: report(run.cancellation())
+                    case .connectionLost: report(.failed, error: error.localizedDescription, transaction: .open)
+                    default: report(.failed, error: error.localizedDescription)
                     }
                     if tracksSessionState, case .commitRolledBack = error {
                         // The answer itself says what became of the
