@@ -20,10 +20,15 @@ struct QdrantVectorSearchTests {
         let host: String
         let connection: QdrantConnection
 
-        init(params: String, version: String? = "1.20.0", points: String = #"[{"id": 1, "score": 0.5}]"#) throws {
+        /// `missingRoute` is answered with a 404 and no reason.
+        init(
+            params: String, version: String? = "1.20.0", points: String = #"[{"id": 1, "score": 0.5}]"#,
+            missingRoute: String? = nil
+        ) throws {
             let name = "qdrant-\(UUID().uuidString)".lowercased()
             let session = QdrantStubURLProtocol.session(host: name) { request in
                 let url = try #require(request.url)
+                if url.path == missingRoute { return (stubResponse(url, status: 404), Data()) }
                 let answer: String
                 switch url.path {
                 case "/collections/docs": answer = "{\"result\": {\"config\": {\"params\": \(params)}}}"
@@ -182,6 +187,24 @@ struct QdrantVectorSearchTests {
             #expect(message == QueryRefusal.tooOldForVectorQuery(version: "1.9.7").message)
         }
         #expect(server.bodies.count == 1)
+    }
+
+    @Test func aSilentOldServerSearchesTheOneVector() async throws {
+        let route = "/collections/docs/points/query"
+        let server = try Server(params: Self.plain, version: nil, missingRoute: route)
+        #expect(try await server.search([1, 2]).count == 1)
+        #expect(server.paths.suffix(2) == [route, "/collections/docs/points/search"])
+        let named = try Server(params: Self.named, version: nil, missingRoute: route)
+        do {
+            try await named.search(VectorQuery(.dense([1, 2]), using: "title"))
+            Issue.record("the search ran")
+        } catch DataSourceError.queryFailed(let message) {
+            #expect(message == QueryRefusal.tooOldForVectorQuery(version: nil).message)
+        }
+        // A server that says it is new has another reason for its 404.
+        let new = try Server(params: Self.plain, missingRoute: route)
+        await #expect(throws: DataSourceError.self) { try await new.search([1, 2]) }
+        #expect(new.paths.last == route)
     }
 
     @Test func theVersionIsReadOnce() async throws {

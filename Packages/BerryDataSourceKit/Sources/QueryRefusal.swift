@@ -26,7 +26,8 @@ public enum QueryRefusal: Sendable, Equatable {
     case sparseVectorIsUneven
     case numberIsNoByte
     case numberTooLarge(type: String)
-    case tooOldForVectorQuery(version: String)
+    /// The version is nil when the server does not tell it.
+    case tooOldForVectorQuery(version: String?)
 
     public var message: String {
         switch self {
@@ -123,7 +124,12 @@ public enum QueryRefusal: Sendable, Equatable {
                 localized: "A number of the vector is too large for \(type). Nothing was sent.",
                 bundle: dataSourceKitModuleBundle
             )
-        case .tooOldForVectorQuery(let version):
+        case .tooOldForVectorQuery(version: nil):
+            return String(
+                localized: "A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server does not have it.",
+                bundle: dataSourceKitModuleBundle
+            )
+        case .tooOldForVectorQuery(let version?):
             return String(
                 localized: "A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server has \(version). Nothing was sent.",
                 bundle: dataSourceKitModuleBundle

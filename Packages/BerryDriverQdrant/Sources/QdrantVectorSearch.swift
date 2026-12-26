@@ -25,22 +25,32 @@ extension QdrantConnection: VectorSearching {
         let fields = try await client.vectorFields(of: collection)
         if let refusal = query.refusal(by: fields) { throw DataSourceError.refused(refusal) }
         let kind = fields.first { $0.name == query.using }?.kind
-        // A server that does not tell its version is taken for a new one.
-        if knownVersion == nil { knownVersion = try? await client.version() }
-        if let version = knownVersion, version.compare(Self.firstWithQueryAPI, options: .numeric) == .orderedAscending {
+        /// What a server before the Query API has.
+        func searchTheOldWay() async throws -> QdrantHTTPClient.QdrantSearchResults {
             guard case .dense(let numbers) = query.target, query.using == nil, kind == .dense else {
-                throw DataSourceError.refused(.tooOldForVectorQuery(version: version))
+                throw DataSourceError.refused(.tooOldForVectorQuery(version: knownVersion))
             }
             return try await client.search(
                 collection: collection, vector: numbers, filter: filter, topK: topK, scoreThreshold: scoreThreshold,
                 loadsVectors: query.loadsVectors
             )
         }
+        if knownVersion == nil { knownVersion = try? await client.version() }
+        if let version = knownVersion, version.compare(Self.firstWithQueryAPI, options: .numeric) == .orderedAscending {
+            return try await searchTheOldWay()
+        }
         var sent = query
         if kind == .multi, case .dense(let numbers) = query.target { sent.target = .multi([numbers]) }
-        return try await client.nearest(
-            to: sent, in: collection, filter: filter, topK: topK, scoreThreshold: scoreThreshold
-        )
+        do {
+            return try await client.nearest(
+                to: sent, in: collection, filter: filter, topK: topK, scoreThreshold: scoreThreshold
+            )
+        } catch DataSourceError.queryFailed("HTTP 404") where knownVersion == nil {
+            // A server that does not tell its version is taken for a new one
+            // until it turns out not to have the route. The 404 for a point that
+            // is not there carries a reason, so its message is another one.
+            return try await searchTheOldWay()
+        }
     }
 }
 

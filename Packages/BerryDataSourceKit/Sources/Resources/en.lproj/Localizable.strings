@@ -41,3 +41,4 @@
 "The collection stores this vector as uint8, which takes whole numbers from 0 to 255. Nothing was sent." = "The collection stores this vector as uint8, which takes whole numbers from 0 to 255. Nothing was sent.";
 "A number of the vector is too large for %@. Nothing was sent." = "A number of the vector is too large for %@. Nothing was sent.";
 "A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server has %@. Nothing was sent." = "A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server has %@. Nothing was sent.";
+"A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server does not have it." = "A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server does not have it.";
