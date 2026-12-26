@@ -203,7 +203,16 @@ struct StatementMeasurementServerTests {
                 // that the server warns all the same.
                 #expect(unconfirmed == nil)
                 try await run("BEGIN", on: place.session)
-                try await run(place.write, on: place.session)
+                do {
+                    try await run(place.write, on: place.session)
+                } catch DriverError.queryFailed(_, 1785, _) {
+                    // A server that enforces GTID consistency refuses such a
+                    // write, so nothing can stay.
+                    try await run("ROLLBACK", on: place.session)
+                    #expect(try await run("SELECT COUNT(*) FROM \(audit)", on: place.session) == [["0"]])
+                    try await run("DROP TABLE \(audit)", on: place.session)
+                    return
+                }
                 try await run("ROLLBACK", on: place.session)
                 #expect(try await run("SHOW WARNINGS", on: place.session).contains { $0.contains("1196") })
             }

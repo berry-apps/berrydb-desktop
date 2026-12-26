@@ -26,14 +26,10 @@ final class GridTableView: NSTableView, NSMenuItemValidation {
 
     /// Opens a cell for editing.
     var onOpenCell: ((_ row: Int, _ column: Int) -> Void)?
-    /// The column Return opens: the one clicked last.
-    private var lastColumn = 0
-
-    override func mouseDown(with event: NSEvent) {
-        let clicked = column(at: convert(event.locationInWindow, from: nil))
-        if clicked >= 0 { lastColumn = clicked }
-        super.mouseDown(with: event)
-    }
+    /// The column Return opens: the one clicked last. The action of the table
+    /// sets it. AppKit turns off its gestures for a table that overrides
+    /// `mouseDown(with:)`.
+    var lastColumn = 0
 
     override func keyDown(with event: NSEvent) {
         let isReturn = event.keyCode == 36 || event.keyCode == 76

@@ -116,8 +116,17 @@ struct MySQLStatementCommentServerTests {
                 let info = try await listed(side, by: reader)
                 #expect(info.hasPrefix("/* BerryDB metadata */ "), "\(way): \(info)")
                 let id = try #require(side.serverSessionID)
-                _ = try? await reader.queryAll("KILL QUERY \(id.text)")
+                // The list shows the text while the statement is only
+                // prepared, and a KILL QUERY then does not end what runs next.
+                let ending = Task {
+                    while !Task.isCancelled {
+                        _ = try? await reader.queryAll("KILL QUERY \(id.text)")
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                }
                 _ = await running.result
+                ending.cancel()
+                await ending.value
                 await side.close()
             }
         }

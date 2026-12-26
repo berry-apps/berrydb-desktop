@@ -115,6 +115,7 @@ public struct DataGridView: NSViewRepresentable {
     public func makeNSView(context: Context) -> NSScrollView {
         let tableView = GridTableView()
         tableView.target = context.coordinator
+        tableView.action = #selector(Coordinator.rememberClickedColumn)
         tableView.doubleAction = #selector(Coordinator.openClickedCell)
         tableView.onOpenCell = { [weak coordinator = context.coordinator] in coordinator?.openCell(row: $0, column: $1) }
         tableView.style = .plain
@@ -287,6 +288,11 @@ public struct DataGridView: NSViewRepresentable {
             }
             guard row < buffer.rowCount, case .unknown = buffer.rows[row][column] else { return true }
             return parent?.overlay?(row, column) != nil
+        }
+
+        @objc func rememberClickedColumn() {
+            guard let table = tableView as? GridTableView, table.clickedColumn >= 0 else { return }
+            table.lastColumn = table.clickedColumn
         }
 
         @objc func openClickedCell() {
