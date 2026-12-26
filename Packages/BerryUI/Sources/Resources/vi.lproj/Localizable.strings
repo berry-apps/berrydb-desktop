@@ -1275,6 +1275,8 @@
 "This point is no longer in the collection." = "Point này không còn trong collection.";
 "This point has no such vector." = "Point này không có vector đó.";
 "The vectors of this point were not read, so nothing was saved. Close this window and open the point again." = "Chưa đọc được vector của point này nên chưa lưu gì. Hãy đóng cửa sổ này rồi mở lại point.";
+"The vector of this point is missing or cannot be read, so nothing was saved. Restore it, or close this window and open the point again." = "Vector của point này bị thiếu hoặc không đọc được nên chưa lưu gì. Hãy khôi phục vector, hoặc đóng cửa sổ này rồi mở lại point.";
+"Besides its id, which stays as it is, a point has a vector and a payload, and the payload is a JSON object. Put other fields into the payload. Nothing was saved." = "Ngoài ID, vốn giữ nguyên, một point có vector và payload, và payload là một đối tượng JSON. Hãy đặt các trường khác vào payload. Chưa lưu gì.";
 "Payload filter" = "Payload filter";
 "%@ — optional" = "%@ — tùy chọn";
 "Switch to JSON for upsert/delete (write) queries." = "Chuyển sang JSON cho truy vấn ghi (upsert/delete).";

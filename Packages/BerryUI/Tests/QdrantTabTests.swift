@@ -339,6 +339,34 @@ struct QdrantPointTests {
         #expect(sent.count == 1)
     }
 
+    /// The sheet closes on success, so what was typed and not saved is lost.
+    @Test(arguments: [
+        (#"{"id": 1, "payload": {}}"#, PointProblem.vectorUnreadable),
+        (#"{"id": 1, "payload": {}, "vector": null}"#, .vectorUnreadable),
+        (#"{"id": 1, "payload": {}, "vector": "abc"}"#, .vectorUnreadable),
+        (#"{"id": 1, "payload": "abc", "vector": [1, 2]}"#, .hasOtherParts),
+        (#"{"id": 1, "payload": {}, "vector": [1, 2], "lang": "vi"}"#, .hasOtherParts),
+        (#"{"id": 2, "payload": {}, "vector": [1, 2]}"#, .hasOtherParts),
+        (#"{"id": 1, "payload": {}, "vector": [1, 2]}"#, nil),
+        (#"{"id": 1, "vector": {}}"#, nil),
+    ] as [(String, PointProblem?)])
+    func aPointIsSavedOnlyAsAWhole(text: String, problem: PointProblem?) async throws {
+        let opened = BerryDocument.object([
+            ("id", .int(1)), ("payload", .object([("lang", .string("vi"))])), ("vector", .vector([1, 2])),
+        ])
+        let edited = try DocumentCellViewerSheet.parse(text, kind: .vector, replacing: opened)
+        var sent: [DataSourceChangeSet] = []
+        let shown = await collection(PointStore()).save(edited, opened: opened) { changes in
+            sent += changes
+            return DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded)
+        }
+        #expect(shown == problem?.errorDescription)
+        #expect(sent.count == (problem == nil ? 1 : 0))
+        guard case .update(_, _, let patch)? = sent.first else { return }
+        // With the vector the whole point is replaced, also its payload.
+        #expect(patch["vector"] != nil)
+    }
+
     @Test func browsingAsksForTheVectorsOnlyWhenTheyAreShown() async {
         let store = PointStore(fields: [title])
         let state = collection(store)

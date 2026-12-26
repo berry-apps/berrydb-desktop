@@ -117,6 +117,22 @@ struct QdrantVectorSearchTests {
         for body in server.bodies { #expect(body.contains("18446744073709551615"), "\(body)") }
     }
 
+    @Test(arguments: [
+        BerryDocument.object([("vector", .string("abc")), ("payload", .object([]))]),
+        .object([("vector", .null), ("payload", .object([]))]),
+        .object([("vector", .vector([1, 2])), ("payload", .string("abc"))]),
+    ])
+    func aPartThatCannotBeWrittenStopsTheWrite(point: BerryDocument) async throws {
+        let server = try Server(params: Self.plain)
+        await #expect(throws: DataSourceError.self) {
+            _ = try await server.connection.write(.update(collection: "docs", id: .int(1), patch: point))
+        }
+        await #expect(throws: DataSourceError.self) {
+            _ = try await server.connection.write(.insert(collection: "docs", document: point))
+        }
+        #expect(server.paths.isEmpty)
+    }
+
     @Test func aPageCanStartAtALargeID() async throws {
         let server = try Server(params: Self.plain)
         try await server.run(.qdrantScroll(collection: "docs", filter: nil, pageToken: "n:18446744073709551615"))

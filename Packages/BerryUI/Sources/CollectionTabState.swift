@@ -246,6 +246,7 @@ public final class CollectionTabState: @preconcurrency Identifiable {
 
     /// Nil when a MongoDB document was not changed.
     private func change(to edited: BerryDocument, from opened: BerryDocument?) throws -> DataSourceChangeSet? {
+        if kind == .vector, let problem = PointProblem(saving: edited, over: opened) { throw problem }
         guard let opened else {
             guard kind == .document, case .object(let fields) = edited, edited["_id"] == nil else {
                 return .insert(collection: ref.name, document: edited)
@@ -255,7 +256,6 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         if kind == .document {
             return try MongoDocumentEdit.change(collection: ref.name, opened: opened, edited: edited)
         }
-        if kind == .vector, opened[PointGrid.key] == nil { throw PointProblem.vectorsNotRead }
         return .update(
             collection: ref.name, id: Self.id(of: opened, kind: kind), patch: Self.patch(from: edited, kind: kind)
         )

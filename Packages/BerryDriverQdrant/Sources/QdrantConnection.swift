@@ -184,9 +184,8 @@ public actor QdrantConnection: DataSourceConnection {
         }
         let idDoc = document["id"] ?? .string(UUID().uuidString)
         let pointID = QdrantWire.pointID(from: idDoc)
-        try await client.upsertPoint(
-            collection: collection, id: pointID, vector: vector, payload: Self.payloadDict(from: document["payload"])
-        )
+        let payload = try Self.payloadDict(from: document["payload"])
+        try await client.upsertPoint(collection: collection, id: pointID, vector: vector, payload: payload)
         return DataSourceWriteResult(affectedCount: 1, insertedID: idDoc)
     }
 
@@ -195,11 +194,15 @@ public actor QdrantConnection: DataSourceConnection {
     /// it can never accidentally wipe the point's vector.
     private func update(collection: String, id: BerryDocument, patch: BerryDocument) async throws -> DataSourceWriteResult {
         let pointID = QdrantWire.pointID(from: id)
-        if let vectorDoc = patch["vector"], let vector = QdrantWire.vectorValue(from: vectorDoc) {
-            try await client.upsertPoint(
-                collection: collection, id: pointID, vector: vector, payload: Self.payloadDict(from: patch["payload"])
-            )
-        } else if let payload = Self.payloadDict(from: patch["payload"]) {
+        let payload = try Self.payloadDict(from: patch["payload"])
+        if let vectorDoc = patch["vector"] {
+            // Without it the payload would be merged and the vector stay,
+            // which is not what the patch says.
+            guard let vector = QdrantWire.vectorValue(from: vectorDoc) else {
+                throw DataSourceError.queryFailed("Update patch has a \"vector\" that is none")
+            }
+            try await client.upsertPoint(collection: collection, id: pointID, vector: vector, payload: payload)
+        } else if let payload {
             try await client.setPayload(collection: collection, id: pointID, payload: payload)
         } else {
             throw DataSourceError.queryFailed("Update patch must include \"vector\" and/or \"payload\"")
@@ -220,8 +223,9 @@ public actor QdrantConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: 1)
     }
 
-    private static func payloadDict(from doc: BerryDocument?) -> [String: Any]? {
-        guard let doc, case .object = doc else { return nil }
+    private static func payloadDict(from doc: BerryDocument?) throws -> [String: Any]? {
+        guard let doc, doc != .null else { return nil }
+        guard case .object = doc else { throw DataSourceError.queryFailed("\"payload\" has to be an object") }
         return doc.jsonObject as? [String: Any]
     }
 

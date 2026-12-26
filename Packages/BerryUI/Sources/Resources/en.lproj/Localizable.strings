@@ -1275,6 +1275,8 @@
 "This point is no longer in the collection." = "This point is no longer in the collection.";
 "This point has no such vector." = "This point has no such vector.";
 "The vectors of this point were not read, so nothing was saved. Close this window and open the point again." = "The vectors of this point were not read, so nothing was saved. Close this window and open the point again.";
+"The vector of this point is missing or cannot be read, so nothing was saved. Restore it, or close this window and open the point again." = "The vector of this point is missing or cannot be read, so nothing was saved. Restore it, or close this window and open the point again.";
+"Besides its id, which stays as it is, a point has a vector and a payload, and the payload is a JSON object. Put other fields into the payload. Nothing was saved." = "Besides its id, which stays as it is, a point has a vector and a payload, and the payload is a JSON object. Put other fields into the payload. Nothing was saved.";
 "Payload filter" = "Payload filter";
 "%@ — optional" = "%@ — optional";
 "Switch to JSON for upsert/delete (write) queries." = "Switch to JSON for upsert/delete (write) queries.";
