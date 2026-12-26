@@ -182,21 +182,27 @@ struct DynamoDBHTTPClient: Sendable {
 
     // Fallback for when IAM denies `dynamodb:PartiQL*` — see `DynamoDBConnection.runSelect`/`runWrite`.
 
-    /// One Scan page. `@unchecked Sendable` for the same reason as `DynamoDBPage`.
+    /// One Scan or Query page. `@unchecked Sendable` for the same reason as `DynamoDBPage`.
     struct ScanPage: @unchecked Sendable {
         let items: [[String: Any]]
         let lastEvaluatedKey: [String: Any]?
         let consumedCapacity: Double?
     }
 
+    /// One page of a whole table; see `page`.
+    func scan(table: String, limit: Int?, after previous: ScanPage?) async throws -> ScanPage {
+        try await page(of: DynamoDBRead(table: table), limit: limit, after: previous)
+    }
+
     /// One page. `limit` caps the items evaluated per request, like
     /// `executeStatement`'s; `after` continues from the previous page's
     /// `LastEvaluatedKey`.
-    func scan(table: String, limit: Int?, after previous: ScanPage?) async throws -> ScanPage {
-        var body: [String: Any] = ["TableName": table, "ReturnConsumedCapacity": "TOTAL"]
+    func page(of read: DynamoDBRead, limit: Int?, after previous: ScanPage?) async throws -> ScanPage {
+        let request = try read.request()
+        var body = request.body
         if let limit { body["Limit"] = limit }
         if let key = previous?.lastEvaluatedKey { body["ExclusiveStartKey"] = key }
-        let json = try await send(target: "DynamoDB_20120810.Scan", body: body, effect: .reads)
+        let json = try await send(target: "DynamoDB_20120810.\(request.operation.rawValue)", body: body, effect: .reads)
         return ScanPage(
             items: (json["Items"] as? [[String: Any]]) ?? [],
             lastEvaluatedKey: json["LastEvaluatedKey"] as? [String: Any],

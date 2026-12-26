@@ -174,6 +174,41 @@ struct DynamoDBItemRequestConformanceTests {
         }
     }
 
+    /// What the grid sends for a filter, as PartiQL and as its replacement.
+    @Test func aFilterOfTheGridFindsTheSameItemsWithoutPartiQL() async throws {
+        try await withTable { table in
+            for (year, size) in [("1", "10"), ("2", "20"), ("3", "30")] {
+                let item: DynamoDBItem = ["name": .string("a"), "year": .string(year), "size": .number(size), "note": .string("n\(year)")]
+                _ = try await table.connection.send(DynamoDBItemChange.insert(item, keys: table.keys))
+            }
+            let clauses = [
+                #""name" = 'a' AND "year" >= '2'"#, #""name" = 'a' AND begins_with("year", '3')"#, #""size" < 25"#,
+                #"contains("note", '2') AND "size" = 20"#,
+            ]
+            for clause in clauses {
+                let sql = PartiQLDialect().select(
+                    from: TableRef(name: table.keys.table), whereClause: clause, orderBy: nil, limit: nil
+                )
+                var expected: [BerryValue] = []
+                var column = 0
+                for try await event in table.connection.execute(sql) {
+                    switch event {
+                    case .columns(let columns): column = columns.firstIndex { $0.name == "year" } ?? 0
+                    case .rows(let rows): expected += rows.map { $0[column] }
+                    default: break
+                    }
+                }
+                let read = try #require(PartiQLNativeTranslation.select(sql)?.read(keys: table.keys), "\(clause)")
+                let found = try await table.connection.send(read.request()).items.compactMap { item -> BerryValue? in
+                    guard case .string(let year)? = item["year"] else { return nil }
+                    return .text(year)
+                }
+                #expect(!found.isEmpty, "\(clause)")
+                #expect(Set(found) == Set(expected), "\(clause)")
+            }
+        }
+    }
+
     @Test func anItemOf400KBIsWrittenAndALargerOneRefused() async throws {
         try await withTable { table in
             var item: DynamoDBItem = ["name": .string("a"), "year": .string("1"), "text": .string("")]

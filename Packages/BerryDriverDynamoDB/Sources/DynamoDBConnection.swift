@@ -22,7 +22,7 @@ struct DynamoDBReadPosition: @unchecked Sendable {
     enum Next: @unchecked Sendable {
         /// `NextToken` of ExecuteStatement.
         case token(String)
-        /// `LastEvaluatedKey` of Scan.
+        /// `LastEvaluatedKey` of Query or Scan.
         case key([String: Any])
     }
 
@@ -161,48 +161,46 @@ public actor DynamoDBConnection: DriverConnection {
     ///
     /// PartiQL (`ExecuteStatement`, following `NextToken`) is always tried
     /// first. When IAM denies `dynamodb:PartiQLSelect` and the statement
-    /// is the grid's unfiltered `SELECT * FROM "T"`, the same rows come from
-    /// `Scan` instead. A PartiQL SELECT without a WHERE clause is itself a
-    /// full-table scan, so the result does not change
-    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.select.html). Filtered, sorted or projected SELECTs keep the
-    /// PartiQL error (see `PartiQLNativeTranslation` for why).
+    /// is a page of the grid, the same rows come from `Query` or `Scan`
+    /// instead. A PartiQL SELECT without the partition key in its WHERE clause
+    /// is itself a full-table scan, so the result does not change
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.select.html).
+    /// What neither can answer keeps the PartiQL error (see
+    /// `NativeSelect.read`).
     ///
     /// A resumed read stays on the API it stopped in, since neither accepts
-    /// the other's position, and Scan without one would start over and
+    /// the other's position, and either without one would start over and
     /// deliver the first rows again.
     private func runSelect(
         sql: String, bounds: ReadBounds, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         let clock = ContinuousClock()
         let started = clock.now
-        let scanTable = PartiQLNativeTranslation.scanTable(sql)
-        let startsWithScan: Bool
-        if let resume = bounds.resume {
-            if case .key = resume.next { startsWithScan = true } else { startsWithScan = false }
-        } else {
-            startsWithScan = scanTable.map {
-                deniedPartiQL.contains(DeniedPartiQL(action: .select, table: $0))
-            } ?? false
-        }
+        let select = PartiQLNativeTranslation.select(sql)
         var yielded = false
         do {
+            var native: DynamoDBRead?
+            if let select {
+                if let resume = bounds.resume {
+                    if case .key = resume.next { native = try await nativeRead(select) }
+                } else if deniedPartiQL.contains(DeniedPartiQL(action: .select, table: select.table)) {
+                    native = try? await nativeRead(select)
+                }
+            }
             let end: ReadEnd
-            if let scanTable, startsWithScan {
-                end = try await streamScan(
-                    table: scanTable, bounds: bounds, continuation: continuation, yielded: &yielded
-                )
+            if let native {
+                end = try await streamNative(native, bounds: bounds, continuation: continuation, yielded: &yielded)
             } else {
                 do {
                     end = try await streamPartiQL(
                         sql: sql, bounds: bounds, continuation: continuation, yielded: &yielded
                     )
                 } catch {
-                    guard let scanTable, bounds.resume == nil, !yielded, Self.isPartiQLAccessDenied(error)
+                    guard let select, bounds.resume == nil, !yielded, Self.isPartiQLAccessDenied(error),
+                          let native = try? await nativeRead(select)
                     else { throw error }
-                    end = try await streamScan(
-                        table: scanTable, bounds: bounds, continuation: continuation, yielded: &yielded
-                    )
-                    deniedPartiQL.insert(DeniedPartiQL(action: .select, table: scanTable))
+                    end = try await streamNative(native, bounds: bounds, continuation: continuation, yielded: &yielded)
+                    deniedPartiQL.insert(DeniedPartiQL(action: .select, table: select.table))
                 }
             }
             // rowsAffected is a DML concept (matches SQLite/Postgres: nil for SELECT).
@@ -233,8 +231,17 @@ public actor DynamoDBConnection: DriverConnection {
         }
     }
 
-    private func streamScan(
-        table: String, bounds: ReadBounds,
+    /// The keys decide between Query and Scan, so they are read for a filter
+    /// or an order.
+    private func nativeRead(_ select: NativeSelect) async throws -> DynamoDBRead? {
+        guard !select.isWholeTable else { return DynamoDBRead(table: select.table) }
+        // No key makes an order without a filter possible.
+        guard !select.filters.isEmpty else { return nil }
+        return select.read(keys: try await client.tableDetails(of: select.table).keys)
+    }
+
+    private func streamNative(
+        _ read: DynamoDBRead, bounds: ReadBounds,
         continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation, yielded: inout Bool
     ) async throws -> ReadEnd {
         try await streamPages(bounds: bounds, continuation: continuation, yielded: &yielded) { position in
@@ -244,14 +251,14 @@ public actor DynamoDBConnection: DriverConnection {
             if case .key(let key) = position {
                 previous = DynamoDBHTTPClient.ScanPage(items: [], lastEvaluatedKey: key, consumedCapacity: nil)
             }
-            let page = try await self.client.scan(table: table, limit: bounds.pageLimit, after: previous)
+            let page = try await self.client.page(of: read, limit: bounds.pageLimit, after: previous)
             return Page(
                 items: page.items, next: page.lastEvaluatedKey.map { .key($0) }, consumedCapacity: page.consumedCapacity
             )
         }
     }
 
-    /// One page handed from `streamPartiQL`/`streamScan` to `streamPages`.
+    /// One page handed from `streamPartiQL`/`streamNative` to `streamPages`.
     /// `@unchecked Sendable` for the same reason as
     /// `DynamoDBHTTPClient.DynamoDBPage`: immutable JSON. Swift 6.1 treats
     /// the `fetch` closure's result as crossing an isolation boundary and
@@ -270,7 +277,7 @@ public actor DynamoDBConnection: DriverConnection {
         let consumedCapacity: Double?
     }
 
-    /// The page loop shared by PartiQL and Scan. Columns come from the union of
+    /// The page loop shared by PartiQL and the item API. Columns come from the union of
     /// attribute names in the FIRST non-empty page. A later page that
     /// introduces an attribute the first page never had is a known
     /// limitation: items are inherently schema-flexible in DynamoDB, and

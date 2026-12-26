@@ -342,14 +342,11 @@ extension DynamoDBConnectionTests {
 
     @Test(arguments: [
         PartiQLDialect().select(
-            from: TableRef(name: "Music"), whereClause: #""Artist" = 'Acme'"#, orderBy: nil, limit: 1000
-        ),
-        PartiQLDialect().select(
             from: TableRef(name: "Music"), whereClause: nil, orderBy: ("Artist", false), limit: 1000
         ),
         #"SELECT "Artist" FROM "Music""#,
     ])
-    func deniedSelectThatScanCannotReproduceKeepsThePartiQLError(sql: String) async throws {
+    func deniedSelectThatTheItemAPICannotAnswerKeepsThePartiQLError(sql: String) async throws {
         let (connection, calls) = try await makeRecordingConnection { _, _ in Self.accessDenied("PartiQLSelect") }
         do {
             _ = try await drain(connection.execute(sql))
@@ -358,6 +355,55 @@ extension DynamoDBConnectionTests {
             #expect(message.contains("dynamodb:PartiQLSelect"))
         }
         #expect(Self.targets(calls) == ["ExecuteStatement"])
+    }
+
+    private static let music: [String: Any] = ["Table": [
+        "TableName": "Music",
+        "KeySchema": [["AttributeName": "Artist", "KeyType": "HASH"], ["AttributeName": "Song", "KeyType": "RANGE"]],
+        "AttributeDefinitions": [
+            ["AttributeName": "Artist", "AttributeType": "S"], ["AttributeName": "Song", "AttributeType": "S"],
+        ],
+    ]]
+
+    /// A lookup by key stays one: it is a Query, on every page.
+    @Test func aDeniedFilterOnTheKeyIsAQueryAndSoIsItsNextPage() async throws {
+        let (connection, calls) = try await makeRecordingConnection { target, body in
+            switch target {
+            case "DescribeTable": return (200, Self.music)
+            case "Query" where body["ExclusiveStartKey"] == nil:
+                return (200, ["Items": [["Song": ["S": "a"]]], "LastEvaluatedKey": ["Song": ["S": "a"]]])
+            case "Query": return (200, ["Items": [["Song": ["S": "b"]]]])
+            default: return Self.accessDenied("PartiQLSelect")
+            }
+        }
+        let sql = PartiQLDialect().select(
+            from: TableRef(name: "Music"), whereClause: #""Artist" = 'Acme' AND "Year" = 1999"#, orderBy: ("Song", false),
+            limit: 1000
+        )
+        let first = try await drain(connection.executePage(sql, rowBudget: 1, resume: nil))
+        #expect(first.rows == [[.text("a")]])
+        let resume = try #require(first.stats?.resume)
+        let second = try await drain(connection.executePage(sql, rowBudget: 1, resume: resume))
+        #expect(second.rows == [[.text("b")]])
+        #expect(Self.targets(calls).filter { $0 != "DescribeTable" } == ["ExecuteStatement", "Query", "Query"])
+        let query = try #require(calls.wrappedValue.first { $0.target == "Query" }).body
+        #expect(query["KeyConditionExpression"] as? String == "#a0 = :v0")
+        #expect(query["FilterExpression"] as? String == "#a1 = :v1")
+        #expect(query["ScanIndexForward"] as? Bool == false)
+        #expect(query["Limit"] != nil)
+    }
+
+    @Test func aDeniedFilterWithoutTheKeysKeepsThePartiQLError() async throws {
+        let (connection, calls) = try await makeRecordingConnection { target, _ in
+            Self.accessDenied(target == "DescribeTable" ? "DescribeTable" : "PartiQLSelect")
+        }
+        do {
+            _ = try await drain(connection.execute(Self.filtered))
+            Issue.record("expected the PartiQL AccessDeniedException")
+        } catch DriverError.queryFailed(let message, _, _) {
+            #expect(message.contains("dynamodb:PartiQLSelect"))
+        }
+        #expect(!Self.targets(calls).contains("Scan"))
     }
 
     @Test func explicitDenyWordingAlsoFallsBack() async throws {
