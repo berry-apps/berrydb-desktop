@@ -244,6 +244,10 @@ final class KeyConsoleModel {
                 set(id) { $0.outcome = .failed(command.withoutSecrets(message)) }
                 return false
             }
+            if command.info?.name == "EXEC", reply == .null {
+                set(id) { $0.outcome = .failed(L("A watched key was changed meanwhile, so the server carried out nothing of the transaction.")) }
+                return false
+            }
             let limit = Self.linesAtFirst
             // All of it is counted, and a reply can have a million elements.
             let start = await Task.detached { KeyReplyLine.Start(of: reply, id: id, limit: limit) }.value

@@ -3066,6 +3066,7 @@
 "Not run: the line was meant for %@ and the console is at %@." = "Not run: the line was meant for %@ and the console is at %@.";
 "Whether the transaction was carried out is not known." = "Whether the transaction was carried out is not known.";
 "Whether the command was carried out is not known." = "Whether the command was carried out is not known.";
+"A watched key was changed meanwhile, so the server carried out nothing of the transaction." = "A watched key was changed meanwhile, so the server carried out nothing of the transaction.";
 "The console could not be opened on database %lld. SELECT with another number, such as SELECT 0, opens it there." = "The console could not be opened on database %lld. SELECT with another number, such as SELECT 0, opens it there.";
 "Whether the change was made is not known." = "Whether the change was made is not known.";
 "AUTH had signed in as %@. The new connection is signed in as the settings of the connection say." = "AUTH had signed in as %@. The new connection is signed in as the settings of the connection say.";

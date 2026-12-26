@@ -135,6 +135,19 @@ struct KeyConsoleTests {
         #expect(answer.map { KeyReplyLine.text(of: $0.reply).contains("s3cret") } == false)
     }
 
+    /// The lines behind it were written for what the transaction does.
+    @Test func aTransactionThatWasNotCarriedOutStopsTheLinesBehindIt() async {
+        let console = makeConsole()
+        server.answer("INCR k", .status("QUEUED"))
+        server.answer("EXEC", .null)
+        await run("WATCH k\nMULTI\nINCR k\nEXEC\nDEL lock", in: console)
+        #expect(server.sent.last == "EXEC")
+        #expect(console.entries.last?.outcome == .notRun(["DEL lock"]))
+        let reason = L("A watched key was changed meanwhile, so the server carried out nothing of the transaction.")
+        #expect(console.entries.dropLast().last?.outcome == .failed(reason))
+        #expect(console.state.prompt == "DB 0>")
+    }
+
     @Test(arguments: ["GET k\nSET k \"v", "GET k\nSUBSCRIBE c", "HELLO 3 AUTH ann s3cret", "RESET", "QUIT"])
     func aLineThatCannotRunStopsAllOfThem(_ text: String) async {
         let console = makeConsole()
