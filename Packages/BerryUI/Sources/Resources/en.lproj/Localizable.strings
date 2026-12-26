@@ -2729,7 +2729,7 @@
 "Ending the statement… %@" = "Ending the statement… %@";
 "This can take as long as the statement itself ran. The rows stay locked until then." = "This can take as long as the statement itself ran. The rows stay locked until then.";
 "The connection was lost while the changes were being undone." = "The connection was lost while the changes were being undone.";
-"The server finishes that by itself. Until then the rows stay locked." = "The server finishes that by itself. Until then the rows stay locked.";
+"The server finishes that by itself. Until then the rows stay locked. Whether a trigger kept something is not known. Check the data to be sure." = "The server finishes that by itself. Until then the rows stay locked. Whether a trigger kept something is not known. Check the data to be sure.";
 "A trigger committed the changes, so they were not rolled back." = "A trigger committed the changes, so they were not rolled back.";
 "Check the data, and undo the changes yourself if you do not want them." = "Check the data, and undo the changes yourself if you do not want them.";
 "The server had not finished undoing the changes." = "The server had not finished undoing the changes.";

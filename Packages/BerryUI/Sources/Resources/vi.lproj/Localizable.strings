@@ -2729,7 +2729,7 @@
 "Ending the statement… %@" = "Đang kết thúc câu lệnh… %@";
 "This can take as long as the statement itself ran. The rows stay locked until then." = "Việc này có thể lâu bằng thời gian câu lệnh đã chạy. Các dòng vẫn bị khoá cho đến khi xong.";
 "The connection was lost while the changes were being undone." = "Mất kết nối khi đang hoàn tác các thay đổi.";
-"The server finishes that by itself. Until then the rows stay locked." = "Máy chủ tự làm nốt việc này. Các dòng vẫn bị khoá cho đến khi xong.";
+"The server finishes that by itself. Until then the rows stay locked. Whether a trigger kept something is not known. Check the data to be sure." = "Máy chủ tự làm nốt việc này. Các dòng vẫn bị khoá cho đến khi xong. Chưa biết trigger có giữ lại thay đổi nào không. Hãy kiểm tra dữ liệu cho chắc.";
 "A trigger committed the changes, so they were not rolled back." = "Một trigger đã commit các thay đổi, nên chúng không được hoàn tác.";
 "Check the data, and undo the changes yourself if you do not want them." = "Hãy kiểm tra dữ liệu và tự hoàn tác các thay đổi nếu không muốn giữ.";
 "The server had not finished undoing the changes." = "Máy chủ chưa hoàn tác xong các thay đổi.";

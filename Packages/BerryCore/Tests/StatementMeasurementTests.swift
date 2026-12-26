@@ -534,6 +534,32 @@ struct StatementMeasurementTests {
         #expect(try await unconfirmed([[.text("Warning"), .int(1196), .text("Some")]]) == .partly("Some"))
     }
 
+    /// A deadlock rolls back within the statement. MariaDB warns there of what
+    /// stays, and has nothing left to warn of after the ROLLBACK.
+    @Test func whatADeadlockKeepsIsSaid() async throws {
+        func ending(_ warnings: RecordedConnection.Reply) async throws -> (any Error)? {
+            let main = RecordedConnection(matching: .contains, replies: [
+                .rows("VERSION()", columns: ["v"], rows: [[.text("11.8.10-MariaDB")]])
+            ])
+            let own = RecordedConnection(matching: .contains, replies: [
+                .fails("ANALYZE", with: DriverError.queryFailed(message: "Deadlock found", code: 1213)), warnings,
+            ])
+            let error = await #expect(throws: (any Error).self) { try await measure(Self.write, on: session(.mysql, own: own, main: main)) }
+            let last = own.statements.drop { !$0.contains("ANALYZE") }.dropFirst()
+            #expect(last.starts(with: ["SHOW WARNINGS", "ROLLBACK"]), "\(last)")
+            return error
+        }
+        let columns = ["Level", "Code", "Message"]
+        let kept = try await ending(.rows("SHOW WARNINGS", columns: columns, rows: [[.text("Warning"), .int(1196), .text("Some")]]))
+        #expect(kept as? MeasurementEnded == .notUndone(.partly("Some"), cause: "Deadlock found"))
+        let unread = try await ending(.fails("SHOW WARNINGS", with: DriverError.queryFailed(message: "no", code: nil)))
+        guard case .notUndone(.refused, _)? = unread as? MeasurementEnded else {
+            Issue.record("\(String(describing: unread))")
+            return
+        }
+        #expect(try await ending(.rows("SHOW WARNINGS", columns: columns, rows: [])) is DriverError)
+    }
+
     @Test func theErrorOfTheServerIsPassedOn() async throws {
         let own = RecordedConnection(matching: .contains, replies: [
             .fails("EXPLAIN", with: DriverError.queryFailed(message: "no such table", code: nil))

@@ -56,7 +56,7 @@ struct MeasurementNotice: Equatable, Sendable {
             more = [message, text("The connection was closed. That rolls back a transaction that is still open. Check the data to be sure.")]
         case .connectionLost:
             title = text("The connection was lost while the changes were being undone.")
-            more = [text("The server finishes that by itself. Until then the rows stay locked.")]
+            more = [text("The server finishes that by itself. Until then the rows stay locked. Whether a trigger kept something is not known. Check the data to be sure.")]
         case .committed:
             title = text("A trigger committed the changes, so they were not rolled back.")
             more = [text("Check the data, and undo the changes yourself if you do not want them.")]
@@ -68,7 +68,7 @@ struct MeasurementNotice: Equatable, Sendable {
             more = [message, text("A table without transactions keeps its changes, also those a trigger made. Check the data.")]
         case .notWaitedFor:
             title = text("The server had not finished undoing the changes.")
-            more = [text("The server finishes that by itself. Until then the rows stay locked.")]
+            more = [text("The server finishes that by itself. Until then the rows stay locked. Whether a trigger kept something is not known. Check the data to be sure.")]
         }
         let failure = cause.map { text("The statement failed: \($0)") }
         detail = ([failure ?? ""] + more).filter { !$0.isEmpty }.joined(separator: "\n")
