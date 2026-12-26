@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryKeyValueKit
 import SwiftUI
 
@@ -40,4 +41,15 @@ extension KeyValueBytes {
         guard data.count > limit else { return display }
         return KeyValueBytes(Data(Self.withoutCutCharacter(data.prefix(limit)))).display + "…"
     }
+
+    /// Whether a row can leave out a part of it: one shows four lines, which
+    /// in a narrow window hold about this much.
+    var isLongForRow: Bool { data.count > 120 || data.contains(UInt8(ascii: "\n")) }
+
+    /// All of it, for the clipboard: a text as it is, and other bytes as the
+    /// console reads them back.
+    var copied: String { text ?? quoted }
+
+    /// All of it, for the viewer.
+    var viewed: BerryValue { if let text { .text(text) } else { .bytes(data) } }
 }

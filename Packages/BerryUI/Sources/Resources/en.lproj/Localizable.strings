@@ -2243,6 +2243,7 @@
 "The first part of %@. A value this long cannot be opened here." = "The first part of %@. A value this long cannot be opened here.";
 "%@, not text, so it cannot be edited here." = "%@, not text, so it cannot be edited here.";
 "The value is not text, so it cannot be edited here." = "The value is not text, so it cannot be edited here.";
+"View Whole Value…" = "View Whole Value…";
 "It is not on the server any more." = "It is not on the server any more.";
 
 /* The time a key has left */

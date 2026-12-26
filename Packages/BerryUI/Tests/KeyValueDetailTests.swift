@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryKeyValueKit
 import BerryStore
 import Foundation
@@ -250,6 +251,21 @@ struct KeyValueDetailTests {
         #expect(model.rows.map(\.name) == ["a", "b", "c"])
         #expect(Set(model.rows.map(\.id)).count == 3)
         #expect(!model.hasMore)
+    }
+
+    /// A row shows the start of a long value, and copies and opens all of it.
+    @Test func aLongItemIsCopiedAndShownWhole() async throws {
+        let job = #"{"job":"\#(String(repeating: "ab ", count: 1700))"}"#
+        let raw = KeyValueBytes(Data([0xFF] + Array(repeating: 0x61, count: 5000)))
+        store.pages["l"] = [KeyValuePage(value: .list([KeyValueBytes(job), raw, "short", "two\nlines"]), total: 4)]
+        let values = await store.open("l").rows.compactMap(\.value)
+        try #require(values.count == 4)
+        #expect(values[0].rowText.count < 500)
+        #expect(values[0].copied == job)
+        #expect(values[0].viewed == .text(job))
+        #expect(try KeyValueCommandLine.arguments(of: values[1].copied) == [raw])
+        #expect(values[1].viewed == .bytes(raw.data))
+        #expect(values.map(\.isLongForRow) == [true, true, false, true])
     }
 
     @Test func aFieldIsEditedInItsRow() async throws {

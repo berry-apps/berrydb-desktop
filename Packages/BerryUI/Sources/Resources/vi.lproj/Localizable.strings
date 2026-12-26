@@ -2243,6 +2243,7 @@
 "The first part of %@. A value this long cannot be opened here." = "Phần đầu của %@. Giá trị dài như vậy không mở được ở đây.";
 "%@, not text, so it cannot be edited here." = "%@, không phải văn bản nên không sửa được ở đây.";
 "The value is not text, so it cannot be edited here." = "Giá trị không phải văn bản nên không sửa được ở đây.";
+"View Whole Value…" = "Xem toàn bộ giá trị…";
 "It is not on the server any more." = "Mục này không còn trên máy chủ.";
 
 /* The time a key has left */

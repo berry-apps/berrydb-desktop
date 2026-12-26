@@ -250,8 +250,17 @@ private struct KeyValueStringView: View {
 // MARK: - A collection
 
 private struct KeyValueMembersView: View {
+    /// A value of a row, shown whole.
+    private struct Viewed: Identifiable {
+        let id = UUID()
+        let title: String
+        let bytes: KeyValueBytes
+    }
+
     let model: KeyValueDetailModel
     let canWrite: Bool
+
+    @State private var viewed: Viewed?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -285,6 +294,9 @@ private struct KeyValueMembersView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $viewed) { viewed in
+            CellViewerSheet(value: viewed.bytes.viewed, columnName: viewed.title, editable: false, onSave: nil)
+        }
     }
 
     /// Its row went when the server said that the member is gone, and the
@@ -295,14 +307,17 @@ private struct KeyValueMembersView: View {
         HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {
             if let place = row.place { Text(verbatim: place).foregroundStyle(.secondary) }
             if let name = row.name {
-                cell(name.rowText).fontWeight(row.value != nil || row.score != nil ? .semibold : .regular)
+                cell(name, title: model.key.rowText).fontWeight(row.value != nil || row.score != nil ? .semibold : .regular)
             }
-            if let value = row.value { cell(value.rowText) }
-            if let score = row.score { cell(KeyValueDetailModel.text(of: score)) }
+            if let value = row.value { cell(value, title: row.name?.rowText ?? row.place ?? "") }
+            if let score = row.score {
+                Text(verbatim: KeyValueDetailModel.text(of: score)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if !row.fields.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(row.fields.enumerated()), id: \.offset) { _, field in
-                        cell("\(field.name.rowText): \(field.value.rowText)")
+                        cell(field.value, title: field.name.rowText, label: field.name.rowText + ": ")
                     }
                 }
             }
@@ -312,8 +327,25 @@ private struct KeyValueMembersView: View {
         .padding(.horizontal, 10).padding(.vertical, 5)
     }
 
-    private func cell(_ text: String) -> some View {
-        Text(verbatim: text).lineLimit(4).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+    /// The start of a value, and the ways to all of it.
+    private func cell(_ bytes: KeyValueBytes, title: String, label: String = "") -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.xs) {
+            Text(verbatim: label + bytes.rowText).lineLimit(4).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if bytes.isLongForRow {
+                Button { viewed = Viewed(title: title, bytes: bytes) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                    .buttonStyle(.borderless)
+                    .help(L("View Whole Value…"))
+                    .accessibilityLabel(L("View Whole Value…"))
+            }
+        }
+        .contextMenu {
+            Button(L("Copy")) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(bytes.copied, forType: .string)
+            }
+            Button(L("View Whole Value…")) { viewed = Viewed(title: title, bytes: bytes) }
+        }
     }
 
     private func rowButtons(_ row: KeyValueDetailModel.Row) -> some View {
