@@ -171,7 +171,7 @@ public struct AccessProposal: Sendable {
     /// it takes the reader for.
     public var doubtful: [AccessGrant] = []
     /// Privileges on a wider pattern of databases that the new grant for the
-    /// one database may put out of use there: MySQL and MariaDB.
+    /// one database puts out of use there: MySQL and MariaDB.
     public var replaced: [AccessGrant] = []
     /// Grants on a wider pattern of databases that come into use in the one
     /// database when it loses its own: MySQL and MariaDB.

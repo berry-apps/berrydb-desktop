@@ -36,11 +36,12 @@ public struct AccessChangePlanner: Sendable {
         let result = resolved.access(to: place, of: account, grants: after.grants)
         // The database user of a login is the login itself.
         let users = resolved.roles(of: account.name).filter { AccessEntry.shownRoles($0.path).isEmpty }.map(\.name)
+        let replaced = Set(proposal.replaced.map(GrantKey.init))
         let own = after.grants.filter { grant in
             guard grant.kind == .granted, grant.holder == account.name || users.contains(grant.holder) else { return false }
             if grant.object.isInside(place) || grant.object == place { return true }
             // MySQL keeps a grant with its wildcards or with them escaped.
-            guard place.level == .database, grant.object.level == .database else { return false }
+            guard place.level == .database, grant.object.level == .database, !replaced.contains(GrantKey(grant)) else { return false }
             return scope.covers(grant.object.database ?? "", database: place.database ?? "")
         }
         return AccessChange(
@@ -96,9 +97,9 @@ public struct AccessChange: Sendable {
 
     /// The ways to more than is wanted that are there afterwards, and those
     /// of them that a statement names and may take away after all. Without
-    /// the grants that come into use only by the change.
+    /// the grants that come into use, or go out of it, only by the change.
     public var staying: (certain: [PlaceAccess.Source], doubtful: [PlaceAccess.Source]) {
-        let apart = Set(proposal.uncovered.map(GrantKey.init))
+        let apart = Set((proposal.uncovered + proposal.replaced).map(GrantKey.init))
         let (certain, doubtful) = remaining
         return (certain.filter { !apart.contains(GrantKey($0.entry.grant)) }, doubtful)
     }

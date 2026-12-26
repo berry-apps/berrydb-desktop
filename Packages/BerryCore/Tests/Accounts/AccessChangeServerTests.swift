@@ -213,6 +213,10 @@ struct AccessChangeServerTests {
             #expect(planned.proposal.uncovered.map(\.object.database) == [wide])
             _ = try await Self.set(.noAccess, of: account, in: place, on: server.session, server)
             #expect(await can("INSERT INTO \(db).orders VALUES (1)"))
+            // A new grant for the database puts the wider one out of use.
+            _ = try await Self.set(.readOnly, of: account, in: place, on: server.session, server)
+            #expect(await can("SELECT * FROM \(db).orders"))
+            #expect(await !can("INSERT INTO \(db).orders VALUES (2)"))
         } catch {
             Issue.record(error)
         }

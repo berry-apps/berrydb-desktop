@@ -129,7 +129,7 @@ enum AccessChangeText {
         }
         for grant in change.proposal.replaced {
             let pattern = grant.object.database ?? "", words = grant.privileges.joined(separator: ", ")
-            lines.append(Line(L("This database gets a grant of its own. The server may then ignore the one on “\(pattern)” here, and these stop working: \(words)"), .warning))
+            lines.append(Line(L("This database gets a grant of its own. The server then ignores the one on “\(pattern)” here, and these stop working: \(words)"), .warning))
         }
         for grant in change.proposal.uncovered {
             let pattern = grant.object.database ?? "", words = grant.privileges.joined(separator: ", ")

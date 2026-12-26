@@ -252,6 +252,20 @@ struct AccessChangeModelTests {
         #expect(wide.contains(stays) && !wide.contains(opened))
     }
 
+    /// Reading only gives the database a grant of its own, and the wider one
+    /// no longer lets the account change rows there.
+    @Test func readOnlyBesideAWiderGrantIsNamed() {
+        let ended = L("This database gets a grant of its own. The server then ignores the one on “\("my%")” here, and these stop working: \("INSERT")")
+        let still = L("It can still change rows, because this stays:"), reads = L("Afterwards it can read and not change rows.")
+        let said = textsOnMySQL(["my%": ["SELECT", "INSERT"]], .readOnly)
+        #expect(said.contains(ended) && said.contains(reads) && !said.contains(still))
+        #expect(!said.contains(AccessChangeText.ownLoss))
+        #expect(textsOnMySQL(["my%": ["SELECT", "INSERT"]], .readOnly, reader: "app").first == AccessChangeText.ownLoss)
+        // A pattern that only lets it read takes nothing away with it.
+        let beside = textsOnMySQL(["my%": ["SELECT"]], .readOnly)
+        #expect(beside.contains(reads) && !beside.contains(ended))
+    }
+
     @Test func theMissingPrivilegeIsNamed() async throws {
         let model = await prepared(Record(), Self.planner(isGrantable: false))
         model.choose(Self.schema("sales"))

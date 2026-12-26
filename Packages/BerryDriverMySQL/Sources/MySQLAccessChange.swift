@@ -138,7 +138,7 @@ extension MySQLDialect: AccessChanging {
     /// https://github.com/MariaDB/server/blob/11.4/sql/sql_acl.cc). A grant
     /// for the one database would end what a pattern gives in it. With
     /// several patterns only what all of them give is sure to hold now.
-    /// What cannot be carried over is named in `proposal`.
+    /// What is not carried over is named in `proposal`.
     private func carry(
         _ patterns: [AccessGrant], beside words: [String], request: AccessRequest, basis: AccessChangeBasis, into proposal: inout AccessProposal
     ) -> [String] {
@@ -146,9 +146,9 @@ extension MySQLDialect: AccessChanging {
         for pattern in patterns {
             var lost: [String] = []
             for word in pattern.privileges where !words.contains(word) && !carried.contains(word) {
-                guard request.preset == .readWrite || !Self.changing.contains(word) else { continue }
+                let isLeft = request.preset == .readWrite || !Self.changing.contains(word)
                 let isSure = patterns.allSatisfy { $0.privileges.contains(word) }
-                if isSure, Self.databasePrivileges.contains(word), Self.canPass(word, on: request.place, basis) {
+                if isLeft, isSure, Self.databasePrivileges.contains(word), Self.canPass(word, on: request.place, basis) {
                     carried.append(word)
                 } else {
                     lost.append(word)

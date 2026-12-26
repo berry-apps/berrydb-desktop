@@ -449,6 +449,11 @@ struct AccessChangeTests {
         // What is to be taken is not carried over, and running routines is.
         let readOnly = Self.mysql([wide], passable: passable).change(.readOnly, in: place)
         #expect(readOnly.statements == [#"GRANT SELECT, SHOW VIEW, EXECUTE ON `my\_shop`.* TO \#(Self.annText)"#])
+        // The wider grant is out of use here then, which ends the changing.
+        #expect(readOnly.proposal.replaced == [AccessGrant(ann, ["INSERT", "CREATE"], on: Self.on("my%"))] && readOnly.takesAccess)
+        #expect(readOnly.staying.certain.isEmpty && readOnly.staying.doubtful.isEmpty)
+        #expect(readOnly.own.map(\.object) == [Self.on(#"my\_shop"#)])
+        #expect(readOnly.difference(from: readOnly.after) == nil)
 
         // Not every reader may pass it on, and not every pattern is in use.
         let lost = Self.mysql([wide]).change(.readWrite, in: place)
