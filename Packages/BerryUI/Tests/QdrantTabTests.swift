@@ -159,6 +159,11 @@ struct QdrantQueryTabTests {
         )
         #expect(items.map(\.insert) == ["title", "words"])
         #expect(tab.vectorName == nil)
+
+        tab.rawJSON = #"{"collection": "people"}"#
+        tab.mode = .form
+        tab.syncJSONToForm()
+        #expect(tab.vectorFields == [plain, title, words])
     }
 
     @Test func aSmallerDistanceIsNearer() {

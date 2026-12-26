@@ -163,6 +163,8 @@ public final class QdrantQueryTabState: Identifiable {
         guard name != collection else { return }
         collection = name
         vectorName = nil
+        // The JSON editor may have read those of this collection already.
+        guard fieldsCollection != name else { return }
         vectorFields = []
         fieldsCollection = ""
     }
