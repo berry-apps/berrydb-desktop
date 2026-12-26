@@ -1,3 +1,5 @@
+import AppKit
+import BerryCore
 import BerryDriverKit
 import Foundation
 import Observation

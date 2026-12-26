@@ -154,9 +154,12 @@ struct ObjectTabStateTests {
         let server = ObjectServer(), state = makeState(of: ObjectSamples.object("daily", .view), driver: driver, server)
         state.show(.overview)
         await state.waitUntilRead()
-        #expect(server.asked == (driver == .postgres ? [.detail, .stats] : [.detail]))
+        let isAsked = driver == .postgres
+        let questions: [ObjectServer.Question] = isAsked ? [.detail, .stats] : [.detail]
+        #expect(server.asked == questions)
         let rows = ObjectText.facts(of: state.object, on: driver, state.stats, isRead: state.readsStats).first
-        #expect(rows?.mark == (driver == .postgres ? .estimated : .notChecked))
+        let mark: EvidenceMark = isAsked ? .estimated : .notChecked
+        #expect(rows?.mark == mark)
     }
 
     // MARK: Failures
