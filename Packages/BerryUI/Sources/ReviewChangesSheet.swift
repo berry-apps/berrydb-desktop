@@ -53,10 +53,7 @@ struct ReviewChangesSheet: View {
         CappedScrollView(limit: model.error == nil ? 120 : 52) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(model.warnings, id: \.self) { warning in
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    AccessNote(text: warning, symbol: "exclamationmark.triangle", color: .orange)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -88,9 +85,9 @@ struct ReviewChangesSheet: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let question = model.question {
-                Label(question, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(model.session.isProduction ? .red : .orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                AccessNote(
+                    text: question, symbol: "exclamationmark.triangle.fill", color: model.session.isProduction ? .red : .orange, font: .body
+                )
                 HStack(spacing: 4) {
                     Text(AlertWritePrompter.levelText(of: model.session.protection)).foregroundStyle(.secondary)
                     if let openSettings = WorkspaceViewModel.protectionEditor(ofSession: model.session.id) {

@@ -566,10 +566,7 @@ struct TableDesignerSheet: View {
                 blockedEditRow(edit, original: original)
             }
             if let table = alteration.unsavedGrid {
-                Label(unsavedGridMessage(table), systemImage: "tablecells")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                AccessNote(text: unsavedGridMessage(table), symbol: "tablecells", color: .orange)
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
             }
@@ -578,10 +575,7 @@ struct TableDesignerSheet: View {
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
                 ForEach(alteration.notes(ofRemoving: column), id: \.self) { note in
-                    Text(verbatim: note)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    AccessNote(text: note, symbol: "exclamationmark.triangle", color: .orange)
                         .padding(.leading, 28)
                         .padding(.trailing, 10)
                         .padding(.top, 4)
@@ -638,7 +632,6 @@ struct TableDesignerSheet: View {
     private func conversionToggle(_ column: String) -> some View {
         tick(column, in: $draft.acknowledgedConversions) {
             Text(L("Convert the values of column \"\(column)\""))
-                .foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -659,13 +652,9 @@ struct TableDesignerSheet: View {
     @ViewBuilder
     private var reason: some View {
         if let first = design.validationErrors.first {
-            Label(designErrorMessage(first), systemImage: "exclamationmark.triangle")
-                .font(.caption)
-                .foregroundStyle(.orange)
+            AccessNote(text: designErrorMessage(first), symbol: "exclamationmark.triangle", color: .orange)
         } else if editingExisting == nil, let edit = alteration.blocked.first {
-            Label(blockedEditMessage(edit), systemImage: "exclamationmark.triangle")
-                .font(.caption)
-                .foregroundStyle(.orange)
+            AccessNote(text: blockedEditMessage(edit), symbol: "exclamationmark.triangle", color: .orange)
         } else if let reviewError {
             Label(reviewError, systemImage: "xmark.octagon.fill")
                 .font(.caption)

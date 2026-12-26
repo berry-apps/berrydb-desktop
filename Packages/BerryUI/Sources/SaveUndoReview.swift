@@ -130,10 +130,10 @@ struct RowsLeftOutList: View {
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 10) {
-            Label(L("Not undone: \(rows.count)"), systemImage: "exclamationmark.triangle")
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.orange)
-                .accessibilityAddTraits(.isHeader)
+            AccessNote(
+                text: L("Not undone: \(rows.count)"), symbol: "exclamationmark.triangle", color: .orange, font: .callout.weight(.medium)
+            )
+            .accessibilityAddTraits(.isHeader)
             ForEach(rows) { row in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: row.name).font(.system(.callout, design: .monospaced)).lineLimit(2)
