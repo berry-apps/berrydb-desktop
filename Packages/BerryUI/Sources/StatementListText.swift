@@ -64,9 +64,13 @@ enum StatementListText {
         }
     }
 
-    /// Nil for an error that the server or the connection explains itself.
+    /// Nil for an error that the connection explains itself. What the server
+    /// says about a statement can quote its values, which are somebody else's,
+    /// so only the code of the error is shown.
     static func refusal(_ error: any Error, _ text: Lookup = { L($0) }) -> String? {
         switch error {
+        case DriverError.queryFailed(_, let code, let fields):
+            text("The server gave no plan for this statement (error \(Self.code(code, fields))). BerryDB leaves out its message, since it can quote values of the statement.")
         case StatementPlanRefused.lacksValues:
             text("The server lists this statement without its values, and it cannot plan it without them. Open it in a query tab, put values in and choose Explain there.")
         case StatementPlanRefused.cutOff:
@@ -81,6 +85,11 @@ enum StatementListText {
             text("No separate read-only connection to the database of this statement is available, so BerryDB does not ask for its plan.")
         default: nil
         }
+    }
+
+    private static func code(_ number: Int32?, _ fields: ServerErrorFields?) -> String {
+        if let number { return "\(number)" }
+        return fields?.code ?? "?"
     }
 
     /// What to know about values in a plan. Nil for PostgreSQL, which plans the

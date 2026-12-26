@@ -247,6 +247,31 @@ struct StatementListTests {
         }
     }
 
+    /// The server plans a statement of somebody else, with its values.
+    @Test(arguments: [
+        (DriverError.queryFailed(message: "Incorrect DATE value: 'ann@example.com'", code: 1525), "1525"),
+        (.queryFailed(message: "invalid input syntax: \"ann@example.com\"", code: nil, fields: sqlState("22P02")), "22P02"),
+    ])
+    func anErrorOfTheServerIsShownWithoutItsMessage(error: DriverError, code: String) async {
+        let record = Record()
+        record.plan = .failure(error)
+        let model = await loaded(record)
+        model.showPlan(of: model.shown[0])
+        await model.waitForPlan()
+        guard case .failed(let message)? = model.plan?.buffer.state else {
+            Issue.record("the plan did not fail")
+            return
+        }
+        #expect(message.contains(code) && !message.contains("ann"), "\(message)")
+        #expect(model.plan?.buffer.failure?.message.contains("ann") != true)
+    }
+
+    nonisolated private static func sqlState(_ code: String) -> ServerErrorFields {
+        var fields = ServerErrorFields()
+        fields.code = code
+        return fields
+    }
+
     // MARK: The texts of the server
 
     /// They can hold data values.
@@ -286,7 +311,7 @@ struct StatementListTests {
             }
             let refusals: [any Error] = [
                 StatementPlanRefused.lacksValues, StatementPlanRefused.cutOff, StatementPlanRefused.noPlan, StatementPlanRefused.notKept,
-                SidePlanRefused.statement, SidePlanRefused.noConnection,
+                SidePlanRefused.statement, SidePlanRefused.noConnection, DriverError.queryFailed(message: "", code: 1525),
             ]
             let nameless = StatementSourceMissing(state: .needsPrivilege, database: "shop", privilege: "P", login: nil, version: nil)
             words.append(StatementListText.missing(nameless, source: "SOURCE", engine: .mysql, text).detail)
@@ -294,7 +319,7 @@ struct StatementListTests {
             return words + refusals.compactMap { StatementListText.refusal($0, text) }
         }
         let first = words(english), second = words(vietnamese)
-        #expect(first.count == second.count && first.count == 63)
+        #expect(first.count == second.count && first.count == 64)
         for (first, second) in zip(first, second) { #expect(first != second, "\(first)") }
         #expect(first.contains("It lacks P. An administrator can grant it."))
     }

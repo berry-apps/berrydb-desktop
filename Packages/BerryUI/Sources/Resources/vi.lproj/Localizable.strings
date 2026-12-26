@@ -2985,6 +2985,7 @@
 "The server lists this statement without its values, and it cannot plan it without them. Open it in a query tab, put values in and choose Explain there." = "Máy chủ liệt kê câu lệnh này không kèm giá trị và không lập được kế hoạch khi thiếu chúng. Hãy mở câu lệnh trong tab truy vấn, điền giá trị rồi chọn Explain ở đó.";
 "The server kept only the beginning of this statement, so it cannot plan it." = "Máy chủ chỉ giữ phần đầu của câu lệnh này nên không lập được kế hoạch.";
 "The server no longer has a plan of this statement." = "Máy chủ không còn giữ kế hoạch của câu lệnh này.";
+"The server gave no plan for this statement (error %@). BerryDB leaves out its message, since it can quote values of the statement." = "Máy chủ không đưa ra kế hoạch cho câu lệnh này (lỗi %@). BerryDB không hiển thị thông báo của máy chủ, vì thông báo có thể trích giá trị trong câu lệnh.";
 "This server plans such a statement only on a connection that can change data, so BerryDB does not ask for it here. Open it in a query tab and choose Explain there." = "Máy chủ này chỉ lập kế hoạch cho câu lệnh như vậy trên kết nối có thể thay đổi dữ liệu, nên BerryDB không yêu cầu ở đây. Hãy mở câu lệnh trong tab truy vấn rồi chọn Explain ở đó.";
 "No separate read-only connection to the database of this statement is available, so BerryDB does not ask for its plan." = "Không có kết nối chỉ đọc riêng tới cơ sở dữ liệu của câu lệnh này, nên BerryDB không yêu cầu kế hoạch của nó.";
 "Total Time" = "Tổng thời gian";
