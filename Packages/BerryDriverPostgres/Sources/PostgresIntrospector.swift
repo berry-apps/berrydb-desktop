@@ -245,25 +245,44 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
     /// until autovacuum's first pass on a freshly-populated table — that's a
     /// real "0 rows counted yet" state, distinct from "no stats row exists at
     /// all" (a table with zero rows ever inserted), so it's surfaced as-is.
+    ///
+    /// A partitioned table has no rows and no size of its own, so its numbers
+    /// are those of its partitions together, at any depth. They are found
+    /// through `pg_inherits`, since `pg_partition_tree` came with version 12
+    /// and partitioned tables with 10. The children of an ordinary table are
+    /// tables of their own and are not counted.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
         let qualified = dialect.stringLiteral(
             dialect.quoteIdentifier(ref.database ?? "public") + "." + dialect.quoteIdentifier(ref.name)
         )
         let rows = try await connection.queryAll(
             """
+            WITH RECURSIVE parts(id, kind) AS (
+                SELECT c.oid, c.relkind::text FROM pg_catalog.pg_class c WHERE c.oid = \(qualified)::regclass
+                UNION ALL
+                SELECT c.oid, c.relkind::text
+                FROM parts p
+                JOIN pg_catalog.pg_inherits i ON i.inhparent = p.id AND p.kind = 'p'
+                JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+            )
             SELECT
-                (SELECT n_live_tup FROM pg_stat_user_tables WHERE relid = \(qualified)::regclass),
-                pg_total_relation_size(\(qualified)::regclass),
-                obj_description(\(qualified)::regclass, 'pg_class')
+                (SELECT sum(s.n_live_tup)::bigint FROM parts p
+                 JOIN pg_stat_user_tables s ON s.relid = p.id WHERE p.kind <> 'p'),
+                (SELECT sum(pg_total_relation_size(p.id))::bigint FROM parts p),
+                obj_description(\(qualified)::regclass, 'pg_class'),
+                (SELECT CASE WHEN bool_or(p.kind = 'p') THEN count(*) FILTER (WHERE p.kind <> 'p') END FROM parts p)
             """
         )
         guard let row = rows.first else {
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
-        let rowCount: Int64? = if case .int(let n) = row[0] { n } else { nil }
+        let counted: Int64? = if case .int(let n) = row[0] { n } else { nil }
         let size: Int64? = if case .int(let n) = row[1] { n } else { nil }
         let comment: String? = if case .text(let c) = row[2] { c } else { nil }
-        return TableStats(estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment)
+        let partitions: Int64? = if case .int(let n) = row[3] { n } else { nil }
+        // Without a partition no row can be stored.
+        let rowCount = partitions == 0 ? 0 : counted
+        return TableStats(estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment, partitionCount: partitions)
     }
 
     public func ddl(of object: SchemaObject) async throws -> String {

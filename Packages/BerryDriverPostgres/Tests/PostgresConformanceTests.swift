@@ -174,6 +174,72 @@ struct PostgresConformanceTests {
         try await harness.exec(conn, ["DROP TABLE \(name)"])
     }
 
+    /// The parent holds no rows. Its numbers are those of the partitions, and
+    /// of the partitions of these.
+    @Test func thePartitionsOfATableAreCountedTogether() async throws {
+        let conn = try await harness.makeConnection()
+        let name = "berry_conf_parts_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let ref = TableRef(database: "public", name: name)
+        do {
+            try await harness.exec(conn, ["CREATE TABLE \(name) (id bigint, name text) PARTITION BY RANGE (id)"])
+            let empty = try await conn.introspector.tableStats(ref)
+            #expect(empty.partitionCount == 0)
+            #expect(empty.estimatedRowCount == 0)
+
+            try await harness.exec(conn, [
+                "CREATE TABLE \(name)_a PARTITION OF \(name) FOR VALUES FROM (0) TO (100)",
+                "CREATE TABLE \(name)_b PARTITION OF \(name) FOR VALUES FROM (100) TO (200) PARTITION BY RANGE (id)",
+                "CREATE TABLE \(name)_b1 PARTITION OF \(name)_b FOR VALUES FROM (100) TO (150)",
+                "INSERT INTO \(name) SELECT i, 'row ' || i FROM generate_series(1, 120) i",
+                "ANALYZE \(name)_a",
+                "ANALYZE \(name)_b1",
+            ])
+            let stats = try await conn.introspector.tableStats(ref)
+            #expect(stats.partitionCount == 2)
+            #expect(stats.estimatedRowCount == 120)
+            var parts: Int64 = 0
+            for part in ["_a", "_b1"] {
+                let one = try await conn.introspector.tableStats(TableRef(database: "public", name: name + part))
+                #expect(one.partitionCount == nil)
+                parts += try #require(one.sizeBytes)
+            }
+            #expect(parts > 0)
+            #expect(stats.sizeBytes == parts)
+        } catch {
+            _ = try? await harness.exec(conn, ["DROP TABLE IF EXISTS \(name)"])
+            await conn.close()
+            throw error
+        }
+        try await harness.exec(conn, ["DROP TABLE \(name)"])
+        await conn.close()
+    }
+
+    /// A table that others inherit from is not partitioned: its children are
+    /// tables of their own.
+    @Test func theChildrenOfAnOrdinaryTableAreNotCounted() async throws {
+        let conn = try await harness.makeConnection()
+        let name = "berry_conf_parent_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        do {
+            try await harness.exec(conn, [
+                "CREATE TABLE \(name) (id bigint)",
+                "CREATE TABLE \(name)_child () INHERITS (\(name))",
+                "INSERT INTO \(name) VALUES (1)",
+                "INSERT INTO \(name)_child VALUES (2), (3)",
+                "ANALYZE \(name)",
+                "ANALYZE \(name)_child",
+            ])
+            let stats = try await conn.introspector.tableStats(TableRef(database: "public", name: name))
+            #expect(stats.partitionCount == nil)
+            #expect(stats.estimatedRowCount == 1)
+        } catch {
+            _ = try? await harness.exec(conn, ["DROP TABLE IF EXISTS \(name) CASCADE"])
+            await conn.close()
+            throw error
+        }
+        try await harness.exec(conn, ["DROP TABLE \(name) CASCADE"])
+        await conn.close()
+    }
+
     // A PascalCase / reserved-word table (quoted) must introspect too — regclass
     // downcases unquoted identifiers, so this used to fail with "relation does
     // not exist", leaving editing disabled (no PK detected).

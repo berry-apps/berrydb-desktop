@@ -559,6 +559,12 @@ struct ObjectTextTests {
         #expect(facts(driver, stats(engine: "InnoDB")).map(\.kind) == before.map(\.kind))
     }
 
+    /// The parent holds no rows, so whose they are has to be said.
+    @Test func thePartitionsOfATableAreNamed() {
+        let stats = TableStats(estimatedRowCount: 1_500, sizeBytes: 1_024, engine: nil, comment: nil, partitionCount: 12)
+        #expect(facts(.postgres, stats).map(\.note) == ["Estimate for all partitions (12)", "With its indexes, all partitions (12)"])
+    }
+
     /// Never a dash without a reason.
     @Test func whatTheServerDidNotGiveIsSaid() {
         for driver in [DriverID.postgres, .mysql, .sqlserver, .sqlite, .libsql, .dynamodb] {

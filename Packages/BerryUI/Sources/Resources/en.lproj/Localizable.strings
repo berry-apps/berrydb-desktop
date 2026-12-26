@@ -958,6 +958,8 @@
 "The database does not list it any more: it was dropped or renamed." = "The database does not list it any more: it was dropped or renamed.";
 "The database does not list it any more: it was dropped or renamed. What is shown was read before." = "The database does not list it any more: it was dropped or renamed. What is shown was read before.";
 "The connection to the server was lost. What is shown was read before." = "The connection to the server was lost. What is shown was read before.";
+"Estimate for all partitions (%@)" = "Estimate for all partitions (%@)";
+"With its indexes, all partitions (%@)" = "With its indexes, all partitions (%@)";
 "Rows read at %@" = "Rows read at %@";
 "The rows of this result have changed. It has %@ now." = "The rows of this result have changed. It has %@ now.";
 "The query tab shows the result of another statement now." = "The query tab shows the result of another statement now.";

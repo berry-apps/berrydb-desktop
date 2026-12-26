@@ -157,7 +157,11 @@ enum ObjectText {
             fact.note = L("Counted")
         } else {
             fact.mark = .estimated
-            fact.note = driver == .dynamodb ? L("Estimate, up to six hours old") : L("Estimate of the database")
+            if let partitions = read.partitionCount {
+                fact.note = L("Estimate for all partitions (\(partitions.formatted()))")
+            } else {
+                fact.note = driver == .dynamodb ? L("Estimate, up to six hours old") : L("Estimate of the database")
+            }
         }
         return fact
     }
@@ -187,7 +191,7 @@ enum ObjectText {
         switch driver {
         case .postgres, .sqlserver:
             fact.mark = .measured
-            fact.note = L("With its indexes")
+            fact.note = read.partitionCount.map { L("With its indexes, all partitions (\($0.formatted()))") } ?? L("With its indexes")
         case .mysql:
             fact.mark = .estimated
             fact.note = L("Estimate, with its indexes")
