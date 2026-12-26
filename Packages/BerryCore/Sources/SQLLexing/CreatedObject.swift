@@ -52,6 +52,14 @@ public struct CreatedObject: Hashable, Sendable {
         guard tokens.indices.contains(start), !["ON", "ALL", "AUTHORIZATION", "SCOPED", "CURRENT"].contains(word(start)) else {
             return nil
         }
+        // Kinds of SQL Server that begin with the word for another one. A
+        // database can still have the name `audit`.
+        switch (kind, word(start), word(start + 1)) {
+        case ("DATABASE", "AUDIT", "SPECIFICATION"), ("DATABASE", "ENCRYPTION", "KEY"): return nil
+        case ("SCHEMA", "COLLECTION", _) where word(index - 1) == "XML": return nil
+        case ("EVENT", _, _) where driver == .sqlserver: return nil
+        default: break
+        }
         var end = start
         // The parts of the name, joined by periods.
         while end + 2 < tokens.count, tokens[end + 1].kind == .punctuation(".") { end += 2 }
