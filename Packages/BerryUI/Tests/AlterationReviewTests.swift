@@ -52,6 +52,28 @@ struct AlterationReviewTests {
         #expect(review.allowsApply(acknowledging: [], conversions: ["b"]))
     }
 
+    /// Two ticks are missing, then one, then none.
+    @Test func aMissingTickIsAskedFor() throws {
+        let review = AlterationReview(droppedColumns: ["b"], convertedColumns: ["c"])
+        let hint = try #require(review.missingTicks(acknowledging: [], conversions: []))
+        #expect(review.missingTicks(acknowledging: ["b"], conversions: []) == hint)
+        #expect(review.missingTicks(acknowledging: [], conversions: ["c"]) == hint)
+        #expect(review.missingTicks(acknowledging: ["b"], conversions: ["c"]) == nil)
+        let vietnamese = review.missingTicks(acknowledging: [], conversions: [], bundle: try bundle("vi"))
+        #expect(vietnamese != review.missingTicks(acknowledging: [], conversions: [], bundle: try bundle("en")))
+    }
+
+    /// Review Changes would stay unavailable after the tick.
+    @Test func noTickIsAskedForWhereItDoesNotHelp() {
+        var blocked = AlterationReview(droppedColumns: ["b"])
+        blocked.blocked = [BlockedEdit(subject: .table, name: "t", reason: .tableMoved)]
+        #expect(blocked.missingTicks(acknowledging: [], conversions: []) == nil)
+        var unsaved = AlterationReview(droppedColumns: ["b"])
+        unsaved.unsavedGrid = "t"
+        #expect(unsaved.missingTicks(acknowledging: [], conversions: []) == nil)
+        #expect(AlterationReview().missingTicks(acknowledging: [], conversions: []) == nil)
+    }
+
     /// In English a missing entry reads the same as a present one, so the
     /// messages are compared with the Vietnamese ones.
     @Test(arguments: [BlockedEdit.Subject.column(UUID()), .index(UUID()), .foreignKey(UUID())])

@@ -1266,6 +1266,7 @@
 "Edit Table…" = "Edit Table…";
 "Edit Table" = "Edit Table";
 "Delete column \"%@\" and its data" = "Delete column \"%@\" and its data";
+"To go on, tick each column whose data is deleted or converted." = "To go on, tick each column whose data is deleted or converted.";
 "Undo This Edit" = "Undo This Edit";
 "This database has no statements for changing a table." = "This database has no statements for changing a table.";
 "A column has no name. Fill it in or remove the row." = "A column has no name. Fill it in or remove the row.";

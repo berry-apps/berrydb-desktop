@@ -44,6 +44,18 @@ extension AlterationReview {
     }
 }
 
+extension AlterationReview {
+    /// What to do before the edits can be reviewed, when all they wait for is
+    /// a tick. Edits that cannot be applied say so themselves, and ticking
+    /// would not help while there are any.
+    func missingTicks(
+        acknowledging acknowledged: Set<String>, conversions: Set<String>, bundle: Bundle = berryModuleBundle
+    ) -> String? {
+        guard blocked.isEmpty, unsavedGrid == nil, !allowsApply(acknowledging: acknowledged, conversions: conversions) else { return nil }
+        return String(localized: "To go on, tick each column whose data is deleted or converted.", bundle: bundle)
+    }
+}
+
 /// Why no statement can be written for a design yet.
 func designErrorMessage(_ error: TableDesign.ValidationError, bundle: Bundle = berryModuleBundle) -> String {
     switch error {

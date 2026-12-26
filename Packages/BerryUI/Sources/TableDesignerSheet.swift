@@ -647,14 +647,18 @@ struct TableDesignerSheet: View {
         .font(.caption)
     }
 
-    /// Why Review Changes is not to be had, or was refused. What holds back
-    /// the edits of an existing table is in its notices.
+    /// Why Review Changes is not to be had, or was refused. Which edits of an
+    /// existing table cannot be applied is in its notices.
     @ViewBuilder
     private var reason: some View {
         if let first = design.validationErrors.first {
             AccessNote(text: designErrorMessage(first), symbol: "exclamationmark.triangle", color: .orange)
         } else if editingExisting == nil, let edit = alteration.blocked.first {
             AccessNote(text: blockedEditMessage(edit), symbol: "exclamationmark.triangle", color: .orange)
+        } else if let ticks = alteration.missingTicks(
+            acknowledging: draft.acknowledgedDrops, conversions: draft.acknowledgedConversions
+        ) {
+            AccessNote(text: ticks, symbol: "checklist", color: .secondary)
         } else if let reviewError {
             Label(reviewError, systemImage: "xmark.octagon.fill")
                 .font(.caption)

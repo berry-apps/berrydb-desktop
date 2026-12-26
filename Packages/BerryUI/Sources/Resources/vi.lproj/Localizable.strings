@@ -1266,6 +1266,7 @@
 "Edit Table…" = "Sửa bảng…";
 "Edit Table" = "Sửa bảng";
 "Delete column \"%@\" and its data" = "Xoá cột \"%@\" cùng dữ liệu của nó";
+"To go on, tick each column whose data is deleted or converted." = "Để tiếp tục, hãy đánh dấu từng cột có dữ liệu bị xoá hoặc chuyển đổi.";
 "Undo This Edit" = "Hoàn tác thay đổi này";
 "This database has no statements for changing a table." = "Database này không có câu lệnh nào để sửa bảng.";
 "A column has no name. Fill it in or remove the row." = "Có một cột chưa có tên. Hãy điền tên hoặc xoá dòng đó.";
