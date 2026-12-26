@@ -64,8 +64,9 @@ struct ReferenceListTests {
         let searches = HeldSearches(), staged = Staged()
         let table = try Self.table(columns)
         let source = ReferenceSource(
-            tableName: "customers", table: { table }, rows: { _, text, _, shown in try await searches.search(text, shown) },
-            chosenColumns: { _ in nil }, choose: { staged.chosen.append($1) }, hasOpenTransaction: { hasTransaction }, pause: .zero
+            tableName: "tenants", table: { table }, rows: { _, text, _, shown in try await searches.search(text, shown) },
+            chosenColumns: { _ in nil }, choose: { staged.chosen.append($1) }, hasOpenTransaction: { hasTransaction },
+            schema: "shop", pause: .zero
         )
         let input = ColumnInput(catalogType: type, driver: .postgres, isNullable: true)
         let model = CellInputModel(
@@ -113,6 +114,7 @@ struct ReferenceListTests {
     @Test func aTypedKeyNeedsNoSearch() async throws {
         let opened = try open()
         try await answer(opened, to: "", .success(Self.page))
+        #expect(opened.model.references?.tableName == "crm.customers")
         opened.model.search = "99"
         #expect(marked(opened) == L("Use “\("99")”"))
         #expect(opened.model.finish() && opened.staged.answers == [.text("99")])

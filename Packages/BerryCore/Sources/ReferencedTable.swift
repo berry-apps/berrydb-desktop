@@ -108,12 +108,16 @@ public struct ReferencedTable: Sendable {
         let session = session.requiring(database: table.catalog)
         let sql = statements(matching: text, current: current, showing: shown, session: session)
         let read = try await router.rows(of: [sql.exact, sql.search].compactMap { $0 }, on: session, timeout: timeout)
+        // A row whose key cannot be written is not offered, and still tells
+        // that there are more.
+        let isFull = read.contains { $0.count > Self.pageSize }
         let pages = read.map { $0.map(row).filter { $0.key.allSatisfy(ReadValueExactness.canBeWrittenBack) } }
         let exact = sql.exact == nil ? [] : pages.first ?? []
         let found = sql.search == nil ? [] : pages.last ?? []
         let rows = exact + found.filter { row in !exact.contains { $0.key == row.key } }
         return Page(
-            rows: Array(rows.prefix(Self.pageSize)), exactCount: min(exact.count, Self.pageSize), hasMore: rows.count > Self.pageSize
+            rows: Array(rows.prefix(Self.pageSize)), exactCount: min(exact.count, Self.pageSize),
+            hasMore: isFull || rows.count > Self.pageSize
         )
     }
 

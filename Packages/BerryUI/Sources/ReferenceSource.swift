@@ -24,7 +24,8 @@ extension WorkspaceViewModel {
                 // Without a place to keep it, the choice holds for this list.
                 try? store?.setReferenceColumns(columns, profileID: profileID, of: table.table)
             },
-            hasOpenTransaction: { SessionStateTracker.shared.state(for: session.id).hasOpenTransaction }
+            hasOpenTransaction: { SessionStateTracker.shared.state(for: session.id).hasOpenTransaction },
+            schema: object.database
         )
     }
 }

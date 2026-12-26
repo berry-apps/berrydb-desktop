@@ -133,11 +133,14 @@ struct ReferencedTableTests {
     }
 
     @Test func aKeyThatCannotBeWrittenIsNotOffered() async throws {
-        let other = side([[.unknown(raw: Data([1]), typeName: "x"), .text("a")], [.int(2), .text("b")]])
+        let unwritable: [BerryValue] = [.unknown(raw: Data([1]), typeName: "x"), .text("a")]
+        let others: [[BerryValue]] = (2...51).map { [.int($0), .text("b")] }
+        let other = side([unwritable] + others)
         let session = await PlanScript(connections: [other]).session(.postgres, on: side([]))
         let router = sideReads()
         let page = try await Self.table().rows(matching: "", showing: ["name"], on: session, through: router)
-        #expect(page.rows.map(\.key) == [[.int(2)]])
+        #expect(page.rows.map { $0.key[0] } == others.map { $0[0] })
+        #expect(page.hasMore)
         await router.closeAll()
     }
 

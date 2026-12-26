@@ -6,7 +6,7 @@ import Observation
 /// How the rows are found that a cell of a foreign key can refer to.
 @MainActor
 struct ReferenceSource {
-    /// The table as messages name it.
+    /// The table as messages name it until it is found.
     let tableName: String
     /// Nil when the catalog does not say what the key refers to.
     let table: @MainActor () async throws -> ReferencedTable?
@@ -15,6 +15,8 @@ struct ReferenceSource {
     let chosenColumns: (ReferencedTable) -> [String]?
     let choose: (ReferencedTable, [String]) -> Void
     let hasOpenTransaction: () -> Bool
+    /// That of the table with the key.
+    var schema: String?
     /// How long a text has to stay before it is searched.
     var pause: Duration = .milliseconds(250)
 }
@@ -47,7 +49,14 @@ final class ReferenceList {
         self.values = values
     }
 
-    var tableName: String { source.tableName }
+    /// Two foreign keys can share the column, so that only the table that was
+    /// found is certain. One of another schema is named with it.
+    var tableName: String {
+        guard let found = table?.table else { return source.tableName }
+        guard let own = source.schema, let schema = found.database, schema != own else { return found.name }
+        return "\(schema).\(found.name)"
+    }
+
     var note: String? { source.hasOpenTransaction() ? L("Rows added in the open transaction are not in this list.") : nil }
 
     // MARK: Search
