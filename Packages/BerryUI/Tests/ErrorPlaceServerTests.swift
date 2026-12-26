@@ -48,12 +48,14 @@ private struct ErrorOnServer {
 /// number and a unique name.
 @MainActor
 private func expectNoValueSent(_ driver: any DatabaseDriver.Type, _ server: TestServer, table: String, name: String = "people") async throws {
+    // MySQL has no `int` to cast to, and MariaDB takes it and reads a text as 0.
+    let type = driver.id == .mysql ? "nothing" : "int"
     for statement in [
         "INSERT INTO people VALUES ('O'Zqann', 'x')", "INSERT INTO people VALUES ('Zqann', 'x')",
         "INSERT INTO people VALUES (1, 'Zqann'), (2, 'Zqann')", "SELECT * FROM people WHERE name = Zqann",
         "SELECT * FROM people WHERE name = 'the Zqann' Zqlee'", "SELECT id FROM people WHERE nmae = 'Zqann'",
         "INSERT INTO people VALUES (1, \"Zqann\", 5)", "SELECT CAST('Zqann ''n'' Zqlee' AS int) FROM people WHERE nmae = 0xDEADBEEF",
-        "SELECT CAST('Zqann, (Zqlee)' AS int) + CAST(\"Zqann\" AS int)",
+        "SELECT CAST('Zqann, (Zqlee)' AS \(type)) + CAST(\"Zqann\" AS \(type))",
     ] {
         let statement = statement.replacingOccurrences(of: "people", with: name)
         let failure = try await ErrorOnServer(driver, server, table + statement).failure
