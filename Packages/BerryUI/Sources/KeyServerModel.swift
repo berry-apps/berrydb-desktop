@@ -129,10 +129,10 @@ final class KeyServerModel {
     /// then in `refusals`.
     private func ask(_ name: String, _ argument: String? = nil) async throws -> KeyValueReply? {
         let words = name.split(separator: " ").map(String.init) + [argument].compactMap { $0 }
-        let command = KeyValueCommand(words.map { KeyValueBytes($0) })
-        guard let authorization = await access.authorize([command]) else { throw WriteNotApprovedError() }
+        let step = KeyCommandStep(command: KeyValueCommand(words.map { KeyValueBytes($0) }))
+        guard let authorization = await access.authorize([step]) else { throw WriteNotApprovedError() }
         defer { authorization.finish() }
-        let reply = try await send(command, authorization)
+        let reply = try await send(step, authorization)
         if case .error(let message) = reply {
             refusals[name] = message
             return nil
@@ -141,7 +141,7 @@ final class KeyServerModel {
         return reply
     }
 
-    private func send(_ command: KeyValueCommand, _ authorization: WriteAuthorization) async throws -> KeyValueReply {
+    private func send(_ step: KeyCommandStep, _ authorization: WriteAuthorization) async throws -> KeyValueReply {
         let open: any KeyValueChannel
         if let channel {
             open = channel
@@ -149,16 +149,16 @@ final class KeyServerModel {
             open = try await access.open(database, Self.timeLimit)
             channel = open
         }
-        return try await access.send(command, open, authorization)
+        return try await access.send(step, open, authorization)
     }
 
     /// Clears the list for everyone who looks at it, once that is confirmed.
     func clearSlowCommands() async {
-        let command = KeyValueCommand(["SLOWLOG", "RESET"])
-        guard let authorization = await access.authorize([command]) else { return }
+        let step = KeyCommandStep(command: KeyValueCommand(["SLOWLOG", "RESET"]))
+        guard let authorization = await access.authorize([step]) else { return }
         defer { authorization.finish() }
         do {
-            if case .error(let message) = try await send(command, authorization) {
+            if case .error(let message) = try await send(step, authorization) {
                 refusals["SLOWLOG RESET"] = message
                 return
             }

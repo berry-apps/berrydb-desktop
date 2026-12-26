@@ -15,8 +15,8 @@ struct KeyConsoleView: View {
         VStack(spacing: 0) {
             transcript
             Divider()
-            if let problem = model.problem { KeyValueNotice(text: problem) }
-            if model.database != listDatabase, !model.isRunning { otherDatabase }
+            if let problem = model.problem ?? model.state.unknown { KeyValueNotice(text: problem) }
+            if model.state.isDatabaseKnown, model.database != listDatabase, !model.isRunning { otherDatabase }
             typing
         }
         .onAppear { isTyping = true }
@@ -57,7 +57,7 @@ struct KeyConsoleView: View {
             .padding(.top, 8)
         } else {
             HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: "DB \(entry.database)>").foregroundStyle(.secondary)
+                Text(verbatim: entry.prompt).foregroundStyle(.secondary)
                 Text(verbatim: entry.command).fontWeight(.semibold).textSelection(.enabled)
                 Spacer(minLength: 0)
                 if entry.outcome == .reply {
@@ -127,8 +127,7 @@ struct KeyConsoleView: View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             help
             HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: "DB \(model.database)\(model.isInTransaction ? " MULTI" : "")>")
-                    .foregroundStyle(.secondary)
+                Text(verbatim: model.state.prompt).foregroundStyle(.secondary)
                 TextField(L("Command"), text: Bindable(model).input, axis: .vertical)
                     .labelsHidden()
                     .textFieldStyle(.plain)

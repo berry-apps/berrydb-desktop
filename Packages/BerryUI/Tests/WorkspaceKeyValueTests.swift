@@ -315,6 +315,40 @@ struct WorkspaceKeyValueTests {
         vm.disconnect()
     }
 
+    private func run(_ line: String, in console: KeyConsoleModel) async {
+        console.input = line
+        console.run()
+        await console.waitUntilDone()
+    }
+
+    /// After each way a transaction ends, the server is asked which database
+    /// the connection of the console is on.
+    @Test func theConsoleIsWhereItSays() async throws {
+        guard #available(macOS 15, *) else { return }
+        KeyValueRegistry.register(RedisDriver.self)
+        let vm = try WorkspaceViewModel(storePath: tempStorePath())
+        await vm.connectKeyValue(profile: ConnectionProfile(
+            driverID: "redis", name: "test-redis-console", host: server.host, port: server.port, tlsMode: TLSMode.disable.rawValue
+        ))
+        #expect(vm.errorMessage == nil)
+        let console = try #require(vm.keyWorkspace?.console)
+        let endings: [(lines: [String], database: Int)] = [
+            (["SELECT 2", "MULTI", "SET a", "EXEC", "SELECT 3"], 3),
+            (["MULTI", "SELECT 5", "DISCARD"], 3),
+            (["MULTI", "SELECT 5", "SELECT 9999", "EXEC"], 5),
+            (["MULTI", "SELECT 6", "SET a", "EXEC"], 5),
+        ]
+        for ending in endings {
+            for line in ending.lines { await run(line, in: console) }
+            #expect(console.state.prompt == "DB \(ending.database)>", "\(ending.lines)")
+            await run("CLIENT INFO", in: console)
+            let info = console.entries.last?.reply.text ?? ""
+            #expect(info.contains(" db=\(ending.database) "), "\(info)")
+            #expect(info.contains(" multi=-1 "), "\(info)")
+        }
+        vm.disconnect()
+    }
+
     @Test func connectingToRedisTearsDownAnExistingSQLSession() async throws {
         guard #available(macOS 15, *) else { return }
         KeyValueRegistry.register(RedisDriver.self)

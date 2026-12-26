@@ -9,8 +9,8 @@ import Observation
 struct KeyChannelAccess {
     var open: @MainActor (_ database: Int, _ timeLimit: Duration?) async throws -> any KeyValueChannel
     /// Nil when it was not approved.
-    var authorize: @MainActor ([KeyValueCommand]) async -> WriteAuthorization?
-    var send: @MainActor (KeyValueCommand, any KeyValueChannel, WriteAuthorization) async throws -> KeyValueReply
+    var authorize: @MainActor ([KeyCommandStep]) async -> WriteAuthorization?
+    var send: @MainActor (KeyCommandStep, any KeyValueChannel, WriteAuthorization) async throws -> KeyValueReply
 }
 
 /// Commands typed by hand, and their replies, on a connection of their own:
@@ -28,7 +28,11 @@ final class KeyConsoleModel {
         }
 
         let id: Int
-        let database: Int
+        /// Where the command ran, as the field showed it.
+        let prompt: String
+        /// The database that the names in the reply are from; nil where a
+        /// transaction can have had more than one, or none is known.
+        let database: Int?
         /// Without passwords.
         let command: String
         var outcome: Outcome
@@ -51,15 +55,11 @@ final class KeyConsoleModel {
     private(set) var problem: String?
     private(set) var entries: [Entry] = []
     private(set) var isRunning = false
-    private(set) var database: Int
-    /// Between MULTI and EXEC.
-    private(set) var isInTransaction = false
+    private(set) var state: KeyConsoleState
 
     @ObservationIgnored private var channel: (any KeyValueChannel)?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var isStopping = false
-    /// Chosen in an open transaction, which has not run yet.
-    @ObservationIgnored private var queuedDatabase: Int?
     /// Lines without passwords, only in memory.
     @ObservationIgnored private(set) var history: [String] = []
     @ObservationIgnored private var recall: (index: Int, draft: String)?
@@ -67,9 +67,13 @@ final class KeyConsoleModel {
     @ObservationIgnored private let access: KeyChannelAccess
 
     init(database: Int, access: KeyChannelAccess) {
-        self.database = database
+        state = KeyConsoleState(database: database)
         self.access = access
     }
+
+    var database: Int { state.database }
+    /// Between MULTI and EXEC.
+    var isInTransaction: Bool { state.queued != nil }
 
     // MARK: Typing
 
@@ -156,15 +160,21 @@ final class KeyConsoleModel {
 
     private func run(_ commands: [KeyValueCommand]) async {
         let typed = input
-        guard let authorization = await access.authorize(commands) else {
+        let steps: [KeyCommandStep]
+        do throws(Refusal) {
+            steps = try state.steps(for: commands)
+        } catch {
+            return problem = error.message
+        }
+        guard let authorization = await access.authorize(steps) else {
             return problem = WriteNotApprovedError().localizedDescription
         }
         defer { authorization.finish() }
         if input == typed { input = "" }
         recall = nil
         remember(commands)
-        for (index, command) in commands.enumerated() {
-            guard await run(command, authorization) else {
+        for (index, step) in steps.enumerated() {
+            guard await run(step, authorization) else {
                 let left = commands.dropFirst(index + 1)
                 if !left.isEmpty { append("", .notRun(left.map(\.display))) }
                 return
@@ -181,23 +191,30 @@ final class KeyConsoleModel {
     }
 
     /// False when the lines behind it must not run.
-    private func run(_ command: KeyValueCommand, _ authorization: WriteAuthorization) async -> Bool {
+    private func run(_ step: KeyCommandStep, _ authorization: WriteAuthorization) async -> Bool {
+        let command = step.command
         let id = append(command.display, .running)
+        // What was approved for one database is not run on another.
+        guard step.prompt == state.prompt else {
+            let message = L("Not run: the line was meant for \(step.prompt ?? "") and the console is at \(state.prompt).")
+            set(id) { $0.outcome = .failed(message) }
+            return false
+        }
         do {
             if isStopping { throw KeyValueConnectionError.lost }
             let channel: any KeyValueChannel
             if let open = self.channel {
                 channel = open
             } else {
-                channel = try await access.open(database, nil)
+                channel = try await access.open(state.database, nil)
                 self.channel = channel
             }
-            let reply = try await access.send(command, channel, authorization)
+            let reply = try await access.send(step, channel, authorization)
+            state.follow(command, reply)
             if case .error(let message) = reply {
                 set(id) { $0.outcome = .failed(command.withoutSecrets(message)) }
                 return false
             }
-            follow(command, reply)
             let (lines, count) = KeyReplyLine.lines(of: reply, id: id, limit: Self.linesAtFirst)
             set(id) {
                 $0.outcome = .reply
@@ -207,10 +224,18 @@ final class KeyConsoleModel {
             }
             return true
         } catch {
-            let wasInTransaction = isInTransaction
+            let lost = state
             forgetConnection()
-            var message = isStopping ? L("Stopped. The next command opens a new connection.") : KeyValueWriteGate.message(for: error)
-            if wasInTransaction { message += " " + L("The open transaction was not run.") }
+            var sentences = [isStopping ? L("Stopped. The next command opens a new connection.") : KeyValueWriteGate.message(for: error)]
+            if lost.queued != nil || !lost.isTransactionKnown {
+                sentences.append(command.info?.name == "EXEC"
+                    ? L("Whether the transaction was carried out is not known.") : L("The open transaction was not run."))
+            }
+            if let user = lost.user {
+                sentences.append(L("AUTH had signed in as \(user). The new connection is signed in as the settings of the connection say."))
+            }
+            let isOne = sentences.count == 1
+            let message = sentences.map { isOne || $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
             set(id) { $0.outcome = .failed(command.withoutSecrets(message)) }
             return false
         }
@@ -227,7 +252,9 @@ final class KeyConsoleModel {
 
     private func forgetConnection() {
         channel?.close()
-        (channel, isInTransaction, queuedDatabase) = (nil, false, nil)
+        channel = nil
+        // The next one is opened on this database, without a transaction.
+        state = KeyConsoleState(database: state.database)
     }
 
     /// For the end of the session.
@@ -236,28 +263,13 @@ final class KeyConsoleModel {
         forgetConnection()
     }
 
-    /// What the command changed of the connection.
-    private func follow(_ command: KeyValueCommand, _ reply: KeyValueReply) {
-        switch command.info?.name {
-        case "MULTI": isInTransaction = true
-        case "DISCARD": (isInTransaction, queuedDatabase) = (false, nil)
-        case "EXEC":
-            // Nil when a watched key had changed and nothing was run.
-            if reply != .null, let queuedDatabase { database = queuedDatabase }
-            (isInTransaction, queuedDatabase) = (false, nil)
-        case "SELECT":
-            guard let number = command.arguments.last?.text.flatMap(Int.init) else { return }
-            if isInTransaction { queuedDatabase = number } else { database = number }
-        default: break
-        }
-    }
-
     // MARK: Replies
 
     @discardableResult
     private func append(_ command: String, _ outcome: Entry.Outcome) -> Int {
         ids += 1
-        entries.append(Entry(id: ids, database: database, command: command, outcome: outcome))
+        let database = state.isKnown && !isInTransaction ? state.database : nil
+        entries.append(Entry(id: ids, prompt: state.prompt, database: database, command: command, outcome: outcome))
         entries.removeFirst(max(entries.count - Self.keptEntries, 0))
         return ids
     }

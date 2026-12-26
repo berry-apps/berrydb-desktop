@@ -2326,6 +2326,11 @@
 "%@ takes over the connection, so that the reply to the next command could not be read. It does not run here. Nothing was run." = "%@ takes over the connection, so that the reply to the next command could not be read. It does not run here. Nothing was run.";
 "Stopped. The next command opens a new connection." = "Stopped. The next command opens a new connection.";
 "The open transaction was not run." = "The open transaction was not run.";
+"The server's answer does not say whether a transaction is still open. DISCARD ends one. Until then only commands that read run here." = "The server's answer does not say whether a transaction is still open. DISCARD ends one. Until then only commands that read run here.";
+"The server's answer does not say which database is chosen. SELECT with a number chooses one. Until then only commands that read run here." = "The server's answer does not say which database is chosen. SELECT with a number chooses one. Until then only commands that read run here.";
+"Not run: the line was meant for %@ and the console is at %@." = "Not run: the line was meant for %@ and the console is at %@.";
+"Whether the transaction was carried out is not known." = "Whether the transaction was carried out is not known.";
+"AUTH had signed in as %@. The new connection is signed in as the settings of the connection say." = "AUTH had signed in as %@. The new connection is signed in as the settings of the connection say.";
 
 /* Confirmations of the console */
 "This removes every key of a database, or replaces all data of the server." = "This removes every key of a database, or replaces all data of the server.";

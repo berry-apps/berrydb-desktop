@@ -114,7 +114,7 @@ struct KeyConsoleTests {
         #expect(console.entries[2].outcome == .notRun(["GET k", "SET l 1"]))
     }
 
-    @Test(arguments: ["GET k\nSET k \"v", "GET k\nSUBSCRIBE c", "HELLO 3 AUTH ann s3cret"])
+    @Test(arguments: ["GET k\nSET k \"v", "GET k\nSUBSCRIBE c", "HELLO 3 AUTH ann s3cret", "RESET", "QUIT"])
     func aLineThatCannotRunStopsAllOfThem(_ text: String) async {
         let console = console()
         await run(text, in: console)
@@ -159,7 +159,7 @@ struct KeyConsoleTests {
         await run("GET k", in: console)
         let shown = prompter.prompts.flatMap(\.operations).map(\.display) + console.entries.map { "\($0.command) \($0.outcome)" }
         #expect(!shown.joined().contains("s3cret"))
-        #expect(shown.first == "CONFIG SET requirepass ••••••")
+        #expect(shown.first == "DB 0> CONFIG SET requirepass ••••••")
         #expect(console.history == ["GET k"])
         #expect(server.sent.first == "CONFIG SET requirepass s3cret")
     }
@@ -206,11 +206,89 @@ struct KeyConsoleTests {
         #expect(console.database == 2)
         server.answer("SELECT 5", .status("QUEUED"))
         await run("MULTI\nSELECT 5", in: console)
-        #expect(console.database == 2)
+        #expect(console.state.prompt == "DB 2→5 MULTI>")
         await run("DISCARD", in: console)
-        #expect(console.database == 2)
+        #expect(console.state.prompt == "DB 2>")
+        server.answer("EXEC", .list([.status("OK")]))
         await run("MULTI\nSELECT 5\nEXEC", in: console)
-        #expect(console.database == 5)
+        #expect(console.state.prompt == "DB 5>")
+    }
+
+    /// The server gives up a transaction when a line of it was refused, and
+    /// what is typed next runs at once.
+    @Test func aRefusedTransactionIsOver() async {
+        let console = console()
+        server.answer("SET a", .error("ERR wrong number of arguments for 'set' command"))
+        server.answer("EXEC", .error("EXECABORT Transaction discarded because of previous errors."))
+        for line in ["MULTI", "SET a", "EXEC"] { await run(line, in: console) }
+        #expect(!console.isInTransaction)
+        await run("SELECT 3", in: console)
+        #expect(console.state.prompt == "DB 3>")
+        server.answer("KEYS *", .list([.bytes("k")]))
+        await run("KEYS *", in: console)
+        #expect(console.entries.last?.prompt == "DB 3>")
+        #expect(console.entries.last?.database == 3, "its names are not links to the keys of another database")
+    }
+
+    /// The question named the database that a queued SELECT was to choose.
+    @Test func whatWasApprovedForOneDatabaseDoesNotRunOnAnother() async {
+        let prompter = GateTestPrompter(.approve)
+        let console = console(prompter)
+        server.answer("SELECT 5", .status("QUEUED"))
+        server.answer("EXEC", .null)
+        await run("MULTI\nSELECT 5\nEXEC\nFLUSHDB", in: console)
+        #expect(prompter.prompts.first?.operations.map(\.display).last == "DB 5> FLUSHDB")
+        #expect(!server.sent.contains("FLUSHDB"))
+        #expect(console.state.prompt == "DB 0>")
+        await run("FLUSHDB", in: console)
+        #expect(prompter.prompts.last?.operations.map(\.display) == ["DB 0> FLUSHDB"])
+        #expect(server.sent.last == "FLUSHDB")
+    }
+
+    @Test func nothingIsWrittenWhileTheStateIsNotKnown() async {
+        let console = console(GateTestPrompter(.approve))
+        server.answer("SET k v", .status("QUEUED"))
+        server.answer("GET k", .status("QUEUED"))
+        server.answer("EXEC", .error("NOPERM this user has no permissions to run the 'exec' command or its subcommand"))
+        await run("MULTI\nSET k v\nEXEC", in: console)
+        #expect(console.state.prompt == "DB 0 MULTI?>")
+        let sent = server.sent
+        for line in ["SET k v", "FROB", "EXEC", "GET k\nDEL k"] {
+            await run(line, in: console)
+            #expect(console.problem == console.state.unknown)
+            #expect(console.input == line)
+        }
+        #expect(server.sent == sent)
+        await run("GET k", in: console)
+        #expect(server.sent.last == "GET k")
+        await run("DISCARD\nSELECT 0\nDEL k", in: console)
+        #expect(server.sent.last == "DEL k")
+        #expect(console.state.prompt == "DB 0>")
+    }
+
+    /// The next connection is signed in as the settings say, which can be
+    /// with more rights.
+    @Test func aLostSignInIsSaid() async {
+        let console = console()
+        await run("AUTH ann s3cret\nSELECT 2", in: console)
+        server.fail("GET k", KeyValueConnectionError.lost)
+        await run("GET k", in: console)
+        guard case .failed(let message)? = console.entries.last?.outcome else {
+            Issue.record("the loss is not shown"); return
+        }
+        #expect(message.contains("ann"))
+        await run("PING", in: console)
+        #expect(server.opened == [0, 2])
+        #expect(console.state == KeyConsoleState(database: 2))
+    }
+
+    /// The connection can go after the server has run the commands.
+    @Test func aLostExecIsNotSaidToHaveDoneNothing() async {
+        let console = console()
+        server.fail("EXEC", KeyValueConnectionError.lost)
+        await run("MULTI\nEXEC", in: console)
+        let expected = L("Connection lost") + ". " + L("Whether the transaction was carried out is not known.")
+        #expect(console.entries.last?.outcome == .failed(expected))
     }
 
     // MARK: Typing
@@ -329,5 +407,93 @@ struct KeyConsoleTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         Issue.record("waited in vain until \(what)")
+    }
+}
+
+/// The answers are those of the servers that `KeyConsoleState` names.
+@Suite("Key-value console state")
+struct KeyConsoleStateTests {
+    private func command(_ line: String) -> KeyValueCommand {
+        KeyValueCommand(line.split(separator: " ").map { KeyValueBytes(String($0)) })
+    }
+
+    /// A transaction on database 0 in which `lines` wait.
+    private func waiting(_ lines: String...) -> KeyConsoleState {
+        var state = KeyConsoleState(database: 0)
+        state.follow(command("MULTI"), .status("OK"))
+        for line in lines { state.follow(command(line), .status("QUEUED")) }
+        return state
+    }
+
+    private static let endings: [(String, KeyValueReply)] = [
+        ("EXEC", .error("EXECABORT Transaction discarded because of previous errors.")),
+        ("EXEC", .error("EXECABORT Transaction discarded because of: NOPERM User ann has no permissions to run the 'exec' command")),
+        ("EXEC", .error("ERR EXEC without MULTI")),
+        ("EXEC", .null),
+        ("DISCARD", .status("OK")),
+        ("DISCARD", .error("ERR DISCARD without MULTI")),
+    ]
+
+    @Test(arguments: endings)
+    func aTransactionThatEndsWithoutRunningChoosesNoDatabase(_ line: String, _ reply: KeyValueReply) {
+        var state = waiting("SELECT 5")
+        state.follow(command("SET a"), .error("ERR wrong number of arguments for 'set' command"))
+        #expect(state.prompt == "DB 0→5 MULTI>")
+        state.follow(command(line), reply)
+        #expect(state == KeyConsoleState(database: 0))
+        state.follow(command("SELECT 3"), .status("OK"))
+        #expect(state == KeyConsoleState(database: 3))
+    }
+
+    @Test func aRefusedDiscardLeavesTheTransactionOpen() {
+        var state = waiting("SELECT 5")
+        state.follow(command("DISCARD"), .error("NOPERM User ann has no permissions to run the 'discard' command"))
+        #expect(state == waiting("SELECT 5"))
+    }
+
+    /// Each command of a transaction has an answer of its own.
+    @Test func aTransactionThatRanDidWhatItsAnswersSay() {
+        let begun = waiting("SELECT 5", "AUTH ann x", "SELECT 99")
+        let ok = KeyValueReply.status("OK"), refused = KeyValueReply.error("ERR DB index is out of range")
+        var state = begun
+        state.follow(command("EXEC"), .list([ok, ok, refused]))
+        #expect(state.prompt == "DB 5>")
+        #expect(state.user == "ann")
+        state = begun
+        state.follow(command("EXEC"), .list([refused, .error("WRONGPASS invalid username-password pair"), refused]))
+        #expect(state == KeyConsoleState(database: 0))
+        state = begun
+        state.follow(command("EXEC"), .list([ok]))
+        #expect(state.prompt == "DB ?>")
+        #expect(state.unknown != nil)
+        state.follow(command("SELECT 2"), ok)
+        #expect(state == KeyConsoleState(database: 2))
+    }
+
+    @Test func anAnswerAtOnceMeansThatNoTransactionIsOpen() {
+        var state = waiting()
+        state.follow(command("GET k"), .bytes("v"))
+        #expect(state == KeyConsoleState(database: 0))
+        // What a SELECT that waited has done is not known then.
+        state = waiting("SELECT 5")
+        state.follow(command("GET k"), .bytes("v"))
+        #expect(state.prompt == "DB ?>")
+    }
+
+    @Test func aTransactionThatWasNotSeenIsNotKnown() {
+        var state = KeyConsoleState(database: 0)
+        state.follow(command("GET k"), .status("QUEUED"))
+        #expect(state.prompt == "DB 0 MULTI?>")
+        state.follow(command("SELECT 3"), .status("QUEUED"))
+        #expect(!state.isKnown)
+        state.follow(command("SELECT 3"), .status("OK"))
+        #expect(state == KeyConsoleState(database: 3))
+    }
+
+    @Test func eachLineIsPlannedForItsDatabase() throws {
+        let commands = ["SELECT 3", "MULTI", "SELECT 5", "DEL k", "EXEC", "FLUSHDB"].map { command($0) }
+        let steps = try KeyConsoleState(database: 0).steps(for: commands)
+        #expect(steps.map(\.prompt) == ["DB 0>", "DB 3>", "DB 3 MULTI>", "DB 3→5 MULTI>", "DB 3→5 MULTI>", "DB 5>"])
+        #expect(steps.last?.operation.display == "DB 5> FLUSHDB")
     }
 }

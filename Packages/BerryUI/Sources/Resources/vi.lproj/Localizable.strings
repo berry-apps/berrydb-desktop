@@ -2326,6 +2326,11 @@
 "%@ takes over the connection, so that the reply to the next command could not be read. It does not run here. Nothing was run." = "%@ chiếm kết nối nên không đọc được kết quả của lệnh kế tiếp. Lệnh này không chạy ở đây. Chưa chạy gì.";
 "Stopped. The next command opens a new connection." = "Đã dừng. Lệnh kế tiếp mở một kết nối mới.";
 "The open transaction was not run." = "Giao dịch đang mở chưa được chạy.";
+"The server's answer does not say whether a transaction is still open. DISCARD ends one. Until then only commands that read run here." = "Câu trả lời của máy chủ không cho biết giao dịch còn mở hay không. DISCARD kết thúc giao dịch. Từ giờ đến lúc đó chỉ lệnh đọc chạy được ở đây.";
+"The server's answer does not say which database is chosen. SELECT with a number chooses one. Until then only commands that read run here." = "Câu trả lời của máy chủ không cho biết đang ở cơ sở dữ liệu nào. SELECT kèm một số sẽ chọn lại. Từ giờ đến lúc đó chỉ lệnh đọc chạy được ở đây.";
+"Not run: the line was meant for %@ and the console is at %@." = "Chưa chạy: dòng này dành cho %@ còn bảng lệnh đang ở %@.";
+"Whether the transaction was carried out is not known." = "Không biết giao dịch đã được thực hiện hay chưa.";
+"AUTH had signed in as %@. The new connection is signed in as the settings of the connection say." = "AUTH đã đăng nhập bằng %@. Kết nối mới đăng nhập theo cài đặt của kết nối.";
 
 /* Confirmations of the console */
 "This removes every key of a database, or replaces all data of the server." = "Lệnh này xóa mọi khóa của một cơ sở dữ liệu, hoặc thay toàn bộ dữ liệu của máy chủ.";
