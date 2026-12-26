@@ -236,6 +236,47 @@ private struct GridOnServer {
         }
     }
 
+    /// The rows a foreign key can refer to are found beside the user's open
+    /// transaction, by a part of a name in any letter case and by key.
+    func aReferencedRowIsFound() async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { table in
+            let child = table + "_child"
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'Anna'), (2, '100%'), (3, 'Joanna')")
+            try await behindTheGrid("CREATE TABLE \(child) (n INT NOT NULL PRIMARY KEY, p INT NULL, FOREIGN KEY (p) REFERENCES \(table)(id))")
+            let router = PlanRouter()
+            do {
+                try await behindTheGrid("INSERT INTO \(child) VALUES (1, 1)")
+                let grid = try await open(child), catalog = SchemaCatalog(session: session)
+                let transaction = TransactionController(session: session)
+                #expect(await transaction.begin(session: session))
+                let referenced = try #require(try await catalog.referencedTable(by: "p", of: grid.object.ref))
+                #expect(referenced.proposed == ["name"])
+                func keys(_ text: String, current: [BerryValue] = []) async throws -> [BerryValue] {
+                    let page = try await referenced.rows(matching: text, current: current, showing: ["name"], on: session, through: router)
+                    return page.rows.map { $0.key[0] }
+                }
+                #expect(try await keys("", current: [.int(3)]) == [.int(3), .int(1), .int(2)])
+                #expect(try await keys("ann") == [.int(1), .int(3)])
+                #expect(try await keys("0%") == [.int(2)])
+                #expect(try await keys("3") == [.int(3)])
+                #expect(try await keys("x'") == [])
+                #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+
+                grid.staging.stageKey(row: 0, ["p": .int(3)])
+                await grid.save(on: session)
+                #expect(grid.applyError == nil)
+                #expect(await transaction.rollback(session: session))
+                #expect(try await behindTheGrid("SELECT p FROM \(child)") == [[.int(1)]])
+            } catch {
+                await router.closeAll()
+                _ = try? await behindTheGrid("DROP TABLE \(child)")
+                throw error
+            }
+            await router.closeAll()
+            try await behindTheGrid("DROP TABLE \(child)")
+        }
+    }
+
     /// NULL that was chosen wins over the column's default, and a cell nobody
     /// touched gets the default.
     func nullAndDefaultAreStoredApart() async throws {
@@ -850,6 +891,11 @@ struct GridSavePostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func aReferencedRowIsFound(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aReferencedRowIsFound() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func nullAndDefaultAreStoredApart(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.nullAndDefaultAreStoredApart() }
     }
@@ -1003,6 +1049,11 @@ struct GridSaveMySQLTests {
         try await GridOnServer.with(spelling, server) {
             try await $0.whatADeleteTookWithItIsNamed(trigger: ["CREATE TRIGGER {t}_gone AFTER DELETE ON {t} FOR EACH ROW SET @berry_gone = 1"])
         }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aReferencedRowIsFound(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aReferencedRowIsFound() }
     }
 
     @Test(arguments: TestServer.mysqlFamily)
@@ -1172,6 +1223,11 @@ struct GridSaveSQLServerTests {
         try await GridOnServer.with(spelling, server) {
             try await $0.whatADeleteTookWithItIsNamed(trigger: ["CREATE TRIGGER {t}_gone ON {t} AFTER DELETE AS SET NOCOUNT ON"])
         }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aReferencedRowIsFound(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aReferencedRowIsFound() }
     }
 
     @Test(arguments: TestServer.sqlServerFamily)

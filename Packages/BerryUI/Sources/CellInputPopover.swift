@@ -67,8 +67,8 @@ final class CellInputPopover: NSObject, NSPopoverDelegate {
         let held = modifiers.intersection([.command, .control, .option, .shift])
         if held == [.control, .command] {
             switch letter {
-            case "n": if model.takesNull, !model.isList { take(.null) }
-            case "u": if model.defaultName != nil, !model.isList { take(.useDefault) }
+            case "n": if model.takesNull, !model.isList || model.references != nil { take(.null) }
+            case "u": if model.defaultName != nil, !model.isList || model.references != nil { take(.useDefault) }
             case "t": if model.hasCalendar { model.enterToday() }
             default: return false
             }
@@ -99,7 +99,8 @@ final class CellInputPopover: NSObject, NSPopoverDelegate {
     }
 
     private func accept(_ end: End) {
-        if model.accept() { close(end) }
+        if model.accept() { return close(end) }
+        if model.isWaiting { model.whenFound = { [weak self] in self?.accept(end) } }
     }
 
     func close(_ end: End) {
@@ -119,6 +120,7 @@ final class CellInputPopover: NSObject, NSPopoverDelegate {
         self.monitor = nil
         // It can also go with its view, without having been asked.
         if end == nil { _ = model.finish() }
+        model.references?.close()
         if Self.open === self { Self.open = nil }
         onEnd(end ?? .left)
     }

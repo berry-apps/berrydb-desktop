@@ -11,7 +11,11 @@ struct CellInputView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: model.column).font(.headline).lineLimit(1)
+            if let references = model.references {
+                ReferenceHeader(column: model.column, references: references)
+            } else {
+                Text(verbatim: model.column).font(.headline).lineLimit(1)
+            }
             if model.isList { list } else { field }
             if let problem = model.problem {
                 Label { Text(verbatim: problem) } icon: { StatusSymbol(mark: .failed) }
@@ -20,14 +24,14 @@ struct CellInputView: View {
             }
         }
         .padding(12)
-        .frame(width: 270)
+        .frame(width: model.references == nil ? 270 : 360)
         .onAppear { isTyping = true }
     }
 
     @ViewBuilder
     private var list: some View {
         if model.isSearchable {
-            TextField(L("Search"), text: $model.search)
+            TextField(model.references == nil ? L("Search") : L("Key or name"), text: $model.search)
                 .textFieldStyle(.roundedBorder)
                 .focused($isTyping)
         }
@@ -47,7 +51,11 @@ struct CellInputView: View {
                 AccessibilityNotification.Announcement(label(of: choice)).post()
             }
         }
-        if model.choices.isEmpty { Text(L("No matches")).foregroundStyle(.secondary) }
+        if let references = model.references {
+            ReferenceFooter(references: references, hasMatches: !model.choices.isEmpty, stop: model.stopSearch)
+        } else if model.choices.isEmpty {
+            Text(L("No matches")).foregroundStyle(.secondary)
+        }
     }
 
     private func shown(_ choice: CellInputModel.Choice) -> String { choice.label.isEmpty ? L("Empty text") : choice.label }

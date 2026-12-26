@@ -468,4 +468,43 @@ struct CellInputPictures {
         let problem = CellInput.Refusal.outOfRange("-32768", "32767").message(for: "99999")
         try await write("number", height: 180, model(.number(limit), "5", typed: "99999", problem: problem))
     }
+
+    /// The rows a foreign key can refer to.
+    @Test func references() async throws {
+        let target = TableRef(name: "customers")
+        let key = ForeignKeyConstraint(
+            source: TableRef(name: "orders"), target: target, ordinal: 0,
+            pairs: [ForeignKeyConstraint.Pair(column: "customer_id", referencedColumn: "id")], isEnforced: true, isValidated: true
+        )
+        let columns = [("id", "bigint"), ("name", "text"), ("email", "text")].map {
+            ColumnInfo(name: $0.0, declaredType: $0.1, isNullable: true, defaultValue: nil, isPrimaryKey: false)
+        }
+        let table = try #require(ReferencedTable(key, by: "customer_id", detail: TableDetail(ref: target, columns: columns, indexes: [], foreignKeys: [])))
+        let names = ["Anna Nguyen", "Bert de Vries", "Cléo Martin", "Dương Thị Quỳnh Hoa of the long names", "Eve"]
+        let rows = names.enumerated().map { ReferencedTable.Row(key: [.int(Int64(48_211 + $0.offset))], shown: [.text($0.element), .text("person\($0.offset)@example.com")]) }
+        typealias Answer = @MainActor () async throws -> ReferencedTable.Page
+        func show(_ name: String, height: CGFloat, search: String = "", hasTransaction: Bool = false, _ answer: @escaping Answer) async throws {
+            let source = ReferenceSource(
+                tableName: "customers", table: { table }, rows: { _, _, _, _ in try await answer() }, chosenColumns: { _ in nil },
+                choose: { _, _ in }, hasOpenTransaction: { hasTransaction }, pause: .zero
+            )
+            let input = ColumnInput(catalogType: "bigint", driver: .postgres, isNullable: true)
+            let model = CellInputModel(
+                column: "customer_id", input: input.input, opened: "48213", takesNull: true,
+                references: ReferenceList(source, input: input) { _ in [.int(48_213)] }
+            ) { _ in nil }
+            if !search.isEmpty { model.search = search }
+            try await ViewSnapshot.write("references-\(name)", size: CGSize(width: 360, height: height), settle: .milliseconds(300), CellInputView(model: model, accept: {}, take: { _ in }))
+            model.references?.close()
+        }
+        try await show("first", height: 300) { ReferencedTable.Page(rows: rows, hasMore: true) }
+        try await show("name", height: 200, search: "ann", hasTransaction: true) { ReferencedTable.Page(rows: Array(rows.prefix(1))) }
+        try await show("no-key", height: 170, search: "99") { ReferencedTable.Page() }
+        try await show("timeout", height: 190, search: "x") { throw SideReadTimedOut() }
+        try await show("refused", height: 190, search: "12") { throw DriverError.queryFailed(message: "permission denied for table customers", code: nil) }
+        try await show("searching", height: 170, search: "ann") {
+            try await Task.sleep(for: .seconds(3_600))
+            return ReferencedTable.Page()
+        }
+    }
 }

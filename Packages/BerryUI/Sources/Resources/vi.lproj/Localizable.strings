@@ -2984,3 +2984,16 @@
 "Saved" = "Đã lưu";
 "Now" = "Hiện tại";
 "Before the save" = "Trước khi lưu";
+"Choose Row" = "Chọn hàng";
+"Key or name" = "Khoá hoặc tên";
+"Use “%@”" = "Dùng “%@”";
+"The grid does not show all columns of this foreign key." = "Lưới không hiển thị đủ các cột của khoá ngoại này.";
+"%@, refers to %@" = "%@, tham chiếu đến %@";
+"Choose the columns to see and to search beside the key" = "Chọn các cột để xem và tìm kiếm bên cạnh khoá";
+"There are more rows. Type a key or a part of a name to find them." = "Còn hàng khác. Nhập khoá hoặc một phần tên để tìm.";
+"Rows added in the open transaction are not in this list." = "Danh sách này không có các hàng được thêm trong giao dịch đang mở.";
+"The search was stopped. A key can still be typed." = "Đã dừng tìm kiếm. Vẫn có thể nhập khoá.";
+"The search in “%@” took too long and was stopped. A key can still be typed." = "Việc tìm trong “%@” mất quá nhiều thời gian nên đã dừng. Vẫn có thể nhập khoá.";
+"The database does not say which columns of “%@” this key refers to. A key can still be typed." = "Cơ sở dữ liệu không cho biết khoá này tham chiếu đến cột nào của “%@”. Vẫn có thể nhập khoá.";
+"“%@” can only be read in the session of this window, so it is not searched here. A key can still be typed." = "Chỉ đọc được “%@” trong phiên của cửa sổ này nên không tìm ở đây. Vẫn có thể nhập khoá.";
+"“%@” could not be read, but a key can still be typed: %@" = "Không đọc được “%@”, nhưng vẫn có thể nhập khoá: %@";
