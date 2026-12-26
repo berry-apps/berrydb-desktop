@@ -228,6 +228,14 @@ struct ValueMaskTests {
         #expect(mask.sent(for: "max") == nil)
     }
 
+    /// As in a function that writes a value into its statement as it is.
+    @Test func aValueOfTheStatementIsOneInTheNextStatementToo() {
+        var mask = makeMask(.sql(.postgres))
+        #expect(mask.mask(statement: "SELECT archive('Max', 'it is an email')") == "SELECT NAME_1('VALUE_1', 'VALUE_2')")
+        #expect(mask.mask(statement: "SELECT id FROM users WHERE name = Max OR city = \"email\"") == "SELECT id FROM users WHERE name = NAME_2 OR city = \"NAME_3\"")
+        #expect(mask.resemblances.isEmpty)
+    }
+
     @Test func aLongErrorIsCutAlsoWithItsValues() {
         for keepsValues in [false, true] {
             var mask = ValueMask(names: [], language: .sql(.postgres), keepsValues: keepsValues)

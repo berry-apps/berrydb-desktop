@@ -133,16 +133,21 @@ package struct ValueMask: Sendable {
             guard !inner.isEmpty, !isWord else { return text }
             new = piece.quotes.open + placeholder(value: inner) + piece.quotes.close
         case .name:
-            guard place == .rowValue || !names.contains(inner) else { return text }
+            guard place == .rowValue || !names.contains(inner) || wasLeftOut(inner) else { return text }
             new = piece.quotes.open + placeholder(name: inner) + piece.quotes.close
         case .word:
             let sign = String(text.prefix { "@$:#?".contains($0) }), word = String(text.dropFirst(sign.count))
-            guard !word.isEmpty, place == .rowValue || !isKnown(word) else { return text }
-            new = sign + placeholder(bare: word, isValue: place == .rowValue || place == .value)
+            let isOwn = isKnown(word), isValue = place == .rowValue || place == .value
+            guard !word.isEmpty, place == .rowValue || !isOwn || wasLeftOut(word) else { return text }
+            new = sign + placeholder(bare: word, isValue: isValue || isOwn)
         }
         written[new] = written[new] ?? text
         return new
     }
+
+    /// Whether a value of the statement before this one has the word: a
+    /// function can put a value into its own statement without quotes.
+    private func wasLeftOut(_ word: String) -> Bool { valueWords.contains(word.lowercased()) }
 
     private func sentText(_ sent: ArraySlice<(range: Range<String.Index>, text: String)>, from start: String.Index) -> String {
         var result = "", end = start
