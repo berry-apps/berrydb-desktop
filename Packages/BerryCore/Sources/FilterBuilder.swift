@@ -7,8 +7,8 @@ import Foundation
 /// the dialect's `stringLiteral`, the escaping every other generated
 /// statement uses. A time is written as a grid edit sends it, since how a
 /// server reads another form can depend on the session: without a zone it is
-/// one of the zone the column is shown in. One that the cell input refuses is
-/// refused here as well (`refusal(of:input:)`). `contains` and `startsWith` match
+/// one of the zone the column is shown in. A text that the server could read as
+/// another time is refused (`refusal(of:input:)`). `contains` and `startsWith` match
 /// the typed value as text: the dialect's `likePattern` escapes its wildcards.
 /// Anything more expressive (OR, functions, subqueries, a pattern with
 /// wildcards) still uses the raw WHERE field, which stays the source of
@@ -61,14 +61,14 @@ public enum FilterBuilder {
 
     /// Why the value of `condition` cannot be compared with a column of days
     /// or times, nil when it can. A server may read a text in no known form as
-    /// another time, and one with more digits than the column keeps is never
-    /// equal to a stored one.
+    /// another time, and SQL Server rounds one with more digits than the
+    /// column keeps.
     public static func refusal(of condition: Condition, input: ColumnInput?) -> CellInput.Refusal? {
         guard condition.op.needsValue, !condition.op.matchesText, !condition.value.isEmpty,
               let entry = input?.input, case .temporal = entry
         else { return nil }
         do {
-            _ = try entry.sent(condition.value)
+            _ = try entry.sent(condition.value, forComparison: true)
             return nil
         } catch {
             return error
@@ -106,7 +106,7 @@ public enum FilterBuilder {
     }
 
     private static func literal(of value: String, dialect: any SQLDialect, input: ColumnInput?) -> String {
-        guard let input, case .temporal = input.input, let sent = try? input.input.sent(value) else {
+        guard let input, case .temporal = input.input, let sent = try? input.input.sent(value, forComparison: true) else {
             return dialect.stringLiteral(value)
         }
         return dialect.literalWriter(to: input.type)(.text(sent))

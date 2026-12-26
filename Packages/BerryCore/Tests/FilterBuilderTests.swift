@@ -52,13 +52,37 @@ struct FilterBuilderTests {
     }
 
     /// The end of a day is often written with more digits than the column
-    /// keeps. SQL Server read such a text by the language of the login, and
-    /// MySQL in the time zone of the session.
-    @Test func aTimeTheInputRefusesIsNotSent() {
+    /// keeps. MySQL and PostgreSQL compare with all of them.
+    @Test func theEndOfADayIsComparedWithItsDigits() throws {
+        let mysql = MySQLDriver.dialect, postgres = PostgresDriver.dialect
+        let end = "2024-03-04 23:59:59.999"
+        let cases: [(value: String, type: String, driver: DriverID, dialect: any SQLDialect, inUTC: Bool, expected: String)] = [
+            (end, "datetime", .mysql, mysql, false, "`at` <= '2024-03-04T23:59:59.999'"),
+            (end, "timestamp", .mysql, mysql, false, "`at` <= '2024-03-04T23:59:59.999'"),
+            (end, "timestamp", .mysql, mysql, true,
+             "`at` <= CONVERT_TZ(TIMESTAMP'2024-03-04 23:59:59.999', '+00:00', @@SESSION.time_zone)"),
+            (end, "timestamp(0) without time zone", .postgres, postgres, false, "\"at\" <= '2024-03-04T23:59:59.999'"),
+            ("23:59:59.999", "time", .mysql, mysql, false, "`at` <= '23:59:59.999'"),
+        ]
+        for (value, type, driver, dialect, inUTC, expected) in cases {
+            let column = ColumnInput(catalogType: type, driver: driver, isNullable: true)
+            let input = inUTC ? column.shownInUTC : column
+            let typed = condition("at", .lessOrEqual, value)
+            #expect(FilterBuilder.refusal(of: typed, input: input) == nil, "\(type)")
+            #expect(FilterBuilder.render(typed, dialect: dialect, input: input) == expected, "\(type)")
+            // A value that is stored still has to fit.
+            #expect(throws: CellInput.Refusal.tooPrecise(0)) { try column.entered(value) }
+        }
+    }
+
+    /// SQL Server rounds such a text up to the next day, and read others by
+    /// the language of the login.
+    @Test func aTimeTheServerWouldChangeIsNotSent() {
         let cases: [(value: String, type: String, driver: DriverID, refusal: CellInput.Refusal)] = [
             ("2024-03-04 23:59:59", "smalldatetime", .sqlserver, .tooPreciseForMinutes),
             ("2024-03-04 23:59:59.999", "datetime", .sqlserver, .betweenTicks),
-            ("2024-03-04 23:59:59.999", "timestamp", .mysql, .tooPrecise(0)),
+            ("2024-03-04 23:59:59.999", "datetime2(0)", .sqlserver, .tooPrecise(0)),
+            ("2024-03-04 23:59:59.9999999", "timestamp", .mysql, .tooPrecise(6)),
             ("2039-01-01", "timestamp", .mysql, .outOfRange("1970-01-02", "2038-01-18")),
             ("yesterday", "timestamp with time zone", .postgres, .notTemporal(example: "2025-01-31 14:30:00+07:00")),
         ]

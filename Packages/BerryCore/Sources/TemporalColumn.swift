@@ -101,7 +101,13 @@ public struct TemporalColumn: Equatable, Sendable {
 
     /// `text` as it is sent. A time without an offset is one in UTC where the
     /// column has a time zone, which is what the note of the input says.
-    func sent(_ text: String) throws(CellInput.Refusal) -> String {
+    ///
+    /// `forComparison` takes more digits of a second than the column keeps,
+    /// as in `<= 23:59:59.999` for the end of a day. MySQL and PostgreSQL
+    /// compare with all of them, up to the six they know. SQL Server turns the
+    /// text into the type of the column first, which rounds it up to the next
+    /// day.
+    func sent(_ text: String, forComparison: Bool = false) throws(CellInput.Refusal) -> String {
         let unread = CellInput.Refusal.notTemporal(example: example)
         let word = text.lowercased()
         if driver == .postgres, hasDay, ["infinity", "-infinity"].contains(word) || (word == "now" && clock == .moment) { return word }
@@ -110,7 +116,7 @@ public struct TemporalColumn: Equatable, Sendable {
         func number(_ group: Int) -> Int { groups[group].flatMap { Int($0) } ?? 0 }
         guard hasDay == (groups[1] != nil), hasDay || groups[5] != nil else { throw unread }
 
-        let time = try clockText(groups, number, unread)
+        let time = try clockText(groups, number, unread, forComparison: forComparison)
         var zone = try zoneText(groups, number, unread)
         var day = ""
         let isBC = groups[15] != nil
@@ -147,7 +153,7 @@ public struct TemporalColumn: Equatable, Sendable {
     }
 
     private func clockText(
-        _ groups: [String?], _ number: (Int) -> Int, _ unread: CellInput.Refusal
+        _ groups: [String?], _ number: (Int) -> Int, _ unread: CellInput.Refusal, forComparison: Bool
     ) throws(CellInput.Refusal) -> String {
         var hour = number(5)
         let minute = number(6), second = number(7)
@@ -171,7 +177,9 @@ public struct TemporalColumn: Equatable, Sendable {
             guard groups[4] == nil, hour < 24 || isEndOfDay else { throw unread }
         }
         switch precision {
-        case .digits(let digits): if fraction.count > digits { throw .tooPrecise(digits) }
+        case .digits(let digits):
+            let most = forComparison && driver != .sqlserver ? 6 : digits
+            if fraction.count > most { throw .tooPrecise(most) }
         case .ticks:
             if fraction.count > 3 { throw .betweenTicks }
             if fraction.count == 3, !fraction.hasSuffix("3"), !fraction.hasSuffix("7") { throw .betweenTicks }
