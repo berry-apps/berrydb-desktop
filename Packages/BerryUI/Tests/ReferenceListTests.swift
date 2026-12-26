@@ -237,7 +237,8 @@ struct ReferenceListTests {
             }
             let referenced = try #require(try await source.table())
             let recorded = try await HistoryRecorder.statements(of: session, control: "SELECT 1") {
-                #expect(try await source.rows(referenced, "cle", [], ["name"]).rows.count == 1)
+                let page = try await source.rows(referenced, "cle", [], ["name"])
+                #expect(page.rows.count == 1)
             }
             #expect(Set(recorded) == ["SELECT 1"])
             for try await _ in session.connection.execute("ROLLBACK") {}
