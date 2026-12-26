@@ -10,6 +10,8 @@ struct PointGrid {
     let fields: [VectorField]
     let onFindSimilar: (PointID, VectorField) -> Void
     let onCopyVector: (BerryDocument, VectorField) -> Void
+    /// What the tab calls the control that reads the vectors.
+    var loadingControl = L("Load Vectors")
 
     static func title(of field: VectorField) -> String { field.name ?? key }
 

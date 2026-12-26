@@ -229,6 +229,8 @@ struct QdrantPointTests {
         #expect(text(0, 4) == "NULL")
         #expect(text(1, 2) == L("not loaded"))
         #expect(text(2, 4) == "2 × [1, 2] (2)")
+        #expect(coordinator.tableView(table, viewFor: table.tableColumns[2], row: 1)?.toolTip?.contains(L("Load Vectors")) == true)
+        #expect(coordinator.tableView(table, viewFor: table.tableColumns[2], row: 0)?.toolTip == nil)
 
         grid.points = nil
         coordinator.parent = grid

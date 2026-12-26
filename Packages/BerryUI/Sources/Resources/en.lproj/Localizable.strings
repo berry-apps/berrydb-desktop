@@ -1269,6 +1269,7 @@
 "Find Similar" = "Find Similar";
 "Copy Vector" = "Copy Vector";
 "not loaded" = "not loaded";
+"To see the vectors, turn on “%@”." = "To see the vectors, turn on “%@”.";
 "Similar to %@" = "Similar to %@";
 "Load Vectors" = "Load Vectors";
 "Shows the vectors of the points, which can take much longer to read" = "Shows the vectors of the points, which can take much longer to read";

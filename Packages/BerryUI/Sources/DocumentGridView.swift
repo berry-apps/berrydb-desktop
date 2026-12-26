@@ -166,8 +166,10 @@ public struct DocumentGridView: NSViewRepresentable {
                 let text = PointGrid.text(of: vectors[columnIndex - columns.count], in: buffer.items[row])
                 cell.stringValue = text ?? L("not loaded")
                 cell.textColor = text == nil ? .tertiaryLabelColor : .labelColor
+                cell.toolTip = text == nil ? parent?.points.map { L("To see the vectors, turn on “\($0.loadingControl)”.") } : nil
                 return cell
             }
+            cell.toolTip = nil
             let name = columns[columnIndex]
             let value = buffer.items[row][name] ?? .null
             let isPointID = name == "id" && parent?.showsPoints == true

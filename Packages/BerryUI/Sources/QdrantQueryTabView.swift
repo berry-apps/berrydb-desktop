@@ -234,7 +234,8 @@ struct QdrantQueryTabView: View {
         grid.points = PointGrid(
             fields: state.resultFields,
             onFindSimilar: { id, field in onFindSimilar(id, field, collection) },
-            onCopyVector: { document, field in Task { await state.copyVector(field, of: document, on: session) } }
+            onCopyVector: { document, field in Task { await state.copyVector(field, of: document, on: session) } },
+            loadingControl: state.mode == .json ? "with_vector" : L("Load the vectors of the points")
         )
         return grid
     }
