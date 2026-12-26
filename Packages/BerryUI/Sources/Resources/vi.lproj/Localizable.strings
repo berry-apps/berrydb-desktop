@@ -970,6 +970,7 @@
 "Count Again" = "Đếm lại";
 "Stop Counting" = "Dừng đếm";
 "Counts for as long as it takes. In a file that is not in write-ahead mode, a change waits for the count, and can fail when that takes more than three seconds." = "Đếm cho đến khi xong. Với tệp không ở chế độ write-ahead, một thay đổi phải chờ lượt đếm và có thể thất bại nếu chờ quá ba giây.";
+"Counts for as long as it takes. Your own statements wait until it ends or is stopped." = "Đếm cho đến khi xong. Các câu lệnh của bạn phải chờ đến khi việc đếm kết thúc hoặc được dừng.";
 "Counts for as long as it takes" = "Đếm cho đến khi xong";
 "Not counted, because your own statements would have to wait" = "Chưa đếm, vì các câu lệnh của bạn sẽ phải chờ";
 "Not counted, because it takes more than a second" = "Chưa đếm, vì việc đếm mất hơn một giây";

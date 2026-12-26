@@ -245,7 +245,17 @@ extension ObjectReader {
                 return try await connections.count(table, for: session, isAsked: isAsked)
             }
             guard isAsked else { throw Refusal.countsOnlyWhenAsked }
-            return try await readShared(access) { try await $0.tableStats(table) }
+            let session = session
+            return try await readShared(access) { catalog in
+                // The scope has the connection to itself here, so the
+                // interrupt cannot end a statement of the person. A request
+                // to libSQL ends with its task.
+                try await withTaskCancellationHandler {
+                    try await catalog.tableStats(table)
+                } onCancel: {
+                    if session.config.driver == .sqlite { session.connection.cancelCurrentQuery() }
+                }
+            }
         }
 
         /// A transaction can still open after the look for one, so the read

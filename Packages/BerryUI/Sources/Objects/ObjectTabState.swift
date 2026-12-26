@@ -117,6 +117,9 @@ public final class ObjectTabState {
     @ObservationIgnored private var readBesideTransaction: Set<Section> = []
     /// Why the rows were not counted the last time.
     private(set) var uncounted: Uncounted?
+    /// The last count that nobody asked for found only the connection of the
+    /// person's statements.
+    private var hasNoOtherConnection = false
     /// What was just done, or why it could not be.
     var message: String? { said.text }
     private let said = PassingMessage()
@@ -208,6 +211,15 @@ public final class ObjectTabState {
 
     /// The rows are being counted, which can be stopped.
     var isCounting: Bool { stats.isReading && ObjectText.countsRows(driver) }
+
+    /// The rows are counted on the connection of the person's statements,
+    /// which then wait for the count.
+    var countHoldsUpStatements: Bool { hasNoOtherConnection || countsInTransaction }
+
+    /// The count then belongs to what is shown, or is about to be.
+    private var countsInTransaction: Bool {
+        isTransactionOpen() && (waits[.overview] != nil || hasNoOtherConnection || includingOpenChanges.contains(.overview))
+    }
 
     /// Why the shown section is not read while a transaction is open.
     var waiting: Waiting? { waits[section] }
@@ -319,9 +331,7 @@ public final class ObjectTabState {
 
     /// Counts the rows, for as long as it takes.
     func countRows() {
-        // Then there is no other connection, and the button said so.
-        let isShared = isTransactionOpen() && uncounted == .onlyWhenAsked
-        readNumbers(isShared ? .inTransaction : accessWhenAsked, isAsked: true)
+        readNumbers(countsInTransaction ? .inTransaction : .apart, isAsked: true)
     }
 
     func stopCounting() {
@@ -412,7 +422,9 @@ public final class ObjectTabState {
             let found = await Self.outcome { try await reader.stats(ref, access, isAsked) }
             guard !Task.isCancelled else { return }
             switch found {
-            case .success(let numbers): self.stats.finish(numbers, at: self.now())
+            case .success(let numbers):
+                self.stats.finish(numbers, at: self.now())
+                if !isAsked { self.hasNoOtherConnection = false }
             case .failure(let failure):
                 self.stats.fail(failure)
                 self.noteUnseen(.overview, access)
@@ -423,6 +435,7 @@ public final class ObjectTabState {
             case .refused(let refusal):
                 self.stats.stop()
                 self.uncounted = refusal == .countTookTooLong ? .tookTooLong : .onlyWhenAsked
+                if access == .apart { self.hasNoOtherConnection = refusal == .countsOnlyWhenAsked }
             }
         }
     }

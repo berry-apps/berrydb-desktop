@@ -50,6 +50,7 @@ struct ObjectOverviewView: View {
 
     private func header(_ widths: ObjectListWidths) -> some View {
         let facts = facts, place = ObjectText.place(of: object, in: state.database)
+        let countHelp = ObjectText.countHelp(on: state.driver, holdsUpStatements: state.countHoldsUpStatements)
         return VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
             VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
                 Text(verbatim: object.name)
@@ -72,7 +73,7 @@ struct ObjectOverviewView: View {
                 alignment: .leading, spacing: BerryTheme.Space.md
             ) {
                 ForEach(facts) { fact in
-                    ObjectFactView(fact: fact, countHelp: ObjectText.countHelp(on: state.driver), isUsable: isUsable) { action in
+                    ObjectFactView(fact: fact, countHelp: countHelp, isUsable: isUsable) { action in
                         switch action {
                         case .count: state.countRows()
                         case .stopCounting: state.stopCounting()

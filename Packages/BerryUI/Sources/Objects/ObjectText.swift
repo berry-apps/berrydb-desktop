@@ -70,8 +70,11 @@ enum ObjectText {
     /// SQLite and libSQL keep no estimate, so BerryDB counts there.
     static func countsRows(_ driver: DriverID) -> Bool { driver == .sqlite || driver == .libsql }
 
-    static func countHelp(on driver: DriverID) -> String {
-        driver == .sqlite
+    /// - Parameter holdsUpStatements: whether the rows are counted on the
+    ///   connection of the person's statements.
+    static func countHelp(on driver: DriverID, holdsUpStatements: Bool = false) -> String {
+        if holdsUpStatements { return L("Counts for as long as it takes. Your own statements wait until it ends or is stopped.") }
+        return driver == .sqlite
             ? L("Counts for as long as it takes. In a file that is not in write-ahead mode, a change waits for the count, and can fail when that takes more than three seconds.")
             : L("Counts for as long as it takes")
     }

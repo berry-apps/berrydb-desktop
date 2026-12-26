@@ -97,14 +97,15 @@ struct WorkspaceObjectTabTests {
     }
 
     /// Billions of rows, made by the statement itself: a count of them does
-    /// not end during the test. The person's statements and the rest of the
+    /// not end during a test.
+    private static let endless =
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000000000000) SELECT i FROM n"
+
+    /// The person's statements and the rest of the
     /// tab must have their answers meanwhile.
     @Test func aLongCountHoldsUpNothing() async throws {
         try await withSideConnections { vm, fixture in
-            let endless = """
-                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000000000000) SELECT i FROM n
-                """
-            try await fixture.behindTheGrid("CREATE VIEW endless AS " + endless)
+            try await fixture.behindTheGrid("CREATE VIEW endless AS " + Self.endless)
             let session = try #require(vm.session)
             let connections = vm.objectConnections
             let count = Task { try await connections.count(TableRef(name: "endless"), for: session, isAsked: true) }
@@ -126,6 +127,43 @@ struct WorkspaceObjectTabTests {
             count.cancel()
             await #expect(throws: (any Error).self) { _ = try await count.value }
             try await within { for try await _ in session.connection.execute("VACUUM") {} }
+        }
+    }
+
+    /// While the tab waits for a transaction, a count that somebody asks for
+    /// runs on the connection of that one. Stopped, it must let go of it.
+    @Test func aCountInATransactionCanBeStopped() async throws {
+        try await withSideConnections { vm, fixture in
+            vm.showObject(try listed("customers", in: vm), at: .overview)
+            let state = try shown(vm)
+            await state.waitUntilRead()
+
+            vm.transaction.autoCommit = false
+            #expect(await vm.transaction.beginIfNeeded(session: fixture.session))
+            for sql in ["DROP TABLE customers", "CREATE VIEW customers AS " + Self.endless] { try await run(sql, in: fixture) }
+            state.schemaWasListed(.listed)
+            #expect(state.waiting == .changed)
+            #expect(state.countHoldsUpStatements)
+
+            let session = fixture.session, controller = vm.transaction
+            // Whatever goes wrong, the connection can be closed.
+            defer { session.connection.cancelCurrentQuery() }
+            state.countRows()
+            // The connection answers nothing while it scans.
+            let deadline = ContinuousClock.now + hangLimit
+            var isScanning = false
+            while !isScanning, ContinuousClock.now < deadline {
+                let answer = try? await within(.milliseconds(200)) { await session.connection.ping() }
+                isScanning = answer == nil
+            }
+            #expect(isScanning)
+            #expect(state.isCounting)
+            state.stopCounting()
+            #expect(state.uncounted == .stopped)
+
+            // Would wait for the end of the scan.
+            let isCommitted = try await within { await controller.commit(session: session) }
+            #expect(isCommitted)
         }
     }
 
@@ -159,9 +197,7 @@ struct WorkspaceObjectTabTests {
                 reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
                 counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: .milliseconds(1)
             )
-            try await fixture.behindTheGrid(
-                "CREATE VIEW endless AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000000000000) SELECT i FROM n"
-            )
+            try await fixture.behindTheGrid("CREATE VIEW endless AS " + Self.endless)
             let session = fixture.session
             await #expect(throws: ObjectReader.Refusal.countTookTooLong) {
                 _ = try await within { try await connections.count(TableRef(name: "endless"), for: session, isAsked: false) }

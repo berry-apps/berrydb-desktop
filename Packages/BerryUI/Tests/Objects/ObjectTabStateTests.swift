@@ -395,6 +395,33 @@ struct ObjectTabStateTests {
         #expect(state.hasContent)
     }
 
+    /// The help says so before the click, and the count then belongs to what
+    /// is shown.
+    @Test func aCountThatHoldsUpStatementsSaysSo() async {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(!state.countHoldsUpStatements)
+
+        server.change { $0.isTransactionOpen = true }
+        #expect(!state.countHoldsUpStatements)
+        state.schemaWasListed(.listed)
+        #expect(state.countHoldsUpStatements)
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.waiting == nil)
+        #expect(state.countHoldsUpStatements)
+        let asked = server.askedInTransaction.count
+        state.countRows()
+        await state.waitUntilRead()
+        #expect(server.askedInTransaction.count == asked + 1)
+
+        server.change { $0.isTransactionOpen = false }
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(!state.countHoldsUpStatements)
+    }
+
     /// A change of the structure reads the columns again and leaves the count
     /// of the rows alone.
     @Test func aChangeOfTheStructureDoesNotCountAgain() async throws {
