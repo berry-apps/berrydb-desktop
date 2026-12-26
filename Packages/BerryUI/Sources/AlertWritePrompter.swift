@@ -234,6 +234,7 @@ public struct AlertWritePrompter: WritePrompter {
         case .accountDrop: String(localized: "account drop", bundle: berryModuleBundle)
         case .sessionControl: String(localized: "session termination", bundle: berryModuleBundle)
         case .serverSideEffect: String(localized: "server-side effect", bundle: berryModuleBundle)
+        case .serverWide(.swapDatabases): String(localized: "databases swapped", bundle: berryModuleBundle)
         case .procedural: String(localized: "procedure or block", bundle: berryModuleBundle)
         case .unknown: String(localized: "unrecognized statement", bundle: berryModuleBundle)
         }
@@ -269,6 +270,8 @@ public struct AlertWritePrompter: WritePrompter {
             String(localized: "This removes every key of the database.", bundle: berryModuleBundle)
         case .emptyServer:
             String(localized: "This removes or replaces every key of ALL databases of the server, whichever one is chosen.", bundle: berryModuleBundle)
+        case .swapDatabases:
+            String(localized: "This swaps two whole databases for every client of the server.", bundle: berryModuleBundle)
         case .clearRecords:
             String(localized: "This clears a record that the server keeps, for everyone who looks at it.", bundle: berryModuleBundle)
         case .unrecognizedOnProduction:

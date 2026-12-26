@@ -192,6 +192,8 @@ public enum ProtectionGate {
                 return strict(.terminateSession, elsewhere: .terminateSession)
             case .accountDrop:
                 return typed(.dropAccount)
+            case .serverWide(.swapDatabases):
+                return confirm(.swapDatabases)
             case .dataWrite(.update, hasTopLevelWhere: false):
                 return confirm(.updateWithoutWhere)
             case .dataWrite(.delete, hasTopLevelWhere: false):
@@ -218,6 +220,8 @@ public enum ProtectionGate {
                 ask = confirm(.dropColumn)
             case .sessionControl:
                 ask = confirm(.terminateSession)
+            case .serverWide(.swapDatabases):
+                ask = confirm(.swapDatabases)
             case .accountDrop:
                 // Typed on every connection, like dropping a MongoDB user,
                 // and not lowered by the soft deletion switch.
@@ -254,7 +258,7 @@ public enum ProtectionGate {
         switch reason {
         case .emptyServer: 8
         case .emptyDatabase: 7
-        case .updateWithoutWhere, .deleteWithoutWhere: 6
+        case .updateWithoutWhere, .deleteWithoutWhere, .swapDatabases: 6
         case .terminateSession: 5
         case .unrecognizedOnProduction, .unrecognized: 4
         case .writeOnProduction, .write: 3

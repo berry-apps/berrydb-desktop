@@ -20,6 +20,7 @@ public struct KeyValueCommandInfo: Sendable {
         case emptyDatabase = "F"
         /// Removes or replaces the keys of all databases, whichever is chosen.
         case emptyServer = "W"
+        case swapDatabases = "V"
         case clearRecords = "C"
         case server = "S"
         case endSession = "E"
@@ -258,7 +259,7 @@ public struct KeyValueCommandInfo: Sendable {
     U SORT | key [BY pattern] [LIMIT offset count] [GET pattern …] [ASC | DESC] [ALPHA] [STORE destination]
     R SORT_RO | key [BY pattern] [LIMIT offset count] [GET pattern …] [ASC | DESC] [ALPHA]
     U MIGRATE | host port key | "" database timeout [COPY] [REPLACE] [AUTH password | AUTH2 user password] [KEYS key …]
-    U SWAPDB | database1 database2
+    V SWAPDB | database1 database2
     F FLUSHDB | [ASYNC | SYNC]
     W FLUSHALL | [ASYNC | SYNC]
     J EVAL | script count [key …] [argument …]

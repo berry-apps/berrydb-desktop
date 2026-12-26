@@ -24,6 +24,12 @@ public enum WriteEffect: Hashable, Sendable {
         case records
     }
 
+    /// What reaches everyone who uses the server.
+    public enum ServerWideKind: Hashable, Sendable {
+        /// Two databases change places. A second time undoes it.
+        case swapDatabases
+    }
+
     /// Returns rows and changes nothing.
     case read
     /// Refreshes the planner's statistics, such as `ANALYZE TABLE`; changes
@@ -51,6 +57,8 @@ public enum WriteEffect: Hashable, Sendable {
     /// maintenance, takes explicit locks, changes server settings, or calls
     /// a function with side effects.
     case serverSideEffect
+    /// Changes what every client of the server finds there.
+    case serverWide(ServerWideKind)
     /// Runs code the classifier cannot read: a procedure call or a block.
     case procedural
     case transactionControl

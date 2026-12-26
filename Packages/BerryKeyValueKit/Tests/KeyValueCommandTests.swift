@@ -69,6 +69,7 @@ struct KeyValueCommandTests {
         ("REPLICAOF host 1", .schemaDrop(.server)),
         ("CLUSTER RESET", .schemaDrop(.server)),
         ("REPLICAOF no one", .serverSideEffect),
+        ("SWAPDB 0 1", .serverWide(.swapDatabases)),
         ("SLOWLOG RESET", .schemaDrop(.records)),
         ("ACL LOG", .read),
         ("ACL LOG RESET", .schemaDrop(.records)),

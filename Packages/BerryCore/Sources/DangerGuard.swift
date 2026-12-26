@@ -35,6 +35,8 @@ public enum DangerReason: Equatable, Sendable {
     case emptyDatabase
     /// Removes or replaces every key of all databases of a server.
     case emptyServer
+    /// Puts two databases in each other's place for every client.
+    case swapDatabases
     /// Clears what the server recorded, such as its slow commands.
     case clearRecords
     /// A statement on production that could not be proven to be a read.

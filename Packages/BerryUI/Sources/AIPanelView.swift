@@ -1603,6 +1603,7 @@ struct AIPanelView: View {
         case .dropAccount: L("Drops a database account")
         case .emptyDatabase: L("Removes every key of a database")
         case .emptyServer: L("Removes every key of all databases")
+        case .swapDatabases: L("Swaps two whole databases")
         case .clearRecords: L("Clears a record of the server")
         case .unrecognizedOnProduction: L("Not recognized as a read on a production database")
         case .externalToolOnProduction(let tool, _): L("Runs \(tool) on a production database")

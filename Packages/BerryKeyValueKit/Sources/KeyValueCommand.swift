@@ -47,6 +47,7 @@ public struct KeyValueCommand: Sendable, Equatable {
         case .dropKeys, .dropKey, .dropCode: return .schemaDrop(.drop)
         case .emptyDatabase: return .schemaDrop(.database)
         case .emptyServer: return .schemaDrop(.server)
+        case .swapDatabases: return .serverWide(.swapDatabases)
         case .clearRecords: return .schemaDrop(.records)
         case .server: return .serverSideEffect
         case .endSession: return .sessionControl

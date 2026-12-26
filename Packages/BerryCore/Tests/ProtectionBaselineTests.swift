@@ -68,6 +68,7 @@ struct ProtectionBaselineTests {
         Row(.accountDrop, (.dropAccount, true), (.dropAccount, true), (.dropAccount, true)),
         Row(.sessionControl, (.terminateSession, true), (.terminateSession, false), (.terminateSession, false)),
         Row(.serverSideEffect, write, nil, nil),
+        Row(.serverWide(.swapDatabases), (.swapDatabases, false), (.swapDatabases, false), (.swapDatabases, false)),
         Row(.procedural, write, nil, nil),
         Row(.unknown, (.unrecognizedOnProduction, false), nil, nil),
     ]

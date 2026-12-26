@@ -175,6 +175,17 @@ struct KeyConsoleTests {
         #expect(server.sent == ["FLUSHDB"])
     }
 
+    /// Off production too, where a write to one key asks nothing.
+    @Test func swappingTwoDatabasesAsks() async {
+        let declined = GateTestPrompter(.decline)
+        let console = makeConsole(declined)
+        await run("SET k v", in: console)
+        await run("SWAPDB 0 1", in: console)
+        #expect(declined.levels == [.confirm(.swapDatabases)])
+        #expect(declined.prompts.first?.operations.map(\.display) == ["SWAPDB 0 1"])
+        #expect(server.sent == ["SET k v"])
+    }
+
     @Test func thePromptShowsNoPassword() async {
         let prompter = GateTestPrompter(.approve)
         let console = makeConsole(isProduction: true, prompter)
