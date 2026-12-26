@@ -161,6 +161,22 @@ struct SchemaEditsTests {
         #expect(!edits.hasEdits)
     }
 
+    /// What was confirmed was another state of the table.
+    @Test func aLaterReadingHasToBeConfirmedAgain() {
+        let edits = emptyPlan()
+        let (gone, kept) = (edits.take(table("gone")), edits.take(table("kept")))
+        edits.change { $0 = $0.removing(table: gone.id, of: $1) }
+        edits.change { $0 = $0.removing(column: kept.original.columns[1].id, of: kept.id, from: $1) }
+        edits.acknowledge(gone.id, true)
+        kept.acknowledgedDrops = ["name"]
+        #expect(edits.allowsReview(of: edits.tables))
+        edits.rebase(gone, onto: table("gone", ["id", "name", "theirs"]))
+        #expect(edits.acknowledged.isEmpty && edits.dropped == [gone.id])
+        edits.acknowledge(gone.id, true)
+        edits.rebase(kept, onto: table("kept", ["id", "name", "theirs"]))
+        #expect(kept.acknowledgedDrops.isEmpty && !edits.allowsReview(of: edits.tables))
+    }
+
     /// The server's version of the table counts, and undo brings the plan back.
     @Test func aPlanThatIsGivenUpLeavesTheLaterReading() {
         let edits = emptyPlan()

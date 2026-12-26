@@ -2,6 +2,20 @@ import BerryCore
 import BerryDiagram
 import BerryDriverKit
 
+/// Where a connection goes, for telling that its settings were changed.
+struct PlannedServer: Equatable {
+    let driver: DriverID
+    let file: String?
+    let host: String?
+    let port: Int?
+    let tunnel: String?
+
+    init(_ config: ConnectionConfig) {
+        (driver, file, host, port) = (config.driver, config.filePath, config.host, config.port)
+        tunnel = config.ssh?.host
+    }
+}
+
 struct PlannedSchemaKey: Hashable {
     /// Nil for a connection that is not saved.
     let profile: UUID?
@@ -26,7 +40,7 @@ extension WorkspaceViewModel {
         let database = databaseKey(database)
         let key = PlannedSchemaKey(profile: activeProfileID, database: database)
         if let known = plannedSchemas[key] { return known }
-        let edits = SchemaEdits(database: database, driver: session?.config.driver ?? .sqlite)
+        let edits = SchemaEdits(database: database, driver: session?.config.driver ?? .sqlite, server: session.map { PlannedServer($0.config) })
         if session != nil { plannedSchemas[key] = edits }
         return edits
     }
@@ -117,14 +131,33 @@ extension WorkspaceViewModel {
     /// After a connection was lost and is open again: the changes that are
     /// still planned need a diagram that lists them.
     func reopenPlannedDiagrams() {
-        for (key, edits) in plannedSchemas where key.profile != nil && key.profile == activeProfileID && edits.hasEdits {
-            for diagram in edits.diagrams {
+        for (key, known) in plannedSchemas where key.profile != nil && key.profile == activeProfileID && known.hasEdits {
+            followServer(known, for: key)
+            for diagram in known.diagrams {
                 if case .saved(let id, _, _, _) = diagram.subject { openSavedDiagram(id) } else { openDiagram(diagram.subject) }
                 if case .diagram(let state)? = tab(for: WorkspaceTab.diagramID(of: diagram.subject)) { state.madeTables = diagram.made }
             }
-            edits.diagrams = []
+            known.diagrams = []
         }
     }
+
+    /// The settings of a connection can be changed while it is closed. The
+    /// plan goes on for another server with nothing confirmed, and is given up
+    /// for another kind of database, which has other types and statements.
+    private func followServer(_ edits: SchemaEdits, for key: PlannedSchemaKey) {
+        guard let session else { return }
+        let server = PlannedServer(session.config)
+        guard edits.server != server else { return }
+        guard edits.driver == session.config.driver else {
+            let empty = SchemaEdits(database: key.database, driver: session.config.driver, server: server)
+            empty.failure = L("The connection is to another kind of database now, so the changes that were planned on this diagram were given up.")
+            plannedSchemas[key] = empty
+            return
+        }
+    }
+        edits.server = server
+        edits.clearTicks()
+        edits.failure = L("The connection is to another server or file than the one these changes were planned for. Check them before the review.")
 
     func forgetPlannedSchemas(of profile: UUID?) {
         plannedSchemas = plannedSchemas.filter { $0.key.profile != profile }
@@ -143,18 +176,30 @@ extension WorkspaceViewModel {
             // They stay for the connection they are of, which was lost.
             case .connecting where session == nil: return nil
             case .closingTabs: count = countLost(key, edits, closing: ids)
-            case .closingWindow where !detachedTabIDs.isEmpty: count = countLost(key, edits, closing: ids)
+            // Its diagrams went with the main window, and that asked.
+            case _ where isClosed: count = countLost(key, edits, closing: ids)
+            // The connection stays open for the tabs in their own windows.
+            case .closingWindow where !detachedTabIDs.isEmpty && key.profile == activeProfileID:
+                count = countLost(key, edits, closing: ids)
             default: count = edits.heldEditCount(besides: [])
             }
-            return count == 0 ? nil : .plannedChanges(count: count, in: key.database ?? session?.displayName ?? "")
+            return count == 0 ? nil : .plannedChanges(count: count, in: place(of: key))
         }
     }
 
+    /// What a person knows the database of a plan by. That of a connection
+    /// that is not open has the connection's name.
+    private func place(of key: PlannedSchemaKey) -> String {
+        let connection = profiles.first { $0.id == key.profile }?.name
+        guard key.profile == activeProfileID else { return connection ?? key.database ?? "" }
+        return key.database ?? session?.displayName ?? connection ?? ""
+    }
+
+        let open = diagrams(of: key.database).map { WorkspaceTab.diagram($0).id }
     /// Closing tabs loses the plan of a database with its last diagram, except
     /// for the tables whose designers stay open.
     private func countLost(_ key: PlannedSchemaKey, _ edits: SchemaEdits, closing ids: Set<String>) -> Int {
         guard key.profile == activeProfileID else { return 0 }
-        let open = diagrams(of: key.database).map { WorkspaceTab.diagram($0).id }
         guard !open.isEmpty, open.allSatisfy(ids.contains) else { return 0 }
         let staying = tabs.compactMap { tab -> TableDesignDraft? in
             if case .alterTable(let draft) = tab, !ids.contains(tab.id) { draft } else { nil }

@@ -384,6 +384,45 @@ struct DiagramSchemaTests {
         }
     }
 
+    /// By the name of its connection, which is not open any more.
+    @Test func thePlanOfAClosedConnectionIsNamedAfterIt() async throws {
+        try await withShop { shop in
+            try await planColumn("note", in: shop)
+            shop.workspace.disconnect()
+            #expect(shop.workspace.unsavedWork(before: .quitting).items == [.plannedChanges(count: 1, in: "Shop")])
+        }
+    }
+
+    /// The question before the main window closed was about the plan too.
+    @Test func quittingDoesNotAskAgainAfterTheMainWindowClosed() async throws {
+        try await withShop { shop in
+            try await planColumn("note", in: shop)
+            shop.workspace.openTool(.history)
+            shop.workspace.detachTab(try #require(shop.workspace.activeTabID))
+            #expect(shop.workspace.unsavedWork(before: .closingWindow).items.contains(.plannedChanges(count: 1, in: "Shop")))
+            shop.workspace.closeWorkspace()
+            #expect(shop.workspace.unsavedWork(before: .quitting).items.isEmpty)
+        }
+    }
+
+    /// The same tables in another file are not the ones that were confirmed.
+    @Test func aConnectionToAnotherFileHasNothingConfirmed() async throws {
+        try await withShop { shop in
+            await shop.perform(.removeTable(Self.notes))
+            let edits = shop.edits
+            edits.acknowledge(try #require(edits.tables.first?.id), true)
+            var profile = try #require(shop.workspace.profiles.first { $0.name == "Shop" })
+            let file = try #require(profile.filePath)
+            shop.workspace.disconnect()
+            try FileManager.default.copyItem(atPath: file, toPath: file + ".copy")
+            profile.filePath = file + ".copy"
+            shop.workspace.save(profile: profile, secrets: ConnectionSecrets())
+            await shop.workspace.connect(profile: profile)
+            #expect(edits.tables.map(\.isRemoved) == [true])
+            #expect(edits.acknowledged.isEmpty && edits.failure?.contains("another server or file") == true)
+        }
+    }
+
     /// The changes are still there on the same diagram.
     @Test func thePlanOutlivesALostConnection() async throws {
         try await withShop { shop in

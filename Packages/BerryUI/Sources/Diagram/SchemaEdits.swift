@@ -14,6 +14,8 @@ final class SchemaEdits {
 
     let database: String?
     let driver: DriverID
+    /// Where the connection went when the first change was planned.
+    var server: PlannedServer?
     /// Every table that a designer or a diagram of the database took up, also
     /// one that nothing is planned for yet.
     private(set) var drafts: [TableDesignDraft] = []
@@ -59,7 +61,7 @@ final class SchemaEdits {
         let stamp: Int
     }
 
-    init(database: String?, driver: DriverID) {
+    init(database: String?, driver: DriverID, server: PlannedServer? = nil) {
         self.database = database
         self.driver = driver
     }
@@ -68,6 +70,7 @@ final class SchemaEdits {
 
     var original: SchemaDesign { SchemaDesign(tables: drafts.filter { !$0.createsTable }.map(\.original)) }
 
+        self.server = server
     /// Without the rows of a designer that were added and left empty.
     var edited: SchemaDesign { SchemaDesign(tables: drafts.map(\.planned), dropped: dropped) }
 
