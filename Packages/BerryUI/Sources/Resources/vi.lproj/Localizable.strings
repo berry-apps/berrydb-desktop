@@ -1822,6 +1822,13 @@
 "More items left out" = "Còn mục chưa hiển thị";
 "Only the first items are shown. Search for others in a new query tab." = "Chỉ hiển thị các mục đầu tiên. Hãy tìm các mục khác trong một tab truy vấn mới.";
 "Not every item that matches is shown. Add \"size\" to the search to see more." = "Không phải mục khớp nào cũng được hiển thị. Hãy thêm \"size\" vào lệnh tìm kiếm để xem thêm.";
+"\"query\" has to be a JSON object. Nothing was sent." = "\"query\" phải là một đối tượng JSON. Chưa gửi gì đi.";
+"A scroll reads the documents in the order they are stored and does not take %@. Remove \"op\": \"scroll\" to search with it. Nothing was sent." = "Lệnh scroll đọc tài liệu theo thứ tự lưu trữ và không nhận %@. Xoá \"op\": \"scroll\" để tìm kiếm với phần này. Chưa gửi gì đi.";
+"BerryDB does not support this part of a search: %@. Remove it to run the search. Nothing was sent." = "BerryDB không hỗ trợ phần này của lệnh tìm kiếm: %@. Xoá phần này để chạy tìm kiếm. Chưa gửi gì đi.";
+"Write \"sort\" as a list, such as [{\"a\": \"asc\"}, {\"b\": \"desc\"}], so that the order of its fields is kept. Nothing was sent." = "Viết \"sort\" dưới dạng danh sách, ví dụ [{\"a\": \"asc\"}, {\"b\": \"desc\"}], để giữ thứ tự các trường. Chưa gửi gì đi.";
+"Documents" = "Tài liệu";
+"Aggregations" = "Kết quả tổng hợp";
+"Copy Aggregations" = "Sao chép kết quả tổng hợp";
 "Not every item that matches is shown. Narrow the query to see the others." = "Không phải mục khớp nào cũng được hiển thị. Hãy thu hẹp truy vấn để xem các mục còn lại.";
 
 /* Third-party licenses */

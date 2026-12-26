@@ -87,7 +87,17 @@ struct ElasticsearchHTTPClient: Sendable {
         return req
     }
 
+    private struct Answer {
+        let json: [String: Any]
+        let data: Data
+        let response: HTTPURLResponse
+    }
+
     private func send(_ request: URLRequest, _ effect: HTTPRequestEffect) async throws -> [String: Any] {
+        try await answer(to: request, effect).json
+    }
+
+    private func answer(to request: URLRequest, _ effect: HTTPRequestEffect) async throws -> Answer {
         let data: Data
         let response: URLResponse
         do {
@@ -108,7 +118,7 @@ struct ElasticsearchHTTPClient: Sendable {
         guard let json else {
             throw DataSourceError.queryFailed("Elasticsearch returned a non-JSON response (HTTP \(http.statusCode))")
         }
-        return json
+        return Answer(json: json, data: data, response: http)
     }
 
     private static func errorMessage(status: Int, json: [String: Any]?) -> String {
@@ -181,22 +191,35 @@ struct ElasticsearchHTTPClient: Sendable {
         /// More documents match after these.
         let hasMore: Bool
         let missing: MissingResults?
+        /// See `DataSourceStats.aggregations`.
+        let aggregations: String?
 
         var startIndex: Int { hits.startIndex }
         var endIndex: Int { hits.endIndex }
         subscript(position: Int) -> [String: Any] { hits[position] }
     }
 
-    func search(index: String, query: BerryDocument, from: Int, size: Int) async throws -> ElasticsearchSearchResults {
-        let body: [String: Any] = ["query": ElasticsearchWire.queryDSLBody(query), "from": from, "size": size]
+    /// `parts` holds the keys of the body other than `query`, `from` and
+    /// `size`.
+    func search(
+        index: String, query: BerryDocument, from: Int, size: Int, parts: BerryDocument = .null
+    ) async throws -> ElasticsearchSearchResults {
+        var body = parts.jsonObject as? [String: Any] ?? [:]
+        body["query"] = ElasticsearchWire.queryDSLBody(query)
+        body["from"] = from
+        body["size"] = size
         let req = try request(method: "POST", path: "\(index)/_search", jsonBody: body)
-        let json = try await send(req, .reads)
+        let reply = try await answer(to: req, .reads)
+        let json = reply.json
         let hitsWrapper = json["hits"] as? [String: Any]
         let hits = (hitsWrapper?["hits"] as? [[String: Any]]) ?? []
+        // `search_after` and `collapse` leave out documents that the count has.
+        let isFull = !hits.isEmpty && hits.count >= size
         return ElasticsearchSearchResults(
             hits: hits,
-            hasMore: !hits.isEmpty && ElasticsearchWire.matchesMore(than: from + hits.count, inSearchJSON: json) == true,
-            missing: ElasticsearchWire.missingResults(fromSearchJSON: json)
+            hasMore: isFull && ElasticsearchWire.matchesMore(than: from + hits.count, inSearchJSON: json) == true,
+            missing: ElasticsearchWire.missingResults(fromSearchJSON: json),
+            aggregations: json["aggregations"] == nil ? nil : ElasticsearchWire.text(of: "aggregations", in: reply.data)
         )
     }
 

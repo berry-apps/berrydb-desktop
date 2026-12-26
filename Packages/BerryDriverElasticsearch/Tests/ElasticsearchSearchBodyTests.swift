@@ -1,0 +1,88 @@
+import BerryDataSourceKit
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryDriverElasticsearch
+
+@Suite("Elasticsearch searches with aggregations, sort and highlighting")
+struct ElasticsearchSearchBodyTests {
+    /// What the driver sent and gave back for `query`, which the server
+    /// answers with `json`.
+    private func run(
+        _ query: DataSourceQuery, answering json: String
+    ) async throws -> (documents: [BerryDocument], stats: DataSourceStats, body: [String: Any]) {
+        let server = try LoopbackHTTPStub { _ in .answer(json) }
+        defer { server.stop() }
+        let connection = try ElasticsearchConnection(config: ConnectionConfig(
+            driver: .elasticsearch, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
+        ))
+        let (documents, stats) = try await within {
+            var documents: [BerryDocument] = []
+            var stats: DataSourceStats?
+            for try await event in connection.query(query) {
+                switch event {
+                case .items(let batch): documents += batch
+                case .complete(let complete): stats = complete
+                }
+            }
+            return (documents, stats)
+        }
+        let request = try #require(server.requests.last)
+        let body = try #require(try JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+        return (documents, try #require(stats), body)
+    }
+
+    @Test func thePartsOfTheBodyAreSentAsTheyAre() async throws {
+        let parts = BerryDocument(jsonObject: [
+            "sort": [["at": "desc"], ["n": "asc"]], "aggs": ["levels": ["terms": ["field": "level"]]], "min_score": 0.5,
+        ] as [String: Any])
+        let query = DataSourceQuery.esSearch(index: "logs", query: .null, from: 5, size: 0, parts: parts)
+        let body = try await run(query, answering: #"{"hits":{"hits":[]}}"#).body
+        #expect(Set(body.keys) == ["query", "from", "size", "sort", "aggs", "min_score"])
+        #expect(body["size"] as? Int == 0)
+        #expect(body["from"] as? Int == 5)
+        #expect(body["min_score"] as? Double == 0.5)
+        let sort = try #require(body["sort"] as? [[String: String]])
+        #expect(sort == [["at": "desc"], ["n": "asc"]])
+    }
+
+    /// The text of the server, so that no number loses a digit and the
+    /// buckets keep the order of their keys.
+    @Test func aggregationsComeAsTheServerWroteThem() async throws {
+        let aggregations = #"{"levels":{"sum_other_doc_count":0,"buckets":[{"key":"a}\"]","doc_count":18446744073709551615,"avg":0.1}]}}"#
+        let answer = #"{"took":1,"timed_out":false,"hits":{"total":{"value":3,"relation":"eq"},"hits":[]},"aggregations":\#(aggregations)}"#
+        let query = DataSourceQuery.esSearch(index: "logs", query: .null, from: 0, size: 0)
+        let (documents, stats, _) = try await run(query, answering: answer)
+        #expect(documents.isEmpty)
+        #expect(stats.aggregations == aggregations)
+        #expect(!stats.isCutShort)
+    }
+
+    @Test func aSearchWithoutAggregationsHasNone() async throws {
+        let query = DataSourceQuery.esSearch(index: "logs", query: .null, from: 0, size: 10)
+        #expect(try await run(query, answering: #"{"hits":{"hits":[]}}"#).stats.aggregations == nil)
+    }
+
+    @Test func aHitShowsWhatTheSearchAskedFor() async throws {
+        let hit = #"{"_id":"1","_score":null,"_source":{"m":"disk full"},"highlight":{"m":["<em>disk</em> full"]},"sort":[7]}"#
+        let query = DataSourceQuery.esSearch(index: "logs", query: .null, from: 0, size: 10)
+        let documents = try await run(query, answering: #"{"hits":{"hits":[\#(hit)]}}"#).documents
+        let document = try #require(documents.first)
+        #expect(document["highlight"]?["m"] == .array([.string("<em>disk</em> full")]))
+        #expect(document["sort"] == .array([.int(7)]))
+        #expect(document["_source"]?["m"] == .string("disk full"))
+    }
+
+    @Test(arguments: [
+        (#"{"a":{"b":1},"b":[2, 3] }"#, "[2, 3] "),
+        (#"{"a":"b","b":"x,}"}"#, #""x,}""#),
+        ("{\"b\" : null,\"a\":1}", "null"),
+        (#"{"a":{"b":1}}"#, nil),
+        (#"{"a":"\"b\":1"}"#, nil),
+    ] as [(String, String?)])
+    func theTextOfAnOutermostKey(json: String, text: String?) {
+        #expect(ElasticsearchWire.text(of: "b", in: Data(json.utf8)) == text)
+    }
+}

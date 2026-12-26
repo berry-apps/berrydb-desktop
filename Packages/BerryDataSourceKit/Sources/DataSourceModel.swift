@@ -29,8 +29,9 @@ public enum DataSourceQuery: Sendable {
  /// `.qdrantSearch`'s bounded top-K. `query`
     /// `.null` (or an empty object) means "match everything", same
     /// empty-means-match-all convention as `.mongoFind`'s `filter`. A nil
-    /// `size` is the driver's own.
-    case esSearch(index: String, query: BerryDocument, from: Int, size: Int?)
+    /// `size` is the driver's own. `parts` holds the other keys of the search
+    /// body, such as `sort` and `aggs`, which are sent as they are.
+    case esSearch(index: String, query: BerryDocument, from: Int, size: Int?, parts: BerryDocument = .null)
     /// Point-in-Time + `search_after` deep pagination — the ES analogue of
  /// `.qdrantScroll`'s offset-token paging: one
     /// page per call, `pageToken` opaquely carries the open PIT id plus the
@@ -57,17 +58,22 @@ public struct DataSourceStats: Sendable {
     public let isCutShort: Bool
     /// Why the server left out documents that belong to the answer.
     public let missing: MissingResults?
+    /// What a search computed over the documents, as the JSON the server
+    /// sent: a parsed document has neither the order of the keys nor every
+    /// digit of a number.
+    public let aggregations: String?
 
     /// Without `isCutShort`, a next page says that there is more.
     public init(
         itemsReturned: Int, duration: Duration, nextPageToken: String? = nil, isCutShort: Bool? = nil,
-        missing: MissingResults? = nil
+        missing: MissingResults? = nil, aggregations: String? = nil
     ) {
         self.itemsReturned = itemsReturned
         self.duration = duration
         self.nextPageToken = nextPageToken
         self.isCutShort = isCutShort ?? (nextPageToken != nil)
         self.missing = missing
+        self.aggregations = aggregations
     }
 }
 

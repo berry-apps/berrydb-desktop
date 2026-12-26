@@ -72,29 +72,31 @@ public actor ElasticsearchConnection: DataSourceConnection {
             continuation.finish(throwing: DataSourceError.unsupported(
                 "ElasticsearchConnection does not support Qdrant-shaped queries"
             ))
-        case .esSearch(let index, let query, let from, let size):
-            await runSearch(index: index, query: query, from: from, size: size, continuation: continuation)
+        case .esSearch(let index, let query, let from, let size, let parts):
+            await runSearch(index: index, query: query, from: from, size: size, parts: parts, continuation: continuation)
         case .esScroll(let index, let query, let pageToken):
             await runScroll(index: index, query: query, pageToken: pageToken, continuation: continuation)
         }
     }
 
     private func runSearch(
-        index: String, query: BerryDocument, from: Int, size: Int?,
+        index: String, query: BerryDocument, from: Int, size: Int?, parts: BerryDocument,
         continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
     ) async {
         let clock = ContinuousClock()
         let started = clock.now
         do {
-            let hits = try await client.search(index: index, query: query, from: from, size: size ?? Self.searchSize)
-            let docs = hits.map(ElasticsearchWire.document(fromHitJSON:))
+            let hits = try await client.search(
+                index: index, query: query, from: from, size: size ?? Self.searchSize, parts: parts
+            )
+            let docs = hits.map(ElasticsearchWire.searchDocument(fromHitJSON:))
             for chunk in docs.chunked(into: Self.batchSize) {
                 continuation.yield(.items(chunk))
             }
             continuation.yield(.complete(
                 DataSourceStats(
                     itemsReturned: docs.count, duration: clock.now - started, isCutShort: size == nil && hits.hasMore,
-                    missing: hits.missing
+                    missing: hits.missing, aggregations: hits.aggregations
                 )
             ))
             continuation.finish()

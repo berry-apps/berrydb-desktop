@@ -20,6 +20,15 @@ public final class ElasticsearchQueryTabState: Identifiable {
     /// of truth for `run()`.
     public var rawJSON: String
 
+    enum ResultPart: Hashable { case documents, aggregations }
+    /// Nil until the user chooses one.
+    var chosenPart: ResultPart?
+    /// A search with `size: 0` has nothing but aggregations to show.
+    var shownPart: ResultPart {
+        guard buffer.stats?.aggregations != nil else { return .documents }
+        return chosenPart ?? (buffer.items.isEmpty ? .aggregations : .documents)
+    }
+
     public private(set) var isRunning = false
     /// Parse/apply error to surface without running (e.g. malformed JSON).
     public private(set) var lastError: String?
@@ -74,6 +83,8 @@ public final class ElasticsearchQueryTabState: Identifiable {
         ranText = rawJSON
         runID = UUID()
         lastSession = session
+        // The next answer can have no documents.
+        if chosenPart == .documents { chosenPart = nil }
 
         let query: ElasticsearchQuery
         do {

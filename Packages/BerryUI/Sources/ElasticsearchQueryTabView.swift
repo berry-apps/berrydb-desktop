@@ -1,3 +1,5 @@
+import AppKit
+import BerryCore
 import BerryDataSourceKit
 import SwiftUI
 
@@ -77,15 +79,69 @@ struct ElasticsearchQueryTabView: View {
             ))
         } else {
             VStack(spacing: 0) {
-                DocumentGridView(buffer: state.buffer)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let aggregations = state.buffer.stats?.aggregations {
+                    partsBar(aggregations)
+                    Divider()
+                    if state.shownPart == .aggregations {
+                        AggregationsView(source: aggregations, onRun: run)
+                    } else {
+                        documents
+                    }
+                } else {
+                    documents
+                }
                 DataSourceStatusBar(buffer: state.buffer, isRunning: state.isRunning)
             }
         }
     }
 
+    private var documents: some View {
+        DocumentGridView(buffer: state.buffer)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func partsBar(_ aggregations: String) -> some View {
+        HStack {
+            Picker(L("Result"), selection: Binding { state.shownPart } set: { state.chosenPart = $0 }) {
+                Text(L("Documents")).tag(ElasticsearchQueryTabState.ResultPart.documents)
+                Text(L("Aggregations")).tag(ElasticsearchQueryTabState.ResultPart.aggregations)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            Spacer()
+            if state.shownPart == .aggregations {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(JSONText.laidOut(aggregations, .indented) ?? aggregations, forType: .string)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(.iconAction).iconName(L("Copy Aggregations"))
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+    }
+
     private func run() {
         guard let session else { return }
         state.run(session: session, applyWrites: onApplyWrites, onComplete: onRefreshSchema)
+    }
+}
+
+/// The aggregations of a search as text that can be searched and copied.
+private struct AggregationsView: View {
+    let source: String
+    let onRun: () -> Void
+    @State private var json = JSONCellText()
+
+    var body: some View {
+        SQLEditorTextView(
+            text: $json.text, onCursorMove: { _ in }, onRunCurrent: { _ in onRun() }, onRunAll: onRun,
+            highlight: JSONSyntaxHighlighter.highlight, isEditable: false
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: source) { await json.open(source) }
     }
 }
