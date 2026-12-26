@@ -71,7 +71,7 @@ extension MySQLIntrospector: TableRulesReading {
     static func indexProperties(in table: CreateTableText) -> [String: [String]] {
         var properties: [String: [String]] = [:]
         for case .other(_, let keyword, let text) in table.items where ["KEY", "UNIQUE", "PRIMARY"].contains(keyword) {
-            let tokens = CatalogToken.all(in: text)
+            let tokens = CatalogToken.all(in: text, readsBackslashes: true)
             guard let open = tokens.firstIndex(where: { $0.text == "(" }) else { continue }
             var depth = 0
             let close = tokens[open...].firstIndex { token in

@@ -314,7 +314,7 @@ private struct Comparison {
         // follows the name there while CHANGE takes the text as it is.
         let checks = (definition.text?.clauses ?? []).filter { $0.kind == .other("CHECK") }
         let namesItself = checks.contains { check in
-            CatalogToken.all(in: check.text).contains { $0.name.lowercased() == old.name.lowercased() }
+            CatalogToken.all(in: check.text, readsBackslashes: true).contains { $0.name.lowercased() == old.name.lowercased() }
         }
         return old.name != new.name && namesItself ? .checkNamesColumn : nil
     }

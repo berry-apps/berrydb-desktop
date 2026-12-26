@@ -730,6 +730,43 @@ struct MySQLColumnChangeTests {
     }
 }
 
+extension MySQLColumnChangeTests {
+    /// The servers write the quote in each of these as `\'`. Read as the end
+    /// of the string, it would make the columns behind it unreadable.
+    @Test(arguments: TestServer.mysqlFamily)
+    func quotesInExpressionsAreReadWhole(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let table = TableRef(database: server.database, name: AlterationFixture.uniqueName("berry_quote"))
+        let name = "`\(table.name)`"
+        try await AlterationFixture.run(config(.mysql, server), setup: [
+            """
+            CREATE TABLE \(name) (
+                id int PRIMARY KEY, a varchar(20) DEFAULT (concat('it''s')), b varchar(20) CHECK (b <> 'it''s'),
+                c varchar(40) AS (concat(b, 'o''clock')) STORED, d int DEFAULT 1, CHECK (b <> 'who''s')
+            ) ENGINE = InnoDB
+            """,
+        ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
+            let before = try await fixture.design(table)
+            #expect(before.columns.map { $0.definition?.text != nil } == [true, true, true, true, true])
+            #expect(before.columns.map { $0.definition?.obstacle } == [nil, nil, nil, .generated, nil])
+            #expect(before.columns.map(\.type) == ["int", "varchar(20)", "varchar(20)", "varchar(40)", "int"]
+                || before.columns.map(\.type) == ["int(11)", "varchar(20)", "varchar(20)", "varchar(40)", "int(11)"])
+
+            try await fixture.change("a", of: table) { $0.type = "varchar(30)" }
+            try await fixture.change("d", of: table) { $0.type = "bigint" }
+            let after = try await fixture.design(table)
+            #expect(after.columns[1].type == "varchar(30)" && after.columns[1].defaultValue == before.columns[1].defaultValue)
+            try await fixture.rows("INSERT INTO \(name) (id, b) VALUES (1, 'x')")
+            #expect(try await fixture.rows("SELECT a, c FROM \(name)") == [[.text("it's"), .text("xo'clock")]])
+            for refused in ["it''s", "who''s"] {
+                await #expect(throws: DriverError.self) {
+                    try await fixture.rows("INSERT INTO \(name) (id, b) VALUES (2, '\(refused)')")
+                }
+            }
+        }
+    }
+}
+
 /// `.serialized` for the reason of `SQLServerTableAlterationTests`.
 @Suite("Change of a column on SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
 struct SQLServerColumnChangeTests {
