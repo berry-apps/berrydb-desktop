@@ -246,13 +246,11 @@ struct ComparableSpelling: Sendable, Equatable {
 
     /// A default, a condition or an expression, without the parentheses
     /// around all of it, which SQL Server adds: `((0))`. A query keeps its
-    /// comments.
+    /// comments unless they are ignored.
     func spelled(_ sql: String, columns: [String: String] = [:], isQuery: Bool = false) -> SpelledText {
         var words = tokens(of: sql).tokens
-        if !isQuery {
-            words.removeAll { $0.kind == .comment }
-            while let inner = Self.unwrapped(words) { words = inner }
-        }
+        if !isQuery || ignored.contains(.comments) { words.removeAll { $0.kind == .comment } }
+        if !isQuery { while let inner = Self.unwrapped(words) { words = inner } }
         let isAlsoATable = namesATableLikeTheSchema(words)
         let pieces = words.indices.map { place -> SpelledText.Piece in
             let token = words[place]

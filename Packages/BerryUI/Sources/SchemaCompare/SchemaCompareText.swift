@@ -131,7 +131,7 @@ enum SchemaCompareText {
     static func title(_ difference: SchemaComparison.Ignorable) -> String {
         switch difference {
         case .columnOrder: L("Order of columns")
-        case .comments: L("Comments of columns")
+        case .comments: L("Comments")
         case .collation: L("Collation")
         case .names: L("Names of constraints and indexes")
         case .nameCase: L("Upper and lower case of names")

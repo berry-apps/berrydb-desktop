@@ -675,6 +675,17 @@ struct SchemaComparisonTests {
         #expect(try compare(engine, one, one).isClean)
     }
 
+    /// SQLite and SQL Server keep them.
+    @Test(arguments: [SchemaSnapshot.Engine.sqlite, .sqlserver])
+    func aCommentInAQueryCanBeIgnored(engine: SchemaSnapshot.Engine) throws {
+        let one = [Compared.view("v", in: "main", "SELECT id -- the key\nFROM t")]
+        let other = [Compared.view("v", in: "main", "SELECT id /* a key */ FROM t")]
+        #expect(try compare(engine, one, other).differences == 1)
+        #expect(try compare(engine, one, other, .init(ignored: [.comments])).isClean)
+        let changed = [Compared.view("v", in: "main", "SELECT no FROM t")]
+        #expect(try compare(engine, one, changed, .init(ignored: [.comments])).differences == 1)
+    }
+
     @Test func aDifferentQueryOfAViewIsReported() throws {
         let result = try compare([Compared.view("v", "SELECT 1")], [Compared.view("v", "SELECT 2")])
         #expect(result.entries.first?.rules.first?.part == .viewQuery && result.differences == 1)

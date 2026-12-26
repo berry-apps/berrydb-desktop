@@ -4179,7 +4179,6 @@
 "Everything" = "Tất cả";
 "Tables and views" = "Bảng và view";
 "Order of columns" = "Thứ tự cột";
-"Comments of columns" = "Ghi chú của cột";
 "Names of constraints and indexes" = "Tên của ràng buộc và index";
 "Neither side has a table or view that its account can see." = "Cả hai bên đều không có bảng hay view nào mà tài khoản được xem.";
 "No differences. Tables and views compared: %lld." = "Không có điểm khác nhau. Số bảng và view đã so sánh: %lld.";
@@ -4230,3 +4229,4 @@
 "On %@ also not compared: the definer and the algorithm of a view, columns left out of system versioning, the SRID of a spatial column, the parser of a full-text index, the default collation of a table, and comments of indexes." = "Trên %@ cũng không so sánh: definer và thuật toán của view, các cột không được lưu lịch sử bởi system versioning, SRID của cột không gian, parser của full-text index, collation mặc định của bảng, và chú thích của index.";
 "On SQL Server also not compared: masked, encrypted and sparse columns, the XML schema collection of a column, FILESTREAM, how XML, spatial and JSON indexes are built, full-text indexes, the period of a temporal table and a history table that the server named, memory-optimized, ledger and graph tables, rules bound with sp_bindrule, NOT FOR REPLICATION, the names of default constraints, and synonyms." = "Trên SQL Server cũng không so sánh: cột masked, cột mã hóa và cột sparse, XML schema collection của cột, FILESTREAM, cách tạo index XML, index không gian và index JSON, full-text index, khoảng thời gian (period) của temporal table và bảng lịch sử do máy chủ đặt tên, bảng memory-optimized, ledger và graph, rule gắn bằng sp_bindrule, NOT FOR REPLICATION, tên của default constraint, và synonym.";
 "On SQLite also not compared: ON CONFLICT of NOT NULL." = "Trên SQLite cũng không so sánh: ON CONFLICT của NOT NULL.";
+"Comments" = "Ghi chú";
