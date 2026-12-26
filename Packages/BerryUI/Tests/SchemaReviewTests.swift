@@ -348,7 +348,7 @@ struct SchemaReviewTests {
             #expect(texts.count == 1 && texts != SchemaReviewText.online(statement, cost: nil, engine: .postgres, bundle: vietnamese))
         }
         let refused = PlannedStatement(sql: "x", online: .onlineOrRefused)
-        func text(_ engine: KeptPlan.Engine, _ blocked: StatementCost.Blocked, _ bundle: Bundle) -> String {
+        func text(_ engine: KeptPlan.Engine, _ blocked: StatementCost.Blocked?, _ bundle: Bundle) -> String {
             let cost = StatementCost(blocked: blocked, work: nil)
             return SchemaReviewText.online(refused, cost: cost, engine: engine, bundle: bundle).first?.text ?? ""
         }
@@ -358,6 +358,9 @@ struct SchemaReviewTests {
         let held = text(.sqlserver, .writes, english)
         #expect(held.contains("Others wait until the end") && held != text(.sqlserver, .writes, vietnamese))
         #expect(text(.sqlserver, .nothing, english) == text(.mysql, .nothing, english))
+        // What an earlier statement keeps is not known for every key.
+        let unknown = text(.sqlserver, nil, english)
+        #expect(unknown.contains("If an earlier statement keeps its lock") && unknown != text(.sqlserver, nil, vietnamese))
     }
 
     /// Not every statement is refused there: some have no online form, and

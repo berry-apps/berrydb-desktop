@@ -196,9 +196,12 @@ enum SchemaReviewText {
             if isBlocking {
                 return String(localized: "Others wait until the end, because an earlier statement keeps its lock.", bundle: bundle)
             }
-            if case .alterColumn? = statement.changes.first {
-                return String(localized: "The server refuses this statement if it can't do it while others write. On a system-versioned table it runs all the same, and others have to wait.", bundle: bundle)
-            }
+            let isColumn = if case .alterColumn? = statement.changes.first { true } else { false }
+            let refusal = isColumn
+                ? String(localized: "The server refuses this statement if it can't do it while others write. On a system-versioned table it runs all the same, and others have to wait.", bundle: bundle)
+                : String(localized: "The server refuses this statement if it can't do it while others write.", bundle: bundle)
+            guard let cost, cost.blocked == nil else { return refusal }
+            return refusal + " " + String(localized: "If an earlier statement keeps its lock, others wait until the end all the same.", bundle: bundle)
         } else if isBlocking {
             return String(localized: "The server refuses this statement, because others would have to wait. Switch the option off to run it.", bundle: bundle)
         }
