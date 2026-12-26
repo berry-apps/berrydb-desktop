@@ -167,13 +167,18 @@ struct HarvestRulesTests {
         let damaged = SchemaRulesRecord(database: "shop", name: "t1", kind: "table", rules: "?")
         try store.applySchemaRules(profileID: profile, rules: [text, damaged], scope: nil)
         let service = BerryGraphQueryService(reader: GraphReader(store: store))
-        func list(_ detail: BerryGraphQueryService.SchemaDetail, bytes: Int) throws -> [BerryGraphQueryService.SchemaObject] {
-            try service.schema(profileID: profile, objectNames: nil, detail: detail, offset: 0, limit: 10, maxBytes: bytes).objects
+        func list(
+            _ detail: BerryGraphQueryService.SchemaDetail, bytes: Int, rules: Bool = true
+        ) throws -> [BerryGraphQueryService.SchemaObject] {
+            try service.schema(
+                profileID: profile, objectNames: nil, detail: detail, offset: 0, limit: 10, maxBytes: bytes, includesRules: rules
+            ).objects
         }
         let full = try list(.full, bytes: .max)
         #expect(full.map(\.rules) == [checked, nil] && full.map(\.rulesPending) == [false, true])
         let overview = try list(.overview, bytes: .max)
         #expect(overview.allSatisfy { $0.rules == nil && $0.rulesPending == nil })
+        #expect(try list(.full, bytes: .max, rules: false).allSatisfy { $0.rules == nil && $0.rulesPending == nil })
         // Rules count against the size of a page.
         let row = try #require(try store.currentSchemaObjects(profileID: profile, names: ["t0"], offset: 0, limit: 1).rows.first)
         let twoWithoutRules = GraphReader.estimatedSize(of: row, foreignKeys: []) * 2

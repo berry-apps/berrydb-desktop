@@ -135,12 +135,12 @@ public final class GraphToolExecutor: AIToolExecutor {
         return .ok(Self.json(["top_by_dependents": top]))
     }
 
-    /// What `get_schema` of the MCP server lists as an object's rules, by the
-    /// same reader and encoding.
+    /// The stored rules, in the form they are stored in.
     nonisolated private func rules(_ args: [String: String]) throws -> ToolOutcome {
         let name = Self.table(args)
         let page = try service.schema(
-            profileID: profileID, objectNames: [name], detail: .full, offset: 0, limit: 10, maxBytes: Self.rulesBytes
+            profileID: profileID, objectNames: [name], detail: .full, offset: 0, limit: 10, maxBytes: Self.rulesBytes,
+            includesRules: true
         )
         guard !page.objects.isEmpty else { return .failed("graph_query: no table or view '\(name)'") }
         struct Entry: Encodable {

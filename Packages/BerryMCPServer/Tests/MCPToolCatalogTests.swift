@@ -43,33 +43,11 @@ struct StoredSchema {
         self.rows[name] = rows
     }
 
-    /// One of everything rules can hold.
     static let rules: TableRules = {
-        var column = TableRules.Column(name: "total")
-        column.collation = "C"
-        column.comment = "c"
-        column.expression = "(a + 1)"
-        column.generation = .stored
-        column.identity = "AUTO_INCREMENT"
-        column.onUpdate = "CURRENT_TIMESTAMP"
-        column.isInvisible = true
-        column.unknown = ["default"]
-        var check = TableRules.Constraint(name: "positive", kind: .check, columns: ["total"], definition: "CHECK (total > 0)")
-        check.isEnforced = true
-        check.isValidated = false
-        check.unknown = ["definition"]
-        var index = TableRules.Index(name: "i", method: "btree", isUnique: false, parts: [.init("lower(a)", isExpression: true, options: "DESC")])
-        index.included = ["b"]
-        index.filter = "a > 1"
-        index.isValid = false
-        index.unknown = ["filter"]
-        let key = ForeignKeyConstraint(
-            source: TableRef(name: "t"), target: TableRef(database: "shop", name: "p"), name: "k", ordinal: 0,
-            pairs: [.init(column: "a", referencedColumn: "id")], onDelete: .cascade, onUpdate: .noAction,
-            isEnforced: true, isValidated: true
-        )
+        var column = TableRules.Column(name: "id")
+        column.comment = "secret comment"
         return TableRules(
-            columns: [column], constraints: [check], indexes: [index], foreignKeys: [.init(key)], viewText: "SELECT 1", unknown: ["columns"]
+            columns: [column], constraints: [.init(name: "c", kind: .check, definition: "secret check")], viewText: "secret query"
         )
     }()
 
@@ -1194,6 +1172,17 @@ struct MCPToolCatalogTests {
         let created = try #require(columns.compactMap(\.objectValue).first { $0["name"]?.stringValue == "createdAt" })
         #expect(created["nullable"] == .bool(true))
         #expect(created["primary_key"] == .bool(false))
+    }
+
+    /// The store holds checks, comments and the text of views. Leave to read
+    /// the metadata was given for names and types.
+    @Test func getSchemaLeavesTheRulesOut() throws {
+        let full = try call(.getSchema, ["connection_id": connectionID, "detail": "full"])
+        #expect(!text(full).contains("secret") && !text(full).contains("rules"))
+        #expect(text(full).contains("createdAt"))
+        let tool = try #require(MCPToolCatalog.tools(for: selected()).first { $0.name == "berrydb_get_schema" })
+        let schema = String(decoding: try JSONEncoder().encode(tool.outputSchema), as: UTF8.self)
+        #expect(!schema.contains("rules") && tool.description?.contains("rules") == false)
     }
 
     @Test func searchSchemaReturnsMatches() throws {
