@@ -348,7 +348,8 @@ package struct ValueMask: Sendable {
             guard !hasInsert, tokens.isMark(",.", index - 1) || Self.columnLeads.contains(tokens.word(index - 1)) else { return false }
             return tokens.word(index + 1) == "from" || tokens.isMark(",.=<>)", index + 1)
         }
-        func isBeforeRow(_ index: Int) -> Bool { tokens.isMark("(", index + 1) || tokens.word(index + 1) == "row" }
+        /// DynamoDB writes a row in braces.
+        func isBeforeRow(_ index: Int) -> Bool { tokens.isMark("({", index + 1) || tokens.word(index + 1) == "row" }
         func beginsRows(_ index: Int) -> Bool {
             guard !isFunction(index) else { return false }
             let word = tokens.word(index), last = tokens.word(index - 1)
@@ -404,7 +405,7 @@ package struct ValueMask: Sendable {
             } else {
                 if lacking == nil, lacksRows(index, tokens, beginsRows) { lacking = index }
                 if balance == 0, word == "duplicate" { isUpdate = true }
-                if balance == 0, Self.others.contains(word) { isOther = true }
+                if balance == 0, Self.others.contains(word), !tokens.isMark(".", index - 1) { isOther = true }
             }
         }
         // A bracket too many can be one of a value. One that does not close
@@ -464,14 +465,16 @@ package struct ValueMask: Sendable {
         guard isInsert || tokens.words[index] == "into" else { return false }
         if isInsert, Self.insertOptions.contains(tokens.word(index + 1)) { return false }
         // That of a MERGE has no name. Elsewhere it is a function of MySQL.
-        if isInsert, !hasName, tokens.word(index - 1) != "then" { return false }
+        if isInsert, !hasName, !["matched", "then"].contains(tokens.word(index - 1)) { return false }
         // The first word is the name, whatever it is.
         var place = hasName ? index + 2 : index + 1
         // A name is short, and a text can have thousands of these words.
         let limit = place + 12
         while place < limit, !tokens.isMark("(", place) {
             let isInName = tokens.range.contains(place) && (tokens.marks[place] == nil || tokens.isMark(".", place))
-            guard isInName, !Self.nameEnds.contains(tokens.word(place)), !beginsRows(place) else { return false }
+            // Behind a point stands a name, whatever word it is.
+            let isEnd = Self.nameEnds.contains(tokens.word(place)) && !tokens.isMark(".", place - 1)
+            guard isInName, !isEnd, !beginsRows(place) else { return false }
             place += 1
         }
         guard tokens.isMark("(", place) else { return false }
