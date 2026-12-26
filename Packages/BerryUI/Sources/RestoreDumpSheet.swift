@@ -46,14 +46,17 @@ public struct RestoreDumpSheet: View {
     @State private var scriptOpensTransaction = false
     /// How much of the script has run, from 0 to 1.
     @State private var fraction: Double?
+    /// What the bundle at `fileURL` holds, once that is read.
+    @State private var bundle: BundleRestoreChoices?
 
     /// `initialFileURL` is the file the sheet opens with; another one can be
     /// chosen.
     init(
         session: Session?, dataSourceSession: DataSourceSession?, running: RunningWorkList, initialFileURL: URL? = nil,
-        onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil
+        bundle: BundleRestoreChoices? = nil, onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil
     ) {
         self._fileURL = State(initialValue: initialFileURL)
+        self._bundle = State(initialValue: bundle)
         self._scriptOptions = State(initialValue: session.map(SQLScriptRunner.Options.restore(on:)) ?? .init())
         self.session = session
         self.dataSourceSession = dataSourceSession
@@ -119,11 +122,17 @@ public struct RestoreDumpSheet: View {
 
                 if let session, runsScript { scriptToggles(session) }
 
-                Toggle(L("I understand this operation will overwrite existing database data"), isOn: $confirmDanger)
-                    .disabled(isRestoring)
-                    .foregroundStyle(.red)
+                if bundle == nil { confirmation }
             }
             .padding(16)
+
+            if let bundle = Binding($bundle) {
+                VStack(alignment: .leading, spacing: 10) {
+                    BundleRestoreView(bundle: bundle).disabled(isRestoring || isFinished)
+                    if bundle.wrappedValue.changesExisting { confirmation }
+                }
+                .padding(.horizontal, 16).padding(.bottom, 12)
+            }
 
             if isRestoring || isFinished || statusMessage != nil {
                 Divider()
@@ -164,14 +173,27 @@ public struct RestoreDumpSheet: View {
                 Button(isFinished ? L("Done") : L("Restore"), action: isFinished ? onDismiss : startRestore)
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
-                    .disabled(!isFinished && (fileURL == nil || !confirmDanger || isRestoring))
+                    .disabled(!isFinished && (!canRestore || isRestoring))
             }
             .padding(12)
         }
         .connectionWaitBanner(session)
         .quittingAsks(while: isRestoring)
-        .frame(width: 540, height: restoreLog == nil ? 400 : 520)
+        .frame(width: 540, height: bundle != nil ? 600 : restoreLog == nil ? 400 : 520)
         .task { if let fileURL { inspect(fileURL) } }
+    }
+
+    private var confirmation: some View {
+        Toggle(L("I understand this operation will overwrite existing database data"), isOn: $confirmDanger)
+            .disabled(isRestoring)
+            .foregroundStyle(.red)
+    }
+
+    private var canRestore: Bool {
+        guard fileURL != nil else { return false }
+        guard dataSourceSession != nil else { return confirmDanger }
+        guard let bundle, bundle.restoresAny else { return false }
+        return confirmDanger || !bundle.changesExisting
     }
 
     /// The file is a SQL script, which `SQLScriptRunner` reads.
@@ -248,14 +270,31 @@ public struct RestoreDumpSheet: View {
         statusMessage = nil
         restoreLog = nil
         isFinished = false
+        bundle = nil
         do {
             state.inspectionResult = try DumpInspector.inspect(url: url)
         } catch {
             statusMessage = error.localizedDescription
         }
+        if let dataSourceSession { return readBundle(url, for: dataSourceSession) }
         guard let session, runsScript else { return }
         scriptOpensTransaction = SQLScriptRunner.opensTransaction(url, on: session)
         scriptOptions.wrapInTransaction = SQLScriptRunner.Options.restore(on: session).wrapInTransaction && !scriptOpensTransaction
+    }
+
+    private func readBundle(_ url: URL, for session: DataSourceSession) {
+        guard state.inspectionResult?.format == .berryBundle else {
+            statusMessage = L("SQL dumps cannot be restored into a NoSQL/vector connection.")
+            return
+        }
+        Task {
+            do {
+                let found = try await BundleRestoreChoices(of: url, for: session)
+                if fileURL == url { bundle = found }
+            } catch {
+                if fileURL == url { statusMessage = error.localizedDescription }
+            }
+        }
     }
 
     /// Restores the archive at `fileURL` into `session` with the pg_restore
@@ -304,6 +343,7 @@ public struct RestoreDumpSheet: View {
         let clean = state.cleanBeforeRestore
         let skipOwnershipAndPrivileges = state.skipOwnershipAndPrivileges
         let scriptOptions = scriptOptions
+        let choices = bundle?.choices ?? [:]
         isRestoring = true
         fraction = nil
         finishedWithWarnings = false
@@ -387,24 +427,24 @@ public struct RestoreDumpSheet: View {
                         if report.kept != 0 { onSuccess?() }
                     }
                 } else if let ds = dataSourceSession {
-                    if state.inspectionResult?.format != .berryBundle && state.inspectionResult?.format != .unknown && state.inspectionResult != nil {
-                        throw NSError(
-                            domain: "RestoreDumpSheet",
-                            code: 3,
-                            userInfo: [NSLocalizedDescriptionKey: L("SQL dumps cannot be restored into a NoSQL/vector connection.")]
-                        )
+                    let result = try await DataSourceBackupService.restore(session: ds, from: url, existing: choices) { done, total, name in
+                        Task { @MainActor in
+                            guard isRestoring else { return }
+                            statusMessage = L("Restoring \(name)…")
+                            fraction = Double(done) / Double(max(1, total))
+                        }
                     }
-                    let result = try await DataSourceBackupService.restore(session: ds, from: url)
                     await MainActor.run {
-                        if result.failed == 0 {
+                        let isClean = result.failed == 0 && result.refusedCount == 0
+                        if isClean && result.skipped == 0 {
                             statusMessage = String(format: L("Restore completed successfully: %d document(s) across %d collection(s)."), result.documents, result.collections)
                         } else {
                             // Shown as the pg_restore path shows statements
                             // it skipped: a warning, with the reasons in the
                             // log below it.
                             statusMessage = DataSourceBackupService.headline(of: result)
-                            restoreLog = result.failures.joined(separator: "\n")
-                            finishedWithWarnings = true
+                            restoreLog = isClean ? nil : (result.failures + result.refused).joined(separator: "\n")
+                            finishedWithWarnings = !isClean
                         }
                         isRestoring = false
                         isFinished = true

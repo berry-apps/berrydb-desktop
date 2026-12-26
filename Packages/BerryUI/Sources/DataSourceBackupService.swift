@@ -6,8 +6,8 @@ import Foundation
 /// (Elasticsearch) connections — the datasource analogue
 /// of `BackupService` (SQL). A backup is a *bundle* directory: a
 /// `manifest.json` plus one NDJSON file per collection (one document/point
-/// per line). Restore recreates each collection and re-inserts its rows.
-/// Streamed so RAM stays flat.
+/// per line). Restore recreates each collection with its indexes and settings
+/// and re-inserts its rows. Streamed so RAM stays flat.
 enum DataSourceBackupService {
     /// `formatVersion` 2 holds MongoDB documents as Extended JSON, which
     /// keeps their types and the order of their fields. An app that knows
@@ -33,6 +33,8 @@ enum DataSourceBackupService {
         /// The version of the server.
         var server: String?
         var hasChecksums: Bool?
+        /// What this user could not read.
+        var missing: [Missing]?
 
         var entries: [Entry]? {
             switch formatVersion ?? 1 {
@@ -59,6 +61,7 @@ enum DataSourceBackupService {
         case noCollectionList
         case otherEngine(backup: String, connection: String)
         case damaged
+        case noVectorSize
 
         var errorDescription: String? {
             switch self {
@@ -70,6 +73,8 @@ enum DataSourceBackupService {
                 return L("This backup was made from \(backup) and cannot be restored into \(connection).")
             case .damaged:
                 return L("This backup is damaged: a file is missing or not as it was written. Nothing was restored.")
+            case .noVectorSize:
+                return L("The backup does not say how long the vectors of this collection are.")
             }
         }
     }
@@ -84,9 +89,38 @@ enum DataSourceBackupService {
         /// it is not `safeFileComponent(name)`.
         var file: String?
         var documents: Int?
+        /// The settings and the indexes as `DataSourceConnection.definition`
+        /// gives them, in Extended JSON: a JSON object would lose the order
+        /// of the fields of a compound index. Absent in bundles made before
+        /// they were asked for.
+        var definition: String?
+    }
+
+    struct Missing: Codable {
+        var name: String
+        /// Nil when nothing of the collection is in the bundle.
+        var part: Part?
+        var reason: String
+
+        enum Part: String, Codable { case structure, documents }
+
+        var item: BackupDetails.Missing {
+            let name = switch part {
+            case .structure: L("Indexes and settings of \(name)")
+            case .documents: L("Documents of \(name)")
+            case nil: name
+            }
+            return BackupDetails.Missing(name: name, reason: reason)
+        }
+    }
+
+    /// What a restore does with a collection that is already there.
+    enum Existing: String, CaseIterable, Sendable {
+        case skip, add, replace
     }
 
     struct RestoreResult: Sendable, Equatable {
+        /// Collections that were created or added to.
         var collections: Int
         /// Documents the server accepted.
         var documents: Int
@@ -97,6 +131,22 @@ enum DataSourceBackupService {
         /// N: reason". Capped so a bundle that fails throughout does not
         /// hold one message per document in memory.
         var failures: [String] = []
+        var skipped = 0
+        /// Settings and indexes the server did not accept, and the first
+        /// `failureListLimit` of them as "collection, setting: reason".
+        var refusedCount = 0
+        var refused: [String] = []
+
+        mutating func record(_ settings: [RefusedSetting], of collection: String) {
+            refusedCount += settings.count
+            refused += settings.prefix(DataSourceBackupService.failureListLimit - refused.count).map {
+                "\(collection), \($0.name): \($0.reason)"
+            }
+        }
+
+        mutating func recordFailure(collection: String, reason: String) {
+            record("\(collection): \(reason)")
+        }
 
         mutating func recordFailure(collection: String, line: Int, reason: String) {
             record(String(localized: "\(collection), line \(line): \(reason)", bundle: berryModuleBundle))
@@ -152,6 +202,7 @@ enum DataSourceBackupService {
 
         var checksums = ""
         var entries: [Entry] = []
+        var missing: [Missing] = []
         var usedFiles: Set<String> = []
         for ref in refs {
             progress?(entries.count, total, ref.name)
@@ -161,23 +212,48 @@ enum DataSourceBackupService {
             let file = unusedFile(for: ref.name, among: &usedFiles)
             var entry = Entry(name: ref.name, file: file == safeFileComponent(ref.name) ? nil : file)
             let fileName = manifest.file(of: entry)
-            let writer = try CheckedFileWriter(bundleURL.appendingPathComponent(fileName), isCompressed: isCompressed)
+            let fileURL = bundleURL.appendingPathComponent(fileName)
+            let writer = try CheckedFileWriter(fileURL, isCompressed: isCompressed)
 
+            var definition: BerryDocument?
+            var unreadable: [Missing] = []
+            do {
+                definition = try await session.connection.definition(of: ref.name)
+            } catch DataSourceError.notAllowed(let reason), DataSourceError.queryFailed(let reason) {
+                unreadable.append(Missing(name: ref.name, part: .structure, reason: reason))
+            }
             var vectorSize: Int?
             var documents = 0
-            try await forEachDocument(session: session, collection: ref.name) { doc in
-                if session.kind == .vector, vectorSize == nil { vectorSize = vectorLength(doc) }
-                documents += 1
-                try writer.write(Data(line(doc, kind: session.kind).utf8))
+            var withoutFields = 0
+            do {
+                // The documents of a view are those of other collections.
+                if definition?["type"] != .string("view") {
+                    try await forEachDocument(session: session, collection: ref.name) { doc in
+                        if hasNoFields(doc, kind: session.kind) { return withoutFields += 1 }
+                        if session.kind == .vector, vectorSize == nil { vectorSize = vectorLength(doc) }
+                        documents += 1
+                        try writer.write(Data(line(doc, kind: session.kind).utf8))
+                    }
+                }
+                entry.distance = session.kind == .vector ? try await distance(of: ref, on: session) : nil
+            } catch DataSourceError.notAllowed(let reason) {
+                try FileManager.default.removeItem(at: fileURL)
+                missing.append(Missing(name: ref.name, reason: reason))
+                continue
             }
             // The stream of a cancelled task ends early without an error.
             try Task.checkCancellation()
+            if withoutFields > 0 {
+                unreadable.append(Missing(name: ref.name, part: .documents, reason: NoFields().localizedDescription))
+            }
             checksums += checksumLine(try writer.finish(), fileName)
             entry.vectorSize = vectorSize
-            entry.distance = session.kind == .vector ? try await distance(of: ref, on: session) : nil
             entry.documents = documents
+            entry.definition = definition.map { ExtendedJSON.text($0) }
             entries.append(entry)
+            missing += unreadable
         }
+        if !missing.isEmpty { manifest.missing = missing }
 
         if isCompressed {
             manifest.compressedCollections = entries
@@ -214,11 +290,32 @@ enum DataSourceBackupService {
         details.database = manifest.database
         details.hasData = true
         details.objects = entries.count
+        details.hasStructure = entries.contains { $0.definition != nil }
+        details.missing = (manifest.missing ?? []).map(\.item)
+        details.missingCount = details.missing.count
         let isThere = entries.allSatisfy {
             FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent(manifest.file(of: $0)).path)
         }
-        details.state = !isThere ? .cutOff : manifest.hasChecksums == true ? .complete : .unknown
+        details.state = if !isThere { .cutOff } else if !details.missing.isEmpty { .incomplete } else {
+            manifest.hasChecksums == true ? .complete : .unknown
+        }
         return details
+    }
+
+    /// The collections of the bundle, for `session` to choose from. Throws
+    /// when it cannot be restored there.
+    static func entries(of bundleURL: URL, for session: DataSourceSession) throws -> [Entry] {
+        try entries(of: manifest(of: bundleURL), for: session)
+    }
+
+    private static func entries(of manifest: Manifest, for session: DataSourceSession) throws -> [Entry] {
+        guard let entries = manifest.entries else { throw BundleError.noCollectionList }
+        // A kind stands for one engine. Its documents mean something else in
+        // another one: points without a vector, an `_id` that is not allowed.
+        guard manifest.kind == session.kind.rawValue else {
+            throw BundleError.otherEngine(backup: manifest.driver, connection: session.driverDisplayName)
+        }
+        return entries
     }
 
     /// Reads every file of the bundle from start to end, a chunk at a time,
@@ -249,58 +346,71 @@ enum DataSourceBackupService {
     /// Restores every collection of the bundle after one approval for the
     /// bundle as a whole: on a production connection its name is typed
     /// first, and nothing is asked per document. Throws
-    /// `WriteNotApprovedError` when that is declined. A document the server
-    /// refuses does not stop the restore; it is counted and listed in the
-    /// result.
+    /// `WriteNotApprovedError` when that is declined. A document or a setting
+    /// the server refuses does not stop the restore; it is counted and listed
+    /// in the result.
+    ///
+    /// `choices` says by name what happens to a collection that is there. One
+    /// it does not name gets the documents and keeps its own settings.
     @discardableResult
     static func restore(
         session: DataSourceSession,
         from bundleURL: URL,
+        existing choices: [String: Existing] = [:],
         presenter: (any WritePrompter)? = QueryService.writePrompter,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> RestoreResult {
         let manifest = try Self.manifest(of: bundleURL)
-        guard let entries = manifest.entries else { throw BundleError.noCollectionList }
-        // A kind stands for one engine. Its documents mean something else in
-        // another one: points without a vector, an `_id` that is not allowed.
-        guard manifest.kind == session.kind.rawValue else {
-            throw BundleError.otherEngine(backup: manifest.driver, connection: session.driverDisplayName)
-        }
+        let entries = try Self.entries(of: manifest, for: session)
         if manifest.hasChecksums == true, try await check(bundleURL) == .damaged { throw BundleError.damaged }
-        let total = entries.count
 
+        let there = Set(try await session.connection.listCollections().map(\.name))
+        func choice(for entry: Entry) -> Existing? { there.contains(entry.name) ? choices[entry.name] ?? .add : nil }
+        var result = RestoreResult(collections: 0, documents: 0)
+        var restored: [(entry: Entry, file: URL)] = []
+        for entry in entries {
+            let file = bundleURL.appendingPathComponent(manifest.file(of: entry))
+            if choice(for: entry) == .skip {
+                result.skipped += 1
+            } else if FileManager.default.fileExists(atPath: file.path) {
+                restored.append((entry, file))
+            } else {
+                result.recordMissingFile(collection: entry.name)
+            }
+        }
+        guard !restored.isEmpty else { return result }
+
+        let counts = restored.compactMap(\.entry.documents)
         guard let authorization = await DataSourceWriteGate.authorizeBundle(
-            named: bundleURL.lastPathComponent, on: session, presenter: presenter
+            named: bundleURL.lastPathComponent, documents: counts.count == restored.count ? counts.reduce(0, +) : nil,
+            replacing: restored.map(\.entry).filter { choice(for: $0) == .replace }.map(\.name),
+            on: session, presenter: presenter
         ) else { throw WriteNotApprovedError() }
         defer { authorization.finish() }
 
-        var result = RestoreResult(collections: total, documents: 0)
-        for (index, entry) in entries.enumerated() {
-            progress?(index, total, entry.name)
-            let ref = CollectionRef(name: entry.name)
-            var options = BerryDocument.object([])
-            if session.kind == .vector, let size = entry.vectorSize {
-                options = .object([
-                    ("vectorSize", .int(Int64(size))),
-                    ("distance", .string(entry.distance ?? "Cosine")),
-                ])
+        for (index, (entry, fileURL)) in restored.enumerated() {
+            progress?(index, restored.count, entry.name)
+            try Task.checkCancellation()
+            let isNew = choice(for: entry) != .add
+            let definition = try entry.definition.map(ExtendedJSON.parse)
+            if isNew {
+                do {
+                    if choice(for: entry) == .replace {
+                        try await DataSourceWriteGate.dropForBundle(entry.name, on: session, authorization: authorization)
+                    }
+                    let refused = try await DataSourceWriteGate.changeForBundle(on: session, authorization: authorization) {
+                        try await create(entry, from: definition, kind: session.kind, on: $0)
+                    }
+                    result.record(refused, of: entry.name)
+                } catch {
+                    result.recordFailure(collection: entry.name, reason: error.localizedDescription)
+                    continue
+                }
             }
-            // Creating is expected to fail when the collection is already
-            // there, which a restore into an existing database always
-            // meets, so its error is not reported. Qdrant has no collection
-            // until one is created; when that fails for another reason,
-            // every insert below fails and is reported.
-            try? await DataSourceWriteGate.createCollection(
-                ref, options: options, on: session, authorization: authorization
-            )
+            result.collections += 1
 
             // Stream the NDJSON line by line so a large collection never loads
             // wholesale into RAM (the backup side already writes incrementally).
-            let fileURL = bundleURL.appendingPathComponent(manifest.file(of: entry))
-            guard FileManager.default.fileExists(atPath: fileURL.path) else {
-                result.recordMissingFile(collection: entry.name)
-                continue
-            }
             var lineNumber = 0
             let file = try ScriptFile(fileURL)
             while let data = try file.nextLine() {
@@ -309,34 +419,64 @@ enum DataSourceBackupService {
                 let line = String(decoding: data, as: UTF8.self)
                 if line.allSatisfy(\.isWhitespace) { continue }
                 do {
+                    let document = try Self.document(line, isExtendedJSON: manifest.isExtendedJSON)
+                    if hasNoFields(document, kind: session.kind) { throw NoFields() }
                     try await DataSourceWriteGate.insertBundleDocument(
-                        try document(line, isExtendedJSON: manifest.isExtendedJSON), into: entry.name,
-                        on: session, authorization: authorization
+                        document, into: entry.name, on: session, authorization: authorization
                     )
                     result.documents += 1
                 } catch {
                     result.recordFailure(collection: entry.name, line: lineNumber, reason: error.localizedDescription)
                 }
             }
+
+            guard isNew, let definition else { continue }
+            do {
+                let refused = try await DataSourceWriteGate.changeForBundle(on: session, authorization: authorization) {
+                    try await $0.complete(entry.name, from: definition)
+                }
+                result.record(refused, of: entry.name)
+            } catch {
+                result.recordFailure(collection: entry.name, reason: error.localizedDescription)
+            }
         }
         return result
     }
 
-    /// What a restore did, in one line, and in a second one how many
-    /// documents were not restored when some were not.
+    private static func create(
+        _ entry: Entry, from definition: BerryDocument?, kind: DataSourceKind, on connection: any DataSourceConnection
+    ) async throws -> [RefusedSetting] {
+        if let definition { return try await connection.create(entry.name, from: definition) }
+        var options = BerryDocument.object([])
+        if kind == .vector {
+            guard let size = entry.vectorSize else { throw BundleError.noVectorSize }
+            options = .object([("vectorSize", .int(Int64(size))), ("distance", .string(entry.distance ?? "Cosine"))])
+        }
+        try await connection.createCollection(CollectionRef(name: entry.name), options: options)
+        return []
+    }
+
+    /// What a restore did, in one line, and a line each for how much was not
+    /// restored, not accepted or skipped.
     static func headline(of result: RestoreResult) -> String {
         let restored = String(
             localized: "Restored \(result.documents) document(s) across \(result.collections) collection(s).",
             bundle: berryModuleBundle
         )
-        guard result.failed > 0 else { return restored }
-        let failed = String(localized: "\(result.failed) document(s) could not be restored.", bundle: berryModuleBundle)
-        return restored + "\n" + failed
+        var lines = [restored]
+        if result.failed > 0 {
+            lines.append(String(localized: "\(result.failed) document(s) could not be restored.", bundle: berryModuleBundle))
+        }
+        if result.refusedCount > 0 {
+            lines.append(L("The server did not accept \(result.refusedCount) setting(s) or index(es)."))
+        }
+        if result.skipped > 0 { lines.append(L("Skipped \(result.skipped) collection(s) that were already there.")) }
+        return lines.joined(separator: "\n")
     }
 
     /// The headline followed by the failures the result kept, one a line.
     static func summary(of result: RestoreResult) -> String {
-        ([headline(of: result)] + result.failures).joined(separator: "\n")
+        ([headline(of: result)] + result.failures + result.refused).joined(separator: "\n")
     }
 
     // MARK: - Helpers
@@ -393,6 +533,14 @@ enum DataSourceBackupService {
 
     private struct NotADocument: LocalizedError {
         var errorDescription: String? { String(localized: "not a JSON document", bundle: berryModuleBundle) }
+    }
+
+    private struct NoFields: LocalizedError {
+        var errorDescription: String? { L("The index does not keep the fields of its documents (_source is off).") }
+    }
+
+    private static func hasNoFields(_ doc: BerryDocument, kind: DataSourceKind) -> Bool {
+        kind == .search && doc.fields.allSatisfy { ["_id", "_routing", "_score"].contains($0.0) }
     }
 
     private static func line(_ doc: BerryDocument, kind: DataSourceKind) throws -> String {

@@ -43,6 +43,31 @@ public actor ElasticsearchConnection: DataSourceConnection {
         try await client.createIndex(name: ref.name)
     }
 
+    public func definition(of collection: String) async throws -> BerryDocument? {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await client.definition(index: collection)
+    }
+
+    public func create(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await RefusedSetting.leavingOut(ElasticsearchWire.settings(of: definition)) { [client] settings in
+            try await client.createIndex(name: collection, body: ElasticsearchWire.createBody(settings))
+        }
+    }
+
+    public func complete(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        var refused: [RefusedSetting] = []
+        for setting in ElasticsearchWire.lateSettings(of: definition) {
+            do {
+                try await client.putSetting(index: collection, name: setting.name, value: setting.value)
+            } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
+                refused.append(RefusedSetting(name: "index." + setting.name, reason: reason))
+            }
+        }
+        return refused
+    }
+
  // MARK: - Query
 
     public nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
@@ -171,15 +196,23 @@ public actor ElasticsearchConnection: DataSourceConnection {
 
     /// Expects `document` shaped as `.object`, with an optional `"_id"` field
     /// (used verbatim if present, matching Mongo's own "_id"-if-supplied
-    /// convention) — the rest becomes the indexed `_source`.
+    /// convention) — the rest becomes the indexed `_source`. A document that
+    /// a search returned has its fields under `_source` instead, a name no
+    /// field of a document can have.
     private func insert(index: String, document: BerryDocument) async throws -> DataSourceWriteResult {
         guard case .object(var fields) = document else {
             throw DataSourceError.queryFailed("Insert requires a document object")
         }
         let explicitID: String? = if case .string(let s)? = document["_id"] { s } else { nil }
-        fields.removeAll { $0.0 == "_id" }
+        var routing: String?
+        if case .object(let found)? = document["_source"] {
+            fields = found
+            if case .string(let value)? = document["_routing"] { routing = value }
+        } else {
+            fields.removeAll { $0.0 == "_id" }
+        }
         let source = (BerryDocument.object(fields).jsonObject as? [String: Any]) ?? [:]
-        let insertedID = try await client.indexDocument(index: index, id: explicitID, source: source)
+        let insertedID = try await client.indexDocument(index: index, id: explicitID, routing: routing, source: source)
         return DataSourceWriteResult(affectedCount: 1, insertedID: .string(insertedID))
     }
 

@@ -125,7 +125,7 @@ struct DataSourceBackupServiceTests {
         try await DataSourceBackupService.backup(
             session: source.session(kind: kind), to: bundle, createdAt: "2026-01-01T00:00:00Z"
         )
-        let target = BundleTestConnection()
+        let target = BundleTestConnection(names: [])
         let result = try await DataSourceBackupService.restore(
             session: target.session(kind: kind), from: bundle, presenter: nil
         )

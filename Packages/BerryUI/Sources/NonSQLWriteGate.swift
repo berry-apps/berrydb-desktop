@@ -100,16 +100,40 @@ enum DataSourceWriteGate {
         await authorize(changes.flatMap { operations(for: $0, kind: session.kind) }, on: session, presenter: presenter)
     }
 
+    /// The approvals of one restore. `drops` is there when what the bundle
+    /// replaces was asked about by itself.
+    struct BundleAuthorization {
+        fileprivate let bundle: WriteAuthorization
+        fileprivate let drops: WriteAuthorization?
+
+        func finish() {
+            bundle.finish()
+            drops?.finish()
+        }
+    }
+
     /// One approval for a backup bundle restored document by document,
-    /// whose writes are not known when it is approved. The caller calls
-    /// `finish()` on it once the restore ends.
+    /// whose writes are not known when it is approved, and which drops the
+    /// collections `replaced` first. The caller calls `finish()` on it once
+    /// the restore ends.
     static func authorizeBundle(
-        named name: String, on session: DataSourceSession, presenter: (any WritePrompter)?
-    ) async -> WriteAuthorization? {
-        await ProtectionGate.authorize(
-            .sqlStream(name: name, byteCount: nil, target: target(for: session)),
-            policy: policy(for: session), presenter: presenter
+        named name: String, documents: Int?, replacing replaced: [String], on session: DataSourceSession,
+        presenter: (any WritePrompter)?
+    ) async -> BundleAuthorization? {
+        let request = WriteRequest.sqlStream(
+            name: name, byteCount: nil, estimate: .bundle(documents: documents, replacing: replaced), target: target(for: session)
         )
+        let policy = Self.policy(for: session)
+        guard let bundle = await ProtectionGate.authorize(request, policy: policy, presenter: presenter) else { return nil }
+        // Off production nothing was asked for the bundle, though its approval
+        // covers a drop, so the drops are asked about by themselves.
+        if session.isProduction || replaced.isEmpty { return BundleAuthorization(bundle: bundle, drops: nil) }
+        let changes = replaced.map { DataSourceChangeSet.dropCollection(collection: $0) }
+        guard let drops = await authorize(changes, on: session, presenter: presenter) else {
+            bundle.finish()
+            return nil
+        }
+        return BundleAuthorization(bundle: bundle, drops: drops)
     }
 
     // MARK: Writes
@@ -128,11 +152,30 @@ enum DataSourceWriteGate {
     /// restore; an approval of any other kind does not cover the insert.
     static func insertBundleDocument(
         _ document: BerryDocument, into collection: String,
-        on session: DataSourceSession, authorization: WriteAuthorization
+        on session: DataSourceSession, authorization: BundleAuthorization
     ) async throws {
         let change = DataSourceChangeSet.insert(collection: collection, document: document)
-        try spend(authorization, on: DataSourceDangerGuard.classify(change, display: ""), session: session)
+        try spend(authorization.bundle, on: DataSourceDangerGuard.classify(change, display: ""), session: session)
         _ = try await session.connection.write(change)
+    }
+
+    /// Drops a collection that the bundle replaces.
+    static func dropForBundle(
+        _ collection: String, on session: DataSourceSession, authorization: BundleAuthorization
+    ) async throws {
+        try await write(
+            .dropCollection(collection: collection), on: session, authorization: authorization.drops ?? authorization.bundle
+        )
+    }
+
+    /// Creates a collection of a bundle, or adds to it what waits for the
+    /// documents. Matched like `insertBundleDocument`.
+    static func changeForBundle(
+        on session: DataSourceSession, authorization: BundleAuthorization,
+        _ change: (any DataSourceConnection) async throws -> [RefusedSetting]
+    ) async throws -> [RefusedSetting] {
+        try spend(authorization.bundle, on: DataSourceDangerGuard.classifyCreateCollection(display: ""), session: session)
+        return try await change(session.connection)
     }
 
     /// The result stream of `query`. A read is returned as it is. A query

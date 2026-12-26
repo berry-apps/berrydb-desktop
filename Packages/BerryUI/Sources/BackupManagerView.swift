@@ -5,8 +5,7 @@ import SwiftUI
 /// Backup manager tab: an icon toolbar
 /// (New Backup / Restore / Delete / Reveal / Refresh) over the list of a
 /// connection's past backups. New Backup opens the object-selection sheet;
-/// Restore opens the restore sheet with the selected `.sql` backup, or runs
-/// the selected Mongo/Qdrant bundle.
+/// Restore opens the restore sheet with the selected backup.
 struct BackupManagerView: View {
     @Bindable var viewModel: WorkspaceViewModel
     var onClose: () -> Void
@@ -14,8 +13,6 @@ struct BackupManagerView: View {
     @State private var selection: BackupFile.ID?
     @State private var showNewBackup = false
     @State private var restoreRequest: RestoreRequest?
-    @State private var confirmRestore = false
-    @State private var isRestoring = false
     @State private var status: String?
     /// The backup that the Trash did not take, with the reason. It is removed
     /// for good only from the question that names it.
@@ -52,21 +49,19 @@ struct BackupManagerView: View {
             toolbar
             Divider()
             content
-            if isRestoring || check != nil || status != nil {
+            if check != nil || status != nil {
                 Divider()
                 HStack(spacing: 8) {
-                    if isRestoring || check != nil {
+                    if check != nil {
                         if let fraction = progress.fraction {
                             ProgressView(value: fraction).frame(width: 120)
                         } else {
                             ProgressView().controlSize(.small)
                         }
-                        Text(check != nil ? L("Checking \(progress.label ?? "")…") : progress.label.map { L("Restoring \($0)…") } ?? L("Restoring…"))
+                        Text(L("Checking \(progress.label ?? "")…"))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        if check != nil { Button(L("Stop")) { check?.cancel() }.controlSize(.small) }
+                        Button(L("Stop")) { check?.cancel() }.controlSize(.small)
                     } else if let status {
-                        // Room for a restore's two headline lines and its first
-                        // failures; the tooltip has the rest.
                         Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(6).help(status)
                     }
                     Spacer()
@@ -85,13 +80,6 @@ struct BackupManagerView: View {
                 onDismiss: { restoreRequest = nil },
                 onSuccess: { viewModel.refreshSchema(harvestReason: .ownDDL) }
             )
-        }
-        .confirmationDialog(
-            L("Restore this backup? Existing objects may be overwritten."),
-            isPresented: $confirmRestore, titleVisibility: .visible
-        ) {
-            Button(L("Restore"), role: .destructive) { if let file = selectedFile { restore(file, to: viewModel.dataSourceSession) } }
-            Button(L("Cancel"), role: .cancel) {}
         }
         .confirmationDialog(
             L("Move “\(deletion?.name ?? "")” to the Trash?"),
@@ -113,30 +101,25 @@ struct BackupManagerView: View {
 
     // MARK: Toolbar
 
+    private var isConnected: Bool { viewModel.session != nil || viewModel.dataSourceSession != nil }
+
     private var toolbar: some View {
         HStack(spacing: 4) {
-            toolButton(L("New Backup"), "plus", enabled: viewModel.session != nil || viewModel.dataSourceSession != nil) {
+            toolButton(L("New Backup"), "plus", enabled: isConnected) {
                 showNewBackup = true
             }
-            toolButton(L("Restore"), "arrow.up.doc", enabled: selectedFile != nil && !isRestoring) {
-                if let file = selectedFile, viewModel.session != nil, !file.isBundle {
-                    restoreRequest = RestoreRequest(file: file.url)
-                } else {
-                    confirmRestore = true
-                }
+            toolButton(L("Restore"), "arrow.up.doc", enabled: selectedFile != nil && isConnected) {
+                restoreRequest = RestoreRequest(file: selectedFile?.url)
             }
-            toolButton(L("Restore from File…"), "arrow.counterclockwise.circle", enabled: !isRestoring && (viewModel.session != nil || viewModel.dataSourceSession != nil)) {
+            toolButton(L("Restore from File…"), "arrow.counterclockwise.circle", enabled: isConnected) {
                 restoreRequest = RestoreRequest(file: nil)
             }
-            toolButton(L("Check"), "checkmark.shield", enabled: selectedFile != nil && !isRestoring && check == nil) {
+            toolButton(L("Check"), "checkmark.shield", enabled: selectedFile != nil && check == nil) {
                 if let file = selectedFile { startCheck(of: file) }
             }
-            // Not under a restore, which reads the file, and whose progress
-            // is where a failure of Delete would be shown. The list of work
-            // is asked too: it still knows of the restore when this view was
-            // made anew.
+            // Not under a restore, which reads the file.
             let isRead = selectedFile.map { viewModel.runningWork.isRestoring($0.name) } ?? true
-            toolButton(L("Move to Trash"), "trash", enabled: !isRestoring && !isRead && check == nil) { deletion = selectedFile }
+            toolButton(L("Move to Trash"), "trash", enabled: !isRead && check == nil) { deletion = selectedFile }
             toolButton(L("Show in Finder"), "folder", enabled: selectedFile != nil) {
                 if let file = selectedFile { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
             }
@@ -175,11 +158,11 @@ struct BackupManagerView: View {
                 }
                 .width(min: 120, ideal: 200)
                 TableColumn(L("State")) { file in stateCell(file) }
-                    .width(min: 70, ideal: 100)
+                    .width(min: 70, ideal: 112)
                 TableColumn(L("Date")) { file in
                     Text(file.modified, format: .dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute())
                 }
-                .width(min: 90, ideal: 125)
+                .width(min: 90, ideal: 118)
                 TableColumn(L("Size")) { file in Text(file.size, format: .byteCount(style: .file)) }
                     .width(min: 50, ideal: 70)
                 TableColumn(L("Server")) { file in cell(file.details.server) }
@@ -288,31 +271,5 @@ struct BackupManagerView: View {
             }
         } catch { status = error.localizedDescription }
         if let status { NSAccessibility.announce(status) }
-    }
-
-    // MARK: Restore
-
-    func restore(_ file: BackupFile, to session: DataSourceSession?) {
-        isRestoring = true
-        status = nil
-        progress.reset()
-        let progress = progress
-        let onProgress: @Sendable (Int, Int, String) -> Void = { done, total, label in
-            Task { @MainActor in progress.update(done: done, total: total, label: label) }
-        }
-        viewModel.runningWork.start(.runningRestore(of: file.name, isUndone: false)) { _ in
-            do {
-                if let session, file.isBundle {
-                    let result = try await DataSourceBackupService.restore(session: session, from: file.url, progress: onProgress)
-                    status = DataSourceBackupService.summary(of: result)
-                } else {
-                    status = L("This backup doesn't match the current connection type.")
-                }
-                viewModel.refreshSchema(harvestReason: .ownDDL)
-            } catch {
-                status = error.localizedDescription
-            }
-            isRestoring = false
-        }
     }
 }

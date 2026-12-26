@@ -1,0 +1,313 @@
+import BerryCore
+import BerryDataSourceKit
+import BerryDriverKit
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import BerryUI
+
+/// A store that keeps collections with a definition and documents. It refuses
+/// the settings of `refusing`, and lets nobody read `forbidden`.
+private actor CollectionStore: DataSourceConnection {
+    struct Collection: Equatable {
+        var definition = BerryDocument.object([])
+        var documents: [BerryDocument] = []
+        var isFinished = false
+    }
+
+    private struct Introspector: DataSourceIntrospector {
+        func collections() async throws -> [CollectionRef] { [] }
+        func inferredSchema(of collection: CollectionRef, sampleSize: Int) async throws -> [String: String] { [:] }
+    }
+
+    nonisolated let id = UUID()
+    private(set) var collections: [String: Collection]
+    private(set) var dropped: [String] = []
+    private let refusing: Set<String>
+    private let forbidden: Set<String>
+
+    init(_ collections: [String: Collection] = [:], refusing: Set<String> = [], forbidden: Set<String> = []) {
+        self.collections = collections
+        self.refusing = refusing
+        self.forbidden = forbidden
+    }
+
+    func listCollections() async throws -> [CollectionRef] { collections.keys.sorted().map { CollectionRef(name: $0) } }
+
+    func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {
+        collections[ref.name] = Collection(definition: options)
+    }
+
+    func definition(of collection: String) async throws -> BerryDocument? {
+        if forbidden.contains(collection) { throw DataSourceError.notAllowed("not allowed to read \(collection)") }
+        return collections[collection]?.definition
+    }
+
+    func create(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard collections[collection] == nil else { throw DataSourceError.queryFailed("it exists") }
+        let taken = definition.fields.filter { !refusing.contains($0.0) }
+        collections[collection] = Collection(definition: .object(taken))
+        return definition.fields.filter { refusing.contains($0.0) }.map { RefusedSetting(name: $0.0, reason: "no such setting") }
+    }
+
+    func complete(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
+        let hasDocuments = collections[collection]?.documents.isEmpty == false
+        collections[collection]?.isFinished = hasDocuments
+        return []
+    }
+
+    private func documents(of collection: String) throws -> [BerryDocument] {
+        if forbidden.contains(collection) { throw DataSourceError.notAllowed("not allowed to read \(collection)") }
+        return collections[collection]?.documents ?? []
+    }
+
+    nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
+        let name = switch request {
+        case .mongoFind(let name, _, _, _): name
+        case .esScroll(let name, _, _): name
+        default: ""
+        }
+        return AsyncThrowingStream { continuation in
+            Task {
+                do {
+                    let documents = try await self.documents(of: name)
+                    continuation.yield(.items(documents))
+                    continuation.yield(.complete(DataSourceStats(itemsReturned: documents.count, duration: .zero)))
+                    continuation.finish()
+                } catch { continuation.finish(throwing: error) }
+            }
+        }
+    }
+
+    func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
+        switch change {
+        case .insert(let name, let document):
+            collections[name, default: Collection()].documents.append(document)
+        case .dropCollection(let name):
+            collections[name] = nil
+            dropped.append(name)
+        default: throw DataSourceError.unsupported("this change")
+        }
+        return DataSourceWriteResult(affectedCount: 1)
+    }
+
+    nonisolated func cancelCurrentQuery() {}
+    nonisolated var introspector: any DataSourceIntrospector { Introspector() }
+    func ping() async -> Bool { true }
+    func close() async {}
+}
+
+@Suite("Restoring collections with their settings")
+struct BundleRestoreTests {
+    private static let settings = BerryDocument.object([
+        ("rules", .object([("z", .int(1)), ("a", .int(-1))])), ("special", .bool(true)),
+    ])
+    private static let ann = BerryDocument.object([("_id", .int(1)), ("name", .string("ann"))])
+    private static let bob = BerryDocument.object([("_id", .int(2)), ("name", .string("bob"))])
+
+    /// A bundle of the collections `empty` and `users`, in a folder that is
+    /// removed afterwards.
+    private func withBundle(
+        of source: CollectionStore? = nil, kind: DataSourceKind = .document, _ body: (URL) async throws -> Void
+    ) async throws {
+        let bundle = FileManager.default.temporaryDirectory.appendingPathComponent("berry-bundle-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let source = source ?? CollectionStore([
+            "empty": .init(definition: Self.settings), "users": .init(definition: Self.settings, documents: [Self.ann]),
+        ])
+        let session = GateTestSessions.dataSource(source, isProduction: false, kind: kind)
+        try await DataSourceBackupService.backup(session: session, to: bundle, createdAt: "")
+        try await body(bundle)
+    }
+
+    @Test func collectionsComeBackWithTheirSettingsAndTheEmptyOneToo() async throws {
+        try await withBundle { bundle in
+            let store = CollectionStore()
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false), from: bundle, presenter: nil
+            )
+            #expect(result == DataSourceBackupService.RestoreResult(collections: 2, documents: 1))
+            #expect(await store.collections == [
+                "empty": .init(definition: Self.settings),
+                "users": .init(definition: Self.settings, documents: [Self.ann], isFinished: true),
+            ])
+            let details = try #require(DataSourceBackupService.details(of: bundle))
+            #expect(details.hasStructure == true && details.state == .complete)
+        }
+    }
+
+    @Test func whatTheServerRefusesIsListedAndTheRestGoesOn() async throws {
+        try await withBundle { bundle in
+            let store = CollectionStore(refusing: ["special"])
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false), from: bundle, presenter: nil
+            )
+            #expect(result.collections == 2 && result.documents == 1 && result.failed == 0)
+            #expect(result.refused == ["empty, special: no such setting", "users, special: no such setting"])
+            #expect(result.refusedCount == 2)
+            #expect(DataSourceBackupService.summary(of: result).contains("users, special: no such setting"))
+        }
+    }
+
+    @Test(arguments: DataSourceBackupService.Existing.allCases)
+    func theUserChoosesWhatHappensToACollectionThatIsThere(choice: DataSourceBackupService.Existing) async throws {
+        try await withBundle { bundle in
+            let store = CollectionStore(["users": .init(documents: [Self.bob])])
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false), from: bundle, existing: ["users": choice],
+                presenter: nil
+            )
+            let users = await store.collections["users"]
+            #expect(await store.collections["empty"] != nil)
+            #expect(result.skipped == (choice == .skip ? 1 : 0))
+            switch choice {
+            case .skip: #expect(users == .init(documents: [Self.bob]))
+            // Its own settings stay.
+            case .add: #expect(users == .init(documents: [Self.bob, Self.ann]))
+            case .replace: #expect(users == .init(definition: Self.settings, documents: [Self.ann], isFinished: true))
+            }
+        }
+    }
+
+    /// Replacing asks once for the whole bundle, by the rules of the
+    /// connection, and says what it drops.
+    @Test(arguments: [true, false])
+    func replacingIsConfirmedOnce(isProduction: Bool) async throws {
+        try await withBundle { bundle in
+            func store() -> CollectionStore { CollectionStore(["users": .init(documents: [Self.bob]), "empty": .init()]) }
+            let choices = ["users": DataSourceBackupService.Existing.replace, "empty": .replace]
+
+            let declining = GateTestPrompter(.decline), kept = store()
+            await #expect(throws: WriteNotApprovedError.self) {
+                try await DataSourceBackupService.restore(
+                    session: GateTestSessions.dataSource(kept, isProduction: isProduction), from: bundle, existing: choices,
+                    presenter: declining
+                )
+            }
+            #expect(declining.prompts.count == 1)
+            #expect(await kept.collections["users"]?.documents == [Self.bob])
+
+            let approving = GateTestPrompter(.approve), replaced = store()
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(replaced, isProduction: isProduction), from: bundle, existing: choices,
+                presenter: approving
+            )
+            #expect(result.collections == 2 && result.failed == 0)
+            #expect(await replaced.dropped == ["empty", "users"])
+            let prompt = try #require(approving.prompts.first)
+            #expect(approving.prompts.count == 1)
+            if isProduction {
+                #expect(prompt.expectedTypedName == GateTestSessions.connectionName)
+                #expect(prompt.estimate == .bundle(documents: 1, replacing: ["empty", "users"]))
+                #expect(prompt.estimate?.isDestructive == true)
+                #expect(WriteEstimateText.lines(for: prompt).last?.contains("empty, users") == true)
+            } else {
+                #expect(prompt.operations.count == 2)
+            }
+        }
+    }
+
+    /// The question is not asked when there is nothing to do.
+    @Test func skippingEverythingAsksNothing() async throws {
+        try await withBundle { bundle in
+            let store = CollectionStore(["users": .init(), "empty": .init()])
+            let prompter = GateTestPrompter(.approve)
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: true), from: bundle,
+                existing: ["users": .skip, "empty": .skip], presenter: prompter
+            )
+            #expect(result.skipped == 2 && result.collections == 0)
+            #expect(prompter.prompts.isEmpty)
+        }
+    }
+
+    @Test func aCollectionThatMayNotBeReadIsNamed() async throws {
+        let source = CollectionStore(["secret": .init(documents: [Self.bob]), "users": .init(documents: [Self.ann])], forbidden: ["secret"])
+        try await withBundle(of: source) { bundle in
+            let details = try #require(DataSourceBackupService.details(of: bundle))
+            #expect(details.state == .incomplete && details.objects == 1 && details.missingCount == 1)
+            #expect(details.missing == [.init(name: "secret", reason: "not allowed to read secret")])
+            #expect(try await DataSourceBackupService.check(bundle) == .whole)
+            let files = try FileManager.default.contentsOfDirectory(atPath: bundle.path)
+            #expect(!files.contains("secret.ndjson"))
+        }
+    }
+
+    /// An index whose mapping turns `_source` off gives only the ids.
+    @Test func documentsWithoutFieldsAreNamedAsMissing() async throws {
+        let source = CollectionStore(["logs": .init(documents: [.object([("_id", .string("1"))])])])
+        try await withBundle(of: source, kind: .search) { bundle in
+            let details = try #require(DataSourceBackupService.details(of: bundle))
+            #expect(details.state == .incomplete && details.missing.first?.name.contains("logs") == true)
+            let store = CollectionStore()
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false, kind: .search), from: bundle, presenter: nil
+            )
+            #expect(result.documents == 0 && result.failed == 0)
+            #expect(await store.collections["logs"]?.documents == [])
+        }
+    }
+
+    /// A view has no documents of its own.
+    @Test func aViewIsKeptAsOne() async throws {
+        let definition = BerryDocument.object([("type", .string("view"))])
+        let source = CollectionStore(["recent": .init(definition: definition, documents: [Self.ann])])
+        try await withBundle(of: source) { bundle in
+            let store = CollectionStore()
+            try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false), from: bundle, presenter: nil
+            )
+            #expect(await store.collections == ["recent": .init(definition: definition)])
+        }
+    }
+
+    @Test func whatIsThereIsSkippedUntilTheUserChooses() async throws {
+        try await withBundle { bundle in
+            let store = CollectionStore(["users": .init(), "other": .init()])
+            var choices = try await BundleRestoreChoices(of: bundle, for: GateTestSessions.dataSource(store, isProduction: false))
+            #expect(choices.entries.map(\.name) == ["empty", "users"])
+            #expect(choices.existing == ["users"] && choices.common == .skip)
+            #expect(choices.choices == ["users": .skip, "empty": .skip])
+            #expect(choices.restoresAny && !choices.changesExisting && choices.note == nil)
+            choices.choose(.replace)
+            #expect(choices.changesExisting)
+            #expect(choices.choices == ["users": .replace, "empty": .skip])
+        }
+    }
+
+    @Test(arguments: [DataSourceKind.document, .vector, .search])
+    func aBundleOfAnEarlierVersionSaysWhatItLacks(kind: DataSourceKind) {
+        let old = BundleRestoreChoices(kind: kind, entries: [.init(name: "users")], existing: ["users"])
+        #expect(old.note != nil && !old.restoresAny)
+        #expect((old.note?.contains("named or sparse") == true) == (kind == .vector))
+    }
+}
+
+@MainActor
+@Suite("Pictures of a restore of collections", .enabled(if: ViewSnapshot.folder != nil))
+struct BundleRestorePictures {
+    @Test func sheet() async throws {
+        func entry(_ name: String, _ documents: Int?, isOld: Bool = false) -> DataSourceBackupService.Entry {
+            var entry = DataSourceBackupService.Entry(name: name)
+            entry.documents = documents
+            entry.definition = isOld ? nil : "{}"
+            return entry
+        }
+        let names = ["customers", "orders", "order_lines", "sessions", "a_collection_with_a_rather_long_name_for_events_of_2026"]
+        var mixed = BundleRestoreChoices(
+            kind: .document, entries: names.enumerated().map { entry($1, 1_200 * ($0 + 1)) },
+            missing: [.init(name: "salaries", reason: "Query failed: not authorized on shop to execute command")],
+            existing: ["customers", "orders", "a_collection_with_a_rather_long_name_for_events_of_2026"]
+        )
+        mixed.choices["orders"] = .replace
+        let old = BundleRestoreChoices(kind: .vector, entries: [entry("images", nil, isOld: true)], existing: ["images"])
+        let fresh = BundleRestoreChoices(kind: .search, entries: names.map { entry($0, 10) }, existing: [])
+        for (name, bundle) in [("mixed", mixed), ("old", old), ("new", fresh)] {
+            try await ViewSnapshot.write(
+                "restore-collections-\(name)", size: CGSize(width: 540, height: 600),
+                RestoreDumpSheet(session: nil, dataSourceSession: nil, running: RunningWorkList(), bundle: bundle, onDismiss: {})
+            )
+        }
+    }
+}

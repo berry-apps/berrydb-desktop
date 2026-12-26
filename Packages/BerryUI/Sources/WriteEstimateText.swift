@@ -33,6 +33,12 @@ enum WriteEstimateText {
         case .rowImport(let rows)?:
             lines.append(String(localized: "\(rows.rowCount) row(s) into table “\(rows.table)”", bundle: bundle))
             lines.append(contents(of: rows.tableContents, bundle: bundle))
+        case .bundle(let documents, let replaced)?:
+            if let documents { lines.append(String(localized: "\(documents) document(s)", bundle: bundle)) }
+            if !replaced.isEmpty {
+                let names = replaced.prefix(10).joined(separator: ", ") + (replaced.count > 10 ? ", …" : "")
+                lines.append(String(localized: "Drops \(replaced.count) collection(s) first: \(names)", bundle: bundle))
+            }
         case nil:
             // Only a client tool run always has something to say here: a
             // script approved without its file was never read ahead.

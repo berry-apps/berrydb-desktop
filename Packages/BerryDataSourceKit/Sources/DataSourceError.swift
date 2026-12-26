@@ -23,6 +23,8 @@ public enum DataSourceError: Error, Sendable {
     case connectionFailed(String)
     case connectionLost(String)
     case queryFailed(String)
+    /// The server does not let this user do it.
+    case notAllowed(String)
     case cancelled
     case notConnected
     case unsupported(String)
@@ -50,7 +52,7 @@ extension DataSourceError: LocalizedError {
             return String(localized: "Connection failed: \(detail)", bundle: dataSourceKitModuleBundle)
         case .connectionLost(let detail):
             return String(localized: "Connection lost: \(detail)", bundle: dataSourceKitModuleBundle)
-        case .queryFailed(let message):
+        case .queryFailed(let message), .notAllowed(let message):
             return String(localized: "Query failed: \(message)", bundle: dataSourceKitModuleBundle)
         case .cancelled:
             return String(localized: "Query cancelled", bundle: dataSourceKitModuleBundle)

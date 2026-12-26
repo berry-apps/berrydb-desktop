@@ -16,6 +16,10 @@ enum ElasticsearchWire {
         if let id = json["_id"] as? String {
             fields.append(("_id", .string(id)))
         }
+        // Which shard holds the document, where it was not chosen by the id.
+        if let routing = json["_routing"] as? String {
+            fields.append(("_routing", .string(routing)))
+        }
         if let score = json["_score"] as? NSNumber {
             fields.append(("_score", .double(score.doubleValue)))
         }
@@ -23,6 +27,65 @@ enum ElasticsearchWire {
             fields.append(("_source", BerryDocument(jsonObject: source)))
         }
         return .object(fields)
+    }
+
+    // MARK: Definitions
+
+    /// What the server sets itself, and refuses in a request
+    /// (https://www.elastic.co/docs/reference/elasticsearch/index-settings/).
+    private static let ownSettings: Set<String> = [
+        "uuid", "creation_date", "provided_name", "version", "history", "resize", "verified_before_close",
+    ]
+
+    /// Settings that would change or refuse the documents on their way back:
+    /// a pipeline has already changed them once.
+    private static let deferred = ["default_pipeline", "final_pipeline", "blocks"]
+
+    static func definition(fromIndexJSON json: [String: Any]) -> BerryDocument {
+        let settings = (json["settings"] as? [String: Any])?["index"] as? [String: Any] ?? [:]
+        return BerryDocument(jsonObject: [
+            "aliases": json["aliases"] ?? [String: Any](), "mappings": json["mappings"] ?? [String: Any](),
+            "settings": settings.filter { !ownSettings.contains($0.key) },
+        ])
+    }
+
+    /// One entry for each part that a server can refuse by itself: a
+    /// setting, a field, an alias.
+    static func settings(of definition: BerryDocument) -> RefusedSetting.Settings {
+        func parts(_ name: String, of parent: BerryDocument?, prefix: String) -> RefusedSetting.Settings {
+            (parent?[name] ?? .null).fields.map { (name: prefix + $0.0, value: $0.1) }
+        }
+        let index = parts("settings", of: definition, prefix: "index.").filter { setting in
+            !deferred.contains { setting.name == "index." + $0 }
+        }
+        let mappings = parts("mappings", of: definition, prefix: "mappings.").filter { $0.name != "mappings.properties" }
+        return index + mappings + parts("properties", of: definition["mappings"], prefix: "mappings.properties.")
+            + parts("aliases", of: definition, prefix: "aliases.")
+    }
+
+    /// The body that creates an index with `settings`, the reverse of
+    /// `settings(of:)`.
+    static func createBody(_ settings: RefusedSetting.Settings) -> [String: Any] {
+        func values(_ prefix: String) -> [String: Any] {
+            let named = settings.filter { $0.name.hasPrefix(prefix) }
+            return Dictionary(named.map { (String($0.name.dropFirst(prefix.count)), $0.value.jsonObject) }) { $1 }
+        }
+        let properties = "mappings.properties."
+        var mappings = values("mappings.").filter { !("mappings." + $0.key).hasPrefix(properties) }
+        mappings["properties"] = values(properties)
+        return ["settings": ["index": values("index.")], "mappings": mappings, "aliases": values("aliases.")]
+    }
+
+    static func lateSettings(of definition: BerryDocument) -> RefusedSetting.Settings {
+        deferred.compactMap { name in
+            guard var value = definition["settings"]?[name] else { return nil }
+            if name == "blocks" {
+                // Set by the server when a disk was full.
+                value = .object(value.fields.filter { $0.0 != "read_only_allow_delete" })
+                guard !value.fields.isEmpty else { return nil }
+            }
+            return (name, value)
+        }
     }
 
     /// The `sort` array on a hit — the tiebreaker values `search_after` needs

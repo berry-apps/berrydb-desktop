@@ -46,6 +46,19 @@ public protocol DataSourceConnection: Actor {
     /// mapping is required to get a usable index.
     func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws
 
+    /// The settings and the indexes of a collection, as the driver's own
+    /// `create` and `complete` read them; nil when it cannot copy them.
+    func definition(of collection: String) async throws -> BerryDocument?
+
+    /// Creates a collection without documents from its definition. A schema
+    /// change like `createCollection`.
+    /// - Returns: what the server refused; the collection is there without it.
+    func create(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting]
+
+    /// Adds what has to wait for the documents, as a unique index that is
+    /// built faster at once, or a rule that older documents break.
+    func complete(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting]
+
     /// ALWAYS returns a stream, batched 500–1000 items — the
     /// non-SQL analogue of `DriverConnection.execute`. `nonisolated` because
     /// it only creates and returns the stream; the real work runs in a Task
@@ -90,6 +103,14 @@ public protocol DataSourceConnection: Actor {
 
 extension DataSourceConnection {
     public func serverVersion() async throws -> String? { nil }
+
+    public func definition(of collection: String) async throws -> BerryDocument? { nil }
+
+    public func create(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
+        throw DataSourceError.unsupported("Creating a collection from its definition")
+    }
+
+    public func complete(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] { [] }
 
     public func listUsers() async throws -> [DataSourceUserInfo] {
         throw DataSourceError.unsupported("User management")

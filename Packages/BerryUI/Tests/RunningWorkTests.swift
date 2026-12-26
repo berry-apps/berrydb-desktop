@@ -185,8 +185,10 @@ struct RunningWorkTests {
             let connection = SlowDataSourceConnection()
             _ = try fixture.newEditor(typing: "")
             let tab = try #require(workspace.activeTabID)
-            BackupManagerView(viewModel: workspace, onClose: {})
-                .restore(try bundle(in: fixture), to: GateTestSessions.dataSource(connection, isProduction: false))
+            RestoreDumpSheet(
+                session: nil, dataSourceSession: GateTestSessions.dataSource(connection, isProduction: false),
+                running: workspace.runningWork, initialFileURL: try bundle(in: fixture).url, onDismiss: {}
+            ).startRestore()
             try await until { await connection.attempts == 2 }
             let item = UnsavedWork.Item.runningRestore(of: "shop", isUndone: false)
             #expect(question(workspace)?.items == [item])

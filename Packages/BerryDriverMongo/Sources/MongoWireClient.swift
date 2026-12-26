@@ -514,7 +514,9 @@ actor MongoWireClient {
         guard ok == 1.0 else {
             var message = "Command failed"
             if case .string(let s)? = reply["errmsg"] { message = s }
-            throw DataSourceError.queryFailed(message)
+            // Unauthorized
+            // (https://www.mongodb.com/docs/manual/reference/error-codes/).
+            throw reply["code"]?.integer == 13 ? DataSourceError.notAllowed(message) : .queryFailed(message)
         }
     }
 
@@ -534,10 +536,37 @@ actor MongoWireClient {
 
     /// The `create` admin command — explicit collection creation, matching
     /// what a real Mongo admin UI would do rather than relying on Mongo's
-    /// implicit creation-via-insert. `options` from the protocol layer is
-    /// ignored for v1 (see `DataSourceConnection.createCollection`).
-    func createCollection(database: String, collection: String) async throws {
-        _ = try await runCommand(.object([("create", .string(collection))]), database: database)
+    /// implicit creation-via-insert. `options` are the other fields of the
+    /// command.
+    func createCollection(
+        database: String, collection: String, options: [(String, BerryDocument)] = []
+    ) async throws {
+        _ = try await runCommand(.object([("create", .string(collection))] + options), database: database)
+    }
+
+    /// The type, the options and the indexes of a collection. A view has no
+    /// indexes to ask for.
+    func definition(database: String, collection: String) async throws -> BerryDocument {
+        let filter = BerryDocument.object([("name", .string(collection))])
+        let reply = try await runCommand(.object([("listCollections", .int(1)), ("filter", filter)]), database: database)
+        guard let entry = try Self.cursorPage(from: reply).documents.first else {
+            throw DataSourceError.queryFailed("The collection does not exist")
+        }
+        let type = entry["type"] ?? .string("collection")
+        var indexes: [BerryDocument] = []
+        if type != .string("view") {
+            var page = try await listIndexes(database: database, collection: collection, batchSize: 100)
+            indexes = page.documents
+            while page.cursorID != 0 {
+                page = try await getMore(database: database, collection: collection, cursorID: page.cursorID, batchSize: 100)
+                indexes += page.documents
+            }
+        }
+        return .object([("type", type), ("options", entry["options"] ?? .object([])), ("indexes", .array(indexes))])
+    }
+
+    func changeCollection(database: String, collection: String, options: [(String, BerryDocument)]) async throws {
+        _ = try await runCommand(.object([("collMod", .string(collection))] + options), database: database)
     }
 
     // MARK: - find / aggregate (cursor iteration, batched)

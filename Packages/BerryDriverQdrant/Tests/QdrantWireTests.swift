@@ -12,6 +12,47 @@ struct QdrantWireTests {
         #expect(QdrantWire.pointID(from: .int(42)) as? Int64 == 42)
     }
 
+    /// An id is an unsigned number, and half of them do not fit `Int64`.
+    @Test func aLargePointIDComesBack() {
+        let id = UInt64.max - 1
+        #expect(QdrantWire.pointID(from: QdrantWire.berryDocument(fromPointID: NSNumber(value: id))) as? UInt64 == id)
+    }
+
+    @Test func pointsKeepEveryKindOfVector() throws {
+        let point = try #require(try JSONSerialization.jsonObject(with: Data(#"""
+            {"id":1,"vector":{"image":[0.5,1],"parts":[[1,0],[0,1]],"text":{"indices":[4294967295,7],"values":[0.25,2]}}}
+            """#.utf8)) as? [String: Any])
+        let vector = try #require(QdrantWire.document(fromPointJSON: point)["vector"])
+        #expect(vector["image"] == .vector([0.5, 1]))
+        #expect(vector["parts"] == .array([.vector([1, 0]), .vector([0, 1])]))
+        #expect(vector["text"]?["indices"] == .array([.int(4_294_967_295), .int(7)]))
+        #expect(vector["text"]?["values"] == .vector([0.25, 2]))
+        let sent = try #require(QdrantWire.vectorValue(from: vector) as? [String: Any])
+        #expect(sent["image"] as? [Double] == [0.5, 1])
+        #expect((sent["text"] as? [String: [Double]]) == ["indices": [4_294_967_295, 7], "values": [0.25, 2]])
+        // Two rows of whole numbers would be read as a sparse vector.
+        let parts = try #require(sent["parts"] as? [[Double]])
+        #expect(parts.map { $0.map(Float.init) } == [[1, 0], [0, 1]])
+        let json = try JSONSerialization.data(withJSONObject: parts)
+        #expect(String(decoding: json, as: UTF8.self).hasPrefix("[[1.0000000000000002,0]"))
+        #expect(QdrantWire.vectorValue(from: .string("x")) == nil)
+    }
+
+    @Test func aDefinitionHasTheFormOfTheRequest() throws {
+        let info = try #require(try JSONSerialization.jsonObject(with: Data(#"""
+            {"points_count":3,"config":{"params":{"vectors":{"image":{"size":2,"distance":"Dot"}},"shard_number":1},
+             "hnsw_config":{"m":32},"optimizer_config":{"indexing_threshold":10},"quantization_config":null},
+             "payload_schema":{"city":{"data_type":"keyword","points":3},
+              "note":{"data_type":"text","params":{"type":"text","lowercase":true},"points":1}}}
+            """#.utf8)) as? [String: Any])
+        let definition = QdrantWire.definition(fromInfoJSON: info)
+        #expect(Set(definition.fields.map(\.0)) == ["vectors", "shard_number", "hnsw_config", "optimizers_config", "payload_schema"])
+        #expect(definition["vectors"]?["image"]?["size"] == .int(2))
+        #expect(definition["optimizers_config"]?["indexing_threshold"] == .int(10))
+        #expect(definition["payload_schema"]?["city"] == .string("keyword"))
+        #expect(definition["payload_schema"]?["note"]?["lowercase"] == .bool(true))
+    }
+
     @Test func berryDocumentFromPointIDRoundTrips() {
         #expect(QdrantWire.berryDocument(fromPointID: "abc") == .string("abc"))
         #expect(QdrantWire.berryDocument(fromPointID: Int64(7)) == .int(7))
