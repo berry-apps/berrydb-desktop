@@ -134,6 +134,7 @@ struct DesignerReviewTests {
 
             let review = try #require(workspace.reviewAlteration(original: original, edited: edited) {})
             #expect(review.warnings.contains { $0.contains("trigger g on log") })
+            review.typedName = review.expectedName ?? ""
             await review.commit()?.value
             #expect(review.error == nil)
             #expect(try await columns(of: "t", on: session) == [.text("id")])
