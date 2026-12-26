@@ -506,13 +506,13 @@ extension WorkspaceViewModel {
         for draft in edits.drafts where planned.contains(draft.id) {
             let ref = draft.createsTable ? draft.design.plainRef : draft.original.plainRef
             if draft.createsTable {
-                // Not read when nothing has the name: see `currentDesign`.
+                // The list tells most names apart without a reading of each.
                 guard listed.contains(where: { $0.kind == .table && $0.name == ref.name && $0.database == ref.database }) else { continue }
-                let current = try await currentDesign(of: ref, in: edits, listed: listed)
+                let current = try await currentDesign(of: ref, in: edits)
                 if let current { found.append(SchemaConflict(id: draft.id, name: ref.name, kind: .exists, current: current)) }
                 continue
             }
-            guard let current = try await currentDesign(of: ref, in: edits, listed: listed) else {
+            guard let current = try await currentDesign(of: ref, in: edits) else {
                 found.append(SchemaConflict(id: draft.id, name: ref.name, kind: .missing, current: nil))
                 continue
             }

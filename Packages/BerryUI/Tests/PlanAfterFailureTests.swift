@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverPostgres
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -829,6 +830,33 @@ struct PlanAfterFailureTests {
     }
 
     // MARK: Without a reading
+
+    /// In a transaction of PostgreSQL a table that cannot be read is not one
+    /// that is gone, and the refused reading does not end the transaction.
+    @Test func aRefusedReadingInATransactionIsNoRemoval() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [])
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: PostgresDialect(),
+            driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: false
+        )
+        vm.session = session
+        vm.catalog = SchemaCatalog(session: session)
+        #expect(await vm.transaction.begin(session: session))
+        #expect(vm.transaction.isActive)
+        let edits = SchemaEdits(database: nil, driver: .postgres)
+        let error = await #expect(throws: DriverError.self) {
+            _ = try await vm.currentDesign(of: TableRef(database: "public", name: "t"), in: edits)
+        }
+        // The connection of the test has no table to tell of.
+        guard case .unsupported? = error else { Issue.record("another error"); return }
+        let sent = connection.statements
+        let set = try #require(sent.firstIndex { $0.hasPrefix("SAVEPOINT") })
+        let undone = try #require(sent.firstIndex { $0.hasPrefix("ROLLBACK TO") })
+        #expect(set < undone)
+        #expect(!sent.contains("ROLLBACK") && vm.transaction.isActive)
+    }
 
     /// The table is there, whatever becomes of the list, and is not made
     /// twice.
