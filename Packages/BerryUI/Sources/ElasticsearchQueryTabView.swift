@@ -72,11 +72,34 @@ struct ElasticsearchQueryTabView: View {
             documentID: state.id,
             onCursorMove: { _ in },
             onRun: run,
-            completionItems: { _, _ in [] },
+            completionItems: { suggestions(for: $0, utf16Cursor: $1) },
             pendingFocus: state.pendingFocus,
             onDidFocus: { state.pendingFocus = false },
             pendingEdit: $state.pendingEdit
         )
+        .task(id: NamesNeeded(text: state.rawJSON, session: session?.id)) { await readNames() }
+    }
+
+    private struct NamesNeeded: Equatable {
+        let text: String
+        let session: UUID?
+    }
+
+    /// From the names already read: nothing is asked of the server here.
+    private func suggestions(for text: String, utf16Cursor: Int) -> [CompletionItem] {
+        guard let names = session?.searchNames else { return [] }
+        return ElasticsearchCompletion.items(
+            in: text, utf16Cursor: utf16Cursor, indexes: names.indexes, fields: { names.fields(of: $0) }
+        )
+    }
+
+    /// Runs again for each change of the text, so it waits until the user
+    /// pauses.
+    private func readNames() async {
+        guard let session, let connection = session.connection as? any SearchNaming else { return }
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        guard !Task.isCancelled else { return }
+        await session.searchNames.read(ElasticsearchCompletion.indexNames(in: state.rawJSON), on: connection)
     }
 
     // MARK: - Results

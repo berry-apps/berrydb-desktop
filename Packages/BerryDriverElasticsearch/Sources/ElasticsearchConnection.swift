@@ -224,6 +224,18 @@ public actor ElasticsearchConnection: DataSourceConnection {
     }
 }
 
+extension ElasticsearchConnection: SearchNaming {
+    public func searchNames() async throws -> [SearchName] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await client.searchNames()
+    }
+
+    public func fields(of index: String) async throws -> [SearchField] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await client.fields(of: index)
+    }
+}
+
 extension ElasticsearchConnection: RowQueryConnection {
     /// Not in `cancelBox`: Stop in another tab of the connection would end
     /// this query.

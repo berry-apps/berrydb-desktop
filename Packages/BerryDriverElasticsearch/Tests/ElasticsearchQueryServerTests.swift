@@ -171,6 +171,52 @@ struct ElasticsearchQueryServerTests {
         }
     }
 
+    @Test(arguments: ElasticsearchTestServer.elasticsearchFamily)
+    func everyKindOfFieldHasAName(server: ElasticsearchTestServer) async throws {
+        try await withIndex(on: server) { connection, index in
+            let alias = "\(index)_alias"
+            try await send("PUT", "/\(index)/_alias/\(alias)", on: server)
+            let names = try await connection.searchNames()
+            #expect(names.contains(SearchName(name: index, kind: .index)))
+            #expect(names.contains(SearchName(name: alias, kind: .alias)))
+
+            let expected: Set<SearchField> = [
+                SearchField(name: "alias_of_service", type: "keyword"), SearchField(name: "at", type: "date"),
+                SearchField(name: "big", type: "unsigned_long"), SearchField(name: "hour", type: "long"),
+                SearchField(name: "items", type: "nested"), SearchField(name: "items.sku", type: "keyword"),
+                SearchField(name: "message", type: "text"), SearchField(name: "message.raw", type: "keyword"),
+                SearchField(name: "nanos", type: "date_nanos"), SearchField(name: "service", type: "keyword"),
+                SearchField(name: "tags", type: "keyword"),
+            ]
+            for name in [index, alias, "\(index)*"] {
+                #expect(Set(try await connection.fields(of: name)) == expected, "\(name)")
+            }
+            #expect(try await connection.fields(of: "berry_missing_index").isEmpty)
+        }
+    }
+
+    @Test(arguments: ElasticsearchTestServer.elasticsearchFamily)
+    func aDataStreamHasAName(server: ElasticsearchTestServer) async throws {
+        let stream = "berry-stream-\(UUID().uuidString.prefix(8).lowercased())"
+        let connection = try ElasticsearchConnection(config: ConnectionConfig(
+            driver: .elasticsearch, name: server.label, host: server.host, port: server.port, tlsMode: .disable
+        ))
+        let template = #"{"index_patterns": ["\#(stream)"], "data_stream": {}, "priority": 500}"#
+        try await send("PUT", "/_index_template/\(stream)", on: server, body: template)
+        do {
+            try await send("PUT", "/_data_stream/\(stream)", on: server)
+            let names = try await connection.searchNames()
+            #expect(names.contains(SearchName(name: stream, kind: .dataStream)))
+            let fields = try await connection.fields(of: stream)
+            #expect(fields.contains(SearchField(name: "@timestamp", type: "date")))
+        } catch {
+            Issue.record(error)
+        }
+        try? await send("DELETE", "/_data_stream/\(stream)", on: server)
+        try await send("DELETE", "/_index_template/\(stream)", on: server)
+        await connection.close()
+    }
+
     private func search(
         _ connection: ElasticsearchConnection, _ query: DataSourceQuery
     ) async throws -> (documents: [BerryDocument], stats: DataSourceStats?) {

@@ -146,6 +146,34 @@ struct ElasticsearchHTTPClient: Sendable {
         }
     }
 
+    /// `GET /_resolve/index/*`, with the aliases and the data streams that
+    /// `listIndices` leaves out
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-indices-resolve-index).
+    func searchNames() async throws -> [SearchName] {
+        let json = try await send(request(method: "GET", path: "_resolve/index/*"), .reads)
+        let kinds: [(key: String, kind: SearchName.Kind)] = [
+            ("indices", .index), ("aliases", .alias), ("data_streams", .dataStream),
+        ]
+        var names: [SearchName] = []
+        for (key, kind) in kinds {
+            for entry in json[key] as? [[String: Any]] ?? [] {
+                if let name = entry["name"] as? String { names.append(SearchName(name: name, kind: kind)) }
+            }
+        }
+        return names
+    }
+
+    /// `GET /{index}/_field_caps`, one flat list where `_mapping` has a tree
+    /// for each index: nested fields, multi-fields, runtime fields and aliases
+    /// are all in it, and it takes aliases, data streams and patterns
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-field-caps).
+    func fields(of index: String) async throws -> [SearchField] {
+        let json = try await send(request(method: "GET", path: "\(index)/_field_caps", query: [
+            URLQueryItem(name: "fields", value: "*"), URLQueryItem(name: "ignore_unavailable", value: "true"),
+        ]), .reads)
+        return ElasticsearchWire.fields(fromCapabilities: json)
+    }
+
     /// `PUT /{name}` with an empty body — dynamic mapping infers field types
     /// from the first document indexed, so no upfront mapping is required.
     func createIndex(name: String) async throws {

@@ -17,6 +17,8 @@ public struct ESQL: Sendable {
     /// False when the text ends inside of quotes or a comment, or when the
     /// server could find other commands in it. Reading stops there.
     public private(set) var isClear = true
+    /// The command the text ends in, for what can come next.
+    public private(set) var current: Command?
 
     public init(_ text: String) { read(text) }
 
@@ -83,6 +85,7 @@ public struct ESQL: Sendable {
                 }
             }
         }
+        self.current = current.map { commands[$0] }
     }
 
     // MARK: What the commands say

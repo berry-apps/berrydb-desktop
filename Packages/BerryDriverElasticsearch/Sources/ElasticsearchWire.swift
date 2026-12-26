@@ -130,6 +130,22 @@ enum ElasticsearchWire {
         return (query.jsonObject as? [String: Any]) ?? ["match_all": [String: Any]()]
     }
 
+    /// The fields of a `_field_caps` answer by name, without what the server
+    /// keeps for itself (`_id`, `_seq_no`) and without the objects that only
+    /// hold other fields. A nested field stays: a query names it as a path.
+    static func fields(fromCapabilities json: [String: Any]) -> [SearchField] {
+        var fields: [SearchField] = []
+        for (name, raw) in json["fields"] as? [String: [String: Any]] ?? [:] {
+            let types = raw.filter { type, details in
+                let isMetadata = (details as? [String: Any])?["metadata_field"] as? Bool ?? false
+                return type != "object" && !isMetadata
+            }
+            guard !types.isEmpty else { continue }
+            fields.append(SearchField(name: name, type: types.keys.sorted().joined(separator: ", ")))
+        }
+        return fields.sorted { $0.name < $1.name }
+    }
+
     /// Short label for the field-type schema shown alongside the real ES
  /// `_mapping` — mirrors `QdrantWire.typeLabel`'s
     /// intent but reports the ES-declared type name, not an inferred shape.

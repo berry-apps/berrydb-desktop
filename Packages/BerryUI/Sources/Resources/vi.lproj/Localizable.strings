@@ -1260,6 +1260,11 @@
 "New Qdrant Query" = "Truy vấn Qdrant mới";
 "Delete All Points…" = "Xóa tất cả points…";
 "operation" = "thao tác";
+"command" = "lệnh";
+"part of the search" = "phần của lệnh tìm kiếm";
+"index" = "index";
+"alias" = "alias";
+"data stream" = "data stream";
 
 // Backup / Restore (feature/04)
 "Backup…" = "Sao lưu…";

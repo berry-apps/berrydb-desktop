@@ -1260,6 +1260,11 @@
 "New Qdrant Query" = "New Qdrant Query";
 "Delete All Points…" = "Delete All Points…";
 "operation" = "operation";
+"command" = "command";
+"part of the search" = "part of the search";
+"index" = "index";
+"alias" = "alias";
+"data stream" = "data stream";
 
 // Backup / Restore (feature/04)
 "Backup…" = "Backup…";
