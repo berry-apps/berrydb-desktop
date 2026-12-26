@@ -2917,12 +2917,13 @@ public final class WorkspaceViewModel {
  /// runs the same analyzer rules Insight Panel uses against a
     /// hypothetical graph with `edited`'s columns/indexes/foreign keys, before
     /// any DDL runs. Empty when nothing is harvested yet — nothing to compare
-    /// the edit against.
-    public func migrationPreview(editing edited: TableDesign) async -> [Insight] {
+    /// the edit against. `oldName` is the name of the table before the edit,
+    /// when that is another one.
+    public func migrationPreview(editing edited: TableDesign, renamedFrom oldName: String? = nil) async -> [Insight] {
         guard intelligenceEntitled, let session, let graph = await latestGraph() else { return [] }
         let dialect = session.config.driver
         return await Task.detached(priority: .userInitiated) {
-            MigrationPreviewAnalyzer.preview(current: graph, editing: edited, dialect: dialect)
+            MigrationPreviewAnalyzer.preview(current: graph, editing: edited, renamedFrom: oldName, dialect: dialect)
         }.value
     }
 

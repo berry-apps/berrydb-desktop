@@ -40,7 +40,7 @@ struct AlterTableTabView: View {
                 return review
             },
             migrationPreview: { edited in
-                draft.createsTable ? [] : await viewModel.migrationPreview(editing: edited)
+                draft.createsTable ? [] : await viewModel.migrationPreview(editing: edited, renamedFrom: draft.original.name)
             },
             referenceableTables: viewModel.referenceableTables + viewModel.plannedTables,
             columnsProvider: { await viewModel.columns(ofReferenced: $0) },
