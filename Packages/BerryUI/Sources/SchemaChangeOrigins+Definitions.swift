@@ -35,7 +35,11 @@ extension SchemaChangeOrigins {
         case (.rule("included"), .text(let columns)): return written.says("INCLUDE (\(columns))")
         case (.rule("method"), .text(let method)):
             if written.says("USING") { return written.says("USING \(method)") }
-            // Without a word for it a text means the usual one.
+            // Without a word for it a text means the usual one. A columnstore
+            // index is NONCLUSTERED too when the text does not say more.
+            if written.says("CLUSTERED") || written.says("COLUMNSTORE") {
+                return written.says(method) && (written.says("COLUMNSTORE") == method.uppercased().contains("COLUMNSTORE"))
+            }
             return usualMethods.contains(method.lowercased()) || written.says(method)
         default: return false
         }

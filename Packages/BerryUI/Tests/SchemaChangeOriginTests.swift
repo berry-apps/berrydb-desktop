@@ -383,6 +383,13 @@ struct SchemaChangeOriginTests {
         let clustered = "CREATE CLUSTERED INDEX i ON dbo.orders (a)"
         #expect(found(built(by: "CLUSTERED"), clustered, .sqlserver, "dbo") == "made 1")
         #expect(found(built(by: "NONCLUSTERED"), clustered, .sqlserver, "dbo") == "possibly 1")
+        let onHash = row(.added, .index("i"), [(.columns, .text("hash")), (.rule("method"), .text("btree"))])
+        #expect(found(onHash, "CREATE INDEX i ON public.orders (hash)") == "made 1")
+        let bare = "CREATE INDEX i ON dbo.orders (a)", columnstore = "CREATE NONCLUSTERED COLUMNSTORE INDEX i ON dbo.orders (a)"
+        #expect(found(built(by: "NONCLUSTERED"), bare, .sqlserver, "dbo") == "made 1")
+        #expect(found(built(by: "CLUSTERED"), bare, .sqlserver, "dbo") == "possibly 1")
+        #expect(found(built(by: "NONCLUSTERED COLUMNSTORE"), columnstore, .sqlserver, "dbo") == "made 1")
+        #expect(found(built(by: "NONCLUSTERED"), columnstore, .sqlserver, "dbo") == "possibly 1")
 
         let check = "ALTER TABLE public.orders ADD CONSTRAINT positive CHECK (total > 0)"
         let positive = SchemaChangeRow.Subject.constraint(.check, "positive")
