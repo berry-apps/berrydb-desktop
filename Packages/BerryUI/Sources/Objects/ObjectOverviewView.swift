@@ -60,12 +60,21 @@ struct ObjectOverviewView: View {
                 columns: [GridItem(.adaptive(minimum: 170), spacing: BerryTheme.Space.md, alignment: .topLeading)],
                 alignment: .leading, spacing: BerryTheme.Space.md
             ) {
-                ForEach(ObjectText.facts(of: object, on: state.driver, state.stats, isRead: state.readsStats)) { fact in
-                    ObjectFactView(fact: fact)
+                ForEach(facts) { fact in
+                    ObjectFactView(fact: fact, countHelp: ObjectText.countHelp(on: state.driver), isUsable: isUsable) { action in
+                        switch action {
+                        case .count: state.countRows()
+                        case .stopCounting: state.stopCounting()
+                        }
+                    }
                 }
             }
         }
         .padding(.top, BerryTheme.Space.md)
+    }
+
+    private var facts: [ObjectFact] {
+        ObjectText.facts(of: object, on: state.driver, state.stats, isRead: state.readsStats, uncounted: state.uncounted)
     }
 
     // MARK: Lists
@@ -201,8 +210,36 @@ struct ObjectListWidths: Equatable {
 
 private struct ObjectFactView: View {
     let fact: ObjectFact
+    let countHelp: String
+    let isUsable: Bool
+    let onAction: (ObjectFact.Action) -> Void
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            words
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(fact.spoken())
+            if let action = fact.action { button(action) }
+        }
+    }
+
+    @ViewBuilder
+    private func button(_ action: ObjectFact.Action) -> some View {
+        Group {
+            switch action {
+            case .count:
+                Button(fact.value == nil ? L("Count Rows") : L("Count Again")) { onAction(.count) }
+                    .help(countHelp)
+                    .disabled(!isUsable)
+            case .stopCounting:
+                Button(L("Stop Counting")) { onAction(.stopCounting) }
+            }
+        }
+        .buttonStyle(.link)
+        .font(.caption)
+    }
+
+    private var words: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: fact.label)
                 .font(.caption)
@@ -213,7 +250,7 @@ private struct ObjectFactView: View {
                     .monospacedDigit()
                     .textSelection(.enabled)
             }
-            if let note = fact.note {
+            if let note = fact.detail() {
                 Group {
                     if let mark = fact.mark {
                         EvidenceLabel(mark: mark, text: note)
@@ -226,8 +263,6 @@ private struct ObjectFactView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(fact.spoken)
     }
 }
 

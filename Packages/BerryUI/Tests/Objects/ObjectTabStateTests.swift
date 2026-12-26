@@ -286,6 +286,70 @@ struct ObjectTabStateTests {
         #expect(rows?.mark == mark)
     }
 
+    // MARK: Counting
+
+    /// The columns are there, and the rows wait for a click.
+    @Test(arguments: [ObjectReader.Refusal.countsOnlyWhenAsked, .countTookTooLong])
+    func aCountThatHoldsUpOthersWaitsForAClick(_ refusal: ObjectReader.Refusal) async throws {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        server.change { $0.countRefusal = refusal }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .keys])
+        let reason: ObjectTabState.Uncounted = refusal == .countTookTooLong ? .tookTooLong : .onlyWhenAsked
+        #expect(state.uncounted == reason)
+        func rows() throws -> ObjectFact {
+            let facts = ObjectText.facts(
+                of: state.object, on: .sqlite, state.stats, isRead: state.readsStats, uncounted: state.uncounted
+            )
+            return try #require(facts.first)
+        }
+        #expect(try rows().value == nil)
+        #expect(try rows().mark == .notChecked)
+        #expect(try rows().action == .count)
+
+        state.countRows()
+        #expect(try rows().action == .stopCounting)
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .keys, .stats])
+        #expect(state.uncounted == nil)
+        #expect(try rows().mark == .measured)
+    }
+
+    @Test func aCountCanBeStopped() async throws {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        server.ignore([.stats])
+        state.show(.overview)
+        try await wait { server.isHolding }
+        #expect(state.isCounting)
+        state.stopCounting()
+        #expect(!state.isReading)
+        #expect(state.uncounted == .stopped)
+        server.answer()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(state.stats.value == nil)
+        #expect(state.hasContent)
+    }
+
+    /// A change of the structure reads the columns again and leaves the count
+    /// of the rows alone.
+    @Test func aChangeOfTheStructureDoesNotCountAgain() async throws {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        server.ignore([.stats])
+        state.countRows()
+        try await wait { server.isHolding }
+        state.schemaWasListed(.listed)
+        state.readIfNeeded()
+        try await wait { !state.detail.isReading && !state.keys.isReading }
+        #expect(state.isCounting)
+        server.answer()
+        await state.waitUntilRead()
+        #expect(server.asked.count { $0 == .stats } == 2)
+        #expect(!state.isCounting)
+    }
+
     // MARK: Failures
 
     @Test func aFailureKeepsWhatWasReadBefore() async {
@@ -456,7 +520,43 @@ struct ObjectTextTests {
         #expect(facts(.sqlite, stats()).map(\.mark) == [.measured, .measured])
         #expect(facts(.postgres, stats(comment: "x")).map(\.mark) == [.estimated, .measured])
         #expect(facts(.mysql, stats(engine: "InnoDB", undoes: true, comment: "x")).map(\.mark) == [.estimated, .estimated, nil])
+        #expect(facts(.libsql, stats(size: nil)).map(\.kind) == [.rows])
         #expect(facts(.dynamodb, stats()).map(\.mark) == [.estimated, .estimated])
+    }
+
+    /// The numbers are minutes or hours older than the columns when the rows
+    /// were counted before.
+    @Test func aNumberSaysWhenItWasRead() throws {
+        let now = ObjectSamples.day.addingTimeInterval(60)
+        for fact in facts(.sqlite, stats()) {
+            #expect(fact.readAt == ObjectSamples.day)
+            let note = try #require(fact.note), detail = try #require(fact.detail(now: now))
+            #expect(detail == note + " · " + ReadTime.text(ObjectSamples.day, now: now))
+        }
+    }
+
+    /// The day is said when it is another one.
+    @Test func aTimeOfAnotherDaySaysTheDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let locale = Locale(identifier: "en_US")
+        func text(_ hours: Double) -> String {
+            ReadTime.text(ObjectSamples.day, now: ObjectSamples.day.addingTimeInterval(hours * 3_600), calendar: calendar, locale: locale)
+        }
+        #expect(!text(1).contains("2026"))
+        #expect(text(25).contains("2026"))
+        #expect(text(25).hasSuffix(text(1)))
+    }
+
+    /// The tiles have their places before the numbers are there.
+    @Test(arguments: [(DriverID.postgres, 2), (.mysql, 3), (.sqlite, 2), (.libsql, 1), (.dynamodb, 2)])
+    func nothingMovesWhenTheNumbersCome(_ driver: DriverID, _ count: Int) {
+        var reading = ObjectReading<TableStats>()
+        reading.begin()
+        let before = ObjectText.facts(of: ObjectSamples.object(), on: driver, reading, isRead: true)
+        #expect(before.count == count)
+        #expect(before.allSatisfy { $0.value == nil && $0.note != nil })
+        #expect(facts(driver, stats(engine: "InnoDB")).map(\.kind) == before.map(\.kind))
     }
 
     /// Never a dash without a reason.
@@ -483,8 +583,6 @@ struct ObjectTextTests {
         #expect(ObjectText.comment(of: view, on: .mysql, stats(comment: "VIEW")) == nil)
         #expect(ObjectText.comment(of: table, on: .mysql, stats(comment: "VIEW")) == "VIEW")
         #expect(ObjectText.comment(of: table, on: .postgres, stats(comment: "")) == nil)
-        #expect(facts(.postgres, stats()).last?.kind == .comment)
-        #expect(!facts(.sqlite, stats()).contains { $0.kind == .comment })
     }
 
     @Test func theHeadlineSaysWhatItIsAndWhere() {

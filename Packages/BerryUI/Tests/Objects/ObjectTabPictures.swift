@@ -167,8 +167,18 @@ struct ObjectTabPictures {
         )
         state.show(.overview)
         try await write("object-overview-counting", state, settle: .milliseconds(900))
+        state.stopCounting()
+        try await write("object-overview-count-stopped", state)
         state.close()
         counting.answer()
+
+        for (name, refusal) in [("slow", ObjectReader.Refusal.countTookTooLong), ("on-request", .countsOnlyWhenAsked)] {
+            let server = ObjectServer()
+            server.change { $0.countRefusal = refusal }
+            let state = await makeState(of: ObjectSamples.object(schema: nil), driver: .sqlite, database: "shop.sqlite", server)
+            try await write("object-overview-count-\(name)", state)
+            try await write("object-overview-count-\(name)-narrow", state, size: Self.narrowest)
+        }
     }
 
     @Test func failures() async throws {

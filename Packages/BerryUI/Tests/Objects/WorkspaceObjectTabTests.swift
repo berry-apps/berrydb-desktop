@@ -78,6 +78,10 @@ struct WorkspaceObjectTabTests {
             await state.waitUntilRead()
             #expect(vm.tabs.map(\.title) == ["customers – Details"])
             #expect(state.detail.value?.columns.map(\.name) == ["id", "name"])
+            // The connection of the fixture is the only one to its database.
+            #expect(state.uncounted == .onlyWhenAsked)
+            state.countRows()
+            await state.waitUntilRead()
             #expect(state.stats.value?.estimatedRowCount == 2)
             #expect(state.keys.value?.outgoing.isEmpty == true)
             #expect(state.keys.value?.incoming.map(\.source.name) == ["orders"])
@@ -89,6 +93,57 @@ struct WorkspaceObjectTabTests {
             #expect(state.section == .definition)
             await state.waitUntilRead()
             #expect(state.definition.value?.contains("CREATE TABLE customers") == true)
+        }
+    }
+
+    /// Billions of rows, made by the statement itself: a count of them does
+    /// not end during the test. The person's statements and the rest of the
+    /// tab must have their answers meanwhile.
+    @Test func aLongCountHoldsUpNothing() async throws {
+        try await withSideConnections { vm, fixture in
+            let endless = """
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000000000000) SELECT i FROM n
+                """
+            try await fixture.behindTheGrid("CREATE VIEW endless AS " + endless)
+            let session = try #require(vm.session)
+            let connections = vm.objectConnections
+            let count = Task { try await connections.count(TableRef(name: "endless"), for: session, isAsked: true) }
+
+            let ref = TableRef(name: "customers")
+            let detail = try await within { try await connections.read(for: session, in: nil) { try await $0.tableDetail(ref) } }
+            #expect(detail.columns.count == 2)
+            let rows = try await within {
+                var rows: [[BerryValue]] = []
+                for try await event in session.connection.execute("SELECT count(*) FROM customers") {
+                    if case .rows(let batch) = event { rows += batch }
+                }
+                return rows
+            }
+            #expect(rows == [[.int(2)]])
+
+            // Stopped, it lets go of the file: a change that needs it alone
+            // goes through.
+            count.cancel()
+            await #expect(throws: (any Error).self) { _ = try await count.value }
+            try await within { for try await _ in session.connection.execute("VACUUM") {} }
+        }
+    }
+
+    /// Nobody asked for it, so it ends by itself.
+    @Test func aLongCountThatNobodyAskedForEnds() async throws {
+        try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
+            let connections = ObjectConnections(
+                reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
+                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: .milliseconds(1)
+            )
+            try await fixture.behindTheGrid(
+                "CREATE VIEW endless AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000000000000) SELECT i FROM n"
+            )
+            let session = fixture.session
+            await #expect(throws: ObjectReader.Refusal.countTookTooLong) {
+                _ = try await within { try await connections.count(TableRef(name: "endless"), for: session, isAsked: false) }
+            }
+            await connections.closeAll()
         }
     }
 

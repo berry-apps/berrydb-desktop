@@ -5,7 +5,8 @@ import Foundation
 /// One number or word about a table, with where it comes from. Without a
 /// value the note says why there is none.
 struct ObjectFact: Identifiable, Equatable {
-    enum Kind: Hashable { case rows, size, engine, comment }
+    enum Kind: Hashable { case rows, size, engine }
+    enum Action { case count, stopCounting }
 
     let kind: Kind
     let label: String
@@ -13,12 +14,23 @@ struct ObjectFact: Identifiable, Equatable {
     /// Nil for a word that is neither measured nor estimated.
     var mark: EvidenceMark?
     var note: String?
+    /// When the value was read.
+    var readAt: Date?
+    var action: Action?
 
     var id: Kind { kind }
 
+    /// The note with the time, which is that of the value.
+    func detail(now: Date = Date()) -> String? {
+        let time = readAt.map { ReadTime.text($0, now: now) }
+        let parts = [note, time].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     /// The whole fact for VoiceOver.
-    var spoken: String {
-        label + ": " + [value, note].compactMap(\.self).joined(separator: ", ")
+    func spoken(now: Date = Date()) -> String {
+        let time = readAt.map { L("Read at \(ReadTime.text($0, now: now))") }
+        return label + ": " + [value, note, time].compactMap(\.self).joined(separator: ", ")
     }
 }
 
@@ -64,23 +76,52 @@ enum ObjectText {
     /// SQLite and libSQL keep no estimate, so BerryDB counts there.
     static func countsRows(_ driver: DriverID) -> Bool { driver == .sqlite || driver == .libsql }
 
-    /// The facts of a table or view, in the order they are shown.
-    static func facts(of object: SchemaObject, on driver: DriverID, _ stats: ObjectReading<TableStats>, isRead: Bool) -> [ObjectFact] {
-        var facts = [rows(of: object, on: driver, stats, isRead: isRead)]
-        guard isRead, let read = stats.value else { return facts }
-        if let room = Self.size(of: object, on: driver, read) { facts.append(room) }
-        if driver == .mysql, let engine = read.engine {
-            let note: String? = read.engineSupportsTransactions == false ? L("Cannot undo changes") : nil
-            facts.append(ObjectFact(kind: .engine, label: L("Engine"), value: engine, note: note))
-        }
-        if hasComments(driver), Self.comment(of: object, on: driver, read) == nil {
-            facts.append(ObjectFact(kind: .comment, label: L("Comment"), note: L("None")))
+    static func countHelp(on driver: DriverID) -> String {
+        driver == .sqlite
+            ? L("Counts for as long as it takes. In a file that is not in write-ahead mode, a change waits for the count, and can fail when that takes more than three seconds.")
+            : L("Counts for as long as it takes")
+    }
+
+    /// The facts of a table or view, in the order they are shown. Each has
+    /// its place before its value is there, so that nothing moves when it
+    /// comes.
+    static func facts(
+        of object: SchemaObject, on driver: DriverID, _ stats: ObjectReading<TableStats>, isRead: Bool,
+        uncounted: ObjectTabState.Uncounted? = nil
+    ) -> [ObjectFact] {
+        var facts = [rows(of: object, on: driver, stats, isRead: isRead, uncounted: uncounted)]
+        guard isRead else { return facts }
+        let missing = reasonForNoNumbers(on: driver, stats, uncounted: uncounted)
+        // libSQL never gives one. A view takes no room, and one that is
+        // stored says so with its size.
+        let hasSize = driver != .libsql && (object.kind == .table || (stats.value?.sizeBytes ?? 0) > 0)
+        if hasSize { facts.append(size(on: driver, stats, missing)) }
+        if driver == .mysql, object.kind == .table {
+            var fact = ObjectFact(kind: .engine, label: L("Engine"), value: stats.value?.engine)
+            if let read = stats.value {
+                if read.engine == nil { fact.note = L("Not given") }
+                if read.engineSupportsTransactions == false { fact.note = L("Cannot undo changes") }
+            } else {
+                fact.note = missing
+            }
+            facts.append(fact)
         }
         return facts
     }
 
+    /// What stands in place of a number that was not read. Why it is so
+    /// stands with the rows.
+    private static func reasonForNoNumbers(
+        on driver: DriverID, _ stats: ObjectReading<TableStats>, uncounted: ObjectTabState.Uncounted?
+    ) -> String {
+        if stats.isReading { return L("Reading…") }
+        if countsRows(driver), uncounted != nil || stats.failure == nil { return L("Read when the rows are counted") }
+        return L("Not read")
+    }
+
     private static func rows(
-        of object: SchemaObject, on driver: DriverID, _ stats: ObjectReading<TableStats>, isRead: Bool
+        of object: SchemaObject, on driver: DriverID, _ stats: ObjectReading<TableStats>, isRead: Bool,
+        uncounted: ObjectTabState.Uncounted?
     ) -> ObjectFact {
         var fact = ObjectFact(kind: .rows, label: L("Rows"))
         guard isRead else {
@@ -88,12 +129,18 @@ enum ObjectText {
             fact.note = L("Not counted, because that would run the view")
             return fact
         }
+        let isCounted = countsRows(driver)
+        if isCounted { fact.action = stats.isReading ? .stopCounting : .count }
         guard let read = stats.value else {
+            if stats.isReading {
+                fact.note = isCounted ? L("Counting…") : L("Reading…")
+                return fact
+            }
+            fact.mark = .notChecked
             if let failure = stats.failure {
-                fact.mark = .notChecked
                 fact.note = L("Not read: \(failure.message)")
             } else {
-                fact.note = countsRows(driver) ? L("Counting…") : L("Reading…")
+                fact.note = uncounted.map { reason(for: $0) } ?? L("Not read")
             }
             return fact
         }
@@ -104,7 +151,8 @@ enum ObjectText {
             return fact
         }
         fact.value = count.formatted()
-        if countsRows(driver) {
+        fact.readAt = stats.readAt
+        if isCounted {
             fact.mark = .measured
             fact.note = L("Counted")
         } else {
@@ -114,30 +162,46 @@ enum ObjectText {
         return fact
     }
 
-    /// Nil for a view that takes no room.
-    private static func size(of object: SchemaObject, on driver: DriverID, _ stats: TableStats) -> ObjectFact? {
-        if object.kind == .view, (stats.sizeBytes ?? 0) == 0 { return nil }
+    private static func reason(for uncounted: ObjectTabState.Uncounted) -> String {
+        switch uncounted {
+        case .onlyWhenAsked: L("Not counted, because your own statements would have to wait")
+        case .tookTooLong: L("Not counted, because it takes more than a second")
+        case .stopped: L("The count was stopped")
+        }
+    }
+
+    private static func size(on driver: DriverID, _ stats: ObjectReading<TableStats>, _ missing: String) -> ObjectFact {
         var fact = ObjectFact(kind: .size, label: L("Size"))
-        guard let bytes = stats.sizeBytes else {
+        guard let read = stats.value else {
+            fact.mark = stats.isReading ? nil : .notChecked
+            fact.note = missing
+            return fact
+        }
+        guard let bytes = read.sizeBytes else {
             fact.mark = .notChecked
             fact.note = L("The database gives no number")
             return fact
         }
         fact.value = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)
+        fact.readAt = stats.readAt
         switch driver {
         case .postgres, .sqlserver:
-            (fact.mark, fact.note) = (.measured, L("With its indexes"))
+            fact.mark = .measured
+            fact.note = L("With its indexes")
         case .mysql:
-            (fact.mark, fact.note) = (.estimated, L("Estimate, with its indexes"))
+            fact.mark = .estimated
+            fact.note = L("Estimate, with its indexes")
         case .sqlite:
-            (fact.mark, fact.note) = (.measured, L("Without its indexes"))
+            fact.mark = .measured
+            fact.note = L("Without its indexes")
         default:
-            (fact.mark, fact.note) = (.estimated, L("Estimate of the database"))
+            fact.mark = .estimated
+            fact.note = L("Estimate of the database")
         }
         return fact
     }
 
-    private static func hasComments(_ driver: DriverID) -> Bool {
+    static func hasComments(_ driver: DriverID) -> Bool {
         switch driver {
         case .postgres, .mysql, .sqlserver: true
         default: false

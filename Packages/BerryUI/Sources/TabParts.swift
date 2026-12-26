@@ -32,6 +32,16 @@ struct TabNotice<Buttons: View>: View {
     }
 }
 
+/// When something was read, with the day unless that is today.
+enum ReadTime {
+    static func text(_ date: Date, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String {
+        let isToday = calendar.isDate(date, inSameDayAs: now)
+        return date.formatted(Date.FormatStyle(
+            date: isToday ? .omitted : .abbreviated, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone
+        ))
+    }
+}
+
 /// Shown from half a second on, so that what comes at once does not flash a
 /// message first.
 struct LateProgress: View {
