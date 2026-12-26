@@ -105,7 +105,7 @@ extension SQLServerIntrospector: TableRulesReading {
         return try await SQLServerCatalogReader(connection: connection, database: database, objects: ids).table()
     }
 
-    private static func index(_ index: SQLServerCatalog.Index) -> TableRules.Index {
+    static func index(_ index: SQLServerCatalog.Index) -> TableRules.Index {
         let method = switch index.type {
         case 1: "CLUSTERED"
         case 2: "NONCLUSTERED"

@@ -25,6 +25,25 @@ struct MySQLColumnRulesTests {
         let hidden = MySQLIntrospector.column("a", collation: nil, comment: nil, extra: "VIRTUAL GENERATED", expression: nil)
         #expect(hidden.generation == .virtual && hidden.unknown == ["expression"])
     }
+
+    /// As SHOW CREATE TABLE of MySQL 8.4 and MariaDB 11.8 writes them.
+    @Test func whatFollowsTheColumnsOfAnIndexIsRead() throws {
+        let sql = """
+            CREATE TABLE `t` (
+              `a` int NOT NULL,
+              `b (x)` varchar(20) DEFAULT NULL,
+              PRIMARY KEY (`a`) USING BTREE,
+              UNIQUE KEY `plain` (`a`,`b (x)`),
+              KEY `noted` (`b (x)`(3)) COMMENT 'why (b)',
+              KEY `hidden` ((lower(`b (x)`))) /*!80000 INVISIBLE */,
+              KEY `unused` (`a`) USING BTREE KEY_BLOCK_SIZE=4 IGNORED
+            ) ENGINE=InnoDB
+            """
+        let table = try #require(CreateTableText(sql, quotesNames: true))
+        #expect(MySQLIntrospector.indexProperties(in: table) == [
+            "noted": ["COMMENT 'why (b)'"], "hidden": ["INVISIBLE"], "unused": ["KEY_BLOCK_SIZE=4 IGNORED"],
+        ])
+    }
 }
 
 /// Runs on every MySQL and MariaDB server that is set; skipped when none is.

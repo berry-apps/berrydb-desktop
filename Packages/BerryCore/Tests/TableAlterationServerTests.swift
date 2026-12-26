@@ -1057,10 +1057,17 @@ extension MySQLColumnChangeTests {
             let isMariaDB = try await fixture.rows("SELECT VERSION() LIKE '%MariaDB%'") == [[.int(1)]]
             let unused = isMariaDB ? "IGNORED" : "INVISIBLE"
             try await fixture.rows("CREATE INDEX i_unused ON \(name) (b) \(unused)")
-            try await fixture.expectIndexesStay([
-                "i_comment": ["COMMENT 'why (b)'"], "i_prefix": ["(3)"], "i_down": ["DESC"], "i_block": ["KEY_BLOCK_SIZE=4"],
-                "i_words": ["FULLTEXT"], "i_unused": [unused],
-            ], plain: "i_plain", of: TableRef(database: server.database, name: name))
+            var kept = [
+                "i_comment": ["COMMENT 'why (b)'"], "i_prefix": ["(3)"], "i_down": ["DESC"], "i_words": ["FULLTEXT"], "i_unused": [unused],
+            ]
+            // InnoDB of MySQL has a block size for the whole table only
+            // (https://dev.mysql.com/doc/refman/8.4/en/create-index.html).
+            let text = try await fixture.rows("SHOW CREATE TABLE \(name)")
+            #expect("\(text)".contains("KEY_BLOCK_SIZE=4") == isMariaDB)
+            if isMariaDB { kept["i_block"] = ["KEY_BLOCK_SIZE=4"] }
+            try await fixture.expectIndexesStay(
+                kept, plain: "i_plain", of: TableRef(database: server.database, name: name)
+            )
         }
     }
 }
