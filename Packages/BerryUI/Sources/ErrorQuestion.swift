@@ -87,8 +87,6 @@ struct ErrorQuestion: Sendable {
         fileprivate let mask: ValueMask
         fileprivate let original: String
         fileprivate let language: ValueMask.Language
-        /// A corrected statement has none of its comments then.
-        let droppedComments: Bool
     }
 
     /// Behind the kept text of a question that was sent with the values,
@@ -126,7 +124,6 @@ struct ErrorQuestion: Sendable {
         let server = "Engine: " + [engine, version].compactMap(\.self).joined(separator: " ")
         let codes = [("Code", failure.code), ("SQLSTATE", failure.fields?.sqlState)].compactMap { label, code in code.map { "\(label): \($0)" } }
         let sent = mask.mask(statement: statement)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let droppedComments = mask.droppedComments
         if let sent {
             facts += ["Statement:\n```\n\(sent)\n```", "Error:\n" + (error(with: &mask) + codes).joined(separator: "\n")]
             if !mask.resemblances.isEmpty { facts.append(mask.resemblances.joined(separator: "\n")) }
@@ -138,11 +135,11 @@ struct ErrorQuestion: Sendable {
         facts.append(server)
         if sent != nil, !includingValues {
             let (value, name) = mask.examples
-            words = " A word such as \(value) stands for a value that was left out, and one such as \(name) for a word that is neither part of the language nor a name in the schema that is known here, such as an alias. The same word stands for the same thing. Keep these words as they are. Where one is said to resemble others, it can be a misspelling of one of them: if the error comes from that, write the right one in its place. Comments were left out."
+            words = " A word such as \(value) stands for a value that was left out, and one such as \(name) for a word that is neither part of the language nor a name in the schema that is known here, such as an alias. The same word stands for the same thing, and words that differ only in upper and lower case have different numbers. Keep these words as they are. Where one is said to resemble others, it can be a misspelling of one of them: if the error comes from that, write the right one in its place. Comments were left out."
         }
         return Content(
             facts: facts.joined(separator: "\n\n"), instructions: Self.instructionsTitle + kind.request + language(answersIn) + words,
-            statement: sent ?? "", mask: mask, original: statement, language: language, droppedComments: droppedComments
+            statement: sent ?? "", mask: mask, original: statement, language: language
         )
     }
 
@@ -159,8 +156,11 @@ struct ErrorQuestion: Sendable {
         for (label, value) in [("Detail", fields?.detail), ("Hint", fields?.hint), ("Context", fields?.context)] {
             if let value { lines.append("\(label): " + mask.mask(message: value)) }
         }
+        if let marked, !marked.isEmpty {
+            lines.append(mask.sent(for: marked).map { "Stopped near: " + $0 } ?? mask.mask(message: "Stopped near \"\(marked)\""))
+        }
         let names = [
-            ("Stopped near", marked), ("Schema", fields?.schema), ("Table", fields?.table), ("Column", fields?.column),
+            ("Schema", fields?.schema), ("Table", fields?.table), ("Column", fields?.column),
             ("Constraint", fields?.constraint), ("Procedure", fields?.procedure),
         ]
         for (label, value) in names {
@@ -245,6 +245,11 @@ extension ErrorQuestion.Kind {
 }
 
 extension ErrorQuestion.Content {
+    /// Whether the user's comments are missing in `fix`.
+    func droppedComments(in fix: String) -> Bool {
+        mask.droppedComments || ValueMask.hasComments(original, in: language) && !ValueMask.hasComments(fix, in: language)
+    }
+
     /// The corrected statement in `answer` with its values. Nil when the
     /// answer has none, or more than one to choose from, or one that is not
     /// surely what the assistant meant.

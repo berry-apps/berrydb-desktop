@@ -164,7 +164,7 @@ struct ErrorQuestionPreview: View {
             .frame(height: 260)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
             Toggle(L("Include the values for this question"), isOn: $includesValues).disabled(question == nil)
-            Text(L("Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out. Names of tables and columns are sent, also those an unknown word resembles."))
+            Text(L("Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out. Names of tables and columns are sent, also those an unknown word resembles. So is a value without quotes that is a word of the query language."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

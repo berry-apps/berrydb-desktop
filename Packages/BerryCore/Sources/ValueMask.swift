@@ -29,18 +29,26 @@ package struct ValueMask: Sendable {
     /// As the schema writes them.
     private let names: Set<String>
     private let spellings: Spellings
-    /// What was sent for a literal, for a name by its exact spelling, and for
-    /// a word without quotes by its `key`.
-    private var values: [String: String] = [:], exact: [String: String] = [:], bare: [String: String] = [:]
+    /// What was sent for a literal and for any other word, as written.
+    private var values: [String: String] = [:], exact: [String: String] = [:]
+    /// The spellings of a word without quotes. A server can write it in lower case.
+    private var bare: [String: Set<String>] = [:]
+    /// The words in all that was left out of the statement.
+    private var valueWords: Set<String> = []
     private var valueCount = 0, nameCount = 0
     /// What a placeholder stands for, and what was written for a text with one.
     private var contents: [String: String] = [:], written: [String: String] = [:]
     /// The statement and what was sent for each piece of it.
     private var statement = "", sentPieces: [(range: Range<String.Index>, text: String)] = []
 
-    /// Lines such as `NAME_1 resembles: FROM`, for the words that can be
-    /// misspelt ones.
-    package private(set) var resemblances: [String] = []
+    /// What a misspelt word can mean, and the words that can be values.
+    private var candidates: [(new: String, near: [String])] = [], valueNames: Set<String> = []
+
+    /// Lines such as `NAME_1 resembles: FROM`. Of a word that can be a value
+    /// the line would tell too much.
+    package var resemblances: [String] {
+        candidates.filter { !valueNames.contains($0.new) }.map { "\($0.new) resembles: \($0.near.joined(separator: ", "))" }
+    }
     /// Whether the statement had comments, which its sent form has not.
     package private(set) var droppedComments = false
 
@@ -86,23 +94,33 @@ package struct ValueMask: Sendable {
     package mutating func mask(statement text: String) -> String? {
         guard !keepsValues else { return text }
         guard let pieces = Self.pieces(of: text, in: language) else { return nil }
-        let source = text.unicodeScalars, rowValues = Self.rowValues(in: pieces, of: source)
+        let source = text.unicodeScalars, rowValues = rowValues(in: pieces, of: source)
         var sent: [(range: Range<String.Index>, text: String)] = [], index = 0
         while index < pieces.count {
             let piece = pieces[index]
             let last = piece.kind == .number ? Self.lastOfNumbers(at: index, in: pieces, of: source) : index
             let range = piece.range.lowerBound..<pieces[last].range.upperBound
-            let place: Place = rowValues.contains(index) ? .rowValue : language == .script && Self.isKey(index, in: pieces, of: source) ? .key : .other
+            let place = rowValues.contains(index) ? .rowValue : language == .script ? Self.placeInScript(index, in: pieces, of: source) : Place.other
             sent.append((range, self.sent(piece, String(source[range]), inner: String(source[piece.inner]), place)))
             index = last + 1
         }
         (statement, sentPieces) = (text, sent)
-        let gaps = zip([source.startIndex] + sent.map(\.range.upperBound), sent.map(\.range.lowerBound) + [source.endIndex])
-        droppedComments = gaps.contains { !source[$0..<$1].allSatisfy(\.properties.isWhitespace) }
+        droppedComments = Self.hasComments(pieces, source)
+        for content in contents.values { valueWords.formUnion(content.unicodeScalars.split { !Piece.isWord($0) }.map { String($0).lowercased() }) }
         return sentText(sent[...], from: source.startIndex)
     }
 
-    private enum Place { case rowValue, key, other }
+    private static func hasComments(_ pieces: [Piece], _ source: String.UnicodeScalarView) -> Bool {
+        let gaps = zip([source.startIndex] + pieces.map(\.range.upperBound), pieces.map(\.range.lowerBound) + [source.endIndex])
+        return gaps.contains { !source[$0..<$1].allSatisfy(\.properties.isWhitespace) }
+    }
+
+    package static func hasComments(_ text: String, in language: Language) -> Bool {
+        pieces(of: text, in: language).map { hasComments($0, text.unicodeScalars) } ?? false
+    }
+
+    /// A value of a row is one whatever word it is.
+    private enum Place { case rowValue, value, key, other }
 
     private mutating func sent(_ piece: Piece, _ text: String, inner: String, _ place: Place) -> String {
         let new: String
@@ -115,12 +133,12 @@ package struct ValueMask: Sendable {
             guard !inner.isEmpty, !isWord else { return text }
             new = piece.quotes.open + placeholder(value: inner) + piece.quotes.close
         case .name:
-            guard !names.contains(inner) else { return text }
+            guard place == .rowValue || !names.contains(inner) else { return text }
             new = piece.quotes.open + placeholder(name: inner) + piece.quotes.close
         case .word:
             let sign = String(text.prefix { "@$:#?".contains($0) }), word = String(text.dropFirst(sign.count))
             guard !word.isEmpty, place == .rowValue || !isKnown(word) else { return text }
-            new = sign + placeholder(bare: word, isRowValue: place == .rowValue)
+            new = sign + placeholder(bare: word, isValue: place == .rowValue || place == .value)
         }
         written[new] = written[new] ?? text
         return new
@@ -145,35 +163,72 @@ package struct ValueMask: Sendable {
         pieces.indices.contains(index) && pieces[index].kind == .mark && marks.unicodeScalars.contains(source[pieces[index].range.lowerBound])
     }
 
-    private static func isKey(_ index: Int, in pieces: [Piece], of source: String.UnicodeScalarView) -> Bool {
-        isMark("{,", at: index - 1, in: pieces, of: source) && isMark(":", at: index + 1, in: pieces, of: source)
+    /// What follows a point is a method of the shell, and a key begins an item
+    /// of an object. Any other word can be a value that lacks its quotes.
+    private static func placeInScript(_ index: Int, in pieces: [Piece], of source: String.UnicodeScalarView) -> Place {
+        func isMark(_ marks: String, _ index: Int) -> Bool { Self.isMark(marks, at: index, in: pieces, of: source) }
+        if isMark("{,", index - 1), isMark(":", index + 1) { return .key }
+        var first = index
+        while first > 1, isMark(".", first - 1), pieces[first - 2].kind == .word { first -= 2 }
+        return first == 0 || isMark(".", first - 1) && isMark(")", first - 2) ? .other : .value
     }
 
-    /// The words in `VALUES (Max, Long)`, which are values that lack their
-    /// quotes also when the language has such words.
-    private static func rowValues(in pieces: [Piece], of source: String.UnicodeScalarView) -> Set<Int> {
-        var found: Set<Int> = [], item: [Int] = [], isInRows = false, isPlain = true, depth = 0
-        for (index, piece) in pieces.enumerated() {
-            let word = piece.kind == .word ? String(source[piece.range]).lowercased() : nil
-            if isMark("(", at: index, in: pieces, of: source) {
-                // What stands in front of a bracket is a function.
-                depth += 1
-                (item, isPlain) = ([], depth == 1)
-            } else if isMark(",)", at: index, in: pieces, of: source) {
-                if isInRows, depth == 1, isPlain { found.formUnion(item) }
-                let isEnd = isMark(")", at: index, in: pieces, of: source)
-                if isEnd { depth -= 1 }
-                (item, isPlain) = ([], depth == 1 && !isEnd)
-            } else if let word {
-                if depth == 0 { isInRows = word == "values" || word == "value" }
-                if !constants.contains(word) { item.append(index) }
-            } else if !isMark("-", at: index, in: pieces, of: source) {
-                isPlain = false
+    private func resembles(_ word: String, _ other: String) -> Bool {
+        guard word != other else { return true }
+        guard abs(word.count - other.count) <= 2, !isKnown(word) else { return false }
+        return Spellings.distance(Array(word.unicodeScalars), Array(other.unicodeScalars)) <= 2
+    }
+
+    /// All that stands from `VALUES` to the end of its last bracket. A value
+    /// that lacks its quotes can be a word of the language, so only the place
+    /// counts. When the brackets do not match, the rows go on to the end, and
+    /// when a statement has no rows where some belong, any word can be a value.
+    private func rowValues(in pieces: [Piece], of source: String.UnicodeScalarView) -> Set<Int> {
+        guard language != .script else { return [] }
+        func isMark(_ mark: String, _ index: Int) -> Bool { Self.isMark(mark, at: index, in: pieces, of: source) }
+        let words = pieces.map { $0.kind == .word ? String(source[$0.range]).lowercased() : "" }
+        let first = words.first { !$0.isEmpty } ?? ""
+        let hasInsert = resembles(first, "insert") || first == "replace" || words.contains("into")
+        func beginsRows(_ index: Int) -> Bool {
+            let word = words[index], last = index > 0 ? words[index - 1] : ""
+            if word == "values" { return last != "default" }
+            guard word.count > 3, last != "into", isMark("(", index + 1) || index + 1 < words.count && words[index + 1] == "row" else { return false }
+            return word == "value" ? hasInsert : resembles(word, "values")
+        }
+        var found: Set<Int> = [], start: Int?, isInRows = false, hasRows = false, isUpdate = false, isOther = false, depth = 0, balance = 0, isBalanced = true
+        for index in pieces.indices {
+            let step = isMark("(", index) ? 1 : isMark(")", index) ? -1 : 0
+            balance += step
+            if balance < 0 { isBalanced = false }
+            if isInRows {
+                depth = max(0, depth + step)
+                // A comma between two rows can be missing, and a word there a value.
+                if step < 0, depth == 0 {
+                    let next = index + 1 < words.count ? words[index + 1] : nil
+                    isInRows = !(next.map(Self.followers.contains) ?? true || isMark(";", index + 1) || isMark(")", index + 1))
+                }
+                let beginsRow = index - 1 == start || isMark(",", index - 1) && isMark(")", index - 2)
+                if words[index] != "row" || !beginsRow || !isMark("(", index + 1) { found.insert(index) }
+            } else if !isUpdate, beginsRows(index) {
+                (isInRows, start) = (true, start ?? index)
+                // In brackets the word can be a value of rows nobody knows.
+                if balance == 0 || !hasInsert { hasRows = true }
+            } else {
+                // `VALUES(name)` behind it is a function.
+                if balance == 0, words[index] == "duplicate" { isUpdate = true }
+                if balance == 0, Self.others.contains(words[index]) { isOther = true }
             }
         }
-        return isInRows && depth == 1 && isPlain ? found.union(item) : found
+        if let start, !isBalanced || balance != 0 { found.formUnion(start + 1..<pieces.count) }
+        if hasInsert, !hasRows, !isOther { found.formUnion(pieces.indices) }
+        return found.filter { !Self.constants.contains(words[$0]) }
     }
 
+    private static let followers: Set<String> = [
+        "as", "delete", "from", "go", "insert", "limit", "on", "order", "output", "returning", "select", "union", "update", "when",
+    ]
+    /// What a statement that inserts can have instead of rows.
+    private static let others: Set<String> = ["copy", "default", "exec", "execute", "fetch", "merge", "select", "set", "table"]
     private static let constants: Set<String> = [
         "current_date", "current_time", "current_timestamp", "current_user", "default", "false", "localtime", "localtimestamp", "null", "sysdate", "true",
     ]
@@ -202,159 +257,135 @@ package struct ValueMask: Sendable {
 
     // MARK: Error
 
-    /// What a message says of the word at a place in it.
-    private enum Speaker {
-        /// The server, in its own words.
-        case server
-        /// It names a thing of the schema, as in `column "name"`.
-        case name
-        /// The types behind a function.
-        case signature
-        /// It repeats what somebody wrote or stored.
-        case value
-    }
-
-    /// The words in front of a name in quotes or brackets.
-    private static let naming: Set<String> = [
-        "collection", "column", "columns", "constraint", "database", "field", "function", "index", "key", "name", "object", "procedure",
-        "relation", "schema", "sequence", "table", "view",
+    /// What closes a quote or a bracket. Some languages write them the other
+    /// way round.
+    private static let closers: [Unicode.Scalar: String] = [
+        "'": "'", "\"": "\"", "`": "`", "(": ")", "[": "]", "{": "}", "«": "»", "»": "«", "‹": "›", "›": "‹", "„": "“”", "“": "”", "”": "”",
+        "‚": "‘’", "‘": "’", "’": "’",
     ]
-    private static let closers: [Unicode.Scalar: Unicode.Scalar] = ["'": "'", "\"": "\"", "`": "`", "(": ")", "[": "]", "{": "}"]
-    private static let quotes = "'\"`".unicodeScalars
+    private static func isQuoteOrBracket(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.isASCII { return "'\"`()[]{}".unicodeScalars.contains(scalar) }
+        return [.openPunctuation, .closePunctuation, .initialPunctuation, .finalPunctuation].contains(scalar.properties.generalCategory)
+    }
     private static func string(_ scalars: ArraySlice<Unicode.Scalar>) -> String { String(String.UnicodeScalarView(scalars)) }
 
+    /// The quotes and brackets of a message, apart from the apostrophes in the
+    /// servers' own words.
+    private static func marks(in scalars: [Unicode.Scalar]) -> [Int] {
+        scalars.indices.filter { index in
+            guard isQuoteOrBracket(scalars[index]) else { return false }
+            guard scalars[index] == "'" else { return true }
+            let start = scalars[..<index].lastIndex { !Piece.isWord($0) }.map { $0 + 1 } ?? 0
+            let end = scalars[(index + 1)...].firstIndex { !Piece.isWord($0) } ?? scalars.count
+            return !["can't", "doesn't", "field's", "isn't"].contains(string(scalars[start..<end]).lowercased())
+        }
+    }
+
+    /// What stands in each pair of `marks`. Nil unless they are plain pairs,
+    /// one behind the other, as a server writes them: a value can have marks
+    /// of its own, and nothing then tells where it ends.
+    private static func parts(of scalars: [Unicode.Scalar], _ marks: [Int]) -> [Range<Int>]? {
+        guard marks.count.isMultiple(of: 2) else { return nil }
+        var parts: [Range<Int>] = []
+        for pair in stride(from: 0, to: marks.count, by: 2) {
+            let open = marks[pair], close = marks[pair + 1], part = open + 1..<close
+            let before = open > 0 ? scalars[open - 1] : " ", after = close + 1 < scalars.count ? scalars[close + 1] : " "
+            guard closers[scalars[open]]?.unicodeScalars.contains(scalars[close]) == true,
+                  before.properties.isWhitespace || ":=.,".unicodeScalars.contains(before),
+                  after.properties.isWhitespace || ":=.,;!?".unicodeScalars.contains(after)
+            else { return nil }
+            if scalars[open] == scalars[close], let first = scalars[part].first, let last = scalars[part].last,
+               first.properties.isWhitespace || last.properties.isWhitespace { return nil }
+            parts.append(part)
+        }
+        return parts
+    }
+
     /// Call after `mask(statement:)`, so that the same thing gets the same
-    /// word. In quotes and brackets a server puts what it speaks of, so a word
-    /// of the language is a value there.
+    /// word. What a server puts in quotes or brackets is looked up as a whole.
+    /// Where it is in doubt what that is, all from the first mark to the last
+    /// is left out: too little of an error is better than a value.
     package mutating func mask(message text: String) -> String {
-        let scalars = Array(text.unicodeScalars.prefix(Self.messageLimit))
-        let cut = text.unicodeScalars.count > scalars.count ? "… (cut)" : ""
+        let scalars = Array(text.unicodeScalars.prefix(Self.messageLimit)), isCut = text.unicodeScalars.count > scalars.count
+        let cut = isCut ? "… (cut)" : ""
         guard !keepsValues else { return Self.string(scalars[...]) + cut }
-        var result = "", index = 0, closers: [(scalar: Unicode.Scalar, speaker: Speaker)] = []
-        // The last word, and what stands between it and `index`.
-        var last = "", gap = ""
-        var isPlain = Self.isPlain(scalars[...]), wasQuoted = false
-        while index < scalars.count {
-            let scalar = scalars[index]
-            if Piece.isWord(scalar) {
-                let isNumber = Piece.isDigit(scalar)
-                var end = index + 1
-                while end < scalars.count, Piece.isWord(scalars[end]) || isNumber && ".,".unicodeScalars.contains(scalars[end])
-                    && end + 1 < scalars.count && Piece.isWord(scalars[end + 1]) { end += 1 }
-                let word = Self.string(scalars[index..<end])
-                let speaker: Speaker = closers.last?.speaker ?? (isPlain || !wasQuoted ? .server : .value)
-                result += sent(word, isNumber: isNumber, speaker, isNamed: last == "named" || gap.hasSuffix(": "))
-                (index, last, gap) = (end, word.lowercased(), "")
+        let marks = Self.marks(in: scalars)
+        guard let first = marks.first, let last = marks.last else { return maskedWords(scalars[...]) + cut }
+        guard !isCut, let parts = Self.parts(of: scalars, marks) else {
+            var start = first, end = isCut ? scalars.count : last + 1
+            while start > 0, !"([{".unicodeScalars.contains(scalars[first]), Piece.isWord(scalars[start - 1]) { start -= 1 }
+            while end < scalars.count, Piece.isWord(scalars[end]) { end += 1 }
+            let space = start > 0 && !scalars[start - 1].properties.isWhitespace ? " " : ""
+            let before = maskedWords(scalars[..<start]), hidden = placeholder(name: Self.string(scalars[start..<end]))
+            return before + space + hidden + maskedWords(scalars[end...]) + cut
+        }
+        var result = "", end = 0
+        for part in parts {
+            result += maskedWords(scalars[end..<part.lowerBound], isBetween: end > 0) + masked(part: Self.string(scalars[part]))
+            end = part.upperBound
+        }
+        return result + maskedWords(scalars[end...])
+    }
+
+    private mutating func masked(part: String) -> String {
+        let plain = part.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !plain.isEmpty else { return part }
+        if let known = known(part) ?? known(plain) { return known }
+        let isName = names.contains(plain) || plain.components(separatedBy: ".").allSatisfy(names.contains)
+        let isValue = plain.unicodeScalars.split { !Piece.isWord($0) }.contains { valueWords.contains(String($0).lowercased()) }
+        return isName && !isValue ? part : placeholder(name: plain)
+    }
+
+    /// The servers' own words stay, also when a value has one of them: which
+    /// one would be plain to see. `isBetween` two parts nothing else does,
+    /// since both can belong to one value with quotes in it.
+    private mutating func maskedWords(_ scalars: ArraySlice<Unicode.Scalar>, isBetween: Bool = false) -> String {
+        func isWord(_ index: Int) -> Bool { index < scalars.endIndex && Piece.isWord(scalars[index]) && !Self.isQuoteOrBracket(scalars[index]) }
+        var result = "", index = scalars.startIndex
+        while index < scalars.endIndex {
+            guard isWord(index) else {
+                result.unicodeScalars.append(scalars[index])
+                index += 1
                 continue
             }
-            result.unicodeScalars.append(scalar)
-            index += 1
-            let isQuote = !Self.quotes.contains(scalar) || Self.isQuote(index - 1, in: scalars[...])
-            if scalar == closers.last?.scalar, isQuote {
-                closers.removeLast()
-            } else if let closer = Self.closers[scalar], isQuote {
-                var speaker = Speaker.value
-                if isPlain, closers.last?.speaker == .name || closers.isEmpty && gap.allSatisfy({ $0 == " " }) && Self.naming.contains(last) {
-                    speaker = .name
-                } else if isPlain, closers.isEmpty, scalar == "(", gap.isEmpty, !last.isEmpty {
-                    speaker = .signature
-                }
-                wasQuoted = true
-                if let (known, end) = known(in: scalars, from: index, to: closer, speaker) ?? quoted(in: scalars, from: index, to: closer, after: last) {
-                    result += known
-                    result.unicodeScalars.append(closer)
-                    index = end + 1
-                    // What came before tells nothing of the quotes behind it.
-                    if closers.isEmpty { (isPlain, wasQuoted) = (Self.isPlain(scalars[index...]), false) }
-                } else {
-                    closers.append((closer, speaker))
-                }
-            }
-            gap.unicodeScalars.append(scalar)
-        }
-        return result + cut
-    }
-
-    /// Not the one of "doesn't" and "O'Brien".
-    private static func isQuote(_ index: Int, in scalars: ArraySlice<Unicode.Scalar>) -> Bool {
-        func isWord(_ index: Int) -> Bool { scalars.indices.contains(index) && Piece.isWord(scalars[index]) }
-        return quotes.contains(scalars[index]) && !(scalars[index] == "'" && isWord(index - 1) && isWord(index + 1))
-    }
-
-    /// Whether every quote and bracket has the other one where a server puts
-    /// it. If not, a value has some of its own, and nothing tells where it ends.
-    private static func isPlain(_ scalars: ArraySlice<Unicode.Scalar>) -> Bool {
-        var open: Unicode.Scalar?, depths: [Unicode.Scalar: Int] = [:]
-        for index in scalars.indices {
-            let scalar = scalars[index]
-            let before = index > scalars.startIndex ? scalars[index - 1] : " ", after = index + 1 < scalars.endIndex ? scalars[index + 1] : " "
-            if isQuote(index, in: scalars) {
-                if open == scalar {
-                    guard after.properties.isWhitespace || ".,;:)]}".unicodeScalars.contains(after) else { return false }
-                    open = nil
-                } else if open == nil {
-                    guard before.properties.isWhitespace || "([{:=.".unicodeScalars.contains(before), !after.properties.isWhitespace else { return false }
-                    open = scalar
-                } else {
-                    return false
-                }
-            } else if let closer = closers[scalar], !quotes.contains(scalar) {
-                depths[closer, default: 0] += 1
-            } else if ")]}".unicodeScalars.contains(scalar) {
-                depths[scalar, default: 0] -= 1
-                if depths[scalar] == -1 { return false }
+            let isNumber = Piece.isDigit(scalars[index]), start = index
+            while isWord(index) || isNumber && index < scalars.endIndex && ".,".unicodeScalars.contains(scalars[index]) && isWord(index + 1) { index += 1 }
+            let word = Self.string(scalars[start..<index]), key = word.lowercased()
+            if ValueMaskWords.messages.contains(key) || !isNumber && !isBetween && isKnown(word) && !valueWords.contains(key) {
+                result += word
+            } else {
+                result += known(word) ?? (isNumber ? placeholder(value: word) : placeholder(name: word))
             }
         }
-        return open == nil && depths.values.allSatisfy { $0 == 0 }
+        return result
     }
 
-    private mutating func sent(_ word: String, isNumber: Bool, _ speaker: Speaker, isNamed: Bool) -> String {
-        // The words of a server are not left out because a value is one of
-        // them too. Which one it is would be plain to see.
-        if speaker == .server, !isNamed, ValueMaskWords.messages.contains(word) { return word }
-        if let known = known(word) { return known }
-        if isNumber { return placeholder(value: word) }
-        let stays = switch speaker {
-        case .server: ValueMaskWords.messages.contains(word.lowercased()) || isKnown(word)
-        case .name: names.contains(word)
-        case .signature: isKnown(word)
-        case .value: word == "null"
-        }
-        return stays ? word : placeholder(name: word)
+    private func known(_ text: String) -> String? {
+        if let known = values[text] ?? exact[text] { return known }
+        guard let spellings = bare[Self.key(text, language)], spellings.count == 1 else { return nil }
+        return spellings.first
     }
 
-    private func known(_ text: String) -> String? { values[text] ?? exact[text] ?? bare[Self.key(text, language)] }
-
-    /// What was sent for all that stands between two quotes or brackets, when
-    /// the statement or the schema has just that.
-    private func known(in scalars: [Unicode.Scalar], from start: Int, to closer: Unicode.Scalar, _ speaker: Speaker) -> (String, Int)? {
-        for end in start..<min(start + 256, scalars.count) where scalars[end] == closer {
-            let inner = Self.string(scalars[start..<end])
-            if let known = known(inner) ?? (speaker == .name && names.contains(inner) ? inner : nil) { return (known, end) }
+    /// What was sent for `text`, a part of the statement. Nil when it is no
+    /// whole pieces, or was not the same at every place.
+    package func sent(for text: String) -> String? {
+        guard !keepsValues else { return text }
+        let source = statement.unicodeScalars, count = text.unicodeScalars.count
+        var found: Set<String> = []
+        for first in sentPieces.indices {
+            let start = sentPieces[first].range.lowerBound
+            guard source[start...].starts(with: text.unicodeScalars) else { continue }
+            let stop = source.index(start, offsetBy: count), whole = sentPieces[first...].prefix { $0.range.upperBound <= stop }
+            guard whole.last?.range.upperBound == stop else { return nil }
+            found.insert(sentText(whole, from: start))
         }
-        return nil
-    }
-
-    /// What was sent for the part of the statement that a server repeats
-    /// behind "near". The quotes in it are those of the statement, so the
-    /// longest text that stands there is meant. MySQL cuts it after 80.
-    private func quoted(in scalars: [Unicode.Scalar], from start: Int, to closer: Unicode.Scalar, after word: String) -> (String, Int)? {
-        guard word == "near" || word == "keyword" else { return nil }
-        let source = statement.unicodeScalars
-        for end in (start..<min(start + 256, scalars.count)).reversed() where scalars[end] == closer && end > start {
-            let text = scalars[start..<end]
-            guard let first = sentPieces.firstIndex(where: { source[$0.range.lowerBound...].starts(with: text) }) else { continue }
-            let from = sentPieces[first].range.lowerBound, stop = source.index(from, offsetBy: text.count)
-            let whole = sentPieces[first...].prefix { $0.range.upperBound <= stop }
-            let isCut = first + whole.count < sentPieces.count && sentPieces[first + whole.count].range.lowerBound < stop
-            return (sentText(whole, from: from) + (isCut ? "…" : ""), end)
-        }
-        return nil
+        return found.count == 1 ? found.first : nil
     }
 
     // MARK: Placeholders
 
-    /// In quotes, where another spelling is another name or another value.
+    /// Another spelling is another value. Two that had the same placeholder
+    /// would become one in a fix.
     private mutating func placeholder(name: String) -> String {
         if let known = exact[name] { return known }
         nameCount += 1
@@ -363,15 +394,15 @@ package struct ValueMask: Sendable {
         return new
     }
 
-    private mutating func placeholder(bare word: String, isRowValue: Bool) -> String {
-        let key = Self.key(word, language)
-        if let known = bare[key] { return known }
+    private mutating func placeholder(bare word: String, isValue: Bool) -> String {
         let count = nameCount, new = placeholder(name: word)
-        bare[key] = new
-        // Each look goes through every name of the schema.
-        if nameCount > count, nameCount <= 200, !isRowValue {
+        bare[Self.key(word, language), default: []].insert(new)
+        if isValue {
+            valueNames.insert(new)
+        } else if nameCount > count, nameCount <= 200 {
+            // Each look goes through every name of the schema.
             let near = spellings.near(word)
-            if !near.isEmpty { resemblances.append("\(new) resembles: \(near.joined(separator: ", "))") }
+            if !near.isEmpty { candidates.append((new, near)) }
         }
         return new
     }

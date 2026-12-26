@@ -81,14 +81,14 @@ enum ValueMaskWords {
         b be because been begins belongs binding body bound built but by bytes call called can cannot cant casts changed
         characters child class clause clauses clustered code collation collection collections column columns comma command compatible compile
         compiled composite conflicting conflicts connection consider constraint contain contained contains context conversion convert
-        converted converting copy correct corresponds could count create created currently cursor cyclic data deadlock
+        converted converting copy correct corresponds could count create created currently cursor cyclic data database deadlock
         deadlocked defined definition delete denied dependent depends detail did different dimension dimensions directly
         directory disk divide division document documents does doesn dup duplicate duplicated e11000 either element elements
         empty encoding encountered enough entry equal err error errors evaluating exact exceeded exceeds exception exist
         existing exists expect expected expecting expects explicit expression expressions fail failed failing fails failure
         field fields file filter find finished follow for format found function functionally functions given got grouped has
         have hint http id identifier if illegal immediately implicit implicitly import in incompatible incorrect index
-        index_not_found_exception input inside instead insufficient integrity interrupted invalid is it items its
+        index_not_found_exception input insert inside instead insufficient integrity interrupted invalid is isn it items its
         json_parse_exception key kind large latin1 length less like limit line list location lock longer lossy malformed manual
         many map mapper_parsing_exception mapping mariadb match matches matching maximum maybe mean meant method might
         mismatch mismatched missing more most multiple must mysql name named names near needs neither nested no nonaggregated

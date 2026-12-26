@@ -1356,6 +1356,10 @@ public final class AIPanelController {
                 profileID: currentProfileID,
                 resolveArtifactID: { [weak self] tabID in self?.resolveArtifactID?(tabID) },
                 linkArtifact: { [weak self] tabID, artifactID in self?.linkArtifact?(tabID, artifactID) },
+                withoutValues: { [weak self] text in
+                    guard let self, holdsErrorQuestion else { return nil }
+                    return masked(text, schemaNames)
+                },
                 readOnlyRoute: routeAutomaticRuns,
                 planRouter: { [weak self] in self?.planRouter }
             )
@@ -1869,7 +1873,7 @@ public final class AIPanelController {
         func run() async {
             let answer = await aiSession.run(admission)
             guard kind == .fix, let answer, let statement = content.correction(in: answer.text) else { return }
-            offeredFix = Fix(query: query, statement: statement, droppedComments: content.droppedComments, answerID: answer.id)
+            offeredFix = Fix(query: query, statement: statement, droppedComments: content.droppedComments(in: statement), answerID: answer.id)
         }
         if provider == nil { await refreshingBalance(of: aiSession, after: run) } else { await run() }
     }
