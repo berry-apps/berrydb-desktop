@@ -256,6 +256,16 @@ struct QdrantVectorSearchTests {
         #expect(try server.body()["with_vector"] as? Bool == false)
     }
 
+    @Test func aVectorCanHaveTheNameOfAPartOfASparseOne() async throws {
+        let points = #"[{"id": 1, "vector": {"indices": [0.5, 1], "values": {"indices": [7], "values": [2]}}}]"#
+        let server = try Server(params: Self.named, points: points)
+        let documents = try await server.run(.qdrantScroll(collection: "docs", filter: nil, pageToken: nil))
+        let vectors = try #require(documents.first?["vector"])
+        #expect(vectors["indices"] == .vector([0.5, 1]))
+        #expect(vectors["values"]?["indices"] == .array([.int(7)]))
+        #expect(vectors["values"]?["values"] == .vector([2]))
+    }
+
     @Test func onePointIsReadWhole() async throws {
         let server = try Server(params: Self.plain, points: #"[{"id": 1, "payload": {"a": 1}, "vector": [1, 2]}]"#)
         let point = try #require(try await server.connection.point(.number(.max), in: "docs"))
