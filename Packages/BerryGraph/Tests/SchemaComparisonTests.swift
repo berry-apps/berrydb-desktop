@@ -33,7 +33,7 @@ enum Compared {
         )
     }
 
-    static func snapshot(_ engine: SchemaSnapshot.Engine = .postgres, _ objects: [SchemaSnapshot.Object]) -> SchemaSnapshot {
+    static func snapshot(_ engine: SchemaSnapshot.Engine, _ objects: [SchemaSnapshot.Object]) -> SchemaSnapshot {
         let schemas = Set(objects.compactMap(\.key.database)).sorted()
         return SchemaSnapshot(engine: engine, version: "1", readAt: Date(timeIntervalSince1970: 0), schemas: schemas, objects: objects)
     }
@@ -56,10 +56,18 @@ struct SchemaComparisonTests {
     private typealias Rename = SchemaComparison.Rename
 
     private func compare(
-        _ engine: SchemaSnapshot.Engine = .postgres, _ source: [SchemaSnapshot.Object], _ target: [SchemaSnapshot.Object],
+        _ engine: SchemaSnapshot.Engine, _ source: [SchemaSnapshot.Object], _ target: [SchemaSnapshot.Object],
         _ settings: SchemaComparison.Settings = .init()
     ) throws -> SchemaComparison {
         try SchemaComparison(source: Compared.snapshot(engine, source), target: Compared.snapshot(engine, target), settings: settings)
+    }
+
+    /// Of PostgreSQL. An unlabelled first parameter cannot be left out, so it
+    /// is no default of the other one.
+    private func compare(
+        _ source: [SchemaSnapshot.Object], _ target: [SchemaSnapshot.Object], _ settings: SchemaComparison.Settings = .init()
+    ) throws -> SchemaComparison {
+        try compare(.postgres, source, target, settings)
     }
 
     private func facts(_ change: TableRuleChange?) -> [String] { (change?.facts ?? []).map(\.name) }
@@ -489,8 +497,10 @@ struct SchemaComparisonTests {
             let result = try compare([object], [object])
             let entry = try #require(result.entries.first)
             #expect(entry.outcome == .notCompared && !result.isComplete, "\(fact ?? "all")")
-            #expect(entry.gaps.contains { $0.side == .source && $0.part == part && $0.fact == fact })
-            #expect(entry.gaps.contains { $0.side == .target && $0.part == part && $0.fact == fact })
+            for side in SchemaComparison.Side.allCases {
+                let gap = SchemaComparison.Gap(side: side, part: part, fact: fact)
+                #expect(entry.gaps.contains(gap))
+            }
         }
         // A side that has it does not make up for the other one.
         for sides in [(nil, "SELECT 1"), ("SELECT 1", nil)] as [(String?, String?)] {
