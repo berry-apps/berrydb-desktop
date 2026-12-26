@@ -62,6 +62,11 @@ struct ValueMaskTests {
         ("INSERT INTO people ('id', name) VALUES (1, Max)", .mysql, "INSERT INTO people ('VALUE_1', name) VALUES (VALUE_2, NAME_1)"),
         ("SELECT INSERT(name, 1, 2, 'x') FROM people", .mysql, "SELECT INSERT(name, VALUE_1, VALUE_2, 'VALUE_3') FROM people"),
         ("INSERT INTO people DEFAULT VALUES (Max)", .postgres, "INSERT INTO people DEFAULT VALUES (NAME_1)"),
+        ("MERGE people USING users ON id = id WHEN NOT MATCHED INSERT (id) (Max)", .sqlserver,
+         "MERGE people USING users ON id = id WHEN NOT MATCHED NAME_1 (NAME_2) (NAME_3)"),
+        ("INSERT INTO people.copy (Max, Long)", .sqlserver, "NAME_1 NAME_2 NAME_3.NAME_4 (NAME_5, NAME_6)"),
+        ("INSERT INTO people VALUE {'id': 5, 'name': Max, 'city': copy}", .dynamodb,
+         "INSERT INTO people VALUE {'VALUE_1': VALUE_2, 'VALUE_3': NAME_1, 'VALUE_4': NAME_2}"),
         // Rows in the place of a table.
         ("SELECT * FROM ((5, Max), (Long, 6)) AS v (id, name) WHERE id = 5", .postgres,
          "SELECT * FROM ((VALUE_1, NAME_1), (NAME_2, VALUE_2)) AS NAME_3 (id, name) WHERE id = VALUE_1"),
