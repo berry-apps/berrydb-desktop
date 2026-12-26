@@ -324,6 +324,36 @@ struct CellInputModelTests {
         return try #require(CellInputPopover.open)
     }
 
+    /// A double click on a header has a column and no row.
+    @Test func aDoubleClickOpensTheInputOfACellAndNoneForAHeader() async throws {
+        final class ClickedTable: NSTableView {
+            var clicked = -1
+            override var clickedRow: Int { clicked }
+            override var clickedColumn: Int { 1 }
+        }
+        try await with { grid in
+            let coordinator = DataGridView.Coordinator()
+            let table = ClickedTable(frame: NSRect(x: 0, y: 0, width: 700, height: 300))
+            let window = NSWindow(contentRect: table.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = table
+            defer { window.contentView = nil }
+            table.dataSource = coordinator
+            table.delegate = coordinator
+            coordinator.tableView = table
+            coordinator.parent = DataGridView(buffer: grid.buffer, isEditable: true, staging: grid.staging)
+            coordinator.sync(buffer: grid.buffer, columns: grid.buffer.columns, rowCount: grid.buffer.rowCount)
+
+            coordinator.openClickedCell()
+            #expect(CellInputPopover.open == nil)
+            table.clicked = 0
+            coordinator.openClickedCell()
+            let input = try #require(CellInputPopover.open)
+            #expect(input.model.column == "mood")
+            input.close(.cancelled)
+        }
+    }
+
     @Test func theKeyboardOpensChoosesAndGoesOn() async throws {
         try await with { grid in
             try await GridWindow.show(grid) { window, table in
@@ -334,6 +364,7 @@ struct CellInputModelTests {
                 #expect(grid.displayValue(row: 0, column: 1) == .text("sad"))
                 // Tab goes to the next cell, which has an input as well.
                 try await GridWindow.untilShown { CellInputPopover.open?.model.column == "at" }
+                #expect(table.lastColumn == 2)
                 let at = try #require(CellInputPopover.open)
                 at.model.text = "changed"
                 #expect(at.handle(53))

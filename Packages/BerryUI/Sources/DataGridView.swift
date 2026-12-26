@@ -317,6 +317,7 @@ public struct DataGridView: NSViewRepresentable {
             guard let tableView, let parent, parent.isEditable, parent.staging?.takesEdits(row: row) == true,
                   (0..<tableView.numberOfRows).contains(row), (0..<tableView.numberOfColumns).contains(column)
             else { return }
+            (tableView as? GridTableView)?.lastColumn = column
             tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             tableView.scrollRowToVisible(row)
             tableView.scrollColumnToVisible(column)
@@ -463,6 +464,8 @@ public struct DataGridView: NSViewRepresentable {
             let col = field.columnIndex
             let val = field.stringValue
             let stamp = field.stamp
+            // A click that starts the editing sends no action.
+            (tableView as? GridTableView)?.lastColumn = col
             // AppKit ends the editing of a cell that was only entered and
             // left as well. Its text is what the grid drew, such as `NULL`,
             // `DEFAULT` or the start of a binary value, and saving that would
