@@ -206,15 +206,15 @@ public enum TransactionScope {
         options.joinsOnly = joinsOnly
         /// Set once every statement ran.
         let finished = OSAllocatedUnfairLock<TransactionScopeRunner?>(initialState: nil)
-        let outcome: Outcome<(any Error)?>
+        let outcome: Outcome<StatementFailure?>
         do {
-            outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
+            outcome = try await run(on: session, options: options) { runner -> (StatementFailure?, End) in
                 try await check?()
                 for (index, sql) in statements.enumerated() {
                     do {
                         try await runner.run(sql)
                     } catch {
-                        return (error, .rollback)
+                        return (StatementFailure(index: index, line: nil, error: error), .rollback)
                     }
                     if let onSaved, await !runner.isAtomic { await onSaved(index + 1) }
                 }
@@ -228,21 +228,24 @@ public enum TransactionScope {
             if await runner.wasUndone { throw error }
             throw UnconfirmedApplyError(cause: error, total: statements.count)
         }
-        guard let error = outcome.value else { return statements.count }
-        guard let failure = outcome.failures.first, outcome.kept > 0 || namesFailure else { throw error }
+        guard let stopped = outcome.value else { return statements.count }
+        guard outcome.kept > 0 || namesFailure else { throw stopped.error }
+        // One that failed before it was sent is not among the failures.
+        let failure = outcome.failures.first ?? stopped
+        let mayHaveRun = !outcome.failures.isEmpty && session.mayHaveApplied(failure.error)
         func masked(_ sql: String) -> String {
             DangerGuard.classify(sql, driver: session.config.driver).first?.display ?? sql
         }
         if outcome.kept == 0 {
             throw UndoneApplyError(
                 failedStatement: masked(statements[failure.index]), failedAt: failure, total: statements.count,
-                failedMayBeApplied: !outcome.isAtomic && session.mayHaveApplied(failure.error)
+                failedMayBeApplied: !outcome.isAtomic && mayHaveRun
             )
         }
         throw PartialApplyError(
             applied: statements.prefix(outcome.kept).map(masked), failedStatement: masked(statements[failure.index]),
             notRun: statements.dropFirst(failure.index + 1).map(masked), total: statements.count, failedAt: failure,
-            failedMayBeApplied: session.mayHaveApplied(failure.error)
+            failedMayBeApplied: mayHaveRun
         )
     }
 
