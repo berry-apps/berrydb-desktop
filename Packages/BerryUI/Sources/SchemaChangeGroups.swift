@@ -147,13 +147,7 @@ struct SchemaChangeGroups: Equatable, Sendable {
                 after: fact.isUnreadable == true ? .unreadable : value(fact.after)
             )
         }
-        if change.part == .foreignKey {
-            let columns = change.facts.first { $0.name == "columns" }.flatMap { $0.after ?? $0.before }?.components(separatedBy: ", ") ?? []
-            rows.removeAll { row in
-                guard row.kind == kind, case .foreignKey(let text) = row.subject, let end = text.range(of: " → ") else { return false }
-                return columns.contains(String(text[..<end.lowerBound]))
-            }
-        }
+        if change.part == .foreignKey { removePairs(of: change, from: &rows) }
         if change.part == .index || change.part == .column, let place = rows.firstIndex(where: { $0.subject == subject }) {
             guard rows[place].kind != .removed else { return }
             let known = rows[place].attributes.map(\.name)
@@ -162,6 +156,46 @@ struct SchemaChangeGroups: Equatable, Sendable {
         } else {
             rows.removeAll { $0.subject == .unspecified }
             rows.append(SchemaChangeRow(kind: kind, subject: subject, attributes: attributes))
+        }
+    }
+
+    /// Removes the rows of the column pairs of a key that has a row of its
+    /// own. One that got other columns or another target has the pairs of its
+    /// old form among the removed ones and those of its new form among the
+    /// added ones.
+    private static func removePairs(of change: TableRuleChange, from rows: inout [SchemaChangeRow]) {
+        guard let relation = change.relation, let arrow = relation.range(of: ") -> ") else { return }
+        let columns = String(relation[..<arrow.lowerBound].dropFirst())
+        let target = String(relation[arrow.upperBound...])
+        func before(_ name: String) -> String? { change.facts.first { $0.name == name }?.before }
+        switch change.kind {
+        case .added: remove(.added, columns, target, from: &rows)
+        case .removed: remove(.removed, columns, target, from: &rows)
+        case .changed:
+            guard change.facts.contains(where: { $0.name == "columns" || $0.name == "references" }) else { return }
+            remove(.added, columns, target, from: &rows)
+            remove(.removed, before("columns") ?? columns, before("references") ?? target, from: &rows)
+        }
+    }
+
+    /// `target` is `table (column, …)`. A server that does not tell it gives
+    /// `?`, and then the column alone has to do.
+    private static func remove(_ kind: SchemaChangeKind, _ columns: String, _ target: String, from rows: inout [SchemaChangeRow]) {
+        let own = columns.components(separatedBy: ", ")
+        var table: String?
+        var referenced: [String] = []
+        if let open = target.range(of: " (", options: .backwards) {
+            table = String(target[..<open.lowerBound])
+            referenced = target[open.upperBound...].dropLast().components(separatedBy: ", ")
+        }
+        for (place, column) in own.enumerated() {
+            let found = rows.firstIndex { row in
+                guard row.kind == kind, case .foreignKey(let text) = row.subject, text.hasPrefix(column + " → ") else { return false }
+                guard let table else { return true }
+                let end = text.dropFirst(column.count + 3)
+                return referenced.count == own.count ? end == "\(table).\(referenced[place])" : end.hasPrefix(table + ".")
+            }
+            if let found { rows.remove(at: found) }
         }
     }
 
@@ -385,7 +419,7 @@ enum SchemaChangeText {
         var parts = changes
         if mark.relationsAdded > 0 { parts.append(L("Foreign keys added: \(mark.relationsAdded)")) }
         if mark.relationsRemoved > 0 { parts.append(L("Foreign keys removed: \(mark.relationsRemoved)")) }
-        if mark.rulesChanged > 0 { parts.append(L("Rules changed: \(mark.rulesChanged)")) }
+        if mark.rulesChanged > 0 { parts.append(L("Tables and views with changed rules: \(mark.rulesChanged)")) }
         return parts.joined(separator: " · ")
     }
 }

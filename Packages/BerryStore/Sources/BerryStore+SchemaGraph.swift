@@ -341,13 +341,21 @@ extension BerryStore {
                                WHERE profileID = ?1 AND changeID = ?2 AND previousID IS NOT NULL),
                     removed = (SELECT COUNT(*) FROM schema_object
                                WHERE profileID = ?1 AND removedByChangeID = ?2 AND replaced = 0),
-                    relationsAdded = (SELECT COUNT(*) FROM schema_relation WHERE profileID = ?1 AND changeID = ?2),
-                    relationsRemoved = (SELECT COUNT(*) FROM schema_relation WHERE profileID = ?1 AND removedByChangeID = ?2),
-                    rulesChanged = (SELECT COUNT(*) FROM schema_rules_change WHERE profileID = ?1 AND changeID = ?2)
+                    relationsAdded = (SELECT COUNT(*) FROM (
+                        SELECT DISTINCT srcDatabase, srcName, \(Self.oneKeySQL) FROM schema_relation
+                        WHERE profileID = ?1 AND changeID = ?2)),
+                    relationsRemoved = (SELECT COUNT(*) FROM (
+                        SELECT DISTINCT srcDatabase, srcName, \(Self.oneKeySQL) FROM schema_relation
+                        WHERE profileID = ?1 AND removedByChangeID = ?2)),
+                    rulesChanged = (SELECT COUNT(*) FROM schema_rules_change WHERE profileID = ?1 AND changeID = ?2 AND isCounted)
                 WHERE id = ?2 AND profileID = ?1
                 """, arguments: [profileID, id])
         }
     }
+
+    /// What tells the foreign keys of one table apart: a row is one column
+    /// pair of a key. A row of an earlier version does not know its key.
+    static let oneKeySQL = "CASE keyID WHEN '' THEN 'row:' || id ELSE keyID END"
 
     public func schemaGraphState(profileID: UUID) throws -> SchemaGraphStateRecord? {
         try read { try SchemaGraphStateRecord.fetchOne($0, key: profileID) }
@@ -891,12 +899,12 @@ extension BerryStore {
                     (SELECT COUNT(*) FROM \(introduced) AND previousID IS NOT NULL) AS changed,
                     (SELECT COUNT(*) FROM schema_object INDEXED BY schema_object_dropped_change
                      WHERE profileID = ?1 AND removedByChangeID = c.id AND replaced = 0 \(object)) AS removed,
-                    (SELECT COUNT(*) FROM schema_relation INDEXED BY schema_relation_change
+                    (SELECT COUNT(DISTINCT \(oneKeySQL)) FROM schema_relation INDEXED BY schema_relation_change
                      WHERE profileID = ?1 AND changeID = c.id \(source)) AS relationsAdded,
-                    (SELECT COUNT(*) FROM schema_relation INDEXED BY schema_relation_removed_change
+                    (SELECT COUNT(DISTINCT \(oneKeySQL)) FROM schema_relation INDEXED BY schema_relation_removed_change
                      WHERE profileID = ?1 AND removedByChangeID = c.id \(source)) AS relationsRemoved,
                     (SELECT COUNT(*) FROM schema_rules_change INDEXED BY schema_rules_change_object
-                     WHERE profileID = ?1 AND changeID = c.id \(object)) AS rulesChanged
+                     WHERE profileID = ?1 AND changeID = c.id \(object) AND isCounted) AS rulesChanged
                 FROM schema_change c INDEXED BY schema_change_profile WHERE c.profileID = ?1
             )
             WHERE added + changed + removed + relationsAdded + relationsRemoved + rulesChanged > 0
@@ -1296,11 +1304,18 @@ struct SchemaChangeStamp {
 
 /// What one write did to the stored relations.
 private struct RelationDiff {
-    var added = 0
-    var removed = 0
+    /// The foreign keys, each once whatever its number of columns.
+    private var addedKeys = Set<String>()
+    private var removedKeys = Set<String>()
     var keysRecorded = false
 
+    var added: Int { addedKeys.count }
+    var removed: Int { removedKeys.count }
     var changedGraph: Bool { added + removed > 0 || keysRecorded }
+
+    /// `row` stands for the key where that is not known.
+    mutating func add(source: String, keyID: String, row: String) { addedKeys.insert(source + (keyID.isEmpty ? row : keyID)) }
+    mutating func remove(source: String, keyID: String, row: Int64) { removedKeys.insert(source + (keyID.isEmpty ? "\(row)" : keyID)) }
 }
 
 /// The fields of a current object row a listing compares against.
@@ -1334,6 +1349,7 @@ extension BerryStore {
         var diff = RelationDiff()
         var current: [String: Int64] = [:]
         var withoutKey: [String: Int64] = [:]
+        var keys: [Int64: (source: String, keyID: String)] = [:]
         let rows = try Row.fetchCursor(db, sql: """
             SELECT id, srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn, keyID
             FROM schema_relation WHERE profileID = ? AND removedAt IS NULL
@@ -1344,6 +1360,7 @@ extension BerryStore {
             )
             let keyID: String = row["keyID"]
             current[schemaKey(ends, keyID)] = row["id"]
+            keys[row["id"]] = (schemaKey(row["srcDatabase"], row["srcName"], ""), keyID)
             if keyID.isEmpty || keyID.hasPrefix("name:") { withoutKey[ends] = row["id"] }
         }
         var listedKeys = Set<String>()
@@ -1370,7 +1387,8 @@ extension BerryStore {
                 ) ?? now
             } else {
                 changeID = try change.resolve(db)
-                diff.added += 1
+                let source = schemaKey(SchemaNamespace.stored(relation.srcDatabase), relation.srcName, "")
+                diff.add(source: source, keyID: relation.keyID, row: key)
             }
             var record = SchemaRelationRecord(
                 profileID: profileID,
@@ -1383,7 +1401,7 @@ extension BerryStore {
         }
         for (key, id) in current where !listedKeys.contains(key) && !takenOver.contains(id) {
             try closeRelation(id: id, now: now, changeID: try change.resolve(db), db)
-            diff.removed += 1
+            if let known = keys[id] { diff.remove(source: known.source, keyID: known.keyID, row: id) }
         }
         return diff
     }

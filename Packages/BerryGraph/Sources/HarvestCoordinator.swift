@@ -544,10 +544,10 @@ struct HarvestPass: Sendable {
             for start in stride(from: 0, to: objects.count, by: chunkSize) {
                 try Task.checkCancellation()
                 let chunk = objects[start..<min(start + chunkSize, objects.count)]
-                let rules = try await rules(of: chunk, from: reader)
+                let read = try await rules(of: chunk, from: reader)
                 try Task.checkCancellation()
-                let history = result.checkedAt.map { BerryStore.RulesHistory(now: $0, readAt: now(), isChange: Self.isChange) }
-                if try store.applySchemaRules(profileID: profileID, rules: rules, scope: scope, history: history) { isChanged = true }
+                let history = result.checkedAt.map { BerryStore.RulesHistory(now: $0, readAt: now(), difference: Self.difference) }
+                if try store.applySchemaRules(profileID: profileID, rules: read, scope: scope, history: history) { isChanged = true }
             }
             try store.updateSchemaGraphState(profileID: profileID) { $0.rulesCheckedAt = result.checkedAt }
         } catch {}
@@ -557,9 +557,11 @@ struct HarvestPass: Sendable {
 
     /// Rules an earlier version of the app wrote in another shape cannot be
     /// compared, so the next reading starts over.
-    @Sendable private static func isChange(_ before: String, _ after: String) -> Bool {
-        guard let old = TableRules(json: before), let new = TableRules(json: after) else { return false }
-        return !TableRuleChange.all(from: old, to: new).isEmpty
+    @Sendable private static func difference(_ before: String, _ after: String) -> BerryStore.RulesDifference {
+        guard let old = TableRules(json: before), let new = TableRules(json: after) else { return .none }
+        let changes = TableRuleChange.all(from: old, to: new)
+        if changes.isEmpty { return .none }
+        return changes.allSatisfy(\.isAnotherKey) ? .onlyKeys : .rules
     }
 
     private func rules(

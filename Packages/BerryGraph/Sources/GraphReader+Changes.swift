@@ -221,7 +221,7 @@ extension GraphReader {
                 of: change, id: id, profileID: profileID, only: object, from: relationsFrom, limit: limit - slots.count
             )
         }
-        guard slots.count < limit, change.rulesChanged > 0 else { return slots }
+        guard slots.count < limit else { return slots }
         return slots + (try store.schemaRulesChanges(
             profileID: profileID, changeID: id, of: object, from: rulesFrom, limit: limit - slots.count
         ).map { rules in

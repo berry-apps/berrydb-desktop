@@ -2274,7 +2274,7 @@
 "Identity" = "Identity";
 "Invisible" = "Invisible";
 "not readable" = "not readable";
-"Rules changed: %lld" = "Rules changed: %lld";
+"Tables and views with changed rules: %lld" = "Tables and views with changed rules: %lld";
 "Before" = "Before";
 "After" = "After";
 "View" = "View";

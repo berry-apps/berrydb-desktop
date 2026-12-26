@@ -59,6 +59,11 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
 
     private var isChange: Bool { kind != .changed || facts.contains { $0.isUnreadable != true } }
 
+    /// Whether it is a foreign key that joins other columns than before.
+    var isAnotherKey: Bool {
+        part == .foreignKey && (kind != .changed || facts.contains { $0.name == "columns" || $0.name == "references" })
+    }
+
     // MARK: - Pairs
 
     /// Two items are the same one when they have the same name and shape, else

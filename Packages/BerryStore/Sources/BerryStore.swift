@@ -1242,6 +1242,9 @@ public final class BerryStore: Sendable {
                 t.column("kind", .text).notNull()
                 t.column("before", .blob).notNull()
                 t.column("after", .blob).notNull()
+                // False when the change counts the same thing already, as a
+                // new version of the object or as a foreign key.
+                t.column("isCounted", .boolean).notNull()
             }
             try db.execute(sql: "CREATE INDEX schema_rules_change_entries ON schema_rules_change (profileID, changeID)")
             try db.execute(sql: """

@@ -443,7 +443,7 @@ struct StatementOriginStoreTests {
         func read(_ rules: String, at now: Date) throws {
             _ = try store.applySchemaRules(
                 profileID: profileID, rules: [SchemaRulesRecord(database: "shop", name: "orders", kind: "table", rules: rules)], scope: nil,
-                history: .init(now: now, readAt: now.addingTimeInterval(5)) { $0 != $1 }
+                history: .init(now: now, readAt: now.addingTimeInterval(5)) { $0 == $1 ? .none : .rules }
             )
         }
         try read("a", at: start)

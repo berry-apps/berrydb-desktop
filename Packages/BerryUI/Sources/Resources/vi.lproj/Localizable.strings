@@ -2274,7 +2274,7 @@
 "Identity" = "Tự tăng";
 "Invisible" = "Ẩn";
 "not readable" = "không đọc được";
-"Rules changed: %lld" = "Số bảng, view đổi quy tắc: %lld";
+"Tables and views with changed rules: %lld" = "Số bảng, view đổi quy tắc: %lld";
 "Before" = "Trước";
 "After" = "Sau";
 "View" = "View";

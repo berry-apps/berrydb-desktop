@@ -529,9 +529,12 @@ public struct SchemaChangeRecord: Codable, FetchableRecord, MutablePersistableRe
     public var removed: Int
     public var relationsAdded: Int
     public var relationsRemoved: Int
-    /// Tables and views whose rules changed, whether or not the definition of
-    /// the object did.
+    /// Tables and views of which nothing else is counted here and whose rules
+    /// changed. A new version of a table counts as `changed`, and a foreign
+    /// key that is only added or removed as a relation.
     public var rulesChanged: Int
+    /// How many things changed: objects and foreign keys, each once.
+    public var itemCount: Int { added + changed + removed + relationsAdded + relationsRemoved + rulesChanged }
     /// The start of the last whole reading before the one at `at`, and the
     /// end of that one. Nil in a change that an earlier version recorded.
     public var previousCheckAt: Date?

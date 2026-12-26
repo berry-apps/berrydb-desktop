@@ -20,9 +20,9 @@ private func entry(
     return entry
 }
 
-private func key(_ onDelete: ForeignKeyAction) -> TableRules.ForeignKey {
+private func key(_ onDelete: ForeignKeyAction, to table: String = "orders") -> TableRules.ForeignKey {
     TableRules.ForeignKey(ForeignKeyConstraint(
-        source: TableRef(database: "shop", name: "line"), target: TableRef(database: "shop", name: "orders"), name: "line_order", ordinal: 0,
+        source: TableRef(database: "shop", name: "line"), target: TableRef(database: "shop", name: table), name: "line_order", ordinal: 0,
         pairs: [.init(column: "shop_id", referencedColumn: "shop_id"), .init(column: "order_id", referencedColumn: "id")],
         onDelete: onDelete, onUpdate: .noAction, isEnforced: true, isValidated: true
     ))
@@ -64,6 +64,24 @@ struct RulesHistoryViewTests {
         ])
     }
 
+    /// The server lists the pairs of the old key as removed and those of the
+    /// new one as added.
+    @Test func aKeyThatGetsAnotherTargetIsOneRow() {
+        func pairs(_ kind: GraphReader.ChangeEntry.Kind, _ table: String) -> [GraphReader.ChangeEntry] {
+            [("shop_id", "shop_id"), ("order_id", "id")].map {
+                entry("line", kind, relation: "shop.line.\($0.0) -> shop.\(table).\($0.1)")
+            }
+        }
+        let other = entry("line", .relationAdded, relation: "shop.line.order_id -> shop.note.id")
+        let found = rows(pairs(.relationRemoved, "orders") + pairs(.relationAdded, "bills") + [other] + [
+            entry("line", from: TableRules(foreignKeys: [key(.noAction)]), to: TableRules(foreignKeys: [key(.noAction, to: "bills")])),
+        ])
+        #expect(found.map(\.kind) == [.added, .changed])
+        #expect(found.map(\.subject) == [
+            .foreignKey("order_id → shop.note.id"), .foreignKey("(shop_id, order_id) → shop.bills (shop_id, id)"),
+        ])
+    }
+
     @Test func theRulesOfAColumnJoinItsRow() {
         let old = SchemaDefinition(columns: [
             .init(name: "code", type: "text", nullable: true, defaultValue: nil, primaryKey: false),
@@ -97,7 +115,7 @@ struct RulesHistoryViewTests {
         let mark = SchemaChangeRecord(
             id: 1, profileID: UUID(), at: day, added: 1, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0, rulesChanged: 2
         )
-        #expect(SchemaChangeText.summary(of: mark).contains(L("Rules changed: \(2)")))
+        #expect(SchemaChangeText.summary(of: mark).contains(L("Tables and views with changed rules: \(2)")))
     }
 
     @Test func onlyTheWordsThatDifferAreMarked() {

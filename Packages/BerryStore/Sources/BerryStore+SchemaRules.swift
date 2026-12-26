@@ -35,15 +35,24 @@ extension BerryStore {
     public struct RulesHistory: Sendable {
         let now: Date
         let readAt: Date
-        let isChange: @Sendable (_ before: String, _ after: String) -> Bool
+        let difference: @Sendable (_ before: String, _ after: String) -> RulesDifference
 
-        /// `readAt` is when the rules had been read. `isChange` tells which of two different texts are a change of the
-        /// schema, since the store does not know their shape.
-        public init(now: Date, readAt: Date, isChange: @escaping @Sendable (_ before: String, _ after: String) -> Bool) {
+        /// `readAt` is when the rules had been read. `difference` compares two
+        /// different texts, since the store does not know their shape.
+        public init(now: Date, readAt: Date, difference: @escaping @Sendable (_ before: String, _ after: String) -> RulesDifference) {
             self.now = now
             self.readAt = readAt
-            self.isChange = isChange
+            self.difference = difference
         }
+    }
+
+    public enum RulesDifference: Sendable {
+        /// No change of the schema.
+        case none
+        /// Foreign keys were added, removed or pointed elsewhere, which the
+        /// stored relations tell as well.
+        case onlyKeys
+        case rules
     }
 
     /// Writes the rules of the objects that are still current and whose
@@ -67,7 +76,18 @@ extension BerryStore {
                 SELECT rules, isOutdated FROM schema_object_rules WHERE profileID = ? AND database = ? AND name = ? AND kind = ?
                 """)
             let record = try db.cachedStatement(sql: """
-                INSERT INTO schema_rules_change (profileID, database, name, kind, changeID, before, after) VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO schema_rules_change (profileID, database, name, kind, changeID, before, after, isCounted)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """)
+            let hasVersion = try db.cachedStatement(sql: """
+                SELECT EXISTS (SELECT 1 FROM schema_object INDEXED BY schema_object_change
+                    WHERE profileID = ? AND database = ? AND name = ? AND kind = ? AND changeID = ?)
+                """)
+            let hasKeys = try db.cachedStatement(sql: """
+                SELECT EXISTS (SELECT 1 FROM schema_relation INDEXED BY schema_relation_change
+                        WHERE profileID = ?1 AND srcDatabase = ?2 AND srcName = ?3 AND ?4 = 'table' AND changeID = ?5)
+                    OR EXISTS (SELECT 1 FROM schema_relation INDEXED BY schema_relation_removed_change
+                        WHERE profileID = ?1 AND srcDatabase = ?2 AND srcName = ?3 AND ?4 = 'table' AND removedByChangeID = ?5)
                 """)
             let save = try db.cachedStatement(sql: """
                 INSERT OR REPLACE INTO schema_object_rules (profileID, database, name, kind, rules) VALUES (?, ?, ?, ?, ?)
@@ -82,11 +102,16 @@ extension BerryStore {
                 if let row = try Row.fetchOne(stored, arguments: key) {
                     let before: StoredDefinition = row["rules"]
                     if before.text == object.rules, row["isOutdated"] == false { continue }
-                    if let history, before.text != object.rules, history.isChange(before.text, object.rules) {
+                    let difference = before.text == object.rules ? nil : history?.difference(before.text, object.rules)
+                    if let history, let difference, difference != .none {
                         let id = try changeID ?? Self.change(at: history.now, profileID: profileID, db)
                         changeID = id
-                        try record.execute(arguments: key + [id, before, after])
-                        recorded += 1
+                        // The table is counted already when its columns or
+                        // indexes changed, and a key when it is a relation.
+                        var isCounted = try Bool.fetchOne(hasVersion, arguments: key + [id]) != true
+                        if isCounted, difference == .onlyKeys { isCounted = try Bool.fetchOne(hasKeys, arguments: key + [id]) != true }
+                        try record.execute(arguments: key + [id, before, after, isCounted])
+                        recorded += isCounted ? 1 : 0
                     }
                 }
                 try save.execute(arguments: key + [after])

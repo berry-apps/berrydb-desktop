@@ -2290,7 +2290,7 @@ public final class WorkspaceViewModel {
                     if let written = SampleDatabase.seededHistoryEnd(of: recorded), since < written { return .recorded }
                     let marks = recorded.filter { $0.at > since }
                     guard let firstChangeID = marks.last?.id else { return .unchanged(since: since) }
-                    let count = marks.reduce(0) { $0 + $1.added + $1.changed + $1.removed + $1.relationsAdded + $1.relationsRemoved + $1.rulesChanged }
+                    let count = marks.reduce(0) { $0 + $1.itemCount }
                     return .changed(count: count, since: since, firstChangeID: firstChangeID)
                 }
             } catch {

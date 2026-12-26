@@ -27,7 +27,7 @@ struct SchemaRulesHistoryTests {
         try store.applySchemaRules(
             profileID: profile, rules: rules.sorted { $0.key < $1.key }.map {
                 SchemaRulesRecord(database: "shop", name: $0.key, kind: "table", rules: $0.value)
-            }, scope: nil, history: .init(now: now, readAt: now) { $0.lowercased() != $1.lowercased() }
+            }, scope: nil, history: .init(now: now, readAt: now) { $0.lowercased() == $1.lowercased() ? .none : .rules }
         )
     }
 
@@ -78,12 +78,14 @@ struct SchemaRulesHistoryTests {
         #expect(try store.schemaRules(profileID: profile).isEmpty)
         #expect(try store.schemaObjectsByRules(profileID: profile).allSatisfy { !$0.hasRules })
         try read(["a": "z"], at: t2, in: store)
-        #expect(try marks(store).map(\.id) == [change, 1] && marks(store).first?.rulesChanged == 1)
+        // The change counts the table as changed already, and lists both.
+        #expect(try marks(store).map(\.id) == [change, 1] && marks(store).first?.rulesChanged == 0)
+        #expect(try store.schemaRulesChanges(profileID: profile, changeID: change, limit: 10).map(\.object.name) == ["a"])
         // Read again without a change: they are those of this version now.
         _ = try write("3", at: t3)
         try read(["a": "z"], at: t3, in: store)
         #expect(try store.schemaRules(profileID: profile).map(\.rules) == ["z"])
-        #expect(try marks(store).map(\.rulesChanged) == [0, 1, 0])
+        #expect(try marks(store).map(\.rulesChanged) == [0, 0, 0])
     }
 
     @Test func rulesOfOldChangesAreForgottenWithTheirChange() throws {
