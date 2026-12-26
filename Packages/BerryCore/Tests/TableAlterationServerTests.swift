@@ -906,7 +906,7 @@ extension MySQLColumnChangeTests {
             #expect(try await fixture.uses(of: "a", in: table) == (["\(name)_one"], []))
             #expect(try await fixture.uses(of: "b", in: table) == ([], ["\(name)_two"]))
             await #expect(throws: DriverError.self) { try await fixture.alter(table) { $0.removeColumn("b") } }
-            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.first?.displayString.contains("MariaDB") == true
+            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.first?.displayString?.contains("MariaDB") == true
             if !isMariaDB { try await fixture.alter(table) { $0.removeColumn("a") } }
         }
     }
