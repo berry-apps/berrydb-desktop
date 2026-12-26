@@ -16,6 +16,8 @@ public struct SaveUndo: Sendable {
     public var mayMissEffects: Bool { facts.limits.mayOmitEffects }
     /// The rows of `changes`, in the same order.
     let rows: [LastSave.Row]
+    /// Where they are in the save.
+    var positions: [Int] = []
     /// As they are now.
     let facts: UndoFacts
     var timeZone: String?
@@ -42,7 +44,7 @@ extension LastSave {
 
         var changes = table
         changes.insertRules = now.rules
-        var undone: [Row] = [], leftOut: [Row] = []
+        var undone: [Row] = [], positions: [Int] = [], leftOut: [Row] = []
         var freed: Set<ChangeSet.RowKey> = []
         for index in rows.indices.reversed() {
             var row = rows[index]
@@ -54,6 +56,7 @@ extension LastSave {
             if row.kind != .deleted { freed.insert(key) }
             if stage(row, at: key, in: &changes) {
                 undone.append(row)
+                positions.append(index)
             } else {
                 row.obstacle = .unchanged
                 leftOut.append(row)
@@ -62,7 +65,8 @@ extension LastSave {
         let kinds = Set(undone.map(\.kind))
         return SaveUndo(
             changes: changes, leftOut: leftOut.reversed(), ranTriggers: facts?.triggers(on: Set(kinds.map(\.event))) ?? [],
-            runsTriggers: now.triggers(on: Set(kinds.map(\.undoingEvent))), rows: undone, facts: now, timeZone: zone
+            runsTriggers: now.triggers(on: Set(kinds.map(\.undoingEvent))), rows: undone,
+            positions: positions, facts: now, timeZone: zone
         )
     }
 
@@ -251,6 +255,15 @@ extension BerryValue {
 }
 
 extension SaveUndo {
+    /// What is left of `save` once the first `count` statements ran, on an
+    /// engine without transactions.
+    public func rest(of save: LastSave, after count: Int) -> LastSave? {
+        let done = Set(positions.prefix(count))
+        var rest = save
+        rest.rows = save.rows.indices.filter { !done.contains($0) }.map { save.rows[$0] }
+        return rest.rows.isEmpty ? nil : rest
+    }
+
     /// As `ChangeSet.apply`, and saves nothing when a row was changed since it
     /// was read for this, or does not get its earlier values back. `now` are
     /// the facts of the table read again: a trigger or a foreign key can have

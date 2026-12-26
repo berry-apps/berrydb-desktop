@@ -776,8 +776,8 @@ final class GridEditStaging {
         } catch DriverError.cancelled {
             return nil
         } catch let partial as PartialApplyError {
-            // Undone again, these would be reported as changed since.
-            lastSave = nil
+            // Undone again, the first ones would be reported as changed since.
+            lastSave = lastSave.flatMap { undo.rest(of: $0, after: partial.applied.count) }
             review = nil
             applyError = gridWriteFailureMessage(partial, on: session)
             await show(savedFirst: partial.applied.count, of: edits, on: session, readAgain: { _ in nil })

@@ -504,6 +504,27 @@ struct GridUndoSaveTests {
         }
     }
 
+    /// The rows are undone from the last to the first, and the second fails.
+    @Test func afterAPartialUndoTheRestCanBeUndone() async throws {
+        try await withoutTransactions { fixture, session, grid in
+            for row in 0..<3 { grid.stageEdit(row: row, column: 1, text: "new") }
+            await grid.save(on: session)
+            let trigger = "BEFORE UPDATE ON t WHEN old.id = 'b' BEGIN SELECT RAISE(ABORT, 'no'); END"
+            try await fixture.behindTheGrid("CREATE TRIGGER refused \(trigger)")
+            await undo(grid, on: session)
+            await grid.staging.commitReview()
+            #expect(grid.applyError != nil)
+            #expect(try await fixture.behindTheGrid(Self.names) == [[.text("new")], [.text("new")], [.text("old")]])
+
+            try await fixture.behindTheGrid("DROP TRIGGER refused")
+            await undo(grid, on: session)
+            #expect(grid.staging.review?.leftOut.isEmpty == true)
+            #expect(grid.staging.review?.statements.count == 2)
+            await grid.staging.commitReview()
+            #expect(try await fixture.behindTheGrid(Self.names) == Array(repeating: [.text("old")], count: 3))
+        }
+    }
+
     /// No statement can say that the added row has nothing more than what was
     /// saved, nor that the deleted one was as it had been read.
     @Test func withoutATransactionOnlyEditsAreUndone() async throws {
