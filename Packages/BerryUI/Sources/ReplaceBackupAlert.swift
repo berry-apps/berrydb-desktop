@@ -15,7 +15,7 @@ enum ReplaceBackupAlert {
         let name = url.lastPathComponent
         if BackupsFolder.needsDownload(url) { progress?.label = L("Downloading “\(name)”, which is not on this Mac…") }
         let isOurs = await Task.detached(priority: .userInitiated) { () -> Bool? in
-            FileManager.default.fileExists(atPath: url.path) ? isBackup(url) : nil
+            PartialFile.isTaken(url) ? isBackup(url) : nil
         }.value
         progress?.label = nil
         // Cancel was pressed meanwhile.

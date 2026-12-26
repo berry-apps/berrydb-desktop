@@ -16,6 +16,13 @@ public enum PartialFile {
         places.withLock { $0.contains(url.path.lowercased()) }
     }
 
+    /// Whether `url` has an item. A link that leads nowhere is one as well:
+    /// nothing can be moved to its place, though `fileExists` does not see it.
+    public static func isTaken(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
+    }
+
     /// `body` creates the item at the URL it is given. That name starts with a
     /// dot and has an extension of its own, so no list of backups shows it.
     /// `makingRoom` is asked when something is at `url` in the end. It returns
@@ -37,10 +44,12 @@ public enum PartialFile {
         // error, so the part can look complete.
         try Task.checkCancellation()
         var target = url
-        if let makingRoom, files.fileExists(atPath: url.path) { target = try makingRoom(url) }
+        if let makingRoom, isTaken(url) { target = try makingRoom(url) }
         if files.fileExists(atPath: target.path) {
             _ = try files.replaceItemAt(target, withItemAt: partial)
         } else {
+            // Of a link that leads nowhere only the link goes.
+            if isTaken(target) { try files.removeItem(at: target) }
             try files.moveItem(at: partial, to: target)
         }
         return result

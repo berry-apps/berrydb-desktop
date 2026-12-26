@@ -88,7 +88,7 @@ enum BackupsFolder {
     }
 
     private static func isTaken(_ url: URL) -> Bool {
-        FileManager.default.fileExists(atPath: url.path) || PartialFile.isBeingWritten(url)
+        PartialFile.isTaken(url) || PartialFile.isBeingWritten(url)
     }
 
     /// Backups in `directory`, newest first. A directory counts only when it

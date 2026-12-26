@@ -173,6 +173,32 @@ struct ReplaceBackupTests {
         }
     }
 
+    /// The app sees no file through it, and nothing can be moved to its place,
+    /// so the finished backup would be lost.
+    @Test func aLinkThatLeadsNowhereTakesItsName() async throws {
+        try await inFolder { folder in
+            let url = folder.appendingPathComponent("shop.sql")
+            func link(_ url: URL) throws { try FileManager.default.createSymbolicLink(atPath: url.path, withDestinationPath: "gone.sql") }
+            func text(_ name: String) throws -> String { try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) }
+            try link(url)
+            #expect(BackupsFolder.freeName("shop", isBundle: false, in: folder) == "shop 2")
+            await #expect(throws: NotABackup.self) { _ = try await ReplaceBackupAlert.mayWrite(to: url, ask: { _ in true }) }
+
+            // It appeared while the backup was made.
+            try FileManager.default.removeItem(at: url)
+            let place = try await save(at: url) { place in
+                try FileManager.default.createSymbolicLink(atPath: place.path, withDestinationPath: "gone.sql")
+            }
+            #expect(place.savedInstead?.lastPathComponent == "shop 2.sql")
+            #expect(try text("shop 2.sql") == "mine")
+
+            let other = folder.appendingPathComponent("other.sql")
+            try link(other)
+            try await PartialFile.write(to: other) { @Sendable partial in try Data("new".utf8).write(to: partial) }
+            #expect(try text("other.sql") == "new")
+        }
+    }
+
     /// A bundle is told by its manifest.
     @Test func aBundleThatAppearedLaterStays() async throws {
         try await inFolder { folder in
