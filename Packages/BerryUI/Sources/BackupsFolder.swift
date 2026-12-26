@@ -149,6 +149,12 @@ enum BackupsFolder {
         return info.st_flags & UInt32(SF_DATALESS) == 0
     }
 
+    /// Whether to open the backup at `url` waits for a download. Of a bundle,
+    /// that is its manifest.
+    static func needsDownload(_ url: URL) -> Bool {
+        !isDownloaded(url) || !isDownloaded(url.appendingPathComponent("manifest.json"))
+    }
+
     /// A backup can be the only copy of its rows, so it is not removed at
     /// once: the Trash keeps it until a person empties it. When the Trash
     /// does not take it, it is removed only when `isConfirmed`, which is the

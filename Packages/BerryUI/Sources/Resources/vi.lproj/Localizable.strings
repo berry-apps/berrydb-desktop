@@ -1071,6 +1071,9 @@
 "Structure and data" = "Cấu trúc và dữ liệu";
 "Checking %@…" = "Đang kiểm tra %@…";
 "Checking the file…" = "Đang kiểm tra file…";
+"Reading the file…" = "Đang đọc file…";
+"Downloading the backup, which is not on this Mac…" = "Đang tải về bản backup chưa có trên máy Mac…";
+"Downloading “%@”, which is not on this Mac…" = "Đang tải về “%@”, chưa có trên máy Mac…";
 "The check was stopped." = "Đã dừng kiểm tra.";
 "Checked: the backup is as it was written." = "Đã kiểm tra: backup đúng như lúc được ghi.";
 "Checked: it can be read to its end, but it has no checksum to compare." = "Đã kiểm tra: đọc được đến cuối, nhưng không có checksum để so sánh.";

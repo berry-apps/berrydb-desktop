@@ -1,6 +1,7 @@
 import AppKit
 import BerryCore
 import Foundation
+import os
 import Testing
 
 @testable import BerryUI
@@ -79,6 +80,35 @@ struct ReplaceBackupTests {
             let agreed = try await ReplaceBackupAlert.mayWrite(to: url) { asked.append($0); return true }
             #expect(!declined && agreed)
             #expect(asked == ["shop.sql", "shop.sql"])
+        }
+    }
+
+    /// To open the earlier one can wait for a download, during which the
+    /// window has to answer and Cancel to count.
+    @Test func theEarlierBackupIsNotOpenedOnTheMainThread() async throws {
+        try await inFolder { folder in
+            let url = folder.appendingPathComponent("shop.sql")
+            try Data("-- BerryDB backup — shop\n".utf8).write(to: url)
+            let wasOnMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+            let isBackup: @Sendable (URL) -> Bool = { _ in
+                wasOnMain.withLock { $0 = Thread.isMainThread }
+                return true
+            }
+            let mayWrite = try await ReplaceBackupAlert.mayWrite(to: url, ask: { _ in true }, isBackup: isBackup)
+            let onMain: Bool? = wasOnMain.withLock { $0 }
+            #expect(mayWrite && onMain == false)
+
+            let asked = OSAllocatedUnfairLock(initialState: false)
+            let cancelled = Task { @MainActor in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await ReplaceBackupAlert.mayWrite(to: url, ask: { _ in
+                    asked.withLock { $0 = true }
+                    return true
+                }, isBackup: isBackup)
+            }
+            await #expect(throws: CancellationError.self) { _ = try await cancelled.value }
+            let isAsked: Bool = asked.withLock { $0 }
+            #expect(!isAsked)
         }
     }
 

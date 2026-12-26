@@ -1071,6 +1071,9 @@
 "Structure and data" = "Structure and data";
 "Checking %@…" = "Checking %@…";
 "Checking the file…" = "Checking the file…";
+"Reading the file…" = "Reading the file…";
+"Downloading the backup, which is not on this Mac…" = "Downloading the backup, which is not on this Mac…";
+"Downloading “%@”, which is not on this Mac…" = "Downloading “%@”, which is not on this Mac…";
 "The check was stopped." = "The check was stopped.";
 "Checked: the backup is as it was written." = "Checked: the backup is as it was written.";
 "Checked: it can be read to its end, but it has no checksum to compare." = "Checked: it can be read to its end, but it has no checksum to compare.";

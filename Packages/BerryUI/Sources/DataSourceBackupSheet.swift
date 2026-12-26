@@ -142,7 +142,7 @@ struct DataSourceBackupSheet: View {
             defer { withExtendedLifetime(location) {} }
             do {
                 let place = BackupPlace(url)
-                guard try await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
+                guard try await ReplaceBackupAlert.mayWrite(to: url, progress: progress) else { return isRunning = false }
                 try await DataSourceBackupService.backup(
                     session: session, collections: chosen, to: url, createdAt: stamp, isCompressed: isCompressed,
                     makingRoom: { place.makeRoom(at: $0) },
