@@ -108,6 +108,27 @@ struct DesignEditTests {
         #expect(made.blocked == [])
     }
 
+    /// A plan keeps only the tables that `DesignEditDiff.edits` names. An edit
+    /// of a part that it does not know is dropped without a word, so a new
+    /// part has to be known there, and in `carried`, `adopt` and `SchemaRun`
+    /// too, before it is added here.
+    @Test func everyPartOfADesignIsKnown() {
+        func parts(_ design: Any) -> Set<String> {
+            var names: Set<String> = []
+            for child in Mirror(reflecting: design).children { names.insert(child.label ?? "") }
+            return names
+        }
+        #expect(parts(TableDesign()) == [
+            "id", "name", "database", "catalog", "columns", "indexes", "foreignKeys", "dependents",
+        ])
+        #expect(parts(ColumnDesign()) == ["id", "name", "type", "isNullable", "isPrimaryKey", "defaultValue", "definition"])
+        #expect(parts(IndexDesign()) == ["id", "name", "columns", "isUnique", "extras"])
+        #expect(parts(ForeignKeyDesign()) == [
+            "id", "constraintName", "pairs", "referencedSchema", "referencedTable", "onDelete", "onUpdate", "match", "attributes",
+            "obstacle", "isReadWhole",
+        ])
+    }
+
     @Test func removingATableRemovesTheKeysToIt() {
         let (parent, child) = (table("p"), table("c", keys: [("p_id", "p"), ("c_id", "c")]))
         let original = SchemaDesign(tables: [parent, child])
