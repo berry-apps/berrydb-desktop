@@ -154,14 +154,13 @@ struct SchemaChangeCostTests {
     @Test func theParentOfAKeyWaitsTooOnPostgres() {
         let key = ForeignKeySpec(column: "user_id", referencedTable: "users", referencedColumn: "id")
         let (added, dropped) = (statement(.addForeignKey(Self.orders, key)), statement(.dropForeignKey(Self.orders, key)))
+        let own = statement(.addForeignKey(Self.users, key))
         let server = SchemaServer(driver: .postgres, version: "16.4")
-        #expect(server.otherTablesWaiting(for: added) == [WaitingTable(table: Self.users, blocked: .writes)])
-        #expect(server.otherTablesWaiting(for: dropped) == [WaitingTable(table: Self.users, blocked: .everything)])
-        #expect(server.otherTablesWaiting(for: statement(.addForeignKey(Self.users, key))).isEmpty)
-        for change in [added, dropped] {
-            #expect(SchemaServer(driver: .sqlserver, version: "16.0").otherTablesWaiting(for: change).isEmpty)
-        }
+        let (toWrite, toUse) = (WaitingTable(table: Self.users, blocked: .writes), WaitingTable(table: Self.users, blocked: .everything))
+        #expect(server.otherTablesWaiting(in: [added, own, dropped]) == [[toWrite], [], [toUse]])
+        #expect(SchemaServer(driver: .sqlserver, version: "16.0").otherTablesWaiting(in: [added, dropped]) == [[], []])
         // The lock on the parent lasts until the common end as well.
+        #expect(server.otherTablesWaiting(in: [dropped, added]) == [[toUse], [toUse]])
         #expect(blocked([dropped, statement(Self.otherIndex)], on: .postgres, "16.4") == [.everything, .everything])
     }
 }

@@ -203,7 +203,7 @@ struct OnlineSchemaChangeTests {
                 #expect(requirements[place].isEmpty)
             case .validation:
                 #expect(costs[place] == StatementCost(blocked: .nothing, work: .readsRows))
-                #expect(server.otherTablesWaiting(for: statement).isEmpty)
+                #expect(server.otherTablesWaiting(in: planned)[place].isEmpty)
             case .onlineOrRefused, nil: #expect(costs[place]?.blocked == .everything)
             }
         }

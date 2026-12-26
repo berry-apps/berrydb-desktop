@@ -110,7 +110,7 @@ final class SchemaReviewDetails {
         var notes: [SchemaNote] = []
         if costs.indices.contains(index), let cost = costs[index] {
             let table = statements[index].changes.first?.table.name ?? ""
-            let others = server.otherTablesWaiting(for: statements[index])
+            let others = server.otherTablesWaiting(in: statements)[index]
             notes.append(SchemaReviewText.note(of: cost, on: table, and: others, isOlderRule: server.isNewerThanRules))
         }
         for requirement in requirements[index] {

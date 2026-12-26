@@ -332,13 +332,17 @@ struct SchemaReviewTests {
     @Test func theOtherTableOfAKeyIsNamed() async {
         let key = ForeignKeySpec(constraintName: "k", column: "user_id", referencedTable: "users", referencedColumn: "id")
         let dropped = PlannedStatement(sql: "x", changes: [.dropForeignKey(Self.orders, key)])
+        let column = PlannedStatement(sql: "x", changes: [.addColumn(Self.orders, ColumnSpec(name: "note", type: "int"))])
         let added = PlannedStatement(sql: "x", changes: [.addForeignKey(Self.orders, key)])
-        let details = made([dropped, added])
-        await details.load()
-        let first = details.notes(at: 0).first?.text ?? ""
-        #expect(first.contains("The same goes for \"users\""))
-        let second = details.notes(at: 1).first?.text ?? ""
-        #expect(second.contains("nobody else can use \"orders\"") && second.contains("others can read \"users\""))
+        func note(_ statements: [PlannedStatement]) async -> String {
+            let details = made(statements)
+            await details.load()
+            return details.notes(at: statements.count - 1).first?.text ?? ""
+        }
+        #expect(await note([dropped]).contains("The same goes for \"users\""))
+        #expect(await note([dropped, added]).contains("The same goes for \"users\""))
+        let behind = await note([column, added])
+        #expect(behind.contains("nobody else can use \"orders\"") && behind.contains("others can read \"users\""))
     }
 
     /// The build waits for older transactions without a limit, so it can be

@@ -107,7 +107,20 @@ extension SchemaServer {
     ///   tables have now. The rules of MySQL and MariaDB are those of InnoDB.
     public func costs(of statements: [PlannedStatement], storage: [TableRef: String] = [:]) -> [StatementCost?] {
         let names = NamesBefore(statements.flatMap(\.changes))
-        let costs = statements.map { statement -> StatementCost? in
+        let own = ownCosts(of: statements, storage: storage, names)
+        let kept = locksBefore(statements, own, names)
+        return statements.indices.map { place -> StatementCost? in
+            guard let cost = own[place], let change = statements[place].changes.first, let table = names.table(of: change),
+                  let lock = kept[place][table] else { return own[place] }
+            return StatementCost(blocked: cost.joined(with: lock).blocked, work: cost.work)
+        }
+    }
+
+    /// Of each statement as if it ran alone.
+    private func ownCosts(
+        of statements: [PlannedStatement], storage: [TableRef: String], _ names: NamesBefore
+    ) -> [StatementCost?] {
+        statements.map { statement -> StatementCost? in
             var cost: StatementCost?
             // MySQL drops and adds the primary key of one statement as it
             // adds one.
@@ -121,24 +134,30 @@ extension SchemaServer {
             }
             return cost
         }
-        guard sharesTransaction(statements) else { return costs }
+    }
+
+    /// What the statements before each one still hold when it runs, by the
+    /// names the tables have before all of them.
+    private func locksBefore(
+        _ statements: [PlannedStatement], _ own: [StatementCost?], _ names: NamesBefore
+    ) -> [[TableRef: StatementCost]] {
+        guard sharesTransaction(statements) else { return statements.map { _ in [:] } }
         var kept: [TableRef: StatementCost] = [:]
-        return zip(statements, costs).map { statement, own -> StatementCost? in
-            guard let own, let change = statement.changes.first, let table = names.table(of: change) else { return own }
-            let before = kept[table]
-            let lock = StatementCost(blocked: Self.lockKept(by: statement, blocking: own.blocked), work: own.work)
-            kept[table] = before?.joined(with: lock) ?? lock
-            for other in otherTablesWaiting(for: statement) {
-                // Keys are dropped before the tables are renamed and added
-                // after it.
-                var ref = other.table
-                if case .addForeignKey = change { ref = names.table(ref) ?? ref }
-                let lock = StatementCost(blocked: other.blocked, work: .definition)
-                kept[ref] = kept[ref]?.joined(with: lock) ?? lock
+        var result: [[TableRef: StatementCost]] = []
+        for (statement, cost) in zip(statements, own) {
+            result.append(kept)
+            guard let change = statement.changes.first else { continue }
+            var locks: [(TableRef, StatementCost.Blocked?)] = []
+            for other in lockedByKeys(of: statement) { locks.append((names.referenced(other.table, by: change), other.blocked)) }
+            if let cost, let table = names.table(of: change) {
+                locks.append((table, Self.lockKept(by: statement, blocking: cost.blocked)))
             }
-            guard let before else { return own }
-            return StatementCost(blocked: before.joined(with: own).blocked, work: own.work)
+            for (table, blocked) in locks {
+                let lock = StatementCost(blocked: blocked, work: .definition)
+                kept[table] = kept[table]?.joined(with: lock) ?? lock
+            }
         }
+        return result
     }
 
     /// Whether the statements run in one transaction on an engine that keeps
@@ -197,8 +216,21 @@ extension SchemaServer {
         }
     }
 
-    /// The tables that a key of the statement refers to and that others wait
-    /// for too. PostgreSQL takes the lock of a new key on both tables
+    /// For each statement the tables that a key of it refers to and that
+    /// others wait for too, with what they wait with by then.
+    public func otherTablesWaiting(in statements: [PlannedStatement]) -> [[WaitingTable]] {
+        let names = NamesBefore(statements.flatMap(\.changes))
+        let kept = locksBefore(statements, ownCosts(of: statements, storage: [:], names), names)
+        return zip(statements, kept).map { statement, kept -> [WaitingTable] in
+            guard let change = statement.changes.first else { return [] }
+            return lockedByKeys(of: statement).map { other -> WaitingTable in
+                let earlier: StatementCost.Blocked = kept[names.referenced(other.table, by: change)]?.blocked ?? .nothing
+                return WaitingTable(table: other.table, blocked: max(earlier, other.blocked))
+            }
+        }
+    }
+
+    /// PostgreSQL takes the lock of a new key on both tables
     /// (https://www.postgresql.org/docs/current/sql-altertable.html). For one
     /// that is dropped only the source says so, in versions 12 and 18: the
     /// triggers of the key go from the other table as well
@@ -206,7 +238,7 @@ extension SchemaServer {
     /// https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/commands/tablecmds.c).
     /// Empty for the other engines, whose pages on ALTER TABLE do not say what
     /// a key does to the table it refers to.
-    public func otherTablesWaiting(for statement: PlannedStatement) -> [WaitingTable] {
+    private func lockedByKeys(of statement: PlannedStatement) -> [WaitingTable] {
         guard engine == .postgres else { return [] }
         if case .validation? = statement.online { return [] }
         return statement.changes.compactMap { change -> WaitingTable? in
@@ -498,6 +530,13 @@ struct NamesBefore {
             break
         }
         return table(change.table)
+    }
+
+    /// The table that a key of `change` refers to. Keys are dropped before the
+    /// tables are renamed and added after it.
+    func referenced(_ other: TableRef, by change: SchemaChange) -> TableRef {
+        if case .addForeignKey = change { return table(other) ?? other }
+        return other
     }
 
     /// Nil for a column that is not there before, or holds other values than
