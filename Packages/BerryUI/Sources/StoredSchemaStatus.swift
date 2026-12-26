@@ -200,7 +200,7 @@ struct StoredSchemaFrame<Content: View>: View {
         } actions: {
             buttons
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scrollsWhereLow()
     }
 
     private var buttons: some View {

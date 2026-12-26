@@ -164,6 +164,14 @@ struct PostgresForeignKeyConstraintTests {
             for try await _ in connection.execute("ALTER TABLE q ENABLE TRIGGER ALL") {}
             let on = try #require(try await introspector.foreignKeyConstraints(.touching([table("q")])).first)
             #expect(on.isEnforced == true)
+
+            // One of the triggers that check the key, by its name.
+            let triggers = try await connection.queryAll("SELECT tgname FROM pg_trigger WHERE tgrelid = 'q'::regclass AND tgisinternal")
+            let name = try #require(triggers.first?.text(0))
+            #expect(name.hasPrefix("RI_ConstraintTrigger"))
+            for try await _ in connection.execute("ALTER TABLE q DISABLE TRIGGER \"\(name)\"") {}
+            let without = try #require(try await introspector.foreignKeyConstraints(.touching([table("q")])).first)
+            #expect(without.isEnforced == false)
         }
     }
 

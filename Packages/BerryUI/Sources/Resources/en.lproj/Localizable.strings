@@ -42,6 +42,7 @@
 "Unlocking the SSH key…" = "Unlocking the SSH key…";
 "Loading…" = "Loading…";
 "%lld rows" = "%lld rows";
+"1 row" = "1 row";
 "Stopped." = "Stopped.";
 "Stopped. The statement was not carried out." = "Stopped. The statement was not carried out.";
 "Stopped. Check the data before running it again: the statement may have been carried out." = "Stopped. Check the data before running it again: the statement may have been carried out.";
@@ -939,6 +940,7 @@
 "Depended on by" = "Depended on by";
 "Blast radius" = "Blast radius";
 "References no other tables." = "References no other tables.";
+"The server does not say which table a foreign key refers to. It may be missing here." = "The server does not say which table a foreign key refers to. It may be missing here.";
 "No table or view refers to this one." = "No table or view refers to this one.";
 "Reads none of the listed tables and views." = "Reads none of the listed tables and views.";
 "Dependencies not known" = "Dependencies not known";
@@ -963,7 +965,10 @@
 /* Time Machine Timeline */
 "Time Machine" = "Time Machine";
 "Schema change history" = "Schema change history";
-"%lld added · %lld changed · %lld removed" = "%lld added · %lld changed · %lld removed";
+"%lld added" = "%lld added";
+"%lld changed" = "%lld changed";
+"%lld removed" = "%lld removed";
+"Changes not counted" = "Changes not counted";
 "Pick a date to see what changed." = "Pick a date to see what changed.";
 "Table added" = "Table added";
 "Table changed" = "Table changed";
@@ -2701,6 +2706,7 @@
 "Not used by the server" = "Not used by the server";
 "Rules" = "Rules";
 "No constraints, indexes or column details." = "No constraints, indexes or column details.";
+"Constraints, indexes and column details are not read for this kind of database." = "Constraints, indexes and column details are not read for this kind of database.";
 "Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing." = "Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing.";
 "Foreign key changed" = "Foreign key changed";
 "Query of the view changed" = "Query of the view changed";
@@ -2740,9 +2746,10 @@
 "Origin not known" = "Origin not known";
 "These statements fit the change, but it is not certain that they made it." = "These statements fit the change, but it is not certain that they made it.";
 "No statement that fits is known to have been saved." = "No statement that fits is known to have been saved.";
-"A statement that fits ran here, but it is not known whether its transaction was saved." = "A statement that fits ran here, but it is not known whether its transaction was saved.";
+"A statement that fits was sent from here, but it is not known whether its change was carried out and saved." = "A statement that fits was sent from here, but it is not known whether its change was carried out and saved.";
 "What a function or a procedure did is not read from its call. Scripts run from a file, other connections and other apps are not in this history." = "What a function or a procedure did is not read from its call. Scripts run from a file, other connections and other apps are not in this history.";
 "What a statement did in this period cannot be read from its text, such as a call of a procedure or a block of code." = "What a statement did in this period cannot be read from its text, such as a call of a procedure or a block of code.";
+"A statement here changed another table in the same way. If this table inherits from it, it changed with it." = "A statement here changed another table in the same way. If this table inherits from it, it changed with it.";
 "The query history does not hold everything that ran in this period." = "The query history does not hold everything that ran in this period.";
 "The change happened between the readings of %@ and %@." = "The change happened between the readings of %@ and %@.";
 "The change happened before the reading of %@." = "The change happened before the reading of %@.";

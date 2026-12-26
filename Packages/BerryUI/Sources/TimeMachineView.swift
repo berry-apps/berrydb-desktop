@@ -114,14 +114,14 @@ struct TimeMachineView: View {
             } actions: {
                 Button(L("Try Again")) { Task { await model.loadMarks() } }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsWhereLow()
         case let .loaded(marks) where marks.isEmpty:
             ContentUnavailableView(
                 L("No recorded changes yet"),
                 systemImage: "clock.arrow.circlepath",
                 description: Text(SchemaChangeText.emptyHistory)
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsWhereLow()
         case let .loaded(marks) where model.shown.marks.isEmpty:
             let name = model.shown.object?.qualifiedName ?? ""
             ContentUnavailableView {
@@ -139,7 +139,7 @@ struct TimeMachineView: View {
             } actions: {
                 Button(L("Show All Changes")) { object = nil }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsWhereLow()
         case let .loaded(marks):
             HStack(spacing: 0) {
                 markPicker(marks)
@@ -249,7 +249,7 @@ struct TimeMachineView: View {
                 systemImage: "sidebar.left",
                 description: Text(L("Pick a date to see what changed."))
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsWhereLow()
         }
     }
 
@@ -276,7 +276,7 @@ struct TimeMachineView: View {
                     Text(group.id.qualifiedName).font(.subheadline.weight(.semibold)).textSelection(.enabled)
                     Text(SchemaChangeText.caption(of: group)).font(.caption).foregroundStyle(.secondary)
                 } icon: {
-                    Image(systemName: SchemaChangeText.symbol(group.change)).foregroundStyle(tint(group.change))
+                    Image(systemName: SchemaChangeText.icon(of: group)).foregroundStyle(tint(group.change))
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)

@@ -279,6 +279,30 @@ struct WindowFitTests {
         }
     }
 
+    /// The line above them is longest after a reading that failed, and it has
+    /// a button then.
+    @Test(arguments: Layout.allCases)
+    func theScreensOfTheStoredSchemaFit(layout: Layout) async throws {
+        try await withSample { vm, session in
+            let reading = try await vm.metadataConnections.connection(for: session)
+            await reading.close()
+            await vm.harvestGraphNow()
+            guard case .stopped = vm.schemaStatus.situation else {
+                Issue.record("\(vm.schemaStatus)")
+                return
+            }
+            #expect(vm.schemaStatus.hasCopy && vm.schemaStatus.actions == [.read])
+            for kind in [WorkspaceToolKind.insights, .graphExplorer, .timeline] { vm.openTool(kind) }
+            #expect(await vm.transaction.begin(session: session))
+            vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
+            var names: [String: String] = [:]
+            for tab in vm.tabs {
+                if case .tool(let kind) = tab { names[tab.id] = "failed-reading-\(kind.rawValue)" }
+            }
+            try await expectEachTabFits(vm, layout, names)
+        }
+    }
+
     /// PostgreSQL has what SQLite does not: sessions and users.
     @Test(arguments: Layout.allCases, [false, true])
     func theServerTabsFit(layout: Layout, showsPlan: Bool) async throws {

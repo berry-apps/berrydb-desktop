@@ -40,6 +40,9 @@ struct GraphExplorerView: View {
         let rulesRevision: Int
     }
 
+    /// Whether the driver of the connection reads rules at all.
+    private let readsRules: Bool
+
     @State private var listed: [GraphObject] = []
     @State private var isLoaded = false
     @State private var selected: String?
@@ -49,7 +52,7 @@ struct GraphExplorerView: View {
         schema: StoredSchemaPanel, rulesRevision: Int = 0, selected: String? = nil, objects: @escaping () async -> [GraphObject],
         overview: @escaping (String) async -> TableGraphOverview?,
         simulateImpact: @escaping (String) async -> ImpactSimulator.Report?,
-        rules: @escaping (String) async -> TableRules? = { _ in nil },
+        rules: @escaping (String) async -> TableRules? = { _ in nil }, readsRules: Bool = true,
         revealable: @escaping ([GraphObject]) -> Set<String> = { Set($0.map(\.id)) },
         onReveal: @escaping (GraphObject) -> Void, onClose: @escaping () -> Void
     ) {
@@ -59,6 +62,7 @@ struct GraphExplorerView: View {
         self.overview = overview
         self.simulateImpact = simulateImpact
         self.rules = rules
+        self.readsRules = readsRules
         self.revealable = revealable
         self.onReveal = onReveal
         self.onClose = onClose
@@ -131,7 +135,7 @@ struct GraphExplorerView: View {
                     label(overview.object).font(.title3.weight(.semibold))
                     group(L("Depends on"), systemImage: "arrow.up.right", overview.dependsOn,
                           empty: overview.object.isView ? L("Reads none of the listed tables and views.") : L("References no other tables."),
-                          notKnown: overview.sourcesKnown ? nil : L("It could not be read which tables this view uses."))
+                          notKnown: targetsNotKnown(overview, shown.rules))
                     group(L("Depended on by"), systemImage: "arrow.down.left", overview.dependents,
                           empty: L("No table or view refers to this one."), notKnown: viewsNotKnown(overview))
                     group(L("Blast radius"), systemImage: "burst",
@@ -152,8 +156,16 @@ struct GraphExplorerView: View {
                 systemImage: "sidebar.left",
                 description: Text(L("Pick a table to see its dependencies."))
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsWhereLow()
         }
+    }
+
+    /// SQL Server lists a foreign key also for an account that may not see the
+    /// table it refers to, which then is not among the dependencies.
+    private func targetsNotKnown(_ overview: TableGraphOverview, _ rules: TableRulesText?) -> String? {
+        if !overview.sourcesKnown { return L("It could not be read which tables this view uses.") }
+        guard rules?.hidesTarget == true else { return nil }
+        return L("The server does not say which table a foreign key refers to. It may be missing here.")
     }
 
     private func viewsNotKnown(_ overview: TableGraphOverview) -> String? {
@@ -203,8 +215,8 @@ struct GraphExplorerView: View {
                 Text(notKnown).font(.caption).foregroundStyle(.secondary)
             }
         }
-        .bentoCard()
         .frame(maxWidth: .infinity, alignment: .leading)
+        .bentoCard()
     }
 
     /// A key's columns and the ones they refer to, in key order.
@@ -217,6 +229,7 @@ struct GraphExplorerView: View {
     /// a refresh is no advice.
     private var rulesNotRead: String {
         if schema.status.situation == .production { return schema.status.explanation }
+        if !readsRules { return L("Constraints, indexes and column details are not read for this kind of database.") }
         return L("Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing.")
     }
 
@@ -239,8 +252,8 @@ struct GraphExplorerView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
-        .bentoCard()
         .frame(maxWidth: .infinity, alignment: .leading)
+        .bentoCard()
     }
 
     private func ruleLine(_ line: TableRulesText.Line) -> some View {
@@ -284,7 +297,7 @@ struct GraphExplorerView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
-        .bentoCard()
         .frame(maxWidth: .infinity, alignment: .leading)
+        .bentoCard()
     }
 }

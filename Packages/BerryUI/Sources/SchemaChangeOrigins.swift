@@ -18,11 +18,14 @@ enum SchemaChangeOrigin: Equatable, Sendable {
 
     /// Why it cannot be said that nothing here made the change.
     enum Gap: Equatable, Sendable {
-        /// A statement fits of which it is not known whether its transaction
-        /// was saved.
+        /// A statement fits of which it is not known whether it was carried
+        /// out, or whether its transaction was saved.
         case unsettled
         /// Part of the period is not in the history.
         case incomplete
+        /// A statement did the same to another table, from which this one can
+        /// inherit it.
+        case inherited
         /// What a statement did cannot be read from its text.
         case unread
     }
@@ -39,8 +42,11 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         let sql: String
         let at: Date
         let database: String?
-        /// Whether what it did is known to have been saved.
+        let session: UUID?
+        /// Whether it is known to have been carried out and saved. One that
+        /// was stopped or failed is not, also when its transaction was saved.
         let isSaved: Bool
+        /// Of one that failed, those it can have made all the same.
         let changes: [SchemaStatement.Change]
 
         init(_ entry: QueryHistoryEntry, driver: DriverID) {
@@ -48,8 +54,11 @@ struct SchemaChangeOrigins: Equatable, Sendable {
             sql = entry.sql
             at = entry.startedAt
             database = entry.databaseName
-            isSaved = entry.transactionState == .saved
-            changes = SchemaStatement.changes(in: entry.sql, driver: driver)
+            session = entry.sessionID
+            isSaved = entry.status == ExecutedStatement.Status.success.rawValue && entry.transactionState == .saved
+            let hasFailed = entry.status == ExecutedStatement.Status.failed.rawValue && !entry.hasUnknownEnd
+            changes = hasFailed
+                ? SchemaStatement.changes(leftByFailed: entry.sql, driver: driver) : SchemaStatement.changes(in: entry.sql, driver: driver)
         }
 
         static func == (one: Self, other: Self) -> Bool { one.id == other.id }
@@ -128,6 +137,8 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         /// It can have made the change, and its text does not tell. It is not
         /// named.
         case unclear
+        /// It does so if the object inherits from the one it names.
+        case inherited
         case possible, exact
     }
 
@@ -135,10 +146,13 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         var fitting: [(statement: Statement, fit: Fit)] = []
         var isUnsettled = false
         var isUnread = false
+        var isInherited = false
         for statement in statements {
             guard let fit = statement.changes.compactMap({ match($0, of: statement, with: item, in: object) }).max() else { continue }
             if fit == .unclear {
                 isUnread = true
+            } else if fit == .inherited {
+                isInherited = true
             } else if statement.isSaved {
                 fitting.append((statement, fit))
             } else {
@@ -152,41 +166,62 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         }
         if isUnsettled { return .unknown(.unsettled) }
         if !isComplete { return .unknown(.incomplete) }
+        if isInherited { return .unknown(.inherited) }
         return isUnread ? .unknown(.unread) : .notFound
     }
 
     private func isUndone(_ item: Item, in object: SchemaObjectKey, after statement: Statement) -> Bool {
-        guard let opposite = Self.reversed(item) else { return false }
+        let opposite = Self.reversed(item)
         return statements.contains { other in
             other.at > statement.at && other.changes.contains { change in
-                match(change, of: other, with: opposite, in: object).map { $0 > .unclear } ?? false
+                match(change, of: other, with: opposite, in: object).map { $0 >= .possible } ?? false
             }
         }
     }
 
-    private static func reversed(_ item: Item) -> Item? {
-        func flipped(_ kind: SchemaChangeKind) -> SchemaChangeKind? {
+    private static func reversed(_ item: Item) -> Item {
+        func flipped(_ kind: SchemaChangeKind) -> SchemaChangeKind {
             switch kind {
             case .added: .removed
             case .removed: .added
-            case .changed: nil
+            case .changed: .changed
             }
         }
         switch item {
-        case .object(let kind): return flipped(kind).map(Item.object)
-        case .row(let row): return flipped(row.kind).map { .row(SchemaChangeRow(kind: $0, subject: row.subject)) }
+        case .object(let kind): return .object(flipped(kind))
+        case .row(let row):
+            let attributes = row.attributes.map { SchemaChangeRow.Attribute(name: $0.name, before: $0.after, after: $0.before) }
+            return .row(SchemaChangeRow(kind: flipped(row.kind), subject: row.subject, attributes: attributes))
         }
     }
 
     private func match(
         _ change: SchemaStatement.Change, of statement: Statement, with item: Item, in object: SchemaObjectKey
     ) -> Fit? {
-        if change.action == .unread { return .unclear }
+        switch change.action {
+        case .unread: return .unclear
+        case .temporaryCreated: return nil
+        default: break
+        }
         guard let place = matchTarget(change.target, ranIn: statement.database, with: object) else {
             return matchElsewhere(change, of: statement, with: item, in: object)
         }
         guard let action = matchAction(change.action, with: item) else { return nil }
-        return change.isCertain ? min(place, action) : min(.possible, action)
+        var isCertain = change.isCertain && !isHidden(change.target, from: statement)
+        if case .row(let row) = item, !Self.confirms(change.written, row) { isCertain = false }
+        return isCertain ? min(place, action) : min(.possible, action)
+    }
+
+    /// Whether the session had a temporary object of the name by then, which
+    /// the server finds before the recorded one. It can be gone again.
+    private func isHidden(_ target: SchemaStatement.Target, from statement: Statement) -> Bool {
+        guard case .object(let written) = target, written.schema == nil || place.driver == .mysql else { return false }
+        return statements.contains { other in
+            other.session == statement.session && other.at <= statement.at && other.changes.contains { change in
+                guard change.action == .temporaryCreated, case .object(let made) = change.target else { return false }
+                return same(made.name, written.name) != nil
+            }
+        }
     }
 
     /// What a statement about one object does to another one, which it does
@@ -197,19 +232,39 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         guard case .row(let row) = item, case .object(let table) = change.target,
               matchDatabase(table.catalog ?? statement.database) != nil else { return nil }
         if case .foreignKey(let text) = row.subject {
-            let target = [text.components(separatedBy: " → ").last ?? text] + Self.texts(of: row)
-            return refers(target, to: change.action, of: table) ? .possible : nil
+            let target = text.components(separatedBy: " → ").last ?? text
+            if case .foreignKeysChecked = change.action {
+                let referenced = target.components(separatedBy: " (").first ?? target
+                let name = table.schema.map { "\($0).\(table.name)" } ?? table.name
+                return mentions([name], in: [referenced]) ? matchForeignKey(text, row, with: change.action) : nil
+            }
+            return refers([target] + Self.texts(of: row), to: change.action, of: table) ? .possible : nil
         }
         // PostgreSQL and SQLite write the names in a query anew.
         if row.subject == .viewQuery {
             return (isSQLite || place.driver == .postgres) && refers(Self.texts(of: row), to: change.action, of: table) ? .possible : nil
         }
+        if object.kind == "table", place.driver == .postgres { return isPassedOn(change.action, row) ? .inherited : nil }
         // Here the columns of a view follow those of the tables it reads,
         // which are not known.
         guard object.kind == "view", isSQLite || place.driver == .mysql else { return nil }
         switch change.action {
         case .created, .dropped, .renamed, .redefined, .columnAdded, .columnDropped, .columnRenamed, .columnAltered: return .unclear
         default: return nil
+        }
+    }
+
+    /// Whether `action` makes the change of `row` in the tables that inherit
+    /// from the one it names. PostgreSQL carries on what is done to a column
+    /// and to a check
+    /// (https://www.postgresql.org/docs/current/ddl-inherit.html). Which
+    /// tables inherit is not recorded.
+    private func isPassedOn(_ action: SchemaStatement.Action, _ row: SchemaChangeRow) -> Bool {
+        switch (row.subject, action) {
+        case (.column, .columnAdded), (.column, .columnDropped), (.column, .columnRenamed), (.column, .columnAltered),
+             (.constraint(.check, _), .constraint):
+            return matchAction(action, with: .row(row)) != nil
+        default: return false
         }
     }
 
@@ -272,7 +327,8 @@ struct SchemaChangeOrigins: Equatable, Sendable {
             guard let schema else { return .possible }
             return object.database.flatMap { same(schema, $0) }.map { min($0, place) }
         case .schema(let name):
-            return object.database.flatMap { same(name, $0) }
+            guard let place = matchDatabase(database) else { return nil }
+            return object.database.flatMap { same(name, $0) }.map { min($0, place) }
         case .anything:
             return .possible
         case .object(let written):
@@ -283,8 +339,10 @@ struct SchemaChangeOrigins: Equatable, Sendable {
     }
 
     private func matchDatabase(_ database: String?) -> Fit? {
-        guard !isSQLite, let own = place.database else { return .exact }
-        return database.map { same($0, own) } ?? .possible
+        // MySQL has no level above the schema, and SQLite none above the file.
+        if isSQLite || place.driver == .mysql { return .exact }
+        guard let own = place.database, let database else { return .possible }
+        return same(database, own)
     }
 
     private func matchSchema(of written: SchemaStatement.Name, ranIn database: String?, with object: SchemaObjectKey) -> Fit? {
@@ -322,9 +380,9 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         case .row(let changed): row = changed
         }
         switch action {
-        // What dropped and created the object again can have done all of it.
-        case .created: return .possible
-        case .dropped, .renamed: return nil
+        // What dropped or renamed the object and created another of its name
+        // did all of it together, and each can be by another hand.
+        case .created, .dropped, .renamed: return .possible
         // The type of a column can also follow the table that a view reads.
         case .redefined: return row.kind == .changed && row.subject != .viewQuery ? .possible : .exact
         case .droppedWithDependents:
@@ -409,6 +467,9 @@ struct SchemaChangeOrigins: Equatable, Sendable {
             let own = source.dropFirst().dropLast().components(separatedBy: ", ")
             return own.count == columns.count && zip(columns, own).allSatisfy { fits($0, $1) != nil } ? .exact : nil
         case .constraint(.altered, _): return row.kind == .changed ? .possible : nil
+        case .foreignKeysChecked(let isChecked):
+            let isIt = row.attributes.contains { $0.name == .rule("enforced") && $0.after == .flag(isChecked) }
+            return row.kind == .changed && isIt ? .possible : nil
         case .foreignKeyDropped, .constraint(.dropped, _): return row.kind == .removed ? .possible : nil
         case .columnDropped(let column): return row.kind == .removed && mentions([column], in: [source]) ? .possible : nil
         case let .columnRenamed(old, new): return mentions([old, new], in: [text] + Self.texts(of: row)) ? .possible : nil
