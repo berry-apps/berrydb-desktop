@@ -54,6 +54,22 @@ struct CSVColumnProfileTests {
         #expect(found.type(for: kind, on: .postgres, isKey: false) == type)
     }
 
+    /// `1.1` and `1.10` are two versions, and one number. An amount has the
+    /// same count of digits behind the point as the others, or no zeros there.
+    @Test(arguments: [
+        (["1.9", "1.10"], false), (["1.1", "1.10"], false), (["2.0", "2.0.1"], false), (["1", "1.0"], false), (["0", "0.00"], false),
+        (["1.10", "2", "1.1"], false), (["1."], false), ([".5"], false), (["1.5", "+1.5"], false), (["1e5", "100000"], false),
+        (["1.50", "2.25", "10.00"], true), (["12.50", "3"], true), (["-0.5", "12.25", "3"], true), (["1.10", "1.10"], true),
+    ] as [([String], Bool)])
+    func numbersThatCanBeVersionsStayText(values: [String], areNumbers: Bool) async throws {
+        let found = try await profile(values)
+        for driver in [DriverID.postgres, .mysql, .sqlserver, .sqlite, .libsql] {
+            let isLite = driver == .sqlite || driver == .libsql
+            let number: CSVValueKind = isLite ? .floating : .decimal
+            #expect(found.likelyKind(on: driver) == (areNumbers ? number : .text), "\(values) on \(driver)")
+        }
+    }
+
     /// The last row counts as much as the first.
     @Test func aLateValueDecides() async throws {
         let values = (1...5_000).map(String.init) + ["n/a", "?"]
@@ -140,7 +156,7 @@ private enum NewTableCheck {
     static let header = "id,code,amount,rate,active,day,at,moment,note"
     static let rows = [
         "1,00123,12.50,0.25,true,2026-01-31,08:05:00,2026-01-31T08:05:00,\"Ấn, 👍\"",
-        "2,,-3.125,1.5,FALSE,2024-02-29,23:59:59,2026-01-31 08:05:01,",
+        "2,,-3.25,1.5,FALSE,2024-02-29,23:59:59,2026-01-31 08:05:01,",
     ]
 
     static func run(_ config: ConnectionConfig, _ body: (Session, String) async throws -> Void) async throws {
@@ -229,7 +245,7 @@ private enum NewTableCheck {
             let stored = try await texts("SELECT * FROM \(name) ORDER BY id", session)
             #expect(stored.map { $0[0] } == ["1", "2"])
             #expect(stored.map { $0[1] } == ["00123", nil])
-            #expect(stored.map { $0[2].flatMap(Double.init) } == [12.5, -3.125])
+            #expect(stored.map { $0[2].flatMap(Double.init) } == [12.5, -3.25])
             #expect(stored.map { $0[3].flatMap(Double.init) } == [0.25, 1.5])
             #expect(stored.map { ["1", "true", "t"].contains($0[4]?.lowercased() ?? "") } == [true, false])
             // As the server writes them: not every driver reads these types.
