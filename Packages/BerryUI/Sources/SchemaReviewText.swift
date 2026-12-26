@@ -155,7 +155,9 @@ enum SchemaReviewText {
         String(localized: "This form runs in several steps and is no longer all or nothing. If a step fails or you stop it, the ones before it stay applied, and an incomplete index can be left behind.", bundle: bundle)
     }
 
-    static func online(_ statement: PlannedStatement, cost: StatementCost?, bundle: Bundle = berryModuleBundle) -> [SchemaNote] {
+    static func online(
+        _ statement: PlannedStatement, cost: StatementCost?, engine: KeptPlan.Engine?, bundle: Bundle = berryModuleBundle
+    ) -> [SchemaNote] {
         guard let step = statement.online else { return [] }
         let processes = String(localized: "Processes", bundle: bundle)
         let text = switch step {
@@ -169,14 +171,22 @@ enum SchemaReviewText {
             String(localized: "Holds for new and changed rows at once. The rows that are there are checked in the next statement.", bundle: bundle)
         case .validation:
             String(localized: "Rows that break it are looked for before the first statement, for up to \(OnlineSchemaChange.lookTime) seconds. If there is one, nothing is changed. If the look takes longer or such a row is written meanwhile, the constraint can stay and hold only for new and changed rows.", bundle: bundle)
-        case .onlineOrRefused:
-            if let blocked = cost?.blocked, blocked >= .writes {
-                String(localized: "The server refuses this statement, because others would have to wait. Switch the option off to run it.", bundle: bundle)
-            } else {
-                String(localized: "The server refuses this statement if it can't do it while others write.", bundle: bundle)
-            }
+        case .onlineOrRefused: onlineOrRefused(cost, engine, bundle)
         }
         return [SchemaNote(mark: .measured, text: text)]
+    }
+
+    /// MySQL and MariaDB refuse LOCK=NONE where others have to wait. SQL
+    /// Server runs an online statement also when others wait already, for the
+    /// lock of a statement before it in the same transaction.
+    private static func onlineOrRefused(_ cost: StatementCost?, _ engine: KeptPlan.Engine?, _ bundle: Bundle) -> String {
+        guard let blocked = cost?.blocked, blocked >= .writes else {
+            return String(localized: "The server refuses this statement if it can't do it while others write.", bundle: bundle)
+        }
+        if engine == .sqlserver {
+            return String(localized: "Others wait until the end, because an earlier statement keeps its lock.", bundle: bundle)
+        }
+        return String(localized: "The server refuses this statement, because others would have to wait. Switch the option off to run it.", bundle: bundle)
     }
 
     static func copiesTable(_ statements: [PlannedStatement]) -> Bool {

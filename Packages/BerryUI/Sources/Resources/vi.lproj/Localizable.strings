@@ -3303,6 +3303,7 @@
 "Holds for new and changed rows at once. The rows that are there are checked in the next statement." = "Có hiệu lực ngay với các hàng mới và hàng được sửa. Các hàng đang có được kiểm tra ở câu lệnh kế tiếp.";
 "Rows that break it are looked for before the first statement, for up to %lld seconds. If there is one, nothing is changed. If the look takes longer or such a row is written meanwhile, the constraint can stay and hold only for new and changed rows." = "Trước câu lệnh đầu tiên, các dòng vi phạm được tìm trong tối đa %lld giây. Nếu có, không thay đổi nào được thực hiện. Nếu việc tìm lâu hơn hoặc có dòng như vậy được ghi vào giữa chừng, ràng buộc có thể vẫn còn và chỉ áp dụng cho các dòng mới và dòng được sửa.";
 "The server refuses this statement, because others would have to wait. Switch the option off to run it." = "Máy chủ từ chối câu lệnh này vì các phiên khác sẽ phải chờ. Tắt tuỳ chọn để chạy.";
+"Others wait until the end, because an earlier statement keeps its lock." = "Các phiên khác chờ đến khi mọi câu lệnh chạy xong, vì một câu lệnh trước đó vẫn giữ lock.";
 "The server refuses this statement if it can't do it while others write." = "Máy chủ từ chối câu lệnh này nếu không thể thực hiện trong khi các phiên khác ghi.";
 "Something that was to be replaced is gone, and the new one was not added. The tab \"%@\" holds the statements that bring it back." = "Một thành phần cần được thay thế đã bị xoá và thành phần mới chưa được thêm. Tab \"%@\" có sẵn các câu lệnh để khôi phục.";
 "Restore what was removed" = "Khôi phục phần đã xoá";

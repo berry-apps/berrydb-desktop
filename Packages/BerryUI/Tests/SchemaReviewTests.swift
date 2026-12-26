@@ -23,12 +23,12 @@ struct SchemaReviewTests {
     }
 
     private func made(
-        _ statements: [PlannedStatement], version: String? = "16.4", facts: SchemaFacts = SchemaFacts(),
+        _ statements: [PlannedStatement], on driver: DriverID = .postgres, version: String? = "16.4", facts: SchemaFacts = SchemaFacts(),
         check: @escaping @MainActor (RowRequirement, Int64?) async -> RowCheckResult = { _, _ in .noneFound },
         open: @escaping @MainActor (String) -> Void = { _ in }
     ) -> SchemaReviewDetails {
         SchemaReviewDetails(
-            statements: statements, driver: .postgres, dialect: SQLiteDialect(),
+            statements: statements, driver: driver, dialect: SQLiteDialect(),
             sources: .init(version: { version }, facts: { _, _ in facts }, reach: { _ in SchemaReach() }, check: check, open: open)
         )
     }
@@ -300,12 +300,30 @@ struct SchemaReviewTests {
         let steps: [OnlineStep] = [.lockLimit, .noLockLimit, .concurrentIndex(Self.orders), .unvalidated, .validation(name: "c"), .onlineOrRefused]
         for step in steps {
             let statement = PlannedStatement(sql: "x", online: step)
-            let texts = SchemaReviewText.online(statement, cost: nil, bundle: english)
-            #expect(texts.count == 1 && texts != SchemaReviewText.online(statement, cost: nil, bundle: vietnamese))
+            let texts = SchemaReviewText.online(statement, cost: nil, engine: .postgres, bundle: english)
+            #expect(texts.count == 1 && texts != SchemaReviewText.online(statement, cost: nil, engine: .postgres, bundle: vietnamese))
         }
         let refused = PlannedStatement(sql: "x", online: .onlineOrRefused)
-        let blocking = SchemaReviewText.online(refused, cost: StatementCost(blocked: .writes, work: nil), bundle: english)
-        #expect(blocking.first?.text.contains("Switch the option off") == true)
+        func text(_ engine: KeptPlan.Engine, _ blocked: StatementCost.Blocked, _ bundle: Bundle) -> String {
+            let cost = StatementCost(blocked: blocked, work: nil)
+            return SchemaReviewText.online(refused, cost: cost, engine: engine, bundle: bundle).first?.text ?? ""
+        }
+        #expect(text(.mysql, .writes, english).contains("Switch the option off"))
+        #expect(text(.mariadb, .writes, english) == text(.mysql, .writes, english))
+        // Nothing is refused there because of a lock that is already held.
+        let held = text(.sqlserver, .writes, english)
+        #expect(held.contains("Others wait until the end") && held != text(.sqlserver, .writes, vietnamese))
+        #expect(text(.sqlserver, .nothing, english) == text(.mysql, .nothing, english))
+    }
+
+    @Test func theLockOfAnEarlierStatementIsNotCalledARefusal() async {
+        let added = PlannedStatement(sql: "x", changes: [.addColumn(Self.orders, ColumnSpec(name: "note", type: "int"))])
+        let build = PlannedStatement(sql: "x", changes: Self.unique.changes, online: .onlineOrRefused)
+        let details = made([added, build], on: .sqlserver, version: "16.0.4135.4")
+        await details.load()
+        let texts = details.notes(at: 1).map(\.text)
+        #expect(texts.contains { $0.contains("Blocks reads and writes") })
+        #expect(texts.contains { $0.contains("keeps its lock") } && !texts.contains { $0.contains("refuses") })
     }
 
     /// The build waits for older transactions without a limit, so it can be
@@ -321,7 +339,7 @@ struct SchemaReviewTests {
         #expect(step != SchemaReviewText.step(1, of: planned, bundle: vietnamese))
         let stopping = SchemaReviewText.stopping(planned, bundle: english)
         #expect(stopping.contains("incomplete index") && stopping != SchemaReviewText.stopping(planned, bundle: vietnamese))
-        let note = SchemaReviewText.online(build, cost: nil, bundle: english).first?.text
+        let note = SchemaReviewText.online(build, cost: nil, engine: .postgres, bundle: english).first?.text
         #expect(note?.contains("\"Processes\" shows them") == true)
 
         try await SQLiteGridFixture.with(["CREATE TABLE t (id INTEGER PRIMARY KEY)"]) { fixture in

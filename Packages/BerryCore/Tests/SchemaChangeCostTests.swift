@@ -80,6 +80,43 @@ struct SchemaChangeCostTests {
         #expect(server.costs(of: [statement(Self.index, added)], storage: storage) == [StatementCost(blocked: .nothing, work: nil)])
     }
 
+    private static let users = TableRef(database: "shop", name: "users")
+    private static let otherIndex = SchemaChange.createIndex(users, IndexSpec(name: "by_name", columns: ["name"]))
+
+    private func blocked(
+        _ statements: [PlannedStatement], on driver: DriverID, _ version: String
+    ) -> [StatementCost.Blocked?] {
+        let storage = [Self.orders: "InnoDB", Self.users: "InnoDB"]
+        return SchemaServer(driver: driver, version: version).costs(of: statements, storage: storage).map { $0?.blocked }
+    }
+
+    /// The statements share a transaction, which gives no lock back before
+    /// its end. Another table is not held by it.
+    @Test func aLockLastsUntilTheCommonEnd() {
+        let added = SchemaChange.addColumn(Self.orders, ColumnSpec(name: "note", type: "int"))
+        let planned = [statement(added), statement(Self.index), statement(Self.otherIndex)]
+        #expect(blocked(planned, on: .sqlserver, "16.0.4135.4") == [.everything, .everything, .writes])
+        #expect(blocked(planned, on: .postgres, "16.4") == [.everything, .everything, .writes])
+        #expect(blocked(planned, on: .mysql, "8.4.13") == [.nothing, .nothing, .nothing])
+        // Each step is a transaction of its own.
+        let build = PlannedStatement(sql: "x", changes: [Self.index], online: .concurrentIndex(Self.orders))
+        #expect(blocked([statement(added), build], on: .postgres, "16.4") == [.everything, .nothing])
+        // What the first one takes is not documented.
+        let renamed = SchemaChange.renameIndex(Self.orders, from: "a", to: "b")
+        #expect(blocked([statement(renamed), statement(Self.index)], on: .sqlserver, "16.0.4135.4") == [nil, nil])
+    }
+
+    /// An online build ends with a lock, and the statements after it run
+    /// while others wait for that one.
+    @Test func theLastLockOfAnOnlineBuildCountsForWhatFollows() {
+        func online(_ change: SchemaChange) -> PlannedStatement { PlannedStatement(sql: "x", changes: [change], online: .onlineOrRefused) }
+        let key = SchemaChange.addKey(Self.orders, KeySpec(name: "k", columns: ["code"], isClustered: false))
+        let version = "16.0.4135.4"
+        #expect(blocked([online(Self.index), online(key)], on: .sqlserver, version) == [.nothing, .writes])
+        #expect(blocked([online(key), online(Self.index)], on: .sqlserver, version) == [.nothing, .everything])
+        #expect(blocked([online(key), online(Self.otherIndex)], on: .sqlserver, version) == [.nothing, .nothing])
+    }
+
     private static let typeChanges: [(String, String, Bool, StatementCost.Work)] = [
         ("varchar(20)", "varchar(40)", true, .definition), ("varchar(20)", "text", true, .definition),
         ("integer", "bigint", true, .writesRows), ("numeric(10,2)", "numeric(8,2)", true, .writesRows),

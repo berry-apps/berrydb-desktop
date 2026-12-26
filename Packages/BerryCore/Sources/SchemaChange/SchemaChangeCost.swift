@@ -109,16 +109,45 @@ extension SchemaServer {
             }
             return cost
         }
-        return costs.enumerated().map { place, own -> StatementCost? in
-            // The statements of SQL Server share a transaction, which keeps
-            // the locks of the ones before
-            // (https://learn.microsoft.com/en-us/sql/relational-databases/sql-server-transaction-locking-and-row-versioning-guide).
-            guard engine == .sqlserver, statements[place].online == .onlineOrRefused, var cost = own else { return own }
-            for earlier in costs.prefix(place).compactMap({ $0 }) {
-                cost.blocked = cost.joined(with: earlier).blocked
-            }
-            return cost
+        guard sharesTransaction(statements) else { return costs }
+        var kept: [TableRef: StatementCost] = [:]
+        return zip(statements, costs).map { statement, own -> StatementCost? in
+            guard let own, let change = statement.changes.first, let table = names.table(of: change) else { return own }
+            let before = kept[table]
+            let lock = StatementCost(blocked: Self.lockKept(by: statement, blocking: own.blocked), work: own.work)
+            kept[table] = before?.joined(with: lock) ?? lock
+            guard let before else { return own }
+            return StatementCost(blocked: before.joined(with: own).blocked, work: own.work)
         }
+    }
+
+    /// Whether the statements run in one transaction on an engine that keeps
+    /// each lock until its end, so that others wait during a later statement
+    /// for what an earlier one took
+    /// (https://www.postgresql.org/docs/current/explicit-locking.html,
+    /// https://learn.microsoft.com/en-us/sql/relational-databases/sql-server-transaction-locking-and-row-versioning-guide).
+    private func sharesTransaction(_ statements: [PlannedStatement]) -> Bool {
+        switch engine {
+        case .sqlserver: true
+        case .postgres: !statements.contains { $0.online?.standsAlone == true }
+        case .mysql, .mariadb, .sqlite, .libsql, nil: false
+        }
+    }
+
+    /// What others wait with once the statement has run. An online build lets
+    /// them write while it works and takes a lock at its end, which then lasts
+    /// as long as the transaction
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/indexes/guidelines-for-online-index-operations).
+    /// For an index that is a shared lock
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/indexes/how-online-index-operations-work).
+    /// ALTER TABLE needs one that nobody else can use the table with
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql,
+    /// "Locks and ALTER TABLE"). The page on its index options asks for less
+    /// where the key is not clustered, and the stricter one counts here.
+    private static func lockKept(by statement: PlannedStatement, blocking own: StatementCost.Blocked?) -> StatementCost.Blocked? {
+        guard statement.online == .onlineOrRefused, own != nil else { return own }
+        if case .createIndex? = statement.changes.first { return .writes }
+        return .everything
     }
 
     /// For the forms that let others write, and nil for the usual ones. What

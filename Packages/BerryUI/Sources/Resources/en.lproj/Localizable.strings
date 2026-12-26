@@ -3303,6 +3303,7 @@
 "Holds for new and changed rows at once. The rows that are there are checked in the next statement." = "Holds for new and changed rows at once. The rows that are there are checked in the next statement.";
 "Rows that break it are looked for before the first statement, for up to %lld seconds. If there is one, nothing is changed. If the look takes longer or such a row is written meanwhile, the constraint can stay and hold only for new and changed rows." = "Rows that break it are looked for before the first statement, for up to %lld seconds. If there is one, nothing is changed. If the look takes longer or such a row is written meanwhile, the constraint can stay and hold only for new and changed rows.";
 "The server refuses this statement, because others would have to wait. Switch the option off to run it." = "The server refuses this statement, because others would have to wait. Switch the option off to run it.";
+"Others wait until the end, because an earlier statement keeps its lock." = "Others wait until the end, because an earlier statement keeps its lock.";
 "The server refuses this statement if it can't do it while others write." = "The server refuses this statement if it can't do it while others write.";
 "Something that was to be replaced is gone, and the new one was not added. The tab \"%@\" holds the statements that bring it back." = "Something that was to be replaced is gone, and the new one was not added. The tab \"%@\" holds the statements that bring it back.";
 "Restore what was removed" = "Restore what was removed";

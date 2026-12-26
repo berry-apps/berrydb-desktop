@@ -118,7 +118,8 @@ final class SchemaReviewDetails {
         }
         let statement = statements[index]
         notes += SchemaReviewText.copying(in: statement)
-        notes += SchemaReviewText.online(statement, cost: costs.indices.contains(index) ? costs[index] : nil)
+        let cost = costs.indices.contains(index) ? costs[index] : nil
+        notes += SchemaReviewText.online(statement, cost: cost, engine: server.engine)
         return notes + SchemaReviewText.oldNames(in: statement) + SchemaReviewText.losses(in: statement)
     }
 }
