@@ -749,6 +749,24 @@ struct PlanAfterFailureTests {
         expectNoTicks(edits)
     }
 
+    /// A stop that comes before anything was sent leaves the plan, and says
+    /// that nothing is in the database.
+    @Test func aStopBeforeTheRunSaysThatNothingWasApplied() async throws {
+        let server = Server([[Server.table("t", ["a"])]])
+        let vm = try await server.workspace()
+        let edits = try await plan(for: ["t"], in: vm)
+        edits.change { edited, _ in edited.tables[0].columns.remove(at: 1) }
+        confirm(edits)
+        let review = try #require(vm.review(edits.alteration, isPlanned: true) {})
+        let commit = review.commit()
+        commit?.cancel()
+        await commit?.value
+        #expect(await server.sent.isEmpty)
+        #expect(review.error == "The run was stopped before its changes were saved, so nothing was applied.")
+        #expect(!review.isPartlyApplied && removals(in: edits).count == 1)
+        vm.disconnect()
+    }
+
     // MARK: Read again
 
     /// Nothing is left to do for the table, and its designer goes on with the

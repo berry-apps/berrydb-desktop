@@ -3626,6 +3626,7 @@
 "The open tab of table \"%@\" has unsaved changes. Save or discard them before the table is removed." = "Tab đang mở của bảng \"%@\" có thay đổi chưa lưu. Lưu hoặc bỏ các thay đổi đó trước khi xóa bảng.";
 "The open tab of table \"%@\" has unsaved changes for a table that had this name before. Discard them before another table gets the name." = "Tab đang mở của bảng \"%@\" có thay đổi chưa lưu cho một bảng từng mang tên này. Hãy bỏ các thay đổi đó trước khi bảng khác nhận tên này.";
 "Another table has this name now, so the open tab with its unsaved changes was closed: %@." = "Tên này nay thuộc về bảng khác, nên tab đang mở cùng các thay đổi chưa lưu đã bị đóng: %@.";
+"The run was stopped before its changes were saved, so nothing was applied." = "Lần chạy bị dừng trước khi các thay đổi được lưu, nên chưa có gì được áp dụng.";
 "Hide Changes" = "Ẩn thay đổi";
 "Show Changes" = "Hiện thay đổi";
 "Reading the tables again" = "Đang đọc lại các bảng";

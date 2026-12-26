@@ -3360,6 +3360,11 @@ public final class WorkspaceViewModel {
             if isPlanned, let changed = error as? TableChangedError {
                 return L("The table “\(changed.table.name)” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different.")
             }
+            // An error after which something may be applied comes in one that
+            // says so, never as the bare stop.
+            if isPlanned, run.isNothing, Self.isStop(error) {
+                return L("The run was stopped before its changes were saved, so nothing was applied.")
+            }
             // A designer shows the statements it ran and needs no more than
             // the server's words, unless the outcome is not known.
             if !isPlanned, let undone = error as? UndoneApplyError, !undone.failedMayBeApplied {
@@ -3367,6 +3372,10 @@ public final class WorkspaceViewModel {
             }
             return writeFailureMessage(error, namingTheRest: true)
         }
+    }
+
+    private static func isStop(_ error: any Error) -> Bool {
+        if case DriverError.cancelled = error { true } else { error is CancellationError }
     }
 
     func openGrid(of table: TableDesign) -> TableTabState? {
