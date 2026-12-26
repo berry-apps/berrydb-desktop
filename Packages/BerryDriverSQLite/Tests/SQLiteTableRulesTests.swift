@@ -36,6 +36,8 @@ struct SQLiteTableRulesTests {
         #expect(table.columns.map(\.name) == ["id", "x", "twice"])
         #expect(table.columns[0].identity == "AUTOINCREMENT" && table.columns[1].collation == "NOCASE")
         #expect(table.columns[2].expression == "(y * 2)" && table.columns[2].generation == .virtual)
+        #expect(table.columns.map(\.declared) == [nil, nil, "INT"])
+        #expect(try !table.json().contains("declared"))
         #expect(table.constraints.map(\.kind) == [.primaryKey, .check, .unique, .check])
         #expect(table.constraints.map(\.name) == [nil, "positive", nil, "pair"])
         #expect(table.constraints[3].definition == "CHECK (x <> 'a,b' OR y < 9)")
@@ -47,6 +49,15 @@ struct SQLiteTableRulesTests {
         let key = try #require(table.foreignKeys.first)
         #expect(table.foreignKeys.count == 1 && key.columns == ["y", "x"] && key.referencedColumns == ["b", "a"])
         #expect(key.onDelete == "CASCADE" && key.isEnforced == nil && key.referencedTable == "p")
+    }
+
+    /// `TableDetail` has no generated column.
+    @Test func theTypeOfAGeneratedColumnIsTold() async throws {
+        let all = try await rules(
+            ["CREATE TABLE t (a INT, b VARCHAR(10) NOT NULL AS (a) STORED, c GENERATED ALWAYS AS (a) VIRTUAL NOT NULL)"], of: ["t"]
+        )
+        let columns = try #require(all[TableRef(name: "t")]?.columns)
+        #expect(columns.map(\.name) == ["b", "c"] && columns.map(\.declared) == ["VARCHAR(10) NOT NULL", "NOT NULL"])
     }
 
     @Test func aKeyOfTheTableNamesItsColumns() async throws {

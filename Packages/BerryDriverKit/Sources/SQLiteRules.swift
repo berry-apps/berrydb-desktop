@@ -299,6 +299,8 @@ package struct SQLiteRules: Sendable {
         if let generation = column.generation {
             facts.expression = generation.expression
             facts.generation = generation.isStored ? .stored : .virtual
+            let words = [column.type, column.isNullable ? "" : "NOT NULL"].filter { !$0.isEmpty }
+            facts.declared = words.joined(separator: " ")
         }
         var constraints: [TableRules.Constraint] = []
         var name: String?

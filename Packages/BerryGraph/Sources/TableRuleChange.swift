@@ -57,7 +57,8 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// those of the table or view. In one database an unused index is mostly
     /// one that is being built, and rules stored by an earlier version of the
     /// app have no options. `made` has the names each server chose: two of
-    /// them are no difference, and are given beside another one.
+    /// them are no difference, and are given beside another one. `options`
+    /// also takes in the type of a column that only the rules have.
     /// `readsBackslashes` is for the queries of MySQL and MariaDB, as in
     /// `CatalogToken`, and `nameCase` for names the engine takes for one.
     static func all(
@@ -79,7 +80,7 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         }
         changes += compare(keys(old, made.old), keys(new, made.new), names: names, nameCase)
         changes += compare(indexes(old, made.old), indexes(new, made.new), names: names, nameCase)
-        if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments) }
+        if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments, declared: options) }
         changes += compareQueries(old, new, readsBackslashes: readsBackslashes)
         if options, !hidden.contains("options"), old.options != new.options {
             let fact = Fact(
@@ -160,14 +161,14 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// Only columns with something to tell are listed, so one that is missing
     /// on a side has none of the facts there.
     private static func compareColumns(
-        _ old: [TableRules.Column], _ new: [TableRules.Column], comments: Bool
+        _ old: [TableRules.Column], _ new: [TableRules.Column], comments: Bool, declared: Bool
     ) -> [TableRuleChange] {
         func comment(_ name: String, _ columns: [TableRules.Column]) -> String? { columns.first { $0.name == name }?.comment }
-        let before = Dictionary(old.map { ($0.name, Item($0)) }, uniquingKeysWith: { first, _ in first })
-        let after = Dictionary(new.map { ($0.name, Item($0)) }, uniquingKeysWith: { first, _ in first })
+        let before = Dictionary(old.map { ($0.name, Item($0, declared: declared)) }, uniquingKeysWith: { first, _ in first })
+        let after = Dictionary(new.map { ($0.name, Item($0, declared: declared)) }, uniquingKeysWith: { first, _ in first })
         let names = new.map(\.name) + old.map(\.name).filter { after[$0] == nil }
         return names.compactMap { name in
-            let plain = Item(TableRules.Column(name: name))
+            let plain = Item(TableRules.Column(name: name), declared: declared)
             let change = (after[name] ?? plain).change(from: before[name] ?? plain)
             guard comments else { return change }
             let (was, now) = (comment(name, old), comment(name, new))
@@ -259,7 +260,7 @@ private struct Item {
     }
 
     /// Without the comment, which does not change what the column means.
-    init(_ column: TableRules.Column) {
+    init(_ column: TableRules.Column, declared: Bool) {
         part = .column
         name = column.name
         shape = ""
@@ -267,6 +268,7 @@ private struct Item {
             ("collation", column.collation), ("generation", column.generation?.rawValue), ("expression", column.expression),
             ("identity", column.identity), ("on_update", column.onUpdate), ("invisible", column.isInvisible == true ? "true" : nil),
         ]
+        if declared { facts.append(("type", column.declared)) }
         unknown = Self.unknown(column.unknown, in: facts)
     }
 

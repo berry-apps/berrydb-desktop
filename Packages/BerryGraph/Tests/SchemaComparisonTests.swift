@@ -629,6 +629,23 @@ struct SchemaComparisonTests {
         #expect(try compare(.sqlserver, side(["place"]), side(["place"])).isClean)
     }
 
+    /// On SQLite the definition of a table has no generated column.
+    @Test func theTypeOfAGeneratedColumnIsCompared() throws {
+        func rules(_ declared: String) -> TableRules {
+            var total = TableRules.Column(name: "total")
+            (total.expression, total.generation, total.declared) = ("(a * 2)", .stored, declared)
+            return TableRules(columns: [total])
+        }
+        func side(_ declared: String) -> [SchemaSnapshot.Object] { [Compared.table("t", in: "main", [Compared.column("a")], rules: rules(declared))] }
+        let result = try compare(.sqlite, side("INTEGER"), side("TEXT NOT NULL"))
+        let change = try #require(result.entries.first?.rules.first)
+        #expect(change.name == "total" && facts(change) == ["type"])
+        #expect(change.facts.first?.before == "integer" && change.facts.first?.after == "text not null")
+        #expect(try compare(.sqlite, side("INTEGER"), side("integer")).isClean)
+        // The history keeps no such type, so it has none to tell of.
+        #expect(TableRuleChange.all(from: rules("INTEGER"), to: rules("TEXT")).isEmpty)
+    }
+
     @Test func aDifferentQueryOfAViewIsReported() throws {
         let result = try compare([Compared.view("v", "SELECT 1")], [Compared.view("v", "SELECT 2")])
         #expect(result.entries.first?.rules.first?.part == .viewQuery && result.differences == 1)

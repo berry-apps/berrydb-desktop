@@ -182,6 +182,7 @@ struct ComparableSpelling: Sendable, Equatable {
             facts.identity = column.identity
             facts.onUpdate = column.onUpdate
             facts.isInvisible = column.isInvisible
+            facts.declared = column.declared.map(columnType)
             facts.unknown = column.unknown
             return facts
         }

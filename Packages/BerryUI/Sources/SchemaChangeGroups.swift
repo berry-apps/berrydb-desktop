@@ -376,6 +376,7 @@ enum SchemaChangeText {
         switch name {
         case "definition": L("Definition")
         case "name": L("Name")
+        case "type": L("Type")
         case "comment": L("Comment")
         case "references": L("Refers to")
         case "on_delete": "ON DELETE"

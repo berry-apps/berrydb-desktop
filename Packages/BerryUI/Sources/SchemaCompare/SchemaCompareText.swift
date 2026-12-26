@@ -297,6 +297,11 @@ enum SchemaCompareText {
         let columns = object.definition?.columns ?? []
         let more = Dictionary((object.rules?.columns ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         lines += columns.map { line(of: $0, more[$0.name]) }
+        let listed = Set(columns.map(\.name))
+        for column in object.rules?.columns ?? [] where !listed.contains(column.name) {
+            guard let type = column.declared else { continue }
+            lines.append(facts(of: column, behind: "\(column.name) \(type)"))
+        }
         lines += (object.definition?.indexes ?? []).map { index in
             "\(index.unique ? "UNIQUE INDEX" : "INDEX") \(index.name) (\(index.columns.joined(separator: ", ")))"
         }
@@ -341,7 +346,11 @@ enum SchemaCompareText {
         var text = "\(column.name) \(column.type)"
         if !column.nullable { text += " NOT NULL" }
         if let value = column.defaultValue { text += " DEFAULT \(value)" }
-        guard let more else { return text }
+        return more.map { facts(of: $0, behind: text) } ?? text
+    }
+
+    private static func facts(of more: TableRules.Column, behind start: String) -> String {
+        var text = start
         if let collation = more.collation { text += " COLLATE \(collation)" }
         if let expression = more.expression { text += " GENERATED AS (\(expression))\(more.generation.map { " \($0.rawValue)" } ?? "")" }
         if let identity = more.identity { text += " \(identity)" }
