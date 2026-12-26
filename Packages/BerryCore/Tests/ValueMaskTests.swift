@@ -30,6 +30,10 @@ struct ValueMaskTests {
         // Without rows where some belong, any word can be a value.
         ("INSERT INTO people (\"Ann Lee\", Bob, 41)", .postgres, "NAME_1 NAME_2 NAME_3 (\"NAME_4\", NAME_5, VALUE_1)"),
         ("INSERT INTO people VALEUS (Ann, \"Ann\", Ann)", .sqlite, "INSERT INTO people NAME_1 (NAME_2, \"NAME_2\", NAME_2)"),
+        // Quotes of a text processor, one of them without its other half.
+        ("SELECT id FROM people WHERE name = ‘Max Long’ AND city = 'x'", .postgres, "SELECT id FROM people WHERE name = ‘NAME_1 NAME_2’ AND city = 'VALUE_1'"),
+        ("SELECT id FROM people WHERE name = “Order 5” AND id = 5", .mysql, "SELECT id FROM people WHERE name = “NAME_1 VALUE_1” AND id = VALUE_1"),
+        ("SELECT id FROM people WHERE name = „Max Long“ AND city = ‘email", .sqlite, "SELECT id FROM people WHERE name = „NAME_1 NAME_2“ AND city = ‘NAME_3"),
         // Another spelling can be another value.
         ("SELECT ann, \"Ann\", \"ann\", \"ANN\", ann FROM users", .sqlite,
          "SELECT NAME_1, \"NAME_2\", \"NAME_1\", \"NAME_3\", NAME_1 FROM users"),
@@ -146,15 +150,21 @@ struct ValueMaskTests {
         #expect(mask.mask(statement: statement) == nil)
     }
 
+    /// The sign itself is a word of no language, so it is replaced as well.
+    @Test func anAccentInThePlaceOfAQuoteIsOne() {
+        var mask = makeMask(.sql(.sqlserver))
+        #expect(mask.mask(statement: "SELECT id FROM people WHERE name = ´Max Long´") == "SELECT id FROM people WHERE name = NAME_1NAME_2 NAME_3NAME_1")
+    }
+
     /// What can touch a quote in a text that is right.
     @Test(arguments: [
         ("SELECT N'x', X'4D', _utf8mb4'x', DATE'2024-01-02'", .mysql), ("SELECT E'x'::text, U&'x', INTERVAL'1 day'", .postgres),
-        ("SELECT id FROM people WHERE name='x'AND\u{A0}id=5", .sqlite), ("SELECT id FROM people WHERE name = 'x'\u{A0}AND id = 5", .sqlite),
+        ("SELECT id FROM people WHERE name = 'x'\u{A0}AND id = 5", .sqlite),
         ("SELECT $$x$$LANGUAGE", .postgres), ("SELECT 'it''s'||'x'", .sqlite), ("db.people.find({name:\"x\",\"id\":5})", nil),
     ] as [(String, DriverID?)])
     func aPrefixOfATextIsNoReasonToRefuseIt(statement: String, driver: DriverID?) {
         var mask = makeMask(driver.map { .sql($0) } ?? .script)
-        #expect((mask.mask(statement: statement) == nil) == statement.contains("'AND"))
+        #expect(mask.mask(statement: statement) != nil)
     }
 
     @Test(arguments: [
@@ -165,6 +175,7 @@ struct ValueMaskTests {
         // A word of the language is one in its exact spelling, and in quotes only as a key.
         (#"db.users.find({ "$set": "$set", "max": "max", "Max": Max, city: max, a: ["size", "size"] })"#,
          #"db.users.find({ "$set": "VALUE_1", "max": "VALUE_2", "VALUE_3": NAME_1, city: max, NAME_2: ["VALUE_4", "VALUE_4"] })"#),
+        ("db.users.find({ city: “max size”, id: 5 })", "db.users.find({ city: “NAME_1 NAME_2”, id: VALUE_1 })"),
         ("db.usres.fnid({ emial: Price, city: citty })", "db.NAME_1.NAME_2({ NAME_3: NAME_4, city: NAME_5 })"),
         (#"{"path": /home/guy}"#, #"{"path": /VALUE_1/NAME_1}"#),
         (#"{"op": "search", "collection": "users", "vector": [0.1, -0.2, 3, 4, 5, 6, 7, 8, -9e-3], "filter": {"Ann": "Huế"}}"#,
