@@ -96,7 +96,9 @@ package struct ValueMask: Sendable {
         guard !keepsValues else { return text }
         guard let pieces = Self.pieces(of: text, in: language), !Self.hasTornQuote(pieces, text.unicodeScalars) else { return nil }
         let source = text.unicodeScalars
-        let inRows = rowValues(in: pieces, of: source).union(Self.typographicQuotes(in: pieces, of: source))
+        let inRows = rowValues(in: pieces, of: source)
+            .union(Self.typographicQuotes(in: pieces, of: source))
+            .union(foreignComments(in: pieces, of: source))
         var sent: [(range: Range<String.Index>, text: String)] = [], index = 0
         while index < pieces.count {
             let piece = pieces[index]
@@ -147,6 +149,39 @@ package struct ValueMask: Sendable {
             let end = pieces[start...].firstIndex { ends.contains(source[$0.range.lowerBound]) } ?? pieces.count
             found.formUnion(start..<end)
             index = end + 1
+        }
+        return found
+    }
+
+    /// The words from `//`, `#` or, on MySQL, a `--` without its blank to the
+    /// end of the line. There the engine reads no comment, but its writer did.
+    /// `#` begins a name on SQL Server and `#>` is an operator of PostgreSQL.
+    private func foreignComments(in pieces: [Piece], of source: String.UnicodeScalarView) -> Set<Int> {
+        func isMark(_ marks: String, _ index: Int) -> Bool { Self.isMark(marks, at: index, in: pieces, of: source) }
+        func touchesNext(_ index: Int) -> Bool {
+            index + 1 < pieces.count && pieces[index].range.upperBound == pieces[index + 1].range.lowerBound
+        }
+        func beginsComment(_ index: Int) -> Bool {
+            let isTouching = touchesNext(index)
+            if isMark("/", index) { return isTouching && isMark("/", index + 1) }
+            if isMark("-", index) {
+                guard isTouching, isMark("-", index + 1), touchesNext(index + 1) else { return false }
+                return pieces[index + 2].kind == .word
+            }
+            guard source[pieces[index].range.lowerBound] == "#", language != .sql(.sqlserver) else { return false }
+            return !isTouching || !isMark(">-", index + 1)
+        }
+        var found: Set<Int> = [], index = 0
+        while index < pieces.count {
+            guard beginsComment(index) else {
+                index += 1
+                continue
+            }
+            let lineEnd = source[pieces[index].range.lowerBound...].firstIndex { $0 == "\n" } ?? source.endIndex
+            while index < pieces.count, pieces[index].range.lowerBound < lineEnd {
+                found.insert(index)
+                index += 1
+            }
         }
         return found
     }

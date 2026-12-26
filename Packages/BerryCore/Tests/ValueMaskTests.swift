@@ -100,6 +100,14 @@ struct ValueMaskTests {
         ("SELECT * FROM users WHERE id IN (1, 2, 3, 4, 5, 6, 7, 8, -9)", .sqlite, "SELECT * FROM users WHERE id IN (VALUE_1)"),
         // Comments go, and one line of MySQL's ends where the server ends it.
         ("SELECT id -- for Ann\nFROM users /* Ann /* Lee */ */", .postgres, "SELECT id\nFROM users"),
+        // Those of another language are none here, but their words go too.
+        ("SELECT id --first order\nFROM users", .mysql, "SELECT id --NAME_1 NAME_2\nFROM users"),
+        ("SELECT id # first order\nFROM users", .postgres, "SELECT id # NAME_1 NAME_2\nFROM users"),
+        ("SELECT id #first order\nFROM users", .sqlite, "SELECT id #NAME_1 NAME_2\nFROM users"),
+        ("SELECT id // first order\nFROM users", .sqlserver, "SELECT id // NAME_1 NAME_2\nFROM users"),
+        ("SELECT 5--3, id FROM users", .mysql, "SELECT VALUE_1--VALUE_2, id FROM users"),
+        ("SELECT city #>> 'x', id FROM users", .postgres, "SELECT city #>> 'VALUE_1', id FROM users"),
+        ("SELECT id FROM #name", .sqlserver, nil),
         ("SELECT id # Ann\rLee\nFROM users", .mysql, "SELECT id\nFROM users"),
         ("SELECT id FROM users -- Ann\rWHERE name = 'Ann'", .sqlite, "SELECT id FROM users"),
         ("SELECT id FROM users -- Ann\rWHERE name = 'Ann'", .postgres, "SELECT id FROM users WHERE name = 'VALUE_1'"),
