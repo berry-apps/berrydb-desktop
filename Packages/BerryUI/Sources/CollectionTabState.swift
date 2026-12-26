@@ -187,6 +187,9 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     /// Asks again for the page that failed or was stopped.
     func retryPage() {
         switch buffer.page {
+        // The place where the next page starts can be forgotten by now, and
+        // would be each time.
+        case .failed(_, isNext: true) where kind == .search: read(shown, count: buffer.itemCount + 1)
         case .failed(_, isNext: true), .stopped(isNext: true): loadMore()
         case .failed(_, isNext: false), .stopped(isNext: false): read(asked, count: askedCount)
         case .none, .loading: break

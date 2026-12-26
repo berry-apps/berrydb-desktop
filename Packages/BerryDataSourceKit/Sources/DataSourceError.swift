@@ -43,6 +43,17 @@ extension DataSourceError {
     }
 }
 
+extension DataSourceError {
+    /// The server has forgotten where the next page starts, so asking again
+    /// with the same token fails each time.
+    public static var expiredPage: DataSourceError {
+        .queryFailed(String(
+            localized: "The server keeps the place up to which documents were read only for a few minutes, and that time is over. Try again to read them from the start.",
+            bundle: dataSourceKitModuleBundle
+        ))
+    }
+}
+
 extension DataSourceError: LocalizedError {
     public var errorDescription: String? {
         switch self {

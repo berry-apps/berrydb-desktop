@@ -160,6 +160,38 @@ struct ElasticsearchLostConnectionTests {
         }
     }
 
+    /// The first page is there, and its point in time is gone when the next
+    /// one is asked for.
+    @Test func aPageAskedForTooLateSaysWhy() async throws {
+        let hits = (0..<ElasticsearchConnection.batchSize).map { #"{"_id":"\#($0)","_source":{},"sort":[\#($0)]}"# }.joined(separator: ",")
+        let server = try LoopbackHTTPStub { request in
+            if request.line.contains("/_pit?") { return .answer(#"{"id":"p"}"#) }
+            guard request.line.contains("/_search") else { return .answer(Self.answer) }
+            if String(decoding: request.body, as: UTF8.self).contains("search_after") {
+                return .answer(#"{"error":{"reason":"No search context found for id [5]"}}"#, status: 404)
+            }
+            return .answer(#"{"hits":{"hits":[\#(hits)]}}"#)
+        }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        func scroll(_ token: String?) async throws -> String? {
+            try await within {
+                var next: String?
+                for try await event in connection.query(.esScroll(index: "i", query: .null, pageToken: token)) {
+                    if case .complete(let stats) = event { next = stats.nextPageToken }
+                }
+                return next
+            }
+        }
+        let token = try #require(try await scroll(nil))
+        do {
+            _ = try await scroll(token)
+            Issue.record("the page was read")
+        } catch {
+            #expect(error.localizedDescription == DataSourceError.expiredPage.localizedDescription)
+        }
+    }
+
     /// Sent again, the insert would add a second document under another id,
     /// and the deletes would take what was written in between.
     @Test("Other writes are sent once and say that their outcome is unknown", arguments: [

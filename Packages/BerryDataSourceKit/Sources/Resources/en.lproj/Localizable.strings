@@ -34,3 +34,4 @@
 "The _id of a document is a text, such as \"42\". Without one the server makes it." = "The _id of a document is a text, such as \"42\". Without one the server makes it.";
 "“%@” stands beside %@, where nothing can change. Put new fields into %@, and leave the rest as it was." = "“%@” stands beside %@, where nothing can change. Put new fields into %@, and leave the rest as it was.";
 "The vector of this point is missing or cannot be read. Write a list of numbers, a list of such lists, or an object with the named vectors." = "The vector of this point is missing or cannot be read. Write a list of numbers, a list of such lists, or an object with the named vectors.";
+"The server keeps the place up to which documents were read only for a few minutes, and that time is over. Try again to read them from the start." = "The server keeps the place up to which documents were read only for a few minutes, and that time is over. Try again to read them from the start.";

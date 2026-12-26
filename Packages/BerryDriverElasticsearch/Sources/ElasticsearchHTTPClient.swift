@@ -228,7 +228,15 @@ struct ElasticsearchHTTPClient: Sendable {
         ]
         if let searchAfter { body["search_after"] = searchAfter }
         let req = try request(method: "POST", path: "_search", jsonBody: body)
-        let json = try await send(req, .reads)
+        let json: [String: Any]
+        do {
+            json = try await send(req, .reads)
+        } catch DataSourceError.queryFailed(let message) where pageToken != nil && message.hasPrefix("HTTP 404") {
+            // The request names no index, so nothing but the point in time
+            // can be missing
+            // (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-open-point-in-time).
+            throw DataSourceError.expiredPage
+        }
         let hitsWrapper = json["hits"] as? [String: Any]
         let hits = (hitsWrapper?["hits"] as? [[String: Any]]) ?? []
 

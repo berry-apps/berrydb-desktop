@@ -18,6 +18,8 @@ actor PagedConnection: DataSourceConnection, DocumentPaging {
         private var answer: Answer
         /// A page that is asked for and never answered.
         private var hangs = false
+        /// How often the tokens that were handed out have expired.
+        private var expirations = 0
 
         init(_ answer: @escaping Answer) { self.answer = answer }
 
@@ -30,6 +32,8 @@ actor PagedConnection: DataSourceConnection, DocumentPaging {
             }
         }
         func add(_ query: DataSourceQuery) { lock.withLock { queries.append(query) } }
+        var token: String { lock.withLock { "next \(expirations)" } }
+        func expireTokens() { lock.withLock { expirations += 1 } }
         func set(hangs: Bool) { lock.withLock { self.hangs = hangs } }
         func set(_ answer: @escaping Answer) { lock.withLock { self.answer = answer } }
     }
@@ -50,6 +54,7 @@ actor PagedConnection: DataSourceConnection, DocumentPaging {
 
     nonisolated var requests: [DocumentPageRequest] { log.requests }
     nonisolated var queries: [DataSourceQuery] { log.others }
+    nonisolated func expireTokens() { log.expireTokens() }
     nonisolated func hang(_ hangs: Bool) { log.set(hangs: hangs) }
     nonisolated func answer(_ answer: @escaping Answer) { log.set(answer) }
 
@@ -83,11 +88,12 @@ actor PagedConnection: DataSourceConnection, DocumentPaging {
         case .esScroll(_, _, let next): token = next
         default: break
         }
-        let isFirst = token == nil
+        let isFirst = token == nil, next = log.token
         return AsyncThrowingStream { continuation in
+            guard isFirst || token == next else { return continuation.finish(throwing: DataSourceError.expiredPage) }
             continuation.yield(.items([.object([("id", .int(isFirst ? 1 : 2))])]))
             continuation.yield(.complete(DataSourceStats(
-                itemsReturned: 1, duration: .zero, nextPageToken: isFirst ? "next" : nil
+                itemsReturned: 1, duration: .zero, nextPageToken: isFirst ? next : nil
             )))
             continuation.finish()
         }
@@ -328,6 +334,25 @@ struct CollectionPagesTests {
         await state.buffer.waitUntilFinished()
         #expect(state.buffer.items.compactMap { $0["id"]?.integer } == [1, 2] && !state.hasMore)
         #expect(state.buffer.stats?.itemsReturned == 2 && connection.queries.count == 4)
+    }
+
+    /// With the same token the page would fail each time.
+    @Test func aPageThatWasAskedForTooLateIsReadFromTheStart() async {
+        let connection = PagedConnection { _ in [] }
+        let state = tab(connection, kind: .search)
+        state.run()
+        await state.buffer.waitUntilFinished()
+        connection.expireTokens()
+        state.loadMore()
+        await state.buffer.waitUntilFinished()
+        guard case .failed(_, isNext: true) = state.buffer.page else {
+            Issue.record("the page did not fail")
+            return
+        }
+        #expect(state.buffer.itemCount == 1)
+        state.retryPage()
+        await state.buffer.waitUntilFinished()
+        #expect(state.buffer.items.compactMap { $0["id"]?.integer } == [1, 2] && state.buffer.page == .none)
     }
 
     @Test func aFieldWithADotCannotBeSortedBy() {
