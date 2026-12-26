@@ -66,16 +66,20 @@ package struct SQLiteRules: Sendable {
 
     /// What uses `columns` of `table`, by the names in the statements of the
     /// catalog. A view or a trigger can only be found that way. SQLite checks
-    /// each of them itself and refuses a column that one uses, but for a name
-    /// in double quotes: without the column that is a text
+    /// each of them itself and refuses a column that one uses, with two
+    /// exceptions (observed with SQLite 3.54.0). A name in double quotes is a
+    /// text without the column
     /// (https://www.sqlite.org/quirks.html#double_quoted_string_literals_are_accepted),
-    /// and the view goes on with that (observed with SQLite 3.54.0).
+    /// and the view goes on with that. A column that a trigger only writes is
+    /// not checked, see `TriggerWrites`.
     package func dependents(on table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
         guard let rules, rules.unknown?.contains("constraints") != true else { return nil }
-        let rows = try await query("SELECT type, name, sql FROM sqlite_schema WHERE type IN ('view', 'trigger') ORDER BY type DESC, name")
+        let rows = try await query(
+            "SELECT type, name, sql, tbl_name FROM sqlite_schema WHERE type IN ('view', 'trigger') ORDER BY type DESC, name"
+        )
         let objects = rows.compactMap { row -> StoredObject? in
             guard let kind = row.text(0), let name = row.text(1) else { return nil }
-            return StoredObject(kind: kind, name: name, sql: row.text(2) ?? "")
+            return StoredObject(kind: kind, name: name, sql: row.text(2) ?? "", table: row.text(3) ?? name)
         }
         return rules.dependents(of: columns) + Self.readers(of: table.name, columns: columns, among: objects)
     }
@@ -84,12 +88,15 @@ package struct SQLiteRules: Sendable {
     struct StoredObject {
         let kind: String
         let name: String
+        /// The table a trigger stands on. For a view its own name.
+        let table: String
         let tokens: [CatalogToken]
         let names: Set<String>
 
-        init(kind: String, name: String, sql: String) {
+        init(kind: String, name: String, sql: String, table: String) {
             self.kind = kind
             self.name = name
+            self.table = table
             tokens = CatalogToken.all(in: sql).filter { $0.kind != .comment }
             names = Set(tokens.filter { $0.kind != .symbol }.map { $0.name.lowercased() })
         }
@@ -107,27 +114,118 @@ package struct SQLiteRules: Sendable {
         }
         var found: [ColumnDependent] = []
         for object in objects where !object.names.isDisjoint(with: sources) {
+            let isTrigger = object.kind == "trigger"
+            let writes = isTrigger ? TriggerWrites(object.tokens, on: object.table) : TriggerWrites()
+            // Rows without a list of columns no longer fit the table.
+            let writesAll = writes.wholeRows.contains(table.lowercased())
+            let isElsewhere = isTrigger && object.table.lowercased() != table.lowercased()
+            let title = "\(object.kind) \(object.name)" + (isElsewhere ? " on \(object.table)" : "")
             for column in columns {
-                guard let outcome = outcome(of: column, in: object.tokens) else { continue }
-                found.append(ColumnDependent(
-                    column: column, kind: .other, name: "\(object.kind) \(object.name)", outcome: outcome, isCertain: false
-                ))
+                let named = outcome(of: column, in: object.tokens, writes: writes, to: sources)
+                guard let result = writesAll ? ColumnDependent.Outcome.broken : named else { continue }
+                found.append(ColumnDependent(column: column, kind: .other, name: title, outcome: result, isCertain: false))
             }
         }
         return found
     }
 
-    /// Nil when no token is the name of the column.
-    private static func outcome(of column: String, in tokens: [CatalogToken]) -> ColumnDependent.Outcome? {
+    /// Nil when no token is the name of the column. A column that is written
+    /// counts before one that is read: `SET b = NEW.b` reads the column of
+    /// another table, and then the server lets the written one go.
+    private static func outcome(
+        of column: String, in tokens: [CatalogToken], writes: TriggerWrites, to sources: Set<String>
+    ) -> ColumnDependent.Outcome? {
         var outcome: ColumnDependent.Outcome?
         for (place, token) in tokens.enumerated() {
-            guard token.kind == .word || token.kind == .quotedName else { continue }
+            let target = writes.columns[place]
+            guard token.kind == .word || token.kind == .quotedName || target != nil else { continue }
             guard token.name.lowercased() == column.lowercased() else { continue }
+            if let target {
+                if sources.contains(target) { return .broken }
+                continue
+            }
             let isQualified = place > 0 && tokens[place - 1].source == "."
             if token.source.first == "\"", !isQualified { return .broken }
             outcome = .refused
         }
         return outcome
+    }
+
+    /// What a trigger writes, and the columns of its `UPDATE OF`. SQLite does
+    /// not look at these names when a column is removed. Afterwards the
+    /// statement that fires the trigger fails with "no such column", and a
+    /// trigger on `UPDATE OF` that column alone never fires again (observed
+    /// with SQLite 3.54.0). RENAME COLUMN changes the names in the trigger.
+    struct TriggerWrites {
+        /// The table of each written column, in lower case, by the place of
+        /// the token that names the column.
+        private(set) var columns: [Int: String] = [:]
+        /// The tables that get rows without a list of columns.
+        private(set) var wholeRows: Set<String> = []
+
+        init() {}
+
+        /// `tokens` are those of the statement, without comments.
+        init(_ tokens: [CatalogToken], on table: String) {
+            func isWord(_ place: Int, _ word: String) -> Bool { tokens.indices.contains(place) && tokens[place].isWord(word) }
+            func name(at place: Int) -> String { tokens.indices.contains(place) ? tokens[place].name.lowercased() : "" }
+            var inserted = ""
+            var updated = ""
+            for place in tokens.indices {
+                if isWord(place, "BEGIN"), let of = tokens[..<place].firstIndex(where: { $0.isWord("OF") }), isWord(of - 1, "UPDATE") {
+                    let end = tokens[of..<place].firstIndex { $0.isWord("ON") } ?? place
+                    for column in of..<end { columns[column] = table.lowercased() }
+                } else if isWord(place, "INTO") {
+                    inserted = name(at: place + 1)
+                    let next = isWord(place + 2, "AS") ? place + 4 : place + 2
+                    if tokens.indices.contains(next), tokens[next].text == "(" {
+                        _ = addList(from: next, in: tokens, of: inserted)
+                    } else {
+                        wholeRows.insert(inserted)
+                    }
+                } else if isWord(place, "UPDATE") {
+                    // `ON CONFLICT … DO UPDATE SET` has the table of the INSERT.
+                    let next = isWord(place + 1, "OR") ? place + 3 : place + 1
+                    updated = isWord(place - 1, "DO") ? inserted : name(at: next)
+                } else if isWord(place, "SET") {
+                    addAssignments(from: place + 1, in: tokens, of: updated)
+                }
+            }
+        }
+
+        /// The names in parentheses. Gives the place behind them.
+        private mutating func addList(from open: Int, in tokens: [CatalogToken], of table: String) -> Int {
+            var place = open + 1
+            while place < tokens.count, tokens[place].text != ")" {
+                columns[place] = table
+                place += 1
+            }
+            return place + 1
+        }
+
+        /// `a = 1, (b, c) = (2, 3)` up to the clause behind it.
+        private mutating func addAssignments(from start: Int, in tokens: [CatalogToken], of table: String) {
+            var place = start
+            while place < tokens.count {
+                if tokens[place].text == "(" {
+                    place = addList(from: place, in: tokens, of: table)
+                } else {
+                    columns[place] = table
+                    place += 1
+                }
+                var depth = 0
+                while place < tokens.count, depth > 0 || tokens[place].text != "," {
+                    let token = tokens[place]
+                    if token.text == "(" { depth += 1 }
+                    if token.text == ")" { depth -= 1 }
+                    // `a IS DISTINCT FROM b` is a part of the value.
+                    let isFrom = token.isWord("FROM") && !tokens[place - 1].isWord("DISTINCT")
+                    if depth == 0, token.text == ";" || token.isWord("WHERE") || isFrom { return }
+                    place += 1
+                }
+                place += 1
+            }
+        }
     }
 
     /// The collation of a column, BINARY when it names none
