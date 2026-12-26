@@ -108,6 +108,19 @@ struct EditorRoutineTests {
         ])
     }
 
+    /// The statement at the caret runs once, whatever its batch does.
+    @Test func theStatementAtTheCaretIsNotRepeated() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Self.session(.sqlserver, on: connection, isProduction: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Script", text: "INSERT INTO t VALUES (1)\nGO 3")
+        let prompter = Asked()
+        document.run(.current(selection: nil), on: session, presenter: prompter)
+        try await until { await !document.isRunning }
+        #expect(connection.statements == ["INSERT INTO t VALUES (1)"])
+        #expect(prompter.prompts.map(\.batchRepeats) == [[]])
+    }
+
     /// The third insert breaks the primary key.
     @Test func aFailureSaysWhichStatementsRan() async throws {
         DriverRegistry.register(SQLiteDriver.self)

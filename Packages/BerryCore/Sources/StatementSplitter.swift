@@ -55,7 +55,7 @@ public enum StatementSplitter {
     /// the cursor when it sits between statements. Throws when the cursor is
     /// past the place up to which the script can be cut. Statements that a
     /// run sends together, because one needs a variable of another, are taken
-    /// one by one here.
+    /// one by one here, and one of a repeated batch runs once.
     public static func statement(at utf16Cursor: Int, in script: String, driver: DriverID? = nil) throws -> Statement? {
         let reading = Reading(script, driver: driver, isForCaret: true)
         if let refusal = reading.refusal {
@@ -64,7 +64,7 @@ public enum StatementSplitter {
             let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";"))
             if reading.statements.isEmpty || !passed.trimmingCharacters(in: separators).isEmpty { throw refusal }
         }
-        return statement(at: utf16Cursor, among: reading.statements)
+        return statement(at: utf16Cursor, among: reading.statements).map { Statement(sql: $0.sql, range: $0.range) }
     }
 
     /// The statement being typed at the cursor, for completion: inside the
