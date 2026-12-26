@@ -46,6 +46,8 @@ func writeFailureMessage(
     case let unfinished as UnfinishedChangeError:
         // First, since the sheet shows the start of a long message.
         let remains = switch unfinished.remains {
+        case .possibleIndex(let name):
+            String(localized: "The connection was lost, so whether the index \"\(name)\" was left on the table incomplete is not known. If it was, this statement removes it:", bundle: bundle)
         case .invalidIndex(let name):
             String(localized: "The index \"\(name)\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:", bundle: bundle)
         case .uncheckedConstraint(let name):

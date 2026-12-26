@@ -144,21 +144,27 @@ enum SchemaReviewText {
         case .sqlServer:
             String(localized: "Indexes, keys and column types are changed online or refused; not every edition can do it. The other statements still block, as noted beside them.", bundle: bundle)
         }
-        return form + " " + String(localized: "Gives up after waiting \(OnlineSchemaChange.lockWait) seconds for a lock.", bundle: bundle)
+        let limit = String(localized: "Gives up after waiting \(OnlineSchemaChange.lockWait) seconds for a lock.", bundle: bundle)
+        guard change == .postgres else { return form + " " + limit }
+        return [form, limit, String(localized: "Only building and removing an index waits longer, because nobody waits for that.", bundle: bundle)]
+            .joined(separator: " ")
     }
 
     /// For statements that cannot share a transaction.
     static func severalSteps(bundle: Bundle = berryModuleBundle) -> String {
-        String(localized: "This form runs in several steps and is no longer all or nothing. If a step fails, the ones before it stay applied, and an incomplete index can be left behind.", bundle: bundle)
+        String(localized: "This form runs in several steps and is no longer all or nothing. If a step fails or you stop it, the ones before it stay applied, and an incomplete index can be left behind.", bundle: bundle)
     }
 
     static func online(_ statement: PlannedStatement, cost: StatementCost?, bundle: Bundle = berryModuleBundle) -> [SchemaNote] {
         guard let step = statement.online else { return [] }
+        let processes = String(localized: "Processes", bundle: bundle)
         let text = switch step {
         case .lockLimit:
             String(localized: "Only for this change. The limit is put back afterwards, also when the change fails.", bundle: bundle)
+        case .noLockLimit:
+            String(localized: "The next statement may wait as long as it has to, because nobody waits for it.", bundle: bundle)
         case .concurrentIndex:
-            String(localized: "Also waits for transactions that are already open. If one takes longer than the limit, the index is left incomplete and has to be removed.", bundle: bundle)
+            String(localized: "Nobody waits for this statement. It waits itself, without a limit, for every transaction that was open before it. If it takes long, one of those is holding it up; \"\(processes)\" shows them. If you stop it, the index is left incomplete and has to be removed.", bundle: bundle)
         case .unvalidated:
             String(localized: "Holds for new and changed rows at once. The rows that are there are checked in the next statement.", bundle: bundle)
         case .validation:
@@ -181,11 +187,39 @@ enum SchemaReviewText {
         copiesTable([statement]) && statement.sql.hasPrefix("INSERT OR ABORT")
     }
 
+    /// Whether a run can take as long as somebody else's transaction.
+    static func waitsForOthers(_ statements: [PlannedStatement]) -> Bool { statements.contains { isWaiting($0) } }
+
+    private static func isWaiting(_ statement: PlannedStatement) -> Bool {
+        if case .concurrentIndex? = statement.online { true } else { false }
+    }
+
+    /// What Stop does to a run.
+    static func stopping(_ statements: [PlannedStatement], bundle: Bundle = berryModuleBundle) -> String {
+        copiesTable(statements)
+            ? String(localized: "Undoes what has run and leaves the table as it was.", bundle: bundle)
+            : String(localized: "Stops the statement that runs. The ones before it stay applied, and an incomplete index can be left behind.", bundle: bundle)
+    }
+
+    /// The number of a statement among those that change something, which is
+    /// how a failure counts them too. Nil for a limit on waiting.
+    static func number(of position: Int, in statements: [PlannedStatement]) -> Int? {
+        guard statements.indices.contains(position), !isLimit(statements[position]) else { return nil }
+        return count(statements.prefix(position + 1))
+    }
+
+    static func count(_ statements: some Sequence<PlannedStatement>) -> Int { statements.filter { !isLimit($0) }.count }
+
+    private static func isLimit(_ statement: PlannedStatement) -> Bool { statement.online?.isSetting == true }
+
     /// How far a run is that can be stopped.
     static func step(_ position: Int, of statements: [PlannedStatement], bundle: Bundle = berryModuleBundle) -> String {
-        let text = String(localized: "Step \(position + 1) of \(statements.count)", bundle: bundle)
-        guard statements.indices.contains(position), isCopy(statements[position]) else { return text }
-        return text + " · " + String(localized: "Copying the rows…", bundle: bundle)
+        let current = number(of: position, in: statements) ?? position + 1
+        let text = String(localized: "Step \(current) of \(count(statements))", bundle: bundle)
+        guard statements.indices.contains(position) else { return text }
+        if isCopy(statements[position]) { return text + " · " + String(localized: "Copying the rows…", bundle: bundle) }
+        guard isWaiting(statements[position]) else { return text }
+        return text + " · " + String(localized: "Waits for older transactions, if there are any", bundle: bundle)
     }
 
     /// The names that stop working with the statement.

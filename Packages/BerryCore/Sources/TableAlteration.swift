@@ -90,7 +90,7 @@ public struct TableAlteration: Sendable {
     ///
     /// A plan that makes a table again throws a `TableRebuildError` for what
     /// SQLite itself does not refuse. `onStep` gets the position of each of
-    /// its statements before it runs.
+    /// its statements before it runs, and those of the gentler form.
     @discardableResult
     public func apply(
         on session: Session, authorization: WriteAuthorization? = nil, onStep: (@Sendable (Int) async -> Void)? = nil
@@ -101,8 +101,8 @@ public struct TableAlteration: Sendable {
         let planned = try plannedStatements(dialect: session.dialect)
         let sqls = planned.map(\.sql)
         guard !sqls.isEmpty else { return 0 }
-        if planned.first?.online == .lockLimit, let online = OnlineSchemaChange(driver) {
-            return try await applyOnline(planned, online, on: session, authorization: authorization)
+        if planned.first?.online?.isSetting == true, let online = OnlineSchemaChange(driver) {
+            return try await applyOnline(planned, online, on: session, authorization: authorization, onStep: onStep)
         }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         let copied = Set(planned.flatMap(\.changes).compactMap { change -> TableRef? in
@@ -141,18 +141,20 @@ public struct TableAlteration: Sendable {
 
     // MARK: While others use the tables
 
-    /// The limit on waiting is set before the first statement and is not one
-    /// of those that run: it changes nothing that could stay applied.
+    /// The limits on waiting are none of the statements that count: they
+    /// change nothing that could stay applied.
     private func applyOnline(
-        _ planned: [PlannedStatement], _ online: OnlineSchemaChange, on session: Session, authorization: WriteAuthorization?
+        _ planned: [PlannedStatement], _ online: OnlineSchemaChange, on session: Session, authorization: WriteAuthorization?,
+        onStep: (@Sendable (Int) async -> Void)?
     ) async throws -> Int {
         let approval = try await QueryService.authorization(for: planned.map(\.sql), on: session, given: authorization)
-        let limit = planned[0].sql
-        let steps = Array(planned.dropFirst())
+        let places = planned.indices.filter { planned[$0].online?.isSetting != true }
+        let steps = places.map { planned[$0] }
         let standsAlone = steps.contains { $0.online?.standsAlone == true }
         // Nothing else may use the connection while its limit differs.
         return try await session.alone(for: .schemaChange) { () async throws -> Int in
             let before = OSAllocatedUnfairLock<String?>(initialState: nil)
+            let begun = OSAllocatedUnfairLock<Int?>(initialState: nil)
             let check: @Sendable () async throws -> Void = { [original] in
                 for table in original.tables {
                     let current = try await TableDesign.load(table.ref, from: session.introspector)
@@ -164,47 +166,63 @@ public struct TableAlteration: Sendable {
                     throw DriverError.notConnected
                 }
                 before.withLock { $0 = value }
-                _ = try await rows(limit, on: session)
-                try Task.checkCancellation()
+            }
+            let beforeEach: @Sendable (Int) async throws -> Void = { step in
+                let place = places[step]
+                if place > 0, planned[place - 1].online?.isSetting == true {
+                    _ = try await rows(planned[place - 1].sql, on: session)
+                    try Task.checkCancellation()
+                }
+                begun.withLock { $0 = step }
+                await onStep?(place)
             }
             func restoreWait() async {
+                // A limit of the transaction alone is over with it, unless
+                // the user opened it and goes on.
+                let isLocal = online == .postgres && !standsAlone
+                if isLocal, await session.serverTransactionState() != .open { return }
                 guard let value = before.withLock({ $0 }) else { return }
-                let sql = online.restoringWait(value, dialect: session.dialect)
+                let sql = online.restoringWait(value, isLocal: isLocal, dialect: session.dialect)
                 // In a task of its own: a cancelled run has to put it back too.
                 await Task { _ = try? await rows(sql, on: session) }.value
             }
             do {
                 let count = try await TransactionScope.run(
-                    steps.map(\.sql), on: session, changesSchema: true, standsAlone: standsAlone, authorization: approval, check: check
+                    steps.map(\.sql), on: session, changesSchema: true, standsAlone: standsAlone, authorization: approval,
+                    check: check, beforeEach: beforeEach
                 )
                 await restoreWait()
                 return count
             } catch {
                 await restoreWait()
-                throw await explained(error, of: steps, on: session)
+                guard let failed = begun.withLock({ $0 }) else { throw error }
+                throw await explained(error, at: steps[failed], on: session)
             }
         }
     }
 
-    /// `cause` with what the failed step left behind.
-    private func explained(_ cause: any Error, of steps: [PlannedStatement], on session: Session) async -> any Error {
-        let failed = (cause as? PartialApplyError)?.applied.count ?? 0
-        guard steps.indices.contains(failed), !(cause is TableChangedError), !(cause is OpenTransactionRefusal) else { return cause }
+    /// `cause` with what the step left behind.
+    private func explained(_ cause: any Error, at step: PlannedStatement, on session: Session) async -> any Error {
         let dialect = session.dialect
-        switch steps[failed].online {
+        switch step.online {
         case .concurrentIndex(let index):
+            let failure = (cause as? PartialApplyError)?.failedAt.error ?? cause
+            // Another session has made or is making one of that name
+            // (duplicate_table, https://www.postgresql.org/docs/current/errcodes-appendix.html).
+            if case DriverError.queryFailed(_, _, let fields?) = failure, fields.code == "42P07" { return cause }
             let name = dialect.qualifiedName(of: index)
-            // An index of that name that was there before is none of ours, and
-            // a wait that ended before the build began leaves nothing.
+            let removal = "DROP INDEX CONCURRENTLY \(name)"
+            // A statement that ended before the build began leaves nothing.
             let sql = "SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid = to_regclass(\(dialect.stringLiteral(name))) AND NOT indisvalid"
-            let found = await Task { try? await rows(sql, on: session) }.value
-            guard found?.isEmpty == false else { return cause }
-            return UnfinishedChangeError(remains: .invalidIndex(index.name), removal: "DROP INDEX CONCURRENTLY \(name)", cause: cause)
+            guard let found = await Task(operation: { try? await rows(sql, on: session) }).value else {
+                return UnfinishedChangeError(remains: .possibleIndex(index.name), removal: removal, cause: cause)
+            }
+            return found.isEmpty ? cause : UnfinishedChangeError(remains: .invalidIndex(index.name), removal: removal, cause: cause)
         case .validation(let name):
-            guard let table = steps[failed].changes.first?.table else { return cause }
+            guard let table = step.changes.first?.table else { return cause }
             let removal = "ALTER TABLE \(dialect.qualifiedName(of: table)) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
             return UnfinishedChangeError(remains: .uncheckedConstraint(name), removal: removal, cause: cause)
-        case .lockLimit, .unvalidated, .onlineOrRefused, nil:
+        case .lockLimit, .noLockLimit, .unvalidated, .onlineOrRefused, nil:
             return cause
         }
     }

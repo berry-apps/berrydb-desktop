@@ -6,6 +6,8 @@ public enum OnlineStep: Sendable, Hashable {
     /// Ends the wait for a lock after `OnlineSchemaChange.lockWait` seconds.
     /// Applied for the run alone, and put back after it.
     case lockLimit
+    /// Takes that limit away for the statements that follow.
+    case noLockLimit
     /// PostgreSQL: builds or removes an index while others write. A failure
     /// can leave the index behind, marked as invalid.
     case concurrentIndex(TableRef)
@@ -22,9 +24,12 @@ public enum OnlineStep: Sendable, Hashable {
     public var standsAlone: Bool {
         switch self {
         case .concurrentIndex, .unvalidated, .validation: true
-        case .lockLimit, .onlineOrRefused: false
+        case .lockLimit, .noLockLimit, .onlineOrRefused: false
         }
     }
+
+    /// Whether the statement changes nothing but how long the next ones wait.
+    public var isSetting: Bool { self == .lockLimit || self == .noLockLimit }
 }
 
 /// Writes a plan for tables that others go on using.
@@ -127,22 +132,42 @@ public enum OnlineSchemaChange: Sendable, Equatable {
         let created = Set(statements.flatMap(\.changes).compactMap { change -> TableRef? in
             if case .createTable(let table, _) = change { table } else { nil }
         })
-        let limit = PlannedStatement(sql: limitingWait(to: Self.lockWait), online: .lockLimit)
         var taken = names
-        var rewritten = [limit]
-        for statement in statements {
+        let rewritten = statements.flatMap { statement -> [PlannedStatement] in
             // A new table has no rows and nobody who waits for it.
-            guard let change = statement.changes.first, !created.contains(change.table) else {
-                rewritten.append(statement)
-                continue
-            }
-            switch self {
-            case .postgres: rewritten += Self.inPostgres(statement, change, taken: &taken, dialect: dialect)
-            case .mysql: rewritten.append(Self.inMySQL(statement))
-            case .sqlServer: rewritten.append(Self.inSQLServer(statement, change))
+            guard let change = statement.changes.first, !created.contains(change.table) else { return [statement] }
+            return switch self {
+            case .postgres: Self.inPostgres(statement, change, taken: &taken, dialect: dialect)
+            case .mysql: [Self.inMySQL(statement)]
+            case .sqlServer: [Self.inSQLServer(statement, change)]
             }
         }
-        return rewritten
+        return limitingWaits(of: rewritten)
+    }
+
+    /// `statements` with the limit on waiting before the first one that needs
+    /// it. CONCURRENTLY waits for every transaction that is older than the
+    /// index, and lets others read and write all the while, so a limit would
+    /// protect nobody and could end a build of an hour. What it asks for
+    /// conflicts with neither
+    /// (https://www.postgresql.org/docs/current/sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY,
+    /// https://www.postgresql.org/docs/current/sql-dropindex.html,
+    /// https://www.postgresql.org/docs/current/explicit-locking.html).
+    private func limitingWaits(of statements: [PlannedStatement]) -> [PlannedStatement] {
+        let isLocal = self == .postgres && !statements.contains { $0.online?.standsAlone == true }
+        var current: OnlineStep?
+        var result: [PlannedStatement] = []
+        for statement in statements {
+            var wanted = OnlineStep.lockLimit
+            if case .concurrentIndex? = statement.online { wanted = .noLockLimit }
+            if wanted != current {
+                let seconds = wanted == .lockLimit ? Self.lockWait : 0
+                result.append(PlannedStatement(sql: limitingWait(to: seconds, isLocal: isLocal), online: wanted))
+                current = wanted
+            }
+            result.append(statement)
+        }
+        return result
     }
 
     /// - Parameter taken: the names of constraints there are. A constraint is
@@ -222,10 +247,13 @@ public enum OnlineSchemaChange: Sendable, Equatable {
     /// https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_lock_wait_timeout
     /// (of the same name on MariaDB), and
     /// https://learn.microsoft.com/en-us/sql/t-sql/statements/set-lock-timeout-transact-sql,
-    /// in milliseconds. Each holds for the session until it is set again.
-    private func limitingWait(to seconds: Int) -> String {
+    /// in milliseconds. Each holds for the session until it is set again. With
+    /// `isLocal` it ends with the transaction, and so is not left on a server
+    /// connection that a pooler gives to somebody else
+    /// (https://www.postgresql.org/docs/current/sql-set.html).
+    private func limitingWait(to seconds: Int, isLocal: Bool) -> String {
         switch self {
-        case .postgres: "SET lock_timeout = '\(seconds)s'"
+        case .postgres: "SET \(isLocal ? "LOCAL " : "")lock_timeout = '\(seconds)s'"
         case .mysql: "SET SESSION lock_wait_timeout = \(seconds)"
         case .sqlServer: "SET LOCK_TIMEOUT \(seconds * 1000)"
         }
@@ -240,10 +268,11 @@ public enum OnlineSchemaChange: Sendable, Equatable {
         }
     }
 
-    /// Puts back what `waitQuery` answered.
-    func restoringWait(_ value: String, dialect: any SQLDialect) -> String {
+    /// Puts back what `waitQuery` answered. `isLocal` is for a transaction
+    /// that goes on after the change.
+    func restoringWait(_ value: String, isLocal: Bool, dialect: any SQLDialect) -> String {
         switch self {
-        case .postgres: "SET lock_timeout = \(dialect.stringLiteral(value))"
+        case .postgres: "SET \(isLocal ? "LOCAL " : "")lock_timeout = \(dialect.stringLiteral(value))"
         case .mysql: "SET SESSION lock_wait_timeout = \(value)"
         case .sqlServer: "SET LOCK_TIMEOUT \(value)"
         }
@@ -260,6 +289,9 @@ extension PlannedStatement {
 /// has to decide on. Nothing removes it by itself.
 public struct UnfinishedChangeError: LocalizedError, Sendable {
     public enum Remains: Sendable, Equatable {
+        /// The connection was lost, so nobody could look whether the index is
+        /// there and incomplete.
+        case possibleIndex(String)
         /// No query uses it, and every write still has to update it.
         case invalidIndex(String)
         /// It holds for new rows, and the old ones were not all checked.
@@ -279,6 +311,8 @@ public struct UnfinishedChangeError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch remains {
+        case .possibleIndex(let name):
+            "The index \"\(name)\" may be left behind incomplete. \(removal) removes it. \(cause.localizedDescription)"
         case .invalidIndex(let name): "The index \"\(name)\" is incomplete. \(removal) removes it. \(cause.localizedDescription)"
         case .uncheckedConstraint(let name):
             "The constraint \"\(name)\" was not checked against all rows. \(removal) removes it. \(cause.localizedDescription)"

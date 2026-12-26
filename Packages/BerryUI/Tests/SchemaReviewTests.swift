@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -296,7 +297,7 @@ struct SchemaReviewTests {
             let text = SchemaReviewText.explanation(of: change, bundle: english)
             #expect(text.contains("5 seconds") && text != SchemaReviewText.explanation(of: change, bundle: vietnamese))
         }
-        let steps: [OnlineStep] = [.lockLimit, .concurrentIndex(Self.orders), .unvalidated, .validation(name: "c"), .onlineOrRefused]
+        let steps: [OnlineStep] = [.lockLimit, .noLockLimit, .concurrentIndex(Self.orders), .unvalidated, .validation(name: "c"), .onlineOrRefused]
         for step in steps {
             let statement = PlannedStatement(sql: "x", online: step)
             let texts = SchemaReviewText.online(statement, cost: nil, bundle: english)
@@ -305,6 +306,46 @@ struct SchemaReviewTests {
         let refused = PlannedStatement(sql: "x", online: .onlineOrRefused)
         let blocking = SchemaReviewText.online(refused, cost: StatementCost(blocked: .writes, work: nil), bundle: english)
         #expect(blocking.first?.text.contains("Switch the option off") == true)
+    }
+
+    /// The build waits for older transactions without a limit, so it can be
+    /// stopped, and what Stop leaves is said. The limit before it has no
+    /// number, since a failure does not count it.
+    @Test func aBuildThatWaitsCanBeStopped() async throws {
+        let build = PlannedStatement(sql: "x", changes: Self.unique.changes, online: .concurrentIndex(Self.orders))
+        let planned = [PlannedStatement(sql: "SET lock_timeout = '0s'", online: .noLockLimit), build]
+        #expect(SchemaReviewText.number(of: 0, in: planned) == nil && SchemaReviewText.number(of: 1, in: planned) == 1)
+        let (english, vietnamese) = (try bundle("en"), try bundle("vi"))
+        let step = SchemaReviewText.step(1, of: planned, bundle: english)
+        #expect(step.hasPrefix("Step 1 of 1") && step.contains("older transactions"))
+        #expect(step != SchemaReviewText.step(1, of: planned, bundle: vietnamese))
+        let stopping = SchemaReviewText.stopping(planned, bundle: english)
+        #expect(stopping.contains("incomplete index") && stopping != SchemaReviewText.stopping(planned, bundle: vietnamese))
+        let note = SchemaReviewText.online(build, cost: nil, bundle: english).first?.text
+        #expect(note?.contains("\"Processes\" shows them") == true)
+
+        try await SQLiteGridFixture.with(["CREATE TABLE t (id INTEGER PRIMARY KEY)"]) { fixture in
+            let gate = HeldStatement()
+            let choice = ReviewChangesSheetModel.OnlineChoice(change: .postgres, isOn: true) { isOnline in
+                .init(statements: isOnline ? planned : [Self.unique]) { _ in
+                    await gate.hold("")
+                    return Task.isCancelled ? "stopped" : nil
+                }
+            }
+            let model = ReviewChangesSheetModel(choice: choice, session: fixture.session)
+            model.typedName = model.expectedName ?? ""
+            let work = try #require(model.commit())
+            #expect(model.canStop)
+            model.stop()
+            await work.value
+            #expect(model.error == "stopped" && !model.canStop)
+            model.setOnline(false)
+            model.typedName = model.expectedName ?? ""
+            let usual = try #require(model.commit())
+            #expect(!model.canStop)
+            gate.release()
+            await usual.value
+        }
     }
 
     @Test func stepsOnTheirOwnAreNotSaidToBeUndoneTogether() {

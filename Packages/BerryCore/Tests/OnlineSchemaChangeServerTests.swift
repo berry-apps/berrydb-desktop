@@ -75,17 +75,37 @@ struct PostgresBusyTableTests {
             let index = fixture.session.dialect.qualifiedName(of: TableRef(database: table.database, name: "\(table.name)_code"))
             let unfinished = "SELECT 1 FROM pg_index WHERE indexrelid = to_regclass('\(index)') AND NOT indisvalid"
             let building = Task { try await fixture.alterOnline(table) { addIndex(&$0) } }
-            var hasBegun = false
-            for _ in 0..<60 where !hasBegun {
-                hasBegun = try await !other.rows(unfinished).isEmpty
-                if !hasBegun { try await Task.sleep(for: .milliseconds(50)) }
-            }
-            #expect(hasBegun)
+            try await until { (try? await other.rows(unfinished))?.isEmpty == false }
             try await other.rows("INSERT INTO \(name) (id, code) VALUES (3, 7)")
+            // Longer than a statement that others would wait for may wait.
+            try await Task.sleep(for: .seconds(OnlineSchemaChange.lockWait + 1))
+            #expect(try await !other.rows(unfinished).isEmpty)
             try await other.rows("COMMIT")
             try await building.value
             #expect(try await fixture.design(table).indexes.contains { $0.name == "\(table.name)_code" })
             #expect(try await fixture.rows("SHOW lock_timeout") == before)
+        }
+    }
+
+    /// Nothing else ends a build that waits for a forgotten transaction, and
+    /// what it leaves is named.
+    @Test(arguments: TestServer.postgresFamily)
+    func aBuildThatWaitsCanBeStopped(server: TestServer) async throws {
+        try await run(on: server)() { fixture, other, table, name in
+            try await other.rows("BEGIN")
+            try await other.rows("UPDATE \(name) SET code = 6 WHERE id = 1")
+            let wait = try await fixture.rows("SHOW lock_timeout")
+            let index = fixture.session.dialect.qualifiedName(of: TableRef(database: table.database, name: "\(table.name)_code"))
+            let unfinished = "SELECT 1 FROM pg_index WHERE indexrelid = to_regclass('\(index)') AND NOT indisvalid"
+            let building = Task { try await fixture.alterOnline(table) { addIndex(&$0) } }
+            try await until { (try? await other.rows(unfinished))?.isEmpty == false }
+            building.cancel()
+            let error = try await #require(throws: UnfinishedChangeError.self) { try await building.value }
+            #expect(error.remains == .invalidIndex("\(table.name)_code"))
+            try await other.rows("ROLLBACK")
+            #expect(try await fixture.rows("SHOW lock_timeout") == wait)
+            try await fixture.rows(error.removal)
+            #expect(try await !fixture.design(table).indexes.contains { $0.name == "\(table.name)_code" })
         }
     }
 

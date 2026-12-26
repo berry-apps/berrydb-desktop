@@ -4,6 +4,7 @@ import BerryDriverPostgres
 import BerryDriverSQLServer
 import BerryDriverTestKit
 import Foundation
+import os
 import Testing
 
 @testable import BerryCore
@@ -63,9 +64,21 @@ struct OnlineSchemaChangeTests {
     @Test func postgresTakesItsOwnForms() throws {
         let planned = try alteration(.postgres, editEverything).plannedStatements(dialect: PostgresDialect())
         let sqls = planned.map(\.sql)
-        #expect(sqls.first == "SET lock_timeout = '5s'")
         #expect(sqls.contains(#"DROP INDEX CONCURRENTLY "idx_email""#))
         #expect(sqls.contains(#"CREATE UNIQUE INDEX CONCURRENTLY "idx_new" ON "users" ("id")"#))
+        // Each statement runs under the limit that is meant for it.
+        #expect(planned.first?.online == .noLockLimit && planned.contains { $0.online == .lockLimit })
+        var limit: String?
+        for statement in planned {
+            if statement.online?.isSetting == true {
+                #expect(statement.sql != limit)
+                limit = statement.sql
+            } else if case .concurrentIndex? = statement.online {
+                #expect(limit == "SET lock_timeout = '0s'", "\(statement.sql)")
+            } else {
+                #expect(limit == "SET lock_timeout = '5s'", "\(statement.sql)")
+            }
+        }
         #expect(sqls.contains(#"ALTER TABLE "users" ADD COLUMN "age" integer"#))
         let added = try #require(planned.firstIndex { $0.online == .unvalidated })
         #expect(sqls[added].contains(#"ADD CONSTRAINT "users_age_fkey" FOREIGN KEY"#) && sqls[added].hasSuffix(" NOT VALID"))
@@ -92,7 +105,8 @@ struct OnlineSchemaChangeTests {
             PlannedStatement(sql: "x", changes: [.addCheck(table, CheckSpec(condition: condition))])
         }
         let sqls = OnlineSchemaChange.postgres.rewritten(statements, names: ["users_check"], dialect: PostgresDialect()).map(\.sql)
-        #expect(sqls.dropFirst() == [
+        #expect(sqls == [
+            "SET lock_timeout = '5s'",
             #"ALTER TABLE "users" ADD CONSTRAINT "users_check1" CHECK (id > 0) NOT VALID"#,
             #"ALTER TABLE "users" VALIDATE CONSTRAINT "users_check1""#,
             #"ALTER TABLE "users" ADD CONSTRAINT "users_check2" CHECK (id < 9) NOT VALID"#,
@@ -161,7 +175,7 @@ struct OnlineSchemaChangeTests {
         let requirements = server.requirements(of: planned, dialect: PostgresDialect())
         for (place, statement) in planned.enumerated() {
             switch statement.online {
-            case .lockLimit: #expect(costs[place] == nil)
+            case .lockLimit, .noLockLimit: #expect(costs[place] == nil)
             case .concurrentIndex: #expect(costs[place]?.blocked == .nothing)
             case .unvalidated:
                 #expect(costs[place] == StatementCost(blocked: .writes, work: .definition))
@@ -190,7 +204,9 @@ struct OnlineSchemaChangeTests {
 
     // MARK: The run
 
-    private func apply(_ alteration: TableAlteration, on connection: RecordedConnection) async throws {
+    private func apply(
+        _ alteration: TableAlteration, on connection: RecordedConnection, onStep: (@Sendable (Int) async -> Void)? = nil
+    ) async throws {
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false,
             config: ConnectionConfig(driver: alteration.driver, name: "recorded"), connection: connection,
@@ -198,7 +214,7 @@ struct OnlineSchemaChangeTests {
             tunnel: nil, recordHistory: false
         )
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
-        try await alteration.apply(on: session)
+        try await alteration.apply(on: session, onStep: onStep)
     }
 
     private static let limit = RecordedConnection.Reply.rows("current_setting", columns: ["current_setting"], rows: [[.text("2s")]])
@@ -213,7 +229,7 @@ struct OnlineSchemaChangeTests {
         let connection = postgres([])
         try await apply(alteration(.postgres, addIndex), on: connection)
         #expect(connection.statementsWithoutProbe == [
-            "SELECT current_setting('lock_timeout')", "SET lock_timeout = '5s'",
+            "SELECT current_setting('lock_timeout')", "SET lock_timeout = '0s'",
             #"CREATE INDEX CONCURRENTLY "idx_new" ON "users" ("id")"#, "SET lock_timeout = '2s'",
         ])
     }
@@ -224,7 +240,35 @@ struct OnlineSchemaChangeTests {
         let added = alteration(.postgres) { $0.columns.append(ColumnDesign(name: "age", type: "integer")) }
         try await apply(added, on: connection)
         let sent = connection.statementsWithoutProbe
-        #expect(sent.first == "BEGIN" && sent.suffix(2) == ["COMMIT", "SET lock_timeout = '2s'"])
+        #expect(sent.first == "BEGIN" && sent.last == "COMMIT")
+        // Not left on a server connection that a pooler hands on.
+        #expect(sent.contains("SET LOCAL lock_timeout = '5s'") && !sent.contains { $0.hasPrefix("SET lock_timeout") })
+    }
+
+    /// The user's own transaction goes on with the limit it had.
+    @Test func inAnOpenTransactionTheLimitGoesBackToo() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [Self.limit], tableDetail: Self.detail)
+        await connection.reportServerTransactionState(.open)
+        let added = alteration(.postgres) { $0.columns.append(ColumnDesign(name: "age", type: "integer")) }
+        try await apply(added, on: connection)
+        let sent = connection.statementsWithoutProbe
+        #expect(!sent.contains("COMMIT") && sent.last == "SET LOCAL lock_timeout = '2s'")
+    }
+
+    /// What was applied before is counted without the limits between.
+    @Test func theLimitsAreNotCounted() async throws {
+        let connection = postgres([.fails("ADD COLUMN")])
+        let change = alteration(.postgres) { design in
+            design.columns.append(ColumnDesign(name: "age", type: "integer"))
+            design.indexes = []
+        }
+        let steps = OSAllocatedUnfairLock<[Int]>(initialState: [])
+        let error = try await #require(throws: PartialApplyError.self) {
+            try await apply(change, on: connection) { step in steps.withLock { $0.append(step) } }
+        }
+        #expect(error.applied.count == 1 && error.total == 2 && error.notRun.isEmpty)
+        #expect(error.failedStatement.contains("ADD COLUMN"))
+        #expect(steps.withLock { $0 } == [1, 3])
     }
 
     @Test func anOpenTransactionStopsItBeforeTheFirstStatement() async throws {
@@ -243,6 +287,18 @@ struct OnlineSchemaChangeTests {
         #expect(error.remains == .invalidIndex("idx_new") && error.removal == #"DROP INDEX CONCURRENTLY "idx_new""#)
         #expect(!connection.statementsWithoutProbe.contains { $0.hasPrefix("DROP INDEX") })
         #expect(connection.statementsWithoutProbe.contains("SET lock_timeout = '2s'"))
+
+        // Lost with the connection, the answer is not taken for a no.
+        let lost = postgres([.fails("CREATE INDEX", with: DriverError.connectionLost("gone")), .fails("pg_index")])
+        let unknown = try await #require(throws: UnfinishedChangeError.self) { try await apply(alteration(.postgres, addIndex), on: lost) }
+        #expect(unknown.remains == .possibleIndex("idx_new") && unknown.removal == error.removal)
+
+        // One that somebody else is building is none of ours.
+        var taken = ServerErrorFields()
+        taken.code = "42P07"
+        let exists = DriverError.queryFailed(message: "relation already exists", code: nil, fields: taken)
+        let busy = postgres([.fails("CREATE INDEX", with: exists), left])
+        await #expect(throws: DriverError.self) { try await apply(alteration(.postgres, addIndex), on: busy) }
 
         // Nothing is left when the wait ended before the build began.
         let clean = postgres([.fails("CREATE INDEX")])

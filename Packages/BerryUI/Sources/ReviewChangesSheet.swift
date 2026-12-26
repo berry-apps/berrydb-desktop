@@ -94,7 +94,7 @@ struct ReviewChangesSheet: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(model.statements.indices, id: \.self) { index in
                     ReviewedStatementRow(
-                        number: index + 1, total: model.statements.count, sql: model.statements[index].sql,
+                        number: SchemaReviewText.number(of: index, in: model.statements), total: SchemaReviewText.count(model.statements), sql: model.statements[index].sql,
                         note: model.notes[index], costs: model.details?.notes(at: index) ?? [], open: { model.details?.open($0) }
                     )
                     Divider()
@@ -175,8 +175,8 @@ struct ReviewChangesSheet: View {
                     Button(L("Stop")) { model.stop() }
                         .keyboardShortcut(.cancelAction)
                         .disabled(model.isStopping)
-                        .help(L("Undoes what has run and leaves the table as it was."))
-                        .accessibilityHint(L("Undoes what has run and leaves the table as it was."))
+                        .help(Text(verbatim: SchemaReviewText.stopping(model.statements)))
+                        .accessibilityHint(Text(verbatim: SchemaReviewText.stopping(model.statements)))
                 } else {
                     Button(model.isPartlyApplied ? L("Close") : L("Cancel")) { dismiss() }
                         .keyboardShortcut(.cancelAction)
@@ -224,9 +224,9 @@ struct CappedScrollView<Content: View>: View {
     }
 }
 
-/// One numbered statement.
+/// One statement, numbered unless it is a setting for the ones after it.
 private struct ReviewedStatementRow: View {
-    let number: Int
+    let number: Int?
     let total: Int
     let sql: String
     let note: String?
@@ -237,7 +237,7 @@ private struct ReviewedStatementRow: View {
     var body: some View {
         let shown = ReviewedStatementText(sql, showsAll: showsAll)
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(verbatim: "\(number)")
+            Text(verbatim: number.map { "\($0)" } ?? "")
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 28, alignment: .trailing)
@@ -247,7 +247,7 @@ private struct ReviewedStatementRow: View {
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel(L("Statement \(number) of \(total)"))
+                    .accessibilityLabel(number.map { L("Statement \($0) of \(total)") } ?? L("Setting for the next statements"))
                     .accessibilityValue(([shown.text] + costs.map(\.text)).joined(separator: "\n"))
                 if let note {
                     Text(verbatim: note).font(.caption).foregroundStyle(.secondary)

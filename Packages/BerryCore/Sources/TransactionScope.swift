@@ -191,13 +191,16 @@ public enum TransactionScope {
     /// already open, and otherwise each on its own. With `standsAlone` each
     /// runs on its own, and none when a transaction is open.
     ///
+    /// `beforeEach` gets the position of a statement about to run. An error it
+    /// throws counts as that of the statement, which is not sent then.
+    ///
     /// Without an `authorization` they are asked about as one request, before
     /// the run waits for its turn.
     @discardableResult
     public static func run(
         _ statements: [String], on session: Session, changesSchema: Bool = false, joinsOnly: Bool = false,
         standsAlone: Bool = false, authorization: WriteAuthorization? = nil, check: (@Sendable () async throws -> Void)? = nil,
-        onSaved: (@Sendable (Int) async -> Void)? = nil
+        beforeEach: (@Sendable (Int) async throws -> Void)? = nil, onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> Int {
         let approval = try await QueryService.authorization(for: statements, on: session, given: authorization)
         defer { if authorization == nil { approval.finish() } }
@@ -206,20 +209,22 @@ public enum TransactionScope {
         )
         options.joinsOnly = joinsOnly
         options.standsAlone = standsAlone
-        let outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
+        let outcome = try await run(on: session, options: options) { runner -> (StatementFailure?, End) in
             try await check?()
             for (index, sql) in statements.enumerated() {
                 do {
+                    try await beforeEach?(index)
                     try await runner.run(sql)
                 } catch {
-                    return (error, .rollback)
+                    return (StatementFailure(index: index, line: nil, error: error), .rollback)
                 }
                 if let onSaved, await !runner.isAtomic { await onSaved(index + 1) }
             }
             return (nil, .commit)
         }
-        guard let error = outcome.value else { return statements.count }
-        guard outcome.kept > 0, let failure = outcome.failures.first else { throw error }
+        guard let stopped = outcome.value else { return statements.count }
+        guard outcome.kept > 0 else { throw stopped.error }
+        let failure = outcome.failures.first ?? stopped
         func masked(_ sql: String) -> String {
             DangerGuard.classify(sql, driver: session.config.driver).first?.display ?? sql
         }

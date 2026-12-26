@@ -3087,8 +3087,8 @@ public final class WorkspaceViewModel {
             if let partial = (unfinished?.cause ?? error) as? PartialApplyError {
                 outcome?.isPartial = true
                 let all = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
-                // The limit on waiting is not counted among those applied.
-                let planned = all.filter { $0.online != .lockLimit }
+                // The limits on waiting are not counted among those applied.
+                let planned = all.filter { $0.online?.isSetting != true }
                 followRenames(among: planned.prefix(partial.applied.count).flatMap(\.changes), in: catalog)
                 if !partial.restoring.isEmpty {
                     openBehind(partial.restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle(for: partial.restoring))
