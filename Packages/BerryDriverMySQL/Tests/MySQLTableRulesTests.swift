@@ -26,6 +26,17 @@ struct MySQLColumnRulesTests {
         #expect(hidden.generation == .virtual && hidden.unknown == ["expression"])
     }
 
+    /// The mode decides what happens to a value that no longer fits.
+    @Test(arguments: [
+        ("STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION", false), ("ANSI,STRICT_ALL_TABLES", false), ("NO_ENGINE_SUBSTITUTION", true), ("", true),
+    ])
+    func strictModeIsRead(mode: String, replacesValues: Bool) {
+        let sql = "CREATE TABLE `t` (\n  `a` int DEFAULT NULL\n) ENGINE=InnoDB"
+        let columns = MySQLIntrospector.columnDefinitions(in: sql, mode: mode, timestampsAreImplicit: false)
+        #expect(columns.map(\.replacesValues) == [replacesValues])
+        #expect(columns.map(\.obstacle) == [nil])
+    }
+
     /// As SHOW CREATE TABLE of MySQL 8.4 and MariaDB 11.8 writes them.
     @Test func whatFollowsTheColumnsOfAnIndexIsRead() throws {
         let sql = """

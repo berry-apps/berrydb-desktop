@@ -36,16 +36,21 @@ final class ReviewChangesSheetModel: Identifiable {
     /// The name typed to confirm, when the gate asks for one.
     var typedName = ""
     private(set) var isCommitting = false
-    /// Why the last Commit saved nothing.
+    /// Why the last Commit saved nothing, or not all.
     private(set) var error: String?
+    /// Some of the statements stay applied after the last Commit, so the same
+    /// ones cannot run again.
+    private(set) var isPartlyApplied = false
 
     @ObservationIgnored private let savedSoFar: @MainActor () -> ApplyProgress?
+    @ObservationIgnored private let keepsPart: @MainActor () -> Bool
     @ObservationIgnored private let run: Run
 
     init(
         statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, explanation: String? = nil,
         changesSchema: Bool = false, details: SchemaReviewDetails? = nil, session: Session,
-        progress: @escaping @MainActor () -> ApplyProgress? = { nil }, run: @escaping Run
+        progress: @escaping @MainActor () -> ApplyProgress? = { nil },
+        keepsPart: @escaping @MainActor () -> Bool = { false }, run: @escaping Run
     ) {
         self.statements = statements
         self.notes = notes
@@ -56,9 +61,10 @@ final class ReviewChangesSheetModel: Identifiable {
         target = WriteTarget(session: session)
         level = QueryService.level(of: statements.map(\.sql), on: session)
         savedSoFar = progress
+        self.keepsPart = keepsPart
         self.run = run
 
-        var warnings = alterationWarnings(for: statements)
+        var warnings = alterationWarnings(for: statements, driver: session.config.driver)
         if SessionStateTracker.shared.state(for: session.id).hasOpenTransaction {
             let transactions = session.dialect.transactions
             // The banner's words for a transaction that stays open would read
@@ -93,7 +99,7 @@ final class ReviewChangesSheetModel: Identifiable {
     var progress: ApplyProgress? { isCommitting ? savedSoFar() : nil }
 
     var canCommit: Bool {
-        guard !isCommitting, !statements.isEmpty else { return false }
+        guard !isCommitting, !isPartlyApplied, !statements.isEmpty else { return false }
         guard let expectedName else { return true }
         return typedName == expectedName
     }
@@ -115,6 +121,7 @@ final class ReviewChangesSheetModel: Identifiable {
         return Task {
             if let authorization = await authorize() {
                 error = await run(authorization)
+                isPartlyApplied = keepsPart()
                 authorization.finish()
             } else {
                 error = L("Not approved. Check what is asked and commit again.")

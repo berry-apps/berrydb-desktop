@@ -111,7 +111,7 @@ final class SchemaReviewDetails {
         for requirement in requirements[index] {
             notes.append(SchemaReviewText.note(of: requirement, result: results[requirement]))
         }
-        return notes + SchemaReviewText.oldNames(in: statements[index])
+        return notes + SchemaReviewText.oldNames(in: statements[index]) + SchemaReviewText.losses(in: statements[index])
     }
 }
 

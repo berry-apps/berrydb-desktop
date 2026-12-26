@@ -97,6 +97,27 @@ struct SchemaReviewTests {
         }
     }
 
+    /// `a` goes with an index, a check and a view that only may use it, and
+    /// is not removed as long as another view is there.
+    private static let dropped = PlannedStatement(
+        sql: "x",
+        risks: [.columnUsed(RemovedColumnUses(table: orders, column: "a", dependents: [
+            ColumnDependent(column: "a", kind: .index, name: "i", outcome: .removed),
+            ColumnDependent(column: "a", kind: .constraint, name: "c", outcome: .removed),
+            ColumnDependent(column: "a", kind: .other, name: "view v", outcome: .removed, isCertain: false),
+            ColumnDependent(column: "a", kind: .other, name: "view w", outcome: .refused),
+        ]))],
+        changes: [.dropColumn(orders, ColumnSpec(name: "a", type: "int"))]
+    )
+
+    @Test func aRemovedColumnSaysWhatDoesNotComeBack() {
+        let notes = SchemaReviewText.losses(in: Self.dropped)
+        #expect(notes.count == 2)
+        #expect(notes.first?.text.contains("\"a\"") == true)
+        #expect(notes.last?.text.hasSuffix(": 2.") == true)
+        #expect(SchemaReviewText.losses(in: PlannedStatement(sql: "x", changes: [.renameTable(Self.orders, to: "o")])).isEmpty)
+    }
+
     /// In English a missing entry reads the same as a present one, so the
     /// texts are compared with the Vietnamese ones.
     @Test func everyTextIsTranslated() throws {
@@ -117,7 +138,7 @@ struct SchemaReviewTests {
             .notChecked(.tookTooLong), .notChecked(.notYetThere), .notChecked(.failed("x")),
         ]
         let rules: [RowRequirement.Rule] = [
-            .noRows(newColumn: "c"), .noNull(column: "c"), .unique(columns: ["c"]), .reference(columns: ["c"], table: "p"),
+            .noRows(newColumn: "c"), .noNull(column: "c"), .unique(columns: ["c"]), .reference(columns: ["c"], table: "p"), .check(condition: "c > 0"),
         ]
         for rule in rules {
             let requirement = RowRequirement(table: Self.orders, tableNow: Self.orders, rule: rule, queries: nil)
@@ -129,6 +150,7 @@ struct SchemaReviewTests {
         ])
         #expect(SchemaReviewText.oldNames(in: named).count == 3)
         expectTranslated { bundle in SchemaReviewText.oldNames(in: named, bundle: bundle).map(\.text) }
+        expectTranslated { bundle in SchemaReviewText.losses(in: Self.dropped, bundle: bundle).map(\.text) }
 
         var reach = SchemaReach()
         expectTranslated { bundle in SchemaReviewText.notes(of: reach, bundle: bundle).map(\.text) }

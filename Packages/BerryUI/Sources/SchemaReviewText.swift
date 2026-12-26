@@ -87,6 +87,25 @@ enum SchemaReviewText {
         }
     }
 
+    /// What no statement gives back once this one is committed. The objects
+    /// that go with a column are named above the statements.
+    static func losses(in statement: PlannedStatement, bundle: Bundle = berryModuleBundle) -> [SchemaNote] {
+        var texts: [String] = []
+        for case .dropColumn(_, let column) in statement.changes {
+            texts.append(String(localized: "Once it is committed, only a backup brings back the values of \"\(column.name)\".", bundle: bundle))
+        }
+        let uses = statement.risks.compactMap { risk -> RemovedColumnUses? in
+            if case .columnUsed(let found) = risk { found } else { nil }
+        }
+        let gone = uses.flatMap { $0.dependents ?? [] }.filter { $0.outcome == .removed && $0.isCertain }
+        // An index on two removed columns is one index.
+        let count = Set(gone.map { "\($0.kind.rawValue) \($0.name)" }).count
+        if count > 0 {
+            texts.append(String(localized: "Indexes, checks and other objects that go with it and have to be made again by hand: \(count).", bundle: bundle))
+        }
+        return texts.map { SchemaNote(mark: .measured, text: $0) }
+    }
+
     /// The names that stop working with the statement.
     static func oldNames(in statement: PlannedStatement, bundle: Bundle = berryModuleBundle) -> [SchemaNote] {
         guard !statement.sql.hasPrefix("PRAGMA ") else { return [] }

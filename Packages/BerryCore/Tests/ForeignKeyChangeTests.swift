@@ -176,6 +176,21 @@ struct ForeignKeyChangeTests {
         }
     }
 
+    /// The statements that replace a key do not repeat its comment.
+    @Test func aKeyWithACommentIsNotReplaced() {
+        func key(_ properties: [String]?) -> TableDesign {
+            var design = pairOfKeys
+            design.foreignKeys = [ForeignKeyDesign(Self.key("k", [("tenant", "id")]), properties: properties)]
+            return design
+        }
+        let expected: [([String]?, BlockedEdit.Reason)] = [(["COMMENT"], .foreignKeyHas("COMMENT")), (nil, .foreignKeyUnread)]
+        for (properties, reason) in expected {
+            #expect(reasons(key(properties)) { $0.foreignKeys[0].onDelete = .noAction } == [reason])
+            #expect(reasons(key(properties)) { $0.foreignKeys = [] } == [])
+        }
+        #expect(!key(["COMMENT"]).hasSameDefinition(as: key([])))
+    }
+
     /// Each can be removed, and none can be added again as it was.
     @Test func whatNoStatementGivesBackIsBlocked() {
         func key(

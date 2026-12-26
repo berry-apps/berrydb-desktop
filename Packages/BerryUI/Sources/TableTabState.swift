@@ -51,6 +51,16 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
         staging.open(ChangeSet(table: object.ref, pkColumns: []), pkColumns: [], buffer: buffer)
     }
 
+    /// The tab of `state` for a table that has another name now, with the same
+    /// filter and order. `sortColumn` is what the column it is ordered by is
+    /// called now, nil when that is gone.
+    convenience init(following state: TableTabState, as object: SchemaObject, sortColumn: String?) {
+        self.init(object: object)
+        filterClause = state.filterClause
+        self.sortColumn = sortColumn
+        sortAscending = state.sortAscending
+    }
+
     // MARK: - Loading
 
     /// Where the table's columns are read, once `load` was called.

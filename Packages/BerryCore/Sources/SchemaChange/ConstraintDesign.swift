@@ -66,7 +66,6 @@ public struct CheckDesign: Sendable, Equatable, Identifiable {
     /// the server's own words.
     public var condition: String
     /// As in `TableCheck`.
-    public var columns: [String]?
     public var ownColumn: String?
     public var extras: [String] = []
     /// False when the server has the check and did not give its text.
@@ -80,7 +79,6 @@ public struct CheckDesign: Sendable, Equatable, Identifiable {
 
     init(_ check: TableCheck) {
         self.init(name: check.name ?? "", condition: check.condition ?? "")
-        columns = check.columns
         ownColumn = check.ownColumn
         extras = check.extras
         isRead = check.condition != nil
@@ -93,9 +91,9 @@ public struct CheckDesign: Sendable, Equatable, Identifiable {
     /// Whether the condition ends where CHECK does. A parenthesis too many, a
     /// semicolon or a comment to the end of the line would make something
     /// else of the statement.
-    var isOneCondition: Bool {
+    func isOneCondition(on driver: DriverID) -> Bool {
         var depth = 0
-        for token in CatalogToken.all(in: condition) {
+        for token in CatalogToken.all(in: condition, readsBackslashes: driver == .mysql) {
             if token.kind == .comment || token.text == ";" { return false }
             if token.text == "(" { depth += 1 }
             if token.text == ")" { depth -= 1 }
@@ -321,16 +319,14 @@ struct ConstraintComparison {
                 result.blocked.append(BlockedEdit(subject: .check(check.id), name: name, reason: reason))
             }
             guard let old = originals[check.id] else {
-                if check.isOneCondition { result.added.append(.addCheck(renamedTable, check.spec)) } else { block(.incomplete) }
+                if check.isOneCondition(on: driver) { result.added.append(.addCheck(renamedTable, check.spec)) } else { block(.incomplete) }
                 continue
             }
-            guard check.name != old.name || check.condition != old.condition else {
-                if let column = lostColumn(of: old) { block(.usesRemovedColumn(column)) }
-                continue
-            }
+            // A check on a removed column is among `columnUses`.
+            guard check.name != old.name || check.condition != old.condition else { continue }
             if let reason = Self.obstacle(to: old) {
                 block(reason)
-            } else if check.name.isBlank || !check.isOneCondition {
+            } else if check.name.isBlank || !check.isOneCondition(on: driver) {
                 block(.incomplete)
             } else if check.condition == old.condition, driver != .mysql {
                 result.renamed.append(.renameConstraint(renamedTable, from: old.name, to: check.name))
@@ -358,17 +354,6 @@ struct ConstraintComparison {
         if check.ownColumn != nil { return .checkOfColumn }
         return check.isRead ? nil : .checkUnread
     }
-
-    /// PostgreSQL drops a check with any column it uses
-    /// (https://www.postgresql.org/docs/current/sql-altertable.html), so one
-    /// that also guards a column which stays would be gone without a word.
-    private func lostColumn(of check: CheckDesign) -> String? {
-        guard driver == .postgres, let columns = check.columns else { return nil }
-        let kept = Set(edited.columns.map(\.id))
-        let removed = Set(original.columns.filter { !kept.contains($0.id) }.map(\.name))
-        guard columns.contains(where: { !removed.contains($0) }) else { return nil }
-        return columns.first { removed.contains($0) }
-    }
 }
 
 extension TableDesign {
@@ -380,8 +365,8 @@ extension TableDesign {
         func facts(_ design: TableDesign) -> Set<TableCheck> {
             Set((design.checks ?? []).map { check in
                 TableCheck(
-                    name: check.name, condition: check.isRead ? check.condition : nil, columns: check.columns,
-                    ownColumn: check.ownColumn, extras: check.extras
+                    name: check.name, condition: check.isRead ? check.condition : nil, ownColumn: check.ownColumn,
+                    extras: check.extras
                 )
             })
         }

@@ -39,9 +39,7 @@ struct ConstraintDesignTests {
         design.keys = KeyFacts(primaryKey: KeySpec(
             name: driver == .mysql ? nil : "orders_pk", columns: ["id"], isPrimary: true, isClustered: isClustered
         ))
-        var check = CheckDesign(name: "orders_total", condition: "(total > 0)")
-        check.columns = driver == .postgres ? ["total"] : nil
-        design.checks = [check]
+        design.checks = [CheckDesign(name: "orders_total", condition: "(total > 0)")]
         return design
     }
 
@@ -296,16 +294,27 @@ struct ConstraintDesignTests {
     }
 
     @Test func aTextMayHoldWhatWouldEndTheCondition() {
-        #expect(CheckDesign(condition: "a <> ');--'").isOneCondition)
+        #expect(CheckDesign(condition: "a <> ');--'").isOneCondition(on: .postgres))
+        #expect(CheckDesign(condition: #"a <> '\');'"#).isOneCondition(on: .mysql))
+        #expect(!CheckDesign(condition: #"a <> '\');'"#).isOneCondition(on: .postgres))
     }
 
-    /// PostgreSQL drops a check with any of its columns.
-    @Test func aCheckOnARemovedColumnIsNamed() {
+    /// What goes with a removed column is named, but for what the plan
+    /// removes itself.
+    @Test func aCheckOrKeyThatIsRemovedIsNotNamedAgain() {
         var table = orders(on: .postgres)
-        table.checks?[0].columns = ["code", "total"]
-        #expect(reasons(table, on: .postgres) { $0.columns.removeLast() } == [.usesRemovedColumn("total")])
-        table.checks?[0].columns = ["total"]
-        #expect(plan(table, on: .postgres) { $0.columns.removeLast() }.blocked.isEmpty)
+        table.dependents = [
+            ColumnDependent(column: "id", kind: .uniqueIndex, name: "orders_pk", outcome: .removed),
+            ColumnDependent(column: "total", kind: .constraint, name: "orders_total", outcome: .removed),
+        ]
+        #expect(plan(table, on: .postgres) { $0.columns.removeFirst() }.columnUses.isEmpty)
+        #expect(plan(table, on: .postgres) { $0.columns.removeLast() }.columnUses.flatMap { $0.dependents ?? [] }.map(\.name)
+            == ["orders_total"])
+        let both = plan(table, on: .postgres) { design in
+            design.columns.removeLast()
+            design.checks = []
+        }
+        #expect(both.columnUses.isEmpty)
     }
 
     // MARK: What it costs and needs

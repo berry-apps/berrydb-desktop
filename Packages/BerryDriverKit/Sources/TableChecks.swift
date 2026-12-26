@@ -6,18 +6,15 @@ public struct TableCheck: Sendable, Hashable {
     /// The condition in the server's own words. Nil when the server has the
     /// check and did not give its text.
     public var condition: String?
-    /// The columns it uses, where the catalog lists them.
-    public var columns: [String]?
     /// The column whose definition holds it, as on MariaDB.
     public var ownColumn: String?
     /// What it is beyond its name and condition, in the words of SQL, such as
     /// NOT VALID.
     public var extras: [String]
 
-    public init(name: String?, condition: String?, columns: [String]? = nil, ownColumn: String? = nil, extras: [String] = []) {
+    public init(name: String?, condition: String?, ownColumn: String? = nil, extras: [String] = []) {
         self.name = name
         self.condition = condition
-        self.columns = columns
         self.ownColumn = ownColumn
         self.extras = extras
     }
@@ -37,8 +34,8 @@ public protocol TableCheckReading: TableRulesReading {
 extension TableCheck {
     /// Cuts `CHECK (condition) NO INHERIT NOT VALID` into the condition and
     /// what follows it. Nil for a text that does not begin like that.
-    package init?(name: String?, clause: String, columns: [String]? = nil, ownColumn: String? = nil) {
-        let tokens = CatalogToken.all(in: clause)
+    package init?(name: String?, clause: String, ownColumn: String? = nil, readsBackslashes: Bool = false) {
+        let tokens = CatalogToken.all(in: clause, readsBackslashes: readsBackslashes)
         guard tokens.first?.isWord("CHECK") == true, tokens.dropFirst().first?.text == "(" else { return nil }
         var depth = 0
         let end = tokens.firstIndex { token in
@@ -49,7 +46,7 @@ extension TableCheck {
         guard let end, end > 2 else { return nil }
         let rest = tokens[(end + 1)...]
         self.init(
-            name: name, condition: tokens[2..<end].sourceText, columns: columns, ownColumn: ownColumn,
+            name: name, condition: tokens[2..<end].sourceText, ownColumn: ownColumn,
             extras: rest.isEmpty ? [] : [rest.sourceText]
         )
     }

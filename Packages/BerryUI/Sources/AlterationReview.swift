@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import Foundation
 
 /// What holds back Apply in the table designer.
@@ -13,6 +14,8 @@ struct AlterationReview: Equatable {
     /// The table gets another name while its open grid holds edits, which are
     /// written for the old one.
     var unsavedGrid: String?
+    /// What else uses the columns of `droppedColumns`.
+    var columnUses: [RemovedColumnUses] = []
 
     /// Whether Apply may run once the columns in `acknowledged` and in
     /// `conversions` are ticked.
@@ -28,8 +31,16 @@ extension AlterationReview {
             droppedColumns: plan.changes.compactMap { change in
                 if case .dropColumn(_, let column) = change { column.name } else { nil }
             },
-            convertedColumns: plan.convertedColumns.sorted()
+            convertedColumns: plan.convertedColumns.sorted(),
+            columnUses: plan.columnUses
         )
+    }
+}
+
+extension AlterationReview {
+    /// What to say beside the tick for one of `droppedColumns`.
+    func notes(ofRemoving column: String) -> [String] {
+        columnUses.filter { $0.column == column }.flatMap { removedColumnNotes($0, column: column) }
     }
 }
 
@@ -97,8 +108,7 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     case .usesRemovedColumn(let column):
         return switch edit.subject {
         case .foreignKey: text("The foreign key on \"\(name)\" uses column \"\(column)\", which is being removed. Remove the whole key too, or change its columns.")
-        case .check: text("The check \"\(name)\" uses column \"\(column)\", which is being removed. Remove or change the check too.")
-        case .table, .column, .index, .primaryKey: text("Index \"\(name)\" uses column \"\(column)\", which is being removed. Remove or change the index too.")
+        case .table, .column, .index, .primaryKey, .check: text("Index \"\(name)\" uses column \"\(column)\", which is being removed. Remove or change the index too.")
         }
     case .foreignKeyAdded:
         return text("This database can't add a foreign key to an existing table.")
@@ -132,6 +142,55 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     }
 }
 
+/// What becomes of the objects that use a removed column, and what that means
+/// for the table. `column` is what the text calls the column.
+func removedColumnNotes(_ uses: RemovedColumnUses, column: String, bundle: Bundle = berryModuleBundle) -> [String] {
+    func text(_ key: String.LocalizationValue) -> String { String(localized: key, bundle: bundle) }
+    guard let dependents = uses.dependents else {
+        return [text("The server did not say which indexes, checks and other objects use column \"\(column)\". They may be removed with it.")]
+    }
+    func titles(_ outcome: ColumnDependent.Outcome, isCertain: Bool) -> String? {
+        let some = dependents.filter { $0.outcome == outcome && $0.isCertain == isCertain }
+        return some.isEmpty ? nil : some.map { dependentTitle($0, bundle: bundle) }.joined(separator: ", ")
+    }
+    var notes: [String] = []
+    if let names = titles(.removed, isCertain: true) {
+        notes.append(text("Removed together with column \"\(column)\": \(names)."))
+    }
+    if let names = titles(.removed, isCertain: false) {
+        notes.append(text("These may use column \"\(column)\" and are then removed with it: \(names)."))
+    }
+    let lost = Set(dependents.filter { $0.outcome == .removed }.map(\.kind))
+    if lost.contains(.uniqueIndex) {
+        notes.append(text("Without its unique index the table accepts duplicate values that it refuses now."))
+    }
+    if lost.contains(.constraint) {
+        notes.append(text("Without its constraint the table accepts rows that it refuses now."))
+    }
+    if lost.contains(.generatedColumn) {
+        notes.append(text("The values of a removed generated column are deleted too."))
+    }
+    if let names = titles(.refused, isCertain: true) {
+        notes.append(text("The server does not remove column \"\(column)\" as long as these use it: \(names)."))
+    }
+    if let names = titles(.refused, isCertain: false) {
+        notes.append(text("These may use column \"\(column)\", and the server then refuses to remove it: \(names)."))
+    }
+    return notes
+}
+
+private func dependentTitle(_ dependent: ColumnDependent, bundle: Bundle) -> String {
+    let name = dependent.name
+    return switch dependent.kind {
+    case .index: String(localized: "index \"\(name)\"", bundle: bundle)
+    case .uniqueIndex: String(localized: "unique index \"\(name)\"", bundle: bundle)
+    case .constraint: String(localized: "constraint \"\(name)\"", bundle: bundle)
+    case .statistics: String(localized: "statistics \"\(name)\"", bundle: bundle)
+    case .generatedColumn: String(localized: "generated column \"\(name)\"", bundle: bundle)
+    case .other: name
+    }
+}
+
 func unsavedGridMessage(_ table: String, bundle: Bundle = berryModuleBundle) -> String {
     String(
         localized: "The open tab of table \"\(table)\" has unsaved changes. Save or discard them before the table gets another name.",
@@ -140,13 +199,28 @@ func unsavedGridMessage(_ table: String, bundle: Bundle = berryModuleBundle) -> 
 }
 
 /// The warnings that do not hold back a schema change, each once however many
-/// statements it applies to.
-func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = berryModuleBundle) -> [String] {
+/// statements it applies to. What a removed column takes with it comes first.
+/// `driver` is the engine they run on, for what only some of them do.
+func alterationWarnings(
+    for statements: [PlannedStatement], driver: DriverID? = nil, bundle: Bundle = berryModuleBundle
+) -> [String] {
     let risks = statements.reduce(into: Set<ChangeRisk>()) { $0.formUnion($1.risks) }
-    var warnings: [String] = []
+    let uses = risks.compactMap { risk -> RemovedColumnUses? in
+        if case .columnUsed(let found) = risk { found } else { nil }
+    }
+    // Several tables of one review can lose a column of the same name.
+    var warnings = uses.sorted { ($0.table.name, $0.column) < ($1.table.name, $1.column) }.flatMap {
+        removedColumnNotes($0, column: "\($0.table.name).\($0.column)", bundle: bundle)
+    }
     if risks.contains(where: { if case .valuesConverted = $0 { true } else { false } }) {
         warnings.append(String(
-            localized: "The server converts the values of a changed column and may lock the table while it does. A value that doesn't fit is refused, or on some servers cut or replaced.",
+            localized: "The server converts the values of a changed column and may lock the table while it does. Digits, times or text that the new type can't hold may be rounded or cut without an error.",
+            bundle: bundle
+        ))
+    }
+    if risks.contains(where: { if case .valuesReplaced = $0 { true } else { false } }) {
+        warnings.append(String(
+            localized: "Strict mode is off for this connection (sql_mode), so the server doesn't refuse a value that the changed column can't hold. It stores another one, such as 0, an empty text or the beginning of the text.",
             bundle: bundle
         ))
     }
@@ -156,11 +230,26 @@ func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = ber
             bundle: bundle
         ))
     }
+    if risks.contains(where: { if case .sequenceKept = $0 { true } else { false } }) {
+        warnings.append(String(
+            localized: "The default of a widened column takes its numbers from a sequence, and the sequence keeps its own type. One that serial made still ends at the largest number of the old type, until ALTER SEQUENCE … AS bigint raises it.",
+            bundle: bundle
+        ))
+    }
     if risks.contains(.tableRenamed) {
         warnings.append(String(
             localized: "Views, routines and applications may still use the old name of the table. They are not changed here.",
             bundle: bundle
         ))
+        // MySQL and MariaDB keep them by the name of the table
+        // (https://dev.mysql.com/doc/refman/8.4/en/rename-table.html,
+        // https://mariadb.com/kb/en/rename-table/).
+        if driver == .mysql {
+            warnings.append(String(
+                localized: "Rights that were granted on the table itself stay with its old name. Grant them again under the new name, or users lose access that they have now.",
+                bundle: bundle
+            ))
+        }
     }
     if risks.contains(.foreignKeyGap) {
         warnings.append(String(

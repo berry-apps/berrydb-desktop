@@ -145,6 +145,23 @@ struct ReviewChangesSheetModelTests {
         }
     }
 
+    /// The same statements would report a table that has changed meanwhile.
+    @Test func whatIsPartlyAppliedCannotRunAgain() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            for keepsPart in [false, true] {
+                let review = ReviewChangesSheetModel(
+                    statements: [PlannedStatement(sql: "CREATE TABLE a (id INTEGER)"), PlannedStatement(sql: "CREATE TABLE b (id INTEGER)")],
+                    changesSchema: true, session: fixture.session, keepsPart: { keepsPart }
+                ) { _ in "refused" }
+                #expect(review.canCommit)
+                await review.commit()?.value
+                #expect(review.error == "refused")
+                #expect(review.isPartlyApplied == keepsPart)
+                #expect(review.canCommit == !keepsPart)
+            }
+        }
+    }
+
     @Test func aSecondPressWhileSavingDoesNothing() async throws {
         try await SQLiteGridFixture.with(Self.setup) { fixture in
             let grid = try await fixture.openTable()

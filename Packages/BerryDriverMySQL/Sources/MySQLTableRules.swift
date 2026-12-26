@@ -71,7 +71,7 @@ extension MySQLIntrospector: TableRulesReading {
     static func indexProperties(in table: CreateTableText) -> [String: [String]] {
         var properties: [String: [String]] = [:]
         for case .other(_, let keyword, let text) in table.items where ["KEY", "UNIQUE", "PRIMARY"].contains(keyword) {
-            let tokens = CatalogToken.all(in: text)
+            let tokens = CatalogToken.all(in: text, readsBackslashes: true)
             guard let open = tokens.firstIndex(where: { $0.text == "(" }) else { continue }
             var depth = 0
             let close = tokens[open...].firstIndex { token in
@@ -217,22 +217,23 @@ extension MySQLIntrospector: ColumnDefinitionReading {
     public func columnDefinitions(of table: TableRef) async throws -> [ColumnDefinition] {
         let sql = try await ddl(of: SchemaObject(kind: .table, name: table.name, database: table.database ?? defaultDatabase))
         let settings = try await connection.queryAll("SELECT @@SESSION.sql_mode, @@SESSION.explicit_defaults_for_timestamp").first
-        return Self.columnDefinitions(
-            in: sql, readsBackslashes: settings?.text(0)?.contains("NO_BACKSLASH_ESCAPES") != true,
-            timestampsAreImplicit: settings?.integer(1) == 0
-        )
+        return Self.columnDefinitions(in: sql, mode: settings?.text(0) ?? "", timestampsAreImplicit: settings?.integer(1) == 0)
     }
 
     /// SHOW CREATE TABLE doubles a backslash in a text also for a session that
     /// would then read it as two (observed with MariaDB 13.1), so such a
-    /// column cannot be given back there.
-    static func columnDefinitions(in sql: String, readsBackslashes: Bool, timestampsAreImplicit: Bool) -> [ColumnDefinition] {
-        (CreateTableText(sql, quotesNames: true)?.columns ?? []).map { column in
+    /// column cannot be given back there. `mode` is the session's `sql_mode`.
+    static func columnDefinitions(in sql: String, mode: String, timestampsAreImplicit: Bool) -> [ColumnDefinition] {
+        let modes = Set(mode.uppercased().split(separator: ",").map(String.init))
+        let readsBackslashes = !modes.contains("NO_BACKSLASH_ESCAPES")
+        let replacesValues = modes.isDisjoint(with: ["STRICT_TRANS_TABLES", "STRICT_ALL_TABLES"])
+        return (CreateTableText(sql, quotesNames: true)?.columns ?? []).map { column in
             var definition = ColumnDefinition(
                 name: column.name, type: column.type, isNullable: column.isNullable, defaultValue: column.defaultValue
             )
             definition.text = column
             definition.timestampsAreImplicit = timestampsAreImplicit
+            definition.replacesValues = replacesValues
             if column.has(.generated) {
                 definition.obstacle = .generated
             } else if !readsBackslashes, column.definition.contains("\\") {
@@ -262,11 +263,13 @@ extension MySQLIntrospector: TableCheckReading {
             switch item {
             case .column(let column):
                 return column.clauses.filter { $0.kind == .other("CHECK") }.map { clause in
-                    TableCheck(name: nil, clause: clause.text, ownColumn: column.name)
+                    TableCheck(name: nil, clause: clause.text, ownColumn: column.name, readsBackslashes: true)
                         ?? TableCheck(name: nil, condition: nil, ownColumn: column.name)
                 }
             case .other(let name, "CHECK", let text):
-                guard var check = TableCheck(name: name, clause: text) else { return [TableCheck(name: name, condition: nil)] }
+                guard var check = TableCheck(name: name, clause: text, readsBackslashes: true) else {
+                    return [TableCheck(name: name, condition: nil)]
+                }
                 // MySQL writes `/*!80016 NOT ENFORCED */`.
                 check.extras = check.extras.map {
                     $0.replacingOccurrences(of: #"/\*!\d* ?| ?\*/"#, with: "", options: .regularExpression)

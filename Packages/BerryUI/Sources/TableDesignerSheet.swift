@@ -87,8 +87,10 @@ struct TableDesignerSheet: View {
 
     /// What the form and the notices beside it need.
     private nonisolated static let fullWidth: CGFloat = 640
-    /// The notices are out of sight until the pane is scrolled.
+    /// The notices have no room beside the form and are below it.
     @State private var isNarrow = false
+    /// What the notices below the form need.
+    @State private var noticesHeight: CGFloat = 60
     /// From this width of the form on, one line holds a type such as
     /// `character varying(80)` and a default beside the other fields.
     private nonisolated static let oneLineWidth: CGFloat = 640
@@ -99,13 +101,21 @@ struct TableDesignerSheet: View {
             header
             Divider()
             if let editingExisting {
-                HSplitView {
-                    form
-                        .frame(minWidth: 380, idealWidth: 520)
-                    noticesPane(original: editingExisting)
-                        .frame(minWidth: 240, idealWidth: 340)
+                if isNarrow {
+                    form.scrollsSideways(under: 380)
+                    noticesBelow(original: editingExisting)
+                } else {
+                    // The notices are short, and the width they leave lets a
+                    // column take one line.
+                    HSplitView {
+                        form
+                            .frame(minWidth: 380, idealWidth: 660)
+                            .layoutPriority(1)
+                        noticesPane(original: editingExisting)
+                            .frame(minWidth: 240, idealWidth: 320, maxWidth: 340)
+                    }
+                    .scrollsSideways(under: Self.fullWidth)
                 }
-                .scrollsSideways(under: Self.fullWidth)
             } else {
                 form.scrollsSideways(under: 380)
             }
@@ -541,8 +551,7 @@ struct TableDesignerSheet: View {
 
     /// What has to be settled or considered before the edits can be reviewed.
     private func noticesPane(original: TableDesign) -> some View {
-        let alteration = self.alteration
-        return VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Image(systemName: "checklist").accessibilityHidden(true)
                 Text(L("Notices")).font(.headline)
@@ -552,55 +561,94 @@ struct TableDesignerSheet: View {
             // An edit can drop more columns than fit here, and each has its
             // own checkbox.
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if alteration.blocked.isEmpty, alteration.droppedColumns.isEmpty, alteration.convertedColumns.isEmpty,
-                       alteration.unsavedGrid == nil, previewInsights.isEmpty {
-                        Text(L("No notices for these edits."))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(12)
-                    }
-                    ForEach(alteration.blocked) { edit in
-                        blockedEditRow(edit, original: original)
-                    }
-                    if let table = alteration.unsavedGrid {
-                        Label(unsavedGridMessage(table), systemImage: "tablecells")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 6)
-                    }
-                    ForEach(alteration.droppedColumns, id: \.self) { column in
-                        dropToggle(column)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 6)
-                    }
-                    ForEach(alteration.convertedColumns, id: \.self) { column in
-                        conversionToggle(column)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 6)
-                    }
-                    // AI Schema Review — findings this edit would introduce,
-                    // compared against the currently harvested schema. Debounced via
-                    // `schedulePreviewRefresh`, not called live here.
-                    ForEach(previewInsights) { insight in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label(insight.title, systemImage: insightIcon(insight.severity))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(insightColor(insight.severity))
-                            Text(insight.detail)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.top, 6)
-                    }
+                if hasNotices {
+                    noticesList(original: original)
+                } else {
+                    Text(L("No notices for these edits."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .background(.quaternary.opacity(0.15))
+    }
+
+    /// The same notices across the whole width, with a scroll bar once they
+    /// would take more than their share of a small window.
+    @ViewBuilder
+    private func noticesBelow(original: TableDesign) -> some View {
+        if hasNotices {
+            Divider()
+            ScrollView {
+                noticesList(original: original)
+                    .padding(.bottom, 8)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticesHeight = $0 }
+            }
+            .frame(height: min(noticesHeight, 160))
+            .background(.quaternary.opacity(0.15))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(L("Notices"))
+        }
+    }
+
+    private var hasNotices: Bool {
+        let alteration = self.alteration
+        return !alteration.blocked.isEmpty || !alteration.droppedColumns.isEmpty || !alteration.convertedColumns.isEmpty
+            || alteration.unsavedGrid != nil || !previewInsights.isEmpty
+    }
+
+    private func noticesList(original: TableDesign) -> some View {
+        let alteration = self.alteration
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(alteration.blocked) { edit in
+                blockedEditRow(edit, original: original)
+            }
+            if let table = alteration.unsavedGrid {
+                Label(unsavedGridMessage(table), systemImage: "tablecells")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+            }
+            ForEach(alteration.droppedColumns, id: \.self) { column in
+                dropToggle(column)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+                ForEach(alteration.notes(ofRemoving: column), id: \.self) { note in
+                    Text(verbatim: note)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 28)
+                        .padding(.trailing, 10)
+                        .padding(.top, 4)
+                }
+            }
+            ForEach(alteration.convertedColumns, id: \.self) { column in
+                conversionToggle(column)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+            }
+            // AI Schema Review — findings this edit would introduce,
+            // compared against the currently harvested schema. Debounced via
+            // `schedulePreviewRefresh`, not called live here.
+            ForEach(previewInsights) { insight in
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(insight.title, systemImage: insightIcon(insight.severity))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(insightColor(insight.severity))
+                    Text(insight.detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func blockedEditRow(_ edit: BlockedEdit, original: TableDesign) -> some View {
@@ -621,13 +669,17 @@ struct TableDesignerSheet: View {
 
     private func dropToggle(_ column: String) -> some View {
         tick(column, in: $draft.acknowledgedDrops) {
-            Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
+            Text(L("Delete column \"\(column)\" and its data"))
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func conversionToggle(_ column: String) -> some View {
         tick(column, in: $draft.acknowledgedConversions) {
-            Text(L("Convert the values of column \"\(column)\"")).foregroundStyle(.orange)
+            Text(L("Convert the values of column \"\(column)\""))
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -642,26 +694,18 @@ struct TableDesignerSheet: View {
         .font(.caption)
     }
 
-    /// Why Review Changes is not to be had, or was refused.
+    /// Why Review Changes is not to be had, or was refused. What holds back
+    /// the edits of an existing table is in its notices.
     @ViewBuilder
     private var reason: some View {
         if let first = design.validationErrors.first {
             Label(designErrorMessage(first), systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundStyle(.orange)
-        } else if editingExisting == nil || isNarrow, let edit = alteration.blocked.first {
-            // An existing table's are listed in the notices.
+        } else if editingExisting == nil, let edit = alteration.blocked.first {
             Label(blockedEditMessage(edit), systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundStyle(.orange)
-        } else if isNarrow, let table = alteration.unsavedGrid {
-            Label(unsavedGridMessage(table), systemImage: "exclamationmark.triangle")
-                .font(.caption)
-                .foregroundStyle(.orange)
-        } else if isNarrow, let column = alteration.droppedColumns.first(where: { !draft.acknowledgedDrops.contains($0) }) {
-            dropToggle(column)
-        } else if isNarrow, let column = alteration.convertedColumns.first(where: { !draft.acknowledgedConversions.contains($0) }) {
-            conversionToggle(column)
         } else if let reviewError {
             Label(reviewError, systemImage: "xmark.octagon.fill")
                 .font(.caption)

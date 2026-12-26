@@ -57,6 +57,27 @@ struct SchemaReviewPictures {
         )
     }
 
+    /// Twelve warnings, which must leave room for the statements and Commit.
+    @Test func pictureOfManyWarnings() async throws {
+        let statements = (1...6).map { number -> PlannedStatement in
+            let column = "legacy_code_\(number)"
+            let uses = RemovedColumnUses(table: Self.orders, column: column, dependents: [
+                ColumnDependent(column: column, kind: .index, name: "orders_\(column)_idx", outcome: .removed),
+                ColumnDependent(column: column, kind: .other, name: "view shop.open_orders_\(number)", outcome: .refused),
+            ])
+            return PlannedStatement(
+                sql: "ALTER TABLE \"shop\".\"orders\" DROP COLUMN \"\(column)\"", risks: [.columnUsed(uses)],
+                changes: [.dropColumn(Self.orders, ColumnSpec(name: column, type: "text"))]
+            )
+        }
+        try await SQLiteGridFixture.with(["CREATE TABLE t (id INTEGER PRIMARY KEY)"]) { fixture in
+            let model = ReviewChangesSheetModel(statements: statements, changesSchema: true, session: fixture.session) { _ in nil }
+            #expect(model.warnings.count >= 12)
+            let sheet = ReviewChangesSheet(model: model)
+            try await ViewSnapshot.write("schema-review-many-warnings", size: CGSize(width: 820, height: 600), sheet)
+        }
+    }
+
     @Test func pictures() async throws {
         try await SQLiteGridFixture.with(["CREATE TABLE t (id INTEGER PRIMARY KEY)"]) { fixture in
             for (name, isKnown) in [("schema-review", true), ("schema-review-unknown", false)] {

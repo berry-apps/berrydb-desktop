@@ -7,6 +7,10 @@ import SwiftUI
 struct ReviewChangesSheet: View {
     @Bindable var model: ReviewChangesSheetModel
     @Environment(\.dismiss) private var dismiss
+    /// What the warnings need.
+    @State private var warningsHeight: CGFloat = 20
+    /// Six lines and a half, so that it shows that there are more.
+    private nonisolated static let tallestWarnings: CGFloat = 120
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,15 +49,31 @@ struct ReviewChangesSheet: View {
             if let reach = model.details?.reach {
                 Text(verbatim: SchemaReviewText.summary(of: reach)).font(.caption)
             }
-            ForEach(model.warnings, id: \.self) { warning in
-                Label(warning, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            if !model.warnings.isEmpty { warnings }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
+    }
+
+    /// Removed columns can bring a dozen of them, which would leave the
+    /// statements no room, so they scroll from a few on.
+    private var warnings: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(model.warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { warningsHeight = $0 }
+        }
+        .frame(height: min(warningsHeight, Self.tallestWarnings))
+        .scrollIndicatorsFlash(onAppear: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L("Warnings"))
     }
 
     private var statementList: some View {
@@ -104,11 +124,15 @@ struct ReviewChangesSheet: View {
                 }
             }
             if let error = model.error {
-                Label(error, systemImage: "xmark.octagon.fill")
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .lineLimit(8)
-                    .help(error)
+                // The end of a long message names what was not applied.
+                ViewThatFits(in: .vertical) {
+                    errorText(error)
+                    ScrollView { errorText(error) }.frame(height: 150)
+                }
+            }
+            if model.isPartlyApplied {
+                Text(L("Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes."))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
                 Button(L("Copy SQL")) {
@@ -128,7 +152,7 @@ struct ReviewChangesSheet: View {
                     Text(BufferStatusBar.pendingText(count: progress.total, progress: progress))
                         .foregroundStyle(.secondary)
                 }
-                Button(L("Cancel")) { dismiss() }
+                Button(model.isPartlyApplied ? L("Close") : L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(model.isCommitting)
                     .accessibilityHint(L("Runs nothing and keeps the changes."))
@@ -148,6 +172,14 @@ struct ReviewChangesSheet: View {
             }
         }
         .padding(12)
+    }
+
+    private func errorText(_ error: String) -> some View {
+        Label(error, systemImage: "xmark.octagon.fill")
+            .foregroundStyle(.red)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

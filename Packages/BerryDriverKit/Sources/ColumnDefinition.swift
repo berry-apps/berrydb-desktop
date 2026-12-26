@@ -34,6 +34,10 @@ public struct ColumnDefinition: Sendable, Hashable {
     /// one, and is set at every update
     /// (https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_explicit_defaults_for_timestamp).
     public var timestampsAreImplicit = false
+    /// MySQL and MariaDB without strict mode: a value the column cannot hold
+    /// is stored as another one instead of refused
+    /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sql-mode-strict).
+    public var replacesValues = false
     public var obstacle: Obstacle?
 
     public init(name: String, type: String, isNullable: Bool, defaultValue: String? = nil) {

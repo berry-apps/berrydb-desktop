@@ -64,6 +64,36 @@ struct MigrationPreviewAnalyzerTests {
         #expect(Set(findings.map(\.id)).contains("schema.missing_pk.orders"))
     }
 
+    /// Before the rename `orders` has no primary key, and a column that looks
+    /// like a foreign key.
+    @Test func aRenameBringsBackNoOldFinding() {
+        var current = baseGraph()
+        current.removeNode("column:.orders.id")
+        current.addNode(GraphNode(id: "column:.orders.customer_id", kind: .column, name: "customer_id",
+                                  attrs: ["type": "int", "nullable": "true", "primaryKey": "false"]))
+        current.addEdge(GraphEdge(src: "table:.orders", dst: "column:.orders.customer_id", kind: .hasColumn))
+        current.addEdge(GraphEdge(src: "table:.orders", dst: "table:.customers", kind: .references))
+        func added(_ design: TableDesign, renamedFrom old: String?) -> Set<String> {
+            Set(MigrationPreviewAnalyzer.preview(current: current, editing: design, renamedFrom: old, dialect: .postgres).map(\.id))
+        }
+        var edited = TableDesign(name: "purchases", columns: [column("customer_id")])
+        #expect(added(edited, renamedFrom: "orders").isEmpty)
+        #expect(added(edited, renamedFrom: nil).contains("schema.missing_pk.purchases"))
+        #expect(added(TableDesign(name: "orders", columns: edited.columns), renamedFrom: "orders").isEmpty)
+
+        edited.columns.append(column("carrier_id"))
+        edited.columns[0].isNullable = false
+        current.addNode(GraphNode(id: "table:.carriers", kind: .table, name: "carriers"))
+        #expect(added(edited, renamedFrom: "orders") == ["schema.hidden_fk.purchases.carrier_id"])
+
+        let renamed = MigrationPreviewAnalyzer.renaming("orders", to: "purchases", in: nil, of: current)
+        #expect(renamed.nodes["table:.orders"] == nil && renamed.nodes["column:.orders.customer_id"] == nil)
+        #expect(renamed.neighbors(of: "table:.purchases", direction: .outgoing) == ["column:.purchases.customer_id", "table:.customers"])
+        #expect(renamed.nodeCount == current.nodeCount && renamed.edgeCount == current.edgeCount)
+        let taken = MigrationPreviewAnalyzer.renaming("orders", to: "customers", in: nil, of: current)
+        #expect(taken.nodes["table:.orders"] != nil)
+    }
+
     @Test func applyingReplacesColumnsIndexesAndForeignKeys() {
         let current = baseGraph()
         let edited = TableDesign(
