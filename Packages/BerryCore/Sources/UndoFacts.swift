@@ -34,6 +34,15 @@ public struct UndoFacts: Sendable {
 
     private var incoming: [ForeignKeyConstraint] { keys.filter { $0.isEnforced != false && isTable($0.target) } }
 
+    /// Whether an account that deletes rows of `table` may not see all that
+    /// the server deletes or changes with them.
+    var hidesFollowers: Bool {
+        incoming.contains { $0.changesRowsOnDelete && limits.filteredTables.contains($0.source) }
+    }
+
+    /// Whether it may not see all rows of `table` itself.
+    var hidesRows: Bool { limits.filteredTables.contains(table) }
+
     /// The columns to write that `row` does not have.
     func columns(missingIn row: [String]) -> [String] {
         let known = Set(row.map { $0.lowercased() })
@@ -68,7 +77,7 @@ public struct UndoFacts: Sendable {
         guard !rows.isEmpty else { return [:] }
         var names: [Int: [String]] = [:]
         for key in incoming {
-            if thatFollow, key.onDelete == .noAction || key.onDelete == .restrict { continue }
+            if thatFollow, !key.changesRowsOnDelete { continue }
             var wanted: [Int: [BerryValue]] = [:]
             for (index, row) in rows {
                 let values = key.pairs.map { pair in pair.referencedColumn.flatMap(row.value(of:)) }
@@ -153,6 +162,11 @@ public struct UndoFacts: Sendable {
     }
 }
 
+extension ForeignKeyConstraint {
+    /// Of its own table. True when the action is not known.
+    fileprivate var changesRowsOnDelete: Bool { onDelete != .noAction && onDelete != .restrict }
+}
+
 extension [String] {
     fileprivate var withoutRepeats: [String] {
         var seen: Set<String> = []
@@ -179,7 +193,8 @@ extension SchemaCatalog {
             let keys = try await introspector.foreignKeyConstraints(.touching([TableRef(database: table.database, name: table.name)]))
             let named = try await introspector.tableDetail(table).columns.map(\.name)
             guard !named.isEmpty else { return nil }
-            let limits = try await triggers.rowLimits(of: table, referredToBy: keys.map(\.source))
+            let followers = keys.filter(\.changesRowsOnDelete).map(\.source)
+            let limits = try await triggers.rowLimits(of: table, followedBy: followers)
             var rules = try await dump.insertRules(for: table)
             rules.generatedColumns.formUnion(limits.refusedColumns)
             return UndoFacts(

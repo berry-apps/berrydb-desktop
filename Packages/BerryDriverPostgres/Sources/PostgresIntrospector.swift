@@ -121,6 +121,25 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
         ))
     }
 
+    /// The actions of a foreign key pass row security
+    /// (https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
+    public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
+        let tables = [table] + others
+        let names = tables.enumerated().map { index, table in
+            "(\(index), \(dialect.stringLiteral(table.database ?? "public")), \(dialect.stringLiteral(table.name)))"
+        }
+        let rows = try await connection.queryAll(
+            """
+            SELECT v.place FROM (VALUES \(names.joined(separator: ", "))) AS v(place, home, title)
+            JOIN pg_namespace n ON n.nspname = v.home JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = v.title
+            WHERE row_security_active(c.oid)
+            """
+        )
+        var limits = RowLimits()
+        limits.filteredTables = Set(rows.compactMap { row in row.integer(0).map { tables[Int($0)] } })
+        return limits
+    }
+
     /// A domain can be one over another domain, and only the innermost has the
     /// precision.
     public func valueTypes(in table: TableRef) async throws -> [String: ColumnValueType] {

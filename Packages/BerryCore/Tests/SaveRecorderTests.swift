@@ -13,6 +13,14 @@ import Testing
 struct SaveRecorderTests {
     private static let table = TableRef(name: "t")
 
+    private static func session(on connection: RecordedConnection) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: SQLiteDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+    }
+
     private func readsBefore(
         _ changes: ChangeSet, on driver: DriverID, _ dialect: any SQLDialect, columns: [String]? = nil
     ) async -> [String] {
@@ -62,11 +70,7 @@ struct SaveRecorderTests {
             let connection = RecordedConnection(matching: .contains, replies: [
                 .rows("SELECT", columns: ["id", column], rows: [[.int(1), .text("new")]]),
             ])
-            let session = Session(
-                id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "recorded"),
-                connection: connection, capabilities: Capabilities(transactions: true), dialect: SQLiteDialect(),
-                driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
-            )
+            let session = Self.session(on: connection)
             defer { SessionStateTracker.shared.forget(sessionID: session.id) }
             let recorder = SaveRecorder(facts: UndoFacts(table: Self.table, limits: limits))
             _ = try await edit.apply(on: session, recorder: recorder)
@@ -82,16 +86,46 @@ struct SaveRecorderTests {
         let connection = RecordedConnection(matching: .contains, replies: [
             .rows("SELECT", columns: ["id", "name"], rows: [[.int(1), .text("new")]]),
         ])
-        let session = Session(
-            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "recorded"),
-            connection: connection, capabilities: Capabilities(transactions: true), dialect: SQLiteDialect(),
-            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
-        )
+        let session = Self.session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         let recorder = SaveRecorder(facts: nil)
         _ = try await edit.apply(on: session, recorder: recorder)
         #expect(await recorder.lastSave(first: 1)?.rows.map(\.obstacle) == [.effectsUnknown])
         #expect(await recorder.savedRows == nil)
+    }
+
+    /// A policy hides rows of the table that refers to this one, so none is
+    /// found, and the server can delete some all the same. It does not when
+    /// the key keeps the row from being deleted.
+    @Test(arguments: [.cascade, .setNull, nil, .restrict, .noAction] as [ForeignKeyAction?])
+    func hiddenRowsThatFollowAreNotRisked(action: ForeignKeyAction?) async throws {
+        let child = TableRef(name: "child")
+        let key = ForeignKeyConstraint(
+            source: child, target: Self.table, ordinal: 0, pairs: [.init(column: "t_id", referencedColumn: "id")],
+            onDelete: action, onUpdate: .noAction, isEnforced: true, isValidated: true
+        )
+        var limits = RowLimits()
+        limits.filteredTables = [child]
+        let facts = UndoFacts(table: Self.table, keys: [key], columns: ["id"], limits: limits)
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .rows("FROM \"child\"", columns: ["t_id"], rows: []), .rows("SELECT", columns: ["id"], rows: [[.int(1)]]),
+        ])
+        let session = Self.session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let expected: LastSave.Obstacle? = action == .restrict || action == .noAction ? nil : .effectsUnknown
+
+        var delete = ChangeSet(table: Self.table, pkColumns: ["id"])
+        delete.stageDelete(pk: ["id": .int(1)])
+        let recorder = SaveRecorder(facts: facts)
+        _ = try await delete.apply(on: session, recorder: recorder)
+        #expect(await recorder.lastSave(first: 1)?.rows.map(\.obstacle) == [expected])
+
+        let cell = LastSave.Cell(column: "id", earlier: nil, saved: .int(1))
+        let added = LastSave.Row(kind: .added, key: ["id": .int(1)], cells: [cell])
+        let save = LastSave(table: ChangeSet(table: Self.table, pkColumns: ["id"]), facts: facts, rows: [added])
+        let undo = try await save.undo(on: session, facts: facts)
+        #expect(undo.leftOut.map(\.obstacle) == (expected == nil ? [] : [expected]))
+        #expect(undo.changes.count == (expected == nil ? 1 : 0))
     }
 
     @Test(arguments: [

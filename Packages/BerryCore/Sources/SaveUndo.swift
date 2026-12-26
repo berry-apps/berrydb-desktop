@@ -59,7 +59,8 @@ extension LastSave {
     /// What the table as it is now says against taking `row` back.
     private static func obstacle(to row: Row, facts now: UndoFacts) -> Obstacle? {
         switch row.kind {
-        case .changed, .added: return nil
+        case .changed: return nil
+        case .added: return now.hidesFollowers ? .effectsUnknown : nil
         case .deleted:
             // One that is newer than the row was not read with it.
             let missing = now.columns(missingIn: row.cells.map(\.column))

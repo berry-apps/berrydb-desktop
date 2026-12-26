@@ -265,6 +265,42 @@ private struct GridOnServer {
         }
     }
 
+    /// A policy hides the rows of the table that refers to this one, `{c}`
+    /// in `hide` and `cleanUp`, with `{t}` for this one.
+    func aHiddenRowThatFollowsIsNotRisked(hide: [String], signIn: String?, cleanUp: [String]) async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { table in
+            let child = table + "_child"
+            func filled(_ sql: String) -> String {
+                sql.replacingOccurrences(of: "{t}", with: table).replacingOccurrences(of: "{c}", with: child)
+            }
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one'), (2, 'two')")
+            try await behindTheGrid("""
+                CREATE TABLE \(child) (n INT NOT NULL PRIMARY KEY, p INT NULL,
+                FOREIGN KEY (p) REFERENCES \(table)(id) ON DELETE CASCADE)
+                """)
+            var failure: (any Error)?
+            do {
+                for sql in hide { try await behindTheGrid(filled(sql)) }
+                if let signIn { _ = try await Self.rows(session.connection.execute(filled(signIn))) }
+                let grid = try await open(table)
+                grid.stageDeleteRows([try row(.int(2), in: grid)])
+                grid.addInsertRow()
+                grid.stageEdit(row: grid.buffer.rowCount, column: 0, text: "3")
+                await grid.save(on: session)
+                #expect(grid.applyError == nil)
+                await grid.openUndo(session: session)?.value
+                let review = try #require(grid.staging.review)
+                #expect(review.statements.isEmpty)
+                #expect(Set(review.leftOut.map(\.name)) == ["id = 2", "id = 3"])
+                grid.staging.review = nil
+            } catch {
+                failure = error
+            }
+            for sql in cleanUp + ["DROP TABLE {c}"] { _ = try? await behindTheGrid(filled(sql)) }
+            if let failure { throw failure }
+        }
+    }
+
     /// Somebody adds a row that refers to the added one while the review is
     /// open, the second time beside a transaction that read before that.
     func aRowThatRefersMeanwhileStopsTheUndo() async throws {
@@ -1129,6 +1165,16 @@ struct GridSavePostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func aHiddenRowThatFollowsIsNotRisked(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.aHiddenRowThatFollowsIsNotRisked(hide: [
+                "CREATE ROLE {c}_role", "GRANT SELECT, INSERT, UPDATE, DELETE ON {t}, {c} TO {c}_role",
+                "ALTER TABLE {c} ENABLE ROW LEVEL SECURITY",
+            ], signIn: "SET ROLE {c}_role", cleanUp: ["DROP OWNED BY {c}_role", "DROP ROLE {c}_role"])
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func aRowThatRefersMeanwhileStopsTheUndo(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aRowThatRefersMeanwhileStopsTheUndo() }
     }
@@ -1532,6 +1578,16 @@ struct GridSaveSQLServerTests {
     @Test(arguments: TestServer.sqlServerFamily)
     func aMaskedValueIsNotPutBack(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aMaskedValueIsNotPutBack() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aHiddenRowThatFollowsIsNotRisked(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.aHiddenRowThatFollowsIsNotRisked(hide: [
+                "CREATE FUNCTION dbo.{c}_f(@n INT) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS seen WHERE @n < 0",
+                "CREATE SECURITY POLICY dbo.{c}_policy ADD FILTER PREDICATE dbo.{c}_f(n) ON dbo.{c} WITH (STATE = ON)",
+            ], signIn: nil, cleanUp: ["DROP SECURITY POLICY dbo.{c}_policy", "DROP FUNCTION dbo.{c}_f"])
+        }
     }
 
     @Test(arguments: TestServer.sqlServerFamily)

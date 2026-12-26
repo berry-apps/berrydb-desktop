@@ -31,12 +31,13 @@ public protocol TableTriggerReading: Introspector {
     /// account.
     func triggers(of table: TableRef) async throws -> [TableTrigger]
 
-    /// `tables` are those with a foreign key to `table`.
-    func rowLimits(of table: TableRef, referredToBy tables: [TableRef]) async throws -> RowLimits
+    /// `others` are the tables whose rows a deleted one of `table` can take
+    /// with it.
+    func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits
 }
 
 extension TableTriggerReading {
-    public func rowLimits(of table: TableRef, referredToBy tables: [TableRef]) async throws -> RowLimits { RowLimits() }
+    public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits { RowLimits() }
 }
 
 /// What keeps a row of a table from being written back as it was read.
@@ -46,6 +47,9 @@ public struct RowLimits: Sendable, Equatable {
     public var refusedColumns: Set<String> = []
     /// Columns whose values the server changes before the account sees them.
     public var maskedColumns: Set<String> = []
+    /// Of the tables asked for, those with rows that a policy can keep from
+    /// the account. The action of a foreign key reaches these rows too.
+    public var filteredTables: Set<TableRef> = []
 
     public init() {}
 }

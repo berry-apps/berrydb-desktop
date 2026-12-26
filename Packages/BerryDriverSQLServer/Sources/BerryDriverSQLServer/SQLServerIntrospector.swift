@@ -106,11 +106,13 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         ))
     }
 
-    /// Both came with SQL Server 2016. A period column takes no value
+    /// All of it came with SQL Server 2016. A period column takes no value
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/tables/temporal-tables),
     /// and an account without UNMASK reads a masked one in another form
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/dynamic-data-masking).
-    public func rowLimits(of table: TableRef, referredToBy tables: [TableRef]) async throws -> RowLimits {
+    /// The filter of a security policy applies to every account
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/row-level-security).
+    public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
         var limits = RowLimits()
         guard try await queryAll("SELECT OBJECT_ID('sys.masked_columns')").first?.first?.isNull == false else { return limits }
         let id = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
@@ -126,6 +128,20 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             guard let kind = row.text(0), let name = row.text(1) else { continue }
             if kind == "period" { limits.refusedColumns.insert(name) } else { limits.maskedColumns.insert(name) }
         }
+        let tables = [table] + others
+        let ids = tables.enumerated().map { index, table in
+            "(\(index), OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name))))"
+        }
+        let filtered = try await queryAll(
+            """
+            SELECT v.place FROM (VALUES \(ids.joined(separator: ", "))) AS v(place, id)
+            WHERE EXISTS (
+                SELECT 1 FROM sys.security_predicates p JOIN sys.security_policies s ON s.object_id = p.object_id
+                WHERE p.target_object_id = v.id AND p.predicate_type_desc = 'FILTER' AND s.is_enabled = 1
+            )
+            """
+        )
+        limits.filteredTables = Set(filtered.compactMap { row in row.integer(0).map { tables[Int($0)] } })
         return limits
     }
 

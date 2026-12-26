@@ -235,8 +235,9 @@ public actor SaveRecorder: SaveObserver {
             case .update(let key, let cells): rows.append(changed(index, key, cells, in: changes, on: session))
             case .insert(let values): rows.append(added(index, values, in: changes, on: session))
             case .delete(let key):
-                // Another client had deleted it.
-                if session.supportsTransactions, let before, before[index] == nil { continue }
+                // Another client had deleted it, unless a policy lets the
+                // account delete the row and not lock it.
+                if session.supportsTransactions, facts?.hidesRows != true, let before, before[index] == nil { continue }
                 rows.append(deleted(index, key, in: changes, on: session))
             }
         }
@@ -317,7 +318,7 @@ public actor SaveRecorder: SaveObserver {
             return row
         }
         row.cells = zip(earlier.columns, earlier.values).map { LastSave.Cell(column: $0, earlier: $1, saved: nil) }
-        guard let facts, let followers else {
+        guard let facts, let followers, !facts.hidesFollowers else {
             row.obstacle = .effectsUnknown
             return row
         }
