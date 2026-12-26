@@ -324,6 +324,15 @@ package struct ValueMask: Sendable {
 
         var rows = Rows(), begin = -1, depth = 0, balance = 0, lacking: Int?
         var isInRows = false, hasRows = false, isOther = false, isMixed = false, hasNext = false
+        /// Behind rows that are inserted `on` begins only two clauses, and
+        /// `from` none, unless what looked like rows was a function.
+        func isFollower(_ index: Int) -> Bool {
+            let word = tokens.word(index), next = tokens.word(index + 1)
+            guard hasInsert else { return Self.followers.contains(word) }
+            if word == "on" { return resembles(next, "conflict") || resembles(next, "duplicate") }
+            if word == "from" { return tokens.word(begin) == "value" }
+            return Self.followers.contains(word)
+        }
         for index in statement {
             let word = tokens.words[index], step = tokens.steps[index]
             balance += step
@@ -337,7 +346,7 @@ package struct ValueMask: Sendable {
                 // A comma between two rows can be missing, and a word there a value.
                 if step < 0, depth == 0 {
                     let isLast = index + 1 == statement.upperBound || tokens.isMark(")", index + 1)
-                    isInRows = !isLast && !Self.followers.contains(tokens.word(index + 1))
+                    isInRows = !isLast && !isFollower(index + 1)
                 }
                 let isBehindRow = tokens.isMark(",", index - 1) && tokens.isMark(")", index - 2)
                 let beginsRow = tokens.isMark("(", index + 1) && (isBehindRow || index - 1 == begin)

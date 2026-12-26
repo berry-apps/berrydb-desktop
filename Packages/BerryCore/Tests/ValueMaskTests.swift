@@ -33,7 +33,7 @@ struct ValueMaskTests {
         // Quotes of a text processor, one of them without its other half.
         ("SELECT id FROM people WHERE name = ‘Max Long’ AND city = 'x'", .postgres, "SELECT id FROM people WHERE name = ‘NAME_1 NAME_2’ AND city = 'VALUE_1'"),
         ("SELECT id FROM people WHERE name = “Order 5” AND id = 5", .mysql, "SELECT id FROM people WHERE name = “NAME_1 VALUE_1” AND id = VALUE_1"),
-        ("SELECT id FROM people WHERE name = „Max Long“ AND city = ‘email", .sqlite, "SELECT id FROM people WHERE name = „NAME_1 NAME_2“ AND city = ‘NAME_3"),
+        ("SELECT id FROM people WHERE name = «Max Long» AND city = ‘email", .sqlite, "SELECT id FROM people WHERE name = «NAME_1 NAME_2» AND city = ‘NAME_3"),
         // Another spelling can be another value.
         ("SELECT ann, \"Ann\", \"ann\", \"ANN\", ann FROM users", .sqlite,
          "SELECT NAME_1, \"NAME_2\", \"NAME_1\", \"NAME_3\", NAME_1 FROM users"),
@@ -66,6 +66,14 @@ struct ValueMaskTests {
         ("CREATE TABLE city PARTITION OF people FOR VALUES IN (Max)", .postgres, "CREATE TABLE city PARTITION OF people FOR VALUES NAME_1 (NAME_2)"),
         // A `;` that came too early, and the data of a dump.
         ("INSERT INTO people VALUES (1); (2, Max)", .postgres, "INSERT INTO people VALUES (VALUE_1); (VALUE_2, NAME_1)"),
+        // Only a clause ends the rows, also one that is misspelt.
+        ("INSERT INTO people VALUES (1) on Max, (Long)", .postgres, "INSERT INTO people VALUES (VALUE_1) NAME_1 NAME_2, (NAME_3)"),
+        ("INSERT INTO people VALUES (1) from Max, (Long)", .sqlite, "INSERT INTO people VALUES (VALUE_1) NAME_1 NAME_2, (NAME_3)"),
+        ("INSERT INTO people (id) VALUES (1) ON DUPLCIATE KEY UPDATE id = 2", .mysql,
+         "INSERT INTO people (id) VALUES (VALUE_1) ON NAME_1 KEY UPDATE id = VALUE_2"),
+        ("INSERT INTO people (id) VALUES (1) ON CONFILCT (id) DO NOTHING", .postgres,
+         "INSERT INTO people (id) VALUES (VALUE_1) ON NAME_1 (id) DO NOTHING"),
+        ("INSERT INTO people (id) SELECT value(id) FROM users", .sqlserver, "INSERT INTO people (id) SELECT value(NAME_1) FROM users"),
         ("INSERT INTO people (1, 'x'); 2, Max)", .mysql, "NAME_1 NAME_2 NAME_3 (VALUE_1, 'VALUE_2'); VALUE_3, NAME_4)"),
         ("INSERT INTO people (1, 'x'); Max, 2)", .sqlite, "NAME_1 NAME_2 NAME_3 (VALUE_1, 'VALUE_2'); NAME_4, VALUE_3)"),
         ("INSERT INTO people VALUES; Max, 5", .postgres, "INSERT INTO people VALUES; NAME_1, VALUE_1"),
