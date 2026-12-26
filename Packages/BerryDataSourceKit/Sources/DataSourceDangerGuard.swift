@@ -118,7 +118,7 @@ public enum DataSourceDangerGuard {
     /// `UPDATE` without `WHERE`.
     public static func isUnfiltered(_ change: DataSourceChangeSet) -> Bool {
         switch change {
-        case .deleteByFilter(_, let filter, _), .updateByFilter(_, let filter, _, _):
+        case .deleteByFilter(_, let filter, _), .updateByFilter(_, let filter, _, _, _):
             return isEmptyDocument(filter)
         case .insert, .update, .delete, .dropCollection, .createIndex, .dropIndex, .renameCollection:
             return false

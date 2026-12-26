@@ -164,7 +164,7 @@ struct CollectionTabStateTests {
     @Test func editingOneFieldSendsOnlyThatField() async throws {
         let result = try await save(try edited(replacing: "ann", with: "bob"))
         #expect(result.result == .saved)
-        guard case .updateByFilter("users", let filter, let update, multi: false)? = result.changes.first else {
+        guard case .updateByFilter("users", let filter, let update, multi: false, _)? = result.changes.first else {
             Issue.record("expected an update of one document")
             return
         }
@@ -174,7 +174,7 @@ struct CollectionTabStateTests {
 
     @Test func aDateIsEditedAsADate() async throws {
         let result = try await save(try edited(replacing: "2012-12-24T12:15:30.501Z", with: "2026-01-31T09:30:00Z"))
-        guard case .updateByFilter(_, _, let update, _)? = result.changes.first else {
+        guard case .updateByFilter(_, _, let update, _, _)? = result.changes.first else {
             Issue.record("expected an update")
             return
         }

@@ -11,7 +11,7 @@ struct MongoDocumentEditTests {
             of: ExtendedJSON.parse(opened), to: ExtendedJSON.parse(edited), in: "c", kind: .document
         )
         guard let edit else { return nil }
-        guard case .updateByFilter("c", let filter, let update, multi: false) = edit.command else {
+        guard case .updateByFilter("c", let filter, let update, multi: false, _) = edit.command else {
             Issue.record("expected an update of one document")
             return nil
         }
@@ -43,6 +43,22 @@ struct MongoDocumentEditTests {
             #"{"_id":1,"a":{"b":{"c":1,"d":2,"e":3}}}"#, #"{"_id":1,"a":{"b":{"c":1,"d":5}}}"#
         ))
         #expect(nested.update == #"{"$set":{"a.b.d":5},"$unset":{"a.b.e":""}}"#)
+    }
+
+    /// A collection that ignores case would still find "ann" where there is
+    /// "ANN" by now.
+    @Test func textsAreComparedExactly() throws {
+        func collation(_ opened: String, _ edited: String) throws -> BerryDocument? {
+            let edit = try DocumentEdit(of: ExtendedJSON.parse(opened), to: ExtendedJSON.parse(edited), in: "c", kind: .document)
+            guard case .updateByFilter(_, _, _, _, let collation)? = edit?.command else { return nil }
+            return collation
+        }
+        let simple = BerryDocument.object([("locale", .string("simple"))])
+        #expect(try collation(#"{"_id":1,"a":"x"}"#, #"{"_id":1,"a":"y"}"#) == simple)
+        #expect(try collation(#"{"_id":"1","a":1}"#, #"{"_id":"1","a":2}"#) == simple)
+        #expect(try collation(#"{"_id":1,"a":[{"b":"x"}]}"#, #"{"_id":1,"a":[]}"#) == simple)
+        #expect(try collation(#"{"_id":1,"a":"x","b":1}"#, #"{"_id":1,"b":1,"a":"x"}"#) == simple)
+        #expect(try collation(#"{"_id":1,"a":1,"b":"x"}"#, #"{"_id":1,"a":2,"b":"x"}"#) == nil)
     }
 
     /// The filter asks for the whole list, so its positions are the ones that

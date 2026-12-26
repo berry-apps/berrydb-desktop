@@ -207,6 +207,29 @@ struct MongoConnectionTests {
         #expect(result.affectedCount == 1)
     }
 
+    /// The collation belongs to the statement and not to the command
+    /// (https://www.mongodb.com/docs/manual/reference/command/update/).
+    @Test func theCollationOfAnUpdateIsSentWithItsStatement() async throws {
+        let simple = BerryDocument.object([("locale", .string("simple"))])
+        func answer(_ expected: BerryDocument?) -> @Sendable (BerryDocument) -> BerryDocument {
+            { request in
+                guard case .array(let updates)? = request["updates"], updates.count == 1 else {
+                    Issue.record("expected one update spec")
+                    return okReply([("n", .int(0))])
+                }
+                #expect(updates[0]["collation"] == expected)
+                return okReply([("n", .int(1))])
+            }
+        }
+        let connection = try await makeConnection(handlers: [answer(simple), answer(nil)])
+        for collation in [simple, nil] {
+            _ = try await connection.write(.updateByFilter(
+                collection: "users", filter: .object([("a", .string("x"))]), update: .object([("$set", .object([("a", .int(1))]))]),
+                multi: false, collation: collation
+            ))
+        }
+    }
+
  // MARK: write — delete (routing)
 
     @Test func deleteWithConcreteIDFiltersByIDAndDeletesOne() async throws {

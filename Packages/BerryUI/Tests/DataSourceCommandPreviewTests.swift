@@ -123,6 +123,15 @@ struct DataSourceCommandPreviewTests {
         #expect(preview.contains("$set"))
     }
 
+    @Test func theCollationOfAnUpdateIsShown() {
+        let change = DataSourceChangeSet.updateByFilter(
+            collection: "users", filter: .object([("a", .string("x"))]), update: .object([("$set", .object([("a", .int(1))]))]),
+            multi: false, collation: .object([("locale", .string("simple"))])
+        )
+        #expect(DataSourceCommandPreview.render(change, kind: .document)
+            == #"db.users.updateOne({"a":"x"}, {"$set":{"a":1}}, { collation: {"locale":"simple"} })"#)
+    }
+
     @Test func mongoUpdateByFilterWithMultiRendersUpdateMany() {
         let change = DataSourceChangeSet.updateByFilter(
             collection: "users",

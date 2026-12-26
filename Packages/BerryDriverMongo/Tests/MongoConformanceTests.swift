@@ -250,6 +250,29 @@ struct MongoConformanceTests {
         #expect(guestDocs.first?["promoted"] == nil)
     }
 
+    /// In a collection that ignores case, a text that somebody has changed
+    /// only in its case is another one.
+    @Test func anEditAsksForTheExactText() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8))"
+        defer { Task { await dropCollection(name) } }
+        let client = try MongoWireClient(config: makeConfig())
+        try await client.connect()
+        _ = try await client.runCommand(.object([
+            ("create", .string(name)), ("collation", .object([("locale", .string("en")), ("strength", .int(2))])),
+        ]), database: server.database ?? "admin")
+        await client.close()
+
+        let connection = try await makeConnection()
+        defer { Task { await connection.close() } }
+        func person(_ text: String) -> BerryDocument { .object([("_id", .string("a")), ("name", .string(text))]) }
+        _ = try await connection.write(.insert(collection: name, document: person("ANN")))
+        for (opened, count) in [("Ann", 0), ("ANN", 1)] {
+            let edit = try #require(try DocumentEdit(of: person(opened), to: person("Bob"), in: name, kind: .document))
+            #expect(try await connection.write(edit.command).affectedCount == count, "\(opened)")
+        }
+        #expect(try await findAll(connection, collection: name) == [person("Bob")])
+    }
+
     @Test func deleteByFilterRemovesOnlyMatchingDocuments() async throws {
         let name = "berry_conf_\(UUID().uuidString.prefix(8))"
         defer { Task { await dropCollection(name) } }

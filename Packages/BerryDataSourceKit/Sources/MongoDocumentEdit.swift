@@ -21,7 +21,7 @@ enum MongoDocumentEdit {
                 collection: collection,
                 filter: .object([id, ("$expr", equal("$$ROOT", opened))]),
                 update: .array([.object([("$replaceWith", literal(edited))])]),
-                multi: false
+                multi: false, collation: exact(for: opened)
             )
         }
 
@@ -46,7 +46,28 @@ enum MongoDocumentEdit {
         } else {
             update = .array(steps.map { stage($0.name, edited.field(named: $0.name)) })
         }
-        return .updateByFilter(collection: collection, filter: .object(filter), update: update, multi: false)
+        let compared = steps.compactMap { opened.field(named: $0.name) }
+        return .updateByFilter(
+            collection: collection, filter: .object(filter), update: update, multi: false,
+            collation: exact(for: .array([id.1] + compared))
+        )
+    }
+
+    /// Compares texts byte by byte. A collection can have a collation of its
+    /// own, and with one that ignores case "Ann" would still be found once
+    /// somebody has made it "ANN"
+    /// (https://www.mongodb.com/docs/manual/reference/collation/). Nil when
+    /// `values` hold no text, since a collation is about nothing else.
+    private static func exact(for values: BerryDocument) -> BerryDocument? {
+        func holdsText(_ value: BerryDocument) -> Bool {
+            switch value {
+            case .string: true
+            case .array(let items): items.contains { holdsText($0) }
+            case .object(let fields): fields.contains { holdsText($0.1) }
+            default: false
+            }
+        }
+        return holdsText(values) ? .object([("locale", .string("simple"))]) : nil
     }
 
     private static func modifiers(_ changes: [DocumentChange]) -> BerryDocument {

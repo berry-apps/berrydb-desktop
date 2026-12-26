@@ -43,8 +43,9 @@ public enum DataSourceCommandPreview {
             return "\(MongoShellText.collection(collection)).updateOne({ _id: \(ExtendedJSON.text(id)) }, { $set: \(ExtendedJSON.text(patch)) })"
         case .delete(let collection, let id):
             return "\(MongoShellText.collection(collection)).deleteOne({ _id: \(ExtendedJSON.text(id)) })"
-        case .updateByFilter(let collection, let filter, let update, let multi):
-            return "\(MongoShellText.collection(collection)).\(multi ? "updateMany" : "updateOne")(\(ExtendedJSON.text(filter)), \(ExtendedJSON.text(update)))"
+        case .updateByFilter(let collection, let filter, let update, let multi, let collation):
+            let options = collation.map { ", { collation: \(ExtendedJSON.text($0)) }" } ?? ""
+            return "\(MongoShellText.collection(collection)).\(multi ? "updateMany" : "updateOne")(\(ExtendedJSON.text(filter)), \(ExtendedJSON.text(update))\(options))"
         case .deleteByFilter(let collection, let filter, let multi):
             return "\(MongoShellText.collection(collection)).\(multi ? "deleteMany" : "deleteOne")(\(ExtendedJSON.text(filter)))"
         case .dropCollection(let collection):
@@ -69,7 +70,7 @@ public enum DataSourceCommandPreview {
             return qdrantUpdate(collection, id, patch)
         case .delete(let collection, let id):
             return "POST /collections/\(collection)/points/delete\n{ \"points\": [\(json(id))] }"
-        case .updateByFilter(let collection, let filter, let update, _):
+        case .updateByFilter(let collection, let filter, let update, _, _):
             return "PUT /collections/\(collection)/points (filter)\n\(json(filter))\n\(json(update))"
         case .deleteByFilter(let collection, let filter, _):
             return "POST /collections/\(collection)/points/delete\n{ \"filter\": \(json(filter)) }"
