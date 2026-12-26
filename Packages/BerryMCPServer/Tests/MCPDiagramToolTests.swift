@@ -157,7 +157,7 @@ struct MCPDiagramToolTests {
         #expect(answer["diagram"]?.stringValue?.contains("order_region, order_number refers to shop.orders (region, number)") == true)
     }
 
-    /// SQLite names no key.
+    /// The keys of SQLite are stored without names.
     @Test func aKeyWithoutANameIsPutTogetherWhereItCanBe() throws {
         var schema = Schema()
         try schema.table("orders", in: nil, ["region pk", "number pk"])

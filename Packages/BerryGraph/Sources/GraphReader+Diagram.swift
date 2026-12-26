@@ -9,7 +9,7 @@ extension GraphReader {
         /// A table whose columns were not read yet is in it as `.loading`.
         public let model: DiagramModel
         /// False when a foreign key over several columns can be in `model` as
-        /// several, because the database gave it no name and nothing else
+        /// several, because it is stored without a name and nothing else
         /// tells which columns belong together.
         public let hasWholeKeys: Bool
     }
@@ -75,7 +75,8 @@ extension GraphReader {
     /// Puts the stored rows, one for each pair of columns, together to keys.
     ///
     /// Rows of one table with one constraint name are one key. SQLite reports
-    /// no name. There the columns that a key refers to are the primary key of
+    /// no name, and neither do the drivers that read the keys table by table.
+    /// On SQLite the columns that a key refers to are the primary key of
     /// the parent or have a unique index over exactly them
     /// (https://www.sqlite.org/foreignkeys.html#fk_indexes), so rows whose
     /// column has neither for itself belong to one key, unless a column is

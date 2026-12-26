@@ -212,7 +212,7 @@ extension MCPMetadataService {
         }
         if !read.hasWholeKeys {
             notes.append(
-                "This database gives its foreign keys no names, so a key over several columns can be drawn as one relationship for each column."
+                "The stored schema has no names for these foreign keys, so a key over several columns can be drawn as one relationship for each column."
             )
         }
         for loss in losses {

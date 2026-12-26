@@ -177,7 +177,9 @@ struct ScreenQuestionTests {
         let assistant = try await Assistant()
         defer { assistant.server.stop() }
         assistant.workspace.toolScreens.graph = Self.graph(selecting: nil)
-        #expect(try assistant.question(.graphExplorer).prepared == [.schemaSubject, .tableGroups])
+        let whole = try assistant.question(.graphExplorer)
+        #expect(whole.prepared == [.schemaSubject, .tableGroups])
+        #expect(whole.facts.contains("Table app.orders") && whole.facts.contains("Table audit.users"))
         assistant.workspace.toolScreens.graph = Self.graph(selecting: Self.key("app", "users"))
         let question = try assistant.question(.graphExplorer)
         #expect(question.prepared == [.tableChange, .tableOrder, .tableRole])
