@@ -22,3 +22,6 @@
 /* A search answered by only a part of the server */
 "Results are missing: %lld of %lld shards did not answer." = "Kết quả bị thiếu: %1$lld trong %2$lld shard không trả lời.";
 "Results are missing: the search reached the server's time limit." = "Kết quả bị thiếu: lượt tìm kiếm đã hết thời gian mà server cho phép.";
+
+/* A filter */
+"“%@” runs code on the server, which this filter does not do. Compare fields with values instead." = "“%@” chạy mã trên máy chủ, điều mà bộ lọc này không làm. Hãy so sánh trường với giá trị.";

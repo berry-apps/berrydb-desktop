@@ -1,16 +1,18 @@
 import BerryDataSourceKit
 import SwiftUI
 
-/// One collection or point-collection tab: query parameters, result grid
+/// One collection or point-collection tab: filter and order, result grid
 /// and write actions. Every write goes through `onWrite`
 /// (`WorkspaceViewModel.applyDataSourceWrite`), which approves the changes
 /// it is given together, so nothing bypasses the protection gate. Mirrors
 /// `TableTabView`'s shape, simplified: writes are single-shot, not staged
-/// (see `CollectionTabState`).
+/// (see `CollectionTabState`). The filter only ever goes into a read.
 struct CollectionTabView: View {
     @Bindable var state: CollectionTabState
     let session: DataSourceSession?
     let onWrite: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
+    /// Opens a query tab with a text, which runs when the person runs it.
+    var onOpenQuery: ((String) -> Void)?
 
     @State private var viewerTarget: DocumentTarget?
     @State private var showInsertSheet = false
@@ -22,6 +24,7 @@ struct CollectionTabView: View {
     var body: some View {
         VStack(spacing: 0) {
             headerBar
+            CollectionFilterBar(state: state, openQuery: onOpenQuery)
             Divider()
             grid
             statusBar
@@ -57,7 +60,7 @@ struct CollectionTabView: View {
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
 
-            if state.buffer.state == .running {
+            if state.buffer.isReading {
                 ProgressView().controlSize(.small)
                 Button {
                     state.cancel()
@@ -91,9 +94,11 @@ struct CollectionTabView: View {
     private var grid: some View {
         if case .failed(let message) = state.buffer.state {
             QueryErrorView(message: message)
+        } else if state.buffer.state == .complete, state.buffer.itemCount == 0 {
+            nothingToShow
         } else {
             DocumentGridView(
-                buffer: state.buffer,
+                browsing: state,
                 onViewDocument: { document in
                     viewerTarget = DocumentTarget(
                         id: CollectionTabState.id(of: document, kind: state.kind), document: document, editable: canWrite
@@ -104,10 +109,23 @@ struct CollectionTabView: View {
         }
     }
 
+    @ViewBuilder
+    private var nothingToShow: some View {
+        if state.shown.filter == nil {
+            ContentUnavailableView(L("This collection is empty"), systemImage: "tray")
+        } else {
+            ContentUnavailableView {
+                Label(L("No records match"), systemImage: "line.3.horizontal.decrease.circle")
+            } description: {
+                Text(L("The collection has no record with these values."))
+            } actions: {
+                Button(L("Clear Filter")) { state.clearFilter() }
+            }
+        }
+    }
+
     private var statusBar: some View {
-        DataSourceStatusBar(
-            buffer: state.buffer, writeError: state.writeError, isBrowsing: true
-        )
+        DataSourceStatusBar(buffer: state.buffer, writeError: state.writeError, collection: state)
     }
 }
 

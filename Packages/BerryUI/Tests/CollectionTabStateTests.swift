@@ -193,22 +193,6 @@ struct CollectionTabStateTests {
         }
     }
 
-    // MARK: - parseOptionalFilter (Qdrant payload filter)
-
-    @Test func parseOptionalFilterReturnsNilForBlankText() {
-        #expect(CollectionTabState.parseOptionalFilter("") == nil)
-        #expect(CollectionTabState.parseOptionalFilter("   ") == nil)
-    }
-
-    @Test func parseOptionalFilterParsesValidJSONObject() {
-        #expect(CollectionTabState.parseOptionalFilter("{\"category\": \"docs\"}")
-            == .object([("category", .string("docs"))]))
-    }
-
-    @Test func parseOptionalFilterReturnsNilForInvalidJSON() {
-        #expect(CollectionTabState.parseOptionalFilter("not json") == nil)
-    }
-
     // MARK: - parseScoreThreshold (Qdrant score threshold)
 
     @Test func parseScoreThresholdParsesValidNumber() {
@@ -229,7 +213,7 @@ struct CollectionTabStateTests {
         state.vectorText = "[0.1, 0.2]"
         state.topK = 5
         state.scoreThresholdText = "0.8"
-        state.payloadFilterText = "{\"category\": \"docs\"}"
+        state.filterText = "{\"category\": \"docs\"}"
         state.run()
         await state.buffer.waitUntilFinished()
 
@@ -248,7 +232,7 @@ struct CollectionTabStateTests {
     @Test func runBuildsQdrantScrollWhenVectorTextIsEmpty() async {
         let connection = RecordingConnection()
         let state = CollectionTabState(ref: CollectionRef(name: "coll"), kind: .vector, connection: connection)
-        state.payloadFilterText = "{\"category\": \"docs\"}"
+        state.filterText = "{\"category\": \"docs\"}"
         state.run()
         await state.buffer.waitUntilFinished()
 

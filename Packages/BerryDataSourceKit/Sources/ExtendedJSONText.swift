@@ -171,6 +171,10 @@ struct ExtendedJSONWriter {
 struct JSONTextParser {
     private let bytes: [UInt8]
     private let takesShellForms: Bool
+    /// A filter is typed by hand into a small field, so it may be written the
+    /// shorter way the shell also takes: names without quotes, single quotes
+    /// and `/^a/i`.
+    private let isFilter: Bool
     private var index = 0
     private var line = 1
 
@@ -185,10 +189,14 @@ struct JSONTextParser {
         ("NumberInt", "$numberInt"), ("NumberLong", "$numberLong"), ("NumberDecimal", "$numberDecimal"),
     ]
 
-    init(_ text: String, takesShellForms: Bool = false) {
+    init(_ text: String, takesShellForms: Bool = false, isFilter: Bool = false) {
         bytes = Array(text.utf8)
         self.takesShellForms = takesShellForms
+        self.isFilter = isFilter
     }
+
+    /// How far the text was read, in the UTF-16 units a text view counts in.
+    var offset: Int { String(decoding: bytes[..<index], as: UTF8.self).utf16.count }
 
     mutating func parse() throws -> BerryDocument {
         let value = try value(depth: 0)
@@ -227,6 +235,8 @@ struct JSONTextParser {
         case UInt8(ascii: "{"): return try object(depth: depth)
         case UInt8(ascii: "["): return try array(depth: depth)
         case UInt8(ascii: "\""): return .string(try string())
+        case UInt8(ascii: "'") where isFilter: return .string(try string())
+        case UInt8(ascii: "/") where isFilter: return try regularExpression()
         case UInt8(ascii: "t"): return try word("true", .bool(true))
         case UInt8(ascii: "f"): return try word("false", .bool(false))
         case UInt8(ascii: "n"): return try word("null", .null)
@@ -239,14 +249,62 @@ struct JSONTextParser {
         var fields: [(String, BerryDocument)] = []
         if take("}") { return .object(fields) }
         repeat {
-            skipSpace()
-            guard next == UInt8(ascii: "\"") else { throw syntaxError }
-            let name = try string()
+            let name = try fieldName()
             guard take(":") else { throw syntaxError }
             fields.append((name, try value(depth: depth + 1)))
         } while take(",")
         guard take("}") else { throw syntaxError }
         return .object(fields)
+    }
+
+    private var isAtQuote: Bool { next == UInt8(ascii: "\"") || (isFilter && next == UInt8(ascii: "'")) }
+
+    private mutating func fieldName() throws -> String {
+        skipSpace()
+        if isAtQuote { return try string() }
+        let start = index
+        while isFilter, let byte = next, Self.isInName(byte, isFirst: index == start) { index += 1 }
+        guard index > start else { throw syntaxError }
+        return String(decoding: bytes[start..<index], as: UTF8.self)
+    }
+
+    private static func isInName(_ byte: UInt8, isFirst: Bool) -> Bool {
+        switch byte {
+        case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+             UInt8(ascii: "_"), UInt8(ascii: "$"), 0x80...0xFF: return true
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return !isFirst
+        default: return false
+        }
+    }
+
+    /// `/^a/i` as `{"$regularExpression": {"pattern": "^a", "options": "i"}}`.
+    /// A slash inside of `[…]` or behind a backslash belongs to the pattern.
+    private mutating func regularExpression() throws -> BerryDocument {
+        index += 1
+        var pattern: [UInt8] = []
+        var isInClass = false
+        while let byte = next, byte != UInt8(ascii: "\n") {
+            index += 1
+            switch byte {
+            case UInt8(ascii: "/") where !isInClass:
+                let start = index
+                while let flag = next, (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(flag) { index += 1 }
+                let options = String(decoding: bytes[start..<index], as: UTF8.self)
+                return .object([("$regularExpression", .object([
+                    ("pattern", .string(String(decoding: pattern, as: UTF8.self))), ("options", .string(options)),
+                ]))])
+            case UInt8(ascii: "\\"):
+                guard let escaped = next else { throw syntaxError }
+                index += 1
+                if escaped != UInt8(ascii: "/") { pattern.append(byte) }
+                pattern.append(escaped)
+            default:
+                if byte == UInt8(ascii: "[") { isInClass = true }
+                if byte == UInt8(ascii: "]") { isInClass = false }
+                pattern.append(byte)
+            }
+        }
+        throw syntaxError
     }
 
     private mutating func array(depth: Int) throws -> BerryDocument {
@@ -271,8 +329,13 @@ struct JSONTextParser {
         index += name.utf8.count
         guard take("(") else { throw syntaxError }
         skipSpace()
-        guard next == UInt8(ascii: "\"") else { throw syntaxError }
-        let text = try string()
+        let text: String
+        if isFilter, !isAtQuote, marker.hasPrefix("$number") {
+            text = try numberText().text
+        } else {
+            guard isAtQuote else { throw syntaxError }
+            text = try string()
+        }
         guard take(")") else { throw syntaxError }
         return .object([(marker, .string(text))])
     }
@@ -287,6 +350,13 @@ struct JSONTextParser {
     /// as the Extended JSON specification says; anything with a point or an
     /// exponent is a double.
     private mutating func number() throws -> BerryDocument {
+        let (text, isInteger) = try numberText()
+        if isInteger, let int = Int64(text) { return .int(int) }
+        guard let double = Double(text), double.isFinite else { throw syntaxError }
+        return .double(double)
+    }
+
+    private mutating func numberText() throws -> (text: String, isInteger: Bool) {
         let start = index
         if next == UInt8(ascii: "-") { index += 1 }
         let first = next
@@ -303,10 +373,7 @@ struct JSONTextParser {
             guard digits() != nil else { throw syntaxError }
             isInteger = false
         }
-        let text = String(decoding: bytes[start..<index], as: UTF8.self)
-        if isInteger, let int = Int64(text) { return .int(int) }
-        guard let double = Double(text), double.isFinite else { throw syntaxError }
-        return .double(double)
+        return (String(decoding: bytes[start..<index], as: UTF8.self), isInteger)
     }
 
     /// How many digits it passed; nil for none.
@@ -316,13 +383,15 @@ struct JSONTextParser {
         return index > start ? index - start : nil
     }
 
+    /// Ends at the same quote it starts with.
     private mutating func string() throws -> String {
+        let quote = bytes[index]
         index += 1
         var text: [UInt8] = []
         while let byte = next {
             index += 1
             switch byte {
-            case UInt8(ascii: "\""): return String(decoding: text, as: UTF8.self)
+            case quote: return String(decoding: text, as: UTF8.self)
             case UInt8(ascii: "\\"): try escape(into: &text)
             case 0..<0x20: throw syntaxError
             default: text.append(byte)
@@ -336,6 +405,7 @@ struct JSONTextParser {
         index += 1
         switch byte {
         case UInt8(ascii: "\""), UInt8(ascii: "\\"), UInt8(ascii: "/"): text.append(byte)
+        case UInt8(ascii: "'") where isFilter: text.append(byte)
         case UInt8(ascii: "b"): text.append(0x08)
         case UInt8(ascii: "f"): text.append(0x0C)
         case UInt8(ascii: "n"): text.append(0x0A)

@@ -1820,7 +1820,6 @@
 "The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file." = "Câu lệnh được gửi đi mà không kèm giới hạn dòng tự động, hoặc giá trị của các dòng này đã dùng hết bộ nhớ dành cho một kết quả. Các dòng sau không được hiển thị. Hãy lọc bớt dòng, đặt giới hạn trong câu lệnh, bỏ các cột lớn, hoặc xuất mọi dòng ra tệp.";
 "No limit added" = "Không thêm giới hạn";
 "More items left out" = "Còn mục chưa hiển thị";
-"Only the first items are shown. Search for others in a new query tab." = "Chỉ hiển thị các mục đầu tiên. Hãy tìm các mục khác trong một tab truy vấn mới.";
 "Not every item that matches is shown. Add \"size\" to the search to see more." = "Không phải mục khớp nào cũng được hiển thị. Hãy thêm \"size\" vào lệnh tìm kiếm để xem thêm.";
 "Not every item that matches is shown. Narrow the query to see the others." = "Không phải mục khớp nào cũng được hiển thị. Hãy thu hẹp truy vấn để xem các mục còn lại.";
 
@@ -2960,3 +2959,33 @@
 "%@, current value" = "%@, giá trị hiện tại";
 "The calendar cannot show this value. It can be edited as text." = "Lịch không hiển thị được giá trị này. Có thể sửa dưới dạng văn bản.";
 "Press Return to choose a value" = "Nhấn Return để chọn giá trị";
+
+/* Filter, order and pages of a collection */
+"MongoDB cannot sort by a field whose name holds a dot or starts with $." = "MongoDB không sắp xếp được theo trường có tên chứa dấu chấm hoặc bắt đầu bằng $.";
+"Elasticsearch documents are read in the order the server stores them. Sort in a query tab." = "Tài liệu Elasticsearch được đọc theo thứ tự lưu trên máy chủ. Hãy sắp xếp trong tab truy vấn.";
+"Qdrant points are read in the order of their ids." = "Các điểm Qdrant được đọc theo thứ tự id.";
+"This filter holds a value that cannot be written in a query tab." = "Điều kiện lọc này có giá trị không viết được trong tab truy vấn.";
+"No field" = "Không có trường";
+"Filter by This Value" = "Lọc theo giá trị này";
+"Filter by This Field Missing" = "Lọc các bản ghi thiếu trường này";
+"Filter by a Field" = "Lọc theo một trường";
+"All %lld loaded" = "Đã tải hết %lld";
+"%lld loaded, there are more" = "Đã tải %lld, vẫn còn nữa";
+"%lld of about %lld loaded" = "Đã tải %lld trong khoảng %lld";
+"This collection is empty" = "Collection này trống";
+"No records match" = "Không có bản ghi nào khớp";
+"The collection has no record with these values." = "Collection không có bản ghi nào với các giá trị này.";
+"Clear Filter" = "Xoá điều kiện lọc";
+"Open as Query" = "Mở thành truy vấn";
+"Press Return to show only the records that match" = "Nhấn Return để chỉ hiện các bản ghi khớp";
+"The text ends too early." = "Văn bản kết thúc quá sớm.";
+"Look at: %@" = "Xem lại từ: %@";
+"Sort" = "Sắp xếp";
+"Sort By" = "Sắp xếp theo";
+"Default Order" = "Thứ tự mặc định";
+"Direction" = "Chiều";
+"Ascending" = "Tăng dần";
+"Descending" = "Giảm dần";
+"Choose the order of the records" = "Chọn thứ tự của các bản ghi";
+"%@, ascending" = "%@, tăng dần";
+"%@, descending" = "%@, giảm dần";

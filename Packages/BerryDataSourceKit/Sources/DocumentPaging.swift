@@ -1,0 +1,51 @@
+import Foundation
+
+/// The field a collection is read in the order of.
+public struct DocumentSort: Equatable, Sendable {
+    public let field: String
+    public let ascending: Bool
+
+    public init(field: String, ascending: Bool) {
+        self.field = field
+        self.ascending = ascending
+    }
+}
+
+/// Some of the documents of a collection that match `filter`, in the order of
+/// `sort`. The `_id` decides between equal values and is the order without a
+/// `sort`, so that the pages of an unchanged collection hold each document
+/// once.
+public struct DocumentPageRequest: Sendable {
+    public let collection: String
+    public let filter: BerryDocument
+    public let sort: DocumentSort?
+    /// How many documents the pages before this one held.
+    public let skip: Int
+    public let size: Int
+    /// Goes to the server with the read, which can be found there by it.
+    public let tag: String
+
+    public init(
+        collection: String, filter: BerryDocument = .object([]), sort: DocumentSort? = nil, skip: Int = 0, size: Int,
+        tag: String = UUID().uuidString
+    ) {
+        self.collection = collection
+        self.filter = filter
+        self.sort = sort
+        self.skip = skip
+        self.size = size
+        self.tag = tag
+    }
+}
+
+/// A connection that reads a collection page by page, in an order that can be
+/// chosen. Found with `as? any DocumentPaging`. Elasticsearch and Qdrant hand
+/// out a token for the next page instead, see `DataSourceStats`.
+public protocol DocumentPaging: Actor {
+    /// The statistics at the end have a `nextPageToken` when there are more
+    /// documents.
+    nonisolated func page(_ request: DocumentPageRequest) -> AsyncThrowingStream<DataSourceEvent, Error>
+    /// How many documents the server believes the collection has. It does not
+    /// count them, so the number can be off. Nil when it takes long to tell.
+    func estimatedCount(of collection: String) async -> Int64?
+}

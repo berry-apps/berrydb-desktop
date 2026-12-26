@@ -241,7 +241,8 @@ struct ElasticsearchHTTPClient: Sendable {
         )
     }
 
-    private static let pitKeepAlive = "1m"
+    /// How long the next page may be asked for. A person reads one before that.
+    private static let pitKeepAlive = "5m"
 
     private func openPIT(index: String) async throws -> String {
         let req = try request(method: "POST", path: "\(index)/_pit", query: [URLQueryItem(name: "keep_alive", value: Self.pitKeepAlive)])

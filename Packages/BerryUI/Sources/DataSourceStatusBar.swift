@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDataSourceKit
 import SwiftUI
 
@@ -11,15 +12,14 @@ struct DataSourceStatusBar: View {
     /// False in a query tab that has not run anything: its buffer still waits
     /// for the first result.
     var isRunning = true
-    /// The tab shows a collection and has no field for a query.
-    var isBrowsing = false
+    /// The collection the buffer shows a part of, which says how to get the
+    /// rest.
+    var collection: CollectionTabState?
 
     /// Without a next page it was a search that names no size, for which the
     /// server chooses a small one.
-    static func wayToTheOthers(_ stats: DataSourceStats, isBrowsing: Bool, bundle: Bundle = berryModuleBundle) -> String {
-        if isBrowsing {
-            String(localized: "Only the first items are shown. Search for others in a new query tab.", bundle: bundle)
-        } else if stats.nextPageToken == nil {
+    static func wayToTheOthers(_ stats: DataSourceStats, bundle: Bundle = berryModuleBundle) -> String {
+        if stats.nextPageToken == nil {
             String(localized: "Not every item that matches is shown. Add \"size\" to the search to see more.", bundle: bundle)
         } else {
             String(localized: "Not every item that matches is shown. Narrow the query to see the others.", bundle: bundle)
@@ -36,11 +36,15 @@ struct DataSourceStatusBar: View {
                 ProgressView().controlSize(.small)
                 Text(L("Running…"))
             case .complete:
-                Text(L("\(buffer.itemCount) items"))
-                if let stats = buffer.stats, stats.isCutShort {
-                    Label(L("More items left out"), systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                        .help(Self.wayToTheOthers(stats, isBrowsing: isBrowsing))
+                if let collection {
+                    CollectionPagingStatus(state: collection)
+                } else {
+                    Text(L("\(buffer.itemCount) items"))
+                    if let stats = buffer.stats, stats.isCutShort {
+                        Label(L("More items left out"), systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                            .help(Self.wayToTheOthers(stats))
+                    }
                 }
                 if let stats = buffer.stats {
                     Text(BufferStatusBar.format(stats.duration)).foregroundStyle(.secondary)
@@ -65,5 +69,44 @@ struct DataSourceStatusBar: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .background(.bar)
+    }
+}
+
+/// How much of a collection is on screen, and the way to the rest of it.
+struct CollectionPagingStatus: View {
+    let state: CollectionTabState
+
+    static func text(loaded: Int, hasMore: Bool, total: Int64?, bundle: Bundle = berryModuleBundle) -> String {
+        guard hasMore else { return String(localized: "All \(loaded) loaded", bundle: bundle) }
+        // The number is what the server believes, so it can be too small.
+        guard let total, total > loaded else { return String(localized: "\(loaded) loaded, there are more", bundle: bundle) }
+        return String(localized: "\(loaded) of about \(Int(total)) loaded", bundle: bundle)
+    }
+
+    var body: some View {
+        Text(Self.text(loaded: state.buffer.itemCount, hasMore: state.hasMore, total: state.estimatedCount))
+        switch state.buffer.page {
+        case .none:
+            if state.hasMore {
+                Button(L("Load More")) { state.loadMore() }.buttonStyle(.link)
+            }
+        case .loading:
+            ProgressView().controlSize(.small)
+            Text(L("Loading…"))
+        case .stopped:
+            Text(L("Stopped"))
+            retryButton
+        case .failed(let failure, _):
+            Label(failure.message, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(StatusMark.failed.color)
+                .lineLimit(1)
+                .textSelection(.enabled)
+                .help(failure.message)
+            retryButton
+        }
+    }
+
+    private var retryButton: some View {
+        Button(L("Try Again")) { state.retryPage() }.buttonStyle(.link)
     }
 }

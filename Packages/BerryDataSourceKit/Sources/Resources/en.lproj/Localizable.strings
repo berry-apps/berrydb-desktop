@@ -22,3 +22,6 @@
 /* A search answered by only a part of the server */
 "Results are missing: %lld of %lld shards did not answer." = "Results are missing: %lld of %lld shards did not answer.";
 "Results are missing: the search reached the server's time limit." = "Results are missing: the search reached the server's time limit.";
+
+/* A filter */
+"“%@” runs code on the server, which this filter does not do. Compare fields with values instead." = "“%@” runs code on the server, which this filter does not do. Compare fields with values instead.";

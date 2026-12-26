@@ -3,14 +3,14 @@ import BerryDataSourceKit
 import Foundation
 import Observation
 
-/// State of one collection/point-collection tab
-/// the `DataSourceQuery` sibling of `TableTabState`. Unlike `TableTabState`,
-/// writes are NOT staged locally: insert/update/delete are single-shot,
-/// funneled through `WorkspaceViewModel.applyDataSourceWrite` (native-command
-/// preview + confirm), then the tab just reloads.
+/// State of one collection tab, the `DataSourceQuery` sibling of
+/// `TableTabState`: the filter and the order, the documents read so far and
+/// how to get the next ones. Unlike `TableTabState`, writes are not staged:
+/// each is reviewed and sent on its own, and then the documents on screen are
+/// read again.
 ///
-/// Qdrant-only (`.vector`) since Task 8 routed `.document` collections to
-/// `MongoShellTabState`/`MongoShellTabView` instead.
+/// A filter can hold the data of a customer, so none is recorded in the
+/// history or a log.
 @MainActor
 @Observable
 public final class CollectionTabState: @preconcurrency Identifiable {
@@ -25,9 +25,35 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     /// Qdrant: optional minimum similarity score for `.qdrantSearch` — blank
     /// text means "no threshold" (`nil`).
     public var scoreThresholdText: String = ""
-    /// Qdrant: optional JSON payload filter, applies to both `.qdrantSearch`
-    /// and `.qdrantScroll` — blank text means "no filter" (`nil`).
-    public var payloadFilterText: String = ""
+    /// The filter as it is being typed, in the format of the store.
+    public var filterText: String = "" {
+        didSet { if filterText != oldValue { filterProblem = nil } }
+    }
+    private(set) var filterProblem: FilterProblem?
+
+    struct FilterProblem: Equatable {
+        let message: String
+        /// The text from where it cannot be read; empty at its end.
+        var rest: String?
+    }
+
+    /// What a read is made with.
+    struct Criteria: Equatable {
+        var filter: BerryDocument?
+        var sort: DocumentSort?
+    }
+
+    /// What the documents on screen were read with, which is not what is
+    /// being typed. The next page and a read after a write go by it.
+    private(set) var shown = Criteria()
+    /// How many documents the whole collection has, as the server believes.
+    private var estimate: Int64?
+    var estimatedCount: Int64? { shown.filter == nil ? estimate : nil }
+    /// The fields of the documents on screen, as a filter names them.
+    private(set) var fieldNames: [String] = []
+
+    /// The documents MongoDB is asked for at once.
+    static let pageSize = 500
 
     /// Whether the document sheet holds text that was not saved.
     var isEditingDocument = false
@@ -40,104 +66,208 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     /// would insert the document again.
     private var newDocumentID = BerryDocument.newObjectID()
 
+    /// Ends on the server the read that was sent with a tag.
+    typealias StopRead = @Sendable (String) async -> Void
+
     private let connection: any DataSourceConnection
+    @ObservationIgnored private let stopRead: StopRead?
+    /// What the documents on screen were last asked for with.
+    @ObservationIgnored private var asked = Criteria()
+    /// The tag of the last page that was asked for.
+    @ObservationIgnored private var pageTag: String?
 
     public var id: String { ref.id }
 
-    public init(ref: CollectionRef, kind: DataSourceKind, connection: any DataSourceConnection) {
+    public convenience init(ref: CollectionRef, kind: DataSourceKind, connection: any DataSourceConnection) {
+        self.init(ref: ref, kind: kind, connection: connection, stopRead: nil)
+    }
+
+    init(ref: CollectionRef, kind: DataSourceKind, connection: any DataSourceConnection, stopRead: StopRead?) {
         self.ref = ref
         self.kind = kind
         self.connection = connection
+        self.stopRead = stopRead
     }
 
-    public func run() {
+    // MARK: - Reading
+
+    /// Reads the first documents that match the filter as it is typed now.
+    public func run() { read(sortedBy: shown.sort) }
+
+    func sort(by sort: DocumentSort?) { read(sortedBy: sort) }
+
+    func clearFilter() {
+        filterText = ""
+        run()
+    }
+
+    /// Adds a condition to the filter of the documents on screen: only those
+    /// whose field at `path` holds the same value of the same type, or, for
+    /// nil, those without the field.
+    func filter(by path: [String], _ value: BerryDocument?) {
+        guard let condition = DocumentFilter.matching(path, value, kind: kind) else { return }
+        filterText = ExtendedJSON.text(DocumentFilter.combining(shown.filter, condition, kind: kind))
+        run()
+    }
+
+    /// A filter that cannot be read is not sent, and the documents on screen
+    /// stay.
+    private func read(sortedBy sort: DocumentSort?) {
+        let filter: BerryDocument?
+        do {
+            filter = try DocumentFilter.parse(filterText, kind: kind)
+        } catch {
+            let offset = DocumentFilter.offset(of: error, in: filterText, kind: kind)
+            let rest = offset.map { String(decoding: filterText.utf16.dropFirst($0), as: UTF16.self) }
+            filterProblem = FilterProblem(message: error.localizedDescription, rest: rest)
+            return
+        }
+        filterProblem = nil
         writeError = nil
-        let query = currentQuery()
-        let startedAt = Date()
-        let clock = ContinuousClock()
-        let began = clock.now
-        buffer.consume(connection.query(query))
-        Task { [weak self] in
-            guard let self else { return }
-            await self.buffer.waitUntilFinished()
-            Self.recordHistory(query: query, startedAt: startedAt, duration: clock.now - began, buffer: self.buffer)
+        read(Criteria(filter: filter, sort: sort), count: Self.pageSize)
+    }
+
+    /// Reads what is on screen again, as much of it as fits in one answer.
+    private func readAgain() {
+        read(shown, count: max(Self.pageSize, buffer.itemCount))
+    }
+
+    /// The documents of an earlier read stay until the new ones are there, so
+    /// that a filter the server refuses loses nothing.
+    private func read(_ criteria: Criteria, count: Int) {
+        stopOnServer()
+        asked = criteria
+        let events = stream(criteria, after: nil, count: count)
+        guard buffer.stats != nil else {
+            shown = criteria
+            buffer.consume(events) { [weak self] in self?.readFinished() }
+            return
+        }
+        buffer.readPage(events, isNext: false) { [weak self] in self?.pageFinished(criteria) }
+    }
+
+    private func pageFinished(_ criteria: Criteria) {
+        if buffer.page == .none {
+            shown = criteria
+            readFinished()
+        } else if case .failed(let failure, _) = buffer.page, !failure.isConnectionLost, criteria.filter != shown.filter {
+            // Shown at the filter, which is what has to be changed.
+            filterProblem = FilterProblem(message: failure.message)
+            buffer.dismissPage()
         }
     }
 
+    private func readFinished() {
+        fieldNames = DocumentFieldNames.names(in: buffer.items, kind: kind)
+        estimate = nil
+        guard shown.filter == nil, hasMore, let paging = connection as? any DocumentPaging else { return }
+        let name = ref.name
+        Task { [weak self] in
+            let count = await paging.estimatedCount(of: name)
+            self?.estimate = count
+        }
+    }
+
+    var hasMore: Bool { buffer.stats?.nextPageToken != nil }
+
+    func loadMore() {
+        guard let token = buffer.stats?.nextPageToken, !buffer.isReading else { return }
+        buffer.readPage(stream(shown, after: token, count: Self.pageSize), isNext: true) { [weak self] in
+            guard let self, self.buffer.page == .none else { return }
+            self.fieldNames = DocumentFieldNames.names(in: self.buffer.items, kind: self.kind)
+        }
+    }
+
+    /// Asks again for the page that failed or was stopped.
+    func retryPage() {
+        switch buffer.page {
+        case .failed(_, isNext: true), .stopped(isNext: true): loadMore()
+        case .failed(_, isNext: false), .stopped(isNext: false): read(asked, count: Self.pageSize)
+        case .none, .loading: break
+        }
+    }
+
+    /// What was read stays. The answer that is still on its way is not waited
+    /// for, and the server is told to stop working on it.
     public func cancel() {
+        stopOnServer()
         buffer.cancel()
     }
 
-    private func currentQuery() -> DataSourceQuery {
-        let filter = Self.parseOptionalFilter(payloadFilterText)
+    private func stopOnServer() {
+        guard buffer.isReading, let pageTag, let stopRead else { return }
+        self.pageTag = nil
+        Task { await stopRead(pageTag) }
+    }
+
+    private func stream(
+        _ criteria: Criteria, after token: String?, count: Int
+    ) -> AsyncThrowingStream<DataSourceEvent, Error> {
         switch kind {
         case .document:
-            return .mongoFind(collection: ref.name, filter: filter ?? .object([]), projection: nil, limit: 50)
+            let filter = criteria.filter ?? .object([])
+            guard let paging = connection as? any DocumentPaging else {
+                return connection.query(.mongoFind(collection: ref.name, filter: filter, projection: nil, limit: count))
+            }
+            // Not the token: documents deleted here are gone from the server
+            // too, and those behind them have moved up.
+            let request = DocumentPageRequest(
+                collection: ref.name, filter: filter, sort: criteria.sort, skip: token == nil ? 0 : buffer.itemCount, size: count
+            )
+            pageTag = request.tag
+            return paging.page(request)
         case .vector:
             if let vector = Self.parseVector(vectorText), !vector.isEmpty {
-                return .qdrantSearch(
-                    collection: ref.name, vector: vector, filter: filter,
+                return connection.query(.qdrantSearch(
+                    collection: ref.name, vector: vector, filter: criteria.filter,
                     topK: topK, scoreThreshold: Self.parseScoreThreshold(scoreThresholdText)
-                )
+                ))
             }
-            return .qdrantScroll(collection: ref.name, filter: filter, pageToken: nil)
+            return connection.query(.qdrantScroll(collection: ref.name, filter: criteria.filter, pageToken: token))
         case .search:
-            // `payloadFilterText` doubles as the ES Query DSL filter — no
-            // vector concept for Elasticsearch in v1, so vectorText/topK/
-            // scoreThresholdText (Qdrant-only fields) stay unused here.
-            return .esScroll(index: ref.name, query: filter ?? .null, pageToken: nil)
+            return connection.query(.esScroll(index: ref.name, query: criteria.filter ?? .null, pageToken: token))
         }
     }
 
-    private static func recordHistory(
-        query: DataSourceQuery, startedAt: Date, duration: Duration, buffer: DataSourceResultBuffer
-    ) {
-        let status: ExecutedStatement.Status
-        var errorMessage: String?
-        switch buffer.state {
-        case .complete: status = .success
-        case .cancelled: status = .cancelled
-        case .failed(let message): status = .failed; errorMessage = message
-        case .running: return
-        }
-        QueryService.historySink?.record(ExecutedStatement(
-            profileID: nil, sql: Self.describe(query), startedAt: startedAt,
-            duration: duration, status: status, rowCount: buffer.itemCount, errorMessage: errorMessage
-        ))
+    // MARK: - Order
+
+    /// Why the documents cannot be put in the order of `field`; nil when they
+    /// can.
+    func sortProblem(_ field: String) -> String? {
+        if let fixedOrderReason { return fixedOrderReason }
+        return DocumentFilter.isPathName(field)
+            ? nil : L("MongoDB cannot sort by a field whose name holds a dot or starts with $.")
     }
 
- /// The canonical Qdrant query JSON so the history entry is
-    /// runnable — replaying it opens a Qdrant query tab with the exact query,
-    /// unlike the old readable-description form which could not re-run.
-    private static func describe(_ query: DataSourceQuery) -> String {
-        switch query {
-        case let .qdrantSearch(collection, vector, filter, topK, threshold):
-            return QdrantQueryScript.json(for: .search(
-                collection: collection, vector: vector, filter: filter, topK: topK, scoreThreshold: threshold
-            ))
-        case let .qdrantScroll(collection, filter, _):
-            return QdrantQueryScript.json(for: .scroll(collection: collection, filter: filter))
-        case let .esScroll(index, query, _):
-            return ElasticsearchQueryScript.json(for: .scroll(index: index, query: query))
-        default:
-            return "qdrant query"
+    /// The same for every field.
+    var fixedOrderReason: String? {
+        switch kind {
+        case .document: nil
+        case .search: L("Elasticsearch documents are read in the order the server stores them. Sort in a query tab.")
+        case .vector: L("Qdrant points are read in the order of their ids.")
         }
+    }
+
+    // MARK: - Query tab
+
+    /// The filter and the order of what is on screen as a query. Nil, with
+    /// the reason at the filter, when the query tab could not read it.
+    func asQuery() -> String? {
+        let text: String? = switch kind {
+        case .document:
+            MongoShellText.find(
+                collection: ref.name, filter: shown.filter ?? .object([]), sort: shown.sort, limit: Self.pageSize
+            )
+        case .vector: QdrantQueryScript.json(for: .scroll(collection: ref.name, filter: shown.filter))
+        case .search: ElasticsearchQueryScript.json(for: .scroll(index: ref.name, query: shown.filter ?? .null))
+        }
+        if text == nil {
+            filterProblem = FilterProblem(message: L("This filter holds a value that cannot be written in a query tab."))
+        }
+        return text
     }
 
     // MARK: - Text → query params
-
-    /// Like `parseFilter` (Mongo, removed with the rest of the Mongo-only
-    /// query path), but blank/invalid text is `nil` ("no filter")
-    /// rather than `.object([])` — the shape `.qdrantSearch`/`.qdrantScroll`'s
-    /// optional `filter` param needs.
-    static func parseOptionalFilter(_ text: String) -> BerryDocument? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let data = trimmed.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data)
-        else { return nil }
-        return BerryDocument(jsonObject: json)
-    }
 
     static func parseVector(_ text: String) -> [Float]? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -173,7 +303,8 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     func delete(_ documents: [BerryDocument], write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome) async {
         guard !documents.isEmpty else { return }
         let batch = await write(documents.map { .delete(collection: ref.name, id: Self.id(of: $0, kind: kind)) })
-        run()
+        writeError = nil
+        readAgain()
         if case .failed(let message) = batch.outcome { writeError = message }
     }
 
@@ -205,7 +336,7 @@ public final class CollectionTabState: @preconcurrency Identifiable {
                 ? L("An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it.")
                 : message
         case .succeeded:
-            run()
+            readAgain()
             guard kind == .document, opened != nil, batch.affected == 0 else { return nil }
             return L("This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change.")
         }

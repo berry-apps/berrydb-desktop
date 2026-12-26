@@ -1820,7 +1820,6 @@
 "The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file." = "The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file.";
 "No limit added" = "No limit added";
 "More items left out" = "More items left out";
-"Only the first items are shown. Search for others in a new query tab." = "Only the first items are shown. Search for others in a new query tab.";
 "Not every item that matches is shown. Add \"size\" to the search to see more." = "Not every item that matches is shown. Add \"size\" to the search to see more.";
 "Not every item that matches is shown. Narrow the query to see the others." = "Not every item that matches is shown. Narrow the query to see the others.";
 
@@ -2960,3 +2959,33 @@
 "%@, current value" = "%@, current value";
 "The calendar cannot show this value. It can be edited as text." = "The calendar cannot show this value. It can be edited as text.";
 "Press Return to choose a value" = "Press Return to choose a value";
+
+/* Filter, order and pages of a collection */
+"MongoDB cannot sort by a field whose name holds a dot or starts with $." = "MongoDB cannot sort by a field whose name holds a dot or starts with $.";
+"Elasticsearch documents are read in the order the server stores them. Sort in a query tab." = "Elasticsearch documents are read in the order the server stores them. Sort in a query tab.";
+"Qdrant points are read in the order of their ids." = "Qdrant points are read in the order of their ids.";
+"This filter holds a value that cannot be written in a query tab." = "This filter holds a value that cannot be written in a query tab.";
+"No field" = "No field";
+"Filter by This Value" = "Filter by This Value";
+"Filter by This Field Missing" = "Filter by This Field Missing";
+"Filter by a Field" = "Filter by a Field";
+"All %lld loaded" = "All %lld loaded";
+"%lld loaded, there are more" = "%lld loaded, there are more";
+"%lld of about %lld loaded" = "%lld of about %lld loaded";
+"This collection is empty" = "This collection is empty";
+"No records match" = "No records match";
+"The collection has no record with these values." = "The collection has no record with these values.";
+"Clear Filter" = "Clear Filter";
+"Open as Query" = "Open as Query";
+"Press Return to show only the records that match" = "Press Return to show only the records that match";
+"The text ends too early." = "The text ends too early.";
+"Look at: %@" = "Look at: %@";
+"Sort" = "Sort";
+"Sort By" = "Sort By";
+"Default Order" = "Default Order";
+"Direction" = "Direction";
+"Ascending" = "Ascending";
+"Descending" = "Descending";
+"Choose the order of the records" = "Choose the order of the records";
+"%@, ascending" = "%@, ascending";
+"%@, descending" = "%@, descending";

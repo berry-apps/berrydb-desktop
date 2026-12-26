@@ -2014,7 +2014,7 @@ public struct WorkspaceView: View {
                     .startsWrite()
                 }
             case .document, nil:
-                Button(L("Mongo Shell Query")) { viewModel.newMongoShellTab(text: "db.\(ref.name).find({})", title: ref.name) }
+                Button(L("Mongo Shell Query")) { viewModel.newMongoShellTab(text: "\(MongoShellText.collection(ref.name)).find({})", title: ref.name) }
                 Divider()
                 Button(L("Truncate Collection…"), role: .destructive) {
                     Task {
@@ -2702,7 +2702,8 @@ public struct WorkspaceView: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
+                onWrite: { changes in await viewModel.applyCollectionWrites(changes) },
+                onOpenQuery: { viewModel.newQueryTab(text: $0, title: state.ref.name) }
             )
             .id(ObjectIdentifier(state))
         case .mongoShell(let state):

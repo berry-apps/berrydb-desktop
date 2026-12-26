@@ -32,7 +32,7 @@ public actor MongoConnection: DataSourceConnection {
     /// `"test"` when the connection profile doesn't specify one (deliberately
     /// different from `MongoWireClient.authDatabase`'s `"admin"` default —
     /// same distinction the mongo shell/drivers make).
-    private nonisolated let database: String
+    nonisolated let database: String
     public nonisolated let accountScope: DataSourceAccountScope?
     private(set) var isClosed = false
 

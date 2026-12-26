@@ -30,6 +30,22 @@ public final class DataSourceResultBuffer {
         return QueryFailure(message: message, isConnectionLost: isConnectionLost)
     }
 
+    /// A read made while the documents of an earlier one stay on screen.
+    enum Page: Equatable {
+        case none
+        /// `isNext` adds to `items`; otherwise what is read takes their place.
+        case loading(isNext: Bool)
+        case stopped(isNext: Bool)
+        case failed(QueryFailure, isNext: Bool)
+    }
+
+    private(set) var page: Page = .none
+    /// Whether a read is under way, of either kind.
+    var isReading: Bool {
+        if case .loading = page { return true }
+        return state == .running
+    }
+
     /// How many reads were started. Within one read `items` only grows at its
     /// end.
     @ObservationIgnored private(set) var readCount = 0
@@ -40,13 +56,18 @@ public final class DataSourceResultBuffer {
 
     public var itemCount: Int { items.count }
 
-    public func consume(_ stream: AsyncThrowingStream<DataSourceEvent, Error>) {
+    /// `ended` runs once the read is complete or has failed, and not when it
+    /// was stopped or another one took its place.
+    public func consume(
+        _ stream: AsyncThrowingStream<DataSourceEvent, Error>, ended: (@MainActor @Sendable () -> Void)? = nil
+    ) {
         task?.cancel()
         readCount += 1
         columns = []
         items = []
         stats = nil
         state = .running
+        page = .none
 
         task = Task { [weak self] in
             do {
@@ -65,6 +86,7 @@ public final class DataSourceResultBuffer {
                 // this read has already set the state.
                 guard !Task.isCancelled else { return }
                 self?.state = .complete
+                ended?()
             } catch let error as DataSourceError where isCancellation(error) {
                 guard !Task.isCancelled else { return }
                 self?.state = .cancelled
@@ -72,9 +94,67 @@ public final class DataSourceResultBuffer {
                 guard !Task.isCancelled else { return }
                 self?.isConnectionLost = DataSourceError.isConnectionLost(error)
                 self?.state = .failed(error.localizedDescription)
+                ended?()
             }
         }
     }
+
+    /// Reads the documents after `items`, or `items` anew. What is there stays
+    /// until all of the page has arrived, and for good when it does not: a
+    /// page is taken whole or not at all, so it can be asked for again.
+    /// `ended` is as in `consume`.
+    func readPage(
+        _ stream: AsyncThrowingStream<DataSourceEvent, Error>, isNext: Bool, ended: @escaping @MainActor @Sendable () -> Void
+    ) {
+        task?.cancel()
+        page = .loading(isNext: isNext)
+        task = Task { [weak self] in
+            var documents: [BerryDocument] = []
+            var statistics: DataSourceStats?
+            do {
+                for try await event in stream {
+                    switch event {
+                    case .items(let batch): documents.append(contentsOf: batch)
+                    case .complete(let stats): statistics = stats
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                self?.take(documents, statistics, isNext: isNext)
+                ended()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.pageFailed(error, isNext: isNext)
+                ended()
+            }
+        }
+    }
+
+    private func take(_ documents: [BerryDocument], _ statistics: DataSourceStats?, isNext: Bool) {
+        if isNext {
+            let known = Set(columns)
+            columns += Self.unionKeys(documents).filter { !known.contains($0) }
+            items.append(contentsOf: documents)
+        } else {
+            readCount += 1
+            columns = Self.unionKeys(documents)
+            items = documents
+        }
+        stats = statistics
+        state = .complete
+        page = .none
+    }
+
+    private func pageFailed(_ error: any Error, isNext: Bool) {
+        if let error = error as? DataSourceError, isCancellation(error) {
+            page = .stopped(isNext: isNext)
+            return
+        }
+        let isLost = DataSourceError.isConnectionLost(error)
+        page = .failed(QueryFailure(message: error.localizedDescription, isConnectionLost: isLost), isNext: isNext)
+    }
+
+    /// Forgets a page that did not arrive.
+    func dismissPage() { page = .none }
 
     /// Shows in one row how the writes of a statement ended, as mongosh does.
     /// In one step, so that a Stop cannot make a finished write look
@@ -107,6 +187,7 @@ public final class DataSourceResultBuffer {
         // that is not known yet.
         guard let task else { return }
         task.cancel()
+        if case .loading(let isNext) = page { page = .stopped(isNext: isNext) }
         // As in `ResultBuffer`: with the statistics here, it has ended.
         if state == .running { state = stats == nil ? .cancelled : .complete }
     }

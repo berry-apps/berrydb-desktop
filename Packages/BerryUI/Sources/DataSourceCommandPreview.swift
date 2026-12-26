@@ -32,32 +32,32 @@ public enum DataSourceCommandPreview {
     /// An aggregation as the mongosh command it maps to, shown in the
     /// confirmation of a pipeline that writes.
     public static func renderAggregate(collection: String, pipeline: [BerryDocument]) -> String {
-        "db.\(collection).aggregate(\(ExtendedJSON.text(.array(pipeline))))"
+        "\(MongoShellText.collection(collection)).aggregate(\(ExtendedJSON.text(.array(pipeline))))"
     }
 
     private static func mongo(_ change: DataSourceChangeSet) -> String {
         switch change {
         case .insert(let collection, let document):
-            return "db.\(collection).insertOne(\(ExtendedJSON.text(document)))"
+            return "\(MongoShellText.collection(collection)).insertOne(\(ExtendedJSON.text(document)))"
         case .update(let collection, let id, let patch):
-            return "db.\(collection).updateOne({ _id: \(ExtendedJSON.text(id)) }, { $set: \(ExtendedJSON.text(patch)) })"
+            return "\(MongoShellText.collection(collection)).updateOne({ _id: \(ExtendedJSON.text(id)) }, { $set: \(ExtendedJSON.text(patch)) })"
         case .delete(let collection, let id):
-            return "db.\(collection).deleteOne({ _id: \(ExtendedJSON.text(id)) })"
+            return "\(MongoShellText.collection(collection)).deleteOne({ _id: \(ExtendedJSON.text(id)) })"
         case .updateByFilter(let collection, let filter, let update, let multi):
-            return "db.\(collection).\(multi ? "updateMany" : "updateOne")(\(ExtendedJSON.text(filter)), \(ExtendedJSON.text(update)))"
+            return "\(MongoShellText.collection(collection)).\(multi ? "updateMany" : "updateOne")(\(ExtendedJSON.text(filter)), \(ExtendedJSON.text(update)))"
         case .deleteByFilter(let collection, let filter, let multi):
-            return "db.\(collection).\(multi ? "deleteMany" : "deleteOne")(\(ExtendedJSON.text(filter)))"
+            return "\(MongoShellText.collection(collection)).\(multi ? "deleteMany" : "deleteOne")(\(ExtendedJSON.text(filter)))"
         case .dropCollection(let collection):
-            return "db.\(collection).drop()"
+            return "\(MongoShellText.collection(collection)).drop()"
         case .createIndex(let collection, let keys, let options):
             if let options {
-                return "db.\(collection).createIndex(\(ExtendedJSON.text(keys)), \(ExtendedJSON.text(options)))"
+                return "\(MongoShellText.collection(collection)).createIndex(\(ExtendedJSON.text(keys)), \(ExtendedJSON.text(options)))"
             }
-            return "db.\(collection).createIndex(\(ExtendedJSON.text(keys)))"
+            return "\(MongoShellText.collection(collection)).createIndex(\(ExtendedJSON.text(keys)))"
         case .dropIndex(let collection, let indexName):
-            return "db.\(collection).dropIndex(\"\(indexName)\")"
+            return "\(MongoShellText.collection(collection)).dropIndex(\"\(indexName)\")"
         case .renameCollection(let collection, let newName):
-            return "db.\(collection).renameCollection(\"\(newName)\")"
+            return "\(MongoShellText.collection(collection)).renameCollection(\"\(newName)\")"
         }
     }
 
