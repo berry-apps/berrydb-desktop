@@ -366,6 +366,9 @@ public final class ObjectTabState {
             markStopped(.overview, withStats: withStats)
             noteUnseen(.overview, access)
             return
+        case .stopped(let failure):
+            detail.fail(failure)
+            return markStopped(.overview, withStats: withStats)
         case .refused:
             return wait(.noConnection, in: .overview)
         }
@@ -377,6 +380,9 @@ public final class ObjectTabState {
             case .failure(let failure):
                 keys.fail(failure)
                 noteUnseen(.overview, access)
+            case .stopped(let failure):
+                keys.fail(failure)
+                return markStopped(.overview, withStats: withStats)
             case .refused: return wait(.noConnection, in: .overview)
             }
         }
@@ -397,6 +403,8 @@ public final class ObjectTabState {
             case .failure(let failure):
                 self.stats.fail(failure)
                 self.noteUnseen(.overview, access)
+            case .stopped(let failure):
+                self.stats.fail(failure)
             case .refused(.transactionIsOpen):
                 self.wait(.noConnection, in: .overview)
             case .refused(let refusal):
@@ -426,6 +434,8 @@ public final class ObjectTabState {
             guard !Task.isCancelled else { return }
             definition.fail(failure)
             noteUnseen(.definition, access)
+        case .stopped(let failure):
+            definition.fail(failure)
         case .refused:
             wait(.noConnection, in: .definition)
         }
@@ -472,6 +482,9 @@ public final class ObjectTabState {
     private enum Outcome<Value: Sendable>: Sendable {
         case success(Value)
         case failure(QueryFailure)
+        /// The person ended the wait for the connection. No other question
+        /// follows, since it would wait there as well.
+        case stopped(QueryFailure)
         /// Nothing was sent.
         case refused(ObjectReader.Refusal)
     }
@@ -481,6 +494,8 @@ public final class ObjectTabState {
     ) async -> Outcome<Value> {
         do {
             return .success(try await read())
+        } catch ObjectReader.Refusal.waitWasStopped {
+            return .stopped(QueryFailure(DriverError.cancelled))
         } catch let refusal as ObjectReader.Refusal {
             return .refused(refusal)
         } catch let error as CancellationError {

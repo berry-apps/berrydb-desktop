@@ -129,6 +129,29 @@ struct WorkspaceObjectTabTests {
         }
     }
 
+    /// On the only connection the tab waits behind a statement. The window
+    /// says so and can end the wait, which must not begin another one.
+    @Test(arguments: ObjectTabState.Section.allCases)
+    func aWaitForTheConnectionIsNamedAndCanBeStopped(_ section: ObjectTabState.Section) async throws {
+        try await withWorkspace { vm, fixture in
+            let gate = fixture.session.gate
+            let hold = try #require(try await gate.enter(.statement, alone: true))
+            defer { hold.leave() }
+            vm.showObject(try listed("orders", in: vm), at: section)
+            let state = try shown(vm)
+            let deadline = ContinuousClock.now + hangLimit
+            while gate.waiting == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+            #expect(gate.waiting != nil)
+
+            gate.stopWaiting()
+            while state.isReading, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+            #expect(!state.isReading)
+            #expect(gate.queuedCount == 0)
+            #expect(state.failure != nil)
+            #expect(!state.isGone)
+        }
+    }
+
     /// Nobody asked for it, so it ends by itself.
     @Test func aLongCountThatNobodyAskedForEnds() async throws {
         try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in

@@ -21,6 +21,9 @@ struct ObjectReader: Sendable {
         case countsOnlyWhenAsked
         /// Nobody asked for a count that takes this long.
         case countTookTooLong
+        /// It waited behind a statement of the person, who ended the wait in
+        /// the notice that the window shows meanwhile.
+        case waitWasStopped
     }
 
     var detail: @Sendable (TableRef, Access) async throws -> TableDetail
@@ -252,7 +255,11 @@ extension ObjectReader {
         ) async throws -> Value {
             if access == .apart, await isTransactionOpen() { throw Refusal.transactionIsOpen }
             let catalog = catalog
-            return try await catalog.keepingTransaction { try await body(catalog) }
+            do {
+                return try await catalog.keepingTransaction { try await body(catalog) }
+            } catch DriverError.cancelled {
+                throw Refusal.waitWasStopped
+            }
         }
     }
 }
