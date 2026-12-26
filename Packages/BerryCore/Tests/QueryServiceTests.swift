@@ -319,6 +319,23 @@ struct QueryServicePasswordTests {
         #expect(connection.statements.contains(create))
     }
 
+    @Test func aWriteWithoutAnAnswerIsNotCalledFailed() async throws {
+        let (lost, refused) = ("UPDATE t SET a = a + 1", "UPDATE t SET b = 1")
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .fails(lost, with: DriverError.writeOutcomeUnknown), .fails(refused),
+        ])
+        let session = session(on: connection)
+        let recorded = try await RecordedHistory.statements(of: session) {
+            for sql in [lost, refused] {
+                await #expect(throws: DriverError.self) {
+                    for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+                }
+            }
+        }
+        #expect(recorded.map(\.status) == [.unconfirmed, .failed])
+        #expect(recorded.first?.errorMessage == DriverError.writeOutcomeUnknown.localizedDescription)
+    }
+
     @Test func historyErrorMessageIsRedacted() async throws {
         let failing = "CREATE USER app IDENTIFIED 'hunter2'"
         var fields = ServerErrorFields()

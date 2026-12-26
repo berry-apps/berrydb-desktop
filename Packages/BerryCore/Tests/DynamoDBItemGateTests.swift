@@ -109,4 +109,23 @@ struct DynamoDBItemGateTests {
         }
         #expect(failed.map(\.status).last == .failed)
     }
+
+    @Test func theHistoryTellsAnOpenWriteFromAFailedOne() async throws {
+        let refusal = DriverError.queryFailed(message: "ValidationException: no", code: 400)
+        let cases: [(DriverError, ExecutedStatement.Status)] = [(.writeOutcomeUnknown, .unconfirmed), (refusal, .failed)]
+        let request = try delete()
+        for (error, status) in cases {
+            let session = makeSession(ScriptedItemConnection(
+                details: Self.details, answers: Array(repeating: .failure(error), count: 50)
+            ))
+            let recorded = try await RecordedHistory.statements(of: session, atLeast: 1) {
+                let authorization = await DynamoDBItemGate.authorize(
+                    [request], on: session, presenter: RecordingPrompter(.typeExpectedName)
+                )
+                _ = try? await DynamoDBItemGate.send(request, on: session, authorization: authorization)
+            }
+            #expect(recorded.last?.status == status)
+            #expect(recorded.last?.errorMessage == error.localizedDescription)
+        }
+    }
 }

@@ -50,18 +50,58 @@ struct DynamoDBItemRequestConnectionTests {
         ))
     }
 
-    @Test(arguments: [DynamoDBOperation.putItem, .updateItem, .deleteItem])
-    func aWriteWhoseConnectionIsLostIsNotSentAgain(operation: DynamoDBOperation) async throws {
-        let host = Self.newHost()
-        let writes = Box(0)
-        let connection = try await makeConnection(host: host) { request, _ in
-            guard Self.target(request).hasSuffix("Item") else { return Self.ok(request, ["TableNames": []]) }
-            writes.mutate { $0 += 1 }
-            throw URLError(.networkConnectionLost)
+    /// What ends a request: an answer with this status, or no answer.
+    enum Ending: Sendable {
+        case status(Int)
+        case lost(URLError.Code)
+    }
+
+    /// How `operation` failed, and how often it was sent.
+    private func failure(
+        of operation: DynamoDBOperation, ending: Ending
+    ) async throws -> (error: DriverError?, sent: Int) {
+        let sent = Box(0)
+        let target = "DynamoDB_20120810.\(operation.rawValue)"
+        let connection = try await makeConnection(host: Self.newHost()) { request, _ in
+            guard Self.target(request) == target else { return Self.ok(request, ["TableNames": []]) }
+            sent.mutate { $0 += 1 }
+            switch ending {
+            case .lost(let code):
+                throw URLError(code)
+            case .status(let status):
+                return (dynamoStubResponse(request.url!, status: status), dynamoStubJSON(["Message": "no"]))
+            }
         }
         let request = try DynamoDBItemRequest(operation, body: ["TableName": "orders", "Key": ["id": ["S": "a"]]])
-        await #expect(throws: DriverError.self) { try await connection.send(request) }
-        #expect(writes.wrappedValue == 1)
+        do {
+            _ = try await connection.send(request)
+            return (nil, sent.wrappedValue)
+        } catch {
+            return (error as? DriverError, sent.wrappedValue)
+        }
+    }
+
+    @Test(arguments: [DynamoDBOperation.putItem, .updateItem, .deleteItem])
+    func aWriteThatMayHaveBeenCarriedOutSaysSoAndIsNotSentAgain(operation: DynamoDBOperation) async throws {
+        for ending in [Ending.status(500), .status(503), .lost(.networkConnectionLost), .lost(.timedOut)] {
+            let (error, sent) = try await failure(of: operation, ending: ending)
+            #expect(error?.isWriteOutcomeUnknown == true, "\(ending): \(String(describing: error))")
+            #expect(sent == 1, "\(ending)")
+        }
+    }
+
+    @Test func aRefusedOrUnsentWriteAndAReadHaveFailed() async throws {
+        let refused = try await failure(of: .updateItem, ending: .status(400))
+        let unsent = try await failure(of: .updateItem, ending: .lost(.cannotConnectToHost))
+        let read = try await failure(of: .scan, ending: .status(500))
+        for error in [refused.error, unsent.error, read.error] {
+            #expect(error?.isWriteOutcomeUnknown == false, "\(String(describing: error))")
+        }
+        guard case .queryFailed(_, let code, _)? = read.error else {
+            Issue.record("\(String(describing: read.error))")
+            return
+        }
+        #expect(code == 500)
     }
 
     @Test func theErrorOfTheServerIsKept() async throws {

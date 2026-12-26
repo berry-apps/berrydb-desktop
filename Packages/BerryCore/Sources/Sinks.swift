@@ -12,9 +12,14 @@ public struct ExecutedStatement: Sendable {
         case cancelled
         /// Stopped or refused before it was sent, or undone by the server.
         case notCarriedOut = "not_sent"
-        /// Stopped after it was sent, and nothing says how it ended. It can
-        /// have changed something.
+        /// Stopped after it was sent, or its answer was lost, and nothing says
+        /// how it ended. It can have changed something.
         case unconfirmed
+
+        /// How a statement ended that `error` ended, and no stop.
+        init(endedBy error: any Error) {
+            self = (error as? DriverError)?.isWriteOutcomeUnknown == true ? .unconfirmed : .failed
+        }
     }
 
     /// What became of the transaction a statement ran in. A statement that

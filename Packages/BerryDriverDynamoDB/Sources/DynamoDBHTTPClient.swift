@@ -107,6 +107,11 @@ struct DynamoDBHTTPClient: Sendable {
         if HTTPDriverSession.isRedirect(http) {
             throw DriverError.connectionFailed("Refused HTTP \(http.statusCode) redirect from DynamoDB")
         }
+        // After status 500 a write "may have succeeded or failed"
+        // (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html#Programming.Errors.MessagesAndCodes.http5xx).
+        // Of 503 the page only says that the service is unavailable, which
+        // does not rule out that the write was carried out.
+        if http.statusCode >= 500, effect == .writes { throw DriverError.writeOutcomeUnknown }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard (200..<300).contains(http.statusCode) else {
             throw mapError(status: http.statusCode, json: json)

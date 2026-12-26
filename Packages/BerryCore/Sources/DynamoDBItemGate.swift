@@ -60,7 +60,7 @@ public enum DynamoDBItemGate {
             record(.success, rowCount: request.operation.writes ? nil : response.count ?? response.items.count)
             return response
         } catch {
-            if error.isCancellation { record(.cancelled) } else { record(.failed, error: error) }
+            if error.isCancellation { record(.cancelled) } else { record(.init(endedBy: error), error: error) }
             throw error
         }
     }

@@ -434,18 +434,30 @@ extension DynamoDBConnectionTests {
         #expect(Self.targets(calls) == ["ExecuteStatement"])
     }
 
-    /// The write may have been carried out, so nothing says that the
-    /// statement was wrong.
+    /// Nothing says that the statement was wrong.
     @Test func anErrorOfTheServiceIsNoneOfTheStatement() async throws {
         let (connection, _) = try await makeRecordingConnection { _, _ in
             (500, ["__type": "com.amazonaws.dynamodb.v20120810#InternalServerError", "Message": "Internal error"])
         }
         do {
-            _ = try await drain(connection.execute("DELETE FROM \"Music\" WHERE \"Artist\" = 'a'"))
+            _ = try await drain(connection.execute(Self.gridSelect))
             Issue.record("expected InternalServerError")
         } catch DriverError.queryFailed(let message, let status, let fields) {
             #expect(message == "InternalServerError: Internal error" && status == 500 && fields == nil)
         }
+    }
+
+    /// The write may have been carried out, so it is not called failed.
+    @Test(arguments: [500, 503])
+    func anErrorOfTheServiceLeavesAWriteOpen(status: Int) async throws {
+        let (connection, calls) = try await makeRecordingConnection { _, _ in (status, ["Message": "Internal error"]) }
+        do {
+            _ = try await drain(connection.execute("DELETE FROM \"Music\" WHERE \"Artist\" = 'a'"))
+            Issue.record("the write succeeded")
+        } catch {
+            #expect((error as? DriverError)?.isWriteOutcomeUnknown == true, "\(error)")
+        }
+        #expect(Self.targets(calls) == ["ExecuteStatement"])
     }
 
     @Test func denialAfterRowsWereDeliveredSurfacesWithoutScanFallback() async throws {

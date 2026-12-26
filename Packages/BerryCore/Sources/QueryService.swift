@@ -596,7 +596,7 @@ public enum QueryService {
                     if case .cancelled = error {
                         report(run.cancellation())
                     } else {
-                        report(.failed, error: error.localizedDescription)
+                        report(.init(endedBy: error), error: error.localizedDescription)
                     }
                     if tracksSessionState, case .commitRolledBack = error {
                         // The answer itself says what became of the
