@@ -83,6 +83,8 @@ struct ValueMaskTests {
         ("5\tMax\temail", .postgres, "VALUE_1\tNAME_1\tNAME_2"),
         ("(SELECT id FROM people) UNION (SELECT id FROM users)", .postgres, nil), ("COPY people FROM stdin", .postgres, nil),
         ("COPY people FROM stdin;\n1\tMax", .postgres, "COPY people FROM stdin;\nVALUE_1\tNAME_1"),
+        ("COPY people FROM stdin\nLong\tMax", .postgres, "COPY people FROM stdin\nNAME_1\tNAME_2"),
+        ("COPY people FROM STDIN WITH (FORMAT csv, HEADER)\n1,Max", .postgres, "COPY people FROM STDIN WITH (FORMAT csv, HEADER)\nVALUE_1,NAME_1"),
         ("SELECT x.id FROM (VALUES (1, Max)) x WHERE id > 1", .postgres, "SELECT NAME_1.id FROM (VALUES (VALUE_1, NAME_2)) NAME_1 WHERE id > VALUE_1"),
         ("SELECT u.id FROM users u ORDER BY Ann", .postgres, "SELECT NAME_1.id FROM users NAME_1 ORDER BY NAME_2"),
         ("SELECT id, ann.lee@corp.net FROM users", .postgres, "SELECT id, NAME_1.NAME_2@NAME_3.NAME_4 FROM users"),
