@@ -3355,7 +3355,7 @@ public final class WorkspaceViewModel {
                 edits?.clearTicks()
             }
             if let restoring = partial?.restoring, !restoring.isEmpty {
-                openBehind(restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle())
+                openRestoring(restoring, of: session)
             }
             if isPlanned, let changed = error as? TableChangedError {
                 return L("The table “\(changed.table.name)” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different.")
@@ -4578,6 +4578,17 @@ public final class WorkspaceViewModel {
             groups[place].tabIDs.append(WorkspaceTab.editor(document).id)
         }
         persistEditor(document)
+    }
+
+    /// A tab with the statements that bring back what a failed run on
+    /// `session` removed. The connection can be closed by then, and the tab
+    /// stands among those of another one, so its title says where they belong.
+    func openRestoring(_ statements: [String], of session: Session) {
+        let title = restoringTabTitle()
+        openBehind(
+            statements.map { $0 + ";" }.joined(separator: "\n"),
+            title: self.session?.id == session.id ? title : "\(title) (\(session.displayName))"
+        )
     }
 
     /// Maximum file size (1 MB) before warning user about sluggish interactive editing.

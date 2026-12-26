@@ -767,6 +767,19 @@ struct PlanAfterFailureTests {
         vm.disconnect()
     }
 
+    /// The statements that bring a key back belong to the connection of the
+    /// run, and another one can be open when it ends.
+    @Test func whatBringsAKeyBackSaysWhereItBelongs() async throws {
+        let (server, other) = (Server([[Server.table("t")]]), Server([[Server.table("t")]]))
+        let (vm, workspace) = (try await server.workspace(), try await other.workspace())
+        let (own, former) = (try #require(vm.session), try #require(workspace.session))
+        vm.openRestoring(["ALTER TABLE t ADD CONSTRAINT k"], of: own)
+        vm.openRestoring(["ALTER TABLE t ADD CONSTRAINT k"], of: former)
+        #expect(vm.tabs.map(\.title) == ["Restore foreign key", "Restore foreign key (\(former.displayName))"])
+        vm.disconnect()
+        workspace.disconnect()
+    }
+
     // MARK: Read again
 
     /// Nothing is left to do for the table, and its designer goes on with the
