@@ -77,11 +77,12 @@ public struct ListedStatementPlan: Sendable, Equatable {
     /// Whether the values are still in it, since the document is not built as
     /// BerryDB knows it.
     public let mayHoldValues: Bool
+}
 
+extension ListedStatementPlan {
     init(_ sent: RawPlan) {
         let masked = PlanValueMask.mask(sent)
-        raw = masked ?? sent
-        mayHoldValues = masked == nil
+        self.init(raw: masked ?? sent, mayHoldValues: masked == nil)
     }
 }
 
