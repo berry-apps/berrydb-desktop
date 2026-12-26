@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverSQLite
 import Foundation
 import Testing
 
@@ -107,5 +108,28 @@ struct StatementParametersTests {
         #expect(bound.masked("Key (x)=(secret) is taken, 'secret', secretary, 14, 4.")
             == "Key (x)=(••••••) is taken, '••••••', secretary, 14, ••••••.")
         #expect(bound.masked("Duplicate entry '\(long.prefix(30))' for key") == "Duplicate entry '••••••' for key")
+    }
+
+    /// SQLite quotes the value in this error.
+    @Test func theHistoryGetsNeitherTheValueNorAMessageWithIt() async throws {
+        let session = Session(
+            id: UUID(), profileID: UUID(), isProduction: false, config: .sqlite(path: ":memory:", name: "history"),
+            connection: try await SQLiteDriver().connect(.sqlite(path: ":memory:")), capabilities: Capabilities(),
+            dialect: SQLiteDialect(), driverDisplayName: "SQLite", tunnel: nil, recordHistory: true
+        )
+        let sql = "SELECT json_extract('{}', :path)"
+        var shown = ""
+        let recorded = try await RecordedHistory.statements(of: session, atLeast: 1) {
+            do {
+                for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, parameters: [text(":path", "private")]) {}
+            } catch {
+                shown = error.localizedDescription
+            }
+        }
+        #expect(shown.contains("private"))
+        #expect(recorded.map(\.sql) == [sql])
+        let stored = try #require(recorded.first?.errorMessage)
+        #expect(!stored.contains("private") && stored.contains(SQLSecretRedactor.mask))
+        await session.connection.close()
     }
 }

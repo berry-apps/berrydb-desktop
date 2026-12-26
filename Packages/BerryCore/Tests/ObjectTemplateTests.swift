@@ -25,6 +25,10 @@ struct ObjectTemplateTests {
         let statements = try StatementSplitter.split(sql, driver: driver).map(\.sql)
         #expect(statements.count == (driver == .postgres && kind == .trigger ? 2 : 1))
         #expect(statements.allSatisfy { !$0.contains("DELIMITER") })
+        for statement in statements {
+            let limited = QueryService.limited(statement, dialect: SQLiteDialect(), driver: driver, limit: 1_000)
+            #expect(limited.sql == statement && limited.addedLimit == nil)
+        }
         let object = try #require(statements.last.flatMap { CreatedObject($0, driver: driver) })
         #expect(object.name.hasPrefix(kind.rawValue.uppercased()) && object.name.hasSuffix("new_\(kind.rawValue)"))
     }
