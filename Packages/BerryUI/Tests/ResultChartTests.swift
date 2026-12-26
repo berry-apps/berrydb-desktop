@@ -435,6 +435,48 @@ struct ResultChartTests {
         #expect(names.places.count < 5)
     }
 
+    /// `100…1999` would name another range than `1000-1999`.
+    @Test(arguments: [
+        "#000-#999", "#,000-#,999", "#000 - #999", "v#.10.12-rc", "Quarter 2026-0#", "Store number 1234#", "from -#500",
+        "# 000 000 VND", "#0k-#5k each",
+    ])
+    func aNumberInANameIsNotCut(form: String) throws {
+        let names: [String] = (1 ... 9).map { form.replacingOccurrences(of: "#", with: "\($0)") }
+        let made = try bars(names)
+        #expect(made.scale == .category)
+        let shown = ResultChartText.axisNames(of: made, kind: .bar, letters: 73)
+        #expect(shown.length == names[0].count)
+        #expect(shown.places.count < 9)
+        #expect(ResultChartText.short(names[0], to: shown.length) == names[0])
+    }
+
+    /// Whole or not at all, where a name has to be shortened.
+    @Test(arguments: [
+        ("Store number 12340", 8, "Sto…"), ("1000-1999", 8, "…"), ("Paid in 2026-01-31", 9, "Pai…"),
+        ("from 1,000 to -500", 8, "fro…-500"), ("a loss of -500", 8, "a l…-500"), ("a loss of -500", 6, "a …"),
+        ("release 1 of v1.10", 10, "rele…v1.10"), ("release of v1.10", 6, "re…"), ("costs -$1500 now", 12, "costs… now"),
+        ("2024 and then 2025", 10, "… 2025"), ("SKU-A-0001", 7, "SK…0001"), ("growth of 15%", 6, "gr…15%"),
+    ])
+    func aShortenedNameHoldsNoPartOfANumber(name: String, length: Int, expected: String) {
+        #expect(ResultChartText.short(name, to: length) == expected)
+    }
+
+    /// 35 letters, of which 24 cannot show both moments.
+    @Test func aRangeOfMomentsStaysWhole() throws {
+        let hours = try bars((1 ... 8).map { "2026-01-01 0\($0):00 - 2026-01-01 0\($0 + 1):00" })
+        #expect(hours.scale == .category)
+        let names = ResultChartText.axisNames(of: hours, kind: .bar, letters: 70)
+        #expect(names.length == 35)
+        #expect(!names.places.isEmpty)
+
+        // A list of numbers that no axis holds is left out, not cut.
+        let numbers = Array(repeating: "7", count: 60).joined(separator: ",")
+        let lists = try bars((1 ... 9).map { "List \($0): \(numbers)" })
+        let shown = ResultChartText.axisNames(of: lists, kind: .bar, letters: 70)
+        #expect(shown.length == 48)
+        #expect(ResultChartText.short(lists.categories[0], to: shown.length) == "List 1: …")
+    }
+
     @Test func daysAndClassesKeepTheirMiddle() throws {
         let days = try bars((1 ... 12).map { String(format: "2024-%02d-01", $0) })
         #expect(days.scale == .date)
