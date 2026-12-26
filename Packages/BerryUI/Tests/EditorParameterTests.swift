@@ -191,6 +191,76 @@ struct EditorParameterTests {
         }
     }
 
+    private func shown(_ inputs: [String: ParameterInput]) -> [String: String] {
+        inputs.compactMapValues(\.text)
+    }
+
+    /// What is typed for `b = ?` stays with it while others come and go, and
+    /// one that never had a value is empty, so nothing runs.
+    @Test func aBareValueStaysWithTheCodeBeforeIt() throws {
+        let parameters = EditorParameters()
+        func show(_ text: String) { parameters.show(EditorParameters.places(in: text, driver: .sqlite)) }
+        show("UPDATE t SET a = ?, b = ? WHERE id = ?")
+        parameters.inputs = ["?1": ParameterInput(text: "1"), "?2": ParameterInput(text: "2"), "?3": ParameterInput(text: "3")]
+        #expect(parameters.subjects == ["?1": "a =", "?2": "b =", "?3": "id ="])
+        show("UPDATE t SET b = ? WHERE id = ?")
+        #expect(shown(parameters.inputs) == ["?1": "2", "?2": "3"])
+        parameters.inputs["?1"] = ParameterInput(text: "20")
+
+        let text = "UPDATE t SET b = ?, c = ? WHERE id = ?"
+        show(text)
+        #expect(shown(parameters.inputs) == ["?1": "20", "?3": "3"])
+        let statements = try StatementSplitter.split(text, driver: .sqlite)
+        #expect(throws: ValuesMissing.self) { try parameters.values(for: statements, in: text, driver: .sqlite) }
+        #expect(parameters.problems == ["?2": .missing])
+
+        // Undone up to the first text, `a` has its value again and `b` the
+        // latest one.
+        show("UPDATE t SET a = ?, b = ? WHERE id = ?")
+        #expect(shown(parameters.inputs) == ["?1": "1", "?2": "20", "?3": "3"])
+        // Two places that change sides take their values along.
+        show("UPDATE t SET b = ?, a = ? WHERE id = ?")
+        #expect(shown(parameters.inputs) == ["?1": "20", "?2": "1", "?3": "3"])
+    }
+
+    /// In a list, or behind the same code, nothing tells one place from
+    /// another once the text before them is edited.
+    @Test func aBareValueOfAnUncertainPlaceIsDropped() {
+        let edits: [(before: String, after: String)] = [
+            ("INSERT INTO t (a, b) VALUES (?, ?)", "INSERT INTO t (b, a) VALUES (?, ?)"),
+            ("SELECT * FROM t WHERE a IN (?, ?)", "SELECT * FROM t WHERE b IN (?, ?)"),
+            ("SELECT * FROM t WHERE id = ? OR id = ?", "SELECT * FROM u WHERE id = ? OR id = ?"),
+            ("SELECT * FROM t WHERE id = ? OR id = ?", "SELECT * FROM t WHERE id = ?"),
+            ("SELECT * FROM t WHERE a + b = ? OR ? = c", "SELECT * FROM t WHERE c + b = ? OR ? = c"),
+        ]
+        for (before, after) in edits {
+            let parameters = EditorParameters()
+            parameters.show(EditorParameters.places(in: before, driver: .sqlite))
+            let filled = ["?1": ParameterInput(text: "x"), "?2": ParameterInput(text: "y")]
+            parameters.inputs = filled
+            parameters.show(EditorParameters.places(in: after, driver: .sqlite))
+            #expect(parameters.inputs.isEmpty, "\(after)")
+            parameters.show(EditorParameters.places(in: before, driver: .sqlite))
+            #expect(parameters.inputs == filled, "\(before)")
+        }
+    }
+
+    @Test func formatKeepsTheBareValues() throws {
+        let text = "select a from t where a in (?,?) and t.b>=? limit ?"
+        guard case .formatted(let formatted, _) = SQLFormatter.format(text, driver: .sqlite) else {
+            Issue.record("The text was not formatted")
+            return
+        }
+        #expect(formatted != text)
+        let parameters = EditorParameters()
+        parameters.show(EditorParameters.places(in: text, driver: .sqlite))
+        let filled = ["?1": ParameterInput(text: "1"), "?2": ParameterInput(text: "2"), "?3": ParameterInput(text: "3"), "?4": ParameterInput(text: "4")]
+        parameters.inputs = filled
+        parameters.show(EditorParameters.places(in: formatted, driver: .sqlite))
+        #expect(parameters.inputs == filled)
+        #expect(parameters.subjects == ["?3": "t.b >=", "?4": "LIMIT"])
+    }
+
     /// The list of tables is read again after a run that changed it.
     @Test func aRunWithValuesCanChangeTheSchema() async throws {
         try await withSession { session in
@@ -328,6 +398,8 @@ struct ParameterPanelPictures {
             try await ViewSnapshot.write("parameters-\(name)-wrong", size: size, panel(text, wrong, run: true))
         }
         try await ViewSnapshot.write("parameters-one", size: CGSize(width: 760, height: 100), panel("SELECT :id", [:]))
+        let unnamed = "UPDATE orders SET city = ?, note = ? WHERE smallest_total BETWEEN ? AND ?"
+        try await ViewSnapshot.write("parameters-unnamed", size: CGSize(width: 400, height: 170), panel(unnamed, [:], driver: .mysql))
         let refused: [(String, String, DriverID, Double)] = [
             ("engine", "SELECT * FROM orders WHERE id = ?", .dynamodb, 760),
             ("statement", "SELECT :id;\nCREATE TABLE new_orders AS SELECT * FROM orders WHERE city = :city", .postgres, 760),

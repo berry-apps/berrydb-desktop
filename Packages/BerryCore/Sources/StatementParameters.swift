@@ -11,6 +11,12 @@ public enum StatementParameters {
         public let range: Range<String.Index>
         /// Written `?`, so another place than every other one.
         public let isBare: Bool
+        /// Of a bare `?`, the code between it and the one before it in the
+        /// statement, in the form that a new layout does not change.
+        public var code = ""
+        /// What a bare `?` is compared with or written to, such as `city =`.
+        /// Nil where only its place in a list tells.
+        public var subject: String?
     }
 
     /// Why a statement with parameters is not run.
@@ -76,6 +82,7 @@ public enum StatementParameters {
         // array, where a colon stands between two bounds
         // (https://www.postgresql.org/docs/current/arrays.html#ARRAYS-ACCESSING).
         var brackets: [Bool] = []
+        var afterBare = 0
         for (index, token) in tokens.enumerated() {
             let previous = index > 0 ? tokens[index - 1] : nil
             let next = index + 1 < tokens.count ? tokens[index + 1] : nil
@@ -113,12 +120,70 @@ public enum StatementParameters {
                     bare = max(bare, Int(number) ?? 0)
                 } else {
                     bare += 1
-                    uses.append(Use(name: "?\(bare)", range: token.range, isBare: true))
+                    uses.append(Use(
+                        name: "?\(bare)", range: token.range, isBare: true,
+                        code: code(of: tokens[afterBare..<index], in: text), subject: subject(before: index, of: tokens, in: text)
+                    ))
+                    afterBare = index + 1
                 }
             default: break
             }
         }
         return uses
+    }
+
+    /// The tokens as written, but for the case of a keyword.
+    private static func code(of tokens: ArraySlice<SQLToken>, in text: String) -> String {
+        let written = tokens.map { token -> String in
+            let own = token.text(in: text)
+            guard token.kind == .word else { return own }
+            let upper = own.uppercased()
+            return SQLFormatterWords.keywords.contains(upper) ? upper : own
+        }
+        return written.joined(separator: " ")
+    }
+
+    private static let comparingWords: Set<String> = ["NOT", "LIKE", "GLOB", "REGEXP", "RLIKE", "MATCH", "BETWEEN", "IS"]
+
+    /// Reads a name, a comparison and the `?` at `place`, from its end. Any
+    /// other form, such as `a + b = ?`, has no subject.
+    private static func subject(before place: Int, of tokens: [SQLToken], in text: String) -> String? {
+        func upperWord(_ index: Int) -> String? {
+            guard index >= 0, tokens[index].kind == .word else { return nil }
+            return tokens[index].text(in: text).uppercased()
+        }
+        func isName(_ index: Int) -> Bool {
+            guard index >= 0 else { return false }
+            if tokens[index].kind == .quotedIdentifier { return true }
+            guard let spelled = upperWord(index) else { return false }
+            return !SQLFormatterWords.keywords.contains(spelled)
+        }
+        func compares(_ index: Int) -> Bool {
+            if case .punctuation(let scalar) = tokens[index].kind { return "=<>!".unicodeScalars.contains(scalar) }
+            guard let spelled = upperWord(index) else { return false }
+            return comparingWords.contains(spelled)
+        }
+        if let count = upperWord(place - 1), count == "LIMIT" || count == "OFFSET" { return count }
+        var first = place
+        // The upper bound of `BETWEEN ? AND ?`.
+        if upperWord(place - 1) == "AND", upperWord(place - 3) == "BETWEEN", tokens[place - 2].kind == .punctuation("?") {
+            first = place - 2
+        }
+        let end = first
+        while first > 0, compares(first - 1) { first -= 1 }
+        guard first < end, isName(first - 1) else { return nil }
+        let comparison = first
+        first -= 1
+        while first > 1, tokens[first - 1].kind == .punctuation("."), isName(first - 2) { first -= 2 }
+        if first > 0 {
+            switch tokens[first - 1].kind {
+            case .word, .punctuation("("), .punctuation(","): break
+            default: return nil
+            }
+        }
+        let name = tokens[first..<comparison].map { $0.text(in: text) }.joined()
+        let parts = tokens[comparison..<place].map { $0.text(in: text).uppercased() }
+        return name + " " + parts.joined(separator: tokens[comparison].kind == .word ? " " : "")
     }
 
     private static func isOperand(_ token: SQLToken) -> Bool {

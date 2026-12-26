@@ -20,9 +20,15 @@ final class EditorParameters {
     var fieldToFill: String?
     /// Why a statement of the text cannot be run with values.
     private(set) var refusal: ParameterRefusal?
-    @ObservationIgnored private var bareCount = 0
-    /// The values for the bare `?` of a text, by how many it has.
-    @ObservationIgnored private var bareInputs: [Int: [String: ParameterInput]] = [:]
+    /// What each bare `?` is compared with or written to, by the name of its
+    /// field, such as `city =` for `?1`.
+    private(set) var subjects: [String: String] = [:]
+    /// The places without a name in the text that was read last.
+    @ObservationIgnored private var unnamed: [Unnamed] = []
+    /// The values such places had in the texts before, the latest last.
+    @ObservationIgnored private var remembered: [(places: [Unnamed], inputs: [String: ParameterInput])] = []
+    /// Each holds the code of its statements, so there is an end to them.
+    private static let mostRemembered = 20
 
     /// What a run is sent with, taken when it starts.
     struct Values: Sendable {
@@ -30,6 +36,14 @@ final class EditorParameters {
         var ofStatements: [[TypedParameter]] = []
         /// Each once, by the name its field has.
         var shown: [TypedParameter] = []
+    }
+
+    /// A `?`, or a `?5` with the number as its subject.
+    struct Unnamed: Sendable, Equatable {
+        /// The name its field has.
+        let name: String
+        let code: String
+        let subject: String?
     }
 
     /// Where the parameters of a text stand.
@@ -41,6 +55,7 @@ final class EditorParameters {
         /// By where they begin, in UTF-16 units of the text.
         fileprivate var byStart: [Int: String] = [:]
         fileprivate var bareCount = 0
+        fileprivate var unnamed: [Unnamed] = []
     }
 
     /// The parameters of each statement of `text`. A bare `?` is numbered
@@ -73,16 +88,47 @@ final class EditorParameters {
     func show(_ places: Places) {
         if places.names != names { names = places.names }
         if places.refusal != refusal { refusal = places.refusal }
-        // Another `?` in the text can have moved each value to the next one,
-        // so the values are shown again only beside as many as before.
-        if places.bareCount != bareCount {
-            let bare = inputs.filter { Places.isBare($0.key) }
-            bareInputs[bareCount] = bare.isEmpty ? nil : bare
-            bareCount = places.bareCount
-            var shown = inputs.filter { !Places.isBare($0.key) }
-            for (name, input) in bareInputs[bareCount] ?? [:] { shown[name] = input }
-            inputs = shown
+        if places.unnamed != unnamed { moveValues(to: places.unnamed) }
+    }
+
+    /// A `?` has no name, so its value goes by the code before it: the value
+    /// for `city = ?` stays with `city =`. Where two places have the same
+    /// code, or only the place in a list tells them apart as in
+    /// `VALUES (?, ?)`, an edit leaves open which value belongs to which. The
+    /// fields are empty then, until the code before every `?` is again what
+    /// it was, as after an Undo: a value beside the wrong `?` would be sent.
+    private func moveValues(to places: [Unnamed]) {
+        let values = inputs.filter { Places.isBare($0.key) }
+        remembered.removeAll { $0.places == unnamed }
+        if !values.isEmpty { remembered.append((places: unnamed, inputs: values)) }
+        if remembered.count > Self.mostRemembered { remembered.removeFirst() }
+
+        var shown = inputs.filter { !Places.isBare($0.key) }
+        if let known = remembered.first(where: { $0.places == places }) {
+            for (name, input) in known.inputs { shown[name] = input }
         }
+        let old = Self.namesBySubject(unnamed)
+        for (subject, name) in Self.namesBySubject(places) {
+            guard let before = old[subject], let input = values[before] else { continue }
+            shown[name] = input
+        }
+        unnamed = places
+        inputs = shown
+        var labels: [String: String] = [:]
+        for place in places where place.subject != place.name { labels[place.name] = place.subject }
+        subjects = labels
+    }
+
+    /// Without a subject or a field that several places have.
+    private static func namesBySubject(_ places: [Unnamed]) -> [String: String] {
+        let bySubject = Dictionary(grouping: places, by: { $0.subject ?? "" })
+        let byName = Dictionary(grouping: places, by: { $0.name })
+        var names: [String: String] = [:]
+        for place in places {
+            guard let subject = place.subject, bySubject[subject]?.count == 1, byName[place.name]?.count == 1 else { continue }
+            names[subject] = place.name
+        }
+        return names
     }
 
     /// The values of each statement that is about to run. Throws a
@@ -151,6 +197,11 @@ private extension EditorParameters.Places {
             let name = use.isBare ? "?\(bareCount)" : use.name
             byStart[location + use.range.lowerBound.utf16Offset(in: sql)] = name
             if !names.contains(name) { names.append(name) }
+            if use.isBare {
+                unnamed.append(EditorParameters.Unnamed(name: name, code: use.code, subject: use.subject))
+            } else if Self.isBare(name), !unnamed.contains(where: { $0.subject == name }) {
+                unnamed.append(EditorParameters.Unnamed(name: name, code: name, subject: name))
+            }
         }
     }
 

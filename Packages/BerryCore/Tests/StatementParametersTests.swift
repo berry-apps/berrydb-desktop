@@ -44,6 +44,23 @@ struct StatementParametersTests {
         #expect(names("SELECT * FROM \"T\" WHERE id = ?", .dynamodb) == ["?1"])
     }
 
+    /// A bare `?` is known by the name it is compared with. Where the code
+    /// says more or less than that, it has none.
+    @Test func aBarePlaceIsKnownByTheCodeBeforeIt() {
+        let expected: [(sql: String, subjects: [String?])] = [
+            ("UPDATE t SET a=?, `b c` = ? WHERE t.id <> ?", ["a =", "`b c` =", "t.id <>"]),
+            ("SELECT * FROM t WHERE day not between ? and ? AND name like ? LIMIT ?, ?",
+             ["day NOT BETWEEN", "day NOT BETWEEN ? AND", "name LIKE", "LIMIT", nil]),
+            ("INSERT INTO t (a, b) VALUES (?, ?)", [nil, nil]),
+            ("SELECT ?, a + b = ?, lower(a) = ?, a = -?, NOT ?, a + ?", [nil, nil, nil, nil, nil, nil]),
+        ]
+        for (sql, subjects) in expected {
+            #expect(StatementParameters.uses(in: sql, driver: .mysql).map(\.subject) == subjects, "\(sql)")
+        }
+        let codes = StatementParameters.uses(in: "select ?, -- one\n A FROM t where x=?", driver: .sqlite).map(\.code)
+        #expect(codes == ["SELECT", ", A FROM t WHERE x ="])
+    }
+
     @Test func theDefinitionOfARoutineHasNone() {
         #expect(names("CREATE PROCEDURE p() BEGIN UPDATE t SET a = :a; SELECT ?; END", .mysql).isEmpty)
         #expect(names("CREATE DEFINER=`a`@`b` TRIGGER g BEFORE INSERT ON t FOR EACH ROW BEGIN SET NEW.a = :a; END", .mysql).isEmpty)
