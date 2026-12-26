@@ -145,9 +145,12 @@ package struct ValueMask: Sendable {
         return new
     }
 
-    /// Whether a value of the statement before this one has the word: a
-    /// function can put a value into its own statement without quotes.
-    private func wasLeftOut(_ word: String) -> Bool { valueWords.contains(word.lowercased()) }
+    /// Whether a value of a statement that was masked before has a word of
+    /// `text`. An error quotes it, and a function can put it into a statement
+    /// of its own without quotes.
+    private func wasLeftOut(_ text: String) -> Bool {
+        text.unicodeScalars.split { !Piece.isWord($0) }.contains { valueWords.contains(String($0).lowercased()) }
+    }
 
     private func sentText(_ sent: ArraySlice<(range: Range<String.Index>, text: String)>, from start: String.Index) -> String {
         var result = "", end = start
@@ -481,7 +484,7 @@ package struct ValueMask: Sendable {
         guard !plain.isEmpty else { return part }
         if let known = known(part) ?? known(plain) { return known }
         let isName = names.contains(plain) || plain.components(separatedBy: ".").allSatisfy(names.contains)
-        let isValue = plain.unicodeScalars.split { !Piece.isWord($0) }.contains { valueWords.contains(String($0).lowercased()) }
+        let isValue = wasLeftOut(plain)
         return isName && !isValue ? part : placeholder(name: plain)
     }
 
