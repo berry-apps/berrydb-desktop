@@ -19,7 +19,7 @@ struct ImportCSVSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Image(systemName: "square.and.arrow.down")
+                Image(systemName: "square.and.arrow.down").accessibilityHidden(true)
                 Text(L("Import CSV")).font(.headline)
                 Spacer()
             }
@@ -265,9 +265,11 @@ struct ImportCSVSheet: View {
                     .keyboardShortcut(.cancelAction)
             }
             Button(L("Import"), action: onImport)
-                .keyboardShortcut(.defaultAction)
+                // No default button: this is a tab, and Return in the sidebar or
+                // in another pane must not write the rows.
                 .buttonStyle(.borderedProminent)
                 .disabled(!model.canImport)
+                .startsWrite()
         }
         .padding(10)
     }

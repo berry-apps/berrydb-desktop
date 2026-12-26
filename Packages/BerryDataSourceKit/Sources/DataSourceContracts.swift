@@ -74,6 +74,8 @@ public protocol DataSourceConnection: Actor {
     // called (the UI gates on that flag), so the throwing default is
     // reachable only as a defensive backstop, not a real code path.
 
+    /// Where the accounts are kept when that is not the working database.
+    nonisolated var accountScope: DataSourceAccountScope? { get }
     /// Lists this connection's users and their roles — matches
     /// `SQLDialect.listUsersSQL()`'s intent for the DataSource family.
     func listUsers() async throws -> [DataSourceUserInfo]
@@ -87,6 +89,8 @@ public protocol DataSourceConnection: Actor {
 }
 
 extension DataSourceConnection {
+    public nonisolated var accountScope: DataSourceAccountScope? { nil }
+
     public func listUsers() async throws -> [DataSourceUserInfo] {
         throw DataSourceError.unsupported("User management")
     }

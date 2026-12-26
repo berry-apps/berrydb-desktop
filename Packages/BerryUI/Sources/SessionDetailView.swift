@@ -2,49 +2,74 @@ import BerryCore
 import BerryDriverKit
 import SwiftUI
 
+/// The beginning of a statement in one line, and all of it under the pointer.
+struct StatementLine: View {
+    let text: String
+
+    var body: some View {
+        Text(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+            .font(.system(.callout, design: .monospaced))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .help(text)
+    }
+}
+
 /// Everything the server said about the selected session, and what can be
 /// done to it.
 struct SessionDetailView: View {
     let model: ProcessListModel
     let entry: SessionEntry
+    /// Only the first lines, for a pane that has no room to scroll.
+    var isFolded = false
     /// Too low a pane for the bar of progress beside what scrolls.
     @State private var isLow = false
 
     private var session: SessionSnapshot { entry.session }
     private var isEnded: Bool { model.ended != nil }
-    private var status: SessionActionProgress? { isEnded ? .ended : model.progress[session.key] }
+    private var status: SessionActionProgress? {
+        if model.past != nil { return nil }
+        return ProcessListText.status(of: session, isEnded: isEnded, model.progress[session.key])
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-            header
+        VStack(alignment: .leading, spacing: isFolded ? BerryTheme.Space.xs : BerryTheme.Space.sm) {
+            header.controlSize(isFolded ? .small : .regular)
             // The buttons above must not act on something out of sight.
             if !entry.statement.isEmpty {
-                Text(entry.statement.split(whereSeparator: \.isWhitespace).joined(separator: " "))
-                    .font(.system(.callout, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(entry.statement)
+                StatementLine(text: entry.statement)
             }
-            if !isLow { progress }
-            ScrollView {
-                VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-                    if isLow { progress }
-                    facts
-                    statement
+            if !isFolded {
+                if !isLow { progress }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
+                        if isLow { progress }
+                        facts
+                        statement
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(BerryTheme.Space.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(isFolded ? BerryTheme.Space.sm : BerryTheme.Space.md)
         .background(BerryTheme.panel)
         .onGeometryChange(for: Bool.self) { $0.size.height < 205 } action: { isLow = $0 }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(L("Details of session \(session.id.text)"))
+        .accessibilityLabel(session.operation == nil ? L("Details of session \(session.id.text)") : L("Details of operation \(session.id.text)"))
     }
 
     private var header: some View {
         WrappingBar(spacing: BerryTheme.Space.sm) {
             title.fixedSize()
+            if model.showsPlans, !isEnded, !entry.isConcealed, session.state != .background {
+                let isPossible = model.canShowPlan(of: session)
+                Button(L("Show Plan")) { model.showPlan(of: session) }
+                    .disabled(!isPossible)
+                    .help(isPossible || !session.runsStatement
+                        ? L("See how the server carries out the statement this session runs")
+                        : L("Only statements such as SELECT, INSERT, UPDATE and DELETE have a plan."))
+            }
             if let privilege = session.missingPrivilege, ProcessListText.canAct(on: session), !isEnded {
                 Text(ProcessListText.missing(privilege)).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -52,8 +77,10 @@ struct SessionDetailView: View {
                     CopyTextButton(title: L("Copy Statement for the Administrator"), text: grant)
                 }
             } else if !isEnded, ProcessListText.canAct(on: session) {
-                if model.activity?.cancel != nil { button(.cancelStatement) }
-                button(.endSession)
+                ForEach(model.actions, id: \.self) { button($0) }
+            } else if !isEnded, session.operation?.isIndexBuild == true {
+                Text(ProcessListModel.message(for: .indexBuild)).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -62,21 +89,22 @@ struct SessionDetailView: View {
         HStack(spacing: BerryTheme.Space.sm) {
             let look = ProcessListText.look(of: session.state)
             Label {
-                Text(status.map(ProcessListText.label(for:)) ?? SessionColumn.state.text(of: entry)).font(.headline)
+                Text(status.map { ProcessListText.label(for: $0, of: session) } ?? SessionColumn.state.text(of: entry)).font(.headline)
             } icon: {
                 Image(systemName: status.map(ProcessListText.symbol(of:)) ?? look.symbol)
                     .foregroundStyle(status == nil ? Color(nsColor: look.color) : .secondary)
             }
-            Text(L("Session \(session.id.text)")).foregroundStyle(.secondary)
+            Text(ProcessListText.name(of: session)).foregroundStyle(.secondary)
             if status == .sending { ProgressView().controlSize(.small) }
         }
     }
 
     private func button(_ action: SessionAction) -> some View {
-        Button(ProcessListText.title(of: action), role: action == .endSession ? .destructive : nil) {
+        Button(ProcessListText.title(of: action, on: session), role: action == .endSession ? .destructive : nil) {
             Task { await model.send(action, to: session) }
         }
         .disabled(!model.canSend(action, to: session))
+        .startsWrite()
     }
 
     @ViewBuilder

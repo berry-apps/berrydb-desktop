@@ -14,7 +14,7 @@ struct ExplainTreeView: View {
     var body: some View {
         List(nodes, children: \.outlineChildren) { node in
             HStack(spacing: 6) {
-                Image(systemName: node.children.isEmpty ? "line.horizontal.3" : "arrow.triangle.branch")
+                Image(systemName: node.children.isEmpty ? "line.horizontal.3" : "arrow.triangle.branch").accessibilityHidden(true)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 Text(node.text)

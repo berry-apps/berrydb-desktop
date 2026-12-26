@@ -54,6 +54,8 @@ public struct WorkspaceMenuActions {
     public var hasAnySession: Bool
     public var hasIntelligence: Bool
     public var canImport: Bool
+    /// False while the connection is in read-only mode.
+    public var canWrite: Bool
     public var processListSupported: Bool
  /// User & permission management.
     public var userManagementSupported: Bool
@@ -78,12 +80,6 @@ public struct WorkspaceMenuActions {
     /// Carries out `saveCommand`.
     public var save: () -> Void
     public var splitEditor: () -> Void
- /// Soft data-deletion warnings switch — production rules stay on.
-    public var warnsOnDataDeletion: Bool
-    public var toggleDeleteWarnings: () -> Void
- /// Label mode for icon action buttons.
-    public var showsButtonLabels: Bool
-    public var toggleButtonLabels: () -> Void
     public var showHistory: () -> Void
     public var showSavedQueries: () -> Void
     public var showInsights: () -> Void
@@ -111,6 +107,9 @@ public struct WorkspaceMenuActions {
     /// Opens the diagram of the table at hand, or of the only schema. Nil
     /// when there is neither.
     public var openDiagram: (() -> Void)?
+    /// Opens a diagram of the tables in the statement at the caret. Nil when
+    /// no editor with a connection that has diagrams is in front.
+    public var showTablesAsDiagram: (() -> Void)?
     /// Nil when no diagram is in front.
     public var printDiagram: (() -> Void)?
  /// Global command palette (⌘K): fuzzy-search and run a workspace
@@ -126,6 +125,7 @@ public struct WorkspaceMenuActions {
         hasAnySession: Bool,
         hasIntelligence: Bool,
         canImport: Bool,
+        canWrite: Bool = true,
         processListSupported: Bool,
         userManagementSupported: Bool,
         focusedTabIsEditor: Bool,
@@ -142,10 +142,6 @@ public struct WorkspaceMenuActions {
         goToLine: @escaping () -> Void = {},
         save: @escaping () -> Void,
         splitEditor: @escaping () -> Void,
-        warnsOnDataDeletion: Bool,
-        toggleDeleteWarnings: @escaping () -> Void,
-        showsButtonLabels: Bool,
-        toggleButtonLabels: @escaping () -> Void,
         showHistory: @escaping () -> Void,
         showSavedQueries: @escaping () -> Void,
         showInsights: @escaping () -> Void,
@@ -165,6 +161,7 @@ public struct WorkspaceMenuActions {
         restoreDump: @escaping () -> Void = {},
         goToTable: @escaping () -> Void,
         openDiagram: (() -> Void)? = nil,
+        showTablesAsDiagram: (() -> Void)? = nil,
         printDiagram: (() -> Void)? = nil,
         commandPalette: @escaping () -> Void,
         importLegacyData: (() -> Void)? = nil
@@ -174,6 +171,7 @@ public struct WorkspaceMenuActions {
         self.hasAnySession = hasAnySession
         self.hasIntelligence = hasIntelligence
         self.canImport = canImport
+        self.canWrite = canWrite
         self.processListSupported = processListSupported
         self.userManagementSupported = userManagementSupported
         self.focusedTabIsEditor = focusedTabIsEditor
@@ -190,10 +188,6 @@ public struct WorkspaceMenuActions {
         self.goToLine = goToLine
         self.save = save
         self.splitEditor = splitEditor
-        self.warnsOnDataDeletion = warnsOnDataDeletion
-        self.toggleDeleteWarnings = toggleDeleteWarnings
-        self.showsButtonLabels = showsButtonLabels
-        self.toggleButtonLabels = toggleButtonLabels
         self.showHistory = showHistory
         self.showSavedQueries = showSavedQueries
         self.showInsights = showInsights
@@ -213,6 +207,7 @@ public struct WorkspaceMenuActions {
         self.restoreDump = restoreDump
         self.goToTable = goToTable
         self.openDiagram = openDiagram
+        self.showTablesAsDiagram = showTablesAsDiagram
         self.printDiagram = printDiagram
         self.commandPalette = commandPalette
         self.importLegacyData = importLegacyData
@@ -237,6 +232,8 @@ public struct WorkspaceCommands: Commands {
     /// Bumped by ShortcutStore on every remap so the menu rebuilds with the
  /// user's combos (shortcut editor).
     @AppStorage("berry.shortcutsRev") private var shortcutsRev = 0
+    // Not from `actions`, which there are none of while Settings is in front.
+    @AppStorage(AppPreference.warnsBeforeDeletingData) private var warnsBeforeDeletingData = true
     /// `nil` in the App Store build, which has no in-app updater.
     private let checkForUpdates: (() -> Void)?
 
@@ -325,6 +322,8 @@ public struct WorkspaceCommands: Commands {
             Button(L("Toggle Comment")) { actions?.toggleComment() }
                 .keyboardShortcut(combo(.toggleComment))
                 .disabled(actions?.focusedTabIsEditor != true)
+            Button(L("Show Tables as Diagram")) { actions?.showTablesAsDiagram?() }
+                .disabled(actions?.showTablesAsDiagram == nil)
             Button(L("Go to Line…")) { actions?.goToLine() }
                 .keyboardShortcut(combo(.goToLine))
                 .disabled(actions?.focusedTabIsEditor != true)
@@ -332,10 +331,7 @@ public struct WorkspaceCommands: Commands {
                 .keyboardShortcut(combo(.saveSQL))
                 .disabled(actions?.saveCommand.isEnabled != true)
             Divider()
-            Toggle(L("Warn Before Deleting Data"), isOn: Binding(
-                get: { actions?.warnsOnDataDeletion ?? true },
-                set: { _ in actions?.toggleDeleteWarnings() }
-            ))
+            Toggle(L("Warn Before Deleting Data"), isOn: $warnsBeforeDeletingData)
             Divider()
             Button(L("Split Editor")) { actions?.splitEditor() }
                 .keyboardShortcut(combo(.splitEditor))
@@ -347,6 +343,8 @@ public struct WorkspaceCommands: Commands {
             Button(L("Saved Queries")) { actions?.showSavedQueries() }
                 .keyboardShortcut(combo(.savedQueries))
                 .disabled(actions?.hasAnySession != true)
+            // Not one of `actions`: it needs no connection and no workspace.
+            Button(L("Saved Plans")) { openWindow(id: SavedPlansView.windowID) }
         }
 
         CommandMenu(L("Database")) {
@@ -358,12 +356,12 @@ public struct WorkspaceCommands: Commands {
                 .disabled(actions?.openDiagram == nil)
             Divider()
             Button(L("New Table…")) { actions?.newTable() }
-                .disabled(actions?.hasSession != true)
+                .disabled(actions?.hasSession != true || actions?.canWrite != true)
             Button(L("Import CSV…")) { actions?.importCSV() }
                 .disabled(actions?.canImport != true)
             Button(L("Import SQL File…")) { actions?.importSQL() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(actions?.hasSession != true)
+                .disabled(actions?.hasSession != true || actions?.canWrite != true)
             if actions?.processListSupported == true {
                 Button(L("Processes")) { actions?.showProcesses() }
             }
@@ -374,7 +372,7 @@ public struct WorkspaceCommands: Commands {
             Button(L("Backup…")) { actions?.backup() }
                 .disabled(actions?.hasAnySession != true)
             Button(L("Restore Database from File…")) { actions?.restoreDump() }
-                .disabled(actions?.hasAnySession != true)
+                .disabled(actions?.hasAnySession != true || actions?.canWrite != true)
             Divider()
             Button(L("Refresh Schema")) { actions?.refreshSchema() }
                 .keyboardShortcut(combo(.refreshSchema))
@@ -397,10 +395,7 @@ public struct WorkspaceCommands: Commands {
 
         // AI panel + label mode + tab bar toggle live under the standard View menu.
         CommandGroup(after: .sidebar) {
-            Toggle(L("Show Button Labels"), isOn: Binding(
-                get: { actions?.showsButtonLabels ?? false },
-                set: { _ in actions?.toggleButtonLabels() }
-            ))
+            ButtonLabelsPicker()
             editorCommands([.larger, .smaller, .actualSize])
             Divider()
             Button(L("Command Palette")) { actions?.commandPalette() }

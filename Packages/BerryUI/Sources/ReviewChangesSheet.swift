@@ -25,9 +25,7 @@ struct ReviewChangesSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(L("Review Changes")).font(.headline)
-                if model.session.isProduction {
-                    ProductionBadge().accessibilityLabel(L("PRODUCTION"))
-                }
+                if let label = model.session.protection.label { EnvironmentBadge(label: label) }
                 Spacer()
                 if let summary = model.summary {
                     Text(verbatim: summary).font(.callout)
@@ -75,6 +73,19 @@ struct ReviewChangesSheet: View {
                 Label(question, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(model.session.isProduction ? .red : .orange)
                     .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 4) {
+                    Text(AlertWritePrompter.levelText(of: model.session.protection)).foregroundStyle(.secondary)
+                    if let openSettings = WorkspaceViewModel.protectionEditor(ofSession: model.session.id) {
+                        Button(L("Connection Settings…")) {
+                            dismiss()
+                            openSettings()
+                        }
+                        .buttonStyle(.link)
+                        .disabled(model.isCommitting)
+                        .help(L("Runs nothing and opens the settings of this connection."))
+                    }
+                }
+                .font(.caption)
             }
             if let name = model.expectedName {
                 HStack {

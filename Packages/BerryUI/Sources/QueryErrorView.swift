@@ -17,6 +17,9 @@ struct QueryErrorView: View {
     var notes: [String] = []
     /// Copied with the error, for somebody else to look at.
     var statement: (sql: String, driver: DriverID?, engine: String?)?
+    /// What the assistant can be asked about, or a lost connection opened
+    /// again.
+    var query: FailedQuery?
     @State var showsMore = false
 
     /// A server can send back a statement of megabytes, which would take
@@ -70,6 +73,14 @@ struct QueryErrorView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            message
+            // Outside what scrolls, so that a long message does not hide it.
+            if let query { ErrorActionsBar(query: query).id(query.id) }
+        }
+    }
+
+    private var message: some View {
         ScrollView {
             HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {
                 Image(systemName: "xmark.octagon.fill")

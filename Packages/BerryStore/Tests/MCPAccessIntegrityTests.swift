@@ -446,6 +446,7 @@ struct MCPAccessIntegrityTests {
         "mongoAuthMechanism = 'SCRAM-SHA-1'",
         "mongoAuthMechanism = NULL",
         "mongoAppName = 'other'",
+        "mongoAuthDatabase = 'other'",
         "elasticsearchAPIKeyEnabled = 1",
         "sshEnabled = 0",
         "sshHost = 'attacker.example'",
@@ -1147,7 +1148,7 @@ struct MCPAccessIntegrityTests {
         let store = try BerryStore(path: path)
 
         let profile = try #require(try store.allProfiles().first)
-        #expect(profile.mongoAuthMechanism == nil && profile.mongoAppName == nil)
+        #expect(profile.mongoAuthMechanism == nil && profile.mongoAppName == nil && profile.mongoAuthDatabase == nil)
         let verified = try #require(try store.verifiedMCPProject(id: projectID, key: key))
         #expect(verified.projectTagValid)
         #expect(verified.liveReadProfileIDs == [profileID])

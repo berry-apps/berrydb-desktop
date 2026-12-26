@@ -52,7 +52,7 @@ public enum QueryReplayComparator {
     private static func planComparability(
         of earlier: QueryReplaySnapshotRecord, and later: QueryReplaySnapshotRecord
     ) -> PlanComparability {
-        guard earlier.planJSON != nil, later.planJSON != nil else { return .missing }
+        guard earlier.hasPlan, later.hasPlan else { return .missing }
         guard let kind = earlier.planKind, kind == later.planKind else { return .notComparable }
         return .comparable(kind)
     }

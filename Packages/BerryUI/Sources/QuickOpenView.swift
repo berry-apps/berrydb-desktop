@@ -34,7 +34,7 @@ struct QuickOpenView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").accessibilityHidden(true).foregroundStyle(.secondary)
                 TextField(prompt, text: $query)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
@@ -78,7 +78,7 @@ struct QuickOpenView: View {
                     ForEach(items) { item in
                         Button { onSelect(item) } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: item.iconName).frame(width: 16)
+                                Image(systemName: item.iconName).accessibilityHidden(true).frame(width: 16)
                                 Text(item.name)
                                 if showsSchema, case .object(let object) = item, let schema = object.database {
                                     Text(schema).font(.caption).foregroundStyle(.secondary)

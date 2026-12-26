@@ -24,6 +24,13 @@ public struct DiagramNodeID: RawRepresentable, Hashable, Sendable, Codable {
 public struct DiagramModel: Sendable, Equatable {
     public var tables: [DiagramTable]
     public var relationships: [DiagramRelationship]
+    /// Relationships that are likely and that no foreign key declares. They
+    /// stand apart, so that nothing that asks for the keys of the database
+    /// takes one of them for a key.
+    public var guesses: [DiagramRelationship] = []
+
+    /// All that has a line.
+    public var lines: [DiagramRelationship] { relationships + guesses }
 
     public init(tables: [DiagramTable], relationships: [DiagramRelationship]) {
         self.tables = tables
@@ -72,6 +79,7 @@ public struct DiagramModel: Sendable, Equatable {
     public mutating func remove(_ table: DiagramNodeID) {
         tables.removeAll { $0.id == table }
         relationships.removeAll { $0.child == table }
+        guesses.removeAll { $0.child == table || $0.parent == table }
     }
 
     /// The tables that these keys refer to and that are not on the diagram,
@@ -150,6 +158,10 @@ public struct DiagramRelationship: Sendable, Equatable {
     /// How many keys the line between two groups stands for. Its ends then say
     /// nothing about rows. Nil for the key of a table.
     public var keyCount: KeyCount?
+    /// Why it is likely. Nil for a foreign key.
+    public var evidence: DiagramEvidence?
+
+    public var isLikely: Bool { evidence != nil }
 
     /// From `child` to `parent`, and the other way.
     public struct KeyCount: Sendable, Equatable {
@@ -161,7 +173,7 @@ public struct DiagramRelationship: Sendable, Equatable {
 
     public init(
         id: String, child: DiagramNodeID, parent: DiagramNodeID, constraint: ForeignKeyConstraint,
-        cardinality: DiagramCardinality, keyCount: KeyCount? = nil
+        cardinality: DiagramCardinality, keyCount: KeyCount? = nil, evidence: DiagramEvidence? = nil
     ) {
         self.id = id
         self.child = child
@@ -169,6 +181,7 @@ public struct DiagramRelationship: Sendable, Equatable {
         self.constraint = constraint
         self.cardinality = cardinality
         self.keyCount = keyCount
+        self.evidence = evidence
     }
 
     /// The same for one key whichever read returned it. A key's name is
@@ -184,12 +197,16 @@ extension [DiagramTable] {
     var haveSeveralSchemas: Bool { Set(map { $0.ref.database?.spelledOut }).count > 1 }
 }
 
-extension [DiagramRelationship] {
-    /// The columns that keys refer to, spelled out, by their table.
+extension DiagramModel {
+    /// The columns, spelled out, that lines meet and that are not marked as
+    /// foreign keys, by their table.
     var referencedColumns: [DiagramNodeID: Set<String>] {
-        reduce(into: [:]) { columns, key in
+        var columns: [DiagramNodeID: Set<String>] = [:]
+        for key in lines {
             columns[key.parent, default: []].formUnion(key.constraint.pairs.compactMap { $0.referencedColumn?.spelledOut })
         }
+        for key in guesses { columns[key.child, default: []].formUnion(key.constraint.pairs.map(\.column.spelledOut)) }
+        return columns
     }
 }
 

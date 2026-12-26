@@ -1,5 +1,8 @@
+import BerryCore
 import BerryDriverKit
+import BerryStore
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import BerryUI
@@ -61,12 +64,20 @@ struct MongoConnectionURITests {
         #expect(fields.password == "pa+ss")
     }
 
-    @Test func authSourceQueryParamPreferredOverPathDatabase() {
-        // ConnectionConfig only has one `database` field, used as both the
- // SCRAM authSource and the working database
-        // point 2) — authSource wins because that's what auth actually uses.
-        let fields = try! MongoConnectionURI.parse("mongodb://user:pass@host/appdb?authSource=admin").get()
-        #expect(fields.database == "admin")
+    /// The user is looked up in `authSource`, else in the database of the
+    /// path, else in "admin". The path alone says where the connection works.
+    @Test(arguments: [
+        ("user:pass@host/appdb?authSource=admin", "appdb", "admin"),
+        ("user:pass@host/appdb", "appdb", nil),
+        ("user:pass@host/?authSource=people", nil, "people"),
+        ("user:pass@host", nil, "admin"),
+        ("host/appdb", "appdb", nil),
+        ("host", nil, nil),
+    ] as [(String, String?, String?)])
+    func theWorkingAndTheAuthenticationDatabaseAreReadApart(uri: String, database: String?, authDatabase: String?) throws {
+        let fields = try MongoConnectionURI.parse("mongodb://" + uri).get()
+        #expect(fields.database == database)
+        #expect(fields.authDatabase == authDatabase)
     }
 
     @Test func pathDatabaseUsedWhenNoAuthSource() {
@@ -290,5 +301,21 @@ struct MongoConnectionURITests {
         #expect(ConnectionSheet.mongoAuthMechanismNames(including: "") == ["SCRAM-SHA-256", "SCRAM-SHA-1"])
         #expect(ConnectionSheet.mongoAuthMechanismNames(including: "SCRAM-SHA-1") == ["SCRAM-SHA-256", "SCRAM-SHA-1"])
         #expect(ConnectionSheet.mongoAuthMechanismNames(including: "NEWER") == ["SCRAM-SHA-256", "SCRAM-SHA-1", "NEWER"])
+    }
+}
+
+@MainActor
+@Suite("MongoDB connection pictures", .enabled(if: ViewSnapshot.folder != nil))
+struct MongoConnectionPictures {
+    @Test func theAuthenticationDatabase() async throws {
+        let sheet = ConnectionSheet(
+            profile: ConnectionProfile(
+                driverID: "mongodb", name: "Shop", host: "db.example", port: 27017, username: "app", database: "shop",
+                mongoAuthDatabase: "admin"
+            ),
+            availableDrivers: [.mongodb],
+            onTest: { _ in ConnectionTestReport(steps: [], errorMessage: nil) }, onSave: { _, _ in }
+        )
+        try await ViewSnapshot.write("mongo-editor", size: CGSize(width: 540, height: 900), sheet)
     }
 }

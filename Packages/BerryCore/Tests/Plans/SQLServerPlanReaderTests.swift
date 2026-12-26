@@ -235,13 +235,15 @@ struct SQLServerPlanReaderTests {
     // MARK: What the server warns about
 
     @Test func anIndexThatTheServerSuggests() throws {
-        let (graph, summary) = try read("scan-filter")
-        #expect(summary.suggestedIndex == .init(table: "orders", columns: ["product_id"]))
+        let graph = try read("scan-filter").graph
+        #expect(graph.suggestedIndexes == [PlanSuggestedIndex(
+            impact: 99.4768, table: "orders", columns: ["product_id"], included: ["customer_id", "status", "total", "note"]
+        )])
         #expect(graph.attributes.first { $0.name == "MissingIndexes" }?.values
             == ["orders (product_id) INCLUDE (customer_id, status, total, note), Impact 99.4768"])
-        #expect(try read("scan").summary.suggestedIndex == nil)
+        #expect(try read("scan").graph.suggestedIndexes.isEmpty)
         // Of the statements in a procedure, which one runs is not known.
-        #expect(try read("procedure").summary.suggestedIndex == nil)
+        #expect(try read("procedure").graph.suggestedIndexes.isEmpty)
     }
 
     @Test func aConversionAndAJoinWithoutACondition() throws {

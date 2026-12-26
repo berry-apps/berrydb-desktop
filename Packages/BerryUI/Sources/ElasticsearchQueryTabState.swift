@@ -23,7 +23,15 @@ public final class ElasticsearchQueryTabState: Identifiable {
     public private(set) var isRunning = false
     /// Parse/apply error to surface without running (e.g. malformed JSON).
     public private(set) var lastError: String?
+    /// The text the last run read, which an error is about.
+    private(set) var ranText = ""
+    /// Another one for each run, also of the same text.
+    private(set) var runID = UUID()
+    /// Why the last run failed, whether or not it was sent.
+    var failure: QueryFailure? { lastError.map { QueryFailure(message: $0) } ?? buffer.failure }
     public var pendingFocus = false
+    /// See `EditorDocument.pendingEdit`.
+    var pendingEdit: PendingEdit?
     /// Linked saved query (mirrors `EditorDocument.savedQueryID`).
     public var savedQueryID: UUID?
  /// Linked artifact, mirrors `EditorDocument.artifactID`.
@@ -63,6 +71,8 @@ public final class ElasticsearchQueryTabState: Identifiable {
     ) {
         guard !isRunning else { return }
         lastError = nil
+        ranText = rawJSON
+        runID = UUID()
         lastSession = session
 
         let query: ElasticsearchQuery

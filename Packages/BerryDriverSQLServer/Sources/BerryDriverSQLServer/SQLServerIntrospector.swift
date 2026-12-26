@@ -5,7 +5,7 @@ import Foundation
 /// For SQL Server, `SchemaObject`'s `database`
 /// field means SCHEMA (namespace, e.g. `dbo`) — same convention
 /// `PostgresIntrospector` uses for Postgres schemas.
-public struct SQLServerIntrospector: Introspector {
+public struct SQLServerIntrospector: ValueTypeReading {
     let connection: SQLServerConnection
     /// The database to read; nil reads the current one, whichever it is.
     var database: String?
@@ -87,6 +87,28 @@ public struct SQLServerIntrospector: Introspector {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/object-id-transact-sql).
     func objectName(schema: String, name: String) -> String {
         dialect.stringLiteral("\(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(name))")
+    }
+
+    /// The base type of an alias type, and the digits a type keeps, which
+    /// `tableDetail` does not name. A column whose base type has no name is
+    /// left out.
+    public func valueTypes(in table: TableRef) async throws -> [String: ColumnValueType] {
+        let rows = try await queryAll(
+            """
+            SELECT c.name, TYPE_NAME(c.system_type_id) + CASE
+                       WHEN TYPE_NAME(c.system_type_id) IN ('decimal', 'numeric') THEN CONCAT('(', c.precision, ',', c.scale, ')')
+                       WHEN TYPE_NAME(c.system_type_id) IN ('time', 'datetime2', 'datetimeoffset') THEN CONCAT('(', c.scale, ')')
+                       ELSE '' END
+            FROM sys.columns c
+            WHERE c.object_id = OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))
+            """
+        )
+        var types: [String: ColumnValueType] = [:]
+        for row in rows {
+            guard case .text(let column) = row[0], case .text(let type) = row[1] else { continue }
+            types[column] = ColumnValueType(name: type)
+        }
+        return types
     }
 
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {

@@ -273,4 +273,30 @@ struct SQLiteReadOnlyTests {
             #expect(rows == [[.text("610062"), .int(1)]])
         }
     }
+
+    // MARK: A connection in read-only mode
+
+    /// The driver opens it as for a session, so every statement comes
+    /// through `execute`.
+    @Test func aConnectionInTheModeRefusesEveryWrite() async throws {
+        try await withOpened { main, _ in
+            let path = try await drain(main.execute("SELECT file FROM pragma_database_list")).first?.first?.displayString
+            var config = ConnectionConfig(driver: .sqlite, name: "mode", filePath: path)
+            config.isReadOnly = true
+            let session = try await SQLiteDriver().connect(config)
+            #expect(try await drain(session.execute("SELECT id FROM t")) == [[.int(1)]])
+            for sql in [
+                "INSERT INTO t (id) VALUES (2)", "CREATE TABLE u (id int)", "SELECT 1; DELETE FROM t",
+                "BEGIN; DELETE FROM t; COMMIT",
+            ] {
+                await #expect(throws: DriverError.self, "\(sql)") { try await drain(session.execute(sql)) }
+            }
+            // The app refuses to send this; the engine would take it, and
+            // the next statement has the mode again.
+            _ = try? await drain(session.execute("PRAGMA query_only = OFF"))
+            await #expect(throws: DriverError.self) { try await drain(session.execute("DELETE FROM t")) }
+            #expect(try await drain(main.execute("SELECT id FROM t")) == [[.int(1)]])
+            await session.close()
+        }
+    }
 }

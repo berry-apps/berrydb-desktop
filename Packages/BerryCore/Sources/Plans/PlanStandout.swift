@@ -59,7 +59,9 @@ public struct PlanStandout: Sendable, Equatable {
             case .severalStatements: .severalStatements
             default: .noNumbers
             }
-            return PlanStandout(finding: finding, basis: .cost, total: 0)
+            // The statement was measured, but not how its time is divided.
+            guard let time = graph.executionTime else { return PlanStandout(finding: finding, basis: .cost, total: 0) }
+            return PlanStandout(finding: finding, basis: .time, total: time)
         }
         let total = weights.basis == .time ? graph.executionTime ?? weights.total : weights.total
         let work = PlanWork(of: weights.heaviest, in: graph, isRepeated: isChargedForMore(weights.heaviest, graph, weights))

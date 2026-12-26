@@ -97,6 +97,31 @@ public struct DiagramScene: Sendable, Equatable {
         /// The part of either end that a mark draws instead.
         var startInset: CGFloat = 0
         var endInset: CGFloat = 0
+
+        /// Cut into pieces of `length` with shorter gaps between them. A
+        /// piece goes around a bend, or a line of many bends would seem to be
+        /// broken at each.
+        func dashes(of length: CGFloat) -> [Stroke] {
+            var dashes: [Stroke] = []
+            var dash = [points[0]]
+            var (isDrawn, left) = (true, length)
+            for (start, end) in zip(points, points.dropFirst()) {
+                var here = start
+                while here != end {
+                    let rest = abs(end.x - here.x) + abs(end.y - here.y)
+                    let share = min(left / rest, 1)
+                    here = share == 1 ? end : CGPoint(x: here.x + (end.x - here.x) * share, y: here.y + (end.y - here.y) * share)
+                    left -= rest * share
+                    if isDrawn { dash.append(here) }
+                    guard left <= 0 else { continue }
+                    if isDrawn { dashes.append(Stroke(points: dash)) }
+                    isDrawn.toggle()
+                    dash = [here]
+                    left = isDrawn ? length : length * 0.7
+                }
+            }
+            return isDrawn && dash.count > 1 ? dashes + [Stroke(points: dash)] : dashes
+        }
     }
 
     /// All lines that leave one place together.
@@ -107,6 +132,8 @@ public struct DiagramScene: Sendable, Equatable {
         let marks: [Mark]
         /// Where the line of a key that is not enforced is struck through.
         let strikes: [CGPoint]
+        /// The line of a relationship that is only likely.
+        var isDashed = false
     }
 
     /// One foreign key with all that belongs to it.
@@ -119,7 +146,7 @@ public struct DiagramScene: Sendable, Equatable {
         let rows: [DiagramNodeID: Set<Int>]
     }
 
-    public let size: CGSize
+    public internal(set) var size: CGSize
     /// Sorted by id.
     let cards: [Card]
     let trunks: [Trunk]
@@ -128,4 +155,21 @@ public struct DiagramScene: Sendable, Equatable {
     /// The indexes of the cards, the one with the most relationships first.
     let cardsByImportance: [Int]
     let gridTitle: Text?
+    /// Stands below all of it.
+    var caption: Text?
+    /// Behind the tables, and what a person wrote on top of them.
+    var areas: [Area] = []
+    var notes: [Note] = []
+}
+
+extension DiagramScene {
+    /// With a line of text below, for a picture that goes where nothing else
+    /// says what its lines mean.
+    public func captioned(_ text: String, measuring: some DiagramTextMeasuring) -> DiagramScene {
+        var scene = self
+        let width = measuring.width(of: text, as: .footnote).rounded(.up)
+        scene.caption = Text(string: text, role: .footnote, x: 0, width: width, middle: size.height + 20)
+        scene.size = CGSize(width: max(size.width, width), height: size.height + 28)
+        return scene
+    }
 }

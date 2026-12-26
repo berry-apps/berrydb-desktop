@@ -61,7 +61,7 @@ struct UserManagementView: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: "person.2")
+            Image(systemName: "person.2").accessibilityHidden(true)
             Text(L("Users")).font(.headline)
             Spacer()
             Button {
@@ -69,6 +69,7 @@ struct UserManagementView: View {
             } label: {
                 Label(L("New User…"), systemImage: "plus")
             }
+            .startsWrite()
             ReloadButton {
                 dropError = nil
                 onReload()
@@ -179,6 +180,7 @@ struct UserManagementView: View {
     private func actions(for account: AccountInfo) -> some View {
         Button(L("Drop User"), role: .destructive) { drop(account) }
             .disabled(droppingUser != nil || account.name.database != nil)
+            .startsWrite()
     }
 
     private func drop(_ account: AccountInfo) {

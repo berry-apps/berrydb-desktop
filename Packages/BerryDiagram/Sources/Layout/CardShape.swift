@@ -10,11 +10,16 @@ public struct CardContent: Sendable, Equatable {
     public var root: DiagramNodeID?
     /// Cards opened by hand, which list every column.
     public var expanded: Set<DiagramNodeID>
+    /// Cards whose columns were chosen one by one.
+    public var columns: [DiagramNodeID: Set<String>]
 
-    public init(detail: DiagramDetail = .keys, root: DiagramNodeID? = nil, expanded: Set<DiagramNodeID> = []) {
+    public init(
+        detail: DiagramDetail = .keys, root: DiagramNodeID? = nil, expanded: Set<DiagramNodeID> = [], columns: [DiagramNodeID: Set<String>] = [:]
+    ) {
         self.detail = detail
         self.root = root
         self.expanded = expanded
+        self.columns = columns
     }
 }
 
@@ -49,7 +54,9 @@ struct CardShape: Sendable, Equatable {
     ) {
         let all = table.columns.indices
         let listsMore = content.detail == .all || content.root == table.id
+        let chosen = content.columns[table.id]
         let folded = all.filter { index in
+            if let chosen { return chosen.contains(table.columns[index].name) }
             if content.detail == .names, !listsMore { return false }
             if listsMore, index < Self.columnLimit { return true }
             return table.columns[index].isInKey(referenced: referenced)

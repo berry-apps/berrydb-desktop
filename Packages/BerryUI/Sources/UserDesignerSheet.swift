@@ -31,6 +31,10 @@ struct UserDesignerSheet: View {
     private var highPrivileges: [String] { design.highPrivileges(in: grantOptions) }
     private var statements: [String] { preview(design) }
 
+    private func label(of privilege: String) -> String {
+        grantOptions.first { $0.id == privilege }?.label ?? privilege
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -51,7 +55,7 @@ struct UserDesignerSheet: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: "person.badge.plus")
+            Image(systemName: "person.badge.plus").accessibilityHidden(true)
             Text(L("New User")).font(.headline)
         }
         .padding(10)
@@ -82,7 +86,7 @@ struct UserDesignerSheet: View {
                     Image(systemName: "plus.circle")
                 }
                 .buttonStyle(.borderless)
-                .help(L("Add grant"))
+                .iconName(L("Add grant"))
             }
             ForEach($design.grants) { $grant in
                 HStack {
@@ -106,6 +110,7 @@ struct UserDesignerSheet: View {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.borderless)
+                    .iconName(L("Remove"), spoken: L("Remove grant \(label(of: grant.privilege))"))
                 }
             }
             if !highPrivileges.isEmpty {
@@ -157,6 +162,7 @@ struct UserDesignerSheet: View {
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
             .disabled(!design.isValid(grantOptions: grantOptions) || rejection(design) != nil || isApplying)
+            .startsWrite()
         }
         .padding(10)
     }

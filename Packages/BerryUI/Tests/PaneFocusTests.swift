@@ -138,8 +138,14 @@ struct PaneFocusTests {
             desk.window.makeFirstResponder(text)
             try await wait("The editor's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[1].id }
 
-            let grid = try #require(desk.view(NSTableView.self, inPane: 0))
-            try desk.click(grid, at: CGPoint(x: 20, y: grid.rect(ofRow: 1).midY))
+            let grid = try #require(desk.view(GridTableView.self, inPane: 0))
+            // Return then opens the cell that was clicked.
+            let column = try #require(grid.columnIndexes(in: grid.visibleRect).dropFirst().first)
+            try desk.click(grid, at: CGPoint(x: grid.rect(ofColumn: column).midX, y: grid.rect(ofRow: 1).midY))
+            #expect(grid.lastColumn == column)
+            let header = try #require(grid.headerView)
+            try desk.click(header, at: CGPoint(x: header.headerRect(ofColumn: 0).midX, y: header.bounds.midY))
+            #expect(grid.lastColumn == column)
             #expect(grid.selectedRow == 1)
             #expect(desk.window.firstResponder === grid)
             try await wait("The table's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[0].id }
@@ -147,6 +153,13 @@ struct PaneFocusTests {
             #expect(table.loadedFilter == "1 = 1")
             #expect(document.results.isEmpty && !document.isRunning)
         }
+    }
+
+    /// AppKit follows the mouse with gestures only in a table that leaves
+    /// this to it.
+    @Test func theGridLeavesTheMouseToAppKit() {
+        let selector = #selector(NSResponder.mouseDown(with:))
+        #expect(class_getMethodImplementation(GridTableView.self, selector) == class_getMethodImplementation(NSTableView.self, selector))
     }
 
     /// The app was busy, and both were waiting for it: nothing is drawn in

@@ -48,12 +48,16 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.openDiagram != nil, action: "open_diagram", perform: actions.openDiagram ?? {}
             ),
             CommandPaletteEntry(
+                title: L("Show Tables as Diagram"), subtitle: L("Of the statement at the caret"),
+                isEnabled: actions.showTablesAsDiagram != nil, action: "show_tables_as_diagram", perform: actions.showTablesAsDiagram ?? {}
+            ),
+            CommandPaletteEntry(
                 title: L("Go to Line…"), subtitle: L("Move to a line in the SQL editor"),
                 isEnabled: actions.focusedTabIsEditor, action: "go_to_line", perform: actions.goToLine
             ),
             CommandPaletteEntry(
                 title: L("New Table…"), subtitle: L("Create a table"),
-                isEnabled: actions.hasSession, action: "new_table", perform: actions.newTable
+                isEnabled: actions.hasSession && actions.canWrite, action: "new_table", perform: actions.newTable
             ),
             CommandPaletteEntry(
                 title: L("Refresh Schema"), subtitle: L("Re-read tables, views, and indexes"),

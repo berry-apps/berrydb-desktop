@@ -81,11 +81,12 @@ struct BerryStoreTests {
         let store = try makeStore()
         try store.save(ConnectionProfile(
             driverID: "mongodb", name: "Named", host: "seed0", port: 27017,
-            mongoAuthMechanism: "SCRAM-SHA-1", mongoAppName: "@account@"
+            mongoAuthMechanism: "SCRAM-SHA-1", mongoAppName: "@account@", mongoAuthDatabase: "admin"
         ))
         let config = try #require(try store.allProfiles().first).makeConfig(password: nil)
         #expect(config.mongoAuthMechanism == "SCRAM-SHA-1")
         #expect(config.mongoAppName == "@account@")
+        #expect(config.mongoAuthDatabase == "admin")
     }
 
     @Test func mongoReplicaSetFieldsAreNilForOtherDrivers() throws {
@@ -100,7 +101,8 @@ struct BerryStoreTests {
             mongoAdditionalHosts: "seed1:27017",
             mongoReplicaSet: "berryrs",
             mongoAuthMechanism: "SCRAM-SHA-1",
-            mongoAppName: "shop"
+            mongoAppName: "shop",
+            mongoAuthDatabase: "admin"
         )
         try store.save(profile)
         let config = try #require(try store.allProfiles().first).makeConfig(password: nil)
@@ -108,6 +110,7 @@ struct BerryStoreTests {
         #expect(config.mongoReplicaSet == nil)
         #expect(config.mongoAuthMechanism == nil)
         #expect(config.mongoAppName == nil)
+        #expect(config.mongoAuthDatabase == nil)
     }
 
     @Test func blankMongoAdditionalHostsBecomesNilInConfig() throws {

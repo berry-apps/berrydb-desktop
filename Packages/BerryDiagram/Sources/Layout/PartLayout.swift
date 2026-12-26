@@ -2,7 +2,7 @@ import CoreGraphics
 
 /// The line of one relationship, from its parent to its child. Every two
 /// points that follow each other are at one height or one above the other.
-public struct DiagramRoute: Sendable, Equatable {
+public struct DiagramRoute: Sendable, Equatable, Codable {
     /// The id of the relationship.
     public let id: String
     /// Routes with the same number leave the parent as one line.

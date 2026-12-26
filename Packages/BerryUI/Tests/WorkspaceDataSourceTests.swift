@@ -318,6 +318,57 @@ struct WorkspaceMongoDataSourceTests {
         vm.disconnect()
     }
 
+    /// The way through the app: the Processes tab lists the find of another
+    /// client, a declined question leaves it running, and an approved one
+    /// ends it.
+    @Test func theProcessesTabStopsAnOperationOfAnotherClient() async throws {
+        DataSourceRegistry.register(MongoDriver.self)
+        let vm = try WorkspaceViewModel(storePath: tempStorePath())
+        let profile = ConnectionProfile(
+            driverID: "mongodb", name: "test-mongo", host: server.host, port: server.port,
+            username: server.username, database: server.database, tlsMode: TLSMode.disable.rawValue
+        )
+        KeychainService.savePassword(server.password, kind: .database, profileID: profile.id)
+        defer { KeychainService.deleteSecrets(profileID: profile.id) }
+        await vm.connectDataSource(profile: profile)
+        #expect(vm.processListSupported)
+        let name = "berry_ui_operations_\(UUID().uuidString.prefix(8))"
+        let other = try #require(await vm.dataSourceSession?.openAnother?())
+        for _ in 0..<2 { _ = try await other.write(.insert(collection: name, document: .object([("seed", .bool(true))]))) }
+        // Longer than the test may take, and over once it is stopped.
+        let find = Task {
+            let code = "function() { for (var i = 0; i < 6000; i++) sleep(100); return false }"
+            let filter = BerryDocument.object([("$where", .string(code))])
+            for try await _ in other.query(.mongoFind(collection: name, filter: filter, projection: nil, limit: nil)) {}
+        }
+
+        vm.openTool(.processes)
+        let model = try #require(vm.processes)
+        model.appear()
+        var found: SessionSnapshot?
+        for _ in 0..<2_000 where found == nil {
+            await model.waitForLoad()
+            if case .failed(let message) = model.state { throw ConformanceFailure(message) }
+            found = model.sessions.first { $0.operation?.collection == name }
+            if found == nil {
+                try await Task.sleep(for: .milliseconds(50))
+                model.reload()
+            }
+        }
+        let listed = try #require(found), listing = try #require(model.listing)
+        #expect(model.canSend(.cancelStatement, to: listed))
+        let declined = GateTestPrompter(.decline)
+        #expect(try await vm.stopOperation(listed, listedIn: listing, presenter: declined) == .declined)
+        #expect(declined.levels.count == 1)
+        #expect(try await vm.stopOperation(listed, listedIn: listing, presenter: GateTestPrompter(.approve)) == .sent)
+        await #expect(throws: DataSourceError.self) { try await within(hangLimit) { try await find.value } }
+
+        #expect(await vm.applyDataSourceWrite(.dropCollection(collection: name), presenter: nil) == nil)
+        await other.close()
+        vm.disconnect()
+        #expect(vm.processes == nil && !vm.processListSupported)
+    }
+
     /// On a profile labelled production an insert is confirmed first: a
     /// declined confirmation leaves the collection as it was.
     @Test func insertOnAProductionProfileAsksFirst() async throws {

@@ -1,4 +1,6 @@
+import BerryCore
 import BerryKeyValueKit
+import BerryDriverKit
 import BerryTunnel
 import Foundation
 
@@ -7,12 +9,11 @@ import Foundation
 /// both: connecting to one tears down the others.
 /// No `kind` field like `DataSourceSession` — Redis has no document/vector
 /// split, just one shape.
-public struct KeyValueSession: Sendable, Identifiable {
+public struct KeyValueSession: ProtectedSession, Sendable, Identifiable {
     public let id: UUID
     /// Saved profile this session was opened from — mirrors `Session.profileID`.
     public let profileID: UUID?
- /// Production label — read from the profile at connect time.
-    public let isProduction: Bool
+    package let liveProtection: LiveProtection
     public let connection: any KeyValueConnection
     public let capabilities: KeyValueCapabilities
     public let driverDisplayName: String
@@ -29,7 +30,8 @@ public struct KeyValueSession: Sendable, Identifiable {
     public init(
         id: UUID = UUID(),
         profileID: UUID?,
-        isProduction: Bool,
+        isProduction: Bool = false,
+        protection: ConnectionProtection? = nil,
         connection: any KeyValueConnection,
         capabilities: KeyValueCapabilities,
         driverDisplayName: String,
@@ -39,7 +41,7 @@ public struct KeyValueSession: Sendable, Identifiable {
     ) {
         self.id = id
         self.profileID = profileID
-        self.isProduction = isProduction
+        liveProtection = LiveProtection(protection ?? ConnectionProtection(isProduction: isProduction))
         self.connection = connection
         self.capabilities = capabilities
         self.driverDisplayName = driverDisplayName

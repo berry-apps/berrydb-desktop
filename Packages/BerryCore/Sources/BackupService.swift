@@ -186,18 +186,11 @@ public enum BackupService {
     /// What the server calls its version, for the header. Nothing depends on
     /// it, so a server that does not say is no reason to stop. Only a
     /// connection on another database than the one asked for is.
-    private static func serverVersion(of session: Session) async throws -> String {
-        let query: String
-        switch session.config.driver {
-        case .postgres: query = "SHOW server_version"
-        case .mysql: query = "SELECT VERSION()"
-        case .sqlite, .libsql: query = "SELECT sqlite_version()"
-        case .sqlserver: query = "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion'))"
-        case .redis, .dynamodb, .mongodb, .qdrant, .elasticsearch: return "unknown"
-        }
+    package static func serverVersion(of session: Session, isBackground: Bool = false) async throws -> String {
+        guard let query = ServerVersion.query(session.config.driver) else { return "unknown" }
         var version = "unknown"
         do {
-            for try await event in QueryService.execute(query, on: session, autoLimit: nil, recordHistory: false) {
+            for try await event in QueryService.execute(query, on: session, autoLimit: nil, recordHistory: false, isBackground: isBackground) {
                 if case .rows(let rows) = event, case .text(let text)? = rows.first?.first { version = text }
             }
         } catch {

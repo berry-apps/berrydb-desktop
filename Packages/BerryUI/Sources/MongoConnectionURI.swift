@@ -11,7 +11,13 @@ public enum MongoConnectionURI {
         public var port: Int
         public var username: String?
         public var password: String?
+        /// The database the connection works in, the path of the URI.
         public var database: String?
+        /// `authSource`, the database that holds the user. Nil when the
+        /// database of the path does; "admin" when a URI with a user names
+        /// neither:
+        /// https://www.mongodb.com/docs/manual/reference/connection-string-options/#mongodb-urioption-urioption.authSource.
+        public var authDatabase: String?
         /// `nil` means the URI didn't specify TLS — the caller should leave
         /// the sheet's current TLS mode untouched rather than forcing `.disable`.
         public var tlsMode: TLSMode?
@@ -30,7 +36,7 @@ public enum MongoConnectionURI {
             host: String, port: Int, username: String? = nil, password: String? = nil,
             database: String? = nil, tlsMode: TLSMode? = nil,
             additionalHosts: [String] = [], replicaSet: String? = nil,
-            authMechanism: MongoAuthMechanism? = nil, appName: String? = nil
+            authMechanism: MongoAuthMechanism? = nil, appName: String? = nil, authDatabase: String? = nil
         ) {
             self.host = host
             self.port = port
@@ -42,6 +48,7 @@ public enum MongoConnectionURI {
             self.replicaSet = replicaSet
             self.authMechanism = authMechanism
             self.appName = appName
+            self.authDatabase = authDatabase
         }
     }
 
@@ -176,26 +183,21 @@ public enum MongoConnectionURI {
             }
         }
 
-        // `ConnectionConfig`/`ConnectionProfile` only have one `database`
-        // field, used as BOTH the SCRAM authSource and the working database
- // (point 2 — a documented
-        // gap, not something this parser can fix). When the URI's authSource
-        // differs from its path database, prefer authSource: it's what
-        // `MongoWireClient` actually authenticates against, so it's the value
-        // that makes "Test Connection" succeed.
-        let resolvedDatabase = authSource ?? databasePart.flatMap(percentDecode)
+        let database = databasePart.flatMap(percentDecode)
+        if authSource == nil, database == nil, username != nil { authSource = "admin" }
 
         return .success(ParsedFields(
             host: first.host,
             port: first.port ?? 27017,
             username: username,
             password: password,
-            database: resolvedDatabase,
+            database: database,
             tlsMode: tlsRequested ? .require : nil,
             additionalHosts: additionalHosts,
             replicaSet: replicaSet,
             authMechanism: authMechanism,
-            appName: appName
+            appName: appName,
+            authDatabase: authSource
         ))
     }
 

@@ -9,7 +9,6 @@ import SwiftUI
 struct TableTabView: View {
     @Bindable var state: TableTabState
     let session: Session?
-    let isProduction: Bool
  /// FK jump: open the referenced row in another table tab.
     var onOpenReference: ((ForeignKeyInfo, BerryValue) -> Void)?
     /// Runs a read that replaces the rows, after a question when changes are
@@ -20,7 +19,7 @@ struct TableTabView: View {
     /// the pending-changes bar has it.
     var reviewsWithShortcut = false
 
-    @AppStorage("ui.showButtonLabels") private var showButtonLabels = true
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = true
     @State private var showSQLExport = false
     @State private var showFilterBuilder = false
     @State private var showExport = false
@@ -33,15 +32,12 @@ struct TableTabView: View {
             grid
             BufferStatusBar(
                 buffer: state.buffer,
-                showsProductionBadge: isProduction,
                 pendingCount: state.pendingCount,
                 isApplying: state.isApplying,
                 applyError: state.editError ?? state.applyError,
-                readOnlyReason: (state.detailLoaded && !state.canInsert) ? L("Read-only: table has no primary key") : nil,
+                readOnlyReason: readOnlyReason,
                 canEdit: state.canEdit,
-                onDiscard: {
-                    if let session { state.discardAndReload(session: session) } else { state.discard() }
-                },
+                onDiscard: { GridEditStaging.endAnyCellEditing(in: NSApp.keyWindow) { state.discard() } },
                 onReview: {
                     guard let session else { return }
                     state.staging.endCellEditing(in: NSApp.keyWindow) { state.openReview(session: session) }
@@ -56,16 +52,7 @@ struct TableTabView: View {
             )
         }
         .reviewSheet(for: state.staging)
-        .sheet(item: $viewerTarget) { target in
-            CellViewerSheet(
-                value: target.value,
-                columnName: target.columnName,
-                editable: state.canEdit,
-                onSave: { newText in
-                    state.stageEdit(row: target.row, column: target.column, text: newText)
-                }
-            )
-        }
+        .sheet(item: $viewerTarget) { state.viewer(of: $0) }
         .sheet(isPresented: $showExport) {
             ExportSheet(source: state.exportSource(session: session))
         }
@@ -85,6 +72,11 @@ struct TableTabView: View {
                 }
             )
         }
+    }
+
+    private var readOnlyReason: String? {
+        if state.isReadOnlyConnection { return ReadOnlyText.reason }
+        return state.detailLoaded && !state.canInsert ? L("Read-only: table has no primary key") : nil
     }
 
     /// Reads the rows again with the filter as it is typed.
@@ -109,6 +101,7 @@ struct TableTabView: View {
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
             .disabled(!state.canInsert || state.buffer.isAppending)
             .help(L("Add Row"))
+            .startsWrite()
 
             Button {
                 showExport = true
@@ -191,6 +184,7 @@ struct TableTabView: View {
         DataGridView(
             buffer: state.buffer,
             isEditable: state.canInsert,
+            staging: state.staging,
             overlay: { row, column in state.displayValue(row: row, column: column) },
             isRowDeleted: { row in state.isRowDeleted(row) },
             onEdit: { row, column, text in state.stageEdit(row: row, column: column, text: text) },
@@ -213,10 +207,11 @@ struct TableTabView: View {
                     buffer: state.buffer,
                     rowIndexes: rows,
                     tableRef: state.object.ref,
-                    dialect: session?.dialect
+                    dialect: session?.dialect,
+                    in: state.staging
                 )
             },
-            appendedRowCount: state.insertedRows.count,
+            appendedRowCount: state.staging.newRows.count,
             sortedBy: state.loadedSort,
             onSort: { column, ascending in
                 guard let session else { return }

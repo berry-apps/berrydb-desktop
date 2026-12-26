@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// What a person can point at and select on a diagram.
 public enum DiagramTarget: Sendable, Hashable {
@@ -6,16 +7,24 @@ public enum DiagramTarget: Sendable, Hashable {
     /// Foreign keys by their ids, in order. There are several where their
     /// lines run as one.
     case keys([String])
+    /// By their ids on the board.
+    case note(UUID)
+    case area(UUID)
 }
 
 /// What a person does with a diagram on the screen. A picture has none of it.
 public struct DiagramAids: Sendable, Equatable {
     public var pointed: DiagramTarget?
     public var selected: DiagramTarget?
+    /// The tables that a person chose together, to do something with them.
+    public var chosen: Set<DiagramNodeID> = []
+    /// What a search found: tables, with those of their columns that it found.
+    public var found: [DiagramNodeID: Set<String>]
 
-    public init(pointed: DiagramTarget? = nil, selected: DiagramTarget? = nil) {
+    public init(pointed: DiagramTarget? = nil, selected: DiagramTarget? = nil, found: [DiagramNodeID: Set<String>] = [:]) {
         self.pointed = pointed
         self.selected = selected
+        self.found = found
     }
 }
 
@@ -23,7 +32,8 @@ extension DiagramScene {
     /// The card at a point, the keys whose mark is there, or the lines that
     /// are nearest to it and at most five points of the screen away.
     public func target(at point: CGPoint, zoom: CGFloat) -> DiagramTarget? {
-        if let card = card(at: point) { return .table(card.id) }
+        if let note = self.note(at: point) { return .note(note) }
+        if let card = self.card(at: point) { return .table(card.id) }
         if let keys = openEnd(at: point, zoom: zoom) { return .keys(keys) }
         let reach = 5 / zoom
         var nearest = (distance: reach, keys: [String]())
@@ -32,13 +42,13 @@ extension DiagramScene {
             let distance = line.distance(to: point)
             if distance < nearest.distance { nearest = (distance, [id]) } else if distance == nearest.distance { nearest.keys.append(id) }
         }
-        return nearest.keys.isEmpty ? nil : .keys(nearest.keys.sorted())
+        return nearest.keys.isEmpty ? area(titledAt: point).map { .area($0) } : .keys(nearest.keys.sorted())
     }
 
     /// The same, but over a column that is in a key the keys and not the
     /// card, where the names of the columns are drawn.
     public func detailedTarget(at point: CGPoint, zoom: CGFloat) -> DiagramTarget? {
-        if DiagramCloseness(zoom: zoom) != .names, let card = card(at: point),
+        if DiagramCloseness(zoom: zoom) != .names, note(at: point) == nil, let card = self.card(at: point),
            let row = card.rows.firstIndex(where: { abs($0.name.middle - point.y) <= CGFloat(CardShape.rowHeight) / 2 }) {
             let keys = links.filter { $0.value.rows[card.id]?.contains(row) == true }.keys.sorted()
             if !keys.isEmpty { return .keys(keys) }
@@ -71,7 +81,7 @@ extension DiagramScene {
     /// The table whose line about its other columns is at the point and can
     /// be read.
     public func columnsToggle(at point: CGPoint, zoom: CGFloat) -> DiagramNodeID? {
-        guard DiagramCloseness(zoom: zoom) == .everything, let card = card(at: point), card.columnsToggle != nil,
+        guard DiagramCloseness(zoom: zoom) == .everything, let card = self.card(at: point), card.columnsToggle != nil,
               let footnote = card.footnote, point.y >= footnote.middle - CGFloat(CardShape.rowHeight) / 2 else { return nil }
         return card.id
     }
@@ -119,6 +129,8 @@ extension DiagramScene {
 
     /// All that changes its look with the target.
     public func area(of target: DiagramTarget) -> CGRect {
+        if case .note(let id) = target { return (frame(ofNote: id) ?? .null).insetBy(dx: -12, dy: -12) }
+        if case .area(let id) = target { return (frame(ofArea: id) ?? .null).insetBy(dx: -12, dy: -12) }
         let lit = keys(of: target).compactMap { links[$0] }
         let tables = self.tables(of: target)
         let frames = cards.filter { tables.contains($0.id) }.map(\.frame)
@@ -130,6 +142,7 @@ extension DiagramScene {
         switch target {
         case .keys(let ids): ids
         case .table(let id): links.filter { $0.value.ends.contains(id) }.keys.sorted()
+        case .note, .area: []
         }
     }
 
