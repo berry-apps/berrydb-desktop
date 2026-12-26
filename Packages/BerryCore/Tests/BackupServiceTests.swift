@@ -56,7 +56,6 @@ struct BackupServiceTests {
         ])
     }
 
-
     /// The database file is damaged past its first pages, so the backup starts
     /// and then fails while it reads the rows.
     @Test func aFailedBackupLeavesTheEarlierFile() async throws {

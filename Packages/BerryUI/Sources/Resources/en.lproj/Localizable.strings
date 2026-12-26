@@ -1043,6 +1043,7 @@
 "This app cannot write it." = "This app cannot write it.";
 "Its definition can hold a password or a key." = "Its definition can hold a password or a key.";
 "It was not found, or its definition cannot be read." = "It was not found, or its definition cannot be read.";
+"It was no longer there when the backup started." = "It was no longer there when the backup started.";
 "It was not chosen, and %@ needs it." = "It was not chosen, and %@ needs it.";
 "A row security policy may hide rows of it from this user." = "A row security policy may hide rows of it from this user.";
 "This user may not read it, so the sequence starts again after a restore." = "This user may not read it, so the sequence starts again after a restore.";

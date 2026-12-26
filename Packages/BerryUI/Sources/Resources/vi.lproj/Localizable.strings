@@ -1043,6 +1043,7 @@
 "This app cannot write it." = "Ứng dụng không ghi được mục này.";
 "Its definition can hold a password or a key." = "Định nghĩa của mục này có thể chứa mật khẩu hoặc khoá.";
 "It was not found, or its definition cannot be read." = "Không tìm thấy mục này, hoặc không đọc được định nghĩa.";
+"It was no longer there when the backup started." = "Mục này không còn khi backup bắt đầu.";
 "It was not chosen, and %@ needs it." = "Mục này không được chọn, nhưng %@ cần đến.";
 "A row security policy may hide rows of it from this user." = "Chính sách bảo mật theo dòng có thể ẩn một số dòng với người dùng này.";
 "This user may not read it, so the sequence starts again after a restore." = "Người dùng này không được đọc vị trí, nên sequence sẽ đếm lại từ đầu sau khi restore.";
@@ -1456,7 +1457,7 @@
 "Backup “%@”: it stops, and no backup is saved" = "Sao lưu “%@”: sẽ dừng, không có bản sao lưu nào được lưu";
 "Restore of “%@”: it stops and is undone" = "Khôi phục từ “%@”: sẽ dừng và được hoàn tác";
 "Restore of “%@”: it stops, and what is already committed stays" = "Khôi phục từ “%@”: sẽ dừng, phần đã commit vẫn giữ nguyên";
-"Restore of “%@”: it stops, and a collection that was dropped to be replaced stays empty or incomplete" = "Phục hồi “%@”: việc này dừng lại, và collection đã bị xoá để thay thế sẽ trống hoặc thiếu dữ liệu";
+"Restore of “%@”: it stops, and a collection that was dropped to be replaced stays empty or incomplete" = "Khôi phục từ “%@”: sẽ dừng, collection đã bị xoá để thay thế sẽ trống hoặc thiếu dữ liệu";
 "Import of “%@”: it stops and is undone" = "Nhập “%@”: sẽ dừng và được hoàn tác";
 "Import of “%@”: it stops, and what is already committed stays" = "Nhập “%@”: sẽ dừng, phần đã commit vẫn giữ nguyên";
 "%@ with “%@”: BerryDB cannot stop it, so it may go on by itself" = "%@ với “%@”: BerryDB không dừng được, nên có thể vẫn tự chạy tiếp";

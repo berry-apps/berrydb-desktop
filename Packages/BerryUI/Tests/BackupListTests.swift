@@ -96,6 +96,35 @@ struct BackupListTests {
         }
     }
 
+    /// The checksums are asked for also when the manifest has lost its word
+    /// for them.
+    @Test func aDamagedManifestDoesNotTurnTheCheckOff() async throws {
+        try await inFolder { folder in
+            let bundle = folder.appendingPathComponent("shop"), session = BundleTestConnection(documents: [.object([("a", .int(1))])]).session(kind: .document)
+            try await DataSourceBackupService.backup(session: session, to: bundle, createdAt: "")
+            let file = bundle.appendingPathComponent("manifest.json")
+            let manifest = try String(contentsOf: file, encoding: .utf8)
+            let damaged = manifest.replacingOccurrences(of: "hasChecksums", with: "hasChecksumz")
+            #expect(damaged != manifest)
+            try Data(damaged.utf8).write(to: file)
+            #expect(try await DataSourceBackupService.check(bundle) == .damaged)
+            await #expect(throws: DataSourceBackupService.BundleError.damaged) {
+                try await DataSourceBackupService.restore(session: session, from: bundle, presenter: nil)
+            }
+        }
+    }
+
+    /// Another program can drop it while the window is open.
+    @Test func aChosenCollectionThatIsGoneIsNamed() async throws {
+        try await inFolder { folder in
+            let bundle = folder.appendingPathComponent("shop"), session = BundleTestConnection(documents: [.object([("a", .int(1))])]).session(kind: .document)
+            let there = try await session.connection.listCollections().map(\.name)
+            try await DataSourceBackupService.backup(session: session, collections: there + ["gone"], to: bundle, createdAt: "")
+            let details = try #require(DataSourceBackupService.details(of: bundle))
+            #expect(details.missing.map(\.name) == ["gone"] && details.state == .incomplete && details.objects == there.count)
+        }
+    }
+
     /// The result of a check is kept with the file it was made of.
     @Test func aBackupWrittenAgainIsNotTheCheckedOne() async throws {
         try await inFolder { folder in

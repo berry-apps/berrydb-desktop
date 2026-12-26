@@ -202,7 +202,14 @@ enum DataSourceBackupService {
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)?
     ) async throws -> Int {
         var refs = try await session.connection.listCollections()
-        if let collections { let keep = Set(collections); refs = refs.filter { keep.contains($0.name) } }
+        var missing: [Missing] = []
+        if let collections {
+            let there = Set(refs.map(\.name)), chosen = Set(collections)
+            missing = collections.filter { !there.contains($0) }.map {
+                Missing(name: $0, reason: L("It was no longer there when the backup started."))
+            }
+            refs = refs.filter { chosen.contains($0.name) }
+        }
         let total = refs.count
         let isDocument = session.kind == .document
         var manifest = Manifest(
@@ -213,7 +220,6 @@ enum DataSourceBackupService {
 
         var checksums = ""
         var entries: [Entry] = []
-        var missing: [Missing] = []
         var usedFiles: Set<String> = []
         for ref in refs {
             progress?(entries.count, total, ref.name)
@@ -364,7 +370,7 @@ enum DataSourceBackupService {
         let files = (manifest.entries ?? []).map(manifest.file(of:)) + ["manifest.json"]
         let sizes = files.map { try? bundleURL.appendingPathComponent($0).resourceValues(forKeys: [.fileSizeKey]).fileSize }
         guard !sizes.contains(nil) else { return .damaged }
-        guard manifest.hasChecksums == true else { return .notRecorded }
+        guard isSealed(bundleURL, manifest) else { return .notRecorded }
         let list = (try? String(contentsOf: bundleURL.appendingPathComponent(checksumFile), encoding: .utf8)) ?? ""
         let total = max(1, sizes.reduce(0) { $0 + ($1 ?? 0) })
         var done = 0
@@ -376,6 +382,12 @@ enum DataSourceBackupService {
             guard list.contains(checksumLine(found, file)) else { return .damaged }
         }
         return .whole
+    }
+
+    /// Whether the bundle has checksums. The manifest can be the damaged file,
+    /// and the list the missing one, so either is enough.
+    private static func isSealed(_ bundleURL: URL, _ manifest: Manifest) -> Bool {
+        manifest.hasChecksums == true || FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent(checksumFile).path)
     }
 
     // MARK: - Restore
@@ -400,7 +412,7 @@ enum DataSourceBackupService {
     ) async throws -> RestoreResult {
         let manifest = try Self.manifest(of: bundleURL)
         let entries = try Self.entries(of: manifest, for: session)
-        if manifest.hasChecksums == true, try await check(bundleURL) == .damaged { throw BundleError.damaged }
+        if isSealed(bundleURL, manifest), try await check(bundleURL) == .damaged { throw BundleError.damaged }
 
         let there = Set(try await session.connection.listCollections().map(\.name))
         func choice(for entry: Entry) -> Existing? { there.contains(entry.name) ? choices[entry.name] ?? .add : nil }
