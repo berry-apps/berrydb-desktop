@@ -152,7 +152,14 @@ struct ObjectTabView: View {
                     ObjectOverviewView(state: state, detail: detail, isUsable: !state.isGone && !isConnectionLost, onAction: onAction)
                 }
             case .definition:
-                definition(state.definition.value ?? "")
+                if let text = state.definition.value, !text.isEmpty {
+                    definition(text)
+                } else {
+                    ContentUnavailableView(
+                        L("No definition"), systemImage: "curlybraces",
+                        description: Text(L("The database lists “\(state.object.name)” and gives no text for its definition."))
+                    )
+                }
             }
         } else if state.isGone {
             ContentUnavailableView {
@@ -208,7 +215,7 @@ struct ObjectTabView: View {
                 Text(verbatim: path)
                     .truncationMode(.middle)
                     .help(path)
-                if state.section == .definition, state.hasContent {
+                if state.section == .definition, state.canCopy {
                     Text(verbatim: ObjectText.lines(state.lineCount))
                         .monospacedDigit()
                         .layoutPriority(1)

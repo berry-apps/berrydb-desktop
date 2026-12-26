@@ -403,6 +403,9 @@ public final class ObjectTabState {
         guard !Task.isCancelled else { return }
         switch text {
         case .success(let found):
+            // libSQL answers for an object that does not exist with no text.
+            if found.isEmpty, await noteIfGone(.definition, access) { return }
+            guard !Task.isCancelled else { return }
             noteRead(.definition, access)
             lineCount = Self.lines(in: found)
             definition.finish(found, at: now())

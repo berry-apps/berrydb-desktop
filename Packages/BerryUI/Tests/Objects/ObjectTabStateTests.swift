@@ -360,6 +360,33 @@ struct ObjectTabStateTests {
         #expect(!state.hasContent)
     }
 
+    /// libSQL answers for a missing object with an empty text, which must not
+    /// take the place of the definition that was read before.
+    @Test func aDefinitionStaysWhenItsObjectIsGone() async {
+        let server = ObjectServer(), state = makeState(at: .definition, driver: .libsql, server)
+        state.show(.definition)
+        await state.waitUntilRead()
+        let text = state.definition.value, lines = state.lineCount
+        server.change {
+            $0.definition = ""
+            $0.isListed = false
+        }
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.isGone)
+        #expect(state.definition.value == text)
+        #expect(state.lineCount == lines)
+        #expect(state.canCopy)
+
+        // Listed, and without a text.
+        server.change { $0.isListed = true }
+        state.read()
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+        #expect(state.definition.value?.isEmpty == true)
+        #expect(!state.canCopy)
+    }
+
     /// A server that answers nothing has not said that the object is gone.
     @Test func aLostConnectionIsNotADroppedObject() async {
         let server = ObjectServer(), state = makeState(server)

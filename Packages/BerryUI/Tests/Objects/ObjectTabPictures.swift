@@ -19,8 +19,8 @@ struct ObjectTabPictures {
         database: String = "shop", _ server: ObjectServer = ObjectServer()
     ) async -> ObjectTabState {
         let state = ObjectTabState(
-            object, at: section, driver: driver, database: database, reader: server.reader, pasteboard: .withUniqueName(),
-            now: { ObjectSamples.day }
+            object, at: section, driver: driver, database: database, reader: server.reader,
+            isTransactionOpen: { server.isTransactionOpen }, pasteboard: .withUniqueName(), now: { ObjectSamples.day }
         )
         state.show(section)
         await state.waitUntilRead()
@@ -199,6 +199,22 @@ struct ObjectTabPictures {
         try await write("object-gone", await makeState(server), looks: ViewSnapshot.Look.allCases)
     }
 
+    @Test func anOpenTransaction() async throws {
+        let server = ObjectServer(), state = await makeState(server)
+        server.change { $0.isTransactionOpen = true }
+        try await write("object-transaction-open", state)
+        state.schemaWasListed(.listed)
+        try await write("object-transaction-changed", state, looks: ViewSnapshot.Look.allCases)
+        try await write("object-transaction-changed-narrow", state, size: Self.narrowest)
+
+        let alone = ObjectServer()
+        alone.change {
+            $0.isTransactionOpen = true
+            $0.hasOneConnection = true
+        }
+        try await write("object-transaction-one-connection", await makeState(alone))
+    }
+
     // MARK: Definition
 
     @Test func definition() async throws {
@@ -234,6 +250,10 @@ struct ObjectTabPictures {
             },
             ObjectTabView(state: state, isConnectionLost: false) { _ in }
         )
+
+        let empty = ObjectServer()
+        empty.change { $0.definition = "" }
+        try await write("object-definition-empty", await makeState(at: .definition, empty))
 
         let routine = ObjectServer()
         routine.change {

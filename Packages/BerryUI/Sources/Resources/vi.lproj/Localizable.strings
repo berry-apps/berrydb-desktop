@@ -958,6 +958,8 @@
 "The database does not list it any more: it was dropped or renamed." = "Cơ sở dữ liệu không còn liệt kê đối tượng này: nó đã bị xóa hoặc đổi tên.";
 "The database does not list it any more: it was dropped or renamed. What is shown was read before." = "Cơ sở dữ liệu không còn liệt kê đối tượng này: nó đã bị xóa hoặc đổi tên. Nội dung bên dưới được đọc từ trước.";
 "The connection to the server was lost. What is shown was read before." = "Đã mất kết nối tới máy chủ. Nội dung bên dưới được đọc từ trước.";
+"No definition" = "Không có định nghĩa";
+"The database lists “%@” and gives no text for its definition." = "Cơ sở dữ liệu có liệt kê “%@” nhưng không trả về nội dung định nghĩa.";
 "A transaction is open and may have changed this. It is read again when the transaction ends." = "Đang có giao dịch mở và giao dịch này có thể đã thay đổi đối tượng. Nội dung được đọc lại khi giao dịch kết thúc.";
 "This could not be read from outside the open transaction. It is read again when the transaction ends." = "Không đọc được đối tượng này từ bên ngoài giao dịch đang mở. Nội dung được đọc lại khi giao dịch kết thúc.";
 "A transaction is open on the only connection to this database. This is read when the transaction ends." = "Đang có giao dịch mở trên kết nối duy nhất tới cơ sở dữ liệu này. Nội dung được đọc khi giao dịch kết thúc.";
