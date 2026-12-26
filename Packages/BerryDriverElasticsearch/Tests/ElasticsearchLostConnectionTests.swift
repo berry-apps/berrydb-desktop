@@ -210,8 +210,9 @@ struct ElasticsearchLostConnectionTests {
         var versioned = id
         versioned.condition = .version(Self.version)
         #expect(ElasticsearchDocumentID(stored) == versioned)
+        let target = versioned.document
         _ = try await within {
-            try await connection.write(.update(collection: "logs", id: versioned.document, patch: .object([("a", .int(1))])))
+            try await connection.write(.update(collection: "logs", id: target, patch: .object([("a", .int(1))])))
         }
         _ = try await within { try await connection.write(.delete(collection: "logs", id: id.document)) }
         let lookup = try #require(server.requests(to: "POST /logs-1/_mget?").first)
