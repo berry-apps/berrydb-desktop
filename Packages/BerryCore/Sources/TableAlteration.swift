@@ -71,8 +71,10 @@ public struct TableAlteration: Sendable {
     /// from `original`, and a column added or renamed since could be the one
     /// they drop. The tables are read after the approval, which can stay on
     /// screen for minutes.
+    ///
+    /// `namesFailure` as in `TransactionScope.run`.
     @discardableResult
-    public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
+    public func apply(on session: Session, authorization: WriteAuthorization? = nil, namesFailure: Bool = false) async throws -> Int {
         let blocked = plan.blocked
         guard blocked.isEmpty else { throw BlockedEditsError(edits: blocked) }
         let session = session.requiring(database: database)
@@ -82,7 +84,7 @@ public struct TableAlteration: Sendable {
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         let legacyRename = await legacyRenameSetting(for: planned, on: session)
         do {
-            let count = try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: { [original] in
+            let count = try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, namesFailure: namesFailure, check: { [original] in
                 for table in original.tables {
                     let current = try await TableDesign.load(table.ref, from: session.introspector)
                     guard current.hasSameDefinition(as: table) else { throw TableChangedError(table: table.ref) }

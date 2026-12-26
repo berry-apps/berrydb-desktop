@@ -237,6 +237,27 @@ struct TransactionScopeTests {
         #expect(connection.statementsWithoutProbe == ["ALTER TABLE t ADD a INT"])
     }
 
+    /// The whole run was undone, and the caller wants to know by what.
+    @Test func aFailureThatUndidEverythingNamesItsStatementWhereAsked() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(.transactSQL), .fails("ADD b", with: Self.refused),
+        ])
+        let session = session(.sqlserver, SQLServerDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let error = try await #require(throws: UndoneApplyError.self) {
+            try await TransactionScope.run(
+                ["ALTER TABLE t ADD a INT", "ALTER TABLE t ADD b INT"], on: session, changesSchema: true, namesFailure: true
+            )
+        }
+
+        #expect(error.failedAt.index == 1)
+        #expect(error.failedStatement == "ALTER TABLE t ADD b INT")
+        #expect(error.total == 2)
+        #expect(!error.failedMayBeApplied)
+        #expect(error.localizedDescription.contains("refused"))
+    }
+
     /// Either half missing leaves the statements on their own: a driver that
     /// reports no transactions, or a dialect that spells none.
     @Test(arguments: [false, true])

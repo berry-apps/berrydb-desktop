@@ -187,10 +187,13 @@ public enum TransactionScope {
     ///
     /// Without an `authorization` they are asked about as one request, before
     /// the run waits for its turn.
+    ///
+    /// With `namesFailure` a failure after which nothing stays applied is an
+    /// `UndoneApplyError`, which says which statement it was.
     @discardableResult
     public static func run(
         _ statements: [String], on session: Session, changesSchema: Bool = false, joinsOnly: Bool = false,
-        authorization: WriteAuthorization? = nil, check: (@Sendable () async throws -> Void)? = nil,
+        authorization: WriteAuthorization? = nil, namesFailure: Bool = false, check: (@Sendable () async throws -> Void)? = nil,
         onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> Int {
         let approval = try await QueryService.authorization(for: statements, on: session, given: authorization)
@@ -212,9 +215,15 @@ public enum TransactionScope {
             return (nil, .commit)
         }
         guard let error = outcome.value else { return statements.count }
-        guard outcome.kept > 0, let failure = outcome.failures.first else { throw error }
+        guard let failure = outcome.failures.first, outcome.kept > 0 || namesFailure else { throw error }
         func masked(_ sql: String) -> String {
             DangerGuard.classify(sql, driver: session.config.driver).first?.display ?? sql
+        }
+        if outcome.kept == 0 {
+            throw UndoneApplyError(
+                failedStatement: masked(statements[failure.index]), failedAt: failure, total: statements.count,
+                failedMayBeApplied: !outcome.isAtomic && session.mayHaveApplied(failure.error)
+            )
         }
         throw PartialApplyError(
             applied: statements.prefix(outcome.kept).map(masked), failedStatement: masked(statements[failure.index]),
