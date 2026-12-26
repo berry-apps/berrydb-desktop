@@ -68,12 +68,15 @@ struct MongoExplainServerTests {
 
     @Test(arguments: TestServer.mongoFamily) func planningAWriteWritesNothing(server: TestServer) async throws {
         try await withOrders(10, on: server) { name, connection, client in
+            // A server refuses `$out` into `admin`, where the tests sign in.
+            let copies = "berry_explain_out"
+            let target = BerryDocument.object([("db", .string(copies)), ("coll", .string(name + "_copy"))])
             let query = DataSourceQuery.mongoAggregate(
-                collection: name, pipeline: [.object([("$out", .string(name + "_copy"))])]
+                collection: name, pipeline: [.object([("$out", target)])]
             )
             #expect(try await connection.explain(query, measuring: nil).contains("$out"))
             await #expect(throws: DataSourceError.self) { try await connection.explain(query, measuring: .seconds(5)) }
-            let collections = try await client.listCollections(database: server.database ?? "admin")
+            let collections = try await client.listCollections(database: copies)
             #expect(!collections.contains { $0.name == name + "_copy" })
         }
     }

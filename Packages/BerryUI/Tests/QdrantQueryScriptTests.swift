@@ -87,8 +87,11 @@ struct QdrantQueryScriptTests {
             #"{ "op": "upsert", "collection": "docs", "points": [{ "id": 18446744073709551615, "vector": [1, 2] }] }"#,
         ] {
             let once = try QdrantQueryScript.parse(text)
-            let twice = try QdrantQueryScript.parse(QdrantQueryScript.json(for: once))
-            #expect(once == twice, "round trip changed \(text)")
+            let json = QdrantQueryScript.json(for: once)
+            let twice = try QdrantQueryScript.parse(json)
+            // Compared as text, which has its names sorted: the parser gives
+            // the fields of a point in no fixed order.
+            #expect(QdrantQueryScript.json(for: twice) == json, "round trip changed \(text)")
         }
     }
 

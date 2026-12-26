@@ -117,7 +117,8 @@ struct QdrantVectorQueryServerTests {
             let first = try await Self.ids(VectorQuery(.point(.number(1)), using: "title"), in: name, on: connection, top: 1)
             #expect(first == [.number(2)])
             let words = try await Self.ids(VectorQuery(.point(.number(1)), using: "words"), in: name, on: connection)
-            #expect(words == [.number(2)])
+            // Older servers add the points that share no word, behind the others.
+            #expect(words.first == .number(2) && !words.contains(.number(1)))
         }
     }
 
