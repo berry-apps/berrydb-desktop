@@ -89,6 +89,10 @@ struct TableDesignerSheet: View {
     private static let fullWidth: CGFloat = 640
     /// The notices are out of sight until the pane is scrolled.
     @State private var isNarrow = false
+    /// From this width of the form on, one line holds a type such as
+    /// `character varying(80)` and a default beside the other fields.
+    private nonisolated static let oneLineWidth: CGFloat = 640
+    @State private var isFormWide = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -193,6 +197,7 @@ struct TableDesignerSheet: View {
             }
             .padding(12)
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= Self.oneLineWidth } action: { isFormWide = $0 }
     }
 
  // MARK: - Columns
@@ -208,12 +213,38 @@ struct TableDesignerSheet: View {
         }
     }
 
+    /// The same fields in one line or two, so a field keeps the keyboard when
+    /// the pane is resized.
     private func columnRow(_ column: Binding<ColumnDesign>) -> some View {
+        let lines = isFormWide ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 4))
+        return HStack(spacing: 6) {
+            lines {
+                nameAndType(of: column)
+                nullKeyAndDefault(of: column)
+            }
+            Button {
+                design.columns.removeAll { $0.id == column.wrappedValue.id }
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.red)
+            .accessibilityLabel(L("Remove"))
+        }
+        .padding(.bottom, isFormWide ? 0 : 6)
+    }
+
+    private func nameAndType(of column: Binding<ColumnDesign>) -> some View {
         HStack(spacing: 6) {
             TextField(L("name"), text: column.name)
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 80, maxWidth: 120)
             typeField(column.type)
+        }
+    }
+
+    private func nullKeyAndDefault(of column: Binding<ColumnDesign>) -> some View {
+        HStack(spacing: 6) {
             Toggle(L("Null"), isOn: column.isNullable)
                 .toggleStyle(.checkbox)
                 .help(L("Allow NULL"))
@@ -228,14 +259,6 @@ struct TableDesignerSheet: View {
             .font(.system(.caption, design: .monospaced))
             .frame(minWidth: 50, maxWidth: .infinity)
             .help(column.wrappedValue.defaultValue ?? "")
-            Button {
-                design.columns.removeAll { $0.id == column.wrappedValue.id }
-            } label: {
-                Image(systemName: "minus.circle")
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.red)
-            .accessibilityLabel(L("Remove"))
         }
     }
 
