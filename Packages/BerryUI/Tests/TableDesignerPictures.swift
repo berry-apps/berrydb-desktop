@@ -101,6 +101,12 @@ struct TableDesignerPictures {
         }
     }
 
+    /// Read-only mode turned on while the designer is open.
+    @Test func pictureOnAReadOnlyConnection() async throws {
+        let view = designer(Self.draft(isBlocked: false)).environment(\.isReadOnlyConnection, true)
+        try await ViewSnapshot.write("designer-columns-readonly", size: CGSize(width: 1_000, height: 620), view)
+    }
+
     /// A renamed table and a new one that refers to it, each with the other
     /// at hand, and the review of both.
     @Test func picturesOfSeveralTables() async throws {

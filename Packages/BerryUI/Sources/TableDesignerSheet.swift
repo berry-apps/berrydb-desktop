@@ -45,6 +45,7 @@ struct TableDesignerSheet: View {
         get { draft.design }
         nonmutating set { draft.design = newValue }
     }
+    @Environment(\.isReadOnlyConnection) private var isReadOnly
     @State private var reviewing: ReviewChangesSheetModel?
     @State private var reviewError: String?
  /// Fetched columns per referenced table, for FK column suggestions.
@@ -648,10 +649,13 @@ struct TableDesignerSheet: View {
     }
 
     /// Why Review Changes is not to be had, or was refused. Which edits of an
-    /// existing table cannot be applied is in its notices.
+    /// existing table cannot be applied is in its notices. On a read-only
+    /// connection no tick and no other name helps.
     @ViewBuilder
     private var reason: some View {
-        if let first = design.validationErrors.first {
+        if isReadOnly {
+            AccessNote(text: ReadOnlyText.reason, symbol: "lock.fill", color: .secondary)
+        } else if let first = design.validationErrors.first {
             AccessNote(text: designErrorMessage(first), symbol: "exclamationmark.triangle", color: .orange)
         } else if editingExisting == nil, let edit = alteration.blocked.first {
             AccessNote(text: blockedEditMessage(edit), symbol: "exclamationmark.triangle", color: .orange)
