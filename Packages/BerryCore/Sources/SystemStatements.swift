@@ -25,7 +25,12 @@ extension ListedStatementText {
             // MySQL puts quotes around every name.
             guard let name = tokens.last(where: { $0.kind == .word || $0.kind == .quotedIdentifier }) else { return false }
             return SQLStatementClassifier.unquoted(name.text(in: read.text)).hasPrefix("berrydb_")
-        case "SET", "RESET", "SHOW", "USE", "DISCARD": return true
+        case "SET":
+            // `SET @a = (SELECT …)`, and `SET STATEMENT … FOR SELECT …` on
+            // MariaDB.
+            guard words.contains("SELECT") || !SystemTables.changes.isDisjoint(with: words) else { return true }
+            return SystemTables(tokens: tokens, words: words, text: read.text, driver: driver).areAllThatIsRead
+        case "RESET", "SHOW", "USE", "DISCARD": return true
         case "EXPLAIN": return !words.prefix(12).contains("ANALYZE")
         case "SELECT", "WITH": return SystemTables(tokens: tokens, words: words, text: read.text, driver: driver).areAllThatIsRead
         default: return false
@@ -44,7 +49,7 @@ private struct SystemTables {
     let text: String
     let driver: DriverID
 
-    private static let changes: Set<String> = ["INSERT", "UPDATE", "DELETE", "MERGE", "INTO"]
+    static let changes: Set<String> = ["INSERT", "UPDATE", "DELETE", "MERGE", "INTO"]
     /// `FROM` belongs to the call in these.
     private static let calls: Set<String> = ["EXTRACT", "SUBSTRING", "TRIM", "OVERLAY"]
     private static let ends: Set<String> = [

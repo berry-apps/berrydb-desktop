@@ -238,6 +238,7 @@ struct CostlyStatementsTests {
         (.postgres, "WITH a AS (SELECT oid FROM pg_class) SELECT * FROM a, pg_index i"),
         (.mysql, "SELECT `TABLE_NAME` FROM `information_schema`.`TABLES`"), (.mysql, "SHOW VARIABLES LIKE ?"),
         (.sqlserver, "SELECT name FROM [shop].sys.objects WHERE type = ?"),
+        (.mysql, "SET STATEMENT `max_statement_time` = ? FOR SELECT `a` FROM `information_schema`.`TABLES`"),
     ])
     func statementsAboutTheServerItselfAreItsOwn(driver: DriverID, text: String) {
         #expect(ListedStatementText.isSystem(text, driver: driver), "\(text)")
@@ -285,6 +286,7 @@ struct CostlyStatementsTests {
         (.postgres, "SELECT a FROM pg_class WHERE EXISTS (SELECT 1 FROM orders)"), (.postgres, "EXPLAIN ANALYZE SELECT * FROM orders"),
         (.postgres, "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d"), (.mysql, "UPDATE `mysql`.`user` SET `a` = ?"),
         (.mysql, "SELECT ?, `a` FROM `sys_log`"), (.sqlserver, "SELECT * FROM dbo.sys_orders"),
+        (.mysql, "SET @a = (SELECT MAX(`id`) FROM `orders`)"), (.mysql, "SET STATEMENT `max_statement_time` = ? FOR UPDATE `orders` SET `a` = ?"),
     ])
     func aStatementThatReadsTheUsersTablesIsShown(driver: DriverID, text: String) {
         #expect(!ListedStatementText.isSystem(text, driver: driver), "\(text)")
