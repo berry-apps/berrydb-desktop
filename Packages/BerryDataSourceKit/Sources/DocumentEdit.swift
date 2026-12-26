@@ -4,11 +4,15 @@ import Foundation
 /// just that.
 public struct DocumentEdit: Sendable {
     public enum Problem: Error, Equatable {
-        case changedID
+        case changedID, changedPointID
+        /// Elasticsearch takes a text as the `_id` of a new document.
+        case unusableID
         /// Qdrant has no way to write the name in a request that removes it.
         case cannotRemove(String)
         /// The part of a hit or a point with this name is no object.
         case fieldsNotAnObject(String)
+        /// A change beside that part, which no request could carry.
+        case outsideOfFields(String, part: String)
         case repeatedName
         case noVector
     }
@@ -23,7 +27,8 @@ public struct DocumentEdit: Sendable {
     public let isReordered: Bool
     public let command: DataSourceChangeSet
 
-    public init(inserting document: BerryDocument, into collection: String) {
+    public init(inserting document: BerryDocument, into collection: String, kind: DataSourceKind) throws {
+        try Self.requireInsertable(document, kind: kind)
         var fields: [(String, BerryDocument)] = []
         if case .object(let all) = document { fields = all }
         changes = fields.map { DocumentChange(path: [$0.0], old: nil, new: $0.1) }
@@ -36,9 +41,13 @@ public struct DocumentEdit: Sendable {
     public init?(of opened: BerryDocument, to edited: BerryDocument, in collection: String, kind: DataSourceKind) throws {
         let idName = kind == .vector ? "id" : "_id"
         let id = opened[idName] ?? .null
-        guard id.isStored(like: edited[idName] ?? .null) else { throw Problem.changedID }
+        guard id.isStored(like: edited[idName] ?? .null) else {
+            throw kind == .vector ? Problem.changedPointID : .changedID
+        }
+        if kind != .document, Self.hasRepeatedName(edited) { throw Problem.repeatedName }
         let after = Self.fields(of: edited, kind: kind)
         try Self.requireFields(after, kind: kind)
+        try Self.requireSameOthers(opened, edited, kind: kind)
         let difference = DocumentDifference(from: Self.fields(of: opened, kind: kind), to: after, kind: kind)
         vector = kind == .vector ? try Self.vectorChange(from: opened, to: edited) : nil
         guard !difference.isEmpty || vector != nil else { return nil }
@@ -48,10 +57,8 @@ public struct DocumentEdit: Sendable {
         case .document:
             command = MongoDocumentEdit.command(for: difference, from: opened, to: edited, in: collection)
         case .search:
-            guard !difference.isReordered else { throw Problem.repeatedName }
             command = .update(collection: collection, id: id, patch: Self.partial(difference.changes[...], in: after))
         case .vector:
-            guard !difference.isReordered else { throw Problem.repeatedName }
             // A vector that changed is written with the whole point. Without
             // one only the payload is written, field by field.
             var patch: [(String, BerryDocument)] = [("payload", after)]
@@ -88,6 +95,48 @@ public struct DocumentEdit: Sendable {
     private static func requireFields(_ fields: BerryDocument, kind: DataSourceKind) throws {
         guard let part = fieldsPart(of: kind) else { return }
         guard case .object = fields else { throw Problem.fieldsNotAnObject(part) }
+    }
+
+    /// Nothing beside the fields, the id and the vector can be written. A
+    /// field that was typed there would be lost while the rest is saved.
+    private static func requireSameOthers(_ opened: BerryDocument, _ edited: BerryDocument, kind: DataSourceKind) throws {
+        guard let part = fieldsPart(of: kind) else { return }
+        let before = others(in: opened, kind: kind), after = others(in: edited, kind: kind)
+        guard let change = DocumentDifference(from: before, to: after, kind: kind).changes.first else { return }
+        throw Problem.outsideOfFields(change.path.first ?? "", part: part)
+    }
+
+    private static func others(in document: BerryDocument, kind: DataSourceKind) -> BerryDocument {
+        guard case .object(let parts) = document else { return .object([]) }
+        let own: Set<String> = kind == .search ? ["_id", "_source"] : ["id", "payload", "vector"]
+        return .object(parts.filter { !own.contains($0.0) })
+    }
+
+    /// Refuses a new document of which the request would leave something out.
+    private static func requireInsertable(_ document: BerryDocument, kind: DataSourceKind) throws {
+        guard kind != .document else { return }
+        if hasRepeatedName(document) { throw Problem.repeatedName }
+        switch document["_id"] {
+        case .string(let id)? where !id.isEmpty: break
+        case nil: break
+        default: if kind == .search { throw Problem.unusableID }
+        }
+        guard kind == .vector else { return }
+        try requireSameOthers(.object([]), document, kind: kind)
+        try requireFields(fields(of: document, kind: kind), kind: kind)
+        guard isVector(numbers(in: document["vector"] ?? .null)) else { throw Problem.noVector }
+    }
+
+    /// Whether the JSON of `value` would have to hold a name twice. It keeps
+    /// one of the two fields and says nothing.
+    private static func hasRepeatedName(_ value: BerryDocument) -> Bool {
+        switch value {
+        case .object(let fields):
+            let names = Set(fields.map { $0.0 })
+            return names.count < fields.count || fields.contains { hasRepeatedName($0.1) }
+        case .array(let items): return items.contains { hasRepeatedName($0) }
+        default: return false
+        }
     }
 
     private static func vectorChange(from opened: BerryDocument, to edited: BerryDocument) throws -> DocumentChange? {
@@ -296,6 +345,10 @@ extension DocumentEdit.Problem: LocalizedError {
         switch self {
         case .changedID:
             String(localized: "The _id of a document cannot change. Put it back, or insert a new document.", bundle: bundle)
+        case .changedPointID:
+            String(localized: "The id of a point cannot change. Put it back, or insert a new point.", bundle: bundle)
+        case .unusableID:
+            String(localized: "The _id of a document is a text, such as \"42\". Without one the server makes it.", bundle: bundle)
         case .cannotRemove(let name):
             String(
                 localized: "Qdrant cannot remove “\(name)”, because its name holds a quote or a backslash. Keep the field, or give it an empty value.",
@@ -304,6 +357,11 @@ extension DocumentEdit.Problem: LocalizedError {
         case .fieldsNotAnObject(let part):
             String(
                 localized: "“\(part)” holds the fields, so it is an object. Write it like {\"name\": \"value\"}.", bundle: bundle
+            )
+        case .outsideOfFields(let name, let part):
+            String(
+                localized: "“\(name)” stands beside \(part), where nothing can change. Put new fields into \(part), and leave the rest as it was.",
+                bundle: bundle
             )
         case .repeatedName:
             String(localized: "Two fields have the same name. Rename or remove one of them.", bundle: bundle)

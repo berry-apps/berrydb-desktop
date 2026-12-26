@@ -41,9 +41,9 @@ struct DocumentEditTests {
         #expect(!made.isReordered)
     }
 
-    @Test func aNewDocumentIsAddedFieldByField() {
+    @Test func aNewDocumentIsAddedFieldByField() throws {
         let document = BerryDocument.object([("_id", .int(1)), ("a", .null)])
-        let edit = DocumentEdit(inserting: document, into: "c")
+        let edit = try DocumentEdit(inserting: document, into: "c", kind: .document)
         #expect(edit.changes == [
             DocumentChange(path: ["_id"], old: nil, new: .int(1)), DocumentChange(path: ["a"], old: nil, new: .null),
         ])
@@ -100,8 +100,48 @@ struct DocumentEditTests {
         #expect(try patch(Self.point, edited, .vector) == #"{"payload":{"a":{"b":2}}}"#)
         let removed = Self.point.replacingOccurrences(of: #","tag":"x""#, with: "")
         #expect(try patch(Self.point, removed, .vector) == #"{"removedPayload":["tag"]}"#)
-        let score = Self.point.replacingOccurrences(of: "0.5", with: "0.7")
-        #expect(try edit(Self.point, score, .vector) == nil)
+    }
+
+    /// A line typed beside the fields would be lost, with the rest saved.
+    @Test(arguments: [DataSourceKind.search, .vector])
+    func whatNoRequestCanCarryIsRefused(kind: DataSourceKind) throws {
+        let id = kind == .search ? "_id" : "id", part = kind == .search ? "_source" : "payload"
+        let score = kind == .search ? "_score" : "score"
+        func document(_ others: String, value: Int = 1) -> String {
+            #"{"\#(id)":"1",\#(others)"\#(part)":{"a":\#(value)}}"#
+        }
+        let opened = document(#""\#(score)":1.0,"#)
+        let refused: [(String, String)] = [
+            ("status", document(#""\#(score)":1,"status":"paid","#, value: 2)), ("status", document(#""\#(score)":1,"status":null,"#)),
+            (score, document(#""\#(score)":2,"#, value: 2)), (score, document("")),
+        ]
+        for (name, edited) in refused {
+            #expect(throws: DocumentEdit.Problem.outsideOfFields(name, part: part)) { try self.edit(opened, edited, kind) }
+        }
+        #expect(try edit(opened, document(#""\#(score)":1,"#), kind) == nil)
+        #expect(try edit(opened, document(#""\#(score)":1,"#, value: 2), kind) != nil)
+    }
+
+    @Test func aNewDocumentLeavesNothingOut() throws {
+        func insert(_ text: String, _ kind: DataSourceKind) throws -> DocumentEdit {
+            try DocumentEdit(inserting: read(text, kind), into: "c", kind: kind)
+        }
+        let refused: [(String, DataSourceKind, DocumentEdit.Problem)] = [
+            (#"{"a":1,"a":2}"#, .search, .repeatedName), (#"{"a":{"b":1,"b":2}}"#, .search, .repeatedName),
+            (#"{"_id":5,"a":1}"#, .search, .unusableID), (#"{"_id":"","a":1}"#, .search, .unusableID),
+            (#"{"id":1,"vector":[1],"name":"x"}"#, .vector, .outsideOfFields("name", part: "payload")),
+            (#"{"id":1,"vector":[1],"payload":[1]}"#, .vector, .fieldsNotAnObject("payload")),
+            (#"{"id":1,"vector":[1],"payload":{"a":1,"a":2}}"#, .vector, .repeatedName),
+            (#"{"id":1,"payload":{"a":1}}"#, .vector, .noVector), (#"{"id":1,"vector":"x"}"#, .vector, .noVector),
+        ]
+        for (text, kind, problem) in refused {
+            #expect(throws: problem) { try insert(text, kind) }
+        }
+        #expect(try insert(#"{"_id":"5","a":1}"#, .search).changes.count == 2)
+        #expect(try insert(#"{"a":1}"#, .search).changes.count == 1)
+        #expect(try insert(#"{"id":1,"vector":[1,0.5],"payload":null}"#, .vector).changes.count == 3)
+        // BSON can hold a name twice.
+        #expect(try insert(#"{"a":1,"a":2}"#, .document).changes.count == 2)
     }
 
     /// The server hands vectors out as 32-bit numbers, a text gives them back
@@ -139,7 +179,12 @@ struct DocumentEditTests {
         #expect(throws: DocumentEdit.Problem.repeatedName) {
             try self.edit(#"{"\#(id)":"1","\#(fields)":{"a":1}}"#, #"{"\#(id)":"1","\#(fields)":{"a":1,"a":2}}"#, kind)
         }
-        #expect(throws: DocumentEdit.Problem.changedID) {
+        // Also inside of a value that is new.
+        #expect(throws: DocumentEdit.Problem.repeatedName) {
+            try self.edit(#"{"\#(id)":"1","\#(fields)":{}}"#, #"{"\#(id)":"1","\#(fields)":{"b":[{"a":1,"a":2}]}}"#, kind)
+        }
+        let changedID: DocumentEdit.Problem = kind == .search ? .changedID : .changedPointID
+        #expect(throws: changedID) {
             try self.edit(#"{"\#(id)":"1","\#(fields)":{}}"#, #"{"\#(id)":"2","\#(fields)":{}}"#, kind)
         }
     }
@@ -195,7 +240,8 @@ struct DocumentEditTests {
         let path = try #require(dataSourceKitModuleBundle.path(forResource: "vi", ofType: "lproj"))
         let vietnamese = try #require(Bundle(path: path))
         let problems: [DocumentEdit.Problem] = [
-            .changedID, .cannotRemove("a"), .fieldsNotAnObject("payload"), .repeatedName, .noVector,
+            .changedID, .changedPointID, .unusableID, .cannotRemove("a"), .fieldsNotAnObject("payload"),
+            .outsideOfFields("a", part: "payload"), .repeatedName, .noVector,
         ]
         for problem in problems {
             #expect(problem.message(in: vietnamese) != problem.localizedDescription)

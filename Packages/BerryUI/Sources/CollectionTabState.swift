@@ -327,9 +327,9 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     func edit(_ edited: BerryDocument, of opened: BerryDocument?) throws -> DocumentEdit? {
         if let opened { return try DocumentEdit(of: opened, to: edited, in: ref.name, kind: kind) }
         guard kind == .document, case .object(let fields) = edited, edited["_id"] == nil else {
-            return DocumentEdit(inserting: edited, into: ref.name)
+            return try DocumentEdit(inserting: edited, into: ref.name, kind: kind)
         }
-        return DocumentEdit(inserting: .object([("_id", newDocumentID)] + fields), into: ref.name)
+        return try DocumentEdit(inserting: .object([("_id", newDocumentID)] + fields), into: ref.name, kind: kind)
     }
 
     /// Sends a reviewed edit. `opened` is the document it was made on, nil

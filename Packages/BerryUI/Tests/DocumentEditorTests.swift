@@ -344,6 +344,13 @@ struct DocumentEditorTests {
             #expect(editor.message == DocumentEdit.Problem.fieldsNotAnObject(part).localizedDescription)
             #expect(editor.review == nil && !editor.isFinished && editor.text == typed && editor.hasChanges)
         }
+        let beside = makeEditor(document, kind: kind)
+        beside.show(.text)
+        beside.text = "{\"\(id)\": \"1\", \"status\": \"paid\", \"\(part)\": {\"a\": 1}}"
+        beside.startReview(on: session)
+        #expect(beside.message == DocumentEdit.Problem.outsideOfFields("status", part: part).localizedDescription)
+        #expect(!beside.isFinished && beside.text.contains("paid"))
+
         let emptied = makeEditor(document, kind: kind)
         emptied.show(.text)
         emptied.text = "{\"\(id)\": \"1\", \"\(part)\": null}"

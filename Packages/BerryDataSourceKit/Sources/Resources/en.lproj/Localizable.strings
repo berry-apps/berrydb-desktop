@@ -31,3 +31,6 @@
 "Two fields have the same name. Rename or remove one of them." = "Two fields have the same name. Rename or remove one of them.";
 "The vector of a point is a list of numbers. Put it back, or write another one." = "The vector of a point is a list of numbers. Put it back, or write another one.";
 "“%@” holds the fields, so it is an object. Write it like {\"name\": \"value\"}." = "“%@” holds the fields, so it is an object. Write it like {\"name\": \"value\"}.";
+"The id of a point cannot change. Put it back, or insert a new point." = "The id of a point cannot change. Put it back, or insert a new point.";
+"The _id of a document is a text, such as \"42\". Without one the server makes it." = "The _id of a document is a text, such as \"42\". Without one the server makes it.";
+"“%@” stands beside %@, where nothing can change. Put new fields into %@, and leave the rest as it was." = "“%@” stands beside %@, where nothing can change. Put new fields into %@, and leave the rest as it was.";
