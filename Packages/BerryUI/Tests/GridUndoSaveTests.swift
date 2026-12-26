@@ -433,8 +433,11 @@ struct GridUndoSaveTests {
             await grid.save(on: fixture.session)
             await undo(grid, on: fixture.session)
             let review = try #require(grid.staging.review)
-            #expect(review.leftOut.first?.reason.contains("on delete") == true)
-            #expect(review.warnings.contains { $0.contains("edited") && !$0.contains("on delete") })
+            #expect(review.leftOut.first?.reason.contains("“on delete”") == true)
+            // A trigger can be called like a word of the sentence.
+            let named = review.warnings.filter { $0.contains("“edited”") }
+            #expect(named.count == 2)
+            #expect(named.allSatisfy { !$0.contains("on delete") })
         }
     }
 

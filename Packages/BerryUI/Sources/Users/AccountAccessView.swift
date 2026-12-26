@@ -241,11 +241,14 @@ private struct ObjectAccessRow: View {
     }
 }
 
-/// A sentence with a sign in front that says how much it matters.
+/// A sentence with a sign in front that says how much it matters. Only the
+/// sign has the colour: orange letters on white have a contrast of 2.3 to 1,
+/// and small text needs 4.5 to 1.
 struct AccessNote: View {
     let text: String
     let symbol: String
     let color: Color
+    var font: Font = .caption
 
     var body: some View {
         Label {
@@ -253,7 +256,7 @@ struct AccessNote: View {
         } icon: {
             Image(systemName: symbol).foregroundStyle(color)
         }
-        .font(.caption)
+        .font(font)
     }
 }
 

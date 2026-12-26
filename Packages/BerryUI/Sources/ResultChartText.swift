@@ -59,7 +59,9 @@ enum ResultChartText {
         if chart.points.count < chart.pointCount {
             notices.append(L("\(chart.points.count) of \(chart.pointCount) points drawn, evenly spaced"))
         }
-        if chart.foldedSeriesCount > 0 {
+        if chart.unjoinedSeries != nil {
+            notices.append(L("The \(chart.foldedSeriesCount) smallest groups are drawn as one, Other, as points only: a line would join different groups"))
+        } else if chart.foldedSeriesCount > 0 {
             notices.append(L("The \(chart.foldedSeriesCount) smallest groups are drawn as one, Other"))
         }
         return notices
@@ -91,6 +93,94 @@ enum ResultChartText {
     }
 
     static func value(_ number: Double) -> String { number.formatted() }
+
+    /// Which of the categories have their name under the axis, and the most
+    /// letters each name has there.
+    struct AxisNames: Equatable {
+        let places: [Int]
+        let length: Int
+    }
+
+    /// The names of an axis with room for `letters` in one line. As many
+    /// stand side by side as fit, at most twelve, each with up to 24 letters,
+    /// or up to 48 where 24 would cost one of them a number: a range of two
+    /// moments has about 40. Where that names no more than half of the
+    /// categories, every one gets what fits under it instead, if that is six
+    /// letters or more, tells them apart and leaves out no number that the
+    /// cut meets: a bar without a name cannot be identified. Times, numbers
+    /// and classes follow an order from which the missing ones are known, and
+    /// without its middle such a name says nothing.
+    static func axisNames(of chart: ResultChart, kind: ResultChart.Kind, letters: Double) -> AxisNames {
+        let count = chart.categories.count
+        let most = chart.categories.allSatisfy { keepsNumbers($0, at: 24) } ? 24 : max(24, min(48, Int(letters) - 2))
+        let longest = min(most, chart.categories.map(\.count).max() ?? 1)
+        let whole = AxisNames(places: namedPlaces(among: count, letters: letters, length: longest), length: longest)
+        guard chart.scale == .category, kind != .histogram, whole.places.count * 2 <= count else { return whole }
+        // Half a letter stays free between two names.
+        let fitting = Int(letters / Double(max(1, count)) - 0.5)
+        guard fitting >= 6, fitting < longest, chart.categories.allSatisfy({ keepsNumbers($0, at: fitting) }) else { return whole }
+        let shortened = Set(chart.categories.map { short($0, to: fitting) })
+        return shortened.count == count ? AxisNames(places: Array(0 ..< count), length: fitting) : whole
+    }
+
+    /// A name stands under the middle of its category, so the first and the
+    /// last one named are those far enough from the ends of the axis to be
+    /// written whole.
+    private static func namedPlaces(among count: Int, letters: Double, length: Int) -> [Int] {
+        let band = letters / Double(max(1, count))
+        let room = max(1, min(12, Int(letters / Double(length + 2))))
+        let step = max(1, (count + room - 1) / room)
+        let half = Double(length) / 2
+        let first = min(max(0, count - 1), max(0, Int((half / band - 0.5).rounded(.up))))
+        return stride(from: first, to: count, by: step).filter { place in
+            place == first || (Double(place) + 0.5) * band + half <= letters
+        }
+    }
+
+    /// A long name keeps its two ends, where names of one kind differ. A
+    /// number that the cut meets is left out whole, since a part of it reads
+    /// as another number: `1000-1999` would become `100…1999`.
+    static func short(_ name: String, to length: Int) -> String {
+        guard name.count > length else { return name }
+        let letters = Array(name)
+        var start = length / 2 - 1
+        var end = letters.count - (length - length / 2)
+        while end < letters.count, splitsNumber(letters, at: end) { end += 1 }
+        // Between two numbers the sign for what is left out reads as "to".
+        let isBeforeNumber = letters[end...].first { !$0.isWhitespace }?.isNumber == true
+        func endsInNumber() -> Bool { letters[..<start].last { !$0.isWhitespace }?.isNumber == true }
+        while start > 0, splitsNumber(letters, at: start) || (isBeforeNumber && endsInNumber()) { start -= 1 }
+        return String(letters[..<start]) + "…" + String(letters[end...])
+    }
+
+    /// Whether `short` leaves out no more of a name than its length asks for,
+    /// which it does to keep from cutting a number.
+    private static func keepsNumbers(_ name: String, at length: Int) -> Bool {
+        name.count <= length || short(name, to: length).count == length
+    }
+
+    /// Whether a cut in front of `place` leaves a part of a number on one
+    /// side. To a number belong a mark between two of its digits, as in
+    /// `1,000`, `2026-01`, `10:30` and `1 000`, its sign, a currency in front
+    /// and a unit that follows at once, as in `10k-20k` and `5%`. A hyphen
+    /// after a letter is no sign: `SKU-0001`.
+    private static func splitsNumber(_ letters: [Character], at place: Int) -> Bool {
+        guard place > 0, place < letters.count else { return false }
+        func isDigit(_ index: Int) -> Bool { letters.indices.contains(index) && letters[index].isNumber }
+        let before = letters[place - 1]
+        let after = letters[place]
+        let signs = "-−–+"
+        let isAfterSign = signs.contains(before)
+        if before.isNumber {
+            return after.isNumber || after.isLetter || "%‰".contains(after) || isDigit(place + 1)
+        }
+        if signs.contains(after), isDigit(place - 2), isDigit(place + 1) { return true }
+        if after.isCurrencySymbol { return isAfterSign && isDigit(place + 1) }
+        guard after.isNumber else { return false }
+        if isDigit(place - 2) || ".,".contains(before) || before.isCurrencySymbol { return true }
+        guard isAfterSign else { return false }
+        return place < 2 || !letters[place - 2].isLetter || isDigit(place - 3)
+    }
 
     /// How the axis names a moment, by the seconds between the first point
     /// and the last. The X values are read as UTC, so the names are in UTC

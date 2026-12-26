@@ -423,6 +423,16 @@ struct ResultChartCard: View {
         [], [6, 3], [2, 2], [10, 3, 2, 3], [1, 4], [12, 4], [6, 2, 2, 2, 2, 2], [3, 6], [14, 2, 2, 2], [1, 1], [8, 8], [4, 2, 1, 2, 1, 2],
     ]
 
+    /// The lines of the marks and of the legend. The legend draws the line of
+    /// a group through its symbol, and with a width of 0 the symbol alone
+    /// (seen on macOS 27.3).
+    static func lineStyles(of chart: ResultChart) -> [StrokeStyle] {
+        dashes.prefix(max(1, chart.series.count)).enumerated().map { series, dash in
+            let width: CGFloat = series == chart.unjoinedSeries ? 0 : 2
+            return StrokeStyle(lineWidth: width, dash: dash)
+        }
+    }
+
     /// Totals of nine digits are common, and the axis would write them as
     /// 1.5E8.
     private static let amount = FloatingPointFormatStyle<Double>.number.notation(.compactName).precision(.significantDigits(1 ... 4))
@@ -437,13 +447,18 @@ struct ResultChartCard: View {
 
     /// The points of a line that carry the symbol of their group: every one
     /// on a short line, and about ten along a long one, where a symbol on
-    /// each point would hide the line.
+    /// each point would hide the line. Without a line the symbols are all
+    /// there is of a group.
     private var symbolPlaces: Set<Int> {
         guard request.kind == .line, chart.points.count > 200 else { return Set(chart.points.indices) }
         var places = Array(repeating: [Int](), count: groups.count)
         for (offset, point) in chart.points.enumerated() { places[point.series].append(offset) }
         var marked = Set<Int>()
-        for group in places {
+        for (series, group) in places.enumerated() {
+            if series == chart.unjoinedSeries {
+                marked.formUnion(group)
+                continue
+            }
             for index in stride(from: 0, to: group.count, by: max(1, group.count / 10)) { marked.insert(group[index]) }
         }
         return marked
@@ -456,7 +471,7 @@ struct ResultChartCard: View {
                 plot(letters: max(20, (Double(geometry.size.width) - 40) / 6.5))
                     .chartForegroundStyleScale(domain: groups)
                     .chartSymbolScale(domain: groups, range: Array(Self.symbols.prefix(groups.count)))
-                    .chartLineStyleScale(domain: groups, range: Self.dashes.prefix(groups.count).map { StrokeStyle(lineWidth: 2, dash: $0) })
+                    .chartLineStyleScale(domain: groups, range: Self.lineStyles(of: chart))
                     .chartLegend(chart.series.isEmpty ? .hidden : .visible)
                     .chartXAxisLabel(xTitle)
                     .chartYAxisLabel(yTitle)
@@ -477,39 +492,17 @@ struct ResultChartCard: View {
         }
     }
 
-    /// The longest name written whole under an axis of categories.
-    private static let nameLength = 24
-
-    /// A long name keeps its two ends, where names of one kind differ.
-    private static func short(_ name: String) -> String {
-        name.count > nameLength ? "\(name.prefix(nameLength / 2 - 1))…\(name.suffix(nameLength / 2))" : name
-    }
-
-    /// An axis of categories keeps the order of `categories` and names as
-    /// many of them as stand side by side in the `letters` that fit under
-    /// the chart, at most twelve. A name stands under the middle of its
-    /// category, so the first and the last one named are those far enough
-    /// from the ends of the axis to be written whole. The marks are chosen
-    /// among the automatic ones: on macOS 27.3 an axis of text did not keep
-    /// to the values given to `AxisMarks`, it marked every category and
-    /// drew each name as an ellipsis.
+    /// An axis of categories keeps the order of `categories` and names those
+    /// of `ResultChartText.axisNames`. The marks are chosen among the
+    /// automatic ones: on macOS 27.3 an axis of text did not keep to the
+    /// values given to `AxisMarks`, it marked every category and drew each
+    /// name as an ellipsis.
     @ViewBuilder private func plot(letters: Double) -> some View {
         let marked = symbolPlaces
         let marks = Chart(Array(ordered.enumerated()), id: \.offset) { mark($0.element, carriesSymbol: marked.contains($0.offset)) }
         if usesCategories {
-            let longest = min(Self.nameLength, chart.categories.map(\.count).max() ?? 1)
-            let count = chart.categories.count
-            let width = Double(longest + 2)
-            let room = max(1, min(12, Int(letters / width)))
-            let step = max(1, (count + room - 1) / room)
-            let band = letters / Double(max(1, count))
-            let half = Double(longest) / 2
-            let first = min(max(0, count - 1), max(0, Int((half / band - 0.5).rounded(.up))))
-            let named = Set(
-                stride(from: first, to: count, by: step)
-                    .filter { $0 == first || (Double($0) + 0.5) * band + half <= letters }
-                    .map { chart.categories[$0] }
-            )
+            let names = ResultChartText.axisNames(of: chart, kind: request.kind, letters: letters)
+            let named = Set(names.places.map { chart.categories[$0] })
             marks
                 .chartXScale(domain: chart.categories)
                 .chartXAxis {
@@ -518,7 +511,7 @@ struct ResultChartCard: View {
                             AxisGridLine()
                             AxisTick()
                             AxisValueLabel(collisionResolution: .disabled) {
-                                Text(Self.short(name))
+                                Text(ResultChartText.short(name, to: names.length))
                             }
                         }
                     }
@@ -566,16 +559,19 @@ struct ResultChartCard: View {
                     .accessibilityHidden(true)
             }
         case .line:
-            LineMark(x: x, y: y)
-                .foregroundStyle(by: group)
-                .lineStyle(by: group)
-                .accessibilityLabel(label)
+            if point.series != chart.unjoinedSeries {
+                LineMark(x: x, y: y)
+                    .foregroundStyle(by: group)
+                    .lineStyle(by: group)
+                    .accessibilityLabel(label)
+            }
             if carriesSymbol {
                 PointMark(x: x, y: y)
                     .foregroundStyle(by: group)
                     .symbol(by: group)
                     .symbolSize(30)
-                    .accessibilityHidden(true)
+                    .accessibilityLabel(label)
+                    .accessibilityHidden(point.series != chart.unjoinedSeries)
             }
         case .scatter:
             PointMark(x: x, y: y)

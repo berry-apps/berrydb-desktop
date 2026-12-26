@@ -275,6 +275,40 @@ struct ResultChartTests {
         #expect(ResultChartText.label(of: made.points[1], in: made) == "g9, x: 10")
     }
 
+    /// Fourteen groups with a row for each of six X values.
+    @MainActor @Test func noLineJoinsPointsOfDifferentGroups() throws {
+        var rows: [[BerryValue]] = []
+        for group in 0 ..< 14 {
+            for x in 0 ..< 6 { rows.append([.int(Int64(x)), .double(Double(group * 3 + x)), .text("g\(group)")]) }
+        }
+
+        let everyRow = try chart(Request(kind: .line, x: 0, y: 1, split: 2), rows)
+        #expect(everyRow.series.last == "Other")
+        #expect(everyRow.unjoinedSeries == 11)
+        // The legend draws the line of a group too.
+        let widths: [CGFloat] = ResultChartCard.lineStyles(of: everyRow).map { $0.lineWidth }
+        #expect(widths == Array(repeating: 2, count: 11) + [0])
+        // The rows of the three groups are all there, each as it is.
+        let others: [Double] = everyRow.points.filter { $0.series == 11 }.map(\.y)
+        let expected: [Double] = [33, 34, 35, 36, 37, 38, 36, 37, 38, 39, 40, 41, 39, 40, 41, 42, 43, 44]
+        #expect(others.sorted() == expected.sorted())
+        #expect(ResultChartText.notices(for: everyRow, isCutOff: false) == [
+            "The 3 smallest groups are drawn as one, Other, as points only: a line would join different groups",
+        ])
+
+        // One value for each X value is a line of its own.
+        let sums = try chart(Request(kind: .line, x: 0, y: 1, split: 2, combine: .sum), rows)
+        #expect(sums.unjoinedSeries == nil)
+        #expect(ResultChartCard.lineStyles(of: sums).allSatisfy { $0.lineWidth == 2 })
+        let joined = sums.points.filter { $0.series == 11 }
+        #expect(joined.map(\.label) == ["0", "1", "2", "3", "4", "5"])
+        #expect(ResultChartText.notices(for: sums, isCutOff: false) == ["The 3 smallest groups are drawn as one, Other"])
+
+        let few = rows.filter { $0[2] != .text("g12") && $0[2] != .text("g13") }
+        #expect(try chart(Request(kind: .line, x: 0, y: 1, split: 2), few).unjoinedSeries == nil)
+        #expect(try chart(Request(kind: .scatter, x: 0, y: 1, split: 2), rows).unjoinedSeries == nil)
+    }
+
     /// "Other" is an everyday name for a group. Marks of one name are drawn
     /// as one group, so the group that holds the smallest ones takes
     /// another name then.
@@ -368,6 +402,108 @@ struct ResultChartTests {
         #expect(await task.value == nil)
     }
 
+    // MARK: Names under the axis
+
+    /// Sum of 1 for each name, as bars.
+    private func bars(_ names: [String]) throws -> ResultChart {
+        try chart(Request(x: 0, y: 1, combine: .sum), names.map { [.text($0), .int(1)] })
+    }
+
+    /// A pane of 520 points has room for about 70 letters.
+    @Test func everyBarHasANameWhereLongOnesLeaveMostWithout() throws {
+        let companies = try bars((1 ... 9).map { "Công ty Trách nhiệm hữu hạn Thương mại và Dịch vụ số \($0)" })
+
+        let names = ResultChartText.axisNames(of: companies, kind: .bar, letters: 70)
+        #expect(names == .init(places: Array(0 ..< 9), length: 7))
+        #expect(ResultChartText.short(companies.categories[2], to: names.length) == "Cô…số 3")
+
+        // Four letters would tell nobody anything.
+        let narrow = ResultChartText.axisNames(of: companies, kind: .bar, letters: 38)
+        #expect(narrow.length == 24)
+        #expect(narrow.places.count == 1)
+        #expect(ResultChartText.short(companies.categories[2], to: 24) == "Công ty Trá…Dịch vụ số 3")
+    }
+
+    /// Ten names of seven letters fill 70 letters to the last one.
+    @Test func shortenedNamesDoNotTouch() throws {
+        let products = try bars("ABCDEFGHIJ".map { "PRODUCT-NAME-\($0)" })
+
+        let names = ResultChartText.axisNames(of: products, kind: .bar, letters: 70)
+        #expect(names == .init(places: Array(0 ..< 10), length: 6))
+        #expect(ResultChartText.axisNames(of: products, kind: .bar, letters: 75).length == 7)
+    }
+
+    @Test func namesThatFitStayWhole() throws {
+        let names = ResultChartText.axisNames(of: try bars(["paid", "open", "refunded"]), kind: .bar, letters: 70)
+
+        #expect(names == .init(places: [0, 1, 2], length: 8))
+    }
+
+    /// Two bars under one name would be worse than one without.
+    @Test func namesThatWouldLookAlikeAreNotShortened() throws {
+        let stores = try bars((0 ..< 9).map { "Cửa hàng số \($0) ở Hà Nội" })
+
+        let names = ResultChartText.axisNames(of: stores, kind: .bar, letters: 70)
+        #expect(names.length == 22)
+        #expect(names.places.count < 5)
+    }
+
+    /// `100…1999` would name another range than `1000-1999`.
+    @Test(arguments: [
+        "#000-#999", "#,000-#,999", "#000 - #999", "v#.10.12-rc", "Quarter 2026-0#", "Store number 1234#", "from -#500",
+        "# 000 000 VND", "#0k-#5k each",
+    ])
+    func aNumberInANameIsNotCut(form: String) throws {
+        let names: [String] = (1 ... 9).map { form.replacingOccurrences(of: "#", with: "\($0)") }
+        let made = try bars(names)
+        #expect(made.scale == .category)
+        let shown = ResultChartText.axisNames(of: made, kind: .bar, letters: 73)
+        #expect(shown.length == names[0].count)
+        #expect(shown.places.count < 9)
+        #expect(ResultChartText.short(names[0], to: shown.length) == names[0])
+    }
+
+    /// Whole or not at all, where a name has to be shortened.
+    @Test(arguments: [
+        ("Store number 12340", 8, "Sto…"), ("1000-1999", 8, "…"), ("Paid in 2026-01-31", 9, "Pai…"),
+        ("from 1,000 to -500", 8, "fro…-500"), ("a loss of -500", 8, "a l…-500"), ("a loss of -500", 6, "a …"),
+        ("release 1 of v1.10", 10, "rele…v1.10"), ("release of v1.10", 6, "re…"), ("costs -$1500 now", 12, "costs… now"),
+        ("2024 and then 2025", 10, "… 2025"), ("SKU-A-0001", 7, "SK…0001"), ("growth of 15%", 6, "gr…15%"),
+    ])
+    func aShortenedNameHoldsNoPartOfANumber(name: String, length: Int, expected: String) {
+        #expect(ResultChartText.short(name, to: length) == expected)
+    }
+
+    /// 35 letters, of which 24 cannot show both moments.
+    @Test func aRangeOfMomentsStaysWhole() throws {
+        let hours = try bars((1 ... 8).map { "2026-01-01 0\($0):00 - 2026-01-01 0\($0 + 1):00" })
+        #expect(hours.scale == .category)
+        let names = ResultChartText.axisNames(of: hours, kind: .bar, letters: 70)
+        #expect(names.length == 35)
+        #expect(!names.places.isEmpty)
+
+        // A list of numbers that no axis holds is left out, not cut.
+        let numbers = Array(repeating: "7", count: 60).joined(separator: ",")
+        let lists = try bars((1 ... 9).map { "List \($0): \(numbers)" })
+        let shown = ResultChartText.axisNames(of: lists, kind: .bar, letters: 70)
+        #expect(shown.length == 48)
+        #expect(ResultChartText.short(lists.categories[0], to: shown.length) == "List 1: …")
+    }
+
+    @Test func daysAndClassesKeepTheirMiddle() throws {
+        let days = try bars((1 ... 12).map { String(format: "2024-03-%02d", $0) })
+        #expect(days.scale == .date)
+        let underDays = ResultChartText.axisNames(of: days, kind: .bar, letters: 80)
+        #expect(underDays.length == 10)
+        #expect(underDays.places.count <= 6)
+
+        let values: [[BerryValue]] = (0 ..< 200).map { [.null, .double(Double($0) * 1.37)] }
+        let classes = try chart(Request(kind: .histogram, x: 0, y: 1), values)
+        let underClasses = ResultChartText.axisNames(of: classes, kind: .histogram, letters: 70)
+        #expect(underClasses.length == min(24, classes.categories.map(\.count).max() ?? 0))
+        #expect(underClasses.places.count < classes.categories.count)
+    }
+
     // MARK: Words
 
     @Test func theTitleNamesWhatIsDrawn() {
@@ -388,7 +524,9 @@ struct ResultChartTests {
             "Sum of %@", "Average of %@", "Minimum of %@", "Maximum of %@", "Count of %@", "Histogram of %@", "%@ by %@",
             "%@, split by %@", "Based on the first %lld rows", "1 row without a value left out",
             "%lld rows without a value left out", "%lld of %lld points drawn, evenly spaced",
-            "The %lld smallest groups are drawn as one, Other", "Bar chart", "Line chart", "Scatter chart", "%lld points",
+            "The %lld smallest groups are drawn as one, Other",
+            "The %lld smallest groups are drawn as one, Other, as points only: a line would join different groups",
+            "Bar chart", "Line chart", "Scatter chart", "%lld points",
             "Values from %@ to %@", "Groups: %@", "Split by", "Combine", "None", "Value", "Copy as Picture", "Save as PNG…",
             "Picture copied.", "The picture could not be made.", "Picture saved.", "Drawing the chart…",
             "Nothing to draw", "No row has a value in the chosen columns. Choose other columns, or Count to count rows.",

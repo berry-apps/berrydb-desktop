@@ -754,10 +754,10 @@ final class GridEditStaging {
         let edits = undo.changes
         var notices: [String] = []
         if !undo.ranTriggers.isEmpty {
-            notices.append(L("The save ran triggers. What they changed in other rows is not undone: \(undo.ranTriggers.joined(separator: ", "))."))
+            notices.append(L("The save ran these triggers: \(quotedNames(undo.ranTriggers)). What they changed in other rows is not undone."))
         }
         if !undo.runsTriggers.isEmpty {
-            notices.append(L("Commit runs triggers, which can change other rows: \(undo.runsTriggers.joined(separator: ", "))."))
+            notices.append(L("Commit runs these triggers: \(quotedNames(undo.runsTriggers)). They can change other rows."))
         }
         let notPutBack = undo.columnsNotPutBack
         if !notPutBack.isEmpty {

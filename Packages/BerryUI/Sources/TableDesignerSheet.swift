@@ -45,6 +45,7 @@ struct TableDesignerSheet: View {
         get { draft.design }
         nonmutating set { draft.design = newValue }
     }
+    @Environment(\.isReadOnlyConnection) private var isReadOnly
     @State private var reviewing: ReviewChangesSheetModel?
     @State private var reviewError: String?
  /// Fetched columns per referenced table, for FK column suggestions.
@@ -93,6 +94,10 @@ struct TableDesignerSheet: View {
     /// `character varying(80)` and a default beside the other fields.
     private nonisolated static let oneLineWidth: CGFloat = 640
     @State private var isFormWide = false
+    /// What the widest line of a foreign key needs beside a scroll bar that
+    /// always shows: the referenced schema, table and column. A pane beside
+    /// another one can be 320 points wide.
+    private nonisolated static let leastFormWidth: CGFloat = 310
 
     var body: some View {
         VStack(spacing: 0) {
@@ -100,7 +105,7 @@ struct TableDesignerSheet: View {
             Divider()
             if let editingExisting {
                 if isNarrow {
-                    form.scrollsSideways(under: 380)
+                    form.scrollsSideways(under: Self.leastFormWidth)
                     noticesBelow(original: editingExisting)
                 } else {
                     // The notices are short, and the width they leave lets a
@@ -115,7 +120,8 @@ struct TableDesignerSheet: View {
                     .scrollsSideways(under: Self.fullWidth)
                 }
             } else {
-                form.scrollsSideways(under: 380)
+                form.scrollsSideways(under: Self.leastFormWidth)
+                if isNarrow { noticesBelow(original: nil) }
             }
             Divider()
             footer
@@ -320,27 +326,31 @@ struct TableDesignerSheet: View {
                 Text(L("No indexes")).font(.caption).foregroundStyle(.secondary)
             }
             ForEach($draft.design.indexes) { $index in
-                HStack(spacing: 6) {
-                    TextField(L("index_name"), text: $index.name)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        TextField(L("index_name"), text: $index.name)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(minWidth: 80, maxWidth: 130)
+                        TextField(L("columns (comma-separated)"), text: Binding(
+                            get: { index.columns.joined(separator: ", ") },
+                            set: { $index.columns.wrappedValue = splitList($0) }
+                        ))
                         .textFieldStyle(.roundedBorder)
-                        .frame(minWidth: 80, maxWidth: 130)
-                    TextField(L("columns (comma-separated)"), text: Binding(
-                        get: { index.columns.joined(separator: ", ") },
-                        set: { $index.columns.wrappedValue = splitList($0) }
-                    ))
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.caption, design: .monospaced))
-                    Toggle(L("Unique"), isOn: $index.isUnique)
-                        .toggleStyle(.checkbox)
-                    constraintControl(of: $index)
-                    Button {
-                        design.indexes.removeAll { $0.id == index.id }
-                    } label: {
-                        Image(systemName: "minus.circle")
+                        .font(.system(.caption, design: .monospaced))
+                        Toggle(L("Unique"), isOn: $index.isUnique)
+                            .toggleStyle(.checkbox)
+                        if isFormWide { constraintControl(of: $index) }
+                        Button {
+                            design.indexes.removeAll { $0.id == index.id }
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .iconName(L("Remove"), spoken: L("Remove index \(index.name)"))
+                        .foregroundStyle(.red)
                     }
-                    .buttonStyle(.borderless)
-                    .iconName(L("Remove"), spoken: L("Remove index \(index.name)"))
-                    .foregroundStyle(.red)
+                    // Beside the others it would leave the columns no room.
+                    if !isFormWide { constraintControl(of: $index) }
                 }
                 .disabled(isFixed(index))
             }
@@ -424,12 +434,15 @@ struct TableDesignerSheet: View {
                     ForEach(Array(fk.pairs.indices.dropFirst()), id: \.self) { place in
                         furtherPair(place, of: $fk)
                     }
-                    HStack(spacing: 6) {
-                        Text(L("ON DELETE")).font(.caption2).foregroundStyle(.secondary)
-                        actionPicker($fk.onDelete)
-                        Text(L("ON UPDATE")).font(.caption2).foregroundStyle(.secondary)
-                        actionPicker($fk.onUpdate)
-                        Spacer(minLength: 0)
+                    WrappingBar(spacing: 6, startsAtLeading: true) {
+                        HStack(spacing: 6) {
+                            Text(L("ON DELETE")).font(.caption2).foregroundStyle(.secondary)
+                            actionPicker($fk.onDelete)
+                        }
+                        HStack(spacing: 6) {
+                            Text(L("ON UPDATE")).font(.caption2).foregroundStyle(.secondary)
+                            actionPicker($fk.onUpdate)
+                        }
                         Button {
                             fk.pairs.append(.init())
                         } label: {
@@ -574,14 +587,23 @@ struct TableDesignerSheet: View {
     }
 
     /// The same notices across the whole width, with a scroll bar once they
-    /// would take more than their share of a small window.
+    /// would take more than their share of a small window. The reason is with
+    /// them: a pane can be as low as 190 points, and two lines more in the
+    /// footer, which does not scroll, would push its buttons out of the pane.
+    /// - Parameter original: nil for a new table, which has only the reason.
     @ViewBuilder
-    private func noticesBelow(original: TableDesign) -> some View {
-        if hasNotices {
+    private func noticesBelow(original: TableDesign?) -> some View {
+        let reason = self.reason
+        let listed = hasNotices ? original : nil
+        if reason != nil || listed != nil {
             Divider()
-            CappedScrollView(limit: 160) {
-                noticesList(original: original)
-                    .padding(.bottom, 8)
+            CappedScrollView(limit: 160, least: 44) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let reason { reason.padding(.horizontal, 10).padding(.top, 6) }
+                    if let listed { noticesList(original: listed) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 8)
             }
             .background(.quaternary.opacity(0.15))
             .accessibilityElement(children: .contain)
@@ -602,10 +624,7 @@ struct TableDesignerSheet: View {
                 blockedEditRow(edit, original: original)
             }
             if let table = alteration.unsavedGrid {
-                Label(unsavedGridMessage(table), systemImage: "tablecells")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                AccessNote(text: unsavedGridMessage(table), symbol: "tablecells", color: .orange)
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
             }
@@ -614,10 +633,7 @@ struct TableDesignerSheet: View {
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
                 ForEach(alteration.notes(ofRemoving: column), id: \.self) { note in
-                    Text(verbatim: note)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    AccessNote(text: note, symbol: "exclamationmark.triangle", color: .orange)
                         .padding(.leading, 28)
                         .padding(.trailing, 10)
                         .padding(.top, 4)
@@ -633,9 +649,10 @@ struct TableDesignerSheet: View {
             // `schedulePreviewRefresh`, not called live here.
             ForEach(previewInsights) { insight in
                 VStack(alignment: .leading, spacing: 2) {
-                    Label(insight.title, systemImage: insightIcon(insight.severity))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(insightColor(insight.severity))
+                    AccessNote(
+                        text: insight.title, symbol: insightIcon(insight.severity), color: insightColor(insight.severity),
+                        font: .caption.weight(.semibold)
+                    )
                     Text(insight.detail)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -665,16 +682,14 @@ struct TableDesignerSheet: View {
 
     private func dropToggle(_ column: String) -> some View {
         tick(column, in: $draft.acknowledgedDrops) {
-            Text(L("Delete column \"\(column)\" and its data"))
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
+            let question = L("Delete column \"\(column)\" and its data")
+            AccessNote(text: question, symbol: "trash", color: .red).accessibilityLabel(question)
         }
     }
 
     private func conversionToggle(_ column: String) -> some View {
         tick(column, in: $draft.acknowledgedConversions) {
             Text(L("Convert the values of column \"\(column)\""))
-                .foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -690,28 +705,28 @@ struct TableDesignerSheet: View {
         .font(.caption)
     }
 
-    /// Why Review Changes is not to be had, or was refused. What holds back
-    /// the edits of an existing table is in its notices.
-    @ViewBuilder
-    private var reason: some View {
+    /// Why Review Changes is not to be had, or was refused. Which edits of an
+    /// existing table cannot be applied is in its notices. On a read-only
+    /// connection no tick and no other name helps.
+    private var reason: AccessNote? {
+        if isReadOnly { return AccessNote(text: ReadOnlyText.reason, symbol: "lock.fill", color: .secondary) }
         if let first = design.validationErrors.first {
-            Label(designErrorMessage(first), systemImage: "exclamationmark.triangle")
-                .font(.caption)
-                .foregroundStyle(.orange)
-        } else if editingExisting == nil, let edit = alteration.blocked.first {
-            Label(blockedEditMessage(edit), systemImage: "exclamationmark.triangle")
-                .font(.caption)
-                .foregroundStyle(.orange)
-        } else if let reviewError {
-            Label(reviewError, systemImage: "xmark.octagon.fill")
-                .font(.caption)
-                .foregroundStyle(.red)
+            return AccessNote(text: designErrorMessage(first), symbol: "exclamationmark.triangle", color: .orange)
         }
+        if editingExisting == nil, let edit = alteration.blocked.first {
+            return AccessNote(text: blockedEditMessage(edit), symbol: "exclamationmark.triangle", color: .orange)
+        }
+        let ticks = alteration.missingTicks(acknowledging: draft.acknowledgedDrops, conversions: draft.acknowledgedConversions)
+        if let ticks { return AccessNote(text: ticks, symbol: "checklist", color: .secondary) }
+        guard let reviewError else { return nil }
+        return AccessNote(text: reviewError, symbol: "xmark.octagon.fill", color: .red)
     }
 
     private var footer: some View {
         WrappingBar(spacing: 10) {
-            HStack(spacing: 0) { reason }
+            HStack(spacing: 0) {
+                if !isNarrow { reason }
+            }
             if !others.isEmpty {
                 Toggle(L("Together with: \(others.joined(separator: ", "))"), isOn: $draft.isReviewedTogether)
                     .toggleStyle(.checkbox)

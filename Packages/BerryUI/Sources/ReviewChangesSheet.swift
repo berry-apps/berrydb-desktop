@@ -78,10 +78,7 @@ struct ReviewChangesSheet: View {
         CappedScrollView(limit: model.error == nil ? 120 : 52) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(model.warnings, id: \.self) { warning in
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    AccessNote(text: warning, symbol: "exclamationmark.triangle", color: .orange)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -192,14 +189,17 @@ struct ReviewChangesSheet: View {
 }
 
 /// As tall as its content up to `limit`, where it starts to scroll, so that
-/// long texts leave the rest of a window its room.
+/// long texts leave the rest of a window its room. With `least` it gives way
+/// down to that height where the parts around it need the room.
 struct CappedScrollView<Content: View>: View {
     private let limit: CGFloat
+    private let least: CGFloat
     private let content: Content
     @State private var contentHeight: CGFloat = 20
 
-    init(limit: CGFloat, @ViewBuilder content: () -> Content) {
+    init(limit: CGFloat, least: CGFloat = .infinity, @ViewBuilder content: () -> Content) {
         self.limit = limit
+        self.least = least
         self.content = content()
     }
 
@@ -208,7 +208,7 @@ struct CappedScrollView<Content: View>: View {
             content
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
-        .frame(height: min(contentHeight, limit))
+        .frame(minHeight: min(contentHeight, limit, least), maxHeight: min(contentHeight, limit))
         .scrollIndicatorsFlash(onAppear: true)
     }
 }
@@ -228,9 +228,7 @@ struct WriteQuestionView: View {
 
     var body: some View {
         if let question = level.question {
-            Label(question, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(protection.isProduction ? .red : .orange)
-                .fixedSize(horizontal: false, vertical: true)
+            AccessNote(text: question, symbol: "exclamationmark.triangle.fill", color: protection.isProduction ? .red : .orange, font: .body)
             HStack(spacing: 4) {
                 Text(AlertWritePrompter.levelText(of: protection)).foregroundStyle(.secondary)
                 if linksToSettings, let openSettings = WorkspaceViewModel.protectionEditor(ofSession: sessionID) {
@@ -258,7 +256,6 @@ struct WriteQuestionView: View {
     }
 }
 
-/// One numbered statement.
 /// One statement, numbered unless it is a setting for the ones after it.
 private struct ReviewedStatementRow: View {
     let number: Int?

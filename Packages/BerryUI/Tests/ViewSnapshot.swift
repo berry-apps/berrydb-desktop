@@ -7,8 +7,9 @@ import Testing
 /// With `BERRYDB_PICTURES` set to a folder, `write` also saves the pictures
 /// there as `<name>.<light|dark>.png`, for a person to look at. Nothing
 /// compares them: fonts and materials differ between versions of macOS. The
-/// texts are in the language of the test process, which is English. Another
-/// one takes a build whose `en.lproj` has that language's strings.
+/// texts are in the language of the test process, which is English;
+/// `scripts/with-picture-language.sh vi` before the command makes them
+/// Vietnamese.
 @MainActor
 enum ViewSnapshot {
     enum Look: String, CaseIterable {
@@ -48,6 +49,25 @@ enum ViewSnapshot {
         bitmap.size = size
         host.cacheDisplay(in: host.bounds, to: bitmap)
         return bitmap
+    }
+
+    /// A part of a view under test that can be found again: SwiftUI draws its
+    /// own buttons without an `NSView` for each.
+    struct Marker: NSViewRepresentable {
+        final class Found: NSView {}
+
+        func makeNSView(context: Context) -> Found { Found() }
+        func updateNSView(_ view: Found, context: Context) {}
+    }
+
+    /// The part of `view` that the marker takes, in the coordinates of its
+    /// window. Nil when nothing of it is drawn.
+    static func markedFrame(in view: NSView) -> CGRect? {
+        if let marker = view as? Marker.Found { return marker.convert(marker.bounds, to: nil) }
+        for part in view.subviews {
+            if let frame = markedFrame(in: part) { return frame }
+        }
+        return nil
     }
 
     /// Puts the keyboard into the first text field of a view.

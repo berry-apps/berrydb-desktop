@@ -22,7 +22,7 @@ struct TableDesignerPictures {
     ]
 
     /// `orders` with edits that can run, and with `isBlocked` some that cannot.
-    private static func draft(isBlocked: Bool) -> TableDesignDraft {
+    static func draft(isBlocked: Bool) -> TableDesignDraft {
         var id = read("id", "bigint")
         id.isPrimaryKey = true
         var gross = read("gross", "numeric(12,2)")
@@ -50,7 +50,7 @@ struct TableDesignerPictures {
         return draft
     }
 
-    private func designer(
+    func designer(
         _ draft: TableDesignDraft, driver: DriverID = .postgres, others: [String] = [], onAnother: (() -> Void)? = nil
     ) -> some View {
         TableDesignerSheet(
@@ -86,6 +86,8 @@ struct TableDesignerPictures {
             let name = "designer-keys-\(driver.rawValue)"
             try await ViewSnapshot.write(name, size: CGSize(width: 1_000, height: 620), designer(Self.keys(), driver: driver))
             try await ViewSnapshot.write("\(name)-narrow", size: CGSize(width: 480, height: 420), designer(Self.keys(), driver: driver))
+            // The narrowest pane, high enough for the keys below the columns.
+            try await ViewSnapshot.write("\(name)-narrowest", size: CGSize(width: 320, height: 760), designer(Self.keys(), driver: driver))
         }
     }
 
@@ -95,6 +97,10 @@ struct TableDesignerPictures {
             try await ViewSnapshot.write(name, size: CGSize(width: 1_000, height: 620), designer(Self.draft(isBlocked: isBlocked)))
             try await ViewSnapshot.write(
                 "\(name)-narrow", size: CGSize(width: 480, height: 420), designer(Self.draft(isBlocked: isBlocked))
+            )
+            // Two rows of panes beside the assistant, in the smallest window.
+            try await ViewSnapshot.write(
+                "\(name)-lowest", size: CGSize(width: 320, height: 190), designer(Self.draft(isBlocked: isBlocked))
             )
         }
     }
@@ -127,6 +133,15 @@ struct TableDesignerPictures {
             try await ViewSnapshot.write("designer-constraints\(suffix)", size: size, designer(draft(isRead: true)))
             try await ViewSnapshot.write("designer-checks-unread\(suffix)", size: size, designer(draft(isRead: false)))
         }
+        // The narrowest pane, high enough for the checks below the columns.
+        let narrowest = CGSize(width: 320, height: 900)
+        try await ViewSnapshot.write("designer-constraints-narrowest", size: narrowest, designer(draft(isRead: true)))
+    }
+
+    /// Read-only mode turned on while the designer is open.
+    @Test func pictureOnAReadOnlyConnection() async throws {
+        let view = designer(Self.draft(isBlocked: false)).environment(\.isReadOnlyConnection, true)
+        try await ViewSnapshot.write("designer-columns-readonly", size: CGSize(width: 1_000, height: 620), view)
     }
 
     /// A renamed table and a new one that refers to it, each with the other

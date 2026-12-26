@@ -1154,6 +1154,7 @@
 "%lld rows without a value left out" = "%lld rows without a value left out";
 "%lld of %lld points drawn, evenly spaced" = "%lld of %lld points drawn, evenly spaced";
 "The %lld smallest groups are drawn as one, Other" = "The %lld smallest groups are drawn as one, Other";
+"The %lld smallest groups are drawn as one, Other, as points only: a line would join different groups" = "The %lld smallest groups are drawn as one, Other, as points only: a line would join different groups";
 "Bar chart" = "Bar chart";
 "Line chart" = "Line chart";
 "Scatter chart" = "Scatter chart";
@@ -1266,6 +1267,7 @@
 "Edit Table…" = "Edit Table…";
 "Edit Table" = "Edit Table";
 "Delete column \"%@\" and its data" = "Delete column \"%@\" and its data";
+"To go on, tick each column whose data is deleted or converted." = "To go on, tick each column whose data is deleted or converted.";
 "Undo This Edit" = "Undo This Edit";
 "This database has no statements for changing a table." = "This database has no statements for changing a table.";
 "A column has no name. Fill it in or remove the row." = "A column has no name. Fill it in or remove the row.";
@@ -1522,7 +1524,6 @@
 "Objects" = "Objects";
 "Show in Finder" = "Show in Finder";
 "No backups yet" = "No backups yet";
-"Create one with New Backup." = "Create one with New Backup.";
 "Contents" = "Contents";
 "Location" = "Location";
 "Compress" = "Compress";
@@ -4060,14 +4061,14 @@
 "Reading the saved rows…" = "Reading the saved rows…";
 "Save or discard the pending changes first" = "Save or discard the pending changes first";
 "Shows the SQL that puts the earlier values back. Nothing runs before you commit it." = "Shows the SQL that puts the earlier values back. Nothing runs before you commit it.";
-"The save ran triggers. What they changed in other rows is not undone: %@." = "The save ran triggers. What they changed in other rows is not undone: %@.";
-"Commit runs triggers, which can change other rows: %@." = "Commit runs triggers, which can change other rows: %@.";
+"The save ran these triggers: %@. What they changed in other rows is not undone." = "The save ran these triggers: %@. What they changed in other rows is not undone.";
+"Commit runs these triggers: %@. They can change other rows." = "Commit runs these triggers: %@. They can change other rows.";
 "Nothing is undone if one of these rows is changed before you commit." = "Nothing is undone if one of these rows is changed before you commit.";
 "It was changed after the save." = "It was changed after the save.";
 "It was deleted after the save." = "It was deleted after the save.";
 "Another row has its key now." = "Another row has its key now.";
 "The save also deleted or changed rows in: %@." = "The save also deleted or changed rows in: %@.";
-"Deleting it ran triggers, which can have changed other rows: %@." = "Deleting it ran triggers, which can have changed other rows: %@.";
+"Deleting it ran these triggers: %@. They may have changed other rows." = "Deleting it ran these triggers: %@. They may have changed other rows.";
 "Rows refer to it in: %@." = "Rows refer to it in: %@.";
 "The row it referred to is gone from: %@." = "The row it referred to is gone from: %@.";
 "The earlier values of these columns cannot be written back exactly: %@." = "The earlier values of these columns cannot be written back exactly: %@.";

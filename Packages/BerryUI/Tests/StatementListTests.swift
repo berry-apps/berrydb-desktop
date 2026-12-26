@@ -407,6 +407,18 @@ struct StatementListTests {
                     "statements-missing-\(driver.rawValue)-\(state.rawValue)", size: CGSize(width: 620, height: 400), looks: [.light],
                     view(model, driver)
                 )
+                // The states with a statement to copy have three actions.
+                guard state == .notInstalled || state == .needsPrivilege else { continue }
+                for width in [420, 320] {
+                    try await ViewSnapshot.write(
+                        "statements-missing-\(driver.rawValue)-\(state.rawValue)-\(width)", size: CGSize(width: width, height: 460),
+                        looks: [.light], view(model, driver)
+                    )
+                    try await ViewSnapshot.write(
+                        "statements-missing-\(driver.rawValue)-\(state.rawValue)-\(width)-low", size: CGSize(width: width, height: 260),
+                        looks: [.light], view(model, driver)
+                    )
+                }
             }
         }
     }

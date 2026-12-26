@@ -155,6 +155,9 @@ extension View {
                 frame(width: max(width, room.size.width), height: max(0, room.size.height - bar))
             }
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            // The edge may fall between two controls, and then nothing else
+            // shows that there is more.
+            .scrollIndicatorsFlash(onAppear: true)
         }
     }
 
@@ -167,6 +170,27 @@ extension View {
                 frame(maxWidth: .infinity, minHeight: room.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicatorsFlash(onAppear: true)
         }
+    }
+
+    /// The same for a message with buttons below it. Where the room is too
+    /// low for both, the message alone scrolls and the buttons stay in sight.
+    func scrollsWhereLow(@ViewBuilder above buttons: () -> some View) -> some View {
+        let buttons = buttons()
+        return ViewThatFits(in: .vertical) {
+            VStack(spacing: BerryTheme.Space.md) {
+                fixedSize(horizontal: false, vertical: true)
+                buttons
+            }
+            .padding(.vertical, BerryTheme.Space.md)
+            VStack(spacing: BerryTheme.Space.sm) {
+                ScrollView { frame(maxWidth: .infinity) }
+                    .scrollIndicatorsFlash(onAppear: true)
+                buttons
+            }
+            .padding(.bottom, BerryTheme.Space.sm)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
