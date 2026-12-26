@@ -133,6 +133,30 @@ struct ValueMaskTests {
         #expect(mask.restore(statement) == nil)
     }
 
+    /// Two apostrophes in one value close every quote. The words between them
+    /// are known ones, so nothing but the place tells that they are values.
+    @Test(arguments: [
+        ("UPDATE people SET name = 'Ann's order from Max's list' WHERE id = 5", .postgres), ("SELECT id FROM people WHERE name = 'It's Max's first order'", .mysql),
+        ("SELECT id FROM people WHERE name = 'Ann's order from Max's list'", .sqlserver), ("SELECT id FROM people WHERE name = \"the \"Max Long\" order\"", .mysql),
+        ("SELECT id FROM people WHERE name = \"the \"Max Long\" order\"", .sqlite), ("SELECT id FROM people WHERE name = Max Long' AND city = Active'", .postgres),
+        ("db.people.find({ name: 'it's max size and Ann's' })", nil), ("{\"query\": {\"match\": {\"name\": \"the \"max size\" filter\"}}}", nil),
+    ] as [(String, DriverID?)])
+    func aQuoteThatClosesTooEarlyIsNotSent(statement: String, driver: DriverID?) {
+        var mask = makeMask(driver.map { .sql($0) } ?? .script)
+        #expect(mask.mask(statement: statement) == nil)
+    }
+
+    /// What can touch a quote in a text that is right.
+    @Test(arguments: [
+        ("SELECT N'x', X'4D', _utf8mb4'x', DATE'2024-01-02'", .mysql), ("SELECT E'x'::text, U&'x', INTERVAL'1 day'", .postgres),
+        ("SELECT id FROM people WHERE name='x'AND\u{A0}id=5", .sqlite), ("SELECT id FROM people WHERE name = 'x'\u{A0}AND id = 5", .sqlite),
+        ("SELECT $$x$$LANGUAGE", .postgres), ("SELECT 'it''s'||'x'", .sqlite), ("db.people.find({name:\"x\",\"id\":5})", nil),
+    ] as [(String, DriverID?)])
+    func aPrefixOfATextIsNoReasonToRefuseIt(statement: String, driver: DriverID?) {
+        var mask = makeMask(driver.map { .sql($0) } ?? .script)
+        #expect((mask.mask(statement: statement) == nil) == statement.contains("'AND"))
+    }
+
     @Test(arguments: [
         (#"db.users.find({ email: "ann@mail.com", age: { $gt: 41 } }).limit(5) // Ann"#,
          #"db.users.find({ email: "VALUE_1", age: { $gt: VALUE_2 } }).limit(VALUE_3)"#),
