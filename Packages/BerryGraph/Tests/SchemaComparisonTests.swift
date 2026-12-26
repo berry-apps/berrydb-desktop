@@ -160,6 +160,10 @@ struct SchemaComparisonTests {
         // Inside the brackets of an array.
         (.postgres, "SELECT ARRAY[dev.total(id)] FROM dev.orders", "SELECT ARRAY[staging.total(id)] FROM staging.orders", true),
         (.postgres, "SELECT ARRAY[dev.total(id)] FROM dev.orders", "SELECT ARRAY[dev.sum(id)] FROM staging.orders", false),
+        // An operator of the own schema, also beside an alias of its name.
+        (.postgres, "SELECT a OPERATOR(dev.<->) b FROM dev.orders", "SELECT a OPERATOR(staging.<->) b FROM staging.orders", true),
+        (.postgres, "SELECT a OPERATOR(dev.<->) b FROM dev.orders", "SELECT a OPERATOR(staging.<#>) b FROM staging.orders", false),
+        (.postgres, "SELECT dev.id OPERATOR(dev.=) 1 FROM dev.orders dev", "SELECT dev.id OPERATOR(staging.=) 1 FROM staging.orders dev", true),
     ] as [(SchemaSnapshot.Engine, String, String, Bool)])
     func aQueryIsEqualOnlyWhenEachSideReadsItsOwnSchema(
         engine: SchemaSnapshot.Engine, one: String, other: String, areEqual: Bool
@@ -260,6 +264,15 @@ struct SchemaComparisonTests {
             let result = try comparePair(.postgres, names, side(names[0]), side(names[1]))
             #expect(result.differences == 0 && result.entries.allSatisfy { $0.shared.isEmpty }, "\(names)")
         }
+    }
+
+    @Test func anOperatorThatBothSidesNameAlikeIsNamed() throws {
+        func side(_ schema: String) -> [SchemaSnapshot.Object] {
+            let check = TableRules.Constraint(name: "c", kind: .check, definition: "CHECK ((a OPERATOR(dev.=) b))")
+            return [Compared.table("t", in: schema, [Compared.column("a")], rules: TableRules(constraints: [check]))]
+        }
+        let entry = try #require(try comparePair(.postgres, ["dev", "staging"], side("dev"), side("staging")).entries.first)
+        #expect(entry.outcome == .equal && entry.shared == [.init(side: .source, name: "dev.=")])
     }
 
     /// The types and functions of an extension are in one schema and used in

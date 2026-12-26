@@ -304,20 +304,26 @@ struct ComparableSpelling: Sendable, Equatable {
         let token = tokens[place]
         switch token.kind {
         case .word, .quotedName:
-            guard isOwnSchema(token.name), place + 2 < tokens.count, tokens[place + 1].text == ".", tokens[place + 2].isName else { return nil }
+            // With an empty search path PostgreSQL writes an operator outside
+            // of `pg_catalog` as `OPERATOR(app.=)`.
+            let isOperator = engine == .postgres && place > 1 && tokens[place - 1].text == "("
+                && tokens[place - 2].text.lowercased() == "operator"
+            guard isOwnSchema(token.name), place + 2 < tokens.count, tokens[place + 1].text == ".",
+                  isOperator || tokens[place + 2].isName else { return nil }
             let isInside = place > 0 && tokens[place - 1].text == "."
             // On the others only a schema stands in front of a table.
             if isInside, engine != .sqlserver { return nil }
             // Behind another database it is another schema.
             let isInOwnDatabase = place > 1 && databaseReference(at: place - 2, in: tokens) != nil
             if isInside, ownDatabase != nil, !isInOwnDatabase { return nil }
-            let name = tokens[place + 2].name
+            let sign = tokens[(place + 2)...].prefix { $0.text != ")" }.map(\.text).joined()
+            let name = isOperator ? sign : tokens[place + 2].name
             let before = tokens[..<place].suffix(2).map { $0.text.lowercased() }
             // `NEXT VALUE FOR app.numbers`, and MariaDB's `nextval(`app`.`numbers`)`.
             let isSequence = before.last == "for" || before == ["nextval", "("]
             let isObject = isSequence || ownObjects.contains(name.lowercased())
             let isCalled = place + 3 < tokens.count && tokens[place + 3].text == "("
-            guard isObject || isCalled || before == [":", ":"] || !isAlsoATable else { return nil }
+            guard isOperator || isObject || isCalled || before == [":", ":"] || !isAlsoATable else { return nil }
             return SpelledText.Reference(
                 name: "\(ownSchema).\(name)", isOwnObject: isObject, hasCounterpart: !isInside || isInOwnDatabase, rest: ""
             )
