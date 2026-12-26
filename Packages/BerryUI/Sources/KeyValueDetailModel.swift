@@ -11,6 +11,9 @@ import Observation
 final class KeyValueDetailModel {
     enum State: Equatable {
         case loading, shown, missing, expired
+        /// The time that was read last is over, and the server has not said
+        /// whether the key is gone.
+        case timeUp
         case failed(String)
     }
 
@@ -175,20 +178,20 @@ final class KeyValueDetailModel {
 
     // MARK: Time left
 
-    /// The time on screen is up. The key is taken for expired at once, and
-    /// the server is asked whether somebody gave it more time.
+    /// The time on screen is up. Nothing can be written at once, and the
+    /// server is asked whether somebody gave the key more time.
     func timeIsUp() async {
         guard let expiresAt, expiresAt <= now(), state == .shown else { return }
-        state = .expired
+        state = .timeUp
         await readTimeLeft()
     }
 
-    private func readTimeLeft() async {
+    func readTimeLeft() async {
         do {
             let left = try await access.ttl(key)
             if left == nil, try await access.page(key, nil).value == .none { return state = .expired }
             expiresAt = left.map { now().addingTimeInterval($0) }
-            state = .shown
+            (state, message) = (.shown, nil)
         } catch {
             message = KeyValueWriteGate.message(for: error)
         }

@@ -2955,6 +2955,8 @@
 "It has the type %@, which a module of the server adds. The commands of the module read it in the console." = "It has the type %@, which a module of the server adds. The commands of the module read it in the console.";
 "The server did not tell the type of this key." = "The server did not tell the type of this key.";
 "The key has expired" = "The key has expired";
+"The time of the key is up" = "The time of the key is up";
+"The server has not said whether the key is gone. Somebody can have given it more time." = "The server has not said whether the key is gone. Somebody can have given it more time.";
 "On the server now:" = "On the server now:";
 "Use the server's value" = "Use the server's value";
 "Keep what I typed" = "Keep what I typed";

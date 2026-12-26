@@ -13,6 +13,8 @@ final class FakeKeyValueStore {
     var pages: [KeyValueBytes: [KeyValuePage]] = [:]
     var scans: [KeyValueScanPage] = []
     var timeLeft: TimeInterval?
+    /// Why the server does not tell the time left.
+    var silence: (any Error)?
     var refusal: (any Error)?
     /// Runs while the server works on a write.
     var duringWrite: @MainActor () async -> Void = {}
@@ -39,7 +41,10 @@ final class FakeKeyValueStore {
                 let index = next.flatMap(Int.init) ?? 0
                 return parts.indices.contains(index) ? parts[index] : KeyValuePage(value: .none)
             },
-            ttl: { [self] _ in timeLeft },
+            ttl: { [self] _ in
+                if let silence { throw silence }
+                return timeLeft
+            },
             memory: { [self] keys in
                 duringMemory()
                 if let refusal { throw refusal }
@@ -435,6 +440,31 @@ struct KeyValueDetailTests {
         #expect(await !model.changeExpiry(.persist(key: "k")))
         #expect(store.writes.isEmpty)
         #expect(model.orphanedText == "typed")
+    }
+
+    /// The server has not said that the key is gone.
+    @Test func aKeyIsNotSaidToHaveExpiredWhileTheServerIsSilent() async {
+        var now = Date(timeIntervalSince1970: 1000)
+        store.pages["k"] = [KeyValuePage(value: .string("v"), total: 1, timeLeft: 5)]
+        let model = await store.open("k", now: { now })
+        model.text = "typed"
+        now = Date(timeIntervalSince1970: 1006)
+        store.silence = KeyValueConnectionError.lost
+        await model.timeIsUp()
+        #expect(model.state == .timeUp)
+        #expect(model.message == L("Connection lost"))
+        #expect(model.savingChange == nil)
+        #expect(model.orphanedText == "typed")
+        store.silence = nil
+        store.timeLeft = 60
+        await model.readTimeLeft()
+        #expect(model.state == .shown)
+        #expect(model.message == nil)
+        #expect(model.text == "typed")
+        now = Date(timeIntervalSince1970: 1067)
+        (store.timeLeft, store.pages["k"]) = (nil, nil)
+        await model.timeIsUp()
+        #expect(model.state == .expired)
     }
 
     @Test func aKeyThatWasGivenMoreTimeGoesOn() async {

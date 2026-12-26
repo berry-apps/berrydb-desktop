@@ -50,7 +50,9 @@ struct KeyValueExpiryButton: View {
             // The clock of the computer can be set meanwhile.
             guard (try? await Task.sleep(for: .seconds(min(end.timeIntervalSinceNow, 60)))) != nil else { return }
         }
-        await model.timeIsUp()
+        // This view goes away with the time, and SwiftUI cancels its task then,
+        // which would end the question to the server.
+        Task { await model.timeIsUp() }
     }
 }
 

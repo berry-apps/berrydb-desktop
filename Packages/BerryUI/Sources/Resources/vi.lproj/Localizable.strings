@@ -2955,6 +2955,8 @@
 "It has the type %@, which a module of the server adds. The commands of the module read it in the console." = "Giá trị có kiểu %@, do một module của máy chủ thêm vào. Dùng lệnh của module đó trong bảng lệnh để đọc.";
 "The server did not tell the type of this key." = "Máy chủ không cho biết kiểu của key này.";
 "The key has expired" = "Key đã hết hạn";
+"The time of the key is up" = "Key đã hết thời hạn";
+"The server has not said whether the key is gone. Somebody can have given it more time." = "Máy chủ chưa cho biết key còn hay đã mất. Có thể ai đó đã gia hạn cho key.";
 "On the server now:" = "Hiện có trên máy chủ:";
 "Use the server's value" = "Dùng giá trị của máy chủ";
 "Keep what I typed" = "Giữ nội dung đã nhập";

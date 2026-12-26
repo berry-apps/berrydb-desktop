@@ -96,6 +96,14 @@ struct KeyValueDetailView: View {
             ContentUnavailableView(L("The key does not exist"), systemImage: "questionmark.circle")
         case .expired:
             ContentUnavailableView(L("The key has expired"), systemImage: "clock.badge.xmark")
+        case .timeUp:
+            ContentUnavailableView {
+                Label(L("The time of the key is up"), systemImage: "clock.badge.questionmark")
+            } description: {
+                Text(L("The server has not said whether the key is gone. Somebody can have given it more time."))
+            } actions: {
+                Button(L("Try Again")) { Task { await model.readTimeLeft() } }
+            }
         case .shown:
             switch model.type {
             case .string:
