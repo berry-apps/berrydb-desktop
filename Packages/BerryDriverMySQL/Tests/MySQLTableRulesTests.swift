@@ -68,6 +68,7 @@ struct MySQLTableRulesTests {
             #expect(all[ref("v")]?.viewText?.lowercased().contains("select") == true)
 
             let table = try #require(all[ref("t")])
+            #expect(table.collation?.isEmpty == false && all[ref("v")]?.collation == nil)
             let columns = Dictionary(uniqueKeysWithValues: table.columns.map { ($0.name, $0) })
             #expect(columns["id"]?.identity == "AUTO_INCREMENT")
             #expect(columns["x"]?.collation == "latin1_bin" && columns["x"]?.comment == "it's")

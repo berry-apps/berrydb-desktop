@@ -154,6 +154,9 @@ public struct TableRules: Codable, Sendable, Hashable {
     public var foreignKeys: [ForeignKey]
     /// The query of a view.
     public var viewText: String?
+    /// The collation of columns that name none, where a table has one of its
+    /// own, as on MySQL and MariaDB.
+    public var collation: String?
     public var unknown: [String]?
 
     public init(
@@ -182,7 +185,7 @@ public struct TableRules: Codable, Sendable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case columns, constraints, indexes, unknown
+        case columns, constraints, indexes, collation, unknown
         case foreignKeys = "foreign_keys", viewText = "view_text"
     }
 }

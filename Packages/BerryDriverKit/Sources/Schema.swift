@@ -92,14 +92,18 @@ public struct ColumnInfo: Sendable, Hashable {
     public let isNullable: Bool
     public let defaultValue: String?
     public let isPrimaryKey: Bool
+    /// The type with its length, precision and scale from an engine whose
+    /// `declaredType` leaves them out, as SQL Server's does; nil elsewhere.
+    public let exactType: String?
 
     public init(name: String, declaredType: String, isNullable: Bool,
-                defaultValue: String?, isPrimaryKey: Bool) {
+                defaultValue: String?, isPrimaryKey: Bool, exactType: String? = nil) {
         self.name = name
         self.declaredType = declaredType
         self.isNullable = isNullable
         self.defaultValue = defaultValue
         self.isPrimaryKey = isPrimaryKey
+        self.exactType = exactType
     }
 }
 

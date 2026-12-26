@@ -97,8 +97,9 @@ public struct SQLServerIntrospector: Introspector {
             """
             SELECT c.name, TYPE_NAME(c.user_type_id), c.is_nullable,
                    OBJECT_DEFINITION(c.default_object_id),
-                   CASE WHEN pk.column_id IS NOT NULL THEN 1 ELSE 0 END
+                   CASE WHEN pk.column_id IS NOT NULL THEN 1 ELSE 0 END, \(Self.typeColumns)
             FROM sys.columns c
+            JOIN sys.types t ON t.user_type_id = c.user_type_id
             LEFT JOIN (
                 SELECT ic.column_id, ic.object_id
                 FROM sys.index_columns ic
@@ -116,7 +117,7 @@ public struct SQLServerIntrospector: Introspector {
             let pk: Bool = if case .int(let n) = row[4] { n != 0 } else { false }
             return ColumnInfo(
                 name: name, declaredType: type, isNullable: nullable,
-                defaultValue: defaultValue, isPrimaryKey: pk
+                defaultValue: defaultValue, isPrimaryKey: pk, exactType: Self.exactType(type, row, from: 5)
             )
         }
 
@@ -174,6 +175,20 @@ public struct SQLServerIntrospector: Introspector {
         }
 
         return TableDetail(ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys)
+    }
+
+    /// What `exactType` reads, of `sys.columns c` and `sys.types t`.
+    private static let typeColumns = """
+        CONVERT(int, c.max_length), CONVERT(int, c.precision), CONVERT(int, c.scale), t.is_user_defined, SCHEMA_NAME(t.schema_id)
+        """
+
+    /// The type as CREATE TABLE writes it, from the values of `typeColumns`
+    /// that begin at `start`.
+    private static func exactType(_ name: String, _ row: [BerryValue], from start: Int) -> String {
+        if row.flag(start + 3) { return SQLServerCatalog.qualified(row.text(start + 4) ?? "dbo", name) }
+        return SQLServerCatalogReader.typeText(
+            name, length: row.integer(start) ?? 0, precision: row.integer(start + 1) ?? 0, scale: row.integer(start + 2) ?? 0
+        )
     }
 
     /// https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-foreign-keys-transact-sql
@@ -499,7 +514,7 @@ public struct SQLServerIntrospector: Introspector {
     /// server's names match but the result cannot be paired back to.
     ///
     /// Everything is read the way `tableDetail` reads it, so the two agree: the
-    /// type is the bare type name, a default is `OBJECT_DEFINITION` of the
+    /// declared type is the bare type name, a default is `OBJECT_DEFINITION` of the
     /// column's default object, and an index lists its columns in
     /// `key_ordinal` order, which puts the columns of an `INCLUDE` clause
     /// (ordinal 0) ahead of the key columns. `OBJECT_DEFINITION` rather than
@@ -541,7 +556,7 @@ public struct SQLServerIntrospector: Introspector {
                        SELECT 1 FROM sys.index_columns ic
                        JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
                        WHERE i.is_primary_key = 1 AND ic.object_id = c.object_id AND ic.column_id = c.column_id
-                   ) THEN 1 ELSE 0 END
+                   ) THEN 1 ELSE 0 END, \(Self.typeColumns)
             FROM sys.columns c
             JOIN sys.types t ON t.user_type_id = c.user_type_id
             WHERE c.object_id IN (\(ids))
@@ -557,7 +572,7 @@ public struct SQLServerIntrospector: Introspector {
             let primaryKey: Bool = if case .int(let n) = row[5] { n != 0 } else { false }
             columnsById[id, default: []].append(ColumnInfo(
                 name: name, declaredType: type, isNullable: nullable,
-                defaultValue: row[4].displayString, isPrimaryKey: primaryKey
+                defaultValue: row[4].displayString, isPrimaryKey: primaryKey, exactType: Self.exactType(type, row, from: 6)
             ))
         }
 

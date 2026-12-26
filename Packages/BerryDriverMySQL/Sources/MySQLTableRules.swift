@@ -17,7 +17,9 @@ extension MySQLIntrospector: TableRulesReading {
             "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES WHERE \(condition)"
         ) {
             guard let table = Self.table(row) else { continue }
-            rules[table] = TableRules()
+            var facts = TableRules()
+            facts.collation = row.text(2)
+            rules[table] = facts
             collations[table] = row.text(2)
         }
         for row in try await connection.queryAll(
