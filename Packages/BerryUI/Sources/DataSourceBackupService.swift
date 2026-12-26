@@ -183,7 +183,7 @@ enum DataSourceBackupService {
         to bundleURL: URL,
         createdAt: String,
         isCompressed: Bool = false,
-        makingRoom: (@Sendable (URL) throws -> Void)? = nil,
+        makingRoom: (@Sendable (URL) throws -> URL)? = nil,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> Int {
         // Writing into an existing bundle of the same name would, when it

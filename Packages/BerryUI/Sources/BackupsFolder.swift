@@ -77,6 +77,16 @@ enum BackupsFolder {
         return free
     }
 
+    /// The first free place beside `url`, which `url(for:)` made.
+    static func freePlace(beside url: URL) -> URL {
+        let file = url.lastPathComponent, isBundle = url.hasDirectoryPath
+        let isCompressed = !isBundle && file.hasSuffix(".sql.gz")
+        let type = isBundle ? "" : isCompressed ? ".sql.gz" : ".sql"
+        let folder = url.deletingLastPathComponent()
+        let name = freeName(String(file.dropLast(type.count)), isBundle: isBundle, in: folder)
+        return Self.url(for: name, isBundle: isBundle, isCompressed: isCompressed, in: folder)
+    }
+
     private static func isTaken(_ url: URL) -> Bool {
         FileManager.default.fileExists(atPath: url.path) || PartialFile.isBeingWritten(url)
     }
@@ -144,13 +154,6 @@ enum BackupsFolder {
         return BackupFileHeader.of(url) != nil
     }
 
-    /// Moves the earlier backup out of the way of a new one. It is looked at
-    /// once more, since hours can pass until the new one is complete. One that
-    /// the Trash does not take stays and is replaced.
-    @Sendable static func makeRoom(at url: URL) throws {
-        guard isBackup(url) else { throw NotABackup(name: url.lastPathComponent) }
-        _ = try? moveToTrash(url)
-    }
 
     /// - Returns: where the file is in the Trash.
     static func moveToTrash(_ file: URL) throws -> URL? {

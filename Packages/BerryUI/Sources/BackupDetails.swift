@@ -112,29 +112,51 @@ func checkSymbol(_ finding: BackupCheck.Finding) -> String {
     }
 }
 
+/// What there is to say about a finished backup before New Backup closes.
+struct FinishedBackup: Equatable {
+    /// What it does not hold.
+    let missing: [BackupDetails.Missing]
+    /// Its name, when it did not get the one it was to have.
+    let otherName: String?
+
+    /// Nil when it is as it was asked for, and the window closes.
+    init?(missing: [BackupDetails.Missing], otherName: String?) {
+        guard !missing.isEmpty || otherName != nil else { return nil }
+        self.missing = missing
+        self.otherName = otherName
+    }
+}
+
 /// Shown instead of closing New Backup, so that a backup with a hole in it
-/// does not look like a whole one.
+/// does not look like a whole one, and one with another name is found.
 struct IncompleteBackupView: View {
     let missing: [BackupDetails.Missing]
+    var otherName: String?
     var onDone: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            Label(L("The backup is saved, but it is not complete"), systemImage: "exclamationmark.triangle")
-                .font(.headline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
+            Label(
+                missing.isEmpty ? L("The backup is saved under another name") : L("The backup is saved, but it is not complete"),
+                systemImage: missing.isEmpty ? "info.circle" : "exclamationmark.triangle"
+            )
+            .font(.headline)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
             Divider()
-            List(missing, id: \.self) { item in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: item.name).textSelection(.enabled)
-                    Text(item.reason).font(.caption).foregroundStyle(.secondary)
-                }
+            if let otherName {
+                Text(L("It is saved as “\(otherName)”. Something else was saved under the chosen name after this backup had started, and that was kept."))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
             }
-            .frame(maxHeight: .infinity)
+            if missing.isEmpty { Spacer(minLength: 0) } else { list }
             Divider()
             HStack {
-                Text(L("The backup file names these, too.")).font(.caption).foregroundStyle(.secondary)
+                if !missing.isEmpty {
+                    Text(L("The backup file names these, too.")).font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button(L("Done"), action: onDone)
                     .keyboardShortcut(.defaultAction)
@@ -142,7 +164,17 @@ struct IncompleteBackupView: View {
             }
             .padding(12)
         }
-        .frame(width: 500, height: 480)
+        .frame(width: 500, height: missing.isEmpty ? 200 : 480)
+    }
+
+    private var list: some View {
+        List(missing, id: \.self) { item in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: item.name).textSelection(.enabled)
+                Text(item.reason).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxHeight: .infinity)
     }
 }
 

@@ -107,6 +107,10 @@ struct BackupPictures {
                 .init(name: "users, " + RefusedSetting.shardKey.name, reason: RefusedSetting.shardKey.reason),
                 .init(name: L("Documents of \("salaries")"), reason: "Query failed: not authorized on shop to execute command"),
             ], onDone: {}))
+            try await ViewSnapshot.write(
+                "new-backup-other-name", size: CGSize(width: 500, height: 200),
+                IncompleteBackupView(missing: [], otherName: "shop 2026-12-26 18.05 2.sql.gz", onDone: {})
+            )
         }
     }
 }
