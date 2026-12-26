@@ -16,7 +16,7 @@ struct PointGrid {
     /// Nil when the point was read without its vectors.
     static func text(of field: VectorField, in document: BerryDocument) -> String? {
         guard document[key] != nil else { return nil }
-        guard let vector = document.vector(field) else { return BerryDocument.null.gridCellString }
+        guard let vector = document.storedVector(field) else { return BerryDocument.null.gridCellString }
         return VectorQuery.Target(vector)?.preview ?? vector.gridCellString
     }
 
@@ -59,7 +59,7 @@ struct PointGrid {
         guard let store = connection as? any VectorSearching else { return PointProblem.noVector.localizedDescription }
         do {
             let whole = try await store.whole(document, in: collection)
-            guard let value = whole.vector(field), let vector = VectorQuery.Target(value) else { throw PointProblem.noVector }
+            guard let value = whole.storedVector(field), let vector = VectorQuery.Target(value) else { throw PointProblem.noVector }
             GridCopy.write(QdrantQueryScript.text(of: vector), formulaProtected: false, to: pasteboard)
             return nil
         } catch {
@@ -97,7 +97,7 @@ extension BerryDocument {
     /// The vector of a point. Beside sparse vectors the one without a name is
     /// under an empty one
     /// (https://github.com/qdrant/qdrant/blob/v1.10.1/lib/segment/src/data_types/vectors.rs#L186).
-    fileprivate func vector(_ field: VectorField) -> BerryDocument? {
+    fileprivate func storedVector(_ field: VectorField) -> BerryDocument? {
         guard let vectors = self[PointGrid.key] else { return nil }
         if case .object = vectors { return vectors[field.name ?? ""] }
         return field.name == nil ? vectors : nil
