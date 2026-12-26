@@ -97,10 +97,14 @@ public struct SQLiteIntrospector: Introspector {
     /// failure) while the count is a hard failure like any other query.
     /// SQLite has no storage-engine or table-comment concept.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
+        // Both queries read the whole table. A caller that gave up interrupts
+        // the one that runs, and the next one must not begin.
+        try Task.checkCancellation()
         let quoted = dialect.quoteIdentifier(ref.name)
         let countRows = try await connection.queryAll("SELECT COUNT(*) FROM \(quoted)")
         let rowCount: Int64? = if case .int(let n) = countRows.first?.first { n } else { nil }
 
+        try Task.checkCancellation()
         let size: Int64?
         if let sizeRows = try? await connection.queryAll(
             "SELECT SUM(pgsize) FROM dbstat WHERE name = ?", binds: [ref.name]
@@ -324,7 +328,7 @@ public struct SQLiteIntrospector: Introspector {
     }
 }
 
-extension SQLiteIntrospector: SchemaDumping {
+extension SQLiteIntrospector: SchemaDumping, TableTriggerReading {
     private var dump: SQLiteSchemaDump {
         SQLiteSchemaDump(dialect: dialect) { [connection] in try await connection.queryAll($0) }
     }
@@ -335,6 +339,8 @@ extension SQLiteIntrospector: SchemaDumping {
 
     public func insertRules(for table: TableRef) async throws -> TableInsertRules { try await dump.insertRules(for: table) }
 
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] { try await dump.triggers(of: table) }
+
     public func positions(of dump: SchemaDump, emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry] {
         try await self.dump.positions(of: dump)
     }
@@ -342,6 +348,14 @@ extension SQLiteIntrospector: SchemaDumping {
 
 extension SQLiteIntrospector: TableRulesReading {
     public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
-        try await SQLiteRules(dialect: dialect) { [connection] in try await connection.queryAll($0) }.rules(of: refs)
+        try await sqliteRules.rules(of: refs)
+    }
+
+    public func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
+        try await sqliteRules.dependents(on: table, columns: columns, rules: rules)
+    }
+
+    private var sqliteRules: SQLiteRules {
+        SQLiteRules(dialect: dialect) { [connection] in try await connection.queryAll($0) }
     }
 }

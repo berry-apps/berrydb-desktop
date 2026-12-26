@@ -155,7 +155,7 @@ struct SchemaObjectEmbeddingTests {
         let queued = try #require(try store.schemaObjectsNeedingEmbedding(profileID: profile, limit: 10).first)
 
         let stored = try store.storeSchemaEmbedding(
-            id: try #require(queued.id), profileID: profile, name: "users", vector: vector(tilt: 0)
+            id: queued.id, profileID: profile, name: "users", vector: vector(tilt: 0)
         )
 
         #expect(stored)
@@ -174,7 +174,7 @@ struct SchemaObjectEmbeddingTests {
         try listing(store, profile: profile, names: [], at: Date(timeIntervalSince1970: 2_000))
 
         let stored = try store.storeSchemaEmbedding(
-            id: try #require(queued.id), profileID: profile, name: "users", vector: vector(tilt: 0)
+            id: queued.id, profileID: profile, name: "users", vector: vector(tilt: 0)
         )
 
         #expect(!stored)

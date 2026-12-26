@@ -48,6 +48,42 @@ struct MySQLSchemaDumpTests {
         #expect(unknown.opening.allSatisfy { $0.hasPrefix("-- ") && $0.contains("CST") } && unknown.closing.isEmpty)
     }
 
+    /// The session was set to UTC after the rows were read.
+    @Test func anExportNamesTheTimeZoneTheRowsWereReadIn() {
+        func opening(_ zones: Set<String>, system: String = "CET") -> [String] {
+            MySQLIntrospector.zoneLines(rowsIn: zones, session: "+00:00", system: system).opening
+        }
+        #expect(opening([]).last == "SET SESSION time_zone = '+00:00';")
+        #expect(opening(["Europe/Berlin"]).last == "SET SESSION time_zone = 'Europe/Berlin';")
+        #expect(opening(["SYSTEM"], system: "UTC").last == "SET SESSION time_zone = '+00:00';")
+        let server = opening(["SYSTEM"])
+        #expect(server.count == 1 && server.first?.hasSuffix(": CET.") == true, "\(server)")
+        let unknown: [Set<String>] = [[""], ["Europe/Berlin", "+00:00"], ["Europe/Berlin", ""]]
+        for zones in unknown {
+            let lines = opening(zones)
+            #expect(lines.count == 1 && lines.first?.hasSuffix(": unknown.") == true, "\(zones): \(lines)")
+        }
+    }
+
+    /// The time zone of the session can change between two tables, so it is
+    /// asked in the statement that reads the values.
+    @Test func eachTimestampIsConvertedByTheZoneOfItsStatement() {
+        let timestamp = MySQLIntrospector.selected("`at`", type: "timestamp")
+        #expect(timestamp.contains("@@SESSION.time_zone = '+00:00'") && timestamp.contains("UNIX_TIMESTAMP(`at`)"))
+        #expect(timestamp.hasSuffix(" AS `at`"))
+        for type in ["date", "datetime", "time", "year"] {
+            #expect(MySQLIntrospector.selected("`at`", type: type) == "CAST(`at` AS CHAR) AS `at`")
+        }
+        #expect(MySQLIntrospector.selected("`n`", type: "int") == "`n`")
+    }
+
+    @Test func aTableIsExportedInUTC() {
+        let whole = MySQLIntrospector.wholeTable(["`id`", MySQLIntrospector.selected("`at`", type: "timestamp")])
+        #expect(whole.columns.hasPrefix("`id`, IF(@@SESSION.time_zone"))
+        #expect(whole.opening.last == "SET SESSION time_zone = '+00:00';")
+        #expect(whole.closing.first == "SET SESSION time_zone = @berry_time_zone;")
+    }
+
     /// A zero date is no time, and what is in a comment is no default.
     @Test(arguments: [
         ("`at` timestamp NOT NULL DEFAULT '2020-01-01 10:00:00'", "2020-01-01 10:00:00"),

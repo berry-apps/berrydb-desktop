@@ -598,26 +598,32 @@ actor MongoWireClient {
         database: String, collection: String, filter: BerryDocument, projection: BerryDocument?,
         sort: BerryDocument? = nil, limit: Int?, batchSize: Int
     ) async throws -> CursorPage {
-        var fields: [(String, BerryDocument)] = [
-            ("find", .string(collection)),
-            ("filter", filter),
-            ("batchSize", .int(Int64(batchSize))),
-        ]
+        let command = Self.findCommand(
+            collection: collection, filter: filter, projection: projection, sort: sort, limit: limit, batchSize: batchSize
+        )
+        return try Self.cursorPage(from: await runCommand(command, database: database))
+    }
+
+    static func findCommand(
+        collection: String, filter: BerryDocument, projection: BerryDocument?, sort: BerryDocument? = nil, limit: Int?, batchSize: Int? = nil
+    ) -> BerryDocument {
+        var fields: [(String, BerryDocument)] = [("find", .string(collection)), ("filter", filter)]
+        if let batchSize { fields.append(("batchSize", .int(Int64(batchSize)))) }
         if let projection { fields.append(("projection", projection)) }
         if let sort { fields.append(("sort", sort)) }
         if let limit { fields.append(("limit", .int(Int64(limit)))) }
-        let reply = try await runCommand(.object(fields), database: database)
-        return try Self.cursorPage(from: reply)
+        return .object(fields)
     }
 
     func aggregate(database: String, collection: String, pipeline: [BerryDocument], batchSize: Int) async throws -> CursorPage {
-        let fields: [(String, BerryDocument)] = [
-            ("aggregate", .string(collection)),
-            ("pipeline", .array(pipeline)),
-            ("cursor", .object([("batchSize", .int(Int64(batchSize)))])),
-        ]
-        let reply = try await runCommand(.object(fields), database: database)
-        return try Self.cursorPage(from: reply)
+        let command = Self.aggregateCommand(collection: collection, pipeline: pipeline, batchSize: batchSize)
+        return try Self.cursorPage(from: await runCommand(command, database: database))
+    }
+
+    static func aggregateCommand(collection: String, pipeline: [BerryDocument], batchSize: Int? = nil) -> BerryDocument {
+        var cursor: [(String, BerryDocument)] = []
+        if let batchSize { cursor.append(("batchSize", .int(Int64(batchSize)))) }
+        return .object([("aggregate", .string(collection)), ("pipeline", .array(pipeline)), ("cursor", .object(cursor))])
     }
 
     func listIndexes(database: String, collection: String, batchSize: Int) async throws -> CursorPage {

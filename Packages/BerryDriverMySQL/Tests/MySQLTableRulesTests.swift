@@ -29,6 +29,34 @@ struct MySQLColumnRulesTests {
         #expect(hidden.generation == .virtual && hidden.unknown == ["expression"])
     }
 
+    /// What the server does with each check of
+    /// `(a int CHECK (a > 0), b int CHECK (a < b), CONSTRAINT pair CHECK (a < c))`
+    /// when a column goes. Nil is left to the plan, which knows what else goes.
+    @Test func whichChecksGoWithAColumnDependsOnTheServer() {
+        var alone = TableRules.Constraint(name: "a", kind: .check, definition: "`a` > 0")
+        var ofB = TableRules.Constraint(name: "b", kind: .check, definition: "`a` < `b`")
+        let pair = TableRules.Constraint(name: "pair", kind: .check, definition: "`a` < `c`")
+        func outcomes(isMariaDB: Bool, namesLevel: Bool) -> [String: ColumnDependent.Outcome?] {
+            let found = TableRules(constraints: [alone, ofB, pair]).dependents(of: ["a", "b", "c"], quotesNames: true)
+            let settled = MySQLIntrospector.settled(found, of: ["a", "b", "c"], isMariaDB: isMariaDB, namesLevel: namesLevel)
+            return Dictionary(uniqueKeysWithValues: settled.map { ("\($0.name) of \($0.column)", $0.outcome) })
+        }
+        #expect(outcomes(isMariaDB: false, namesLevel: false) == [
+            "a of a": .removed, "b of a": .refused, "b of b": .refused, "pair of a": .refused, "pair of c": .refused,
+        ])
+        // A check of the table can be called like a column.
+        #expect(outcomes(isMariaDB: true, namesLevel: false) == [
+            "a of a": nil, "b of a": .unsettled, "b of b": .unsettled, "pair of a": nil, "pair of c": nil,
+        ])
+        alone.columns = ["a"]
+        ofB.columns = ["b"]
+        #expect(outcomes(isMariaDB: true, namesLevel: true) == [
+            "a of a": .removed, "b of a": nil, "b of b": .removed, "pair of a": nil, "pair of c": nil,
+        ])
+        let unread = ColumnDependent(column: "a", kind: .constraint, name: "x", isCertain: false)
+        #expect(MySQLIntrospector.settled([unread], of: ["a"], isMariaDB: true, namesLevel: true).map(\.outcome) == [.unsettled])
+    }
+
     /// The mode decides what happens to a value that no longer fits.
     @Test(arguments: [
         ("STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION", false), ("ANSI,STRICT_ALL_TABLES", false), ("NO_ENGINE_SUBSTITUTION", true), ("", true),

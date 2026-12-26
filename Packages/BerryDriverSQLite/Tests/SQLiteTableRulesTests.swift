@@ -80,9 +80,98 @@ struct SQLiteTableRulesTests {
         let introspector = try #require(connection.introspector as? any TableRulesReading)
         let rules = try #require(try await introspector.tableRules([TableRef(name: "t")])[TableRef(name: "t")])
         let dependents = rules.dependents(of: ["a", "b", "c", "d"])
-        #expect(dependents.filter { $0.column == "b" } == [ColumnDependent(column: "b", kind: .constraint, name: "own", outcome: .removed)])
+        let own = ColumnDependent(column: "b", kind: .constraint, name: "own", outcome: .removed, columns: ["b"], owners: ["b"])
+        #expect(dependents.filter { $0.column == "b" } == [own])
         #expect(dependents.filter { $0.column == "a" }.map(\.outcome) == [nil])
         #expect(dependents.filter { $0.column == "c" }.map(\.name) == ["some", "d"])
+        await connection.close()
+    }
+
+    /// `quoted` goes on without the column and gives the text `b`.
+    @Test func viewsAndTriggersThatNameAColumnAreFound() async throws {
+        let connection = try SQLiteConnection(path: ":memory:")
+        for sql in [
+            "CREATE TABLE t (a INT, b INT, c INT)", "CREATE TABLE other (b INT)",
+            "CREATE VIEW direct AS SELECT t.b FROM t -- not c", "CREATE VIEW over AS SELECT B FROM direct",
+            #"CREATE VIEW quoted AS SELECT a, "b" AS x FROM t"#, #"CREATE VIEW qualified AS SELECT t."b" FROM t"#,
+            "CREATE VIEW elsewhere AS SELECT b FROM other",
+            "CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO other VALUES (NEW.b); END",
+        ] { for try await _ in connection.execute(sql) {} }
+        let introspector = try #require(connection.introspector as? any TableRulesReading)
+        let table = TableRef(name: "t")
+        let rules = try await introspector.rulesWithoutKeys(of: [table])[table]
+        let found = try #require(try await introspector.columnDependents(of: table, columns: ["a", "b", "c"], rules: rules))
+        #expect(found.map { "\($0.column): \($0.name)" } == [
+            "b: view direct", "b: view over", "b: view qualified", "a: view quoted", "b: view quoted", "b: trigger tr",
+        ])
+        #expect(found.filter { $0.outcome == .broken }.map(\.name) == ["view quoted"])
+        #expect(found.allSatisfy { !$0.isCertain })
+        #expect(try await introspector.columnDependents(of: table, columns: ["a"], rules: nil) == nil)
+        await connection.close()
+    }
+
+    struct TriggerCase: Sendable, CustomTestStringConvertible {
+        /// Behind the name of the trigger.
+        let text: String
+        /// For column `b` of `l`. Nil when nothing is said.
+        let outcome: ColumnDependent.Outcome?
+        /// The statement that fires it, and whether it fails without `b`.
+        var write = "INSERT INTO t VALUES (2, 2)"
+        var fails = true
+        var testDescription: String { text }
+    }
+
+    static let triggers: [TriggerCase] = [
+        .init(text: "AFTER INSERT ON t BEGIN UPDATE l SET b = 1; END", outcome: .broken),
+        .init(text: #"AFTER INSERT ON t BEGIN UPDATE L SET a = max(1, 2), "B" = 1; END"#, outcome: .broken),
+        .init(text: "AFTER INSERT ON t BEGIN UPDATE l SET 'b' = 1; END", outcome: .broken),
+        .init(text: "AFTER INSERT ON t BEGIN UPDATE OR IGNORE l SET (c, b) = (1, 2); END", outcome: .broken),
+        .init(text: "AFTER INSERT ON t BEGIN UPDATE l SET c = 1 IS DISTINCT FROM 2, b = 1; END", outcome: .broken),
+        // `NEW.b` is a column of `t`.
+        .init(text: "AFTER INSERT ON t BEGIN UPDATE l SET b = NEW.b WHERE a = NEW.x; END", outcome: .broken),
+        .init(text: "AFTER INSERT ON t BEGIN INSERT INTO l (b) VALUES (1); END", outcome: .broken),
+        .init(text: "AFTER INSERT ON t BEGIN REPLACE INTO l AS q (a, b) VALUES (1, 1); END", outcome: .broken),
+        .init(text: "AFTER INSERT ON t BEGIN INSERT INTO l (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET b = 5; END", outcome: .broken),
+        .init(text: "AFTER INSERT ON t BEGIN INSERT INTO l VALUES (7, 1, 1); END", outcome: .broken),
+        .init(text: "AFTER INSERT ON l BEGIN UPDATE l SET b = 1; END", outcome: .broken, write: "INSERT INTO l (a) VALUES (9)"),
+        // It never fires again.
+        .init(text: "AFTER UPDATE OF b ON l BEGIN SELECT 1; END", outcome: .broken, write: "UPDATE l SET c = 2", fails: false),
+        .init(text: "AFTER INSERT ON l BEGIN UPDATE t SET b = 1; END", outcome: nil, write: "INSERT INTO l (a) VALUES (9)", fails: false),
+        .init(text: "AFTER INSERT ON l BEGIN INSERT INTO t (b) VALUES (NEW.b); END", outcome: .refused),
+        .init(text: "AFTER INSERT ON t BEGIN UPDATE l SET c = b; END", outcome: .refused),
+        .init(text: "AFTER INSERT ON t BEGIN DELETE FROM l WHERE b = 1; END", outcome: .refused),
+    ]
+
+    /// SQLite itself says what becomes of the trigger, so what is announced
+    /// is compared with what happens.
+    @Test(arguments: triggers)
+    func aTriggerThatOnlyWritesTheColumnIsNamed(_ trigger: TriggerCase) async throws {
+        let connection = try SQLiteConnection(path: ":memory:")
+        func run(_ sql: String) async throws { for try await _ in connection.execute(sql) {} }
+        for sql in [
+            "PRAGMA legacy_alter_table = OFF", "CREATE TABLE l (a INTEGER PRIMARY KEY, b, c)", "CREATE TABLE t (x, b)",
+            "INSERT INTO l VALUES (1, 2, 3)", "CREATE TRIGGER g \(trigger.text)",
+        ] { try await run(sql) }
+        let introspector = try #require(connection.introspector as? any TableRulesReading)
+        let table = TableRef(name: "l")
+        let rules = try await introspector.rulesWithoutKeys(of: [table])[table]
+        let found = try #require(try await introspector.columnDependents(of: table, columns: ["b"], rules: rules))
+        let expected: [ColumnDependent.Outcome?] = trigger.outcome == nil ? [] : [trigger.outcome]
+        #expect(found.map(\.outcome) == expected)
+        let place = trigger.text.contains(" ON t ") ? "trigger g on t" : "trigger g"
+        #expect(found.allSatisfy { $0.name == place && !$0.isCertain })
+
+        let removal = "ALTER TABLE l DROP COLUMN b"
+        if trigger.outcome == .refused {
+            await #expect(throws: (any Error).self) { try await run(removal) }
+        } else {
+            try await run(removal)
+            if trigger.fails {
+                await #expect(throws: (any Error).self) { try await run(trigger.write) }
+            } else {
+                try await run(trigger.write)
+            }
+        }
         await connection.close()
     }
 

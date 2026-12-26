@@ -1311,6 +1311,7 @@ public final class BerryStore: Sendable {
             try db.alter(table: "query_history") { t in
                 t.add(column: "sessionID", .blob)
                 t.add(column: "transactionState", .text)
+                t.add(column: "settledAt", .datetime)
             }
             // The statements of one connection in a period. The duration is
             // there to find those that began before it and ran into it.
@@ -1340,6 +1341,7 @@ public final class BerryStore: Sendable {
                 t.add(column: "rowLimit", .integer)
             }
         }
+        migrator.registerMigration("v100-reference-columns", migrate: createReferenceColumns)
         return migrator
     }
 
@@ -2142,44 +2144,73 @@ public final class BerryStore: Sendable {
     }
 
     /// Records that statements of the profile ran up to now that are not in
-    /// its history.
-    public func noteHistoryGap(profileID: UUID) throws {
+    /// its history. With `goesOn` more of them can follow without the app,
+    /// which then counts them for a day, or until this is called again.
+    public func noteHistoryGap(profileID: UUID, goesOn: Bool = false) throws {
+        let end = goesOn ? Date().addingTimeInterval(Self.unknownEndReach) : Date()
         try write { db in
             try db.execute(
-                sql: "UPDATE schema_graph_state SET historyFrom = ? WHERE profileID = ?", arguments: [Date(), profileID]
+                sql: "UPDATE schema_graph_state SET historyFrom = ? WHERE profileID = ?", arguments: [end, profileID]
             )
         }
     }
 
     /// Records how the open transaction of a session ended for the
-    /// statements that ran in it.
-    public func endTransaction(sessionID: UUID, isSaved: Bool) throws {
+    /// statements that ran in it. One that lost its connection ran in none
+    /// that the session can still end.
+    public func endTransaction(sessionID: UUID, isSaved: Bool, at end: Date = Date()) throws {
         try write { db in
             try db.execute(sql: """
-                UPDATE query_history INDEXED BY query_history_open SET transactionState = ?
-                WHERE sessionID = ? AND transactionState = 'open'
-                """, arguments: [isSaved ? "saved" : "undone", sessionID])
+                UPDATE query_history INDEXED BY query_history_open SET transactionState = ?, settledAt = ?
+                WHERE sessionID = ? AND transactionState = 'open' AND status != 'failed'
+                """, arguments: [isSaved ? "saved" : "undone", end, sessionID])
         }
     }
 
+    /// Records that a part of the open transaction of a session was undone.
+    /// Which of its statements that were is not known, also once the rest of
+    /// it is saved.
+    public func leaveTransactionUnsettled(sessionID: UUID, at rollback: Date = Date()) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE query_history INDEXED BY query_history_open SET transactionState = NULL, settledAt = ?
+                WHERE sessionID = ? AND transactionState = 'open' AND status != 'failed'
+                """, arguments: [rollback, sessionID])
+        }
+    }
+
+    /// How long before a period a statement is looked for whose end is not
+    /// known (`QueryHistoryEntry.hasUnknownEnd`), or whose transaction ended
+    /// later than it did. The server goes on with the first until it notices
+    /// that nobody waits, and an index of a large table can take hours.
+    static let unknownEndReach: TimeInterval = 86_400
+
+    /// The columns of the index come first in each condition, so that the row
+    /// of an old entry is not read.
     static let statementsSQL = """
         SELECT * FROM query_history INDEXED BY query_history_period
         WHERE profileID = ?1 AND startedAt <= ?2
-          AND (startedAt >= ?3 OR durationMS >= (julianday(?3) - julianday(startedAt)) * 86400000 - 1)
-          AND status = 'success' AND transactionState IS NOT 'undone'
+          AND (startedAt >= ?3 OR durationMS >= (julianday(?3) - julianday(startedAt)) * 86400000 - 1
+            OR startedAt >= ?4 AND (status = 'unconfirmed' OR transactionState = 'open'
+              OR settledAt >= ?3 OR transactionState IS NULL AND settledAt IS NOT NULL))
+          AND status IN ('success', 'unconfirmed', 'failed') AND transactionState IS NOT 'undone'
         ORDER BY startedAt, id
         """
 
-    /// The statements that succeeded and had not ended before `start` nor
-    /// began after `end`, oldest first, without those that were undone.
+    /// The statements that were sent and had not ended before `start` nor
+    /// began after `end`, oldest first, without those that were undone. One
+    /// that failed is among them, since it can have done a part. One that
+    /// began up to a day before is also given when its end is not known, or
+    /// when its transaction had not ended before `start`.
     /// `isComplete` says whether the history holds all that was logged since
     /// `start`: it is cleared by the user, and it keeps a limited number.
     public func statements(
         profileID: UUID, from start: Date?, through end: Date
     ) throws -> (entries: [QueryHistoryEntry], isComplete: Bool) {
         try read { db in
+            let first = start ?? .distantPast
             let entries = try QueryHistoryEntry.fetchAll(
-                db, sql: Self.statementsSQL, arguments: [profileID, end, start ?? .distantPast]
+                db, sql: Self.statementsSQL, arguments: [profileID, end, first, first.addingTimeInterval(-Self.unknownEndReach)]
             )
             let kept = try Row.fetchOne(db, sql: """
                 SELECT COUNT(*) AS count, MIN(startedAt) AS oldest FROM query_history INDEXED BY query_history_period
@@ -2193,7 +2224,7 @@ public final class BerryStore: Sendable {
             guard let start else { return (entries, false) }
             let limits = [from, oldest].compactMap { $0 }
             return (
-                entries.filter { $0.startedAt.addingTimeInterval(Double($0.durationMS) / 1000) >= start },
+                entries.filter { $0.canShow(since: start) },
                 limits.allSatisfy { $0 <= start }
             )
         }

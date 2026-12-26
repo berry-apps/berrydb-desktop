@@ -67,6 +67,15 @@ struct TableRulesTextTests {
         ])
     }
 
+    @Test func aKeyWhoseTableIsNotGivenIsNoticed() {
+        let key = ForeignKeyConstraint(
+            source: TableRef(name: "orders"), target: ForeignKeyConstraint.unknownTarget, name: "k", ordinal: 0,
+            pairs: [.init(column: "customer_id", referencedColumn: nil)], isEnforced: true, isValidated: true
+        )
+        #expect(TableRulesText(TableRules(foreignKeys: [.init(key)])).hidesTarget)
+        #expect(!TableRulesText(Self.sample).hidesTarget)
+    }
+
     @Test func aConditionWithoutItsWordGetsIt() {
         func check(_ definition: String) -> [String] {
             lines("Constraints", TableRulesText(TableRules(constraints: [.init(name: "c", kind: .check, definition: definition)])))
@@ -90,6 +99,10 @@ struct GraphRulesPictures {
         for name in ["customers", "orders", "order_summary"] {
             graph.addNode(GraphNode(id: name, kind: name == "order_summary" ? .view : .table, name: name))
         }
+        // The key that the rules of `orders` list.
+        graph.addEdge(GraphEdge(src: "orders", dst: "customers", kind: .references, pairs: [
+            ColumnPair(column: "region", referencedColumn: "region"), ColumnPair(column: "customer_id", referencedColumn: "id"),
+        ]))
         return graph
     }()
 

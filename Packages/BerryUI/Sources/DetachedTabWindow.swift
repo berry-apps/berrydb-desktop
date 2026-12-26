@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import SwiftUI
@@ -21,6 +22,7 @@ public struct DetachedTabWindow: View {
     static let minimumSize = CGSize(width: 640, height: 420)
 
     public let tabID: String
+    @Environment(\.openWindow) private var openWindow
 
     public init(tabID: String) {
         self.tabID = tabID
@@ -39,9 +41,16 @@ public struct DetachedTabWindow: View {
                 .navigationTitle(tab.title)
                 .navigationSubtitle(viewModel.protectionSubtitle)
                 .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
-                .background(WindowCloseObserver(mayClose: { window, close in
-                    viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs, window: window, then: close)
-                }))
+                .background(WindowCloseObserver(
+                    mayClose: { window, close in
+                        viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs, window: window, then: close)
+                    },
+                    onOpen: { viewModel.detachedWindows.add($0, of: tabID) }
+                ))
+                // The one of the main window may be gone with it.
+                .onAppear {
+                    if viewModel.isClosed { viewModel.showDetachedTab = { openWindow(id: "detached-tab", value: $0) } }
+                }
                 .onDisappear {
                     viewModel.closeDetachedTab(tabID)
                 }
@@ -78,15 +87,19 @@ public struct DetachedTabWindow: View {
                         sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note
                     )
                 },
+                onVisualize: { result in viewModel.open(from: tabID) { viewModel.openChart(of: result, in: document) } },
                 planLibrary: viewModel.planLibrary
             )
         case .table(let state):
             TableTabView(
                 state: state,
                 session: viewModel.session,
-                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                onOpenReference: { fk, value in
+                    viewModel.open(from: tabID) { viewModel.jumpToReference(fk, value: value, from: state.object) }
+                },
+                references: { viewModel.referenceSource(of: $0, in: state.object) },
                 confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
-                onOpenDiagram: { viewModel.openDiagram(of: state.object) },
+                onOpenDiagram: { viewModel.open(from: tabID) { viewModel.openDiagram(of: state.object) } },
                 reviewsWithShortcut: true
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
@@ -102,7 +115,10 @@ public struct DetachedTabWindow: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
+                onWrite: { changes in await viewModel.applyCollectionWrites(changes) },
+                onFindSimilar: { point, vector, name in
+                    viewModel.open(from: tabID) { viewModel.findSimilar(to: point, by: vector, in: name) }
+                }
             )
         case .mongoShell(let state):
             MongoShellTabView(
@@ -116,7 +132,10 @@ public struct DetachedTabWindow: View {
                 state: state,
                 session: viewModel.dataSourceSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
+                onFindSimilar: { point, vector, name in
+                    viewModel.open(from: tabID) { viewModel.findSimilar(to: point, by: vector, in: name) }
+                }
             )
         case .elasticsearchQuery(let state):
             ElasticsearchQueryTabView(
@@ -130,10 +149,40 @@ public struct DetachedTabWindow: View {
                 .id(ObjectIdentifier(state))
         case .diagram(let state):
             WorkspaceDiagramTab(viewModel: viewModel, state: state)
+        case .object(let state):
+            WorkspaceObjectTab(viewModel: viewModel, state: state)
+        case .chart(let state):
+            ChartTabView(state: state)
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source, title: state.title)
         }
     }
+}
+
+/// The windows of the tabs that have one of their own.
+@MainActor
+final class DetachedWindows {
+    private struct Entry {
+        weak var window: NSWindow?
+    }
+
+    private var windows: [String: Entry] = [:]
+    /// The tab in whose window another one is to open, by the other's ID.
+    private var hosts: [String: String] = [:]
+
+    func open(_ tabID: String, beside host: String) { hosts[tabID] = host }
+
+    /// Called when the window of a tab is there. It joins the window it was
+    /// opened from as one of its tabs.
+    func add(_ window: NSWindow, of tabID: String) {
+        windows = windows.filter { $0.value.window != nil }
+        windows[tabID] = Entry(window: window)
+        guard let host = hosts.removeValue(forKey: tabID).flatMap({ windows[$0]?.window }), host !== window else { return }
+        host.addTabbedWindow(window, ordered: .above)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func window(of tabID: String) -> NSWindow? { windows[tabID]?.window }
 }
 
 /// Names the connection of a window that has no sidebar, once the connection

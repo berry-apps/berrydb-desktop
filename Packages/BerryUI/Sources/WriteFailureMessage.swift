@@ -57,9 +57,20 @@ func writeFailureMessage(
         )
     case let conflict as RowConflictError:
         return message(for: conflict, bundle: bundle)
+    case let repeated as RepeatedHourError:
+        return message(for: repeated, bundle: bundle)
+    case let changed as TimeZoneChangedError:
+        return message(for: changed, bundle: bundle)
     case let changed as TableChangedError:
         return String(
             localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
+            bundle: bundle
+        )
+    case let unchecked as UncheckedObjectsError:
+        // A database can have hundreds of them.
+        let names = unchecked.objects.prefix(10).joined(separator: ", ") + (unchecked.objects.count > 10 ? ", …" : "")
+        return String(
+            localized: "This server doesn't check whether views and triggers still work after a column is removed or renamed, so nothing was applied. Remove them first and create them again afterwards: \(names)",
             bundle: bundle
         )
     case let refused as BlockedEditsError:
@@ -88,11 +99,26 @@ func writeFailureMessage(
             localized: "The file has changed since it was chosen. Choose it again to import it. Nothing was imported.",
             bundle: bundle
         )
+    case let broken as DriverError where namesABrokenObject(broken):
+        let advice = String(
+            localized: "This view or trigger was already broken: repair or remove it, then try again.", bundle: bundle
+        )
+        return broken.localizedDescription + "\n" + advice
     case is CancellationError:
         return DriverError.cancelled.localizedDescription
     default:
         return error.localizedDescription
     }
+}
+
+/// Whether SQLite refused a schema change because of a view or trigger that
+/// failed before it. For one that the change itself would break, the message
+/// goes on with "after drop column" or "after rename" behind the name
+/// (observed with SQLite 3.54.0).
+private func namesABrokenObject(_ error: DriverError) -> Bool {
+    let message = error.detail
+    guard message.contains("error in view ") || message.contains("error in trigger ") else { return false }
+    return !message.contains(" after drop column: ") && !message.contains(" after rename: ")
 }
 
 /// The editor tab with `PartialApplyError.restoring`.
@@ -144,6 +170,33 @@ private func statementList(_ statements: [String], bundle: Bundle) -> String {
     return lines.joined(separator: "\n")
 }
 
+private func message(for repeated: RepeatedHourError, bundle: Bundle) -> String {
+    let (value, column) = (repeated.value, repeated.column)
+    guard let line = repeated.line else {
+        return String(
+            localized: "Not saved: “\(value)” in “\(column)” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could take one for the other. Take this change back to save the others. To make it, run SET time_zone = '+00:00' and reload the rows, which tells the two apart but drops all changes here.",
+            bundle: bundle
+        )
+    }
+    return String(
+        localized: "Line \(line): “\(value)” for “\(column)” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could store the other one. Run SET time_zone = '+00:00' before the import. Nothing was imported.",
+        bundle: bundle
+    )
+}
+
+private func message(for changed: TimeZoneChangedError, bundle: Bundle) -> String {
+    guard let zone = changed.zone else {
+        return String(
+            localized: "Not saved: the time zone of the connection may not be the one these rows were read in, so a time without a zone could mean another row. Reload the rows, which drops these changes, and make them again. If the rows come from a statement with a comment such as /*! … */ or with SET_VAR, run it without that.",
+            bundle: bundle
+        )
+    }
+    return String(
+        localized: "Not saved: these rows were read in the time zone “\(zone)”, which the connection no longer has, so a time without a zone could mean another row. Run SET time_zone = '\(zone)' and save again. Reloading the rows would drop these changes.",
+        bundle: bundle
+    )
+}
+
 private func message(for conflict: RowConflictError, bundle: Bundle) -> String {
     let table = conflict.table.name
     let row = conflict.rowName ?? String(localized: "new row", bundle: bundle)
@@ -178,6 +231,11 @@ private func message(for conflict: RowConflictError, bundle: Bundle) -> String {
             localized: "Not saved: the server did not delete the row \"\(row)\" in \"\(table)\". A trigger or rule may prevent it.",
             bundle: bundle
         )
+    // Only an undo looks for these, with messages of its own.
+    case .notRestored(let names), .isReferenced(let names):
+        names.joined(separator: ", ")
+    case .setupChanged:
+        conflict.localizedDescription
     case .notInserted:
         String(
             localized: "Not saved: the server did not add the row \"\(row)\" to \"\(table)\". A trigger or rule may prevent it.",

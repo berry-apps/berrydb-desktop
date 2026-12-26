@@ -179,7 +179,9 @@ struct CollectionTabStateTests {
 
     /// Qdrant and Elasticsearch hold plain JSON, where `$date` is a name.
     @Test func otherStoresStayPlainJSON() async throws {
-        let opened = BerryDocument.object([("id", .int(1)), ("payload", .object([("$date", .string("x"))]))])
+        let opened = BerryDocument.object([
+            ("id", .int(1)), ("payload", .object([("$date", .string("x"))])), ("vector", .vector([0.5])),
+        ])
         let typed = DocumentCellViewerSheet.text(of: opened, kind: .vector)
         let parsed = try DocumentCellViewerSheet.parse(typed, kind: .vector, replacing: opened)
         let result = await save(parsed, opened: opened, kind: .vector)
@@ -187,7 +189,7 @@ struct CollectionTabStateTests {
             Issue.record("expected an update by id")
             return
         }
-        #expect(patch == .object([("payload", .object([("$date", .string("x"))]))]))
+        #expect(patch["payload"] == .object([("$date", .string("x"))]))
         #expect(throws: ExtendedJSONError.notADocument) {
             try DocumentCellViewerSheet.parse("[1]", kind: .vector, replacing: opened)
         }
@@ -239,7 +241,7 @@ struct CollectionTabStateTests {
             return
         }
         #expect(collection == "coll")
-        #expect(vector == [0.1, 0.2])
+        #expect(vector == VectorQuery(.dense([0.1, 0.2])))
         #expect(filter == .object([("category", .string("docs"))]))
         #expect(topK == 5)
         #expect(scoreThreshold == 0.8)
@@ -252,12 +254,13 @@ struct CollectionTabStateTests {
         state.run()
         await state.buffer.waitUntilFinished()
 
-        guard case .qdrantScroll(let collection, let filter, let pageToken) = await connection.lastQuery else {
+        guard case .qdrantScroll(let collection, let filter, let pageToken, let withVectors) = await connection.lastQuery else {
             Issue.record("expected .qdrantScroll")
             return
         }
         #expect(collection == "coll")
         #expect(filter == .object([("category", .string("docs"))]))
         #expect(pageToken == nil)
+        #expect(!withVectors)
     }
 }

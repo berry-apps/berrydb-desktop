@@ -1,4 +1,5 @@
 import BerryDriverKit
+import CFreeTDS
 import Foundation
 import Testing
 
@@ -64,6 +65,23 @@ struct SQLServerDialectTests {
     @Test(arguments: ["BEGIN SELECT 1 END", "BEGIN TRY SELECT 1 END TRY", "END", "SELECT 1", "SET XACT_ABORT ON"])
     func notTransactionControl(statement: String) {
         #expect(!SQLServerDialect().transactions.isTransactionControl(statement))
+    }
+
+    /// As the driver reads them: ten-thousandths, in two halves or in one.
+    /// DB-Library rounded them to two decimals before its release 1.1.
+    @Test(arguments: [
+        ([0, 12_345], SYBMONEY, "1.2345"), ([-1, -12_399], SYBMONEY, "-1.2399"),
+        ([Int32.min, 0], SYBMONEY, "-922337203685477.5808"), ([-1], SYBMONEY4, "-0.0001"),
+    ] as [([Int32], Int, String)])
+    func moneyKeepsItsFourDecimals(halves: [Int32], type: Int, text: String) async throws {
+        try await SQLServerRuntime.shared.prepare()
+        var halves = halves
+        let read = halves.withUnsafeMutableBytes { bytes in
+            SQLServerConnection.convertToString(
+                bytes.baseAddress!.assumingMemoryBound(to: UInt8.self), len: DBINT(bytes.count), srcType: Int32(type)
+            )
+        }
+        #expect(read == text)
     }
 
     /// A `]` followed by a combining mark is one `Character`, which does not

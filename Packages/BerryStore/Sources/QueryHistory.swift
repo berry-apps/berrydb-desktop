@@ -19,9 +19,31 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
     public var databaseName: String?
     /// The session it ran in.
     public var sessionID: UUID?
-    /// Whether what the statement did was saved. Nil when that was not
-    /// recorded, as in an entry of an earlier version.
+    /// Whether what the statement did was saved. Nil when that is not known,
+    /// as in an entry of an earlier version.
     public var transactionState: TransactionState?
+    /// When the transaction ended that was open as the statement ran, or when
+    /// a part of it was undone. `transactionState` is nil in the second case,
+    /// and the end is not known.
+    public var settledAt: Date?
+
+    /// Whether nothing says how the statement ended: it was stopped, or its
+    /// connection was lost, once it was sent. The server can have finished it
+    /// later.
+    public var hasUnknownEnd: Bool {
+        status == "unconfirmed" || status == "failed" && transactionState == .open
+    }
+
+    /// Whether others can have seen first at `start` or later what the
+    /// statement did. What ran in a transaction shows once that is saved.
+    /// `BerryStore.statementsSQL` has the same conditions.
+    public func canShow(since start: Date) -> Bool {
+        if startedAt.addingTimeInterval(Double(durationMS) / 1000) >= start { return true }
+        guard startedAt >= start.addingTimeInterval(-BerryStore.unknownEndReach) else { return false }
+        if hasUnknownEnd || transactionState == .open { return true }
+        guard let settledAt else { return false }
+        return transactionState == nil || settledAt >= start
+    }
 
     public enum TransactionState: String, Codable, Sendable {
         case saved, undone
@@ -40,7 +62,8 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
         errorMessage: String? = nil,
         databaseName: String? = nil,
         sessionID: UUID? = nil,
-        transactionState: TransactionState? = nil
+        transactionState: TransactionState? = nil,
+        settledAt: Date? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -53,6 +76,7 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
         self.databaseName = databaseName
         self.sessionID = sessionID
         self.transactionState = transactionState
+        self.settledAt = settledAt
     }
 }
 

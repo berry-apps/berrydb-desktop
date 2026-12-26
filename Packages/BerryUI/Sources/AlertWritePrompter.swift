@@ -264,7 +264,7 @@ public struct AlertWritePrompter: WritePrompter {
         case .everyWrite where protection.isProduction: L("A production connection asks before every write.")
         case .everyWrite: L("This connection asks before every write.")
         case .destructive: L("This connection asks before statements that delete or drop something.")
-        case .never: L("This connection asks only before a session is ended or an account is dropped.")
+        case .never: L("This connection asks only before a session is ended, an account is dropped, a database is emptied or a log is cleared.")
         }
     }
 
@@ -295,10 +295,15 @@ public struct AlertWritePrompter: WritePrompter {
         case .schemaChange: String(localized: "schema change", bundle: berryModuleBundle)
         case .schemaDrop(.drop): "DROP"
         case .schemaDrop(.truncate): "TRUNCATE"
+        case .schemaDrop(.database): String(localized: "database emptied", bundle: berryModuleBundle)
+        case .schemaDrop(.server): String(localized: "all databases emptied", bundle: berryModuleBundle)
+        case .schemaDrop(.records): String(localized: "server record cleared", bundle: berryModuleBundle)
         case .privilege: String(localized: "privilege change", bundle: berryModuleBundle)
         case .accountDrop: String(localized: "account drop", bundle: berryModuleBundle)
         case .sessionControl: String(localized: "session termination", bundle: berryModuleBundle)
         case .serverSideEffect: String(localized: "server-side effect", bundle: berryModuleBundle)
+        case .serverWide(.stop): String(localized: "server stop", bundle: berryModuleBundle)
+        case .serverWide(.swapDatabases): String(localized: "databases swapped", bundle: berryModuleBundle)
         case .procedural: String(localized: "procedure or block", bundle: berryModuleBundle)
         case .unknown: String(localized: "unrecognized statement", bundle: berryModuleBundle)
         }
@@ -328,8 +333,18 @@ public struct AlertWritePrompter: WritePrompter {
             String(localized: "This drops a column or constraint and the data in it.", bundle: berryModuleBundle)
         case .terminateSession:
             String(localized: "This ends another database session.", bundle: berryModuleBundle)
+        case .stopServer:
+            String(localized: "This stops the server for everyone, or lets another one take over from it.", bundle: berryModuleBundle)
         case .dropAccount:
             String(localized: "This drops a database account.", bundle: berryModuleBundle)
+        case .emptyDatabase:
+            String(localized: "This removes every key of the database.", bundle: berryModuleBundle)
+        case .emptyServer:
+            String(localized: "This removes or replaces every key of ALL databases of the server, whichever one is chosen.", bundle: berryModuleBundle)
+        case .swapDatabases:
+            String(localized: "This swaps two whole databases for every client of the server.", bundle: berryModuleBundle)
+        case .clearRecords:
+            String(localized: "This clears a record that the server keeps, for everyone who looks at it.", bundle: berryModuleBundle)
         case .unrecognizedOnProduction:
             String(localized: "Statement not recognized as a read on a PRODUCTION connection.", bundle: berryModuleBundle)
         case .write:

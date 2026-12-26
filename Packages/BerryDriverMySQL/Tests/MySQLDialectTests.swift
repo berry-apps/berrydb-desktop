@@ -289,14 +289,52 @@ struct MySQLDialectTests {
         #expect(unread.literal(.text(#"a\b"#)) == "_utf8mb4 X'615c62'")
     }
 
-    /// MySQL writes a timestamp without an offset whether the column is
-    /// `DATETIME` or `TIMESTAMP`: the driver decodes both as the session's
-    /// wall-clock time taken as UTC, so the same text written back is the
-    /// same value in any session time zone.
-    @Test func timestampLiteralHasNoOffset() {
+    private static func inSession(_ utc: String) -> String { "CONVERT_TZ(TIMESTAMP'\(utc)', '+00:00', @@SESSION.time_zone)" }
+
+    /// MariaDB and MySQL before 8.0.19 refuse an offset in a literal.
+    @Test func aMomentIsWrittenInTheZoneOfTheSession() {
         let date = Date(timeIntervalSince1970: 1_700_000_000.123456)
-        #expect(dialect.literal(.timestamp(date, hasTimezone: true)) == "'2023-11-14 22:13:20.123456'")
+        #expect(dialect.literal(.timestamp(date, hasTimezone: true)) == Self.inSession("2023-11-14 22:13:20.123456"))
         #expect(dialect.literal(.timestamp(date, hasTimezone: false)) == "'2023-11-14 22:13:20.123456'")
+    }
+
+    @Test func aTextWithAZoneIsAMomentInATimestamp() {
+        let texts = [
+            ("2024-03-04T03:00:00.123Z", "2024-03-04 03:00:00.123"), ("2024-03-04T03:00:00+00:00", "2024-03-04 03:00:00"),
+            ("2024-03-01 03:00:00+07:00", "2024-02-29 20:00:00"), ("2024-12-31T20:30:15.5-03:30", "2025-01-01 00:00:15.5"),
+            ("2024-03-04 10:00+07", "2024-03-04 03:00:00"),
+        ]
+        for (text, utc) in texts {
+            #expect(dialect.literalWriter(to: "timestamp(3)")(.text(text)) == Self.inSession(utc), "\(text)")
+            #expect(dialect.literal(.text(text), catalogType: "timestamp") == Self.inSession(utc), "\(text)")
+            #expect(dialect.literalWriter(to: "datetime(3)")(.text(text)) == "'\(text)'")
+        }
+        // Without a zone, no day, and out of the range of a TIMESTAMP.
+        for text in ["2024-03-04T03:00:00", "2024-03-04", "0000-00-00 00:00:00Z", "2024-02-30 10:00Z", "2038-01-19 03:14:08Z", "Z", ""] {
+            #expect(dialect.literalWriter(to: "timestamp")(.text(text)) == "'\(text)'", "\(text)")
+        }
+    }
+
+    /// CONVERT_TZ converts nothing out of its range.
+    @Test func aMomentNoServerStoresIsComparedAsOneBeforeOrAfterAll() {
+        let before = "TIMESTAMP'1969-12-30 00:00:00'", after = "TIMESTAMP'9999-12-31 00:00:00'"
+        let texts = [
+            ("1970-01-01T00:00:00Z", before), ("0001-01-01T00:00:00+07:00", before), ("1970-01-01T00:00:01Z", Self.inSession("1970-01-01 00:00:01")),
+            ("2038-01-19T03:14:07.5Z", Self.inSession("2038-01-19 03:14:07.5")), ("2050-06-01T07:00:00+07:00", Self.inSession("2050-06-01 00:00:00")),
+            ("2106-02-07T06:28:15Z", Self.inSession("2106-02-07 06:28:15")), ("2106-02-07T06:28:16Z", after),
+            ("9999-12-31T23:59:59-05:00", after),
+        ]
+        for (text, literal) in texts { #expect(MySQLDialect().comparedMomentLiteral(text) == literal, "\(text)") }
+        #expect(MySQLDialect().comparedMomentLiteral("2024-03-04T03:00:00") == nil)
+        // What is stored still has to be in the range of every server.
+        #expect(MySQLDialect().momentLiteral("2050-06-01T00:00:00Z") == nil)
+    }
+
+    @Test func theOtherMomentWithTheSameTimeIsAShiftAway() {
+        let sql = dialect.countOfSameTime(as: "'2024-10-27 02:30:00'")
+        #expect(sql.hasPrefix("(SELECT COUNT(*) FROM (SELECT CAST('2024-10-27 02:30:00' AS DATETIME(6)) AS moment) AS shown WHERE moment IN ("))
+        #expect(sql.contains("FROM_UNIXTIME(UNIX_TIMESTAMP(moment) - 3600), FROM_UNIXTIME(UNIX_TIMESTAMP(moment) + 3600)"))
+        #expect(dialect.isMomentType("timestamp(3)") && !dialect.isMomentType("datetime"))
     }
 
     /// A quote followed by a combining mark is one `Character`; the quote is

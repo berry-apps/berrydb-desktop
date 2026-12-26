@@ -680,7 +680,7 @@ struct SystemSSHEngineTests {
 
         kill(started.supervisor, SIGKILL)
         kill(started.parent, SIGKILL)
-        for _ in 0..<250 where processes.contains { $0.isRunning } {
+        for _ in 0..<250 where processes.contains(where: { $0.isRunning }) {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(!processes.contains { $0.isRunning })
@@ -703,7 +703,7 @@ struct SystemSSHEngineTests {
         tunnel.transport.onDisconnect { ended.fire() }
 
         kill(supervisor.pid, SIGKILL)
-        for _ in 0..<250 where processes.contains { $0.isRunning } || tunnel.transport.isConnected {
+        for _ in 0..<250 where processes.contains(where: { $0.isRunning }) || tunnel.transport.isConnected {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(!processes.contains { $0.isRunning })

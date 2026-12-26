@@ -142,7 +142,9 @@ public enum JSONText {
                     comma = at
                     at += 1
                     expected = open.last == UInt8(ascii: "{") ? .key : .value
-                case .commaOrClose, .valueOrClose where isClose(byte), .keyOrClose where isClose(byte):
+                case .commaOrClose,
+                     .valueOrClose where isClose(byte),
+                     .keyOrClose where isClose(byte):
                     guard isClose(byte) else { return (.noComma, at) }
                     emit(.close(byte))
                     open.removeLast()

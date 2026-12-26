@@ -349,9 +349,9 @@ struct DesignEditDiffTests {
         table.indexes = [IndexDesign(name: "one_active", columns: ["customer_id"], isUnique: true)]
         table.dependents = [
             ColumnDependent(column: "code", kind: .uniqueIndex, name: "one_active", isCertain: false),
-            ColumnDependent(column: "code", kind: .constraint, name: "short", isCertain: false),
-            ColumnDependent(column: "code", kind: .constraint, name: "pair", isCertain: false),
-            ColumnDependent(column: "customer_id", kind: .constraint, name: "pair", isCertain: false),
+            ColumnDependent(column: "code", kind: .constraint, name: "short", isCertain: false, columns: ["code"]),
+            ColumnDependent(column: "code", kind: .constraint, name: "pair", isCertain: false, columns: ["customer_id", "code"]),
+            ColumnDependent(column: "customer_id", kind: .constraint, name: "pair", isCertain: false, columns: ["customer_id", "code"]),
         ]
         var edited = table
         edited.columns.remove(at: 2)
@@ -374,6 +374,42 @@ struct DesignEditDiffTests {
         edited = table
         edited.columns[2].name = "sku"
         #expect(DesignEditDiff.plan(original: table, edited: edited, driver: driver).columnUses.isEmpty)
+    }
+
+    /// MariaDB drops a check with the last of its columns, which one ALTER
+    /// TABLE can do, and one that is written at a column with that column.
+    @Test func aCheckOnMariaDBGoesWithTheLastOfItsColumns() throws {
+        var table = original
+        table.foreignKeys = []
+        table.indexes = []
+        let all = ["customer_id", "code"]
+        table.dependents = [
+            ColumnDependent(column: "customer_id", kind: .constraint, name: "pair", isCertain: false, columns: all),
+            ColumnDependent(column: "code", kind: .constraint, name: "pair", isCertain: false, columns: all),
+            ColumnDependent(column: "customer_id", kind: .constraint, name: "code", isCertain: false, columns: all, owners: ["code"]),
+            ColumnDependent(column: "code", kind: .constraint, name: "code", outcome: .removed, columns: all, owners: ["code"]),
+            ColumnDependent(column: "code", kind: .constraint, name: "hidden", isCertain: false),
+        ]
+        func uses(removing names: [String]) -> [String: [String]] {
+            var edited = table
+            edited.columns.removeAll { names.contains($0.name) }
+            let plan = DesignEditDiff.plan(original: table, edited: edited, driver: .mysql)
+            #expect(plan.blocked.isEmpty)
+            var said: [String: [String]] = [:]
+            for use in plan.columnUses {
+                said[use.column] = (use.dependents ?? []).map { found in
+                    let outcome = found.outcome.map { "\($0)" } ?? "open"
+                    return "\(found.name) \(outcome)\(found.losesRule ? "" : ", no loss")"
+                }
+            }
+            return said
+        }
+        #expect(uses(removing: ["customer_id"]) == ["customer_id": ["pair refused", "code refused"]])
+        #expect(uses(removing: ["code"]) == ["code": ["pair refused", "code removed", "hidden unsettled"]])
+        #expect(uses(removing: all) == [
+            "customer_id": ["pair removed, no loss", "code removed, no loss"],
+            "code": ["pair removed, no loss", "code removed, no loss", "hidden unsettled"],
+        ])
     }
 
     /// What a statement or a refusal of the plan names is not named again.
@@ -399,6 +435,17 @@ struct DesignEditDiffTests {
         }
         #expect(dropped == ["twice", "code"])
         #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .sqlserver).columnUses.isEmpty)
+    }
+
+    /// Its index has the name of the one that the edit removes.
+    @Test func theIndexOfAPartitionIsNamedBesideThatOfTheTable() {
+        var table = original
+        var local = ColumnDependent(column: "code", kind: .index, name: "idx_a", outcome: .removed)
+        local.table = "sales.orders_2026"
+        table.dependents = [ColumnDependent(column: "code", kind: .index, name: "idx_a", outcome: .removed), local]
+        var edited = table
+        edited.columns.remove(at: 2)
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .postgres).columnUses.first?.dependents == [local])
     }
 
     @Test func dependentsThatWereNotReadAreSaidToBeUnknown() {

@@ -196,7 +196,8 @@ struct DiagramCanvasTests {
         // SwiftUI makes the view first and gives it its size later.
         let again = Canvas(size: CGSize(width: 700, height: 460))
         again.scroll.setFrameSize(.zero)
-        again.scroll.show(drawing, restoring: try #require(left))
+        try #require(left != nil)
+        again.scroll.show(drawing, restoring: left)
         again.scroll.setFrameSize(CGSize(width: 700, height: 460))
         #expect(again.scroll.magnification == 1.5)
         #expect(isClose(again.visible.midX, visible.midX))

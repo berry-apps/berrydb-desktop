@@ -16,7 +16,7 @@ struct BackupLocation: Sendable {
 }
 
 /// A folder that a person chose and that cannot be reached now, as on a disk
-/// that is not connected.
+/// that is not connected, or may not be read.
 struct UnreachableBackupFolder: Identifiable, Equatable, Sendable {
     fileprivate let bookmark: Data
     let path: String
@@ -82,7 +82,7 @@ struct BackupLocations {
     private static func location(_ bookmark: Data) -> BackupLocation? {
         guard let resolved = try? FileBookmark.resolve(bookmark) else { return nil }
         let access = resolved.startAccess()
-        guard FileManager.default.fileExists(atPath: resolved.url.path) else { return nil }
+        guard FileManager.default.isReadableFile(atPath: resolved.url.path) else { return nil }
         return BackupLocation(url: resolved.url, access: access)
     }
 }

@@ -121,7 +121,7 @@ struct BerryStoreJournalModeTests {
         var vector = Array(repeating: Float(0), count: BerryStore.schemaObjectEmbeddingDimension)
         vector[0] = 1
         try store.storeSchemaNameEmbedding(profileID: profile, name: "orders", vector: vector)
-        let failures = try await offThePool { () -> Int in
+        let failures = try await offThePool { [vector] () -> Int in
             let failures = Mutex(0)
             DispatchQueue.concurrentPerform(iterations: 16) { _ in
                 let names = try? store.nearestSchemaObjects(profileID: profile, to: vector, limit: 4).map(\.name)

@@ -5,7 +5,7 @@
 #
 #   scripts/test-docker.sh
 #       Starts every service, exports every BERRYDB_TEST_* variable, runs
-#       `swift test` in three parts, the SQL Server one beside the others, and
+#       `swift test` in several parts, the SQL Server one beside the others, and
 #       fails when a suite that needs a server was skipped instead of run.
 #
 #   scripts/test-docker.sh --service <name> [--service <name>...] [--expect-label] -- <command...>
@@ -38,6 +38,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT=berrydb-desktop-test
 MAIN_FILE="$ROOT/Tests/docker/compose.yml"
 TLS_FILE="$ROOT/Tests/docker/tls-tunnel/compose.yml"
+# shellcheck source=scripts/ui-test-parts.sh
+. "$ROOT/scripts/ui-test-parts.sh" || exit 1
 LOG="${BERRYDB_DOCKER_TEST_LOG:-$ROOT/.build/test-docker.log}"
 # Estimated from the services rather than measured on a full run: two SQL
 # Servers need at least 2 GB each (https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-setup#system-requirements),
@@ -67,6 +69,7 @@ mongo-rs BERRYDB_TEST_MONGO_RS 127.0.0.1:27127
 dynamodb-local BERRYDB_TEST_DYNAMODB 127.0.0.1:48000
 sshd BERRYDB_TEST_SSH 127.0.0.1:22229:berry:berrypass
 valkey92 BERRYDB_TEST_REDIS 127.0.0.1:63799
+valkey-busy BERRYDB_TEST_REDIS_BUSY 127.0.0.1:63809
 sqld BERRYDB_TEST_LIBSQL 127.0.0.1:18080
 tls-bastion BERRYDB_TEST_TLS_SSH 127.0.0.1:27341:berry:berrypass
 tls-bastion BERRYDB_TEST_TLS_CA @CERTS@/ca.pem
@@ -113,6 +116,9 @@ Backup round trip
 Client tools sign in with a password read from a file
 Collections of MongoDB copied on servers
 Collections of Qdrant copied on servers
+Costly statements on MySQL and MariaDB
+Costly statements on Postgres
+Costly statements on SQL Server
 CSV file into DynamoDB
 CSV file into libSQL
 CSV file into MySQL and MariaDB
@@ -145,6 +151,7 @@ Editor routines on MySQL
 Editor routines on SQL Server
 Elasticsearch driver conformance
 Elasticsearch family smoke
+Elasticsearch queries on servers
 Errors of MySQL and MariaDB in an editor tab
 Errors of PostgreSQL in an editor tab
 Errors of SQL Server in an editor tab
@@ -175,6 +182,7 @@ Mongo family smoke
 Mongo operations on servers
 Mongo replica-set conformance (v1)
 Mongo sign-in mechanisms
+MongoDB explain on servers
 MongoDB value types on servers
 MySQL backslash literal reproduction
 MySQL backslash write paths
@@ -196,6 +204,7 @@ MySQL rows read by position
 MySQL statements bounded one by one
 MySQL timestamps in a non-UTC session
 MySQL transaction scope
+Object tabs on Postgres
 pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
 Plan summary on libSQL
@@ -220,8 +229,11 @@ Process monitor on Postgres
 Process monitor on SQL Server
 Qdrant driver conformance
 Qdrant family smoke
+Qdrant vector queries on servers
 Query plans on servers with EXPLAIN
 Quitting during a statement
+Redis connections on their database
+Redis console connection
 Redis driver conformance
 Row limit on MySQL
 Row limit on Postgres
@@ -302,8 +314,11 @@ Workspace Qdrant data source
 Workspace Redis key-value"
 
 # Tests that need a server inside suites that do not, as Swift Testing
-# prints them: a function name, or a display name in quotes.
+# prints them: a function name with the labels of its parameters, or a display
+# name in quotes.
 REQUIRED_TESTS="aPostgresSessionGetsANamedReadOnlyConnection()
+aPreparedStatementOfPostgresRunsAsWritten()
+aTemporaryTableEndsWithTheCallThatMadeIt()
 failedProbeDoesNotAbortATransactionTheTrackerMissed()
 failedProbeDoesNotAbortUserTransaction()
 mysqlMetadataStatementsLeaveTheSessionUnbounded()
@@ -311,6 +326,8 @@ pgDumpInsertsOutputImports()
 postgresCommitAfterFailedStatementIsReported()
 postgresContinueOnErrorReportsEveryFailureAndRollsBack()
 postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
+postgresTakesEveryFormOfAFilterLeftOut(question:)
+postgresTakesTheTypeOfTheField()
 routinesTriggersAndRawBinaryValuesImport()
 tunnelEndOnTheDataSourceConnectPath()
 tunnelEndOnTheKeyValueConnectPath()
@@ -596,7 +613,7 @@ version_of() {
             curl -s --connect-timeout 2 --max-time 5 http://127.0.0.1:19200/ | grep -oE '"number" *: *"[^"]*"' ;;
         elasticsearch96)
             curl -s --connect-timeout 2 --max-time 5 http://127.0.0.1:19210/ | grep -oE '"number" *: *"[^"]*"' ;;
-        valkey92|valkey)
+        valkey92|valkey-busy|valkey)
             compose exec -T "$1" sh -c 'valkey-cli --tls --cacert /certs/ca.pem --sni valkey -h valkey INFO server 2>/dev/null || valkey-cli INFO server' | grep '^valkey_version' ;;
         sqld)
             compose exec -T sqld /bin/sqld --version ;;
@@ -784,7 +801,8 @@ if [ -n "$SERVICES" ]; then
     exit "$status"
 fi
 
-# BerryMCPStdioTests runs in a process of its own, as in CI. The
+# BerryMCPStdioTests runs in a process of its own and BerryUITests in several,
+# as in CI (scripts/run-test-suite.sh, scripts/ui-test-parts.sh). The
 # SQL Server suites run without parallelism: `.serialized` orders tests only
 # within one suite and its children
 # (https://github.com/swiftlang/swift-testing/blob/main/Sources/Testing/Testing.docc/Parallelization.md),
@@ -807,8 +825,15 @@ set -m
 swift test --skip-build --ignore-lock --filter SQLServer --no-parallel > "$sqlserver_log" 2>&1 </dev/null &
 SQLSERVER_PID=$!
 set +m
-run_logged swift test --skip-build --ignore-lock --skip BerryMCPStdioTests --skip SQLServer || status=$?
-run_logged swift test --skip-build --ignore-lock --filter BerryMCPStdioTests || { s=$?; [ "$status" -eq 0 ] && status=$s; }
+# Runs the tests that the options $@ choose. A failure does not stop the later
+# parts, and the first one is the status of the run.
+part() {
+    run_logged swift test --skip-build --ignore-lock "$@" || { s=$?; [ "$status" -eq 0 ] && status=$s; }
+}
+ui_part() { part "$@" --skip SQLServer; }
+part --skip BerryMCPStdioTests --skip SQLServer --skip "$ui_tests"
+each_ui_part ui_part
+part --filter BerryMCPStdioTests
 wait "$SQLSERVER_PID" || { s=$?; [ "$status" -eq 0 ] && status=$s; }
 SQLSERVER_PID=""
 tee -a "$LOG" < "$sqlserver_log"

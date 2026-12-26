@@ -143,15 +143,28 @@ struct PaneFocusTests {
             let column = try #require(grid.columnIndexes(in: grid.visibleRect).dropFirst().first)
             try desk.click(grid, at: CGPoint(x: grid.rect(ofColumn: column).midX, y: grid.rect(ofRow: 1).midY))
             #expect(grid.lastColumn == column)
-            let header = try #require(grid.headerView)
-            try desk.click(header, at: CGPoint(x: header.headerRect(ofColumn: 0).midX, y: header.bounds.midY))
-            #expect(grid.lastColumn == column)
             #expect(grid.selectedRow == 1)
             #expect(desk.window.firstResponder === grid)
             try await wait("The table's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[0].id }
             try await desk.pressCommandR()
             #expect(table.loadedFilter == "1 = 1")
             #expect(document.results.isEmpty && !document.isRunning)
+        }
+    }
+
+    /// It has a column and no row, and Return keeps opening the cell that was
+    /// clicked.
+    @Test func aClickOnAHeaderSortsAndLeavesTheColumnOfReturn() async throws {
+        try await withPanes(.table("orders"), .editor) { desk in
+            let state = try table(0, in: desk)
+            let grid = try #require(desk.view(GridTableView.self, inPane: 0))
+            let column = try #require(grid.columnIndexes(in: grid.visibleRect).dropFirst().first)
+            try desk.click(grid, at: CGPoint(x: grid.rect(ofColumn: column).midX, y: grid.rect(ofRow: 1).midY))
+            #expect(grid.lastColumn == column)
+            let header = try #require(grid.headerView)
+            try desk.click(header, at: CGPoint(x: header.headerRect(ofColumn: 0).midX, y: header.bounds.midY))
+            try await wait("The rows are sorted") { state.loadedSort != nil }
+            #expect(grid.lastColumn == column)
         }
     }
 

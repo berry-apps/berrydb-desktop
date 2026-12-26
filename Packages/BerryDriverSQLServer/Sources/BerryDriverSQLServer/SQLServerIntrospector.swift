@@ -5,7 +5,7 @@ import Foundation
 /// For SQL Server, `SchemaObject`'s `database`
 /// field means SCHEMA (namespace, e.g. `dbo`) — same convention
 /// `PostgresIntrospector` uses for Postgres schemas.
-public struct SQLServerIntrospector: ValueTypeReading {
+public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
     let connection: SQLServerConnection
     /// The database to read; nil reads the current one, whichever it is.
     var database: String?
@@ -87,6 +87,64 @@ public struct SQLServerIntrospector: ValueTypeReading {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/object-id-transact-sql).
     func objectName(schema: String, name: String) -> String {
         dialect.stringLiteral("\(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(name))")
+    }
+
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] {
+        TableTrigger.reading(try await queryAll(
+            """
+            SELECT t.name, e.type_desc
+            FROM sys.triggers t
+            JOIN sys.trigger_events e ON e.object_id = t.object_id
+            WHERE t.parent_id = OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name))) AND t.is_disabled = 0
+            """
+        ))
+    }
+
+    /// The catalog leaves out what a login has no permission on
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration).
+    ///
+    /// The rest came with SQL Server 2016. A period column takes no value
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/tables/temporal-tables),
+    /// and an account without UNMASK reads a masked one in another form
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/dynamic-data-masking).
+    /// The filter of a security policy applies to every account
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/row-level-security).
+    public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
+        var limits = RowLimits()
+        let sight = try await queryAll("SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION')")
+        guard sight.first?.integer(0) == 1 else {
+            limits.missingPermission = "VIEW DEFINITION"
+            return limits
+        }
+        guard try await queryAll("SELECT OBJECT_ID('sys.masked_columns')").first?.first?.isNull == false else { return limits }
+        let id = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
+        let rows = try await queryAll(
+            """
+            SELECT 'period', c.name FROM sys.columns c WHERE c.object_id = \(id) AND c.generated_always_type <> 0
+            UNION ALL
+            SELECT 'mask', c.name FROM sys.masked_columns c
+            WHERE c.object_id = \(id) AND c.is_masked = 1 AND COALESCE(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'UNMASK'), 0) = 0
+            """
+        )
+        for row in rows {
+            guard let kind = row.text(0), let name = row.text(1) else { continue }
+            if kind == "period" { limits.refusedColumns.insert(name) } else { limits.maskedColumns.insert(name) }
+        }
+        let tables = [table] + others
+        let ids = tables.enumerated().map { index, table in
+            "(\(index), OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name))))"
+        }
+        let filtered = try await queryAll(
+            """
+            SELECT v.place FROM (VALUES \(ids.joined(separator: ", "))) AS v(place, id)
+            WHERE EXISTS (
+                SELECT 1 FROM sys.security_predicates p JOIN sys.security_policies s ON s.object_id = p.object_id
+                WHERE p.target_object_id = v.id AND p.predicate_type_desc = 'FILTER' AND s.is_enabled = 1
+            )
+            """
+        )
+        limits.filteredTables = Set(filtered.compactMap { row in row.integer(0).map { tables[Int($0)] } })
+        return limits
     }
 
     /// The base type of an alias type, and the digits a type keeps, which

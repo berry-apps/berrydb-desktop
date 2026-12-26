@@ -17,14 +17,14 @@ public enum KeyValueDangerGuard {
         let effect: WriteEffect
         var typedName: String?
         switch change {
-        case .delete(let key), .expire(let key, _):
+        case .delete(let key), .expire(let key, _), .expireAt(let key, _):
             effect = .schemaDrop(.drop)
-            typedName = key
+            typedName = key.display
         case .hashFieldDelete, .listRemove, .setRemove, .sortedSetRemove:
             effect = .dataWrite(.delete, hasTopLevelWhere: true)
-        case .hashFieldSet:
+        case .stringReplace, .hashFieldReplace, .sortedSetScore, .persist:
             effect = .dataWrite(.update, hasTopLevelWhere: true)
-        case .create, .listPush, .setAdd, .sortedSetAdd, .streamAdd:
+        case .create, .hashFieldSet, .listPush, .setAdd, .sortedSetAdd, .streamAdd:
             effect = .dataWrite(.insert, hasTopLevelWhere: true)
         }
         return [ClassifiedOperation(effect: effect, display: display, typedName: typedName)]

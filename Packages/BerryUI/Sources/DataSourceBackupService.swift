@@ -398,8 +398,8 @@ enum DataSourceBackupService {
     /// first, and nothing is asked per document. Throws
     /// `WriteNotApprovedError` when that is declined. A document or a setting
     /// the server refuses does not stop the restore; it is counted and listed
-    /// in the result. So is what ended it early, since by then the server has
-    /// changed.
+    /// in the result. A reason that holds for all that is left ends it, and is
+    /// in the result once, since by then the server has changed.
     ///
     /// `choices` says by name what happens to a collection that is there. One
     /// it does not name gets the documents and keeps its own settings.
@@ -446,22 +446,52 @@ enum DataSourceBackupService {
         let target = Target(session: session, authorization: authorization, isExtendedJSON: manifest.isExtendedJSON)
         for (index, (entry, file)) in restored.enumerated() {
             progress?(index, restored.count, entry.name)
+            let before = result
             do {
                 try Task.checkCancellation()
                 switch choice(for: entry) {
                 case .replace where !dropsFirst(entry, kind: session.kind): try await swap(entry, from: file, in: target, &result)
                 case .replace: try await replace(entry, from: file, in: target, &result)
                 case nil: try await make(entry, from: file, in: target, &result)
-                case .add, .skip:
-                    result.collections += 1
-                    try await fill(entry.name, for: entry, from: file, in: target, &result)
+                case .add, .skip: try await add(entry, from: file, in: target, &result)
                 }
             } catch {
-                result.stopped = error is CancellationError ? L("It was stopped.") : error.localizedDescription
+                result.stopped = ending(
+                    error, at: entry, isReplaced: choice(for: entry) == .replace, before: before, after: result,
+                    left: restored.count - index - 1
+                )
                 break
             }
         }
         return result
+    }
+
+    /// Why the restore ended at `entry`, what is there of it now, and how many
+    /// collections it did not come to.
+    private static func ending(
+        _ error: any Error, at entry: Entry, isReplaced: Bool, before: RestoreResult, after: RestoreResult, left: Int
+    ) -> String {
+        let isStopped = error is CancellationError || Task.isCancelled
+        var lines = [isStopped ? L("It was stopped.") : error.localizedDescription]
+        var left = left
+        if error is FateUnknown || after.lost.last == entry.name {
+            // The error or the list of what was dropped says it.
+        } else if isReplaced {
+            lines.append(L("“\(entry.name)” was not replaced."))
+        } else if after.collections > before.collections {
+            lines.append(L("“\(entry.name)” is restored only in part, with \(after.documents - before.documents) document(s)."))
+        } else if leavesDoubt(error) {
+            lines.append(L("It is not known whether “\(entry.name)” was created."))
+        } else {
+            left += 1
+        }
+        if left > 0 { lines.append(L("Collections not started: \(left).")) }
+        return lines.joined(separator: " ")
+    }
+
+    /// The approval of the restore does not cover its writes any more.
+    private struct ApprovalEnded: LocalizedError {
+        var errorDescription: String? { L("The protection of this connection was changed and no longer allows these writes.") }
     }
 
     private struct Target {
@@ -503,11 +533,19 @@ enum DataSourceBackupService {
             try? await Task { try await session.connection.definition(of: collection) }.value
         }
 
-        /// Throws `error` when the server does not answer any more. What is
-        /// left would fail as well, each document after a wait of its own.
-        func goOn(after error: any Error) async throws {
+        /// Throws when what is left would fail for the same reason. Ask it
+        /// before `error` is recorded, so that the reason is said once.
+        ///
+        /// A role can be for single collections, so a user who may not write
+        /// to one can still write to the next. `hadRights` is whether the
+        /// server took something of this collection before it refused the user.
+        func goOn(after error: any Error, hadRights: Bool = true) async throws {
+            if error is WriteNotApprovedError { throw ApprovalEnded() }
+            if error is ApprovalEnded { throw error }
             switch error as? DataSourceError {
             case .connectionLost?, .connectionFailed?, .notConnected?: if await has("") == nil { throw error }
+            case .notAllowed? where hadRights: throw error
+            case .cancelled? where Task.isCancelled: throw error
             default: break
             }
         }
@@ -544,8 +582,10 @@ enum DataSourceBackupService {
         let definition = try entry.definition.map(ExtendedJSON.parse)
         let scratch = scratchName(for: entry.name)
         let documents = result.documents, failed = result.failed
+        var isMade = false
         do {
             var refused = try await target.change { try await create(entry, as: scratch, from: definition, kind: .document, on: $0) }
+            isMade = true
             try await fill(scratch, for: entry, from: file, in: target, &result)
             if let definition { refused += try await target.change { try await $0.complete(scratch, from: definition) } }
             if result.failed == failed {
@@ -571,8 +611,8 @@ enum DataSourceBackupService {
             await target.removeScratch(scratch, &result)
             if error is FateUnknown { throw error }
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
-            result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
-            return try await target.goOn(after: error)
+            try await target.goOn(after: error, hadRights: isMade)
+            return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
         }
         result.documents = documents
         await target.removeScratch(scratch, &result)
@@ -591,8 +631,8 @@ enum DataSourceBackupService {
         } catch {
             await target.removeScratch(scratch, &result)
             try Task.checkCancellation()
-            result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
-            return try await target.goOn(after: error)
+            try await target.goOn(after: error, hadRights: false)
+            return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
         }
         let trial = await target.definition(of: scratch).map { found in
             BerryDocument.object(found.fields.filter { !isAlias($0) } + fields.filter(isAlias))
@@ -607,6 +647,7 @@ enum DataSourceBackupService {
             switch await target.has(entry.name) {
             case false?: break
             case true? where !leavesDoubt(error):
+                try await target.goOn(after: error, hadRights: false)
                 return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
             default: throw FateUnknown(collection: entry.name, reason: error.localizedDescription)
             }
@@ -643,8 +684,9 @@ enum DataSourceBackupService {
             result.record(refused, of: entry.name)
         } catch {
             guard let trial, let found = await target.definition(of: entry.name), let missing = lacking(found, of: trial) else {
-                result.recordFailure(collection: entry.name, reason: error.localizedDescription)
-                return try await target.goOn(after: error)
+                // The next collection would be dropped and lost like this one.
+                try await target.goOn(after: error, hadRights: result.lost.last == entry.name)
+                return result.recordFailure(collection: entry.name, reason: error.localizedDescription)
             }
             result.record(missing.map { RefusedSetting(name: $0, reason: error.localizedDescription) }, of: entry.name)
         }
@@ -654,7 +696,21 @@ enum DataSourceBackupService {
         do {
             result.record(try await target.change { try await $0.complete(entry.name, from: definition) }, of: entry.name)
         } catch {
+            try await target.goOn(after: error, hadRights: false)
             result.recordFailure(collection: entry.name, reason: error.localizedDescription)
+        }
+    }
+
+    /// Adds the documents to a collection that is there.
+    private static func add(_ entry: Entry, from file: URL, in target: Target, _ result: inout RestoreResult) async throws {
+        let before = result
+        result.collections += 1
+        do {
+            try await fill(entry.name, for: entry, from: file, in: target, &result)
+        } catch DataSourceError.notAllowed(let reason) {
+            guard result.documents == before.documents else { throw DataSourceError.notAllowed(reason) }
+            result.collections = before.collections
+            result.recordFailure(collection: entry.name, reason: reason)
         }
     }
 
@@ -678,8 +734,8 @@ enum DataSourceBackupService {
                 )
                 result.documents += 1
             } catch {
-                result.recordFailure(collection: entry.name, line: lineNumber, reason: error.localizedDescription)
                 try await target.goOn(after: error)
+                result.recordFailure(collection: entry.name, line: lineNumber, reason: error.localizedDescription)
             }
         }
     }

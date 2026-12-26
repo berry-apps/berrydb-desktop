@@ -115,6 +115,33 @@ struct TableExportTests {
         await session.connection.close()
     }
 
+    /// The values of a MySQL TIMESTAMP column depend on the session, so the
+    /// table is read again in UTC and the file says so. The rows of the grid
+    /// stay in the time zone they were read in, and so does their file.
+    @Test func aTableIsReadAgainInAZoneOfTheExport() async throws {
+        let fixture = RowExportFixture(driver: .mysql, replies: [Self.people])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.setFilterAndReload("id > 1", session: fixture.session)
+        await state.buffer.waitUntilFinished()
+        let definition = SQLExportSheet.Definition(ddl: "CREATE TABLE here;", rules: TableInsertRules(
+            opening: ["SET HERE;"], closing: ["SET BACK;"], wholeTable: .init(
+                columns: "id, utc(at) AS at", opening: ["SET UTC;"], closing: ["SET BACK FROM UTC;"], createTable: "CREATE TABLE utc"
+            )
+        ))
+
+        let whole = definition.forWholeTable(state.exportSource(session: fixture.session))
+        #expect(whole.source.query?.sql == "SELECT id, utc(at) AS at FROM \"people\" WHERE id > 1")
+        #expect(whole.definition.rules.opening == ["SET UTC;"] && whole.definition.rules.closing == ["SET BACK FROM UTC;"])
+        #expect(whole.definition.ddl == "CREATE TABLE utc;")
+
+        let loaded = definition.forWholeTable(state.exportSource(session: nil))
+        #expect(loaded.source.query == nil && loaded.definition.rules.opening == ["SET HERE;"])
+        #expect(loaded.definition.ddl == "CREATE TABLE here;")
+        let plain = SQLExportSheet.Definition().forWholeTable(state.exportSource(session: fixture.session))
+        #expect(plain.source.query?.sql == "SELECT * FROM \"people\" WHERE id > 1")
+    }
+
     @Test func exportIsNotRecordedInHistory() async throws {
         let fixture = RowExportFixture(recordHistory: true, replies: [Self.people])
         defer { fixture.removeFile() }

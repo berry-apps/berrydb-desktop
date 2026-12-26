@@ -23,7 +23,6 @@ extension MySQLIntrospector: SchemaDumping {
         let parents = try await foreignKeyParents(of: chosen, in: schema)
         let needs = Dictionary(grouping: parents.filter { $0.schema == schema }, by: \.table.spelledOut)
             .mapValues { Set($0.map(\.parent.spelledOut)) }
-        let isUTC = try await sessionZone() == Self.utc
         var dump = SchemaDump()
 
         var views: [(name: String, sql: String)] = []
@@ -39,8 +38,7 @@ extension MySQLIntrospector: SchemaDumping {
             case .table where !known.contains(object.name.spelledOut):
                 dump.leftOut.append(.init(kind: "table", name: object.name, reason: .notFound))
             case .table:
-                let printed = try await ddl(of: object)
-                let sql = try await isUTC ? printed : withDefaultsInUTC(printed)
+                let sql = try await withDefaultsInUTC(ddl(of: object))
                 dump.beforeRows.append(.init(
                     kind: "TABLE", name: object.name, statements: [forBackup ? sql : Self.withoutNextNumber(sql)]
                 ))
@@ -52,7 +50,7 @@ extension MySQLIntrospector: SchemaDumping {
         // A sequence stays ahead of the table that takes its values from it.
         dump.beforeRows = dump.beforeRows.filter { $0.kind == "SEQUENCE" }
             + DependencyOrder.sorted(dump.beforeRows.filter { $0.kind == "TABLE" }, by: \.name.spelledOut, needs: needs)
-        dump.rows = try await rows(of: DependencyOrder.sorted(tables, by: \.spelledOut, needs: needs), in: schema, isUTC: isUTC)
+        dump.rows = try await rows(of: DependencyOrder.sorted(tables, by: \.spelledOut, needs: needs), in: schema)
         let missing = parents.filter { $0.schema != schema || !chosen.contains($0.parent.spelledOut) }
             .map { (name: $0.schema == schema ? $0.parent : "\($0.schema).\($0.parent)", table: $0.table) }
         dump.leftOut += missing.map { .init(kind: "table", name: $0.name, reason: .needs($0.table)) }
@@ -82,9 +80,12 @@ extension MySQLIntrospector: SchemaDumping {
         return dump
     }
 
-    public func insertRules(for table: TableRef) async throws -> TableInsertRules {
+    public func insertRules(for table: TableRef) async throws -> TableInsertRules { try await insertRules(for: table, rowsIn: []) }
+
+    public func insertRules(for table: TableRef, rowsIn zones: Set<String>) async throws -> TableInsertRules {
         let schema = try await currentSchema(of: [SchemaObject(kind: .table, name: table.name, database: table.database)])
-        var rules = try await rows(of: [table.name], in: schema, isUTC: true).first?.rules ?? TableInsertRules()
+        let found = try await columns(of: [table.name], in: schema)[table.name.spelledOut] ?? Columns()
+        var rules = TableInsertRules(generatedColumns: found.generated)
         let timestamps = try await connection.queryAll(
             """
             SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = \(MySQLStringLiteral.render(schema))
@@ -92,21 +93,47 @@ extension MySQLIntrospector: SchemaDumping {
             """
         ).first?.integer(0)
         guard let timestamps, timestamps > 0 else { return rules }
-        let zones = try await connection.queryAll("SELECT @@SESSION.time_zone, @@system_time_zone").first
-        (rules.opening, rules.closing) = Self.zoneLines(session: zones?.text(0) ?? "", system: zones?.text(1) ?? "")
+        let now = try await connection.queryAll("SELECT @@SESSION.time_zone, @@system_time_zone").first
+        (rules.opening, rules.closing) = Self.zoneLines(rowsIn: zones, session: now?.text(0) ?? "", system: now?.text(1) ?? "")
+        rules.wholeTable = Self.wholeTable(found.selected)
+        let object = SchemaObject(kind: .table, name: table.name, database: schema)
+        if let printed = try? await ddl(of: object), !Self.zonedDefaults(in: printed).isEmpty {
+            rules.wholeTable?.createTable = try await withDefaultsInUTC(printed)
+        }
         return rules
     }
 
-    /// An export has the TIMESTAMP values of a table as the session that
-    /// reads them gets them, so it names the time zone of that session.
+    /// The table read again for an export, in UTC as in a backup: an hour
+    /// that comes twice stays two, and a server without tables of time zones
+    /// takes an offset.
+    static func wholeTable(_ columns: [String]) -> TableInsertRules.WholeTable {
+        let lines = zoneLines(session: utc, system: "")
+        return .init(columns: columns.joined(separator: ", "), opening: lines.opening, closing: lines.closing)
+    }
+
+    /// `SET time_zone` can have run since the rows were read, so `zones` goes
+    /// before the zone the session has now. Rows of more than one have none
+    /// that a file could name.
+    static func zoneLines(
+        rowsIn zones: Set<String>, session: String, system: String
+    ) -> (opening: [String], closing: [String]) {
+        guard let zone = zones.first else { return zoneLines(session: session, system: system) }
+        let isKnown = zones.count == 1 && !zone.isEmpty
+        return isKnown ? zoneLines(session: zone, system: system) : zoneLines(session: "", system: "")
+    }
+
+    /// Rows that are in a grid have a TIMESTAMP as a moment, which is the same
+    /// in a session of any time zone, or, where the driver did not know its
+    /// zone, as the server sent it. For these an export names the time zone.
     /// `system` is only an abbreviation such as `CST`, which no server takes
     /// and which stands for several time zones, so there a comment has to do.
+    /// `GMT` is what a server in London says when it starts in winter.
     static func zoneLines(session: String, system: String) -> (opening: [String], closing: [String]) {
         var zone: String? = session
-        if session == "SYSTEM" { zone = ["UTC", "GMT"].contains(system) ? utc : nil }
+        if session == "SYSTEM" { zone = system == "UTC" ? utc : nil }
         guard let zone, !zone.isEmpty else {
             let name = system.isEmpty ? "unknown" : String(system.prefix(64).filter { !$0.isNewline })
-            return (["-- TIMESTAMP values are in the time zone of the server they come from: \(name)."], [])
+            return (["-- A TIMESTAMP value written without a time zone is in that of the server it comes from: \(name)."], [])
         }
         // As in a backup, so that an import that stops puts them back, too.
         let opening = [saving, savingZone, "SET SESSION time_zone = \(MySQLStringLiteral.render(zone))"]
@@ -193,10 +220,6 @@ extension MySQLIntrospector: SchemaDumping {
         return zone + ["SET SESSION sql_mode = @berry_sql_mode", "SET SESSION foreign_key_checks = @berry_foreign_key_checks"]
     }
 
-    private func sessionZone() async throws -> String? {
-        try await connection.queryAll("SELECT @@SESSION.time_zone").first?.text(0)
-    }
-
     /// The defaults of the TIMESTAMP columns in a CREATE TABLE that name a
     /// time, which the server prints in the time zone of the session. A zero
     /// date is the same in each.
@@ -208,7 +231,8 @@ extension MySQLIntrospector: SchemaDumping {
         pattern: #"^ +(?:`(?:[^`]|``)+`|"(?:[^"]|"")+") timestamp\b[^'\n]* DEFAULT '([1-9][^']+)'"#, options: .anchorsMatchLines
     )
 
-    /// A CREATE TABLE as a session in UTC prints it.
+    /// A CREATE TABLE as a session in UTC prints it. The session can be that
+    /// of the editor, so its time zone is asked with each value.
     private func withDefaultsInUTC(_ sql: String) async throws -> String {
         let text = NSMutableString(string: sql)
         for range in Self.zonedDefaults(in: sql).reversed() {
@@ -225,8 +249,12 @@ extension MySQLIntrospector: SchemaDumping {
     /// the hour that comes twice in autumn stays two
     /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_unix-timestamp).
     /// It is 0 only for a zero date.
-    private static func inUTC(_ timestamp: String) -> String {
-        "IF(UNIX_TIMESTAMP(\(timestamp)) = 0, CAST(\(timestamp) AS CHAR), "
+    ///
+    /// The time zone is asked in the same statement: a backup on the
+    /// connection of the editor takes long, and `SET time_zone` can run there
+    /// between two tables.
+    static func inUTC(_ timestamp: String) -> String {
+        "IF(@@SESSION.time_zone = '\(utc)' OR UNIX_TIMESTAMP(\(timestamp)) = 0, CAST(\(timestamp) AS CHAR), "
             + "CAST('1970-01-01 00:00:00' + INTERVAL UNIX_TIMESTAMP(\(timestamp)) SECOND AS CHAR))"
     }
 
@@ -297,21 +325,26 @@ extension MySQLIntrospector: SchemaDumping {
     /// and a year as their bytes on the wire, and no `Date` holds the date
     /// '0000-00-00'
     /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-types.html).
-    private static func selected(_ column: String, type: String, isUTC: Bool) -> String {
+    static func selected(_ column: String, type: String) -> String {
         switch type {
-        case "timestamp" where !isUTC: "\(inUTC(column)) AS \(column)"
-        case "date", "datetime", "timestamp", "time", "year": "CAST(\(column) AS CHAR) AS \(column)"
+        case "timestamp": "\(inUTC(column)) AS \(column)"
+        case "date", "datetime", "time", "year": "CAST(\(column) AS CHAR) AS \(column)"
         default: column
         }
     }
 
-    /// `isUTC` is whether the session that runs the queries is in UTC.
-    private func rows(of tables: [String], in schema: String, isUTC: Bool) async throws -> [SchemaDump.Rows] {
-        guard !tables.isEmpty else { return [] }
+    private struct Columns {
+        /// As a SELECT names them, without the generated ones.
+        var selected: [String] = []
+        var generated: Set<String> = []
+    }
+
+    /// By the name of the table.
+    private func columns(of tables: [String], in schema: String) async throws -> [String: Columns] {
         let dialect = MySQLDialect()
         // `SELECT *` leaves out an invisible column
         // (https://dev.mysql.com/doc/refman/8.4/en/invisible-columns.html).
-        let columns = try await connection.queryAll(
+        let rows = try await connection.queryAll(
             """
             SELECT TABLE_NAME, COLUMN_NAME, COALESCE(GENERATION_EXPRESSION, '') <> '', LOWER(DATA_TYPE)
             FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = \(MySQLStringLiteral.render(schema))
@@ -319,23 +352,30 @@ extension MySQLIntrospector: SchemaDumping {
             ORDER BY TABLE_NAME, ORDINAL_POSITION
             """
         )
-        var written: [String: [String]] = [:], generated: [String: Set<String>] = [:]
-        for row in columns {
+        var found: [String: Columns] = [:]
+        for row in rows {
             guard let table = row.text(0), let column = row.text(1) else { continue }
             if row.integer(2) == 1 {
-                generated[table.spelledOut, default: []].insert(column)
+                found[table.spelledOut, default: Columns()].generated.insert(column)
             } else {
-                written[table.spelledOut, default: []].append(
-                    Self.selected(dialect.quoteIdentifier(column), type: row.text(3) ?? "", isUTC: isUTC)
-                )
+                let selected = Self.selected(dialect.quoteIdentifier(column), type: row.text(3) ?? "")
+                found[table.spelledOut, default: Columns()].selected.append(selected)
             }
         }
+        return found
+    }
+
+    private func rows(of tables: [String], in schema: String) async throws -> [SchemaDump.Rows] {
+        guard !tables.isEmpty else { return [] }
+        let dialect = MySQLDialect()
+        let all = try await columns(of: tables, in: schema)
         return tables.compactMap { table in
-            guard let list = written[table.spelledOut]?.joined(separator: ", ") else { return nil }
+            guard let found = all[table.spelledOut], !found.selected.isEmpty else { return nil }
+            let list = found.selected.joined(separator: ", ")
             return SchemaDump.Rows(
                 name: table, table: TableRef(name: table),
                 query: "SELECT \(list) FROM \(dialect.qualifiedName(of: TableRef(database: schema, name: table)))",
-                rules: TableInsertRules(generatedColumns: generated[table.spelledOut] ?? [])
+                rules: TableInsertRules(generatedColumns: found.generated)
             )
         }
     }

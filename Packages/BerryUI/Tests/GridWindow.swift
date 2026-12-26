@@ -1,4 +1,5 @@
 import AppKit
+import BerryDriverKit
 import BerryDriverTestKit
 import SwiftUI
 import Testing
@@ -10,9 +11,10 @@ import Testing
 @MainActor
 enum GridWindow {
     static func show(
-        _ grid: TableTabState, appearance: NSAppearance.Name = .aqua, _ body: @MainActor (NSWindow, GridTableView) async throws -> Void
+        _ grid: TableTabState, appearance: NSAppearance.Name = .aqua, references: ((ForeignKeyInfo) -> ReferenceSource?)? = nil,
+        _ body: @MainActor (NSWindow, GridTableView) async throws -> Void
     ) async throws {
-        let view = tab(of: grid)
+        let view = tab(of: grid, references: references)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: appearance)
@@ -24,8 +26,8 @@ enum GridWindow {
         try await body(window, table)
     }
 
-    static func tab(of grid: TableTabState) -> TableTabView {
-        TableTabView(state: grid, session: nil, confirmReread: { $0() })
+    static func tab(of grid: TableTabState, references: ((ForeignKeyInfo) -> ReferenceSource?)? = nil) -> TableTabView {
+        TableTabView(state: grid, session: nil, references: references, confirmReread: { $0() })
     }
 
     static func table(in view: NSView?) -> GridTableView? {

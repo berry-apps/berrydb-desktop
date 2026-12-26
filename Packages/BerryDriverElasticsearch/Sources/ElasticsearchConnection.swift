@@ -114,29 +114,31 @@ public actor ElasticsearchConnection: DataSourceConnection {
             continuation.finish(throwing: DataSourceError.unsupported(
                 "ElasticsearchConnection does not support Qdrant-shaped queries"
             ))
-        case .esSearch(let index, let query, let from, let size):
-            await runSearch(index: index, query: query, from: from, size: size, continuation: continuation)
+        case .esSearch(let index, let query, let from, let size, let parts):
+            await runSearch(index: index, query: query, from: from, size: size, parts: parts, continuation: continuation)
         case .esScroll(let index, let query, let pageToken, let withVectors):
             await runScroll(index: index, query: query, pageToken: pageToken, withVectors: withVectors, continuation: continuation)
         }
     }
 
     private func runSearch(
-        index: String, query: BerryDocument, from: Int, size: Int?,
+        index: String, query: BerryDocument, from: Int, size: Int?, parts: BerryDocument,
         continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
     ) async {
         let clock = ContinuousClock()
         let started = clock.now
         do {
-            let hits = try await client.search(index: index, query: query, from: from, size: size ?? Self.searchSize)
-            let docs = hits.map(ElasticsearchWire.document(fromHitJSON:))
+            let hits = try await client.search(
+                index: index, query: query, from: from, size: size ?? Self.searchSize, parts: parts
+            )
+            let docs = hits.map(ElasticsearchWire.searchDocument(fromHitJSON:))
             for chunk in docs.chunked(into: Self.batchSize) {
                 continuation.yield(.items(chunk))
             }
             continuation.yield(.complete(
                 DataSourceStats(
                     itemsReturned: docs.count, duration: clock.now - started, isCutShort: size == nil && hits.hasMore,
-                    missing: hits.missing
+                    missing: hits.missing, aggregations: hits.aggregations
                 )
             ))
             continuation.finish()
@@ -274,6 +276,59 @@ public actor ElasticsearchConnection: DataSourceConnection {
 
     public func close() async {
         isClosed = true
+    }
+}
+
+extension ElasticsearchConnection: SearchNaming {
+    public func searchNames() async throws -> [SearchName] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await client.searchNames()
+    }
+
+    public func fields(of index: String) async throws -> [SearchField] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await client.fields(of: index)
+    }
+}
+
+extension ElasticsearchConnection: RowQueryConnection {
+    /// Not in `cancelBox`: Stop in another tab of the connection would end
+    /// this query.
+    public nonisolated func rows(of query: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task { await self.sendRows(of: query, to: continuation) }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func sendRows(of query: String, to continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
+        guard !isClosed else {
+            continuation.finish(throwing: DriverError.notConnected)
+            return
+        }
+        let started = ContinuousClock.now
+        do {
+            let answer = try await client.rows(of: query)
+            continuation.yield(.columns(answer.columns))
+            for chunk in answer.rows.chunked(into: Self.batchSize) { continuation.yield(.rows(chunk)) }
+            continuation.yield(.complete(QueryStats(
+                rowsAffected: nil, duration: started.duration(to: .now), notices: answer.notices
+            )))
+            continuation.finish()
+        } catch {
+            continuation.finish(throwing: Self.driverError(Self.mapError(error)))
+        }
+    }
+
+    private static func driverError(_ error: DataSourceError) -> DriverError {
+        switch error {
+        case .connectionFailed(let detail): .connectionFailed(detail)
+        case .connectionLost(let detail): .connectionLost(detail)
+        case .queryFailed(let message): .queryFailed(message: message, code: nil)
+        case .cancelled: .cancelled
+        case .notConnected: .notConnected
+        default: .queryFailed(message: error.localizedDescription, code: nil)
+        }
     }
 }
 

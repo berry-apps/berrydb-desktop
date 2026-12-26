@@ -162,7 +162,7 @@ struct SchemaKeyTests {
     @Test func aKeyOfTwoColumnsCountsOnce() throws {
         let store = try BerryStore(path: ":memory:")
         let one = pair("note_id", "id", of: "note", key: "n", to: "notes")
-        _ = try store.applySchemaListing(profileID: profile, objects: objects, relations: [one], now: t1)
+        let first = try store.applySchemaListing(profileID: profile, objects: objects, relations: [one], now: t1)
         let two = [pair("tenant_id", "tenant_id", of: "k", key: "a"), pair("order_id", "id", of: "k", key: "a", position: 1)]
         let added = try store.applySchemaListing(profileID: profile, objects: objects, relations: [one] + two, now: t2)
         #expect(added.relationsAdded == 1)
@@ -171,8 +171,13 @@ struct SchemaKeyTests {
         let lines = SchemaObjectKey(database: "shop", name: "lines", kind: "table")
         #expect(try store.schemaChangeMarks(profileID: profile, of: lines).map(\.relationsAdded) == [0, 1, 1])
         #expect(try store.schemaChangeMarks(profileID: profile, of: lines).map(\.relationsRemoved) == [2, 0, 0])
-        for id in try [#require(added.changeID), #require(removed.changeID)] { try store.recountSchemaChange(id: id, profileID: profile) }
-        #expect(try store.schemaChangeMarks(profileID: profile).map { [$0.relationsAdded, $0.relationsRemoved] } == [[0, 2], [1, 0], [1, 0]])
+        // A listing leaves the counts of its change to the end of the pass.
+        for outcome in [first, added, removed] {
+            try store.recountSchemaChange(id: try #require(outcome.changeID), profileID: profile)
+        }
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.map(\.relationsAdded) == [0, 1, 1])
+        #expect(marks.map(\.relationsRemoved) == [2, 0, 0])
     }
 
     @Test func renamingAConstraintIsNoChange() throws {

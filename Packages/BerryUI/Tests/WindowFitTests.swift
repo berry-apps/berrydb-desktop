@@ -24,7 +24,10 @@ struct WindowFitTests {
     private static let day = Date(timeIntervalSince1970: 1_797_000_000)
 
     /// What lies outside the window, under its toolbar or over another pane.
-    private func misfits(in window: NSWindow) -> [String] {
+    /// - Parameter hasOnlyColumns: what is shown between the sidebar and the
+    ///   assistant has no tabs and no split view, so that every split view is
+    ///   one of these columns.
+    private func misfits(in window: NSWindow, hasOnlyColumns: Bool = false) -> [String] {
         guard let root = window.contentView else { return ["no content"] }
         let whole = root.convert(root.bounds, to: nil).insetBy(dx: -1, dy: -1)
         let free = window.contentLayoutRect.insetBy(dx: -1, dy: -1)
@@ -41,7 +44,7 @@ struct WindowFitTests {
             // under the toolbar, and their parts keep clear of it themselves.
             let isSplit = view is NSSplitView
             if isSplit {
-                let isOutside = !isInsideSplit || holdsTabs(view), room = isOutside ? whole : free
+                let isOutside = !isInsideSplit || hasOnlyColumns || holdsTabs(view), room = isOutside ? whole : free
                 if !room.contains(frame) {
                     found.append("\(isOutside ? "the window's columns" : "a split view") at \(text(frame)) in \(text(room))")
                 }
@@ -87,10 +90,10 @@ struct WindowFitTests {
         if still < 5 { Issue.record("the window never got still") }
     }
 
-    private func expectFit(_ name: String, _ window: NSWindow) async throws {
+    private func expectFit(_ name: String, _ window: NSWindow, hasOnlyColumns: Bool = false) async throws {
         try await settle(window)
         try save(name, window)
-        let found = misfits(in: window)
+        let found = misfits(in: window, hasOnlyColumns: hasOnlyColumns)
         #expect(found.isEmpty, "\(name): \(found.joined(separator: "; "))")
         #expect(window.contentLayoutRect.size == WorkspaceView.minimumSize)
         // Nor does a part that needs more keep the window from getting small.
@@ -259,6 +262,14 @@ struct WindowFitTests {
             guard case .alterTable(let draft)? = vm.activeTab else { throw DriverError.notConnected }
             draft.design.columns.removeLast()
             vm.openMermaidDiagram(source: "graph TD; A-->B")
+            vm.showObject(table, at: .overview)
+            let view = try #require(vm.objects.first { $0.kind == .view })
+            vm.showObject(view, at: .definition)
+            let charted = try #require(vm.tabs.lazy.compactMap { tab -> EditorDocument? in
+                guard case .editor(let document) = tab, document.title == "results" else { return nil }
+                return document
+            }.first)
+            vm.openChart(of: try #require(charted.results.first), in: charted)
             // SQLite has no sessions and no users.
             for kind in WorkspaceToolKind.allCases where kind != .processes && kind != .users { vm.openTool(kind) }
             for tab in vm.tabs {
@@ -267,6 +278,8 @@ struct WindowFitTests {
                 case .diagram: names[tab.id] = "diagram"
                 case .alterTable: names[tab.id] = "alter"
                 case .mermaidDiagram: names[tab.id] = "mermaid"
+                case .object(let state): names[tab.id] = "object-\(state.section.rawValue)"
+                case .chart: names[tab.id] = "chart"
                 case .tool(let kind): names[tab.id] = "tool-\(kind.rawValue)"
                 default: break
                 }
@@ -275,6 +288,30 @@ struct WindowFitTests {
             // The banner of an open transaction takes room in most of them.
             #expect(await vm.transaction.begin(session: session))
             vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
+            try await expectEachTabFits(vm, layout, names)
+        }
+    }
+
+    /// The line above them is longest after a reading that failed, and it has
+    /// a button then.
+    @Test(arguments: Layout.allCases)
+    func theScreensOfTheStoredSchemaFit(layout: Layout) async throws {
+        try await withSample { vm, session in
+            let reading = try await vm.metadataConnections.connection(for: session)
+            await reading.close()
+            await vm.harvestGraphNow()
+            guard case .stopped = vm.schemaStatus.situation else {
+                Issue.record("\(vm.schemaStatus)")
+                return
+            }
+            #expect(vm.schemaStatus.hasCopy && vm.schemaStatus.actions == [.read])
+            for kind in [WorkspaceToolKind.insights, .graphExplorer, .timeline] { vm.openTool(kind) }
+            #expect(await vm.transaction.begin(session: session))
+            vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
+            var names: [String: String] = [:]
+            for tab in vm.tabs {
+                if case .tool(let kind) = tab { names[tab.id] = "failed-reading-\(kind.rawValue)" }
+            }
             try await expectEachTabFits(vm, layout, names)
         }
     }
@@ -404,7 +441,11 @@ struct WindowFitTests {
         vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
         let (_, window) = try WorkspacePanes.openSmallestWindow(vm, showsAIPanel: showsAssistant)
         defer { close(window) }
-        try await expectFit("redis-\(showsAssistant)", window)
+        let workspace = try #require(vm.keyWorkspace)
+        for part in [KeyValueWorkspace.Part.keys, .console, .server] {
+            workspace.part = part
+            try await expectFit("redis-\(part)-\(showsAssistant)", window, hasOnlyColumns: part != .keys)
+        }
     }
 
     // MARK: A tab in a window of its own
@@ -484,21 +525,23 @@ private struct StubSearch: DataSourceDriver {
     func connect(_ config: ConnectionConfig) async throws -> any DataSourceConnection { StubConnection() }
 }
 
-private actor StubKeyConnection: KeyValueConnection {
+actor StubKeyConnection: KeyValueConnection {
     nonisolated let id = UUID()
     func selectDatabase(_ index: Int) async throws {}
     func scan(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
         KeyValueScanPage(entries: (0..<60).map { KeyValueEntry(key: "session:\($0)", type: .string) }, nextCursor: "60")
     }
-    func get(_ key: String) async throws -> KeyValueValue { .string("value") }
-    func ttl(_ key: String) async throws -> TimeInterval? { nil }
+    func page(_ key: KeyValueBytes, after next: String?) async throws -> KeyValuePage { KeyValuePage(value: .string("value")) }
+    func ttl(_ key: KeyValueBytes) async throws -> TimeInterval? { nil }
+    func memoryUsage(of keys: [KeyValueBytes]) async throws -> [Int?] { keys.map { _ in nil } }
+    func openChannel(database: Int, timeLimit: Duration?) async throws -> any KeyValueChannel { throw KeyValueConnectionError.lost }
     func write(_ change: KeyValueChangeSet) async throws {}
     nonisolated func cancelCurrentQuery() {}
     func ping() async -> Bool { true }
     func close() async {}
 }
 
-private struct StubKeys: KeyValueDriver {
+struct StubKeys: KeyValueDriver {
     static let id = DriverID.redis, displayName = "Redis"
     static let capabilities = KeyValueCapabilities(write: true, ttl: true, numberedDatabases: true)
     func connect(_ config: ConnectionConfig) async throws -> any KeyValueConnection { StubKeyConnection() }

@@ -1,15 +1,29 @@
 import AppKit
+import BerryCore
 import os
 
 /// Asks before a new backup takes the place of an earlier one.
 @MainActor
 enum ReplaceBackupAlert {
     /// Whether a backup may be written to `url`, which needs no question
-    /// where there is none yet. Throws where something else is.
-    static func mayWrite(to url: URL, ask: @MainActor (String) async -> Bool = ReplaceBackupAlert.ask(about:)) async throws -> Bool {
-        guard FileManager.default.fileExists(atPath: url.path) else { return true }
-        guard BackupsFolder.isBackup(url) else { throw NotABackup(name: url.lastPathComponent) }
-        return await ask(url.lastPathComponent)
+    /// where there is none yet. Throws where something else is. The earlier
+    /// one is opened off the main thread, since it can have to be downloaded,
+    /// which `progress` says.
+    static func mayWrite(
+        to url: URL, progress: BackupProgress? = nil, ask: @MainActor (String) async -> Bool = ReplaceBackupAlert.ask(about:),
+        isBackup: @escaping @Sendable (URL) -> Bool = BackupsFolder.isBackup
+    ) async throws -> Bool {
+        let name = url.lastPathComponent
+        if BackupsFolder.needsDownload(url) { progress?.label = L("Downloading “\(name)”, which is not on this Mac…") }
+        let isOurs = await Task.detached(priority: .userInitiated) { () -> Bool? in
+            PartialFile.isTaken(url) ? isBackup(url) : nil
+        }.value
+        progress?.label = nil
+        // Cancel was pressed meanwhile.
+        try Task.checkCancellation()
+        if isOurs == nil { return true }
+        guard isOurs == true else { throw NotABackup(name: name) }
+        return await ask(name)
     }
 
     static func ask(about name: String) async -> Bool {

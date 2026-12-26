@@ -31,17 +31,24 @@ public struct SchemaRulesChange: Sendable, Equatable {
 /// stored object without a row here has not had its rules read.
 extension BerryStore {
     /// How a pass records rules that changed: under the change it wrote at
-    /// `now`, or under one of its own.
+    /// `now`, or under one of its own. With `openSince` it also reads those
+    /// that the passes since then did not get to, which belong to the changes
+    /// of these passes.
     public struct RulesHistory: Sendable {
         let now: Date
         let readAt: Date
+        let openSince: Date?
         let difference: @Sendable (_ before: String, _ after: String) -> RulesDifference
 
         /// `readAt` is when the rules had been read. `difference` compares two
         /// different texts, since the store does not know their shape.
-        public init(now: Date, readAt: Date, difference: @escaping @Sendable (_ before: String, _ after: String) -> RulesDifference) {
+        public init(
+            now: Date, readAt: Date, openSince: Date? = nil,
+            difference: @escaping @Sendable (_ before: String, _ after: String) -> RulesDifference
+        ) {
             self.now = now
             self.readAt = readAt
+            self.openSince = openSince
             self.difference = difference
         }
     }
@@ -93,8 +100,16 @@ extension BerryStore {
                 INSERT OR REPLACE INTO schema_object_rules (profileID, database, name, kind, rules) VALUES (?, ?, ?, ?, ?)
                 """)
             var isChanged = false
-            var changeID: Int64?
-            var recorded = 0
+            // Newest first.
+            var open: [RecordedChange] = []
+            if let since = history?.openSince {
+                open = try Row.fetchAll(
+                    db, sql: "SELECT id, at FROM schema_change WHERE profileID = ? AND at >= ? ORDER BY at DESC, id DESC",
+                    arguments: [profileID, since]
+                ).map { RecordedChange(id: $0["id"], at: $0["at"]) }
+            }
+            var latest: Date?
+            var recorded: [Int64: Int] = [:]
             for object in rules {
                 let key: StatementArguments = [profileID, SchemaNamespace.stored(object.database), object.name, object.kind]
                 guard try Bool.fetchOne(isCurrent, arguments: key) == true else { continue }
@@ -104,14 +119,25 @@ extension BerryStore {
                     if before.text == object.rules, row["isOutdated"] == false { continue }
                     let difference = before.text == object.rules ? nil : history?.difference(before.text, object.rules)
                     if let history, let difference, difference != .none {
-                        let id = try changeID ?? Self.change(at: history.now, profileID: profileID, db)
-                        changeID = id
+                        if open.isEmpty { open = [try Self.change(at: history.now, profileID: profileID, db)] }
+                        // The one that changed the object, else the newest.
+                        var change = open[0]
+                        var isVersion = false
+                        var isKey = false
+                        for candidate in open {
+                            isVersion = try Bool.fetchOne(hasVersion, arguments: key + [candidate.id]) == true
+                            isKey = try Bool.fetchOne(hasKeys, arguments: key + [candidate.id]) == true
+                            if isVersion || isKey {
+                                change = candidate
+                                break
+                            }
+                        }
                         // The table is counted already when its columns or
                         // indexes changed, and a key when it is a relation.
-                        var isCounted = try Bool.fetchOne(hasVersion, arguments: key + [id]) != true
-                        if isCounted, difference == .onlyKeys { isCounted = try Bool.fetchOne(hasKeys, arguments: key + [id]) != true }
-                        try record.execute(arguments: key + [id, before, after, isCounted])
-                        recorded += isCounted ? 1 : 0
+                        let isCounted = !isVersion && !(isKey && difference == .onlyKeys)
+                        try record.execute(arguments: key + [change.id, before, after, isCounted])
+                        recorded[change.id, default: 0] += isCounted ? 1 : 0
+                        latest = max(latest ?? change.at, change.at)
                     }
                 }
                 try save.execute(arguments: key + [after])
@@ -123,19 +149,21 @@ extension BerryStore {
                     arguments: [history.now, profileID]
                 )
             }
-            if let history, let changeID {
+            if let history, let latest {
                 // A reading of rules that failed leaves them older than the
                 // rest, so they can have changed before the last check.
-                try db.execute(sql: """
-                    UPDATE schema_change SET rulesChanged = rulesChanged + ?1, finishedAt = ?2,
-                        previousCheckAt = (SELECT MIN(COALESCE(rulesCheckedAt, rulesFrom), COALESCE(previousCheckAt, rulesCheckedAt, rulesFrom))
-                                           FROM schema_graph_state WHERE profileID = ?3)
-                    WHERE id = ?4
-                    """, arguments: [recorded, history.readAt, profileID, changeID])
+                for (changeID, count) in recorded {
+                    try db.execute(sql: """
+                        UPDATE schema_change SET rulesChanged = rulesChanged + ?1, finishedAt = ?2,
+                            previousCheckAt = (SELECT MIN(COALESCE(rulesCheckedAt, rulesFrom), COALESCE(previousCheckAt, rulesCheckedAt, rulesFrom))
+                                               FROM schema_graph_state WHERE profileID = ?3)
+                        WHERE id = ?4
+                        """, arguments: [count, history.readAt, profileID, changeID])
+                }
                 // Without a recorded change the revision stays: the graphs
                 // kept by it hold no rules.
                 try Self.upsertState(db, profileID: profileID) {
-                    $0.lastChangedAt = history.now
+                    $0.lastChangedAt = max($0.lastChangedAt ?? latest, latest)
                     $0.revision += 1
                 }
             }
@@ -143,13 +171,18 @@ extension BerryStore {
         }
     }
 
+    private struct RecordedChange {
+        let id: Int64
+        let at: Date
+    }
+
     /// The change the pass at `now` wrote, or a new one.
-    private static func change(at now: Date, profileID: UUID, _ db: Database) throws -> Int64 {
+    private static func change(at now: Date, profileID: UUID, _ db: Database) throws -> RecordedChange {
         let own = try Int64.fetchOne(
             db, sql: "SELECT id FROM schema_change WHERE profileID = ? AND at = ? ORDER BY id DESC LIMIT 1", arguments: [profileID, now]
         )
         var stamp = SchemaChangeStamp(profileID: profileID, now: now, id: own)
-        return try stamp.resolve(db)
+        return RecordedChange(id: try stamp.resolve(db), at: now)
     }
 
     /// The objects whose rules change `changeID` changed, at most `limit`,

@@ -76,6 +76,9 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
         return switching.introspector(in: requiredDatabase)
     }
 
+    /// Whether the driver reads the rules of a table: keys, checks, indexes.
+    public var readsTableRules: Bool { introspector is any TableRulesReading }
+
     public var displayName: String { config.name }
 
     /// The endpoint the session's driver dialed. `config` keeps the profile's

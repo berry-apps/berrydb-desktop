@@ -34,6 +34,11 @@ public struct RestoreDumpSheet: View {
     var onSuccess: (() -> Void)?
 
     @State private var fileURL: URL?
+    /// Counts the files that were chosen: the same one can have changed since.
+    @State private var choice = 0
+    /// Until the window knows what the file is and what to warn about.
+    @State private var isReading: Bool
+    @State private var isDownloading = false
     @State private var state = RestoreDumpState()
     @State private var isRestoring = false
     @State private var confirmDanger = false
@@ -60,6 +65,7 @@ public struct RestoreDumpSheet: View {
         bundle: BundleRestoreChoices? = nil, onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil
     ) {
         self._fileURL = State(initialValue: initialFileURL)
+        self._isReading = State(initialValue: initialFileURL != nil)
         self._bundle = State(initialValue: bundle)
         self._scriptOptions = State(initialValue: session.map(SQLScriptRunner.Options.restore(on:)) ?? .init())
         self.session = session
@@ -149,18 +155,18 @@ public struct RestoreDumpSheet: View {
                 .padding(.horizontal, 16).padding(.bottom, 12)
             }
 
-            if isRestoring || isFinished || statusMessage != nil {
+            if isReading || isRestoring || isFinished || statusMessage != nil {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        if isRestoring {
+                        if isReading || isRestoring {
                             if let fraction {
                                 ProgressView(value: fraction).frame(width: 120)
                             } else {
                                 ProgressView().controlSize(.small)
                             }
                         }
-                        Text(statusMessage ?? (isRestoring ? L("Restoring…") : L("Restore complete")))
+                        Text(statusText)
                             .font(.callout)
                             .foregroundStyle(statusColor)
                     }
@@ -196,20 +202,7 @@ public struct RestoreDumpSheet: View {
         .connectionWaitBanner(session)
         .quittingAsks(while: isRestoring)
         .frame(width: 540, height: height)
-        .task { if let fileURL { inspect(fileURL) } }
-        .task(id: fileURL) {
-            lacksTimeZone = false
-            momentText = nil
-            guard let fileURL else { return }
-            // Not on the main thread, since the file can be on a slow volume.
-            let header = await Task.detached { BackupFileHeader.of(fileURL) }.value
-            // Another file was chosen meanwhile.
-            guard !Task.isCancelled else { return }
-            momentText = header.map { Self.moment(of: $0) }
-            guard let driver = session?.config.driver else { return }
-            let isUnnamed = (try? await BackupFileHeader.lacksTimeZone(fileURL, for: driver)) ?? false
-            if !Task.isCancelled { lacksTimeZone = isUnnamed }
-        }
+        .task(id: choice) { if let fileURL, isReading { await read(fileURL) } }
     }
 
     private var height: CGFloat {
@@ -224,13 +217,15 @@ public struct RestoreDumpSheet: View {
     }
 
     private var canRestore: Bool {
-        guard fileURL != nil else { return false }
+        guard fileURL != nil, !isReading, state.inspectionResult != nil else { return false }
         return dataSourceSession == nil ? confirmDanger : bundle?.isReady == true
     }
 
     /// The file is a SQL script, which `SQLScriptRunner` reads.
-    private var runsScript: Bool {
-        switch state.inspectionResult?.format {
+    private var runsScript: Bool { Self.isScript(state.inspectionResult?.format) }
+
+    private nonisolated static func isScript(_ format: DumpFormat?) -> Bool {
+        switch format {
         case .postgresPlainSQL, .mysqlPlainSQL, .genericSQL, .gzippedSQL, .unknown: true
         case .postgresCustomDump, .sqliteBinary, .berryBundle, nil: false
         }
@@ -255,8 +250,14 @@ public struct RestoreDumpSheet: View {
         }
     }
 
+    private var statusText: String {
+        if isDownloading { return L("Downloading the backup, which is not on this Mac…") }
+        if isReading { return L("Reading the file…") }
+        return statusMessage ?? (isRestoring ? L("Restoring…") : L("Restore complete"))
+    }
+
     private var statusColor: Color {
-        if isRestoring || statusMessage == nil { return .primary }
+        if isReading || isRestoring || statusMessage == nil { return .primary }
         if finishedWithWarnings { return .orange }
         return isFinished ? .primary : .red
     }
@@ -293,41 +294,96 @@ public struct RestoreDumpSheet: View {
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
             fileURL = url
-            inspect(url)
+            isReading = true
+            isDownloading = false
+            choice += 1
+            state.inspectionResult = nil
+            momentText = nil
+            lacksTimeZone = false
+            statusMessage = nil
+            restoreLog = nil
+            fraction = nil
+            isFinished = false
+            bundle = nil
         }
     }
 
-    private func inspect(_ url: URL) {
-        state.inspectionResult = nil
-        statusMessage = nil
-        restoreLog = nil
-        isFinished = false
-        bundle = nil
-        do {
-            state.inspectionResult = try DumpInspector.inspect(url: url)
-        } catch {
-            statusMessage = error.localizedDescription
-        }
-        if let dataSourceSession { return readBundle(url, for: dataSourceSession) }
-        guard let session, runsScript else { return }
-        scriptOpensTransaction = SQLScriptRunner.opensTransaction(url, on: session)
-        scriptOptions.wrapInTransaction = SQLScriptRunner.Options.restore(on: session).wrapInTransaction && !scriptOpensTransaction
+    /// What the start of a file says about it.
+    struct FileStart: Sendable {
+        let inspection: DumpInspectionResult
+        let header: BackupFileHeader?
+        /// The script opens a transaction itself.
+        let opensTransaction: Bool
     }
 
-    private func readBundle(_ url: URL, for session: DataSourceSession) {
-        guard state.inspectionResult?.format == .berryBundle else {
-            statusMessage = L("SQL dumps cannot be restored into a NoSQL/vector connection.")
-            return
-        }
-        Task {
+    /// Not on the main thread: to open a file of iCloud Drive that is not on
+    /// this Mac waits until it is downloaded.
+    nonisolated static func start(
+        of url: URL, for session: Session?, inspect: @escaping @Sendable (URL) throws -> DumpInspectionResult = DumpInspector.inspect(url:)
+    ) async throws -> FileStart {
+        try await Task.detached(priority: .userInitiated) {
+            let inspection = try inspect(url)
+            var opensTransaction = false
+            if let session, Self.isScript(inspection.format) { opensTransaction = SQLScriptRunner.opensTransaction(url, on: session) }
+            return FileStart(inspection: inspection, header: BackupFileHeader.of(url), opensTransaction: opensTransaction)
+        }.value
+    }
+
+    /// Whether to warn that the times of the file are of a zone it does not
+    /// name. That can take reading the whole file, so it also warns when that
+    /// was not found out before `isOver`.
+    nonisolated static func lacksTimeZone(_ url: URL, for driver: DriverID, isOver: @escaping @Sendable () -> Bool) async -> Bool {
+        let search = Task.detached(priority: .userInitiated) { () -> Bool in
             do {
-                let found = try await BundleRestoreChoices(of: url, for: session)
-                guard fileURL == url else { return }
-                bundle = found
+                return try BackupFileHeader.lacksTimeZone(url, for: driver, isStopped: { Task.isCancelled || isOver() })
+            } catch is CancellationError {
+                return true
             } catch {
-                if fileURL == url { statusMessage = error.localizedDescription }
+                // The restore says why the file cannot be read.
+                return false
             }
         }
+        return await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+    }
+
+    /// After each wait another file can have been chosen, which cancels the
+    /// task.
+    private func read(_ url: URL) async {
+        let isAway = await Task.detached { BackupsFolder.needsDownload(url) }.value
+        guard !Task.isCancelled else { return }
+        isDownloading = isAway
+        do {
+            let found = try await Self.start(of: url, for: session)
+            guard !Task.isCancelled else { return }
+            isDownloading = false
+            state.inspectionResult = found.inspection
+            momentText = found.header.map { Self.moment(of: $0) }
+            if let dataSourceSession {
+                guard found.inspection.format == .berryBundle else { throw NotABundle() }
+                let choices = try await BundleRestoreChoices(of: url, for: dataSourceSession)
+                guard !Task.isCancelled else { return }
+                bundle = choices
+            } else if let session {
+                if runsScript {
+                    scriptOpensTransaction = found.opensTransaction
+                    let options = SQLScriptRunner.Options.restore(on: session)
+                    scriptOptions.wrapInTransaction = options.wrapInTransaction && !found.opensTransaction
+                }
+                let end = ContinuousClock.now.advanced(by: .seconds(10))
+                let isUnnamed = await Self.lacksTimeZone(url, for: session.config.driver, isOver: { ContinuousClock.now >= end })
+                guard !Task.isCancelled else { return }
+                lacksTimeZone = isUnnamed
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            isDownloading = false
+            statusMessage = error.localizedDescription
+        }
+        isReading = false
+    }
+
+    private struct NotABundle: LocalizedError {
+        var errorDescription: String? { L("SQL dumps cannot be restored into a NoSQL/vector connection.") }
     }
 
     /// Restores the archive at `fileURL` into `session` with the pg_restore
@@ -479,7 +535,8 @@ public struct RestoreDumpSheet: View {
                             // it skipped: a warning, with the reasons in the
                             // log below it.
                             statusMessage = DataSourceBackupService.headline(of: result)
-                            restoreLog = isClean ? nil : (result.failures + result.refused).joined(separator: "\n")
+                            let lines = result.failures + result.refused
+                            restoreLog = lines.isEmpty ? nil : lines.joined(separator: "\n")
                             finishedWithWarnings = !isClean
                         }
                         isRestoring = false

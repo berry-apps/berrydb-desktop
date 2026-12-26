@@ -161,7 +161,7 @@ struct PlanRouterTests {
         }
         for read in [
             "WITH c AS (SELECT 1) SELECT * FROM c", "(SELECT 1)", "SELECT * FROM (SELECT `update` FROM t) d",
-            "SELECT CONCAT(REPLACE(a, 'x', 'y')) FROM t", "TABLE t",
+            "SELECT CONCAT(REPLACE(a, 'x', 'y')) FROM t", "SELECT REPLACE(a, 'x', 'y') FROM t", "TABLE t",
         ] {
             #expect(try place(read, on: session) == .side(.readOnly), "\(read)")
         }

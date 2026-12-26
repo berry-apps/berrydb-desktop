@@ -157,6 +157,569 @@ private struct GridOnServer {
         #expect(Set(try await behindTheGrid("SELECT name FROM \(numbered)")) == [[.text("one")], [.text("changed")]])
     }
 
+    /// A changed, a deleted and an added row, and one that the server had
+    /// numbered: the tables hold what they did before.
+    func aSaveIsUndone() async throws {
+        let read = "SELECT code, name, c FROM \(texts)", readNumbered = "SELECT id, name FROM \(numbered)"
+        try await behindTheGrid("UPDATE \(texts) SET c = 'kept' WHERE code = 'b'")
+        let before = Set(try await behindTheGrid(read)), numberedBefore = try await behindTheGrid(readNumbered)
+
+        let grid = try await open(texts)
+        grid.stageEdit(row: try row(.text("a"), in: grid), column: 1, text: "first")
+        grid.stageDeleteRows([try row(.text("b"), in: grid)])
+        grid.addInsertRow()
+        grid.stageEdit(row: grid.buffer.rowCount, column: 0, text: "42")
+        await grid.save(on: session)
+        try await undo(grid)
+        #expect(Set(try await behindTheGrid(read)) == before)
+
+        let counted = try await open(numbered)
+        counted.stageDeleteRows([0])
+        counted.addInsertRow()
+        counted.stageEdit(row: counted.buffer.rowCount, column: 1, text: "two")
+        await counted.save(on: session)
+        #expect(try await behindTheGrid(readNumbered) != numberedBefore)
+        try await undo(counted)
+        #expect(try await behindTheGrid(readNumbered) == numberedBefore)
+        // The session still numbers new rows itself.
+        counted.addInsertRow()
+        counted.stageEdit(row: counted.buffer.rowCount, column: 1, text: "three")
+        await counted.save(on: session)
+        #expect(counted.applyError == nil)
+    }
+
+    /// A type, a stored value as SQL, what is typed over it, and the column as
+    /// the server itself shows it, `{c}` being its name.
+    typealias KeptValue = (type: String, stored: String, typed: String, shown: String)
+
+    /// A deleted row and edited cells hold the same as before the save, down
+    /// to what the driver could have rounded.
+    func everyValueComesBack(_ columns: [KeptValue]) async throws {
+        let definitions = columns.enumerated().map { "c\($0.offset) \($0.element.type) NULL" }.joined(separator: ", ")
+        try await withTable("_v", definitions) { table in
+            let values = columns.map(\.stored).joined(separator: ", ")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, \(values)), (2, \(values))")
+            let shown = columns.enumerated().map { $0.element.shown.replacingOccurrences(of: "{c}", with: "c\($0.offset)") }
+            let read = "SELECT id, \(shown.joined(separator: ", ")) FROM \(table) ORDER BY id"
+            let before = try await behindTheGrid(read)
+
+            let grid = try await open(table)
+            let edited = try row(.int(2), in: grid)
+            grid.stageDeleteRows([try row(.int(1), in: grid)])
+            for (index, column) in columns.enumerated() {
+                grid.stageEdit(row: edited, column: index + 1, text: column.typed)
+                #expect(grid.editError == nil, "\(column.type)")
+            }
+            await grid.save(on: session)
+            #expect(try await behindTheGrid(read) != before)
+            try await undo(grid)
+            #expect(try await behindTheGrid(read) == before)
+        }
+    }
+
+    private func undo(_ grid: TableTabState) async throws {
+        #expect(grid.applyError == nil)
+        await grid.openUndo(session: session)?.value
+        let review = try #require(grid.staging.review, "\(grid.applyError ?? "")")
+        #expect(review.leftOut.map(\.reason) == [])
+        await grid.staging.commitReview()
+        #expect(grid.staging.review == nil, "\(review.error ?? grid.applyError ?? "")")
+        grid.staging.review = nil
+    }
+
+    /// What a delete did in another table and a trigger of a delete, each with
+    /// `{t}` for the table. The other rows of the save are undone.
+    func whatADeleteTookWithItIsNamed(trigger: [String], cleanUp: [String] = []) async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { table in
+            let child = table + "_child"
+            func filled(_ sql: String) -> String { sql.replacingOccurrences(of: "{t}", with: table) }
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one'), (2, 'two'), (3, 'three')")
+            try await behindTheGrid("""
+                CREATE TABLE \(child) (n INT NOT NULL PRIMARY KEY, p INT NULL,
+                FOREIGN KEY (p) REFERENCES \(table)(id) ON DELETE CASCADE)
+                """)
+            do {
+                try await behindTheGrid("INSERT INTO \(child) VALUES (1, 1), (2, NULL)")
+                let grid = try await open(table)
+                grid.stageDeleteRows([0, 1])
+                await grid.save(on: session)
+                await grid.openUndo(session: session)?.value
+                let review = try #require(grid.staging.review)
+                #expect(review.leftOut.map(\.name) == ["id = 1"])
+                #expect(review.leftOut.first?.reason.contains(child) == true)
+                await grid.staging.commitReview()
+                #expect(try await behindTheGrid("SELECT id FROM \(table) ORDER BY id") == [[.int(2)], [.int(3)]])
+
+                for sql in trigger { try await behindTheGrid(filled(sql)) }
+                grid.stageDeleteRows([try row(.int(3), in: grid)])
+                await grid.save(on: session)
+                await grid.openUndo(session: session)?.value
+                #expect(grid.staging.review?.leftOut.first?.reason.contains("\(table)_gone") == true)
+                grid.staging.review = nil
+            } catch {
+                _ = try? await behindTheGrid("DROP TABLE \(child)")
+                throw error
+            }
+            try await behindTheGrid("DROP TABLE \(child)")
+            for sql in cleanUp { try await behindTheGrid(filled(sql)) }
+        }
+    }
+
+    /// A policy hides the rows of the table that refers to this one, `{c}`
+    /// in `hide` and `cleanUp`, with `{t}` for this one.
+    func aHiddenRowThatFollowsIsNotRisked(hide: [String], signIn: String?, cleanUp: [String]) async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { table in
+            let child = table + "_child"
+            func filled(_ sql: String) -> String {
+                sql.replacingOccurrences(of: "{t}", with: table).replacingOccurrences(of: "{c}", with: child)
+            }
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one'), (2, 'two')")
+            try await behindTheGrid("""
+                CREATE TABLE \(child) (n INT NOT NULL PRIMARY KEY, p INT NULL,
+                FOREIGN KEY (p) REFERENCES \(table)(id) ON DELETE CASCADE)
+                """)
+            var failure: (any Error)?
+            do {
+                for sql in hide { try await behindTheGrid(filled(sql)) }
+                if let signIn { _ = try await Self.rows(session.connection.execute(filled(signIn))) }
+                let grid = try await open(table)
+                grid.stageDeleteRows([try row(.int(2), in: grid)])
+                grid.addInsertRow()
+                grid.stageEdit(row: grid.buffer.rowCount, column: 0, text: "3")
+                await grid.save(on: session)
+                #expect(grid.applyError == nil)
+                await grid.openUndo(session: session)?.value
+                let review = try #require(grid.staging.review)
+                #expect(review.statements.isEmpty)
+                #expect(Set(review.leftOut.map(\.name)) == ["id = 2", "id = 3"])
+                grid.staging.review = nil
+            } catch {
+                failure = error
+            }
+            for sql in cleanUp + ["DROP TABLE {c}"] { _ = try? await behindTheGrid(filled(sql)) }
+            if let failure { throw failure }
+        }
+    }
+
+    /// Somebody adds a row that refers to the added one while the review is
+    /// open, the second time beside a transaction that read before that.
+    func aRowThatRefersMeanwhileStopsTheUndo() async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { table in
+            let child = table + "_child"
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one')")
+            try await behindTheGrid("""
+                CREATE TABLE \(child) (n INT NOT NULL PRIMARY KEY, p INT NULL,
+                FOREIGN KEY (p) REFERENCES \(table)(id) ON DELETE CASCADE)
+                """)
+            do {
+                for (id, isInTransaction) in [(2, false), (3, true)] {
+                    let grid = try await open(table)
+                    grid.addInsertRow()
+                    grid.stageEdit(row: grid.buffer.rowCount, column: 0, text: "\(id)")
+                    await grid.save(on: session)
+                    let transaction = TransactionController(session: session)
+                    if isInTransaction { #expect(await transaction.begin(session: session)) }
+                    await grid.openUndo(session: session)?.value
+                    let review = try #require(grid.staging.review)
+                    #expect(review.leftOut.isEmpty)
+                    try await behindTheGrid("INSERT INTO \(child) VALUES (\(id), \(id))")
+                    await grid.staging.commitReview()
+                    #expect(review.error?.contains(child) == true, "\(review.error ?? "")")
+                    if isInTransaction { #expect(await transaction.rollback(session: session)) }
+                    #expect(try await behindTheGrid("SELECT p FROM \(child) WHERE n = \(id)") == [[.int(Int64(id))]])
+                    grid.staging.review = nil
+                }
+            } catch {
+                _ = try? await behindTheGrid("DROP TABLE \(child)")
+                throw error
+            }
+            try await behindTheGrid("DROP TABLE \(child)")
+        }
+    }
+
+    /// The transaction that added a row referring to the edited one is still
+    /// open. `limit` ends a wait for its lock with an error.
+    func anEditPassesRowsThatReferToIt(limit: String) async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { table in
+            let child = table + "_child"
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one')")
+            try await behindTheGrid("CREATE TABLE \(child) (n INT NOT NULL PRIMARY KEY, p INT NULL, FOREIGN KEY (p) REFERENCES \(table)(id))")
+            let grid = try await open(table)
+            _ = try await Self.rows(session.connection.execute(limit))
+            try await behindTheGrid("BEGIN")
+            try await behindTheGrid("INSERT INTO \(child) VALUES (1, 1)")
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            #expect(try await behindTheGrid("SELECT name FROM \(table)") == [[.text("new")]])
+            try await undo(grid)
+            try await behindTheGrid("ROLLBACK")
+            #expect(try await behindTheGrid("SELECT name FROM \(table)") == [[.text("one")]])
+            try await behindTheGrid("DROP TABLE \(child)")
+        }
+    }
+
+    /// The trigger of a partition, and a rule.
+    func whatRunsBesideADeleteIsNamed() async throws {
+        let table = texts + "_parts"
+        try await behindTheGrid("CREATE TABLE \(table) (id INT PRIMARY KEY, name TEXT) PARTITION BY RANGE (id)")
+        do {
+            try await behindTheGrid("CREATE TABLE \(table)_1 PARTITION OF \(table) FOR VALUES FROM (0) TO (100)")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one'), (2, 'two')")
+            try await behindTheGrid("CREATE FUNCTION \(table)_f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN OLD; END'")
+            try await behindTheGrid("CREATE TRIGGER \(table)_gone AFTER DELETE ON \(table)_1 FOR EACH ROW EXECUTE FUNCTION \(table)_f()")
+            try await behindTheGrid("CREATE RULE \(table)_also AS ON DELETE TO \(table) DO ALSO NOTIFY \(table)_gone")
+            let grid = try await open(table)
+            grid.stageDeleteRows([0])
+            await grid.save(on: session)
+            await grid.openUndo(session: session)?.value
+            let reason = try #require(grid.staging.review?.leftOut.first?.reason)
+            #expect(reason.contains("\(table)_gone") && reason.contains("\(table)_also"), "\(reason)")
+        } catch {
+            _ = try? await behindTheGrid("DROP TABLE \(table)")
+            _ = try? await behindTheGrid("DROP FUNCTION \(table)_f()")
+            throw error
+        }
+        try await behindTheGrid("DROP TABLE \(table)")
+        try await behindTheGrid("DROP FUNCTION \(table)_f()")
+    }
+
+    /// The account may write the table and not read the one it refers to,
+    /// which the server does for it when it checks the foreign key.
+    func aTableThatMayNotBeReadIsNamed() async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { parent in
+            let table = parent + "_child", role = parent + "_role"
+            try await behindTheGrid("CREATE TABLE \(table) (id INT PRIMARY KEY, p INT REFERENCES \(parent) (id))")
+            var failure: (any Error)?
+            do {
+                try await behindTheGrid("INSERT INTO \(parent) VALUES (1, 'one')")
+                try await behindTheGrid("INSERT INTO \(table) VALUES (1, 1), (2, NULL)")
+                try await behindTheGrid("CREATE ROLE \(role)")
+                try await behindTheGrid("GRANT SELECT, INSERT, UPDATE, DELETE ON \(table) TO \(role)")
+                _ = try await Self.rows(session.connection.execute("SET ROLE \(role)"))
+                let grid = try await open(table)
+                grid.stageDeleteRows([0, 1])
+                await grid.save(on: session)
+                #expect(grid.applyError == nil)
+                await grid.openUndo(session: session)?.value
+                let review = try #require(grid.staging.review, "\(grid.applyError ?? "")")
+                #expect(review.leftOut.map(\.name) == ["id = 1"])
+                #expect(review.leftOut.first?.reason.contains(parent) == true)
+                await grid.staging.commitReview()
+                #expect(try await behindTheGrid("SELECT id FROM \(table)") == [[.int(2)]])
+            } catch {
+                failure = error
+            }
+            for sql in ["DROP TABLE \(table)", "DROP OWNED BY \(role)", "DROP ROLE \(role)"] { _ = try? await behindTheGrid(sql) }
+            if let failure { throw failure }
+        }
+    }
+
+    /// The deleted row is one of the table that inherits, with a column of its
+    /// own.
+    func aRowOfAnInheritingTableStaysDeleted() async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { table in
+            let child = table + "_child"
+            try await behindTheGrid("CREATE TABLE \(child) (state TEXT) INHERITS (\(table))")
+            do {
+                try await behindTheGrid("INSERT INTO \(child) VALUES (1, 'one', 'WI'), (2, 'two', 'MN')")
+                let grid = try await open(table)
+                grid.stageDeleteRows([try row(.int(1), in: grid)])
+                grid.stageEdit(row: try row(.int(2), in: grid), column: 1, text: "new")
+                grid.addInsertRow()
+                grid.stageEdit(row: grid.buffer.rowCount, column: 0, text: "3")
+                await grid.save(on: session)
+                #expect(grid.applyError == nil)
+                await grid.openUndo(session: session)?.value
+                let review = try #require(grid.staging.review)
+                #expect(Set(review.leftOut.map(\.name)) == ["id = 1", "id = 3"])
+                #expect(review.leftOut.allSatisfy { $0.reason.contains("inherit") })
+                await grid.staging.commitReview()
+                #expect(grid.staging.review == nil, "\(review.error ?? "")")
+                #expect(try await behindTheGrid("SELECT id, name, state FROM \(child)") == [[.int(2), .text("two"), .text("MN")]])
+                #expect(try await behindTheGrid("SELECT id FROM ONLY \(table)") == [[.int(3)]])
+            } catch {
+                _ = try? await behindTheGrid("DROP TABLE \(child)")
+                throw error
+            }
+            try await behindTheGrid("DROP TABLE \(child)")
+        }
+    }
+
+    /// A deleted row returns to its partition. With a foreign key to the
+    /// partition itself it stays deleted, since other rows went with it.
+    func aForeignKeyToAPartitionCounts() async throws {
+        let table = texts + "_parts", note = texts + "_note"
+        try await behindTheGrid("CREATE TABLE \(table) (id INT PRIMARY KEY, name TEXT) PARTITION BY RANGE (id)")
+        do {
+            try await behindTheGrid("CREATE TABLE \(table)_1 PARTITION OF \(table) FOR VALUES FROM (0) TO (100)")
+            try await behindTheGrid("CREATE TABLE \(table)_2 PARTITION OF \(table) FOR VALUES FROM (100) TO (200)")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one'), (2, 'two'), (101, 'far')")
+            let read = "SELECT id, name, tableoid::regclass::text FROM \(table) ORDER BY id", before = try await behindTheGrid(read)
+            let ordinary = try await open(table)
+            ordinary.stageDeleteRows([try row(.int(1), in: ordinary), try row(.int(101), in: ordinary)])
+            await ordinary.save(on: session)
+            try await undo(ordinary)
+            #expect(try await behindTheGrid(read) == before)
+
+            try await behindTheGrid("""
+                CREATE TABLE \(note) (n INT PRIMARY KEY,
+                log_id INT REFERENCES \(table)_1 (id) ON DELETE CASCADE ON UPDATE CASCADE)
+                """)
+            try await behindTheGrid("INSERT INTO \(note) VALUES (1, 1), (2, 2)")
+            let grid = try await open(table)
+            grid.stageDeleteRows([try row(.int(1), in: grid)])
+            grid.stageEdit(row: try row(.int(2), in: grid), column: 0, text: "3")
+            grid.stageEdit(row: try row(.int(101), in: grid), column: 1, text: "new")
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            #expect(try await behindTheGrid("SELECT n, log_id FROM \(note)") == [[.int(2), .int(3)]])
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(Set(review.leftOut.map(\.name)) == ["id = 1", "id = 3"])
+            #expect(review.leftOut.allSatisfy { $0.reason.contains(note) })
+            #expect(review.statements.count == 1)
+            await grid.staging.commitReview()
+            #expect(try await behindTheGrid("SELECT id, name FROM \(table) ORDER BY id") == [[.int(3), .text("two")], [.int(101), .text("far")]])
+        } catch {
+            _ = try? await behindTheGrid("DROP TABLE IF EXISTS \(note)")
+            _ = try? await behindTheGrid("DROP TABLE \(table)")
+            throw error
+        }
+        try await behindTheGrid("DROP TABLE \(note)")
+        try await behindTheGrid("DROP TABLE \(table)")
+    }
+
+    /// `SELECT *` leaves out the column `secret`, whose default is 0.
+    func aColumnThatIsNotShownCounts(_ secret: String) async throws {
+        try await withTable("_h", "name VARCHAR(20) NULL, secret \(secret)") { table in
+            try await behindTheGrid("INSERT INTO \(table) (id, name, secret) VALUES (1, 'one', 42)")
+            let read = "SELECT id, name, secret FROM \(table) ORDER BY id", before = try await behindTheGrid(read)
+            #expect(try await behindTheGrid("SELECT * FROM \(table)") == [[.int(1), .text("one")]])
+            let grid = try await open(table)
+            grid.stageDeleteRows([0])
+            await grid.save(on: session)
+            #expect(try await behindTheGrid(read).isEmpty)
+            try await undo(grid)
+            #expect(try await behindTheGrid(read) == before)
+
+            grid.addInsertRow()
+            grid.stageEdit(row: grid.buffer.rowCount, column: 0, text: "2")
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            try await behindTheGrid("UPDATE \(table) SET secret = 7 WHERE id = 2")
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(review.leftOut.first?.cells.map(\.column) == ["secret"])
+            grid.staging.review = nil
+        }
+    }
+
+    /// The server fills in the period of a row and refuses a value for it.
+    func aRowWithAPeriodComesBack() async throws {
+        let period = """
+            name VARCHAR(20) NULL, since DATETIME2 GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
+            until DATETIME2 GENERATED ALWAYS AS ROW END HIDDEN NOT NULL, PERIOD FOR SYSTEM_TIME (since, until)
+            """
+        try await withTable("_h", period) { table in
+            try await behindTheGrid("INSERT INTO \(table) (id, name) VALUES (1, 'one')")
+            let grid = try await open(table)
+            grid.stageDeleteRows([0])
+            await grid.save(on: session)
+            try await undo(grid)
+            #expect(try await behindTheGrid("SELECT id, name FROM \(table)") == [[.int(1), .text("one")]])
+        }
+    }
+
+    /// Who may not see the value would put back its mask.
+    func aMaskedValueIsNotPutBack() async throws {
+        let user = texts + "_user"
+        try await behindTheGrid("CREATE USER \(user) WITHOUT LOGIN")
+        do {
+            try await withTable("_h", "name VARCHAR(20) MASKED WITH (FUNCTION = 'default()') NULL") { table in
+                try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one')")
+                try await behindTheGrid("GRANT SELECT, INSERT, UPDATE, DELETE ON \(table) TO \(user)")
+                try await behindTheGrid("GRANT VIEW DEFINITION TO \(user)")
+                _ = try await Self.rows(session.connection.execute("EXECUTE AS USER = '\(user)'"))
+                let grid = try await open(table)
+                grid.stageDeleteRows([0])
+                await grid.save(on: session)
+                #expect(grid.applyError == nil)
+                await grid.openUndo(session: session)?.value
+                let review = try #require(grid.staging.review)
+                #expect(review.statements.isEmpty)
+                #expect(review.leftOut.first?.reason.contains("name") == true)
+                _ = try await Self.rows(session.connection.execute("REVERT"))
+            }
+        } catch {
+            _ = try? await behindTheGrid("DROP USER \(user)")
+            throw error
+        }
+        try await behindTheGrid("DROP USER \(user)")
+    }
+
+    /// 02:30 came twice in Berlin on that day, and 04:30 once.
+    func anHourThatCameTwiceIsNotPutBack() async throws {
+        try await withTable("_z", "seen_at TIMESTAMP NULL") { table in
+            try await behindTheGrid("SET time_zone = '+00:00'")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, '2024-10-27 00:30:00'), (2, '2024-10-27 03:30:00')")
+            let read = "SELECT id, CAST(seen_at AS CHAR) FROM \(table) ORDER BY id", before = try await behindTheGrid(read)
+            _ = try await Self.rows(session.connection.execute("SET time_zone = 'Europe/Berlin'"))
+            let grid = try await open(table)
+            grid.stageDeleteRows([0, 1])
+            await grid.save(on: session)
+            #expect(try await behindTheGrid(read).isEmpty)
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.leftOut.map(\.name) == ["id = 1"])
+            #expect(review.leftOut.first?.reason.contains("seen_at") == true)
+            await grid.staging.commitReview()
+            #expect(try await behindTheGrid(read) == Array(before.dropFirst()))
+        }
+    }
+
+    /// The time of the last edit is that of the undo, as the review says.
+    func aTimeTheServerSetsIsNamed() async throws {
+        try await withTable("_u", "name VARCHAR(20) NULL, updated_at DATETIME NULL ON UPDATE CURRENT_TIMESTAMP") { table in
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one', '2020-01-01 00:00:00')")
+            let grid = try await open(table)
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: session)
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.warnings.contains { $0.contains("updated_at") })
+            await grid.staging.commitReview()
+            #expect(try await behindTheGrid("SELECT name, updated_at > '2020-01-01' FROM \(table)") == [[.text("one"), .int(1)]])
+        }
+    }
+
+    func anEngineWithoutTransactionsIsNotUndone(_ engine: String) async throws {
+        try await withTable("_e", "name VARCHAR(20) NULL") { table in
+            try await behindTheGrid("ALTER TABLE \(table) ENGINE = \(engine)")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one'), (2, 'two')")
+            let grid = try await open(table)
+            grid.stageEdit(row: try row(.int(1), in: grid), column: 1, text: "new")
+            grid.stageDeleteRows([try row(.int(2), in: grid)])
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(Set(review.leftOut.map(\.name)) == ["id = 1", "id = 2"])
+            grid.staging.review = nil
+        }
+    }
+
+    /// The session changes its zone after the save, and then while the review
+    /// is open.
+    func aTimeIsPutBackOnlyInItsTimeZone() async throws {
+        try await withTable("_z", "seen_at TIMESTAMP NULL, name VARCHAR(20) NULL") { table in
+            try await behindTheGrid("SET time_zone = '+00:00'")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, '2024-03-10 12:00:00', 'one'), (2, '2024-03-10 12:00:00', 'two')")
+            let read = "SELECT id, CAST(seen_at AS CHAR), name FROM \(table) ORDER BY id", before = try await behindTheGrid(read)
+            func setZone(_ zone: String) async throws {
+                _ = try await Self.rows(session.connection.execute("SET time_zone = '\(zone)'"))
+            }
+            try await setZone("+00:00")
+            let grid = try await open(table)
+            grid.stageDeleteRows([try row(.int(1), in: grid)])
+            grid.stageEdit(row: try row(.int(2), in: grid), column: 2, text: "new")
+            await grid.save(on: session)
+
+            try await setZone("+07:00")
+            await grid.openUndo(session: session)?.value
+            #expect(grid.staging.review?.leftOut.map(\.name) == ["id = 1"])
+            #expect(grid.staging.review?.leftOut.first?.reason.contains("seen_at") == true)
+            #expect(grid.staging.review?.statements.count == 1)
+            grid.staging.review = nil
+
+            try await setZone("+00:00")
+            await grid.openUndo(session: session)?.value
+            #expect(grid.staging.review?.leftOut.isEmpty == true)
+            try await setZone("+07:00")
+            await grid.staging.commitReview()
+            #expect(grid.staging.review?.error != nil)
+            #expect(try await behindTheGrid(read).count == 1)
+            grid.staging.review = nil
+
+            try await setZone("+00:00")
+            try await undo(grid)
+            #expect(try await behindTheGrid(read) == before)
+        }
+    }
+
+    /// The catalog hides triggers and foreign keys from such a login without
+    /// saying so. Its own save is not offered for an undo.
+    func whoMayNotSeeTheWholeCatalogUndoesNothing() async throws {
+        let user = texts + "_user"
+        try await behindTheGrid("CREATE USER \(user) WITHOUT LOGIN")
+        do {
+            try await behindTheGrid("GRANT SELECT, INSERT, UPDATE, DELETE ON \(texts) TO \(user)")
+            let grid = try await open(texts)
+            grid.stageEdit(row: try row(.text("a"), in: grid), column: 1, text: "first")
+            await grid.save(on: session)
+            _ = try await Self.rows(session.connection.execute("EXECUTE AS USER = '\(user)'"))
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(review.leftOut.map { $0.reason.contains("VIEW DEFINITION") } == [true])
+            grid.staging.review = nil
+
+            grid.stageEdit(row: try row(.text("b"), in: grid), column: 1, text: "second")
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            #expect(try await behindTheGrid("SELECT name FROM \(texts) WHERE code = 'b'") == [[.text("second")]])
+            #expect(grid.staging.lastSave == nil)
+            _ = try await Self.rows(session.connection.execute("REVERT"))
+        } catch {
+            _ = try? await behindTheGrid("DROP USER \(user)")
+            throw error
+        }
+        try await behindTheGrid("DROP USER \(user)")
+    }
+
+    /// The rows a foreign key can refer to are found beside the user's open
+    /// transaction, by a part of a name in any letter case and by key.
+    func aReferencedRowIsFound() async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { table in
+            let child = table + "_child"
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'Anna'), (2, '100%'), (3, 'Joanna')")
+            try await behindTheGrid("CREATE TABLE \(child) (n INT NOT NULL PRIMARY KEY, p INT NULL, FOREIGN KEY (p) REFERENCES \(table)(id))")
+            let router = PlanRouter()
+            do {
+                try await behindTheGrid("INSERT INTO \(child) VALUES (1, 1)")
+                let grid = try await open(child), catalog = SchemaCatalog(session: session)
+                let transaction = TransactionController(session: session)
+                #expect(await transaction.begin(session: session))
+                let referenced = try #require(try await catalog.referencedTable(by: "p", of: grid.object.ref))
+                #expect(referenced.proposed == ["name"])
+                func keys(_ text: String, current: [BerryValue] = []) async throws -> [BerryValue] {
+                    let page = try await referenced.rows(matching: text, current: current, showing: ["name"], on: session, through: router)
+                    return page.rows.map { $0.key[0] }
+                }
+                #expect(try await keys("", current: [.int(3)]) == [.int(3), .int(1), .int(2)])
+                #expect(try await keys("ann") == [.int(1), .int(3)])
+                #expect(try await keys("0%") == [.int(2)])
+                #expect(try await keys("3") == [.int(3)])
+                #expect(try await keys("x'") == [])
+                #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+
+                grid.staging.stageKey(row: 0, ["p": .int(3)])
+                await grid.save(on: session)
+                #expect(grid.applyError == nil)
+                #expect(await transaction.rollback(session: session))
+                #expect(try await behindTheGrid("SELECT p FROM \(child)") == [[.int(1)]])
+            } catch {
+                await router.closeAll()
+                _ = try? await behindTheGrid("DROP TABLE \(child)")
+                throw error
+            }
+            await router.closeAll()
+            try await behindTheGrid("DROP TABLE \(child)")
+        }
+    }
+
     /// NULL that was chosen wins over the column's default, and a cell nobody
     /// touched gets the default.
     func nullAndDefaultAreStoredApart() async throws {
@@ -671,6 +1234,30 @@ extension GridOnServer {
         }
     }
 
+    /// `reader` has rights on the table alone, and the account of the grid on
+    /// all of them.
+    func whatAnAccountMayNotSeeIsSaid(as reader: String) async throws {
+        #expect(await SchemaCatalog(session: session).undoFacts(of: TableRef(name: texts))?.limits.mayOmitEffects == false)
+        try await behindTheGrid("CREATE USER '\(reader)'@'%' IDENTIFIED BY '\(session.config.password ?? "")'")
+        let manager = ConnectionManager()
+        var failure: (any Error)?
+        do {
+            try await behindTheGrid("GRANT SELECT, INSERT, UPDATE, DELETE ON \(texts) TO '\(reader)'@'%'")
+            let config = session.config
+            let limited = try await manager.open(ConnectionConfig(
+                driver: config.driver, name: reader, host: config.host, port: config.port,
+                username: reader, password: config.password, database: config.database
+            ))
+            let facts = await SchemaCatalog(session: limited).undoFacts(of: TableRef(name: texts))
+            await manager.close(limited.id)
+            #expect(facts?.limits.mayOmitEffects == true)
+        } catch {
+            failure = error
+        }
+        try await behindTheGrid("DROP USER '\(reader)'@'%'")
+        if let failure { throw failure }
+    }
+
     /// A table `(id, …)` of its own, dropped however `body` ends.
     private func withTable(_ suffix: String, _ columns: String, _ body: (String) async throws -> Void) async throws {
         let table = texts + suffix
@@ -753,6 +1340,79 @@ struct GridSavePostgresTests {
     @Test(arguments: TestServer.postgresFamily)
     func aRowTheServerNumberedIsReadBack(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aRowTheServerNumberedIsReadBack() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aSaveIsUndone(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aSaveIsUndone() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func everyValueComesBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.everyValueComesBack([
+                ("numeric", "1.50", "2", "{c}::text"), ("real", "0.1", "5", "{c}::text"),
+                ("double precision", "'NaN'", "5", "{c}::text"), ("double precision", "'-Infinity'", "5", "{c}::text"),
+                ("json", #"'{"b": 1, "a":  2}'"#, "{}", "{c}::text"), ("text", "'e' || chr(769)", "x", "encode(convert_to({c}, 'UTF8'), 'hex')"),
+                ("timestamptz", "'2037-12-31 23:59:59.999999+00'", "2024-03-01", "{c}::text"),
+                ("timestamp", "'9999-12-31 23:59:59.999999'", "2024-03-01", "{c}::text"), ("date", "'infinity'", "2024-03-01", "{c}::text"),
+            ])
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func whatADeleteTookWithItIsNamed(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.whatADeleteTookWithItIsNamed(trigger: [
+                "CREATE FUNCTION {t}_f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN OLD; END'",
+                "CREATE TRIGGER {t}_gone AFTER DELETE ON {t} FOR EACH ROW EXECUTE FUNCTION {t}_f()",
+            ], cleanUp: ["DROP FUNCTION {t}_f() CASCADE"])
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aHiddenRowThatFollowsIsNotRisked(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.aHiddenRowThatFollowsIsNotRisked(hide: [
+                "CREATE ROLE {c}_role", "GRANT SELECT, INSERT, UPDATE, DELETE ON {t}, {c} TO {c}_role",
+                "ALTER TABLE {c} ENABLE ROW LEVEL SECURITY",
+            ], signIn: "SET ROLE {c}_role", cleanUp: ["DROP OWNED BY {c}_role", "DROP ROLE {c}_role"])
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aRowThatRefersMeanwhileStopsTheUndo(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowThatRefersMeanwhileStopsTheUndo() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func anEditPassesRowsThatReferToIt(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.anEditPassesRowsThatReferToIt(limit: "SET lock_timeout = '2s'") }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func whatRunsBesideADeleteIsNamed(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.whatRunsBesideADeleteIsNamed() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aTableThatMayNotBeReadIsNamed(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aTableThatMayNotBeReadIsNamed() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aRowOfAnInheritingTableStaysDeleted(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowOfAnInheritingTableStaysDeleted() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aForeignKeyToAPartitionCounts(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aForeignKeyToAPartitionCounts() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aReferencedRowIsFound(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aReferencedRowIsFound() }
     }
 
     @Test(arguments: TestServer.postgresFamily)
@@ -897,6 +1557,72 @@ struct GridSaveMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func aRowTheServerNumberedIsReadBack(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aRowTheServerNumberedIsReadBack() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aSaveIsUndone(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aSaveIsUndone() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func everyValueComesBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.everyValueComesBack([
+                ("FLOAT", "0.1", "5", "{c}"), ("DOUBLE", "0.30000000000000004", "5", "{c}"), ("DECIMAL(20,10)", "1.5", "2", "{c}"),
+                ("BIT(12)", "261", "1", "HEX({c})"), ("VARCHAR(20) CHARACTER SET utf8mb4", "CONVERT(X'65CC81' USING utf8mb4)", "x", "HEX({c})"),
+                ("DATETIME(6)", "'2024-03-10 23:30:00.123457'", "2024-03-01", "CAST({c} AS CHAR)"),
+                ("TIME(6)", "'-12:30:00.000001'", "11:00", "CAST({c} AS CHAR)"),
+            ])
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func whatADeleteTookWithItIsNamed(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.whatADeleteTookWithItIsNamed(trigger: ["CREATE TRIGGER {t}_gone AFTER DELETE ON {t} FOR EACH ROW SET @berry_gone = 1"])
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func anHourThatCameTwiceIsNotPutBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.anHourThatCameTwiceIsNotPutBack() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aTimeIsPutBackOnlyInItsTimeZone(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aTimeIsPutBackOnlyInItsTimeZone() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aTimeTheServerSetsIsNamed(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aTimeTheServerSetsIsNamed() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily, ["MyISAM", "MEMORY"])
+    func anEngineWithoutTransactionsIsNotUndone(server: TestServer, engine: String) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.anEngineWithoutTransactionsIsNotUndone(engine) }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func whatAnAccountMayNotSeeIsSaid(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.whatAnAccountMayNotSeeIsSaid(as: "berry_reader_\(UUID().uuidString.prefix(8).lowercased())")
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func anInvisibleColumnCounts(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aColumnThatIsNotShownCounts("INT INVISIBLE DEFAULT 0") }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aRowThatRefersMeanwhileStopsTheUndo(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowThatRefersMeanwhileStopsTheUndo() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aReferencedRowIsFound(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aReferencedRowIsFound() }
     }
 
     @Test(arguments: TestServer.mysqlFamily)
@@ -1057,6 +1783,67 @@ struct GridSaveSQLServerTests {
     }
 
     @Test(arguments: TestServer.sqlServerFamily)
+    func aSaveIsUndone(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aSaveIsUndone() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func everyValueComesBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.everyValueComesBack([
+                ("MONEY", "1.2345", "2", "CONVERT(DECIMAL(19, 4), {c})"), ("SMALLMONEY", "-1.2399", "3", "CONVERT(DECIMAL(19, 4), {c})"),
+                ("DECIMAL(38,20)", "-123456789012345678.12345678901234567890", "2", "CONVERT(VARCHAR(50), {c})"),
+                ("REAL", "0.1", "5", "{c}"), ("FLOAT", "0.1", "5", "{c}"), ("BIT", "1", "0", "{c}"),
+                ("DATETIME", "'2024-03-04T05:06:07.997'", "2024-03-01T00:00:00", "CONVERT(VARCHAR(40), {c}, 126)"),
+                ("DATETIMEOFFSET(7)", "'2024-03-04T00:06:07.1234567-05:30'", "2024-03-01", "CONVERT(VARCHAR(40), {c}, 126)"),
+                ("NVARCHAR(20)", "N'e' + NCHAR(769)", "x", "CONVERT(VARBINARY(40), {c})"),
+            ])
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func whatADeleteTookWithItIsNamed(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.whatADeleteTookWithItIsNamed(trigger: ["CREATE TRIGGER {t}_gone ON {t} AFTER DELETE AS SET NOCOUNT ON"])
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func whoMayNotSeeTheWholeCatalogUndoesNothing(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.whoMayNotSeeTheWholeCatalogUndoesNothing() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aRowWithAPeriodComesBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowWithAPeriodComesBack() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aMaskedValueIsNotPutBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aMaskedValueIsNotPutBack() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aHiddenRowThatFollowsIsNotRisked(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.aHiddenRowThatFollowsIsNotRisked(hide: [
+                "CREATE FUNCTION dbo.{c}_f(@n INT) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS seen WHERE @n < 0",
+                "CREATE SECURITY POLICY dbo.{c}_policy ADD FILTER PREDICATE dbo.{c}_f(n) ON dbo.{c} WITH (STATE = ON)",
+            ], signIn: nil, cleanUp: ["DROP SECURITY POLICY dbo.{c}_policy", "DROP FUNCTION dbo.{c}_f"])
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aRowThatRefersMeanwhileStopsTheUndo(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowThatRefersMeanwhileStopsTheUndo() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aReferencedRowIsFound(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aReferencedRowIsFound() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
     func nullAndDefaultAreStoredApart(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.nullAndDefaultAreStoredApart() }
     }
@@ -1178,7 +1965,7 @@ struct GridSaveSQLServerTests {
             .init("INT", "5", "6"), .init("BIGINT", "9007199254740993", "1"), .init("BIT", "1", "0"),
             .init("DECIMAL(10,2)", "1.5", "1.2"), .init("NUMERIC(38,20)", "-123456789012345678.12345678901234567890", "2"),
             .init("NUMERIC(10,4)", "0.0001", "2"),
-            .init("MONEY", "1.2345", "2", compared: false), .init("FLOAT", "0.1", "0.2", compared: false),
+            .init("MONEY", "1.2345", "2"), .init("SMALLMONEY", "-1.2399", "2"), .init("FLOAT", "0.1", "0.2", compared: false),
             .init("REAL", "0.1", "0.2", compared: false),
             .init("VARCHAR(20)", "'Abc'", "x"), .init("VARCHAR(20)", "'a  '", "x"), .init("VARCHAR(20)", "''", "x"),
             .init("VARCHAR(20)", "'é'", "x"), .init("NVARCHAR(20)", "N'Ấn'", "x"), .init("NVARCHAR(20)", "N''", "x"),
@@ -1192,10 +1979,9 @@ struct GridSaveSQLServerTests {
             .init("TEXT", "'long'", "x", compared: false),
             .init("DATETIME", "'2024-03-04T05:06:07.997'", "2024-03-01T00:00:00"),
             .init("SMALLDATETIME", "'2024-03-04T05:06:00'", "2024-03-01T00:00:00"),
-            .init("DATETIME2(7)", "'2024-03-04T05:06:07.1234567'", "2024-03-01", compared: false),
-            .init("DATE", "'2024-03-04'", "2024-03-05", compared: false),
-            .init("UNIQUEIDENTIFIER", "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12",
-                  compared: false),
+            .init("DATETIME2(7)", "'2024-03-04T05:06:07.1234567'", "2024-03-01"), .init("DATE", "'2024-03-04'", "2024-03-05"),
+            .init("TIME(3)", "'05:06:07.123'", "01:00"), .init("DATETIMEOFFSET(7)", "'2024-03-04T00:06:07.1234567-05:30'", "2024-03-01"),
+            .init("UNIQUEIDENTIFIER", "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12"),
             .init("XML", "'<a/>'", "<b/>", compared: false),
         ]
         try await GridOnServer.with(spelling, server) { try await $0.noTypeGivesAFalseConflict(columns) }

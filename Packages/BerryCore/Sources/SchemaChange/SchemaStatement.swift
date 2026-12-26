@@ -51,6 +51,9 @@ public enum SchemaStatement {
 
     public enum Action: Hashable, Sendable {
         case created, dropped
+        /// A table or view of the session alone, which is not recorded. A name
+        /// without a schema means it from then on.
+        case temporaryCreated
         /// The object has another name from then on, which names it wherever
         /// others refer to it.
         case renamed(to: Name)
@@ -63,6 +66,9 @@ public enum SchemaStatement {
         case index(Step, String?)
         case foreignKeyAdded(columns: [String])
         case foreignKeyDropped
+        /// The keys of the table and those that refer to it are checked from
+        /// then on, or no longer. It can be only one of them.
+        case foreignKeysChecked(Bool)
         /// No columns where the text names an index in their place.
         case primaryKeyAdded(columns: [String])
         case primaryKeyDropped
@@ -80,6 +86,9 @@ public enum SchemaStatement {
         /// False when the statement can succeed without doing it, as with
         /// IF EXISTS.
         public let isCertain: Bool
+        /// The text that says how the part of the table is made, for an
+        /// action that only has its name.
+        public var written: WrittenDefinition?
     }
 
     public static func changes(in text: String, driver: DriverID) -> [Change] {
@@ -90,7 +99,12 @@ public enum SchemaStatement {
         var isCertain = !lexed.hazards.contains(.executableComment)
         var changes: [Change] = []
         for statement in lexed.statements {
-            let bounds = [0] + statement.transactSQLBoundaries.sorted() + [statement.tokens.count]
+            // Elsewhere than on SQL Server only a semicolon ends an ALTER, and
+            // a second one in it is a clause: `ALTER TABLE t …, ALTER CHECK c …`.
+            let lead = statement.tokens.first { $0.kind == .word }?.text(in: sql).uppercased()
+            let isOneAlter = driver != .sqlserver && lead == "ALTER"
+            let starts = isOneAlter ? [] : statement.transactSQLBoundaries.sorted()
+            let bounds = [0] + starts + [statement.tokens.count]
             for (start, end) in zip(bounds, bounds.dropFirst()) where start < end {
                 var reader = Reader(tokens: Array(statement.tokens[start..<end]), text: sql, driver: driver)
                 switch reader.read() {
@@ -105,7 +119,7 @@ public enum SchemaStatement {
                 case .plain: break
                 }
                 changes += reader.changes.map {
-                    Change(target: $0.target, action: $0.action, isCertain: $0.isCertain && isCertain)
+                    Change(target: $0.target, action: $0.action, isCertain: $0.isCertain && isCertain, written: $0.written)
                 }
             }
         }
@@ -115,6 +129,39 @@ public enum SchemaStatement {
     private static func endsWithEnd(_ statements: [SQLStatementTokens], in sql: String) -> Bool {
         let words = (statements.last?.tokens ?? []).filter { $0.kind == .word }.suffix(2)
         return words.contains { $0.text(in: sql).uppercased() == "END" }
+    }
+
+    /// What a text that failed can have done all the same. Of several
+    /// statements those before the error stay, unless a transaction held them.
+    /// A single one is undone whole, except for those that work in steps.
+    public static func changes(leftByFailed sql: String, driver: DriverID) -> [Change] {
+        let found = changes(in: sql, driver: driver)
+        let statements = SQLLexer.lex(sql, driver: driver).statements
+        guard statements.count == 1, let only = statements.first else { return found }
+        if driver == .sqlserver, !only.transactSQLBoundaries.isEmpty { return found }
+        let words = only.tokens.filter { $0.kind == .word }.map { $0.text(in: sql).uppercased() }
+        let isConcurrent = driver == .postgres && words.contains("CONCURRENTLY")
+        switch words.first {
+        // An index that could not be built stays, marked as invalid, and so
+        // does the new one of a REINDEX under a name of its own
+        // (https://www.postgresql.org/docs/current/sql-reindex.html#SQL-REINDEX-CONCURRENTLY).
+        case "CREATE" where isConcurrent, "DROP" where isConcurrent: return found
+        case "REINDEX" where isConcurrent: return [Change(target: .anything, action: .unread, isCertain: false)]
+        // MySQL 5.7 and MariaDB drop those of a list that exist and fail for
+        // the others
+        // (https://dev.mysql.com/doc/refman/5.7/en/drop-table.html).
+        case "DROP" where driver == .mysql:
+            let isDatabase = words.count > 1 && ["DATABASE", "SCHEMA"].contains(words[1])
+            return found.count > 1 || isDatabase ? found : []
+        case "DROP" where driver == .sqlserver: return found.count > 1 ? found : []
+        // SELECT INTO creates the table first. Only the rows are undone when
+        // they cannot be written
+        // (https://learn.microsoft.com/en-us/sql/t-sql/queries/select-into-clause-transact-sql).
+        case "SELECT" where driver == .sqlserver, "WITH" where driver == .sqlserver: return found
+        // What a procedure or a block saved before the error is not told.
+        case "CALL", "DO", "EXEC", "EXECUTE", "BEGIN": return found.filter { $0.action == .unread }
+        default: return []
+        }
     }
 
     /// Whether the text starts like one that changes a table or a view. Only
@@ -225,7 +272,18 @@ private struct Reader {
     private func subreader(of tokens: [SQLToken]) -> Reader { Reader(tokens: tokens, text: text, driver: driver) }
 
     private mutating func add(_ target: Name, _ action: SchemaStatement.Action, isCertain: Bool = true) {
-        changes.append(Change(target: .object(target), action: action, isCertain: isCertain))
+        changes.append(Change(target: .object(target), action: action, isCertain: isCertain, written: definition(for: action)))
+    }
+
+    /// The words of the clause, or of the statement, for what they define.
+    private func definition(for action: SchemaStatement.Action) -> WrittenDefinition? {
+        switch action {
+        case .redefined, .index(.added, _), .constraint(.added, _), .constraint(.altered, _), .foreignKeyAdded, .primaryKeyAdded: break
+        default: return nil
+        }
+        // A new name leaves the rest as it was.
+        guard let first = tokens.first?.text(in: text).uppercased(), !["RENAME", "EXEC", "EXECUTE"].contains(first) else { return nil }
+        return WrittenDefinition(tokens, in: text, driver: driver)
     }
 
     private mutating func addUnread() {
@@ -250,7 +308,7 @@ private struct Reader {
         "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "SAVE", "RELEASE", "XA", "GRANT", "REVOKE", "DENY",
         "ANALYZE", "ANALYSE", "VACUUM", "OPTIMIZE", "CHECKSUM", "CHECKPOINT", "FLUSH", "LOCK", "UNLOCK", "KILL",
         "DECLARE", "OPEN", "FETCH", "MOVE", "CLOSE", "DEALLOCATE", "PREPARE", "DISCARD", "LISTEN", "NOTIFY", "UNLISTEN",
-        "COPY", "LOAD", "REPLACE", "HANDLER", "SIGNAL", "REFRESH", "REASSIGN", "SECURITY", "CLUSTER", "ATTACH", "DETACH",
+        "COPY", "LOAD", "REPLACE", "HANDLER", "SIGNAL", "REFRESH", "REASSIGN", "SECURITY", "ATTACH", "DETACH",
         "PRINT", "RAISERROR", "THROW", "WAITFOR", "RETURN", "GOTO", "BREAK", "CONTINUE", "GO", "DBCC", "BACKUP", "ENABLE", "DISABLE",
         "REINDEX", "COMMENT", "REVERT",
     ]
@@ -307,7 +365,25 @@ private struct Reader {
         case "BEGIN" where isTransactSQL:
             // A block, which can belong to an IF, unless it opens a transaction.
             return ["TRAN", "TRANSACTION", "DISTRIBUTED"].contains(keyword()) ? .plain : .conditional
+        // MariaDB runs such a block outside of a procedure
+        // (https://mariadb.com/kb/en/begin-end/).
+        case "BEGIN" where driver == .mysql && keyword() == "NOT":
+            addUnread()
+            return .conditional
         case "BEGIN": break
+        case "CLUSTER": cluster()
+        // Of an index only its presence is recorded, not of what else can
+        // have a comment.
+        case "COMMENT" where take("ON", "INDEX"):
+            guard let index = qualifiedName() else {
+                addUnread()
+                break
+            }
+            alteredIndex(index)
+        // It can move the indexes to another place.
+        case "REINDEX" where contains("TABLESPACE"): addUnread()
+        // It saves what another session can have prepared.
+        case "COMMIT" where driver == .postgres && keyword() == "PREPARED": addUnread()
         case let word where Self.harmless.contains(word): break
         default: addUnread()
         }
@@ -347,8 +423,12 @@ private struct Reader {
             addUnread()
             return .plain
         }
-        // A temporary object is not among those whose changes are recorded.
-        if !words.isDisjoint(with: ["TEMP", "TEMPORARY"]) { return .plain }
+        if !words.isDisjoint(with: ["TEMP", "TEMPORARY"]) {
+            guard kind == "TABLE" || kind == "VIEW" else { return .plain }
+            let isCertain = !takeCondition()
+            if let name = qualifiedName() { add(name, .temporaryCreated, isCertain: isCertain) }
+            return .plain
+        }
         switch kind {
         case "TABLE", "VIEW":
             let isCertain = !takeCondition()
@@ -387,7 +467,7 @@ private struct Reader {
         guard words.isDisjoint(with: ["TEMP", "TEMPORARY"]) else { return }
         _ = take("CONCURRENTLY")
         let isCertain = !takeCondition()
-        addDependents()
+        defer { addDependents() }
         guard ["TABLE", "VIEW", "INDEX", "SCHEMA", "DATABASE"].contains(kind) else { return }
         // Elsewhere than on MySQL a database is no schema, and it can have
         // been the recorded one.
@@ -447,17 +527,51 @@ private struct Reader {
         return .plain
     }
 
+    /// `CLUSTER [(option, …)] [VERBOSE] [table [USING index]]`, and in the
+    /// older form `CLUSTER index ON table`
+    /// (https://www.postgresql.org/docs/current/sql-cluster.html). Without an
+    /// index it follows the one that was chosen before.
+    private mutating func cluster() {
+        _ = listedColumns()
+        _ = take("VERBOSE")
+        guard let first = qualifiedName() else { return }
+        if take("USING") {
+            choosesIndex(of: first)
+        } else if take("ON") {
+            guard let table = qualifiedName() else { return addUnread() }
+            choosesIndex(of: table)
+        }
+    }
+
+    /// One index of the table gets a mark, and the one that had it before,
+    /// which the text does not name, loses it.
+    private mutating func choosesIndex(of table: Name) { add(table, .index(.altered, nil)) }
+
+    /// An index whose table is not named.
+    private mutating func alteredIndex(_ index: Name, isCertain: Bool = true) {
+        changes.append(Change(target: .unnamed(schema: index.schema), action: .index(.altered, index.name), isCertain: isCertain))
+    }
+
     private mutating func alterIndex() {
         let isCertain = !takeCondition()
+        let isEvery = isTransactSQL && keyword() == "ALL"
         guard let index = qualifiedName() else { return addUnread() }
         if take("RENAME", "TO"), let new = qualifiedName() {
             changes += [(SchemaStatement.Step.dropped, index.name), (.added, new.name)].map {
                 Change(target: .unnamed(schema: index.schema), action: .index($0.0, $0.1), isCertain: isCertain)
             }
-        } else if take("ON"), qualifiedName() != nil {
+        } else if take("ON"), let table = qualifiedName() {
+            switch keyword() {
+            case "REORGANIZE": break
+            // Without options it keeps those it has.
+            case "REBUILD" where !contains("WITH"): break
+            case "REBUILD", "SET": add(table, .index(.altered, isEvery ? nil : index.name), isCertain: isCertain)
             // A disabled index can disable the keys that rest on it.
-            if !["REBUILD", "REORGANIZE", "SET"].contains(keyword()) { addUnread() }
-        } else if !["SET", "RESET"].contains(keyword()) {
+            default: addUnread()
+            }
+        } else if ["SET", "RESET"].contains(keyword()) {
+            alteredIndex(index, isCertain: isCertain)
+        } else {
             addUnread()
         }
     }
@@ -489,7 +603,7 @@ private struct Reader {
             }
             reader.clause(of: table)
             changes += reader.changes.map {
-                Change(target: $0.target, action: $0.action, isCertain: $0.isCertain && isCertain)
+                Change(target: $0.target, action: $0.action, isCertain: $0.isCertain && isCertain, written: $0.written)
             }
         }
     }
@@ -514,10 +628,7 @@ private struct Reader {
         let called = procedure.name.lowercased()
         if Self.readingProcedures.contains(called) || called.hasPrefix("sp_help") { return }
         let arguments = parts()
-        let values = arguments.compactMap { argument -> String? in
-            guard argument.count == 1, argument[0].kind == .string else { return nil }
-            return SQLStatementClassifier.unquoted(argument[0].text(in: text))
-        }
+        let values = arguments.compactMap { literal($0) }
         guard called == "sp_rename", values.count == arguments.count, values.count == 2 || values.count == 3 else { return addUnread() }
         var path = Reader(tokens: SQLLexer.lex(values[0], driver: driver).statements.first?.tokens ?? [], text: values[0], driver: driver)
         guard let last = path.qualifiedName(), path.index == path.tokens.count else { return addUnread() }
@@ -541,6 +652,16 @@ private struct Reader {
         }
     }
 
+    /// The value of an argument that is nothing but a string. The N of
+    /// `N'…'` is a token of its own.
+    private func literal(_ argument: [SQLToken]) -> String? {
+        guard let last = argument.last, last.kind == .string else { return nil }
+        if argument.count > 1 {
+            guard argument.count == 2, argument[0].kind == .word, argument[0].text(in: text).uppercased() == "N" else { return nil }
+        }
+        return SQLStatementClassifier.unquoted(last.text(in: text))
+    }
+
     /// SELECT INTO creates a table on PostgreSQL and SQL Server only.
     private mutating func selectInto() {
         guard driver == .postgres || isTransactSQL,
@@ -549,18 +670,18 @@ private struct Reader {
         // INSERT INTO after a WITH.
         guard !tokens.contains(where: { $0.kind == .word && ["INSERT", "MERGE"].contains($0.text(in: text).uppercased()) }) else { return }
         index = into + 1
-        guard keyword() != "TEMP", keyword() != "TEMPORARY" else { return }
+        let isTemporary = driver == .postgres && (take("TEMP") || take("TEMPORARY"))
         _ = take("UNLOGGED")
         _ = take("TABLE")
         guard let name = qualifiedName() else { return addUnread() }
-        add(name, .created)
+        add(name, isTemporary ? .temporaryCreated : .created)
     }
 
     // MARK: Clauses of ALTER TABLE
 
     /// First words of clauses that leave every recorded definition alone.
     private static let harmlessClauses: Set<String> = [
-        "OWNER", "CLUSTER", "ENABLE", "DISABLE", "FORCE", "REPLICA", "RESET", "AUTO_INCREMENT", "ROW_FORMAT", "COMMENT", "ALGORITHM",
+        "OWNER", "ENABLE", "DISABLE", "FORCE", "RESET", "AUTO_INCREMENT", "ROW_FORMAT", "COMMENT", "ALGORITHM",
         "LOCK", "ORDER", "KEY_BLOCK_SIZE", "MAX_ROWS", "MIN_ROWS", "AVG_ROW_LENGTH", "CHECKSUM", "DELAY_KEY_WRITE", "PACK_KEYS",
         "STATS_AUTO_RECALC", "STATS_PERSISTENT", "STATS_SAMPLE_PAGES", "COMPRESSION", "ENCRYPTION", "TABLESPACE", "PARTITION",
         "REMOVE", "TRUNCATE", "REORGANIZE", "REBUILD", "OPTIMIZE", "ANALYZE", "REPAIR", "COALESCE", "EXCHANGE", "SWITCH",
@@ -587,8 +708,8 @@ private struct Reader {
                 addition(to: table, isColumn: isColumn, isCertain: isCertain)
             }
         case "DROP":
-            addDependents()
             removal(from: table)
+            addDependents()
         case "ALTER":
             if !take("COLUMN"), let kind = keyword(), ["INDEX", "CHECK", "CONSTRAINT"].contains(kind) {
                 index += 1
@@ -615,8 +736,14 @@ private struct Reader {
         case "SET" where take("SCHEMA"):
             guard let schema = identifier() else { return addUnread() }
             rename(table, to: Name(schema: schema, name: table.name))
+        case "CLUSTER", "REPLICA": choosesIndex(of: table)
+        case "SET" where take("WITHOUT", "CLUSTER"): choosesIndex(of: table)
         case "SET" where setsStorage: break
+        // On SQL Server the options go to the clustered index.
+        case "REBUILD" where isTransactSQL && contains("WITH"): add(table, .index(.altered, nil))
         case "NO" where keyword() == "FORCE": break
+        case "ENABLE" where driver == .postgres, "DISABLE" where driver == .postgres:
+            if let isChecked = checksForeignKeys(after: verb) { add(table, .foreignKeysChecked(isChecked)) }
         // Another engine can build other indexes.
         case "ENGINE" where contains("INNODB") && !contains("CHARSET", "CHARACTER", "COLLATE"): add(table, .index(.altered, nil))
         case "VALIDATE" where take("CONSTRAINT"), "CHECK" where take("CONSTRAINT"), "NOCHECK" where take("CONSTRAINT"):
@@ -625,6 +752,21 @@ private struct Reader {
         case let word where Self.harmlessClauses.contains(word) && !contains("CHARSET", "CHARACTER", "COLLATE", "ENGINE"): break
         default: addUnread()
         }
+    }
+
+    /// Whether foreign keys are checked after ENABLE or DISABLE TRIGGER, nil
+    /// when it is about the triggers of users. PostgreSQL checks keys with
+    /// triggers of its own, which ALL includes and which can be named, too
+    /// (https://www.postgresql.org/docs/current/sql-altertable.html). One that
+    /// is enabled for replicas does not fire in an ordinary session.
+    private mutating func checksForeignKeys(after verb: String) -> Bool? {
+        let isForReplicas = take("REPLICA")
+        _ = take("ALWAYS")
+        guard take("TRIGGER") else { return nil }
+        if keyword() != "ALL" {
+            guard let name = identifier(), name.hasPrefix("RI_ConstraintTrigger") else { return nil }
+        }
+        return verb == "ENABLE" && !isForReplicas
     }
 
     /// On SQL Server SET can also give the table a second one for its history.

@@ -38,6 +38,7 @@ public struct WorkspaceView: View {
     /// hides the button: call sites that construct `WorkspaceView()` without
     /// an updater, and the App Store build, show no update row.
     private let checkForUpdates: (() -> Void)?
+    private let crashReports: CrashReports
     enum SidebarTab: String, CaseIterable, Identifiable {
         case connections
         case objects
@@ -96,10 +97,6 @@ public struct WorkspaceView: View {
  /// Collapsed schema-tree groups — expanded by default.
     @State private var collapsedKinds: Set<SchemaObjectKind> = []
     @State private var collapsedGroupKeys: Set<String> = []
-    /// Object whose DDL is being shown.
-    @State private var ddlObject: SchemaObject?
-    /// Object whose quick-info stats are being shown.
-    @State private var statsObject: SchemaObject?
     /// The pane a tab is currently being dragged over, for its drop highlight.
     @State private var dropTargetGroup: String?
     /// ⌘S save-query prompt.
@@ -127,7 +124,8 @@ public struct WorkspaceView: View {
     /// Without the store and the account of whoever runs the app, for tests.
     init(
         viewModel: WorkspaceViewModel, license: LicenseManager, aiController: AIPanelController, checkForUpdates: (() -> Void)? = nil,
-        sidebarTab: SidebarTab = .connections, showsAIPanel: Bool = false, columnVisibility: NavigationSplitViewVisibility = .all
+        sidebarTab: SidebarTab = .connections, showsAIPanel: Bool = false, columnVisibility: NavigationSplitViewVisibility = .all,
+        crashReports: CrashReports = .shared
     ) {
         _sidebarTab = State(initialValue: sidebarTab)
         _showAIPanel = State(initialValue: showsAIPanel)
@@ -136,6 +134,7 @@ public struct WorkspaceView: View {
         _license = State(initialValue: license)
         _aiController = State(initialValue: aiController)
         self.checkForUpdates = checkForUpdates
+        self.crashReports = crashReports
     }
 
     public var body: some View {
@@ -193,6 +192,7 @@ public struct WorkspaceView: View {
  .background(BerryTheme.canvas) // main canvas
                 }
             }
+            .crashNotice(crashReports, in: { viewModel.window })
             .fitsColumnHeight()
             // Without it the sidebar can be dragged over the tabs. Two panes,
             // or one and the assistant, need this much.
@@ -260,12 +260,6 @@ public struct WorkspaceView: View {
                 onAskAI: { query in await aiController.routeCommandPaletteQuery(query) },
                 onOpenAIPanel: { showAIPanel = true }
             )
-        }
-        .sheet(item: $ddlObject) { object in
-            DDLSheet(session: viewModel.session, object: object, load: { await viewModel.ddl(of: object) })
-        }
-        .sheet(item: $statsObject) { object in
-            TableStatsSheet(session: viewModel.session, object: object, load: { await viewModel.tableStats(of: object) })
         }
         .sheet(isPresented: $showNewCollectionSheet) {
             NewCollectionSheet(
@@ -495,7 +489,7 @@ public struct WorkspaceView: View {
                 case nil: viewModel.newEditorTab(text: sql, title: title)
                 }
             }
-            aiController.useFix = { [weak viewModel] in viewModel?.use($0) }
+            aiController.useFix = { viewModel.use($0) }
             viewModel.assistant = aiController
             viewModel.showAssistant = { showAIPanel = true }
             viewModel.showDetachedTab = { openWindow(id: "detached-tab", value: $0) }
@@ -914,11 +908,13 @@ public struct WorkspaceView: View {
             toggleComment: { viewModel.toggleCommentFocusedEditor() },
             goToLine: { viewModel.goToLineInFocusedEditor() },
             save: {
-                if case .table(let state) = viewModel.activeTab {
+                switch viewModel.activeTab {
+                case .table(let state):
                     guard let session = viewModel.session else { return }
                     state.staging.endCellEditing(in: NSApp.keyWindow) { state.openReview(session: session) }
-                } else {
-                    beginSaveSQL()
+                case .object(let state): state.saveDefinition()
+                case .chart(let state): state.model.savePicture()
+                default: beginSaveSQL()
                 }
             },
             splitEditor: { viewModel.splitFocusedGroup() },
@@ -932,6 +928,7 @@ public struct WorkspaceView: View {
             importCSV: { viewModel.openTool(.importCSV) },
             importSQL: { showImportSQLSheet = true },
             showProcesses: { viewModel.openTool(.processes) },
+            showStatements: viewModel.statementListSupported ? { viewModel.openTool(.statements) } : nil,
             showUsers: { viewModel.openTool(.users) },
             refreshSchema: { viewModel.refreshSchema() },
             showAbout: { showAbout = true },
@@ -943,6 +940,9 @@ public struct WorkspaceView: View {
             openDiagram: (viewModel.diagramTarget.map(DiagramSubject.table) ?? viewModel.diagramSchema).map { subject in
                 { viewModel.openDiagram(subject) }
             },
+            showDDL: viewModel.showDDL,
+            quickInfo: viewModel.quickInfo,
+            visualizeResult: viewModel.visualizeResult,
             showTablesAsDiagram: viewModel.showTablesAsDiagram,
             printDiagram: viewModel.printDiagram,
             commandPalette: { showCommandPalette = true },
@@ -1832,11 +1832,7 @@ public struct WorkspaceView: View {
             }
             if object.kind == .table {
                 Button(L("Edit Table…")) {
-                    Task {
-                        if let design = await viewModel.tableDesign(of: object) {
-                            viewModel.openAlterTable(design)
-                        }
-                    }
+                    Task { await viewModel.editTable(object) }
                 }
                 .startsWrite()
             }
@@ -1865,9 +1861,9 @@ public struct WorkspaceView: View {
                 pasteboard.clearContents()
                 pasteboard.setString(object.qualifiedName, forType: .string)
             }
-            Button(L("Show DDL")) { ddlObject = object }
+            Button(L("Show DDL")) { viewModel.showObject(object, at: .definition) }
             if object.kind.isRelational {
-                Button(L("Quick Info…")) { statsObject = object }
+                Button(L("Quick Info")) { viewModel.showObject(object, at: .overview) }
                 if viewModel.canHaveHistory(object) {
                     Button(L("Show Changes in Time Machine")) { viewModel.openSchemaHistory(of: object) }
                 }
@@ -1992,6 +1988,9 @@ public struct WorkspaceView: View {
                 // and drop (delete index), same shape as Mongo below.
                 Button(L("New Elasticsearch Query")) {
                     viewModel.newElasticsearchQueryTab(index: ref.name, title: ref.name)
+                }
+                Button(L("New ES|QL Query")) {
+                    viewModel.newElasticsearchQueryTab(rawJSON: ESQL.query(reading: ref.name), title: ref.name)
                 }
                 Divider()
                 Button(L("Truncate Collection…"), role: .destructive) {
@@ -2180,22 +2179,10 @@ public struct WorkspaceView: View {
             }
         } else if viewModel.isConnecting {
             ProgressView(viewModel.connectingStatus)
-        } else if let keyValueSession = viewModel.keyValueSession {
-            // Redis has no tabs/collections — shown directly as the main
- // content, bypassing paneContainer entirely.
-            KeyValueBrowserView(
-                capabilities: keyValueSession.capabilities,
-                initialDatabase: keyValueSession.database,
-                onScan: { pattern, cursor in try await viewModel.scanKeys(pattern: pattern, cursor: cursor) },
-                onGet: { key in try await viewModel.getKeyValue(key) },
-                onTTL: { key in await viewModel.keyTTL(key) },
-                preview: { change in KeyValueCommandPreview.render(change) },
-                onWrite: { change in await viewModel.writeKeyValue(change) },
-                onSelectDatabase: { index in await viewModel.selectKeyValueDatabase(index) }
-            )
-            // The database picker is state of the view, and a new connection
-            // starts on the database of its profile.
-            .id(keyValueSession.id)
+        } else if let keyWorkspace = viewModel.keyWorkspace {
+            // Redis has no tabs/collections: shown directly as the main
+            // content, bypassing paneContainer entirely.
+            KeyValueWorkspaceView(workspace: keyWorkspace).id(ObjectIdentifier(keyWorkspace))
         } else if !viewModel.tabs.isEmpty {
             paneContainer
         } else if viewModel.session == nil && viewModel.dataSourceSession == nil {
@@ -2267,6 +2254,11 @@ public struct WorkspaceView: View {
                 headerButton(L("Processes"), "cpu",
                              enabled: true,
                              isActive: isToolActive(.processes)) { viewModel.openTool(.processes) }
+            }
+            if viewModel.statementListSupported {
+                headerButton(L("Costly Statements"), "stopwatch",
+                             enabled: viewModel.session != nil,
+                             isActive: isToolActive(.statements)) { viewModel.openTool(.statements) }
             }
             if viewModel.userManagementSupported || viewModel.userManagementInfoMessage != nil {
                 headerButton(L("Users"), "person.2",
@@ -2572,6 +2564,7 @@ public struct WorkspaceView: View {
                 state: state,
                 session: viewModel.session,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                references: { viewModel.referenceSource(of: $0, in: state.object) },
                 confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
                 onOpenDiagram: { viewModel.openDiagram(of: state.object) }
             )
@@ -2604,6 +2597,7 @@ public struct WorkspaceView: View {
                         sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note
                     )
                 },
+                onVisualize: { viewModel.openChart(of: $0, in: document) },
                 planLibrary: viewModel.planLibrary
             )
         case .tool(let kind):
@@ -2616,7 +2610,8 @@ public struct WorkspaceView: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
+                onWrite: { changes in await viewModel.applyCollectionWrites(changes) },
+                onFindSimilar: { viewModel.findSimilar(to: $0, by: $1, in: $2) }
             )
             .id(ObjectIdentifier(state))
         case .mongoShell(let state):
@@ -2634,7 +2629,8 @@ public struct WorkspaceView: View {
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },
-                onSave: { viewModel.saveActiveQdrantQuery() }
+                onSave: { viewModel.saveActiveQdrantQuery() },
+                onFindSimilar: { viewModel.findSimilar(to: $0, by: $1, in: $2) }
             )
         case .elasticsearchQuery(let state):
             ElasticsearchQueryTabView(
@@ -2650,6 +2646,10 @@ public struct WorkspaceView: View {
                 .id(ObjectIdentifier(state))
         case .diagram(let state):
             WorkspaceDiagramTab(viewModel: viewModel, state: state)
+        case .object(let state):
+            WorkspaceObjectTab(viewModel: viewModel, state: state).id(ObjectIdentifier(state))
+        case .chart(let state):
+            ChartTabView(state: state).id(ObjectIdentifier(state))
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source, title: state.title)
         case nil:
@@ -2724,6 +2724,12 @@ public struct WorkspaceView: View {
             if let model = viewModel.processes {
                 ProcessListView(model: model, onClose: close)
             }
+        case .statements:
+            if let model = viewModel.statements, let session = viewModel.session {
+                StatementListView(
+                    model: model, driver: session.config.driver, onOpen: { viewModel.openServerStatement($0) }, onClose: close
+                )
+            }
         case .users:
             if viewModel.session != nil, viewModel.userManagementSupported {
                 UserManagementView(
@@ -2779,6 +2785,7 @@ public struct WorkspaceView: View {
                 overview: { await viewModel.graphOverview(of: $0) },
                 simulateImpact: { await viewModel.simulateImpact(ofNode: $0) },
                 rules: { await viewModel.storedRules(ofNode: $0) },
+                readsRules: viewModel.session?.readsTableRules == true,
                 revealable: { viewModel.listedObjects(among: $0) },
                 onReveal: { viewModel.revealObject($0) },
                 onClose: close

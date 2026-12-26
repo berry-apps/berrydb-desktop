@@ -82,6 +82,15 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
 
         public let match: String
         let outcome: Outcome
+        var isForOneStatement = false
+
+        /// This answer for one statement. The next that matches gets the
+        /// reply behind it, so a test can script an answer that changes.
+        public var once: Reply {
+            var reply = self
+            reply.isForOneStatement = true
+            return reply
+        }
 
         /// Answers with `columns` and `rows`, then completes.
         public static func rows(_ match: String, columns: [String], rows: [[BerryValue]]) -> Reply {
@@ -157,6 +166,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         private var cancels = 0
         private var currentDatabase: String?
         private var closed = false
+        private var usedReplies: Set<Int> = []
 
         var isClosed: Bool { lock.withLock { closed } }
         func close() { lock.withLock { closed = true } }
@@ -205,6 +215,9 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
             }
         }
 
+        /// False when that reply was given before.
+        func use(replyAt index: Int) -> Bool { lock.withLock { usedReplies.insert(index).inserted } }
+
         func open(_ scope: CatalogReadScope) { lock.withLock { opened.append(scope) } }
         func end(_ scope: EndedScope) { lock.withLock { ended.append(scope) } }
     }
@@ -218,6 +231,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     private let readOnlySetup: (any Error)?
     private let hold: (@Sendable (String) async -> Void)?
     private nonisolated let tableDetail: TableDetail?
+    private nonisolated let holdTableDetail: (@Sendable () async -> Void)?
     private nonisolated let tableStats: TableStats?
     private nonisolated let foreignKeys: [ForeignKeyConstraint]?
     private nonisolated let state = State()
@@ -237,6 +251,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     ///     it is answered, so a test can keep a statement running.
     ///   - tableDetail: what the introspector answers for any table, without
     ///     a recorded call. Nil makes it fail.
+    ///   - holdTableDetail: awaited before that answer.
     ///   - tableStats: the statistics of any table. Each read is recorded.
     ///     Nil makes it fail.
     ///   - foreignKeys: the keys of the scripted database, of which the
@@ -246,6 +261,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         id: UUID = UUID(), matching: Matching = .exact, replies: [Reply] = [], log: Log = Log(),
         scopesReads: Bool = false, boundsStatements: Bool = false, readOnlySetup: (any Error)? = nil,
         hold: (@Sendable (String) async -> Void)? = nil, tableDetail: TableDetail? = nil,
+        holdTableDetail: (@Sendable () async -> Void)? = nil,
         tableStats: TableStats? = nil, foreignKeys: [ForeignKeyConstraint]? = nil
     ) {
         self.id = id
@@ -257,6 +273,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         self.readOnlySetup = readOnlySetup
         self.hold = hold
         self.tableDetail = tableDetail
+        self.holdTableDetail = holdTableDetail
         self.tableStats = tableStats
         self.foreignKeys = foreignKeys
     }
@@ -313,7 +330,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     public nonisolated func announceDatabase(_ name: String?) { state.database = name }
 
     public nonisolated var introspector: any Introspector {
-        ScriptedIntrospector(detail: tableDetail, stats: tableStats, foreignKeys: foreignKeys) { entryPoint in
+        ScriptedIntrospector(detail: tableDetail, holdDetail: holdTableDetail, stats: tableStats, foreignKeys: foreignKeys) { entryPoint in
             self.log.append(Call(
                 connection: self.id, entryPoint: entryPoint, sql: nil,
                 timeout: self.state.statementBound, parameterCount: 0, scope: CatalogReadScope.current
@@ -435,13 +452,15 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     }
 
     private nonisolated func reply(to sql: String) -> Reply? {
-        switch matching {
-        case .exact:
-            let statement = Self.normalized(sql)
-            return replies.first { Self.normalized($0.match) == statement }
-        case .contains:
-            return replies.first { sql.contains($0.match) }
+        let statement = Self.normalized(sql)
+        for (index, reply) in replies.enumerated() {
+            let isMatch = switch matching {
+            case .exact: Self.normalized(reply.match) == statement
+            case .contains: sql.contains(reply.match)
+            }
+            if isMatch, !reply.isForOneStatement || state.use(replyAt: index) { return reply }
         }
+        return nil
     }
 
     private static func normalized(_ sql: String) -> String {
@@ -484,6 +503,7 @@ extension RecordedConnection.Reply {
 /// crashing the shared test process.
 private struct ScriptedIntrospector: Introspector {
     let detail: TableDetail?
+    let holdDetail: (@Sendable () async -> Void)?
     let stats: TableStats?
     let foreignKeys: [ForeignKeyConstraint]?
     let recordRead: @Sendable (RecordedConnection.EntryPoint) -> Void
@@ -492,6 +512,7 @@ private struct ScriptedIntrospector: Introspector {
     func databases() async throws -> [DatabaseInfo] { throw refusal }
     func objects(in database: String?) async throws -> [SchemaObject] { throw refusal }
     func tableDetail(_ ref: TableRef) async throws -> TableDetail {
+        await holdDetail?()
         guard let detail else { throw refusal }
         return detail
     }

@@ -33,7 +33,7 @@ import pathlib
 import re
 import sys
 
-CONTROLS = r"Button|Menu|Toggle|Picker|Link|NavigationLink|ShareLink"
+CONTROLS = r"Button|KeyValueWriteButton|Menu|Toggle|Picker|Link|NavigationLink|ShareLink"
 TITLED = (
     r"Text|Button|Label|Toggle|Picker|Menu|Section|TextField|SecureField|LabeledContent|ProgressView|Stepper|GroupBox|Link"
     r"|DisclosureGroup|ContentUnavailableView|help|navigationTitle|accessibilityLabel|accessibilityHint|accessibilityValue|alert"

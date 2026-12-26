@@ -73,19 +73,26 @@ enum QdrantWire {
         return .object(fields)
     }
 
-    /// A vector, a list of vectors, or an object with the named vectors of a
-    /// point, of which a sparse one is an object with `indices` and `values`
-    /// (https://qdrant.tech/documentation/manage-data/vectors/). The indices
-    /// stay integers, which a `Float` does not hold exactly.
+    /// The one vector of a point, or an object with its named ones
+    /// (https://qdrant.tech/documentation/manage-data/vectors/). A name can be
+    /// any text, also `indices`.
     private static func vectors(fromJSON json: Any) -> BerryDocument {
-        if let named = json as? [String: Any] {
-            return .object(named.sorted { $0.key < $1.key }.map { name, value in
-                (name, name == "indices" ? BerryDocument(jsonObject: value) : vectors(fromJSON: value))
+        guard let named = json as? [String: Any] else { return vector(fromJSON: json) }
+        return .object(named.sorted { $0.key < $1.key }.map { name, value in (name, vector(fromJSON: value)) })
+    }
+
+    /// A list of numbers, a list of such lists, or for a sparse vector an
+    /// object with `indices` and `values`. The indices stay integers, which a
+    /// `Float` does not hold exactly.
+    private static func vector(fromJSON json: Any) -> BerryDocument {
+        if let sparse = json as? [String: Any] {
+            return .object(sparse.sorted { $0.key < $1.key }.map { part, value in
+                (part, part == "indices" ? BerryDocument(jsonObject: value) : vector(fromJSON: value))
             })
         }
         guard let items = json as? [Any] else { return BerryDocument(jsonObject: json) }
         let numbers = items.compactMap { ($0 as? NSNumber)?.floatValue }
-        return numbers.count == items.count ? .vector(numbers) : .array(items.map(vectors(fromJSON:)))
+        return numbers.count == items.count ? .vector(numbers) : .array(items.map(vector(fromJSON:)))
     }
 
     /// Any form of vector for a request; nil for what is none.

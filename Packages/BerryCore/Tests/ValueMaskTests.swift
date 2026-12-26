@@ -30,6 +30,10 @@ struct ValueMaskTests {
         // Without rows where some belong, any word can be a value.
         ("INSERT INTO people (\"Ann Lee\", Bob, 41)", .postgres, "NAME_1 NAME_2 NAME_3 (\"NAME_4\", NAME_5, VALUE_1)"),
         ("INSERT INTO people VALEUS (Ann, \"Ann\", Ann)", .sqlite, "INSERT INTO people NAME_1 (NAME_2, \"NAME_2\", NAME_2)"),
+        // Quotes of a text processor, one of them without its other half.
+        ("SELECT id FROM people WHERE name = ‘Max Long’ AND city = 'x'", .postgres, "SELECT id FROM people WHERE name = ‘NAME_1 NAME_2’ AND city = 'VALUE_1'"),
+        ("SELECT id FROM people WHERE name = “Order 5” AND id = 5", .mysql, "SELECT id FROM people WHERE name = “NAME_1 VALUE_1” AND id = VALUE_1"),
+        ("SELECT id FROM people WHERE name = «Max Long» AND city = ‘email", .sqlite, "SELECT id FROM people WHERE name = «NAME_1 NAME_2» AND city = ‘NAME_3"),
         // Another spelling can be another value.
         ("SELECT ann, \"Ann\", \"ann\", \"ANN\", ann FROM users", .sqlite,
          "SELECT NAME_1, \"NAME_2\", \"NAME_1\", \"NAME_3\", NAME_1 FROM users"),
@@ -58,12 +62,40 @@ struct ValueMaskTests {
         ("INSERT INTO people ('id', name) VALUES (1, Max)", .mysql, "INSERT INTO people ('VALUE_1', name) VALUES (VALUE_2, NAME_1)"),
         ("SELECT INSERT(name, 1, 2, 'x') FROM people", .mysql, "SELECT INSERT(name, VALUE_1, VALUE_2, 'VALUE_3') FROM people"),
         ("INSERT INTO people DEFAULT VALUES (Max)", .postgres, "INSERT INTO people DEFAULT VALUES (NAME_1)"),
+        ("MERGE people USING users ON id = id WHEN NOT MATCHED INSERT (id) (Max)", .sqlserver,
+         "MERGE people USING users ON id = id WHEN NOT MATCHED NAME_1 (NAME_2) (NAME_3)"),
+        ("INSERT INTO people.copy (Max, Long)", .sqlserver, "NAME_1 NAME_2 NAME_3.NAME_4 (NAME_5, NAME_6)"),
+        ("INSERT INTO people VALUE {'id': 5, 'name': Max, 'city': copy}", .dynamodb,
+         "INSERT INTO people VALUE {'VALUE_1': VALUE_2, 'VALUE_3': NAME_1, 'VALUE_4': NAME_2}"),
+        // Rows in the place of a table.
+        ("SELECT * FROM ((5, Max), (Long, 6)) AS v (id, name) WHERE id = 5", .postgres,
+         "SELECT * FROM ((VALUE_1, NAME_1), (NAME_2, VALUE_2)) AS NAME_3 (id, name) WHERE id = VALUE_1"),
+        ("SELECT * FROM people JOIN ((Max, 5)) v ON id = 5", .mysql, "SELECT * FROM people JOIN ((NAME_1, VALUE_1)) NAME_2 ON id = VALUE_1"),
+        ("MERGE people USING (5, Max) AS s ON id = 5", .sqlserver, "MERGE people USING (VALUE_1, NAME_1) AS NAME_2 ON id = VALUE_1"),
+        ("SELECT id FROM ((people JOIN users USING (id, name)) JOIN city ON id = id)", .postgres, nil),
         ("SELECT * FROM (VALUES Max, Long) x", .postgres, "SELECT * FROM (VALUES NAME_1, NAME_2) NAME_3"),
         ("CREATE TABLE city PARTITION OF people FOR VALUES IN (Max)", .postgres, "CREATE TABLE city PARTITION OF people FOR VALUES NAME_1 (NAME_2)"),
         // A `;` that came too early, and the data of a dump.
         ("INSERT INTO people VALUES (1); (2, Max)", .postgres, "INSERT INTO people VALUES (VALUE_1); (VALUE_2, NAME_1)"),
+        // Only a clause ends the rows, also one that is misspelt.
+        ("INSERT INTO people VALUES (1) on Max, (Long)", .postgres, "INSERT INTO people VALUES (VALUE_1) NAME_1 NAME_2, (NAME_3)"),
+        ("INSERT INTO people VALUES (1) from Max, (Long)", .sqlite, "INSERT INTO people VALUES (VALUE_1) NAME_1 NAME_2, (NAME_3)"),
+        ("INSERT INTO people (id) VALUES (1) ON DUPLCIATE KEY UPDATE id = 2", .mysql,
+         "INSERT INTO people (id) VALUES (VALUE_1) ON NAME_1 KEY UPDATE id = VALUE_2"),
+        ("INSERT INTO people (id) VALUES (1) ON CONFILCT (id) DO NOTHING", .postgres,
+         "INSERT INTO people (id) VALUES (VALUE_1) ON NAME_1 (id) DO NOTHING"),
+        ("INSERT INTO people (id) SELECT value(id) FROM users", .sqlserver, "INSERT INTO people (id) SELECT value(NAME_1) FROM users"),
+        ("INSERT INTO people (1, 'x'); 2, Max)", .mysql, "NAME_1 NAME_2 NAME_3 (VALUE_1, 'VALUE_2'); VALUE_3, NAME_4)"),
+        ("INSERT INTO people (1, 'x'); Max, 2)", .sqlite, "NAME_1 NAME_2 NAME_3 (VALUE_1, 'VALUE_2'); NAME_4, VALUE_3)"),
+        ("INSERT INTO people VALUES; Max, 5", .postgres, "INSERT INTO people VALUES; NAME_1, VALUE_1"),
+        ("INSERT INTO people VALUES; ROW(5, Max)", .mysql, "INSERT INTO people VALUES; NAME_1(VALUE_1, NAME_2)"),
+        ("INSERT INTO people VALUES (1, 'x'); 2, Long", .sqlserver, "INSERT INTO people VALUES (VALUE_1, 'VALUE_2'); VALUE_3, NAME_1"),
+        ("INSERT INTO people VALUES (1); SELECT id FROM people", .postgres, "INSERT INTO people VALUES (VALUE_1); SELECT id FROM people"),
+        ("5\tMax\temail", .postgres, "VALUE_1\tNAME_1\tNAME_2"),
         ("(SELECT id FROM people) UNION (SELECT id FROM users)", .postgres, nil), ("COPY people FROM stdin", .postgres, nil),
         ("COPY people FROM stdin;\n1\tMax", .postgres, "COPY people FROM stdin;\nVALUE_1\tNAME_1"),
+        ("COPY people FROM stdin\nLong\tMax", .postgres, "COPY people FROM stdin\nNAME_1\tNAME_2"),
+        ("COPY people FROM STDIN WITH (FORMAT csv, HEADER)\n1,Max", .postgres, "COPY people FROM STDIN WITH (FORMAT csv, HEADER)\nVALUE_1,NAME_1"),
         ("SELECT x.id FROM (VALUES (1, Max)) x WHERE id > 1", .postgres, "SELECT NAME_1.id FROM (VALUES (VALUE_1, NAME_2)) NAME_1 WHERE id > VALUE_1"),
         ("SELECT u.id FROM users u ORDER BY Ann", .postgres, "SELECT NAME_1.id FROM users NAME_1 ORDER BY NAME_2"),
         ("SELECT id, ann.lee@corp.net FROM users", .postgres, "SELECT id, NAME_1.NAME_2@NAME_3.NAME_4 FROM users"),
@@ -73,6 +105,14 @@ struct ValueMaskTests {
         ("SELECT * FROM users WHERE id IN (1, 2, 3, 4, 5, 6, 7, 8, -9)", .sqlite, "SELECT * FROM users WHERE id IN (VALUE_1)"),
         // Comments go, and one line of MySQL's ends where the server ends it.
         ("SELECT id -- for Ann\nFROM users /* Ann /* Lee */ */", .postgres, "SELECT id\nFROM users"),
+        // Those of another language are none here, but their words go too.
+        ("SELECT id --first order\nFROM users", .mysql, "SELECT id --NAME_1 NAME_2\nFROM users"),
+        ("SELECT id # first order\nFROM users", .postgres, "SELECT id # NAME_1 NAME_2\nFROM users"),
+        ("SELECT id #first order\nFROM users", .sqlite, "SELECT id #NAME_1 NAME_2\nFROM users"),
+        ("SELECT id // first order\nFROM users", .sqlserver, "SELECT id // NAME_1 NAME_2\nFROM users"),
+        ("SELECT 5--3, id FROM users", .mysql, "SELECT VALUE_1--VALUE_2, id FROM users"),
+        ("SELECT city #>> 'x', id FROM users", .postgres, "SELECT city #>> 'VALUE_1', id FROM users"),
+        ("SELECT id FROM #name", .sqlserver, nil),
         ("SELECT id # Ann\rLee\nFROM users", .mysql, "SELECT id\nFROM users"),
         ("SELECT id FROM users -- Ann\rWHERE name = 'Ann'", .sqlite, "SELECT id FROM users"),
         ("SELECT id FROM users -- Ann\rWHERE name = 'Ann'", .postgres, "SELECT id FROM users WHERE name = 'VALUE_1'"),
@@ -126,6 +166,36 @@ struct ValueMaskTests {
         #expect(mask.restore(statement) == nil)
     }
 
+    /// Two apostrophes in one value close every quote. The words between them
+    /// are known ones, so nothing but the place tells that they are values.
+    @Test(arguments: [
+        ("UPDATE people SET name = 'Ann's order from Max's list' WHERE id = 5", .postgres), ("SELECT id FROM people WHERE name = 'It's Max's first order'", .mysql),
+        ("SELECT id FROM people WHERE name = 'Ann's order from Max's list'", .sqlserver), ("SELECT id FROM people WHERE name = \"the \"Max Long\" order\"", .mysql),
+        ("SELECT id FROM people WHERE name = \"the \"Max Long\" order\"", .sqlite), ("SELECT id FROM people WHERE name = Max Long' AND city = Active'", .postgres),
+        ("db.people.find({ name: 'it's max size and Ann's' })", nil), ("{\"query\": {\"match\": {\"name\": \"the \"max size\" filter\"}}}", nil),
+    ] as [(String, DriverID?)])
+    func aQuoteThatClosesTooEarlyIsNotSent(statement: String, driver: DriverID?) {
+        var mask = makeMask(driver.map { .sql($0) } ?? .script)
+        #expect(mask.mask(statement: statement) == nil)
+    }
+
+    /// The sign itself is a word of no language, so it is replaced as well.
+    @Test func anAccentInThePlaceOfAQuoteIsOne() {
+        var mask = makeMask(.sql(.sqlserver))
+        #expect(mask.mask(statement: "SELECT id FROM people WHERE name = ´Max Long´") == "SELECT id FROM people WHERE name = NAME_1NAME_2 NAME_3NAME_1")
+    }
+
+    /// What can touch a quote in a text that is right.
+    @Test(arguments: [
+        ("SELECT N'x', X'4D', _utf8mb4'x', DATE'2024-01-02'", .mysql), ("SELECT E'x'::text, U&'x', INTERVAL'1 day'", .postgres),
+        ("SELECT id FROM people WHERE name = 'x'\u{A0}AND id = 5", .sqlite),
+        ("SELECT $$x$$LANGUAGE", .postgres), ("SELECT 'it''s'||'x'", .sqlite), ("db.people.find({name:\"x\",\"id\":5})", nil),
+    ] as [(String, DriverID?)])
+    func aPrefixOfATextIsNoReasonToRefuseIt(statement: String, driver: DriverID?) {
+        var mask = makeMask(driver.map { .sql($0) } ?? .script)
+        #expect(mask.mask(statement: statement) != nil)
+    }
+
     @Test(arguments: [
         (#"db.users.find({ email: "ann@mail.com", age: { $gt: 41 } }).limit(5) // Ann"#,
          #"db.users.find({ email: "VALUE_1", age: { $gt: VALUE_2 } }).limit(VALUE_3)"#),
@@ -134,8 +204,10 @@ struct ValueMaskTests {
         // A word of the language is one in its exact spelling, and in quotes only as a key.
         (#"db.users.find({ "$set": "$set", "max": "max", "Max": Max, city: max, a: ["size", "size"] })"#,
          #"db.users.find({ "$set": "VALUE_1", "max": "VALUE_2", "VALUE_3": NAME_1, city: max, NAME_2: ["VALUE_4", "VALUE_4"] })"#),
+        ("db.users.find({ city: “max size”, id: 5 })", "db.users.find({ city: “NAME_1 NAME_2”, id: VALUE_1 })"),
         ("db.usres.fnid({ emial: Price, city: citty })", "db.NAME_1.NAME_2({ NAME_3: NAME_4, city: NAME_5 })"),
-        (#"{"path": /home/guy}"#, #"{"path": /VALUE_1/NAME_1}"#),
+        (#"{"path": /home/guy}"#, #"{"path": /VALUE_1/NAME_1}"#), (#"{"path": /home/gus}"#, #"{"path": /VALUE_1/NAME_1}"#),
+        ("db.users.find({ name: /Ann/im })", "db.users.find({ name: /VALUE_1/im })"),
         (#"{"op": "search", "collection": "users", "vector": [0.1, -0.2, 3, 4, 5, 6, 7, 8, -9e-3], "filter": {"Ann": "Huế"}}"#,
          #"{"op": "VALUE_1", "collection": "VALUE_2", "vector": [VALUE_3], "filter": {"VALUE_4": "VALUE_5"}}"#),
         (#"{"index":"people","query":{"term":{"ann@mail.com":"it\"s"}}}"#, #"{"index":"VALUE_1","query":{"term":{"VALUE_2":"VALUE_3"}}}"#),
@@ -411,7 +483,7 @@ struct ValueMaskTests {
             "INSERT INTO people (id, name) VALUES (5, ?)", "INSERT INTO people VALEUS (?, 5)", "SELCT id FORM people WEHRE name = ? LIMIT 5",
             "UPDATE people SET name = ? WHERE id IN (?, ?)", "INSERT INTO people VALUES (§, 5)", "SELECT 'a' ? FROM people",
         ]
-        checkWords(statements, ["'§'", "'x § y'", "'§''s'", "N'§'"] + (driver == .mysql ? ["\"§\""] : []), .sql(driver))
+        checkWords(statements, ["'§'", "'x § y'", "'§''s'", "N'§'", "‘§’", "“§”"] + (driver == .mysql ? ["\"§\""] : []), .sql(driver))
     }
 
     @Test func aValueThatIsAWordIsMaskedInAScriptToo() {
@@ -419,7 +491,7 @@ struct ValueMaskTests {
             "db.people.insertOne({ id: 5, name: ? })", "db.people.fnd({ name: ? }, 5", "{\"index\": \"people\", \"query\": {\"term\": {\"name\": ?}}}",
             "{\"filter\": [{\"name\": [?, ?, {\"id\": ?}]}]}",
         ]
-        checkWords(statements, ["\"§\"", "\"$§\"", "'§'", "`§ x`", "/§/i"], .script)
+        checkWords(statements, ["\"§\"", "\"$§\"", "'§'", "`§ x`", "/§/i", "‘§’", "“§”"], .script)
     }
 
     // MARK: Any value
@@ -523,6 +595,7 @@ struct ValueMaskTests {
         "INSERT INTO people VALUES (5; ?)", "INSERT INTO people (id) VAL (5, ?) ON CONFLICT (id) DO UPDATE SET id = 5",
         "WITH x AS (INSERT INTO people (5, ?) RETURNING id) SELECT id FROM x", "INSERT INTO people DEFAULT VALUES (5, ?)", "INSERT people (id) (5, ?)",
         "MERGE people USING users ON 1 = 1 WHEN NOT MATCHED THEN INSERT (id) (5, ?)", "SELECT * FROM (VALUES 5, ?) x", rowAlone,
+        "INSERT INTO people (5, 'x'); 6, ?)", "INSERT INTO people VALUES; ROW(5, ?)",
     ]
     private static let rowAlone = "(5, ?)"
 

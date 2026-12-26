@@ -81,6 +81,36 @@ struct SchemaHistoryModelTests {
         #expect(cursors.value == [nil, "page-2"])
     }
 
+    /// Comparing each row with each statement takes a while in a large change,
+    /// so the view gets the answers ready made.
+    @Test func theOriginsOfAChangeAreWorkedOutOnce() async throws {
+        let asked = Shared<[Int64?]>([])
+        let known = SchemaChangeOrigins(
+            after: nil, until: Date(timeIntervalSince1970: 2_000), isComplete: true, statements: [],
+            place: .init(driver: .postgres, database: "shop", namesakes: nil)
+        )
+        let model = SchemaHistoryModel(marks: { _ in [mark(2), mark(1)] }, entries: { _, _, cursor in
+            cursor == nil ? (added("a", "b"), "page-2") : (added("c"), nil)
+        }, origins: { mark, _ in
+            asked.value.append(mark.id)
+            return .known(known)
+        })
+
+        await model.loadMarks()
+        await model.detailLoad?.value
+        #expect(asked.value == [2])
+        let detail = try #require(model.detail)
+        #expect(detail.parts.count == 3)
+        for group in detail.groups.groups {
+            #expect(detail.parts[group.id] == known.parts(of: group), "\(group.id.name)")
+        }
+
+        // The marks can be read again without a change of this one.
+        await model.loadMarks()
+        await model.detailLoad?.value
+        #expect(asked.value == [2])
+    }
+
     /// The oldest record that only added is what the first check found. Its
     /// tables are not listed as added, and nothing of it is read.
     @Test func theFirstRecordedCheckIsNotReadAsAChange() async {

@@ -132,6 +132,8 @@ extension WorkspaceViewModel {
     func unsavedWork(in tabs: [WorkspaceTab]? = nil, before step: UnsavedWork.Step) -> UnsavedWork {
         let affected = (tabs ?? tabsEnding(with: step)).map { (tab: $0, items: unsavedItems(of: $0, before: step)) }
         var work = UnsavedWork(step: step, items: affected.flatMap(\.items))
+        // The key browser stands in place of the tabs.
+        if tabs == nil, let keyBrowser = keyWorkspace?.browser { work.items += keyBrowser.unsavedKeys.map(UnsavedWork.Item.text(of:)) }
         if endsTransaction(step) {
             if transaction.isActive { work.items.append(.openTransaction) }
             // It runs on the connection, whichever tab it was started from.
@@ -197,7 +199,7 @@ extension WorkspaceViewModel {
             if case .replacingResults = step { return [] }
             let item: [UnsavedWork.Item] = state.editor?.isDirty == true ? [.document(in: tab.title)] : []
             return item + (state.hasUnsentText ? [.text(of: tab.title)] : [])
-        case .tool, .mermaidDiagram, .diagram:
+        case .tool, .mermaidDiagram, .diagram, .object, .chart:
             return []
         }
     }

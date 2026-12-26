@@ -44,7 +44,7 @@ struct BackupListTests {
             #expect(files["new.sql.gz"]?.size ?? 0 > 0)
             let old = try #require(files["old.sql"]).details
             #expect(old == BackupDetails())
-            #expect(old.stateText == L("unknown") && old.contentsText == nil)
+            #expect(old.stateText == L("Unknown") && old.contentsText == nil)
             // A folder that a person chose can hold any script.
             #expect(Set(BackupsFolder.list(in: folder, onlyRecognized: true).map(\.name)) == ["new.sql.gz", "old.sql"])
         }
@@ -68,6 +68,11 @@ struct BackupListTests {
             #expect(locations.all.map(\.isChosen) == [false, true])
             try locations.choose(folder)
             #expect(locations.all.map(\.isChosen) == [true, false])
+            // One that may not be read would look like one without backups.
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder.path)
+            #expect(locations.all.map(\.isChosen) == [false] && locations.unreachable.count == 1)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            #expect(locations.unreachable.isEmpty)
         }
         // A folder that is gone.
         #expect(locations.all.map(\.isChosen) == [false])

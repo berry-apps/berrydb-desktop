@@ -145,6 +145,23 @@ struct SQLServerConformanceTests {
         await connection.close()
     }
 
+    /// The types with 100 ns, to the ends of their ranges. The offset puts
+    /// the last ones on another day than UTC.
+    @Test func timesAreReadWithEveryDigit() async throws {
+        let connection = try await harness.makeConnection()
+        let values: [(type: String, text: String)] = [
+            ("DATE", "0001-01-01"), ("DATE", "1582-10-10"), ("DATE", "9999-12-31"), ("TIME(0)", "00:00:00"), ("TIME(3)", "09:05:07.12"),
+            ("TIME(7)", "23:59:59.9999999"), ("DATETIME2(0)", "0001-01-01T00:00:00"), ("DATETIME2(7)", "9999-12-31T23:59:59.9999999"),
+            ("DATETIME2(7)", "2024-02-29T10:00:00.0000001"), ("DATETIMEOFFSET(7)", "2024-03-01T00:30:00.5+07:00"),
+            ("DATETIMEOFFSET(0)", "2023-12-31T23:30:00-03:30"), ("DATETIMEOFFSET(3)", "1899-12-31T00:00:00+00:00"),
+            ("UNIQUEIDENTIFIER", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+        ]
+        let read = try await run(connection.execute("SELECT " + values.map { "CAST('\($0.text)' AS \($0.type))" }.joined(separator: ", ")))
+        let row = try #require(read.rows.first)
+        for (index, value) in values.enumerated() { #expect(row[index].displayString == value.text, "\(value.type)") }
+        await connection.close()
+    }
+
     @Test func typeRoundTrip() async throws {
         try await harness.checkRoundTrip(
             setup: [

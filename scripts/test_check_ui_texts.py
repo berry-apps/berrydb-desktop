@@ -31,6 +31,7 @@ class CheckUITextsTests(unittest.TestCase):
         for code in (
             'Button { run() } label: { Image(systemName: "trash") }',
             'Button(action: run) { Image(systemName: "trash") }.help(title).buttonStyle(.plain)',
+            'KeyValueWriteButton(role: .destructive) { await run() } label: { Image(systemName: "trash") }.help(title)',
             'Button(role: .destructive) {\n    run()\n} label: {\n    Image(systemName: isOn ? "a" : "b")\n}\n.font(.body)',
             'Menu { Button { run() } label: { Text(title) } } label: { Image(systemName: "chevron.down") }',
             'Button { run() } label: { Image(systemName: "trash").accessibilityHidden(true) }',

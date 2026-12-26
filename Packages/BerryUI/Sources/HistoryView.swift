@@ -120,6 +120,8 @@ struct HistoryView: View {
         return isOpen ? StatusMark.uncertain.color : StatusMark.failed.color
     }
 
+    nonisolated static func rows(_ count: Int) -> String { count == 1 ? L("1 row") : L("\(count) rows") }
+
     private func row(_ entry: QueryHistoryEntry) -> some View {
         HStack(alignment: .top, spacing: 10) {
             StatusSymbol(mark: StatusMark(ExecutedStatement.Status(rawValue: entry.status)))
@@ -138,7 +140,7 @@ struct HistoryView: View {
                     }
                     Text(verbatim: "\(entry.durationMS) ms")
                     if let rowCount = entry.rowCount {
-                        Text(L("\(rowCount) rows"))
+                        Text(Self.rows(rowCount))
                     }
                     if let error = entry.errorMessage {
                         Text(error).foregroundStyle(Self.color(ofErrorOf: entry)).lineLimit(1).help(error)
@@ -150,6 +152,9 @@ struct HistoryView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
+            // Without this the line under a row starts at the text of the
+            // label in it, the database.
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer()
             if let onShowChange, mayHaveChangedSchema(entry) {
                 Button {

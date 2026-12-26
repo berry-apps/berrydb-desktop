@@ -40,7 +40,7 @@ public struct StatementMeasurement: Sendable {
 
     public static let defaultLimit: Duration = .seconds(60)
     /// How long opening the connection and setting it up may take.
-    private static let patience: Duration = .seconds(15)
+    package static let patience: Duration = .seconds(15)
 
     /// Whether the engine measures statements at all. SQLite and libSQL
     /// estimate only.
@@ -425,10 +425,12 @@ extension StatementMeasurement {
     /// as long as the statement did and is waited for until `stop` leaves.
     /// `undoing` is called when that begins. Throws `MeasurementEnded`, or the
     /// error of the server when the statement itself failed and nothing of it
-    /// is left. A test passes `driverType` for a scripted driver.
+    /// is left. A test passes `driverType` for a scripted driver, and a longer
+    /// `patience` because a busy machine can keep it waiting.
     package func run(
         on session: Session, limit: Duration = StatementMeasurement.defaultLimit, authorization: WriteAuthorization,
         stop: MeasurementStop = MeasurementStop(), undoing: @escaping @Sendable () -> Void = {},
+        patience: Duration = StatementMeasurement.patience,
         driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)? = DriverRegistry.driverType
     ) async throws -> MeasuredStatement {
         defer { authorization.finish() }
@@ -441,7 +443,7 @@ extension StatementMeasurement {
         Task {
             let connection: any DriverConnection
             do {
-                connection = try await open(for: session, stop: stop, driverType: driverType)
+                connection = try await open(for: session, stop: stop, patience: patience, driverType: driverType)
             } catch {
                 first.give(.failure(error))
                 return
@@ -532,21 +534,39 @@ extension StatementMeasurement {
             do { kept = try await Self.keptChanges(on: connection) } catch { isKnown = false }
         }
         do {
-            if await !transactions.hasEnded(asking: { connection.execute($0) }) {
+            if await !Self.hasEnded(transactions, on: connection) {
                 // Fails in a transaction that a trigger began after it had
                 // ended the first one. The server reports no error for such a
                 // trigger (observed on SQL Server 2022).
                 if isMarked, let toSavepoint = transactions.rollbackToSavepoint(Self.savepoint) {
                     isWhole = (try? await Self.send(toSavepoint, on: connection)) != nil
                 }
-                try await Self.send(transactions.rollback ?? "ROLLBACK", on: connection)
+                // With XACT_ABORT on, which a server can set for every
+                // session, that failure ends the transaction, and ROLLBACK
+                // would be refused
+                // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql).
+                var isOver = false
+                if isMarked, !isWhole { isOver = await Self.hasEnded(transactions, on: connection) }
+                if !isOver { try await Self.send(transactions.rollback ?? "ROLLBACK", on: connection) }
             }
             if isMarked { return await outcome(isWhole: isWhole, on: connection) }
             if mayWarn, kept == nil { kept = try await Self.keptChanges(on: connection) }
             return kept.map(Unconfirmed.partly) ?? (isKnown ? nil : .refused(""))
         } catch {
-            return error.isLostConnection ? .connectionLost : .refused(QueryFailure(error).message)
+            // What stays for certain is worth more than how the ROLLBACK ended.
+            if let kept { return .partly(kept) }
+            if error.isLostConnection { return .connectionLost }
+            // Refused because nothing is open any longer. While something is,
+            // the mark is there and says nothing.
+            if isMarked, await Self.hasEnded(transactions, on: connection) {
+                return await outcome(isWhole: isWhole, on: connection)
+            }
+            return .refused(QueryFailure(error).message)
         }
+    }
+
+    private static func hasEnded(_ transactions: TransactionDialect, on connection: any DriverConnection) async -> Bool {
+        await transactions.hasEnded(asking: { connection.execute($0) })
     }
 
     /// Without the savepoint the transaction ended before. After that a
@@ -602,7 +622,8 @@ extension StatementMeasurement {
     /// A new connection in the database the session is in, set up and with the
     /// transaction begun. Closed again when `stop` was asked for meanwhile.
     private func open(
-        for session: Session, stop: MeasurementStop, driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
+        for session: Session, stop: MeasurementStop, patience: Duration,
+        driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     ) async throws -> any DriverConnection {
         var steps = setup + [begin(for: session)]
         if marksTransaction(of: session) {
@@ -631,7 +652,7 @@ extension StatementMeasurement {
             }
             return connection
         }
-        guard let opened = await boundedAnswer(within: Self.patience, of: { await opening.result }) else {
+        guard let opened = await boundedAnswer(within: patience, of: { await opening.result }) else {
             Task { if case .success(let connection) = await opening.result { await connection.close() } }
             throw MeasurementEnded.noConnection
         }

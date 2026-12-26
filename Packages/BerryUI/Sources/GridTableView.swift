@@ -26,9 +26,10 @@ final class GridTableView: NSTableView, NSMenuItemValidation {
 
     /// Opens a cell for editing.
     var onOpenCell: ((_ row: Int, _ column: Int) -> Void)?
-    /// The column Return opens: the one clicked last. The action of the table
-    /// sets it. AppKit turns off its gestures for a table that overrides
-    /// `mouseDown(with:)`.
+    /// The column Return opens: the one clicked or edited last. The action of
+    /// the table sets it, as a table that overrides `mouseDown(with:)` falls
+    /// back to tracking loops:
+    /// https://developer.apple.com/documentation/technotes/tn3212-adopting-gesture-recognizers-for-sidecar-touch-support
     var lastColumn = 0
 
     override func keyDown(with event: NSEvent) {

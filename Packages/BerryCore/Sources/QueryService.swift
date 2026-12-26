@@ -452,7 +452,8 @@ public enum QueryService {
                     if isUndone || before.isOpen && (!isOpen || isSavedByServer) {
                         (history ?? historySink)?.transactionEnded(sessionID: sessionID, isSaved: !isUndone)
                     }
-                    if isUndone { return .undone }
+                    // A change behind the ROLLBACK is not undone by it.
+                    if isUndone { return SchemaStatement.changes(in: sql, driver: driver).isEmpty ? .undone : nil }
                     return isOpen && !isSavedByServer ? .open : .saved
                 }
 
@@ -596,7 +597,8 @@ public enum QueryService {
                     if case .cancelled = error {
                         report(run.cancellation())
                     } else {
-                        report(.init(endedBy: error), error: error.localizedDescription)
+                        let isLost = if case .connectionLost = error { true } else { false }
+                        report(.init(endedBy: error), error: error.localizedDescription, transaction: isLost ? .open : nil)
                     }
                     if tracksSessionState, case .commitRolledBack = error {
                         // The answer itself says what became of the

@@ -84,6 +84,9 @@ public actor HarvestCoordinator {
         var followUp: Wanted?
         var consecutiveFailures = 0
         var lastPrune: Date?
+        /// When the first pass began whose rules the next one has to read,
+        /// because a request ended its reading.
+        var rulesOpenSince: Date?
     }
 
     private let store: BerryStore
@@ -326,7 +329,8 @@ public actor HarvestCoordinator {
             store: store, introspector: provider, chunkSize: chunkSize, now: now,
             profileID: profileID, reason: wanted.reason,
             consecutiveFailures: profile.consecutiveFailures,
-            pruneDue: profile.lastPrune.map { startedAt.timeIntervalSince($0) >= Self.pruneInterval } ?? true
+            pruneDue: profile.lastPrune.map { startedAt.timeIntervalSince($0) >= Self.pruneInterval } ?? true,
+            rulesOpenSince: profile.rulesOpenSince
         )
         // Detached so the pass never runs on this actor, whatever isolation
         // the caller's context would otherwise give the task. The gate covers
@@ -338,14 +342,16 @@ public actor HarvestCoordinator {
         let onRulesRead = onRulesRead
         let task = Task.detached { [self] in
             let result: PassResult
+            var reading = RulesReading()
             do {
                 try await gate.enter(profileID: profileID)
                 result = await pass.run()
                 // Whoever waits for the schema does not wait for the rules,
                 // which take several queries more over the whole catalog. They
                 // are read in the same place, so passes still do not overlap.
-                if result.readsRules, await deliver(profileID, result.outcome), await pass.readRules(after: result) {
-                    await onRulesRead(profileID)
+                if result.readsRules, await deliver(profileID, result.outcome) {
+                    reading = await pass.readRules(after: result)
+                    if reading.isChanged { await onRulesRead(profileID) }
                 }
                 await gate.leave(profileID: profileID)
                 // After the place is given back: closing a connection whose
@@ -359,7 +365,7 @@ public actor HarvestCoordinator {
                 // written, so nothing is recorded either.
                 result = PassResult(outcome: .failed(.cancelled), isFailure: false, prunedAt: nil)
             }
-            await finish(profileID, result)
+            await finish(profileID, result, isRulesReadingComplete: reading.isComplete)
         }
         profile.queued = nil
         profile.running = Running(
@@ -379,7 +385,7 @@ public actor HarvestCoordinator {
         return profiles[profileID]?.followUp == nil
     }
 
-    private func finish(_ profileID: UUID, _ result: PassResult) {
+    private func finish(_ profileID: UUID, _ result: PassResult, isRulesReadingComplete: Bool) {
         guard var profile = profiles[profileID], let running = profile.running else { return }
         profile.running = nil
         runningCount -= 1
@@ -406,6 +412,13 @@ public actor HarvestCoordinator {
             startQueued()
             return
         }
+        // Only a pass that follows at once reads the rules of this one. Later
+        // on, what differs can have changed in the meantime.
+        if isRulesReadingComplete || profile.followUp == nil {
+            profile.rulesOpenSince = nil
+        } else if profile.rulesOpenSince == nil {
+            profile.rulesOpenSince = result.checkedAt
+        }
         profile.queued = profile.followUp
         profile.followUp = nil
         profiles[profileID] = profile
@@ -426,6 +439,8 @@ private struct PassResult: Sendable {
     var failure: HarvestErrorCode?
     /// When the pass began, under which its change is recorded.
     var checkedAt: Date?
+    /// The start of the last whole pass before it, as it is stored.
+    var previousCheckAt: Date?
     /// The catalog's version is the one of the pass before.
     var isSameVersion = false
     /// What the pass read with.
@@ -438,6 +453,13 @@ private struct PassResult: Sendable {
         case .partial, .failed, .backingOff: false
         }
     }
+}
+
+/// What came of reading the rules after a pass.
+private struct RulesReading: Sendable {
+    /// It stored some.
+    var isChanged = false
+    var isComplete = false
 }
 
 /// What a pass wrote before it stopped, kept outside the throwing work so a
@@ -489,6 +511,9 @@ struct HarvestPass: Sendable {
     let reason: HarvestReason
     let consecutiveFailures: Int
     let pruneDue: Bool
+    /// When the first of the passes just before this one began whose rules
+    /// were not read to the end.
+    let rulesOpenSince: Date?
 
     /// Above this many objects a whole-catalog pass is long enough that the
     /// user is asked to pick the schemas to index.
@@ -518,7 +543,8 @@ struct HarvestPass: Sendable {
             let outcome = try await harvest(state: state, checkedAt: checkedAt, progress: &progress)
             return PassResult(
                 outcome: outcome, isFailure: false, prunedAt: pruneDue ? prune(at: checkedAt) : nil,
-                checkedAt: checkedAt, isSameVersion: progress.isSameVersion, introspector: progress.introspector
+                checkedAt: checkedAt, previousCheckAt: state?.lastCheckedAt, isSameVersion: progress.isSameVersion,
+                introspector: progress.introspector
             )
         } catch {
             return failed(error, progress: progress)
@@ -528,17 +554,22 @@ struct HarvestPass: Sendable {
     /// Reads the rules of the stored objects, those without any first, and
     /// returns whether it stored some. The fingerprints do not see a check, a
     /// comment or the body of a view, so every pass over a changed or unknown
-    /// catalog reads all of them again, and so does a refresh by hand.
+    /// catalog reads all of them again, and so does a refresh by hand. So does
+    /// one over an unchanged catalog when the pass before did not read them to
+    /// the end: its version was stored before they were read.
     ///
     /// Rules that changed since the last reading are recorded under the change
-    /// of this pass. Not part of its outcome: what could not be read stays as it
-    /// was, an object without rules saying so, and the next pass tries again.
-    fileprivate func readRules(after result: PassResult) async -> Bool {
-        guard let reader = result.introspector as? any TableRulesReading else { return false }
-        var isChanged = false
+    /// of this pass, or of the one before it that did not get to them. Not
+    /// part of its outcome: what could not be read stays as it was, an object
+    /// without rules saying so, and the next pass tries again.
+    fileprivate func readRules(after result: PassResult) async -> RulesReading {
+        guard let reader = result.introspector as? any TableRulesReading else { return RulesReading(isComplete: true) }
+        var reading = RulesReading()
         do {
-            let onlyMissing = result.isSameVersion && reason < .userAction
-            let scope = PassScope(selectedSchemas: try store.schemaGraphState(profileID: profileID)?.selectedSchemas)
+            let state = try store.schemaGraphState(profileID: profileID)
+            let isLastReadingWhole = state?.rulesCheckedAt == result.previousCheckAt
+            let onlyMissing = result.isSameVersion && isLastReadingWhole && reason < .userAction
+            let scope = PassScope(selectedSchemas: state?.selectedSchemas)
             let objects = try store.schemaObjectsByRules(profileID: profileID)
                 .filter { !(onlyMissing && $0.hasRules) }.map(\.object)
             for start in stride(from: 0, to: objects.count, by: chunkSize) {
@@ -546,13 +577,16 @@ struct HarvestPass: Sendable {
                 let chunk = objects[start..<min(start + chunkSize, objects.count)]
                 let read = try await rules(of: chunk, from: reader)
                 try Task.checkCancellation()
-                let history = result.checkedAt.map { BerryStore.RulesHistory(now: $0, readAt: now(), difference: Self.difference) }
-                if try store.applySchemaRules(profileID: profileID, rules: read, scope: scope, history: history) { isChanged = true }
+                let history = result.checkedAt.map {
+                    BerryStore.RulesHistory(now: $0, readAt: now(), openSince: rulesOpenSince, difference: Self.difference)
+                }
+                if try store.applySchemaRules(profileID: profileID, rules: read, scope: scope, history: history) { reading.isChanged = true }
             }
             try store.updateSchemaGraphState(profileID: profileID) { $0.rulesCheckedAt = result.checkedAt }
+            reading.isComplete = true
         } catch {}
         store.checkpoint()
-        return isChanged
+        return reading
     }
 
     /// Rules an earlier version of the app wrote in another shape cannot be
@@ -578,7 +612,9 @@ struct HarvestPass: Sendable {
         }
         return try zip(objects, refs).compactMap { object, ref in
             guard let rules = rules[ref] else { return nil }
-            return SchemaRulesRecord(database: object.database, name: object.name, kind: object.kind, rules: try rules.json())
+            return SchemaRulesRecord(
+                database: object.database, name: object.name, kind: object.kind, rules: try rules.withoutPasswords().json()
+            )
         }
     }
 

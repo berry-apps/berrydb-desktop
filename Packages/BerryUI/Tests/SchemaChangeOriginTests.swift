@@ -17,14 +17,14 @@ struct SchemaChangeOriginTests {
 
     private func history(
         _ driver: DriverID, database: String? = "shop", complete: Bool = true, names: [String: Int]? = ["orders": 1],
-        _ statements: [(sql: String, database: String?, state: QueryHistoryEntry.TransactionState?)]
+        status: String = "success", _ statements: [(sql: String, database: String?, state: QueryHistoryEntry.TransactionState?)]
     ) -> SchemaChangeOrigins {
         SchemaChangeOrigins(
             after: Self.start, until: Self.start.addingTimeInterval(600), isComplete: complete,
             statements: statements.enumerated().map { index, statement in
                 SchemaChangeOrigins.Statement(QueryHistoryEntry(
                     profileID: nil, sql: statement.sql, startedAt: Self.start.addingTimeInterval(Double(index + 1)), durationMS: 1,
-                    status: "success", databaseName: statement.database, transactionState: statement.state
+                    status: status, databaseName: statement.database, transactionState: statement.state
                 ), driver: driver)
             },
             place: .init(driver: driver, database: driver == .mysql ? nil : database, namesakes: names)
@@ -66,12 +66,28 @@ struct SchemaChangeOriginTests {
     @Test func anUnrelatedStatementIsNotNamed() {
         let others = [
             "ALTER TABLE public.orders ADD COLUMN other text", "CREATE INDEX i ON public.orders (id)", "ALTER TABLE public.orders DROP COLUMN note",
-            "ALTER TABLE archive.orders ADD COLUMN note text", "ALTER TABLE public.bills ADD COLUMN note text",
+            "ALTER TABLE public.bills ADD COLUMN other text", "ALTER TABLE archive.orders ADD CONSTRAINT note CHECK (id > 0)",
             "INSERT INTO public.orders VALUES (1)", "CREATE OR REPLACE VIEW public.v AS SELECT note FROM public.orders",
         ]
         #expect(origin(noteAdded, in: history(.postgres, others.map { ($0, "shop", .saved) })) == "not found")
         let elsewhere = "ALTER TABLE public.orders ADD COLUMN note text"
         #expect(origin(noteAdded, in: history(.postgres, [(elsewhere, "shop_test", .saved)])) == "not found")
+    }
+
+    /// PostgreSQL carries a change of a column or a check on to the tables
+    /// that inherit from the one that is named.
+    @Test func theSameChangeOfAnotherTableCanHaveBeenInherited() {
+        func found(_ row: SchemaChangeRow, _ sql: String, _ driver: DriverID = .postgres, _ schema: String = "public") -> String {
+            origin(row, schema: schema, in: history(driver, [(sql, "shop", .saved)]))
+        }
+        #expect(found(noteAdded, "ALTER TABLE public.bills ADD COLUMN note text") == "unknown, inherited")
+        #expect(found(noteAdded, "ALTER TABLE archive.orders ADD COLUMN note text") == "unknown, inherited")
+        let check = SchemaChangeRow(kind: .added, subject: .constraint(.check, "positive"))
+        #expect(found(check, "ALTER TABLE public.bills ADD CONSTRAINT positive CHECK (id > 0)") == "unknown, inherited")
+        let unique = SchemaChangeRow(kind: .added, subject: .constraint(.unique, "u"))
+        #expect(found(unique, "ALTER TABLE public.bills ADD CONSTRAINT u UNIQUE (id)") == "not found")
+        #expect(found(noteAdded, "ALTER TABLE dbo.bills ADD note text", .sqlserver, "dbo") == "not found")
+        #expect(found(noteAdded, "ALTER TABLE bills ADD note text", .mysql, "shop") == "not found")
     }
 
     @Test func whatIsNotCertainIsOnlyPossible() {
@@ -94,6 +110,32 @@ struct SchemaChangeOriginTests {
         #expect(origin(noteAdded, in: history(.postgres, complete: false, [(add, "shop", .saved)])) == "made 1")
     }
 
+    /// The server can have finished what was stopped here, also when the
+    /// transaction around it was saved.
+    @Test func aStoppedStatementLeavesTheOriginOpen() {
+        let states: [QueryHistoryEntry.TransactionState?] = [.saved, .open, nil]
+        for state in states {
+            let stopped = history(.postgres, status: "unconfirmed", [("ALTER TABLE public.orders ADD COLUMN note text", "shop", state)])
+            #expect(origin(noteAdded, in: stopped) == "unknown, unsettled")
+            #expect(origin(SchemaChangeRow(kind: .added, subject: .column("other")), in: stopped) == "not found")
+        }
+    }
+
+    /// A batch that failed can have done what stands before the error, which
+    /// a single statement cannot.
+    @Test func aFailedTextIsNeverNamed() {
+        let add = "ALTER TABLE dbo.orders ADD note text"
+        func found(_ sql: String, _ state: QueryHistoryEntry.TransactionState?) -> String {
+            origin(noteAdded, schema: "dbo", in: history(.sqlserver, status: "failed", [(sql, "shop", state)]))
+        }
+        #expect(found(add, nil) == "not found")
+        #expect(found(add + " SELECT 1 / 0", nil) == "unknown, unsettled")
+        #expect(found("ALTER TABLE dbo.orders ADD other text SELECT 1 / 0", nil) == "not found")
+        #expect(found("EXEC tidy_up", nil) == "unread")
+        // Its connection was lost.
+        #expect(found(add, .open) == "unknown, unsettled")
+    }
+
     @Test func namesAreComparedAsTheEngineDoes() {
         func added(_ driver: DriverID, _ sql: String, ranIn database: String?, schema: String?) -> String {
             origin(noteAdded, schema: schema, in: history(driver, [(sql, database, .saved)]))
@@ -108,7 +150,54 @@ struct SchemaChangeOriginTests {
         #expect(added(.sqlserver, "ALTER TABLE shop.dbo.orders ADD note text", ranIn: "other", schema: "dbo") == "made 1")
         #expect(added(.sqlite, "ALTER TABLE ORDERS ADD Note text", ranIn: nil, schema: nil) == "made 1")
         #expect(added(.sqlite, "ALTER TABLE attached.orders ADD note text", ranIn: nil, schema: nil) == "not found")
-        #expect(added(.postgres, "ALTER TABLE \"Orders\" ADD note text", ranIn: "shop", schema: "public") == "not found")
+        #expect(added(.postgres, "ALTER TABLE \"Orders\" ADD note text", ranIn: "shop", schema: "public") == "unknown, inherited")
+    }
+
+    /// The server finds a temporary table before the recorded one.
+    @Test func aTemporaryTableOfTheSameNameLeavesADoubt() {
+        func found(_ driver: DriverID, _ schema: String?, _ first: String, _ add: String) -> String {
+            origin(noteAdded, schema: schema, in: history(driver, [(first, "shop", .saved), (add, "shop", .saved)]))
+        }
+        let (own, other) = ("CREATE TEMPORARY TABLE orders (id int)", "CREATE TEMPORARY TABLE bills (id int)")
+        #expect(found(.postgres, "public", own, "ALTER TABLE orders ADD note text") == "possibly 2")
+        #expect(found(.postgres, "public", other, "ALTER TABLE orders ADD note text") == "made 2")
+        #expect(found(.postgres, "public", own, "ALTER TABLE public.orders ADD note text") == "made 2")
+        #expect(found(.mysql, "shop", own, "ALTER TABLE shop.orders ADD note text") == "possibly 2")
+        #expect(found(.sqlite, nil, own, "ALTER TABLE orders ADD note text") == "possibly 2")
+        #expect(found(.postgres, "public", "ALTER TABLE orders ADD note text", own) == "made 1")
+    }
+
+    /// Another database of the server can have a schema of the same name.
+    @Test func aDroppedSchemaCountsInItsOwnDatabase() {
+        func found(ranIn database: String?, recorded: String? = "shop") -> String {
+            let table = SchemaObjectKey(database: "sales", name: "orders", kind: "table")
+            let origins = history(.postgres, database: recorded, [("DROP SCHEMA sales", database, .saved)])
+            return text(origins.parts(of: SchemaChangeGroup(id: table, change: .removed)).first?.origin)
+        }
+        #expect(found(ranIn: "shop") == "possibly 1")
+        #expect(found(ranIn: "shop_test") == "not found")
+        #expect(found(ranIn: nil) == "possibly 1" && found(ranIn: "shop", recorded: nil) == "possibly 1")
+        let add = "ALTER TABLE public.orders ADD COLUMN note text"
+        #expect(origin(noteAdded, in: history(.postgres, database: nil, [(add, "shop", .saved)])) == "possibly 1")
+    }
+
+    /// The new table of the name can be by another hand, but the old one is
+    /// gone by this one.
+    @Test func whatFreedTheNameOfATableCanBeBehindItsRows() {
+        for sql in ["ALTER TABLE public.orders RENAME TO orders_old", "DROP TABLE public.orders"] {
+            #expect(origin(noteAdded, in: history(.postgres, [(sql, "shop", .saved)])) == "possibly 1", "\(sql)")
+            let other = sql.replacingOccurrences(of: "public", with: "archive")
+            #expect(origin(noteAdded, in: history(.postgres, [(other, "shop", .saved)])) == "not found", "\(other)")
+        }
+    }
+
+    /// The form in which the table designer renames on SQL Server.
+    @Test func aRenameByAProcedureIsLinked() {
+        let sql = "EXEC sp_rename N'[dbo].[orders].[remark]', N'note', N'COLUMN'"
+        let origins = history(.sqlserver, [(sql, "shop", .saved)])
+        #expect(origin(noteAdded, schema: "dbo", in: origins) == "made 1")
+        #expect(origin(SchemaChangeRow(kind: .removed, subject: .column("remark")), schema: "dbo", in: origins) == "made 1")
+        #expect(origin(SchemaChangeRow(kind: .added, subject: .column("other")), schema: "dbo", in: origins) == "not found")
     }
 
     @Test func anAlteredColumnIsLinkedByWhatItSets() {
@@ -227,16 +316,15 @@ struct SchemaChangeOriginTests {
         func found(_ row: SchemaChangeRow, _ sql: String) -> String { origin(row, in: history(.postgres, [(sql, "shop", .saved)])) }
         let check = "ALTER TABLE public.orders ADD CONSTRAINT positive CHECK (total > 0)"
         #expect(found(row(.added, .constraint(.check, "positive")), check) == "made 1")
-        #expect(found(row(.changed, .constraint(.check, "positive"), ["definition"]), check) == "made 1")
         #expect(found(row(.added, .constraint(.check, "other")), check) == "not found")
         #expect(found(row(.added, .constraint(.check, "positive")), "ALTER TABLE public.orders ADD CHECK (total > 0)") == "possibly 1")
         #expect(found(row(.removed, .constraint(.check, "positive")), "ALTER TABLE public.orders DROP CONSTRAINT positive") == "made 1")
-        #expect(found(row(.changed, .constraint(.check, "positive"), ["validated"]), "ALTER TABLE public.orders VALIDATE CONSTRAINT positive") == "made 1")
         #expect(found(row(.changed, .constraint(.check, "positive"), ["definition"]), "ALTER TABLE public.orders VALIDATE CONSTRAINT positive") == "not found")
 
         let key = SchemaChangeRow.Subject.foreignKey("(shop_id, buyer_id) → public.buyers (shop_id, id)")
         let again = "ALTER TABLE public.orders DROP CONSTRAINT k, ADD CONSTRAINT k FOREIGN KEY (shop_id, buyer_id) REFERENCES public.buyers ON DELETE CASCADE"
-        #expect(found(row(.changed, key, ["on_delete"]), again) == "made 1")
+        // The columns are not written, so it can be another key by now.
+        #expect(found(row(.changed, key, ["on_delete"]), again) == "possibly 1")
         #expect(found(row(.added, key), "ALTER TABLE public.orders ADD FOREIGN KEY (buyer_id) REFERENCES public.people") == "not found")
 
         let collation = SchemaChangeRow(
@@ -244,7 +332,134 @@ struct SchemaChangeOriginTests {
         )
         #expect(origin(collation, in: history(.postgres, [("ALTER TABLE public.orders ALTER note TYPE text COLLATE \"C\"", "shop", .saved)])) == "possibly 1")
         #expect(origin(collation, in: history(.postgres, [("ALTER TABLE public.orders ALTER note SET NOT NULL", "shop", .saved)])) == "not found")
-        #expect(found(row(.changed, .viewQuery), "CREATE OR REPLACE VIEW public.orders AS SELECT 1") == "made 1")
+    }
+
+    @Test func aValueThatWasSetBackIsThereAgainByAnotherHand() {
+        let required = SchemaChangeRow(
+            kind: .changed, subject: .column("note"), attributes: [.init(name: .nullable, before: .flag(true), after: .flag(false))]
+        )
+        func found(_ clauses: [String]) -> String {
+            origin(required, in: history(.postgres, clauses.map { ("ALTER TABLE public.orders ALTER COLUMN note " + $0, "shop", .saved) }))
+        }
+        #expect(found(["SET NOT NULL"]) == "made 1")
+        #expect(found(["SET NOT NULL", "DROP NOT NULL"]) == "possibly 1")
+        #expect(found(["DROP NOT NULL", "SET NOT NULL"]) == "made 2")
+    }
+
+    /// A name that fits is not enough: somebody else can have changed the
+    /// same object again before it was read.
+    @Test func madeHereNeedsATextThatWritesWhatTheRowShows() {
+        typealias Name = SchemaChangeRow.Attribute.Name
+        typealias Value = SchemaChangeRow.Attribute.Value
+        func row(_ kind: SchemaChangeKind, _ subject: SchemaChangeRow.Subject, _ facts: [(Name, Value)]) -> SchemaChangeRow {
+            SchemaChangeRow(kind: kind, subject: subject, attributes: facts.map { .init(name: $0.0, before: .none, after: $0.1) })
+        }
+        func found(_ row: SchemaChangeRow, _ sql: String, _ driver: DriverID = .postgres, _ schema: String = "public") -> String {
+            origin(row, schema: schema, in: history(driver, [(sql, "shop", .saved)]))
+        }
+
+        let view = "CREATE OR REPLACE VIEW public.orders AS\n  SELECT id, \"Total\" FROM public.lines;"
+        let definition = Name.rule("definition")
+        #expect(found(row(.changed, .viewQuery, [(definition, .text("SELECT id, \"Total\"\n   FROM public.lines"))]), view) == "made 1")
+        #expect(found(row(.changed, .viewQuery, [(definition, .text("SELECT id FROM public.lines"))]), view) == "possibly 1")
+        let alter = "ALTER VIEW dbo.orders AS SELECT id FROM dbo.lines"
+        let module = Value.text("CREATE VIEW dbo.orders AS SELECT id FROM dbo.lines")
+        #expect(found(row(.changed, .viewQuery, [(definition, module)]), alter, .sqlserver, "dbo") == "made 1")
+
+        let index = "CREATE INDEX i ON public.orders USING btree (a, b DESC) WHERE closed IS NULL"
+        let columns = (Name.columns, Value.text("a, b DESC"))
+        let filter = Name.rule("filter")
+        #expect(found(row(.added, .index("i"), [columns, (filter, .text("(closed IS NULL)"))]), index) == "made 1")
+        #expect(found(row(.added, .index("i"), [(.columns, .text("a"))]), index) == "possibly 1")
+        #expect(found(row(.added, .index("i"), [columns, (.unique, .flag(true))]), index) == "possibly 1")
+        #expect(found(row(.added, .index("i"), [columns, (filter, .text("(closed IS NOT NULL)"))]), index) == "possibly 1")
+        #expect(found(row(.added, .index("i"), [columns]), "CREATE UNIQUE INDEX i ON public.orders (a, b DESC)") == "possibly 1")
+        func built(by method: String) -> SchemaChangeRow {
+            row(.added, .index("i"), [(.columns, .text("a")), (.rule("method"), .text(method))])
+        }
+        let (plain, hash) = ("CREATE INDEX i ON public.orders (a)", "CREATE INDEX i ON public.orders USING hash (a)")
+        #expect(found(built(by: "btree"), plain) == "made 1" && found(built(by: "hash"), hash) == "made 1")
+        #expect(found(built(by: "btree"), hash) == "possibly 1" && found(built(by: "hash"), plain) == "possibly 1")
+        let clustered = "CREATE CLUSTERED INDEX i ON dbo.orders (a)"
+        #expect(found(built(by: "CLUSTERED"), clustered, .sqlserver, "dbo") == "made 1")
+        #expect(found(built(by: "NONCLUSTERED"), clustered, .sqlserver, "dbo") == "possibly 1")
+        let onHash = row(.added, .index("i"), [(.columns, .text("hash")), (.rule("method"), .text("btree"))])
+        #expect(found(onHash, "CREATE INDEX i ON public.orders (hash)") == "made 1")
+        let bare = "CREATE INDEX i ON dbo.orders (a)", columnstore = "CREATE NONCLUSTERED COLUMNSTORE INDEX i ON dbo.orders (a)"
+        #expect(found(built(by: "NONCLUSTERED"), bare, .sqlserver, "dbo") == "made 1")
+        #expect(found(built(by: "CLUSTERED"), bare, .sqlserver, "dbo") == "possibly 1")
+        #expect(found(built(by: "NONCLUSTERED COLUMNSTORE"), columnstore, .sqlserver, "dbo") == "made 1")
+        #expect(found(built(by: "NONCLUSTERED"), columnstore, .sqlserver, "dbo") == "possibly 1")
+
+        let check = "ALTER TABLE public.orders ADD CONSTRAINT positive CHECK (total > 0)"
+        let positive = SchemaChangeRow.Subject.constraint(.check, "positive")
+        #expect(found(row(.added, positive, [(.columns, .text("total")), (definition, .text("CHECK ((total > 0))"))]), check) == "made 1")
+        #expect(found(row(.changed, positive, [(definition, .text("CHECK ((total > 10))"))]), check) == "possibly 1")
+        let unique = "ALTER TABLE public.orders ADD CONSTRAINT u UNIQUE (a, b)"
+        #expect(found(row(.added, .constraint(.unique, "u"), [(.columns, .text("a, b"))]), unique) == "made 1")
+        #expect(found(row(.added, .constraint(.unique, "u"), [(.columns, .text("a"))]), unique) == "possibly 1")
+
+        let key = SchemaChangeRow.Subject.foreignKey("(buyer) → public.people (id)")
+        let add = "ALTER TABLE public.orders ADD FOREIGN KEY (buyer) REFERENCES "
+        let (onDelete, onUpdate) = (Name.rule("on_delete"), Name.rule("on_update"))
+        let shown = row(.added, key, [(onDelete, .text("CASCADE")), (onUpdate, .text("NO ACTION"))])
+        #expect(found(shown, add + "public.people (id) ON DELETE CASCADE") == "made 1")
+        #expect(found(shown, add + "people (id) ON DELETE CASCADE") == "made 1")
+        #expect(found(shown, add + "public.people (id)") == "possibly 1")
+        #expect(found(shown, add + "public.clients (id) ON DELETE CASCADE") == "possibly 1")
+
+        let validated = [(Name.rule("validated"), Value.flag(true))]
+        #expect(found(row(.changed, positive, validated), "ALTER TABLE public.orders VALIDATE CONSTRAINT positive") == "made 1")
+        let enforced = [(Name.rule("enforced"), Value.flag(true))]
+        #expect(found(row(.changed, positive, enforced), "ALTER TABLE orders ALTER CHECK positive ENFORCED", .mysql, "shop") == "made 1")
+        #expect(found(row(.changed, positive, enforced), "ALTER TABLE orders ALTER CHECK positive NOT ENFORCED", .mysql, "shop") == "possibly 1")
+        // A new name leaves the columns as they were.
+        #expect(found(row(.added, .index("j"), [(.columns, .text("a"))]), "ALTER TABLE orders RENAME INDEX i TO j", .mysql, "shop") == "made 1")
+    }
+
+    /// Its options are recorded, too. A statement that gives an index a mark
+    /// takes it from another one.
+    @Test func whatSetsAnOptionOfAnIndexIsLinkedToIt() {
+        let row = SchemaChangeRow(kind: .changed, subject: .index("i"), attributes: [.init(name: .rule("properties"), before: .none, after: .text("x"))])
+        func found(_ sql: String, _ driver: DriverID, _ schema: String) -> String {
+            origin(row, schema: schema, in: history(driver, [(sql, "shop", .saved)]))
+        }
+        for sql in [
+            "ALTER INDEX public.i SET (fillfactor = 50)", "COMMENT ON INDEX i IS 'x'", "CLUSTER public.orders USING i", "CLUSTER orders USING j",
+            "ALTER TABLE orders REPLICA IDENTITY USING INDEX j", "ALTER TABLE orders REPLICA IDENTITY DEFAULT",
+        ] {
+            #expect(found(sql, .postgres, "public") == "possibly 1", "\(sql)")
+        }
+        for sql in ["ALTER INDEX j SET (fillfactor = 50)", "COMMENT ON INDEX j IS 'x'", "CLUSTER people USING i", "CLUSTER orders"] {
+            #expect(found(sql, .postgres, "public") == "not found", "\(sql)")
+        }
+        #expect(found("ALTER INDEX i ON dbo.orders REBUILD WITH (FILLFACTOR = 80)", .sqlserver, "dbo") == "possibly 1")
+        #expect(found("ALTER INDEX j ON dbo.orders REBUILD WITH (FILLFACTOR = 80)", .sqlserver, "dbo") == "not found")
+    }
+
+    /// PostgreSQL checks a foreign key with triggers on both of its tables.
+    @Test func switchedTriggersAreLinkedToTheKeysTheyCheck() {
+        func row(_ subject: SchemaChangeRow.Subject, isEnforced: Bool) -> SchemaChangeRow {
+            SchemaChangeRow(kind: .changed, subject: subject, attributes: [
+                .init(name: .rule("enforced"), before: .flag(!isEnforced), after: .flag(isEnforced)),
+            ])
+        }
+        func found(_ row: SchemaChangeRow, _ table: String, _ clause: String) -> String {
+            origin(row, in: history(.postgres, [("ALTER TABLE \(table) \(clause)", "shop", .saved)]))
+        }
+        let key = SchemaChangeRow.Subject.foreignKey("(buyer) → public.customers (id)")
+        for table in ["public.orders", "public.customers", "customers"] {
+            #expect(found(row(key, isEnforced: false), table, "DISABLE TRIGGER ALL") == "possibly 1", "\(table)")
+            #expect(found(row(key, isEnforced: true), table, "ENABLE TRIGGER ALL") == "possibly 1", "\(table)")
+            #expect(found(row(key, isEnforced: false), table, "ENABLE TRIGGER ALL") == "not found", "\(table)")
+        }
+        #expect(found(row(key, isEnforced: false), "public.customers", "DISABLE TRIGGER \"RI_ConstraintTrigger_a_16401\"") == "possibly 1")
+        #expect(found(row(key, isEnforced: false), "public.orders", "DISABLE TRIGGER USER") == "not found")
+        for table in ["public.people", "archive.customers", "public.id"] {
+            #expect(found(row(key, isEnforced: false), table, "DISABLE TRIGGER ALL") == "not found", "\(table)")
+        }
+        // No trigger checks this one.
+        #expect(found(row(.constraint(.check, "positive"), isEnforced: false), "public.orders", "DISABLE TRIGGER ALL") == "not found")
     }
 
     @Test func oneStatementIsLinkedFromEachObject() {
@@ -301,9 +516,8 @@ struct SchemaChangeHistoryTests {
         return found
     }
 
-    /// Nil when another suite took the sink meanwhile, so that a statement
-    /// is missing from the store.
-    private func workspaceWithChanges() async throws -> (vm: WorkspaceViewModel, session: Session, store: BerryStore)? {
+    /// A workspace whose database has two tables that were read once.
+    private func workspace() async throws -> (vm: WorkspaceViewModel, session: Session, store: BerryStore) {
         DriverRegistry.register(SQLiteDriver.self)
         let folder = FileManager.default.temporaryDirectory
         let path = folder.appendingPathComponent("berry-origins-\(UUID().uuidString).sqlite").path
@@ -317,7 +531,13 @@ struct SchemaChangeHistoryTests {
             try await run(sql, on: session, store)
         }
         await vm.harvestGraphNow()
+        return (vm, session, store)
+    }
 
+    /// Nil when another suite took the sink meanwhile, so that a statement
+    /// is missing from the store.
+    private func workspaceWithChanges() async throws -> (vm: WorkspaceViewModel, session: Session, store: BerryStore)? {
+        let (vm, session, store) = try await workspace()
         try await run("ALTER TABLE first ADD COLUMN typed TEXT", on: session, store)
         let design = TableDesign(detail: try await session.introspector.tableDetail(TableRef(database: nil, name: "second")))
         var edited = design
@@ -336,7 +556,7 @@ struct SchemaChangeHistoryTests {
         }
         await vm.harvestGraphNow()
 
-        let entries = try store.history(for: .profile(profile.id))
+        let entries = try store.history(for: .profile(try #require(vm.activeProfileID)))
         let states = entries.filter { $0.sql.contains("ADD COLUMN") && $0.status == "success" }.map(\.transactionState)
         guard states == [.undone, .saved, .saved] else {
             vm.disconnect()
@@ -369,11 +589,70 @@ struct SchemaChangeHistoryTests {
             vm.openHistory(at: typed.id)
             #expect(vm.historyFocus == typed.id && vm.historyEntries.contains { $0.id == typed.id })
 
+            // A backup changes nothing. A script of a file can, also one that
+            // failed, and none of its statements is here.
+            vm.runningWork.start(.runningBackup(of: "shop")) { _ in }
+            await vm.runningWork.stopAndWait(atMost: .seconds(30))
+            #expect(try await origins(in: vm)["first.elsewhere"] == .notFound)
+            vm.runningWork.start(.runningImport(of: "shop.sql", isUndone: false)) { _ in }
+            await vm.runningWork.stopAndWait(atMost: .seconds(30))
+            let afterScript = try await origins(in: vm)
+            #expect(afterScript["first.elsewhere"] == .unknown(.incomplete))
+            #expect(afterScript["first.typed"] == found["first.typed"])
+
             // Cleared, the changes stay and nothing of a statement does.
             let changes = try await vm.timelineSnapshots().count
             vm.clearHistory()
             #expect(try await vm.timelineSnapshots().count == changes)
             #expect(Set(try await origins(in: vm).values.map { $0 == .unknown(.incomplete) }) == [true])
+            return
+        }
+        Issue.record("the history sink kept being replaced")
+    }
+
+    /// The schema is read while the transaction is open, and does not show
+    /// the change yet. One that is rolled back is not named for the same
+    /// change by another client.
+    @Test(arguments: [true, false])
+    func aChangeOfATransactionIsLinkedOnceItIsSaved(isSaved: Bool) async throws {
+        for _ in 0..<10 {
+            let (vm, session, store) = try await workspace()
+            defer { vm.disconnect() }
+            let sql = "ALTER TABLE first ADD COLUMN late TEXT"
+            let marks = try await vm.timelineSnapshots().count
+            try await run("BEGIN", on: session, store)
+            try await run(sql, on: session, store)
+            await vm.harvestGraphNow()
+            #expect(try await vm.timelineSnapshots().count == marks)
+            try await run(isSaved ? "COMMIT" : "ROLLBACK", on: session, store)
+            if !isSaved {
+                for try await _ in session.connection.execute(sql) {}
+            }
+            await vm.harvestGraphNow()
+
+            let entries = try store.history(for: .profile(try #require(vm.activeProfileID)))
+            let state: QueryHistoryEntry.TransactionState = isSaved ? .saved : .undone
+            guard let entry = entries.first(where: { $0.sql == sql }), entry.transactionState == state else { continue }
+            let origin = try await origins(in: vm)["first.late"]
+            if isSaved {
+                guard case .made(let statement)? = origin else {
+                    Issue.record("\(String(describing: origin))")
+                    return
+                }
+                #expect(statement.id == entry.id)
+            } else {
+                #expect(origin == .notFound)
+            }
+            #expect(await vm.openSchemaChange(madeBy: entry) == isSaved)
+
+            // The period on the screen is the one that was searched.
+            var mark = try #require(try await vm.timelineSnapshots().first)
+            mark.finishedAt = mark.at.addingTimeInterval(60)
+            guard case let .known(late)? = await vm.schemaChangeOrigins(of: mark, after: nil) else {
+                Issue.record("no origins")
+                return
+            }
+            #expect(late.until == mark.finishedAt)
             return
         }
         Issue.record("the history sink kept being replaced")
@@ -425,13 +704,51 @@ struct StatementOriginStoreTests {
         try record("early", at: -10)
         try record("long", at: -10, ms: 20_000)
         try record("inside", at: 5)
-        try record("failed", at: 6, status: "failed")
+        try record("failed", at: 6, status: "failed", nil)
         try record("undone", at: 7, .undone)
+        try record("stopped", at: 8, status: "unconfirmed", nil)
+        try record("stopped earlier", at: -3600, status: "unconfirmed", nil)
+        try record("stopped long ago", at: -200_000, status: "unconfirmed", nil)
+        try record("not sent", at: 9, status: "not_sent", nil)
+        try record("lost earlier", at: -3000, status: "failed", .open)
+        try record("failed earlier", at: -3000, status: "failed", nil)
         try record("late", at: 100)
         let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50))
-        #expect(found.entries.map(\.sql) == ["long", "inside"])
+        #expect(found.entries.map(\.sql) == ["stopped earlier", "lost earlier", "long", "inside", "failed", "stopped"])
         #expect(found.isComplete)
         #expect(try !store.statements(profileID: profileID, from: nil, through: start).isComplete)
+    }
+
+    /// Others see what a transaction did once it is saved, which can be after
+    /// a reading that began when its statements had ended.
+    @Test func aStatementCountsUntilItsTransactionEnds() throws {
+        func ran(_ sql: String, at offset: TimeInterval) throws -> UUID {
+            let session = UUID()
+            try record(sql, at: offset, session: session, .open)
+            return session
+        }
+        try store.endTransaction(sessionID: ran("saved before", at: -60), isSaved: true, at: start.addingTimeInterval(-1))
+        try store.endTransaction(sessionID: ran("saved", at: -50), isSaved: true, at: start.addingTimeInterval(1))
+        try store.endTransaction(sessionID: ran("undone", at: -40), isSaved: false, at: start.addingTimeInterval(1))
+        // The rest of its transaction can be saved later.
+        try store.leaveTransactionUnsettled(sessionID: ran("undone in part", at: -30), at: start.addingTimeInterval(-1))
+        _ = try ran("open", at: -20)
+        _ = try ran("open for days", at: -200_000)
+        let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50)).entries
+        #expect(found.map(\.sql) == ["saved", "undone in part", "open"])
+        #expect(found.map(\.transactionState) == [.saved, nil, .open])
+    }
+
+    /// The rounds of `GO n` are recorded once the last one has run, after
+    /// the COMMIT between them.
+    @Test func aStatementThatIsRecordedAfterItsCommitCountsUntilThen() throws {
+        StoreHistorySink(store: store).record(ExecutedStatement(
+            profileID: profileID, sql: "EXEC p\nGO 3", startedAt: start.addingTimeInterval(-50), duration: .seconds(1),
+            status: .success, rowCount: nil, errorMessage: nil, sessionID: UUID(), transaction: .saved,
+            settledAt: start.addingTimeInterval(1)
+        ))
+        let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50)).entries
+        #expect(found.map(\.sql) == ["EXEC p\nGO 3"])
     }
 
     /// The reading of rules can have failed while the rest was read, so a
@@ -466,12 +783,56 @@ struct StatementOriginStoreTests {
         #expect(try store.history(for: .profile(profileID)).reversed().map(\.transactionState) == [.undone, .saved, .saved])
     }
 
+    /// What ran before the savepoint is still in the transaction after a
+    /// ROLLBACK TO, and is saved with it.
+    @Test func aRollbackToASavepointLeavesTheStatementsBeforeItOpen() throws {
+        let session = UUID()
+        let sink = StoreHistorySink(store: store)
+        let tracker = SessionStateTracker.shared
+        defer { tracker.forget(sessionID: session) }
+        func run(_ sql: String, endsSaved isSaved: Bool? = nil) {
+            tracker.recordSucceeded(sql, sessionID: session, driver: .postgres)
+            if let isSaved { sink.transactionEnded(sessionID: session, isSaved: isSaved) }
+        }
+        run("BEGIN")
+        try record("before", at: 1, session: session, .open)
+        run("ROLLBACK TO s", endsSaved: false)
+        try record("after", at: 2, session: session, .open)
+        run("COMMIT", endsSaved: true)
+        run("BEGIN")
+        try record("undone", at: 3, session: session, .open)
+        run("ROLLBACK", endsSaved: false)
+        let states = try store.history(for: .profile(profileID)).reversed().map(\.transactionState)
+        #expect(states == [nil, .saved, .undone])
+    }
+
+    /// The transaction that ends is another one: that of a statement whose
+    /// connection was lost is gone with it.
+    @Test func aLostStatementKeepsItsUnknownEnd() throws {
+        let session = UUID()
+        try record("lost", at: 1, status: "failed", session: session, .open)
+        try store.endTransaction(sessionID: session, isSaved: false)
+        #expect(try store.history(for: .profile(profileID)).map(\.transactionState) == [.open])
+    }
+
     @Test func clearingTheHistoryLeavesAGap() throws {
         try store.updateSchemaGraphState(profileID: profileID) { $0.lastCheckedAt = Date() }
         #expect(try store.schemaGraphState(profileID: profileID)?.historyFrom == nil)
         try store.clearHistory()
         #expect(try !store.statements(profileID: profileID, from: start, through: Date()).isComplete)
         #expect(try store.statements(profileID: profileID, from: Date().addingTimeInterval(1), through: Date()).isComplete)
+    }
+
+    /// A command-line client goes on when the app quits, and nothing tells the
+    /// app later how long it ran.
+    @Test func aScriptThatOutlivesTheAppLeavesTheGapOpen() throws {
+        let nextHour = Date().addingTimeInterval(3_600)
+        try store.updateSchemaGraphState(profileID: profileID) { $0.lastCheckedAt = Date() }
+        try store.noteHistoryGap(profileID: profileID, goesOn: true)
+        #expect(try !store.statements(profileID: profileID, from: nextHour, through: nextHour).isComplete)
+        // It ended while the app was there.
+        try store.noteHistoryGap(profileID: profileID)
+        #expect(try store.statements(profileID: profileID, from: nextHour, through: nextHour).isComplete)
     }
 
     @Test func aPageCanBeReadAroundAnEntry() throws {

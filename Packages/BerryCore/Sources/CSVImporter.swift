@@ -441,6 +441,7 @@ public enum CSVImporter {
                     } else {
                         for sql in preparation { try await runner.run(sql) }
                     }
+                    let mayRepeat = try await hoursMayRepeat(in: mapping, on: session, authorization: authorization)
                     var batches = try Batches(records, size: max(1, batchSize), byteLimit: batchByteLimit, mapping: mapping)
                     while true {
                         try Task.checkCancellation()
@@ -449,6 +450,11 @@ public enum CSVImporter {
                         sent = batch
                         firstLine = firstLine ?? batch.first?.line
                         lastLine = batch.last?.line
+                        if mayRepeat {
+                            try await requireSingleMoments(
+                                in: batch, mapping: mapping, nullMarker: nullMarker, on: session, authorization: authorization
+                            )
+                        }
                         try await runner.run(insertSQL(batch))
                         sent = []
                         inserted += batch.count
@@ -503,6 +509,7 @@ public enum CSVImporter {
         if undoesRows == nil, firstLine != nil { return unconfirmed(failed.error) }
         let failure = Failure(failed, on: session, undoesRows: undoesRows != false, isJoined: isJoined)
         guard outcome.isAtomic, undoesRows != false else { return Result(insertedRows: inserted, failure: failure) }
+        if let repeated = failed.error as? RepeatedHourError { throw repeated }
         // A replay finds the line the server refuses; no line caused these.
         // A lost connection has undone the transaction.
         if failure.cause == .unanswered {
@@ -519,6 +526,40 @@ public enum CSVImporter {
         // No single row fails when only the batch trips a constraint; the
         // batch's own error and lines then say what is known.
         return Result(insertedRows: 0, failure: line ?? failure)
+    }
+
+    /// Whether a column stores moments and the clock of the session shows some
+    /// times twice. Asked once, since the import has the session to itself.
+    private static func hoursMayRepeat(
+        in mapping: [ColumnMapping], on session: Session, authorization: WriteAuthorization
+    ) async throws -> Bool {
+        guard let dialect = session.dialect as? any MomentLiteralWriting,
+              mapping.contains(where: { column in column.catalogType.map { dialect.isMomentType($0) } == true })
+        else { return false }
+        let zone = try await RepeatedHours.zone(of: session, dialect: dialect, authorization: authorization)
+        return zone?.repeatsHours == true
+    }
+
+    /// Throws `RepeatedHourError` for a moment that the server would store as
+    /// another one. A time without a zone in the file names none.
+    private static func requireSingleMoments(
+        in batch: [CSVParser.Record], mapping: [ColumnMapping], nullMarker: String?, on session: Session,
+        authorization: WriteAuthorization
+    ) async throws {
+        guard let dialect = session.dialect as? any MomentLiteralWriting else { return }
+        let columns = mapping.filter { column in column.catalogType.map { dialect.isMomentType($0) } == true }
+        var places: [RepeatedHours.Place] = []
+        for record in batch {
+            for column in columns {
+                guard let text = column.text(in: record, nullMarker: nullMarker),
+                      let literal = dialect.momentLiteral(text)
+                else { continue }
+                let error = RepeatedHourError(column: column.tableColumn, value: text, line: record.line)
+                places.append(.init(literal: literal, error: error, isMoment: true))
+            }
+        }
+        guard !places.isEmpty else { return }
+        try await RepeatedHours.requireNone(in: places, dialect: dialect, on: session, authorization: authorization)
     }
 
     /// Whether a rollback takes rows out of `table` again. MySQL and MariaDB

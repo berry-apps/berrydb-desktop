@@ -12,6 +12,11 @@ import Testing
 struct ResultBufferTests {
     private static let columns = [ColumnMeta(name: "a", declaredType: "N")]
 
+    @MainActor
+    private final class Clock {
+        var time = Date(timeIntervalSince1970: 1_000)
+    }
+
     private func stream(
         columns: [ColumnMeta]? = Self.columns, rows: [[BerryValue]], resumeAt: Int? = nil,
         duration: Duration = .milliseconds(10), capacity: Double? = nil, error: DriverError? = nil
@@ -38,6 +43,33 @@ struct ResultBufferTests {
         buffer.consume(stream(rows: rows, resumeAt: resumeAt, capacity: capacity))
         await buffer.waitUntilFinished()
         return buffer
+    }
+
+    /// The time belongs to the statement, and each change of the rows can be
+    /// told from the version.
+    @Test func theRowsSayWhenTheyWereRead() async {
+        let clock = Clock()
+        let buffer = ResultBuffer(now: { clock.time })
+        buffer.consume(stream(rows: [[.int(1)]], resumeAt: 1))
+        #expect(buffer.readAt == nil)
+        await buffer.waitUntilFinished()
+        #expect(buffer.readAt == Date(timeIntervalSince1970: 1_000))
+
+        clock.time = Date(timeIntervalSince1970: 2_000)
+        var version = buffer.version
+        buffer.append(stream(rows: [[.int(2)]], resumeAt: 2))
+        await buffer.waitUntilFinished()
+        #expect(buffer.version > version)
+        version = buffer.version
+        buffer.merge(changed: [0: [.int(9)]], removed: [], added: [])
+        #expect(buffer.version > version)
+        version = buffer.version
+        #expect(buffer.readAt == Date(timeIntervalSince1970: 1_000))
+
+        buffer.refresh(stream(rows: [[.int(3)]])) {}
+        await buffer.waitUntilFinished()
+        #expect(buffer.version > version)
+        #expect(buffer.readAt == Date(timeIntervalSince1970: 2_000))
     }
 
     @Test func appendKeepsExistingRows() async {

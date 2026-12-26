@@ -29,6 +29,7 @@ struct SettingsWindowTests {
         #expect(AppPreference.warnsBeforeDeletingData == "berry.warnDataDeletion")
         #expect(AppPreference.explanationLevel == "berry.ai.detailLevel")
         #expect(AppPreference.usesOnDeviceModel == "berry.ai.onDevice")
+        #expect(AppPreference.showsCrashDetails == "berry.crash.shows")
     }
 
     @Test func theRowLimitOfNewTabs() {

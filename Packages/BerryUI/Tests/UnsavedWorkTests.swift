@@ -497,7 +497,7 @@ struct UnsavedWorkQuestionTests {
         try await UnsavedWorkFixture.with { fixture in
             let workspace = fixture.workspace
             try await fixture.connect(try await fixture.profile("shop"))
-            let session = try #require(workspace.session)
+            try #require(workspace.session != nil)
             let document = try fixture.newEditor(typing: "SELECT id, name FROM t")
             let asked = listening(to: workspace)
             workspace.runFocusedEditor()

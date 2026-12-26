@@ -50,7 +50,7 @@ public enum RunningPlanError: Error, Equatable, Sendable {
 extension ServerActivityMonitor {
     /// How the statements begin that the servers plan and that a session can
     /// run by themselves.
-    private static let plannedLeads: Set<String> = [
+    static let plannedLeads: Set<String> = [
         "SELECT", "WITH", "VALUES", "TABLE", "INSERT", "REPLACE", "UPDATE", "DELETE", "MERGE",
     ]
     /// How far into a text is looked for its beginning.
