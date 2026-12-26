@@ -1229,27 +1229,6 @@ public final class BerryStore: Sendable {
                 t.add(column: "isDatabaseKnown", .boolean)
             }
         }
-        migrator.registerMigration("v63-schema-change-origins") { db in
-            try db.alter(table: "query_history") { t in
-                t.add(column: "sessionID", .blob)
-                t.add(column: "transactionState", .text)
-            }
-            // Holds only the statements of transactions that have not ended.
-            try db.execute(sql: """
-                CREATE INDEX query_history_open ON query_history (sessionID) WHERE transactionState = 'open'
-                """)
-            try db.alter(table: "schema_change") { t in
-                t.add(column: "previousCheckAt", .datetime)
-                t.add(column: "finishedAt", .datetime)
-            }
-            try db.alter(table: "schema_graph_state") { t in
-                t.add(column: "historyFrom", .datetime)
-                t.add(column: "rulesCheckedAt", .datetime)
-            }
-            // An entry of an earlier version does not say whether it was
-            // saved, or where it ran.
-            try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ?", arguments: [Date()])
-        }
         migrator.registerMigration("v62-schema-rules-history") { db in
             // The rules of one object before and after a change, whole and
             // compressed. An object whose rules were read for the first time
@@ -1275,6 +1254,27 @@ public final class BerryStore: Sendable {
                 t.add(column: "isOutdated", .boolean).notNull().defaults(to: false)
             }
             try db.alter(table: "schema_graph_state") { t in t.add(column: "rulesFrom", .datetime) }
+        }
+        migrator.registerMigration("v63-schema-change-origins") { db in
+            try db.alter(table: "query_history") { t in
+                t.add(column: "sessionID", .blob)
+                t.add(column: "transactionState", .text)
+            }
+            // Holds only the statements of transactions that have not ended.
+            try db.execute(sql: """
+                CREATE INDEX query_history_open ON query_history (sessionID) WHERE transactionState = 'open'
+                """)
+            try db.alter(table: "schema_change") { t in
+                t.add(column: "previousCheckAt", .datetime)
+                t.add(column: "finishedAt", .datetime)
+            }
+            try db.alter(table: "schema_graph_state") { t in
+                t.add(column: "historyFrom", .datetime)
+                t.add(column: "rulesCheckedAt", .datetime)
+            }
+            // An entry of an earlier version does not say whether it was
+            // saved, or where it ran.
+            try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ?", arguments: [Date()])
         }
         return migrator
     }
