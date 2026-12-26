@@ -195,7 +195,7 @@ public struct CostlyStatementReader: Sendable {
                 format: format, columns: answer.columns.map { ColumnMeta(name: $0, declaredType: "") }, rows: [[.text(plan)]]
             )
         }
-        guard let source = statement.source, SQLExplain.opensPlannedStatement(source, driver: driver) else {
+        guard let source = statement.source, Self.canHavePlan(source, driver: driver) else {
             throw StatementPlanRefused.noPlan
         }
         guard !statement.isSourceCut else { throw StatementPlanRefused.cutOff }
@@ -210,6 +210,16 @@ public struct CostlyStatementReader: Sendable {
         }
         let steps = try QueryService.planSteps(for: source, detail: .structured, lacksValues: lacksValues, on: session)
         return try await router.capture(steps, inDatabase: statement.database ?? listing.request.database, on: session)
+    }
+
+    /// EXPLAIN also takes statements such as CREATE TABLE … AS, whose text
+    /// alone does not say whether the server plans it.
+    private static func canHavePlan(_ text: String, driver: DriverID) -> Bool {
+        guard SQLExplain.opensPlannedStatement(text, driver: driver),
+              let tokens = SQLLexer.lex(text, driver: driver).statements.first?.tokens,
+              let lead = tokens.first(where: { $0.kind != .punctuation("(") })
+        else { return false }
+        return ServerActivityMonitor.plannedLeads.contains(lead.text(in: text).uppercased())
     }
 }
 

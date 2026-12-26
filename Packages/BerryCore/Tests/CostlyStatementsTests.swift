@@ -323,7 +323,7 @@ struct CostlyStatementsTests {
     @Test(arguments: [
         (statement("SELECT * FROM t WHERE a = ?"), StatementPlanRefused.lacksValues),
         (statement("SELECT * FROM t WHERE a = ?", source: "SELECT * FROM t WHERE a = 'x", isCut: true), .cutOff),
-        (statement("CREATE TABLE t (a int)"), .noPlan),
+        (statement("CREATE TABLE t (a int)"), .noPlan), (statement("REFRESH TABLES t"), .noPlan), (statement("COMMIT"), .noPlan),
     ])
     func aStatementWithoutAPlanIsNotAskedAbout(statement: CostlyStatement, reason: StatementPlanRefused) async {
         await #expect(throws: reason) { _ = try await planned(.mysql, statement) }
