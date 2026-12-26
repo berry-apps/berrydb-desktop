@@ -3661,3 +3661,14 @@
 "%@ in all" = "%@ in all";
 "%@ ms" = "%@ ms";
 "no key was asked for since the last reading" = "no key was asked for since the last reading";
+"BerryDB closed unexpectedly (%@). The technical details can help in a bug report." = "BerryDB closed unexpectedly (%@). The technical details can help in a bug report.";
+"Shows the details, to read, copy or save them. Nothing is sent." = "Shows the details, to read, copy or save them. Nothing is sent.";
+"Deletes the details of this crash." = "Deletes the details of this crash.";
+"Crash Details" = "Crash Details";
+"This is the whole report: the time, versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub." = "This is the whole report: the time, versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub.";
+"Save…" = "Save…";
+"Details copied." = "Details copied.";
+"Details saved." = "Details saved.";
+"The details were not saved." = "The details were not saved.";
+"Offer Details After a Crash" = "Offer Details After a Crash";
+"After a crash, BerryDB shows what macOS recorded about it, for a bug report. Nothing is sent. Turning this off deletes the details." = "After a crash, BerryDB shows what macOS recorded about it, for a bug report. Nothing is sent. Turning this off deletes the details.";

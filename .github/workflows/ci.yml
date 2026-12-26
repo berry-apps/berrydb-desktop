@@ -135,6 +135,8 @@ on:
       - "deploy/test-dmg.sh"
       - "deploy/staple.sh"
       - "deploy/test-staple.sh"
+      - "deploy/symbols.sh"
+      - "deploy/test-symbols.sh"
       - "deploy/app-store.sh"
       - "deploy/test-app-store.sh"
       - "scripts/stamp-helper-info-plist.sh"
@@ -353,7 +355,7 @@ jobs:
         # the source build of the native libraries against a stub of curl
         # (pins and downloads only, nothing is compiled), and the package pin
         # check against a stub of swift.
-        # The signing test signs its fixture ad hoc; the App Store test runs
+        # The signing and the symbols test sign their fixtures ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
         # The DMG and stapling helpers run against stubs of hdiutil and xcrun.
         # The release upload runs against stubs of S3 and the HTTPS downloads,
@@ -377,6 +379,7 @@ jobs:
           deploy/test-sign.sh
           deploy/test-dmg.sh
           deploy/test-staple.sh
+          deploy/test-symbols.sh
           deploy/test-app-store.sh
           scripts/test-stamp-helper-info-plist.sh
           scripts/test-launch-smoke.sh

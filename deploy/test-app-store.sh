@@ -1,8 +1,8 @@
 #!/bin/bash
 # Tests for deploy/app-store.sh. Each case runs the real script, with the real
 # deploy/sign.sh and scripts/check-app-store-bundle.sh, in a throwaway copy of
-# the repository whose PATH puts stubs in front of swift, codesign, security,
-# launchctl, productbuild, pkgutil, xcrun, xcodebuild and sw_vers. scripts/make_app.sh,
+# the repository whose PATH puts stubs in front of swift, codesign, dsymutil,
+# size, dwarfdump, security, launchctl, productbuild, pkgutil, xcrun, xcodebuild and sw_vers. scripts/make_app.sh,
 # scripts/check-size.sh and scripts/check-resolved-pins.sh, which the script
 # runs by path, are stubs in that copy. Nothing here builds, signs, needs a certificate or reaches the
 # network. Every stub appends its arguments to calls.log, which the cases
@@ -50,7 +50,7 @@ stub() { # stub <dir> <name> — writes the script read from stdin to <dir>/bin/
 make_sandbox() {
   local dir="$1" file
   mkdir -p "$dir/deploy" "$dir/scripts/third-party" "$dir/MCP" "$dir/bin" "$dir/state"
-  for file in deploy/app-store.sh deploy/sign.sh scripts/check-app-store-bundle.sh \
+  for file in deploy/app-store.sh deploy/sign.sh deploy/symbols.sh scripts/check-app-store-bundle.sh \
     scripts/stamp-helper-info-plist.sh MCP/Info.plist; do
     [ -f "$ROOT/$file" ] && cp "$ROOT/$file" "$dir/$file"
   done
@@ -111,6 +111,28 @@ if [ "$read" = 2 ]; then
 fi
 if [ "$read" = 1 ]; then [ -f "$key" ] && cat "$key"; exit 0; fi
 exit 0
+STUB
+
+  # The debug symbols, which the text files that stand for the products do
+  # not have. FAKE_NO_SYMBOLS makes dsymutil fail, and FAKE_OTHER_BUILD gives
+  # the binary in the bundle another UUID than the build.
+  stub "$dir" dsymutil <<'STUB'
+#!/bin/bash
+echo "dsymutil $*" >> "$CALLS"
+[ -n "${FAKE_NO_SYMBOLS:-}" ] && { echo "error: cannot parse the debug map" >&2; exit 1; }
+mkdir -p "$3/Contents/Resources/DWARF"
+echo dwarf > "$3/Contents/Resources/DWARF/$(basename "$1")"
+STUB
+  stub "$dir" size <<'STUB'
+#!/bin/bash
+[ -f "$2" ] && printf 'Segment __DWARF: 4096\n\tSection __debug_info: 57\n'
+STUB
+  stub "$dir" dwarfdump <<'STUB'
+#!/bin/bash
+echo "dwarfdump $*" >> "$CALLS"
+uuid=4B59EEAD-CCB2-3106-9551-E341D74E2940
+case "$2" in *.app/*) [ -n "${FAKE_OTHER_BUILD:-}" ] && uuid=59196493-390E-371C-AAB2-02A3E56275C2 ;; esac
+echo "UUID: $uuid (arm64) $2"
 STUB
 
   stub "$dir" security <<'STUB'
@@ -291,6 +313,12 @@ grep -qxF "make_app release [BERRYDB_BUILD_DIR=.build-app-store BERRYDB_VERSION=
 grep -qF "launchctl plist __TEXT,__info_plist dist/BerryDB.app/Contents/Helpers/berrydb-mcp" "$D/calls.log" \
   && pass "checks the version embedded in the packaged helper" \
   || fail "checks the version embedded in the packaged helper" "$(calls "$D" launchctl)"
+grep -A1 '^swift build ' "$D/calls.log" | grep -qxF "dsymutil .build-app-store/release/BerryApp -o dist/BerryDB-1.2.0-4201-app-store.dSYM" \
+  && pass "collects the debug symbols right after the build" \
+  || fail "collects the debug symbols right after the build" "$(cat "$D/calls.log")"
+[ -s "$D/dist/BerryDB-1.2.0-4201-app-store.dSYM.zip" ] && [ -z "$(find "$D/dist/BerryDB.app" -name '*dSYM*')" ] \
+  && pass "keeps the debug symbols beside the bundle and not in it" \
+  || fail "keeps the debug symbols beside the bundle and not in it" "$(find "$D/dist")"
 cmp -s "$PROFILE" "$D/dist/BerryDB.app/Contents/embedded.provisionprofile" \
   && pass "embeds the App Store profile" \
   || fail "embeds the App Store profile" "Contents/embedded.provisionprofile differs or is missing"
@@ -343,6 +371,19 @@ run_store "$D" FAKE_NOTICES_OUTDATED=1 -- 1.2.0 4201 \
   || { ! grep -qE '^(swift|codesign|productbuild|xcrun altool) ' "$D/calls.log" \
     && pass "outdated notices stop the release before anything is built or signed" \
     || fail "outdated notices stop the release before anything is built or signed" "$(cat "$D/calls.log")"; }
+# --- A build without its debug symbols reaches neither Apple nor a tester.
+D="$TMP/nosymbols"; make_sandbox "$D"
+run_store "$D" BERRYDB_UPLOAD=1 FAKE_NO_SYMBOLS=1 -- 1.2.0 4201 \
+  && fail "a failed dsymutil stops the run before anything is signed" "the run succeeded" \
+  || { grep -q "dsymutil failed" "$D/out" && ! grep -qE '^(make_app|codesign|productbuild|xcrun altool) ' "$D/calls.log" \
+    && pass "a failed dsymutil stops the run before anything is signed" \
+    || fail "a failed dsymutil stops the run before anything is signed" "$(cat "$D/out" "$D/calls.log")"; }
+D="$TMP/otherbuild"; make_sandbox "$D"
+run_store "$D" BERRYDB_UPLOAD=1 FAKE_OTHER_BUILD=1 -- 1.2.0 4201 \
+  && fail "symbols of another build stop the run before the package is made" "the run succeeded" \
+  || { grep -q "the debug symbols are of build" "$D/out" && ! grep -qE '^(productbuild|xcrun altool) ' "$D/calls.log" \
+    && pass "symbols of another build stop the run before the package is made" \
+    || fail "symbols of another build stop the run before the package is made" "$(cat "$D/out" "$D/calls.log")"; }
 D="$TMP/xcodepatch"; make_sandbox "$D"
 run_store "$D" FAKE_XCODE_VERSION=26.0.1 -- 1.2.0 4201 \
   && [ "$(plutil -extract DTXcode raw -o - "$D/dist/BerryDB.app/Contents/Info.plist" 2>/dev/null || true)" = 2601 ] \

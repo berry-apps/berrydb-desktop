@@ -1,7 +1,8 @@
 #!/bin/bash
 # BerryDB release: build → package → codesign (hardened runtime) → notarize →
 # staple → zip → Sparkle-sign. Produces dist/BerryDB-<version>.zip and
-# deploy/last-release.json (consumed by upload-release.py).
+# deploy/last-release.json (consumed by upload-release.py), and the debug
+# symbols of that build (deploy/symbols.sh).
 # (hardening) + (distribution).
 #
 # Secrets come from deploy/.env (gitignored) — never hardcode. Nothing here
@@ -16,6 +17,8 @@ cd "$ROOT"
 . "$ROOT/deploy/dmg.sh"
 # shellcheck source=deploy/sign.sh
 . "$ROOT/deploy/sign.sh"
+# shellcheck source=deploy/symbols.sh
+. "$ROOT/deploy/symbols.sh"
 
 # ---- Config (env / deploy/.env) ---------------------------------------------
 [ -f deploy/.env ] && set -a && . ./deploy/.env && set +a
@@ -26,6 +29,7 @@ SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
 APPLE_TEAM_ID="${APPLE_TEAM_ID:-}"
 APP="dist/BerryDB.app"
 ZIP="dist/BerryDB-${VERSION}.zip"
+SYMBOLS="dist/BerryDB-${VERSION}-${BUILD}-direct.dSYM"
 # Sparkle's sign_update — from a Sparkle checkout / release. Override if needed.
 SPARKLE_BIN="${SPARKLE_BIN:-}"
 
@@ -57,6 +61,9 @@ bash scripts/check-resolved-pins.sh
 
 echo "▸ Building release binary…"
 swift build -c release
+
+echo "▸ Collecting the debug symbols…"
+make_symbols .build/release/BerryApp "$SYMBOLS"
 
 echo "▸ Packaging ${APP} (v${VERSION})…"
 BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" \
@@ -98,6 +105,7 @@ verify_app "$APP" "$APPLE_TEAM_ID"
 # The embedded profile must be unexpired, for this team and app, and allow
 # the entitlements, or the signed app is killed at launch.
 verify_profile "$APP" "$APPLE_TEAM_ID"
+keep_symbols "$SYMBOLS" "$APP/Contents/MacOS/BerryDB"
 
 echo "▸ Zipping app for notarization…"
 rm -f "$ZIP"

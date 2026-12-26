@@ -35,9 +35,11 @@ enum WorkspacePanes {
     /// sidebar, and the toolbar over the top of the content.
     static func openSmallestWindow(
         _ vm: WorkspaceViewModel, sidebarTab: WorkspaceView.SidebarTab = .objects, showsAIPanel: Bool = false,
-        columnVisibility: NavigationSplitViewVisibility = .all
+        columnVisibility: NavigationSplitViewVisibility = .all, crashReports: CrashReports = .shared
     ) throws -> (workspace: WorkspaceView, window: NSWindow) {
-        let workspace = try makeWorkspace(vm, sidebarTab: sidebarTab, showsAIPanel: showsAIPanel, columnVisibility: columnVisibility)
+        let workspace = try makeWorkspace(
+            vm, sidebarTab: sidebarTab, showsAIPanel: showsAIPanel, columnVisibility: columnVisibility, crashReports: crashReports
+        )
         let least = WorkspaceView.minimumSize
         return (workspace, openWindow(workspace.frame(minWidth: least.width, minHeight: least.height), size: least))
     }
@@ -79,14 +81,14 @@ enum WorkspacePanes {
 
     private static func makeWorkspace(
         _ vm: WorkspaceViewModel, sidebarTab: WorkspaceView.SidebarTab = .connections, showsAIPanel: Bool = false,
-        columnVisibility: NavigationSplitViewVisibility = .all
+        columnVisibility: NavigationSplitViewVisibility = .all, crashReports: CrashReports = .shared
     ) throws -> WorkspaceView {
         let url = try #require(URL(string: "https://example.invalid"))
         let license = LicenseManager(client: LicenseClient(baseURL: url))
         let ai = AIPanelController(license: license, backendURL: url, store: try BerryStore(path: ":memory:"))
         return WorkspaceView(
             viewModel: vm, license: license, aiController: ai,
-            sidebarTab: sidebarTab, showsAIPanel: showsAIPanel, columnVisibility: columnVisibility
+            sidebarTab: sidebarTab, showsAIPanel: showsAIPanel, columnVisibility: columnVisibility, crashReports: crashReports
         )
     }
 

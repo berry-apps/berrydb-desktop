@@ -38,6 +38,7 @@ public struct WorkspaceView: View {
     /// hides the button: call sites that construct `WorkspaceView()` without
     /// an updater, and the App Store build, show no update row.
     private let checkForUpdates: (() -> Void)?
+    private let crashReports: CrashReports
     enum SidebarTab: String, CaseIterable, Identifiable {
         case connections
         case objects
@@ -127,7 +128,8 @@ public struct WorkspaceView: View {
     /// Without the store and the account of whoever runs the app, for tests.
     init(
         viewModel: WorkspaceViewModel, license: LicenseManager, aiController: AIPanelController, checkForUpdates: (() -> Void)? = nil,
-        sidebarTab: SidebarTab = .connections, showsAIPanel: Bool = false, columnVisibility: NavigationSplitViewVisibility = .all
+        sidebarTab: SidebarTab = .connections, showsAIPanel: Bool = false, columnVisibility: NavigationSplitViewVisibility = .all,
+        crashReports: CrashReports = .shared
     ) {
         _sidebarTab = State(initialValue: sidebarTab)
         _showAIPanel = State(initialValue: showsAIPanel)
@@ -136,6 +138,7 @@ public struct WorkspaceView: View {
         _license = State(initialValue: license)
         _aiController = State(initialValue: aiController)
         self.checkForUpdates = checkForUpdates
+        self.crashReports = crashReports
     }
 
     public var body: some View {
@@ -193,6 +196,7 @@ public struct WorkspaceView: View {
  .background(BerryTheme.canvas) // main canvas
                 }
             }
+            .crashNotice(crashReports, in: { viewModel.window })
             .fitsColumnHeight()
             // Without it the sidebar can be dragged over the tabs. Two panes,
             // or one and the assistant, need this much.
