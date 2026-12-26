@@ -3040,7 +3040,7 @@
 "Open the folder to see its keys" = "Open the folder to see its keys";
 
 /* The console of a key-value connection */
-"View" = "View";
+"Tool" = "Tool";
 "Console" = "Console";
 "Command" = "Command";
 "Type a command and press Return. Pasted lines run one after the other." = "Type a command and press Return. Pasted lines run one after the other.";

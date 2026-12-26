@@ -3040,7 +3040,7 @@
 "Open the folder to see its keys" = "Mở thư mục để xem các key";
 
 /* The console of a key-value connection */
-"View" = "Chế độ xem";
+"Tool" = "Công cụ";
 "Console" = "Bảng lệnh";
 "Command" = "Lệnh";
 "Type a command and press Return. Pasted lines run one after the other." = "Gõ một lệnh rồi nhấn Return. Các dòng được dán chạy lần lượt.";

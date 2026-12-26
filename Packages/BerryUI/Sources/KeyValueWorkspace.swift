@@ -37,7 +37,7 @@ struct KeyValueWorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker(L("View"), selection: $workspace.part) {
+            Picker(L("Tool"), selection: $workspace.part) {
                 Text(L("Keys")).tag(KeyValueWorkspace.Part.keys)
                 Text(L("Console")).tag(KeyValueWorkspace.Part.console)
                 Text(L("Server")).tag(KeyValueWorkspace.Part.server)
