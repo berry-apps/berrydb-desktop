@@ -153,7 +153,7 @@ public struct CostlyStatementReader: Sendable {
             var unknown: (any Error)?
             for list in statistics.lists(request) {
                 do {
-                    let records = try await querying.rows(list).records
+                    let records = Self.sorted(try await querying.rows(list).records, by: request)
                     return .listing(StatementListing(
                         statements: records.enumerated().compactMap { statement($1, at: $0, driver: driver) },
                         available: records.first?.number("entries").map { Int($0) } ?? 0,
@@ -171,6 +171,17 @@ public struct CostlyStatementReader: Sendable {
         } catch DriverError.queryFailed(_, let code?, _) where statistics.unknown.contains(code) {
             return missing(.needsNewerServer, nil)
         }
+    }
+
+    /// MySQL goes on counting while it sorts, so what it sends can be a little
+    /// out of order. Rows that are alike keep the order they came in.
+    private static func sorted(_ records: [ActivityRecord], by request: StatementRequest) -> [ActivityRecord] {
+        let column = request.order.rawValue
+        let placed = records.enumerated().map { (place: $0, cost: $1.number(column) ?? -1, record: $1) }
+        return placed.sorted { one, other in
+            if one.cost == other.cost { return one.place < other.place }
+            return request.isAscending ? one.cost < other.cost : one.cost > other.cost
+        }.map(\.record)
     }
 
     private static func statement(_ row: ActivityRecord, at place: Int, driver: DriverID) -> CostlyStatement? {

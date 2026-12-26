@@ -160,6 +160,20 @@ struct CostlyStatementsTests {
     }
 
     /// MariaDB has no column with a sample.
+    /// MySQL sorts numbers that change meanwhile.
+    @Test(arguments: [(true, ["4", "1", "3", "2"]), (false, ["2", "1", "3", "4"])])
+    func aListThatChangedWhileItWasSortedIsPutInOrder(isAscending: Bool, expected: [String]) async throws {
+        let runs = [("1", 8), ("2", 9), ("3", 8), ("4", 7)]
+        let script = ScriptedRecord(.success([["state": .text("recording")]]), .success(runs.map { id, count in
+            ["id": .text(id), "statement": .text("SELECT \(id)"), "runs": .int(Int64(count))]
+        }))
+        guard case .listing(let listing) = try await Self.read(.mysql, script, order: .runs, isAscending: isAscending) else {
+            Issue.record("no list")
+            return
+        }
+        #expect(listing.statements.map(\.key) == expected && listing.statements.map(\.id) == [0, 1, 2, 3])
+    }
+
     @Test func aListTheServerDoesNotKnowIsFollowedByTheNextOne() async throws {
         let script = ScriptedRecord(
             .success([["state": .text("recording")]]), .success([["state": .text("recording")]]), .failure(Self.refusal(1054)),
