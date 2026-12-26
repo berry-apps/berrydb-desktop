@@ -19,7 +19,9 @@ struct SchemaStatementTests {
             case .object(let name): [name.catalog, name.schema, name.name].compactMap { $0 }.joined(separator: ".")
             case .schema(let name): "schema \(name)"
             case .unnamed(let schema): "in \(schema ?? "any")"
+            case .anything: "anything"
             }
+            if change.action == .unread { return "unread" }
             return "\(target): \(text(change.action))\(change.isCertain ? "" : "?")"
         }
     }
@@ -29,15 +31,30 @@ struct SchemaStatementTests {
         case .created: "created"
         case .dropped: "dropped"
         case .redefined: "redefined"
-        case let .column(step, name, traits):
-            "column \(name) \(step)" + (traits.map { " " + $0.map { "\($0)" }.sorted().joined(separator: "+") } ?? "")
+        case .renamed(let new): "renamed to \([new.catalog, new.schema, new.name].compactMap { $0 }.joined(separator: "."))"
+        case .columnAdded(let name): "column \(name) added"
+        case .columnDropped(let name): "column \(name) dropped"
+        case let .columnRenamed(old, new): "column \(old) renamed to \(new)"
+        case let .columnAltered(name, change): "column \(name)" + text(change)
         case let .index(step, name): "index \(name ?? "-") \(step)"
         case .foreignKeyAdded(let columns): "key \(columns.joined(separator: "+")) added"
+        case .foreignKeyDropped: "key dropped"
         case .primaryKeyAdded(let columns): "primary \(columns.joined(separator: "+")) added"
+        case .primaryKeyDropped: "primary dropped"
         case let .constraint(step, name): "constraint \(name ?? "-") \(step)"
         case .droppedWithDependents: "dependents"
-        case .other: "other"
+        case .unread: "unread"
         }
+    }
+
+    /// What is written, and in parentheses what can change besides.
+    private func text(_ change: SchemaStatement.ColumnChange) -> String {
+        var parts: [String] = []
+        if let type = change.type { parts.append("type \(type)") }
+        if let isNullable = change.isNullable { parts.append(isNullable ? "null" : "not null") }
+        if let value = change.defaultValue { parts.append("default \(value.isEmpty ? "-" : value)") }
+        if !change.open.isEmpty { parts.append("(\(change.open.map { "\($0)" }.sorted().joined(separator: "+")))") }
+        return parts.map { " " + $0 }.joined()
     }
 
     @Test(arguments: [
@@ -49,7 +66,7 @@ struct SchemaStatementTests {
         ("ALTER TABLE orders ADD CONSTRAINT u UNIQUE (a)", ["orders: index u added", "orders: constraint u added"]),
         ("ALTER TABLE orders ADD PRIMARY KEY (a, b)", ["orders: index - added", "orders: primary a+b added"]),
         ("ALTER TABLE orders ADD CHECK (a > 0), ADD CONSTRAINT x EXCLUDE USING gist (a WITH &&)", [
-            "orders: constraint - added", "orders: constraint x added",
+            "orders: constraint - added", "orders: index x added", "orders: constraint x added",
         ]),
         ("ALTER TABLE orders ADD COLUMN a int CHECK (a > 0)", ["orders: column a added", "orders: constraint - added"]),
         ("ALTER TABLE orders VALIDATE CONSTRAINT k, ALTER CONSTRAINT f DEFERRABLE", [
@@ -57,11 +74,11 @@ struct SchemaStatementTests {
         ]),
         ("ALTER TABLE orders DROP CONSTRAINT IF EXISTS k", ["orders: constraint k dropped?"]),
         ("ALTER TABLE orders ALTER COLUMN a TYPE bigint, ALTER b SET NOT NULL, ALTER c DROP DEFAULT", [
-            "orders: column a altered type", "orders: column b altered nullable", "orders: column c altered defaultValue",
+            "orders: column a type bigint (defaultValue+rules)", "orders: column b not null", "orders: column c default -",
         ]),
-        ("ALTER TABLE orders RENAME a TO b", ["orders: column a dropped", "orders: column b added"]),
-        ("ALTER TABLE shop.orders RENAME TO bills", ["shop.orders: dropped", "shop.bills: created"]),
-        ("ALTER TABLE shop.orders SET SCHEMA old", ["shop.orders: dropped", "old.orders: created"]),
+        ("ALTER TABLE orders RENAME a TO b", ["orders: column a renamed to b"]),
+        ("ALTER TABLE shop.orders RENAME TO bills", ["shop.orders: renamed to shop.bills", "shop.bills: created"]),
+        ("ALTER TABLE shop.orders SET SCHEMA old", ["shop.orders: renamed to old.orders", "old.orders: created"]),
         ("CREATE UNIQUE INDEX CONCURRENTLY i ON shop.orders USING btree (a)", ["shop.orders: index i added"]),
         ("CREATE INDEX ON orders (a)", ["orders: index - added"]),
         ("DROP INDEX shop.i", ["in shop: index i dropped"]),
@@ -73,7 +90,20 @@ struct SchemaStatementTests {
         ("CREATE TEMP TABLE t (id int)", []),
         ("SELECT * INTO copy FROM orders", ["copy: created"]),
         ("CREATE FUNCTION f() RETURNS void LANGUAGE sql AS 'ALTER TABLE t ADD c int'", []),
-        ("DO $$ BEGIN ALTER TABLE t ADD c int; END $$", []),
+        ("CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'; ALTER TABLE t ADD c int", ["t: column c added"]),
+        ("DO $$ BEGIN ALTER TABLE t ADD c int; END $$", ["unread"]),
+        ("ALTER TABLE orders RENAME CONSTRAINT k TO l", [
+            "orders: constraint k dropped", "orders: index k dropped", "orders: constraint l added", "orders: index l added",
+        ]),
+        ("ALTER TABLE orders DROP COLUMN a CASCADE", ["in any: dependents?", "orders: column a dropped"]),
+        ("ALTER TABLE orders ADD CONSTRAINT k PRIMARY KEY USING INDEX i", [
+            "orders: index i dropped", "orders: index k added", "orders: primary  added",
+        ]),
+        ("DROP SEQUENCE s CASCADE", ["in any: dependents?"]),
+        ("ALTER TABLE orders ALTER a SET DEFAULT 'x y'::text, ALTER b DROP IDENTITY IF EXISTS", [
+            "orders: column a default 'x y'::text", "orders: column b (defaultValue+rules)",
+        ]),
+        ("ALTER TABLE orders ALTER a SET SOMETHING NEW", ["unread"]),
         ("UPDATE t SET a = 'ALTER TABLE t ADD c int' -- DROP TABLE t", []),
         ("BEGIN; ALTER TABLE t ADD c int; COMMIT", ["t: column c added"]),
     ])
@@ -88,17 +118,31 @@ struct SchemaStatementTests {
         ]),
         ("ALTER TABLE orders ADD (a int, b varchar(3))", ["orders: column a added", "orders: column b added"]),
         ("ALTER TABLE orders CHANGE a b int, CHANGE c c bigint, MODIFY d text", [
-            "orders: column a dropped", "orders: column b added", "orders: column c altered", "orders: column d altered",
+            "orders: column a renamed to b", "orders: column b type int (defaultValue+nullable+rules)",
+            "orders: column c type bigint (defaultValue+nullable+rules)", "orders: column d type text (defaultValue+nullable+rules)",
         ]),
+        ("ALTER TABLE orders MODIFY a varchar(20) CHARACTER SET utf8mb4 NOT NULL DEFAULT 'x' COMMENT 'key'", [
+            "orders: column a type varchar(20) not null default 'x' (defaultValue+nullable+rules)",
+        ]),
+        ("ALTER TABLE orders ALTER a SET INVISIBLE, ALTER INDEX i INVISIBLE", ["orders: column a (rules)"]),
+        ("ALTER TABLE orders DROP PRIMARY KEY, ADD CONSTRAINT p PRIMARY KEY (a)", [
+            "orders: index PRIMARY dropped", "orders: primary dropped", "orders: index PRIMARY added", "orders: primary a added",
+        ]),
+        ("CREATE UNIQUE INDEX u ON orders (a)", ["orders: index u added", "orders: constraint u added"]),
+        ("ALTER TABLE orders CONVERT TO CHARACTER SET utf8mb4", ["unread"]),
+        ("ALTER TABLE orders ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", ["unread"]),
+        ("CREATE DEFINER=user@localhost VIEW v AS SELECT 1", ["v: created"]),
+
         ("ALTER TABLE orders ADD CONSTRAINT k FOREIGN KEY fk (a) REFERENCES o (id), DROP FOREIGN KEY old", [
-            "orders: key a added", "orders: constraint - dropped",
+            "orders: key a added", "orders: key dropped",
         ]),
         ("ALTER TABLE orders RENAME INDEX i TO j, RENAME COLUMN a TO b", [
-            "orders: index i dropped", "orders: index j added", "orders: column a dropped", "orders: column b added",
+            "orders: index i dropped", "orders: index j added", "orders: constraint i dropped?", "orders: constraint j added?",
+            "orders: column a renamed to b",
         ]),
         ("ALTER TABLE orders DROP CHECK k, ALTER CHECK c NOT ENFORCED", ["orders: constraint k dropped", "orders: constraint c altered"]),
-        ("ALTER TABLE orders RENAME bills", ["orders: dropped", "bills: created"]),
-        ("RENAME TABLE a TO b, c TO shop.d", ["a: dropped", "b: created", "c: dropped", "shop.d: created"]),
+        ("ALTER TABLE orders RENAME bills", ["orders: renamed to bills", "bills: created"]),
+        ("RENAME TABLE a TO b, c TO shop.d", ["a: renamed to b", "b: created", "c: renamed to shop.d", "shop.d: created"]),
         ("CREATE DEFINER=`root`@`%` SQL SECURITY INVOKER VIEW v AS SELECT 1", ["v: created"]),
         ("ALTER ALGORITHM=MERGE VIEW v AS SELECT 2", ["v: redefined"]),
         ("DROP INDEX i ON orders", ["orders: index i dropped"]),
@@ -113,13 +157,20 @@ struct SchemaStatementTests {
         ("ALTER TABLE [dbo].[Orders] ADD [a] int, b nvarchar(20) NULL", ["dbo.Orders: column a added", "dbo.Orders: column b added"]),
         ("ALTER TABLE dbo.orders DROP COLUMN a, b", ["dbo.orders: column a dropped", "dbo.orders: column b dropped"]),
         ("ALTER TABLE dbo.orders DROP CONSTRAINT k, COLUMN a", ["dbo.orders: constraint k dropped", "dbo.orders: column a dropped"]),
-        ("ALTER TABLE dbo.orders ALTER COLUMN a bigint NOT NULL", ["dbo.orders: column a altered nullable+type"]),
+        ("ALTER TABLE dbo.orders ALTER COLUMN a bigint NOT NULL", ["dbo.orders: column a type bigint not null (nullable+rules)"]),
         ("ALTER TABLE dbo.orders WITH NOCHECK ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES dbo.o (id)", ["dbo.orders: key a added"]),
         ("ALTER TABLE dbo.orders WITH CHECK CHECK CONSTRAINT k", ["dbo.orders: constraint k altered"]),
         ("ALTER TABLE dbo.orders NOCHECK CONSTRAINT ALL", ["dbo.orders: constraint - altered"]),
-        ("EXEC sp_rename N'[dbo].[orders].[a]', N'b', N'COLUMN'", ["dbo.orders: column a dropped", "dbo.orders: column b added"]),
-        ("EXEC sp_rename 'dbo.orders', 'bills'", ["dbo.orders: dropped", "dbo.bills: created"]),
-        ("EXEC tidy_up 'dbo.orders', 'bills'", []),
+        ("EXEC sp_rename N'[dbo].[orders].[a]', N'b', N'COLUMN'", ["dbo.orders: column a renamed to b"]),
+        ("EXEC sp_rename 'dbo.orders', 'bills'", [
+            "dbo.orders: renamed to dbo.bills", "dbo.bills: created", "in dbo: constraint orders dropped?", "in dbo: index orders dropped?",
+            "in dbo: constraint bills added?", "in dbo: index bills added?",
+        ]),
+        ("EXEC tidy_up 'dbo.orders', 'bills'", ["unread"]),
+        ("DECLARE @s nvarchar(99) = N'ALTER TABLE t ADD c int' EXEC (@s)", ["unread"]),
+        ("ALTER TABLE dbo.orders ADD CONSTRAINT d DEFAULT ((0)) FOR a", ["dbo.orders: column a default ((0))"]),
+        ("ALTER TABLE dbo.orders ALTER COLUMN a ADD PERSISTED", ["dbo.orders: column a (rules)"]),
+        ("DROP INDEX orders.i", ["orders: index i dropped"]),
         ("DROP INDEX i ON dbo.orders", ["dbo.orders: index i dropped"]),
         ("CREATE OR ALTER VIEW dbo.v AS SELECT 1 AS a", ["dbo.v: redefined"]),
         ("IF NOT EXISTS (SELECT 1 FROM x) ALTER TABLE dbo.t ADD c int", ["dbo.t: column c added?"]),
@@ -137,6 +188,72 @@ struct SchemaStatementTests {
     ])
     func sqlite(sql: String, changes: [String]) {
         #expect(read(sql, .sqlite) == changes)
+    }
+
+    /// Only what cannot change a definition is passed over in silence, since
+    /// "not found" is said of a period in which nothing else ran.
+    @Test(arguments: [
+        (DriverID.postgres, [
+            "SELECT 1", "(SELECT 1) UNION SELECT 2", "WITH a AS (SELECT 1) INSERT INTO t SELECT * FROM a", "TRUNCATE t", "VACUUM FULL t",
+            "REINDEX TABLE t", "COMMENT ON COLUMN t.a IS 'x'", "GRANT CREATE, ALTER SYSTEM ON t TO ada", "SET search_path = a", "ANALYZE",
+            "EXPLAIN ANALYZE SELECT 1", "EXECUTE prepared (1)", "REFRESH MATERIALIZED VIEW v", "CREATE SEQUENCE s", "DROP SEQUENCE s",
+            "CREATE TYPE mood AS ENUM ('a')", "ALTER TYPE mood ADD VALUE 'b'", "ALTER SEQUENCE s RESTART", "CREATE ROLE ada",
+            "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO ada", "CREATE SCHEMA s", "CREATE PUBLICATION p FOR TABLE t",
+            "ALTER PUBLICATION p ADD TABLE t", "CREATE POLICY p ON t USING (true)", "ALTER INDEX i SET (fillfactor = 50)",
+            "ALTER TABLE t OWNER TO ada, ENABLE ROW LEVEL SECURITY, SET (fillfactor = 50), REPLICA IDENTITY FULL, NO FORCE ROW LEVEL SECURITY",
+            "DROP FUNCTION f(int)", "CREATE TRIGGER g AFTER INSERT ON t EXECUTE FUNCTION f()",
+        ]),
+        (.mysql, [
+            "REPLACE INTO t VALUES (1)", "SHOW CREATE TABLE t", "DO SLEEP(1)", "OPTIMIZE TABLE t", "LOAD DATA INFILE 'x' INTO TABLE t",
+            "ALTER TABLE t AUTO_INCREMENT = 5, ROW_FORMAT = DYNAMIC, COMMENT = 'x', ALGORITHM = INPLACE, LOCK = NONE",
+            "ALTER TABLE t ADD PARTITION (PARTITION p VALUES LESS THAN (5)), DROP PARTITION q", "CREATE DATABASE other",
+            "RENAME USER a TO b", "CREATE TEMPORARY TABLE t (a int)", "DROP TEMPORARY TABLE t",
+            "CREATE PROCEDURE p() BEGIN ALTER TABLE t ADD c int; END",
+        ]),
+        (.sqlserver, [
+            "DBCC CHECKDB", "EXEC sp_help 'dbo.t'", "PRINT 'x'", "DECLARE @a int = 1", "UPDATE STATISTICS dbo.t", "SELECT 1 INTO #t",
+            "ALTER TABLE dbo.t REBUILD", "ALTER INDEX i ON dbo.t REORGANIZE", "ALTER TABLE dbo.t SET (LOCK_ESCALATION = AUTO)",
+            "ALTER TABLE dbo.t ALTER COLUMN a ADD SPARSE", "CREATE SYNONYM s FOR dbo.t", "CREATE USER ada", "DISABLE TRIGGER g ON dbo.t",
+        ]),
+        (.sqlite, ["PRAGMA foreign_keys = ON", "ATTACH 'a.db' AS a", "REINDEX", "SAVEPOINT s"]),
+    ])
+    func whatLeavesTheSchemaAlone(driver: DriverID, statements: [String]) {
+        for sql in statements {
+            let names = read(sql, driver).filter { $0 != "#t: created" }
+            #expect(names.isEmpty, "\(sql): \(names)")
+        }
+    }
+
+    @Test(arguments: [
+        (DriverID.postgres, [
+            "CALL p()", "CREATE EXTENSION postgis", "DROP EXTENSION postgis", "DROP OWNED BY ada", "IMPORT FOREIGN SCHEMA a FROM SERVER s INTO b",
+            "ALTER TYPE mood RENAME TO state", "ALTER TYPE mood RENAME VALUE 'a' TO 'b'", "ALTER SEQUENCE s RENAME TO r",
+            "ALTER FUNCTION f() RENAME TO g", "ALTER SCHEMA s RENAME TO r", "ALTER DOMAIN d SET NOT NULL", "DROP DATABASE shop",
+            "ALTER TABLE t ATTACH PARTITION p DEFAULT", "ALTER TABLE t INHERIT p", "ALTER INDEX i ATTACH PARTITION j",
+            "EXPLAIN ANALYZE CREATE TABLE t AS SELECT 1", "CREATE RULE r AS ON SELECT TO t DO INSTEAD SELECT 1", "SOMETHING NEW",
+        ]),
+        (.mysql, ["CALL p()", "EXECUTE s", "IMPORT TABLE FROM 'x'", "ALTER TABLE t ENGINE = MEMORY", "ALTER TABLE t DEFAULT CHARSET latin1"]),
+        (.sqlserver, [
+            "BULK INSERT dbo.t FROM 'x'", "ALTER INDEX i ON dbo.t DISABLE", "ALTER SCHEMA a TRANSFER dbo.t", "EXEC sp_bindefault 'd', 't.a'",
+            "ALTER TABLE dbo.t SET (SYSTEM_VERSIONING = ON)", "RESTORE DATABASE shop FROM DISK = 'x'", "sp_rename 'a', 'b'",
+        ]),
+        (.sqlite, ["PRAGMA writable_schema = ON"]),
+    ])
+    func whatIsNotUnderstoodSaysSo(driver: DriverID, statements: [String]) {
+        for sql in statements { #expect(read(sql, driver).contains("unread"), "\(sql): \(read(sql, driver))") }
+    }
+
+    @Test func typesAndValuesAreComparedByMeaning() {
+        #expect(ColumnText.isSameType("VARCHAR ( 20 )", "character varying(20)"))
+        #expect(ColumnText.isSameType("timestamptz(3)", "timestamp(3) with time zone"))
+        #expect(ColumnText.isSameType("int[]", "integer[]"))
+        #expect(ColumnText.isSameType("[nvarchar](20)", "nvarchar(20)"))
+        #expect(!ColumnText.isSameType("varchar(10)", "character varying(20)"))
+        #expect(!ColumnText.isSameType("enum('A')", "enum('a')"))
+        #expect(ColumnText.isSameValue("'new'", "'new'::text") && ColumnText.isSameValue("0", "((0))"))
+        #expect(ColumnText.isSameValue("NOW()", "now()") && ColumnText.isSameValue("N'it''s'", "('it''s')"))
+        #expect(!ColumnText.isSameValue("'New'", "'new'") && !ColumnText.isSameValue("(1)+(2)", "1)+(2"))
+        #expect(ColumnText.isNoValue("NULL") && !ColumnText.isNoValue("'NULL'"))
     }
 
     @Test func otherEnginesHaveNone() {

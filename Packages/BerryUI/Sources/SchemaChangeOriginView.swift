@@ -65,14 +65,17 @@ struct SchemaChangeOriginView: View {
         switch part.origin {
         case .made: nil
         case .possibly: L("These statements fit the change, but it is not certain that they made it.")
-        case .notFound(let isUnsettled):
+        case .notFound:
             [
-                isUnsettled
-                    ? L("A statement that fits ran here, but it is not known whether its transaction was saved.")
-                    : L("No statement that fits is known to have been saved."),
-                period, L("Scripts run from a file, other connections and other apps are not in this history."),
+                L("No statement that fits is known to have been saved."), period,
+                L("What a function or a procedure did is not read from its call. Scripts run from a file, other connections and other apps are not in this history."),
             ].joined(separator: " ")
-        case .unknown: L("The query history does not hold everything that ran in this period.") + " " + period
+        case .unknown(.unsettled):
+            L("A statement that fits ran here, but it is not known whether its transaction was saved.") + " " + period
+        case .unknown(.incomplete): L("The query history does not hold everything that ran in this period.") + " " + period
+        case .unknown(.unread):
+            L("What a statement did in this period cannot be read from its text, such as a call of a procedure or a block of code.")
+                + " " + period
         }
     }
 

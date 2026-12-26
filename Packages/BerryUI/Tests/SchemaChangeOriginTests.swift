@@ -43,8 +43,9 @@ struct SchemaChangeOriginTests {
         switch origin {
         case .made(let statement): "made \(Int(statement.at.timeIntervalSince(Self.start)))"
         case .possibly(let statements): "possibly " + statements.map { "\(Int($0.at.timeIntervalSince(Self.start)))" }.joined(separator: ",")
-        case .notFound(let isUnsettled): isUnsettled ? "not found, unsettled" : "not found"
-        case .unknown: "unknown"
+        case .notFound: "not found"
+        case .unknown(.unread): "unread"
+        case .unknown(let gap): "unknown, \(gap)"
         case nil: "none"
         }
     }
@@ -87,9 +88,9 @@ struct SchemaChangeOriginTests {
     @Test func aStatementThatWasNotSavedIsNeverNamed() {
         let add = "ALTER TABLE public.orders ADD COLUMN note text"
         for state in [QueryHistoryEntry.TransactionState.open, nil] {
-            #expect(origin(noteAdded, in: history(.postgres, [(add, "shop", state)])) == "not found, unsettled")
+            #expect(origin(noteAdded, in: history(.postgres, [(add, "shop", state)])) == "unknown, unsettled")
         }
-        #expect(origin(noteAdded, in: history(.postgres, complete: false, [])) == "unknown")
+        #expect(origin(noteAdded, in: history(.postgres, complete: false, [])) == "unknown, incomplete")
         #expect(origin(noteAdded, in: history(.postgres, complete: false, [(add, "shop", .saved)])) == "made 1")
     }
 
@@ -112,15 +113,109 @@ struct SchemaChangeOriginTests {
 
     @Test func anAlteredColumnIsLinkedByWhatItSets() {
         func changed(_ names: [SchemaChangeRow.Attribute.Name]) -> SchemaChangeRow {
-            SchemaChangeRow(
-                kind: .changed, subject: .column("note"),
-                attributes: names.map { .init(name: $0, before: .none, after: .none) }
-            )
+            SchemaChangeRow(kind: .changed, subject: .column("note"), attributes: names.map {
+                .init(name: $0, before: .none, after: $0 == .type ? .text("character varying") : .flag(true))
+            })
         }
         let sql = "ALTER TABLE public.orders ALTER note TYPE varchar"
         #expect(origin(changed([.type]), in: history(.postgres, [(sql, "shop", .saved)])) == "made 1")
         #expect(origin(changed([.nullable]), in: history(.postgres, [(sql, "shop", .saved)])) == "not found")
         #expect(origin(changed([.type, .nullable]), in: history(.postgres, [(sql, "shop", .saved)])) == "possibly 1")
+    }
+
+    /// An ALTER COLUMN is no proof of a change of the same column that it does
+    /// not make, and one that is not understood proves nothing either way.
+    @Test func aColumnChangeIsOnlyNamedForWhatTheTextSets() {
+        typealias Value = SchemaChangeRow.Attribute.Value
+        func changed(_ name: SchemaChangeRow.Attribute.Name, _ before: Value, _ after: Value) -> SchemaChangeRow {
+            SchemaChangeRow(kind: .changed, subject: .column("note"), attributes: [.init(name: name, before: before, after: after)])
+        }
+        func found(_ row: SchemaChangeRow, _ clause: String, _ driver: DriverID = .postgres) -> String {
+            origin(row, in: history(driver, [("ALTER TABLE public.orders ALTER COLUMN note " + clause, "shop", .saved)]))
+        }
+        let type = changed(.type, .text("text"), .text("character varying(20)"))
+        for clause in ["SET STATISTICS 500", "SET STORAGE EXTERNAL", "SET (n_distinct = 5)", "RESET (n_distinct)", "SET NOT NULL"] {
+            #expect(found(type, clause) == "not found", "\(clause)")
+        }
+        #expect(found(type, "ADD MASKED WITH (FUNCTION = 'default()')", .sqlserver) == "not found")
+        #expect(found(type, "SET SOMETHING NEW") == "unread")
+        #expect(found(type, "TYPE varchar(20)") == "made 1")
+        #expect(found(type, "TYPE varchar(10)") == "possibly 1")
+        let required = changed(.nullable, .flag(true), .flag(false))
+        #expect(found(required, "SET NOT NULL") == "made 1" && found(required, "DROP NOT NULL") == "not found")
+        let zero = changed(.defaultValue, .none, .text("0"))
+        #expect(found(zero, "SET DEFAULT 0") == "made 1" && found(zero, "SET DEFAULT 1") == "possibly 1")
+    }
+
+    /// What a statement changes in other tables, or does without being asked.
+    @Test func whatAStatementBringsAlongIsLinkedToo() {
+        func found(_ row: SchemaChangeRow, _ sql: String, _ driver: DriverID = .postgres, _ schema: String = "public") -> String {
+            origin(row, schema: schema, in: history(driver, [(sql, "shop", .saved)]))
+        }
+        func key(_ kind: SchemaChangeKind, _ text: String) -> SchemaChangeRow { SchemaChangeRow(kind: kind, subject: .foreignKey(text)) }
+        let rename = "ALTER TABLE public.customers RENAME TO clients"
+        #expect(found(key(.added, "(buyer) → public.clients (id)"), rename) == "possibly 1")
+        #expect(found(key(.removed, "(buyer) → public.customers (id)"), rename) == "possibly 1")
+        #expect(found(key(.added, "(buyer) → public.people (id)"), rename) == "not found")
+        let column = "ALTER TABLE public.orders RENAME COLUMN buyer TO buyer_id"
+        #expect(found(key(.added, "(buyer_id) → public.people (id)"), column) == "possibly 1")
+        let check = SchemaChangeRow(kind: .changed, subject: .constraint(.check, "known"), attributes: [
+            .init(name: .rule("definition"), before: .text("(buyer > 0)"), after: .text("(buyer_id > 0)")),
+        ])
+        #expect(found(check, column) == "possibly 1")
+        #expect(found(check, "ALTER TABLE public.orders RENAME COLUMN total TO amount") == "not found")
+        let query = SchemaChangeRow(kind: .changed, subject: .viewQuery, attributes: [
+            .init(name: .rule("definition"), before: .text("SELECT id FROM public.customers"), after: .text("SELECT id FROM public.clients")),
+        ])
+        #expect(found(query, rename) == "possibly 1")
+
+        let unique = SchemaChangeRow(kind: .added, subject: .constraint(.unique, "u"))
+        #expect(found(unique, "CREATE UNIQUE INDEX u ON orders (a)", .mysql, "shop") == "made 1")
+        #expect(found(unique, "CREATE INDEX u ON orders (a)", .mysql, "shop") == "not found")
+        let index = SchemaChangeRow(kind: .added, subject: .index("k"))
+        #expect(found(index, "ALTER TABLE orders ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES t (id)", .mysql, "shop") == "possibly 1")
+        let zero = SchemaChangeRow(kind: .changed, subject: .column("c"), attributes: [
+            .init(name: .defaultValue, before: .none, after: .text("((0))")),
+        ])
+        #expect(found(zero, "ALTER TABLE dbo.orders ADD CONSTRAINT df DEFAULT 0 FOR c", .sqlserver, "dbo") == "made 1")
+        let without = SchemaChangeRow(kind: .changed, subject: .column("c"), attributes: [
+            .init(name: .defaultValue, before: .text("((0))"), after: .none),
+        ])
+        #expect(found(without, "ALTER TABLE dbo.orders DROP CONSTRAINT df", .sqlserver, "dbo") == "possibly 1")
+    }
+
+    /// Where the columns of a view follow the tables it reads, a change of any
+    /// table can be behind them.
+    @Test func theColumnsOfAViewCanFollowAnotherTable() {
+        func found(_ sql: String, _ driver: DriverID, _ schema: String?) -> String {
+            let row = SchemaChangeRow(kind: .changed, subject: .column("note"), attributes: [
+                .init(name: .type, before: .text("int"), after: .text("bigint")),
+            ])
+            let view = SchemaObjectKey(database: schema, name: "open_orders", kind: "view")
+            let group = SchemaChangeGroup(id: view, change: .changed, rows: [row])
+            return text(history(driver, [(sql, "shop", .saved)]).parts(of: group).first?.origin)
+        }
+        #expect(found("ALTER TABLE orders MODIFY note bigint", .mysql, "shop") == "unread")
+        #expect(found("ALTER TABLE orders ADD INDEX i (note)", .mysql, "shop") == "not found")
+        #expect(found("ALTER TABLE public.orders ALTER note TYPE bigint", .postgres, "public") == "not found")
+        #expect(found("CREATE OR REPLACE VIEW open_orders AS SELECT 1", .mysql, "shop") == "possibly 1")
+    }
+
+    /// "Not found" is only said when every statement was understood.
+    @Test func aStatementThatIsNotUnderstoodLeavesTheOriginOpen() {
+        func found(_ sql: String, _ driver: DriverID = .postgres, _ schema: String = "public") -> String {
+            origin(noteAdded, schema: schema, in: history(driver, [(sql, "shop", .saved)]))
+        }
+        for sql in ["DO $$ BEGIN ALTER TABLE orders ADD note text; END $$", "CALL migrate()", "CREATE EXTENSION postgis"] {
+            #expect(found(sql) == "unread", "\(sql)")
+        }
+        #expect(found("EXEC sp_executesql N'ALTER TABLE dbo.orders ADD note int'", .sqlserver, "dbo") == "unread")
+        #expect(found("ALTER TABLE orders SOMETHING NEW", .mysql, "shop") == "unread")
+        // Of another table, too: it can have changed keys that point at it.
+        #expect(found("ALTER TABLE bills SOMETHING NEW", .mysql, "shop") == "unread")
+        for sql in ["VACUUM orders", "GRANT SELECT ON orders TO ada", "ALTER TABLE public.orders OWNER TO ada", "TRUNCATE orders"] {
+            #expect(found(sql) == "not found", "\(sql)")
+        }
     }
 
     @Test func changedRulesAreLinkedByTheirNameOrTheirColumns() {
@@ -261,8 +356,8 @@ struct SchemaChangeHistoryTests {
             }
             #expect(typed.sql == "ALTER TABLE first ADD COLUMN typed TEXT")
             #expect(designed.sql.contains("designed"))
-            #expect(found["first.elsewhere"] == .notFound(isUnsettled: false))
-            #expect(found["first.undone"] == .notFound(isUnsettled: false))
+            #expect(found["first.elsewhere"] == .notFound)
+            #expect(found["first.undone"] == .notFound)
 
             // And back from the statement.
             let entries = try store.history(for: .profile(try #require(vm.activeProfileID)))
@@ -278,7 +373,7 @@ struct SchemaChangeHistoryTests {
             let changes = try await vm.timelineSnapshots().count
             vm.clearHistory()
             #expect(try await vm.timelineSnapshots().count == changes)
-            #expect(Set(try await origins(in: vm).values.map { $0 == .unknown }) == [true])
+            #expect(Set(try await origins(in: vm).values.map { $0 == .unknown(.incomplete) }) == [true])
             return
         }
         Issue.record("the history sink kept being replaced")
@@ -425,10 +520,10 @@ struct SchemaChangeOriginPictures {
             entry("ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS vat_id text", 90),
             entry("ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS vat_id varchar(20) DEFAULT 'unknown'", 120),
         ]
-        func reading(isComplete: Bool) -> SchemaChangeOrigins.Reading {
+        func reading(isComplete: Bool, and others: [QueryHistoryEntry] = []) -> SchemaChangeOrigins.Reading {
             .known(SchemaChangeOrigins(
                 after: start, until: start.addingTimeInterval(600), isComplete: isComplete,
-                statements: entries.map { .init($0, driver: .postgres) }, place: .init(driver: .postgres, database: "shop", namesakes: nil)
+                statements: (entries + others).map { .init($0, driver: .postgres) }, place: .init(driver: .postgres, database: "shop", namesakes: nil)
             ))
         }
         func column(_ name: String) -> SchemaDefinition.Column {
@@ -452,6 +547,8 @@ struct SchemaChangeOriginPictures {
         let states: [(String, SchemaChangeOrigins.Reading, CGFloat)] = [
             ("origins", reading(isComplete: true), 900), ("origins-narrow", reading(isComplete: true), 560),
             ("origins-unknown", reading(isComplete: false), 900), ("origins-not-logged", .notLogged, 900),
+            ("origins-unread", reading(isComplete: true, and: [entry("CALL tidy_up()", 150)]), 900),
+            ("origins-unread-narrow", reading(isComplete: true, and: [entry("CALL tidy_up()", 150)]), 560),
         ]
         for (name, reading, width) in states {
             try await ViewSnapshot.write(name, size: CGSize(width: width, height: 820), settle: .milliseconds(400), TimeMachineView(

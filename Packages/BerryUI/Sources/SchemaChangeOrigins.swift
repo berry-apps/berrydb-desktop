@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import BerryGraph
 import BerryStore
 import Foundation
 
@@ -10,11 +11,21 @@ enum SchemaChangeOrigin: Equatable, Sendable {
     /// Statements that fit, oldest first, when several do or when one does
     /// not say enough.
     case possibly([SchemaChangeOrigins.Statement])
-    /// `isUnsettled` says that one fits of which it is not known whether its
-    /// transaction was saved.
-    case notFound(isUnsettled: Bool)
-    /// None fits, and part of the period is not in the history.
-    case unknown
+    /// The history holds the whole period, every statement in it was
+    /// understood, and none fits.
+    case notFound
+    case unknown(Gap)
+
+    /// Why it cannot be said that nothing here made the change.
+    enum Gap: Equatable, Sendable {
+        /// A statement fits of which it is not known whether its transaction
+        /// was saved.
+        case unsettled
+        /// Part of the period is not in the history.
+        case incomplete
+        /// What a statement did cannot be read from its text.
+        case unread
+    }
 }
 
 /// The statements that ran between the reading that found a change and the
@@ -114,26 +125,42 @@ struct SchemaChangeOrigins: Equatable, Sendable {
     }
 
     private enum Fit: Comparable {
+        /// It can have made the change, and its text does not tell. It is not
+        /// named.
+        case unclear
         case possible, exact
     }
 
     private func findOrigin(of item: Item, in object: SchemaObjectKey) -> SchemaChangeOrigin {
         var fitting: [(statement: Statement, fit: Fit)] = []
         var isUnsettled = false
+        var isUnread = false
         for statement in statements {
             guard let fit = statement.changes.compactMap({ match($0, of: statement, with: item, in: object) }).max() else { continue }
-            if statement.isSaved { fitting.append((statement, fit)) } else { isUnsettled = true }
+            if fit == .unclear {
+                isUnread = true
+            } else if statement.isSaved {
+                fitting.append((statement, fit))
+            } else {
+                isUnsettled = true
+            }
         }
-        guard let only = fitting.first else { return isComplete ? .notFound(isUnsettled: isUnsettled) : .unknown }
-        // Something that was undone later is there again by another hand.
-        if fitting.count == 1, only.fit == .exact, !isUndone(item, in: object, after: only.statement) { return .made(only.statement) }
-        return .possibly(fitting.map(\.statement))
+        if let only = fitting.first {
+            // Something that was undone later is there again by another hand.
+            if fitting.count == 1, only.fit == .exact, !isUndone(item, in: object, after: only.statement) { return .made(only.statement) }
+            return .possibly(fitting.map(\.statement))
+        }
+        if isUnsettled { return .unknown(.unsettled) }
+        if !isComplete { return .unknown(.incomplete) }
+        return isUnread ? .unknown(.unread) : .notFound
     }
 
     private func isUndone(_ item: Item, in object: SchemaObjectKey, after statement: Statement) -> Bool {
         guard let opposite = Self.reversed(item) else { return false }
         return statements.contains { other in
-            other.at > statement.at && other.changes.contains { match($0, of: other, with: opposite, in: object) != nil }
+            other.at > statement.at && other.changes.contains { change in
+                match(change, of: other, with: opposite, in: object).map { $0 > .unclear } ?? false
+            }
         }
     }
 
@@ -154,9 +181,73 @@ struct SchemaChangeOrigins: Equatable, Sendable {
     private func match(
         _ change: SchemaStatement.Change, of statement: Statement, with item: Item, in object: SchemaObjectKey
     ) -> Fit? {
-        guard let place = matchTarget(change.target, ranIn: statement.database, with: object),
-              let action = Self.matchAction(change.action, with: item, ignoringCase: self.place.driver != .postgres) else { return nil }
-        return change.isCertain ? min(place, action) : .possible
+        if change.action == .unread { return .unclear }
+        guard let place = matchTarget(change.target, ranIn: statement.database, with: object) else {
+            return matchElsewhere(change, of: statement, with: item, in: object)
+        }
+        guard let action = matchAction(change.action, with: item) else { return nil }
+        return change.isCertain ? min(place, action) : min(.possible, action)
+    }
+
+    /// What a statement about one object does to another one, which it does
+    /// not name. That the server did it is never certain from here.
+    private func matchElsewhere(
+        _ change: SchemaStatement.Change, of statement: Statement, with item: Item, in object: SchemaObjectKey
+    ) -> Fit? {
+        guard case .row(let row) = item, case .object(let table) = change.target,
+              matchDatabase(table.catalog ?? statement.database) != nil else { return nil }
+        if case .foreignKey(let text) = row.subject {
+            let target = [text.components(separatedBy: " → ").last ?? text] + Self.texts(of: row)
+            return refers(target, to: change.action, of: table) ? .possible : nil
+        }
+        // PostgreSQL and SQLite write the names in a query anew.
+        if row.subject == .viewQuery {
+            return (isSQLite || place.driver == .postgres) && refers(Self.texts(of: row), to: change.action, of: table) ? .possible : nil
+        }
+        // Here the columns of a view follow those of the tables it reads,
+        // which are not known.
+        guard object.kind == "view", isSQLite || place.driver == .mysql else { return nil }
+        switch change.action {
+        case .created, .dropped, .renamed, .redefined, .columnAdded, .columnDropped, .columnRenamed, .columnAltered: return .unclear
+        default: return nil
+        }
+    }
+
+    /// Whether `texts` have the old or the new name of what `action` renames.
+    private func refers(_ texts: [String], to action: SchemaStatement.Action, of table: SchemaStatement.Name) -> Bool {
+        switch action {
+        case .renamed(let new): mentions([table.name, new.name], in: texts)
+        case let .columnRenamed(old, new): mentions([table.name], in: texts) && mentions([old, new], in: texts)
+        default: false
+        }
+    }
+
+    private static func texts(of row: SchemaChangeRow) -> [String] {
+        var texts: [String] = []
+        for attribute in row.attributes {
+            if case .text(let before) = attribute.before { texts.append(before) }
+            if case .text(let after) = attribute.after { texts.append(after) }
+        }
+        return texts
+    }
+
+    /// Whether one of `names` stands in `texts` whole, not as a part of a
+    /// longer name.
+    private func mentions(_ names: [String], in texts: [String]) -> Bool {
+        let options: String.CompareOptions = place.driver == .postgres ? [] : .caseInsensitive
+        func isPart(_ character: Character?) -> Bool {
+            guard let character else { return false }
+            return character.isLetter || character.isNumber || character == "_" || character == "$"
+        }
+        func stands(_ name: String, in text: String) -> Bool {
+            var rest = text.startIndex..<text.endIndex
+            while !name.isEmpty, let found = text.range(of: name, options: options, range: rest) {
+                if !isPart(text[..<found.lowerBound].last), !isPart(text[found.upperBound...].first) { return true }
+                rest = found.upperBound..<text.endIndex
+            }
+            return false
+        }
+        return texts.contains { text in names.contains { stands($0, in: text) } }
     }
 
     // MARK: Names
@@ -182,6 +273,8 @@ struct SchemaChangeOrigins: Equatable, Sendable {
             return object.database.flatMap { same(schema, $0) }.map { min($0, place) }
         case .schema(let name):
             return object.database.flatMap { same(name, $0) }
+        case .anything:
+            return .possible
         case .object(let written):
             guard let name = same(written.name, object.name), let place = matchSchema(of: written, ranIn: database, with: object)
             else { return nil }
@@ -215,90 +308,166 @@ struct SchemaChangeOrigins: Equatable, Sendable {
 
     // MARK: Effects
 
-    private static func matchAction(_ action: SchemaStatement.Action, with item: Item, ignoringCase: Bool) -> Fit? {
-        func same(_ name: String?, _ other: String) -> Fit? {
-            guard let name else { return .possible }
-            return name == other || ignoringCase && name.caseInsensitiveCompare(other) == .orderedSame ? .exact : nil
-        }
+    private func matchAction(_ action: SchemaStatement.Action, with item: Item) -> Fit? {
         let row: SchemaChangeRow
         switch item {
         case .object(.added): return action == .created || action == .redefined ? .exact : nil
         case .object(.removed):
-            if action == .dropped { return .exact }
-            return action == .droppedWithDependents ? .possible : nil
+            switch action {
+            case .dropped, .renamed: return .exact
+            case .droppedWithDependents: return .possible
+            default: return nil
+            }
         case .object(.changed): return nil
         case .row(let changed): row = changed
         }
-
+        switch action {
         // What dropped and created the object again can have done all of it.
-        if action == .created || action == .dropped { return action == .created ? .possible : nil }
-        if action == .redefined { return .exact }
-        switch (row.subject, action) {
-        case (.columnOrder, .column), (.earlierDefinitionGone, _), (.unspecified, _): return .possible
-        case let (.column(name), .column(step, written, traits)):
-            switch (row.kind, step) {
-            case (.added, .added), (.removed, .dropped): return same(written, name)
-            case (.changed, .altered):
-                guard same(written, name) != nil else { return nil }
-                return covers(traits, row)
+        case .created: return .possible
+        case .dropped, .renamed: return nil
+        // The type of a column can also follow the table that a view reads.
+        case .redefined: return row.kind == .changed && row.subject != .viewQuery ? .possible : .exact
+        case .droppedWithDependents:
+            // A default or a generated value can go with what it called.
+            let isColumn = if case .column = row.subject { true } else { false }
+            return row.kind == .removed || isColumn && row.kind == .changed ? .possible : nil
+        default: break
+        }
+        switch row.subject {
+        case .column(let name): return matchColumn(name, row, with: action)
+        case .index(let name): return matchIndex(name, row, with: action)
+        case .foreignKey(let text): return matchForeignKey(text, row, with: action)
+        case let .constraint(part, name): return matchConstraint(part, name, row, with: action)
+        case .viewQuery:
+            if case .columnRenamed = action { return .possible }
+            return nil
+        case .columnOrder:
+            switch action {
+            case .columnAdded, .columnDropped, .columnRenamed, .columnAltered: return .possible
             default: return nil
             }
-        case let (.column(name), .primaryKeyAdded(columns)) where row.kind == .changed:
-            guard columns.contains(where: { same($0, name) != nil }) else { return nil }
+        case .earlierDefinitionGone, .unspecified: return .possible
+        }
+    }
+
+    /// Whether the text names `other`; nil where the server chose the name.
+    private func fits(_ name: String?, _ other: String) -> Fit? {
+        guard let name else { return .possible }
+        guard place.driver == .postgres else { return name.caseInsensitiveCompare(other) == .orderedSame ? .exact : nil }
+        return name == other ? .exact : nil
+    }
+
+    private func matchColumn(_ name: String, _ row: SchemaChangeRow, with action: SchemaStatement.Action) -> Fit? {
+        func changes(_ attribute: SchemaChangeRow.Attribute.Name) -> SchemaChangeRow.Attribute? {
+            row.attributes.first { $0.name == attribute }
+        }
+        switch (row.kind, action) {
+        case (.added, .columnAdded(let written)), (.removed, .columnDropped(let written)): return fits(written, name)
+        case (.added, .columnRenamed(_, to: let written)), (.removed, .columnRenamed(let written, _)): return fits(written, name)
+        // Dropped before and added again.
+        case (.changed, .columnAdded(let written)): return fits(written, name).map { _ in .possible }
+        case let (.changed, .columnRenamed(old, new)): return fits(old, name) ?? fits(new, name) == nil ? nil : .possible
+        case let (.changed, .columnAltered(written, change)): return fits(written, name) == nil ? nil : covers(change, row)
+        case (.changed, .primaryKeyAdded(let columns)):
+            if columns.isEmpty { return changes(.primaryKey) == nil ? nil : .possible }
+            guard columns.contains(where: { fits($0, name) != nil }) else { return nil }
             return row.attributes.allSatisfy { $0.name == .primaryKey || $0.name == .nullable } ? .exact : .possible
-        case (.column, .constraint(.dropped, _)) where row.kind == .changed:
-            return row.attributes.contains { $0.name == .primaryKey } ? .possible : nil
-        case let (.index(name), .index(step, written)):
-            switch (row.kind, step) {
-            case (.added, .added), (.removed, .dropped): return same(written, name)
-            case (.changed, _): return same(written, name).map { _ in .possible }
-            default: return nil
-            }
-        case let (.index(name), .constraint(.dropped, written)) where row.kind == .removed: return same(written, name)
-        // An index goes with its columns.
-        case (.index, .column(.dropped, _, _)) where row.kind != .added: return .possible
-        case let (.foreignKey(text), .foreignKeyAdded(columns)) where row.kind != .removed:
-            // Written as `column → table.column`, or whole as
-            // `(column, …) → table (column, …)`.
-            let source = text.components(separatedBy: " → ").first ?? text
-            guard source.hasPrefix("(") else { return columns.contains { same($0, source) != nil } ? .exact : nil }
-            let own = source.dropFirst().dropLast().components(separatedBy: ", ")
-            return own.count == columns.count && zip(columns, own).allSatisfy { same($0, $1) != nil } ? .exact : nil
-        case (.foreignKey, .constraint(.altered, _)) where row.kind == .changed: return .possible
-        case (.foreignKey, .constraint(.dropped, _)) where row.kind == .removed,
-             (.foreignKey, .column(.dropped, _, _)) where row.kind == .removed,
-             (.foreignKey, .droppedWithDependents) where row.kind == .removed: return .possible
-        case (.constraint(.primaryKey, _), .primaryKeyAdded) where row.kind != .removed: return .exact
-        case let (.constraint(_, name), .constraint(step, written)):
-            switch (row.kind, step) {
-            case (.added, .added), (.removed, .dropped), (.changed, .added): return same(written, name)
-            case (.changed, .altered):
-                let isState = row.attributes.allSatisfy { $0.name == .rule("enforced") || $0.name == .rule("validated") }
-                return isState ? same(written, name) : nil
-            default: return nil
-            }
-        // On MySQL a unique constraint is dropped as the index it is.
-        case let (.constraint(.unique, name), .index(.dropped, written)) where row.kind == .removed: return same(written, name)
-        case (.constraint, .column(.dropped, _, _)) where row.kind == .removed,
-             (.constraint, .droppedWithDependents) where row.kind == .removed: return .possible
+        case (.changed, .primaryKeyDropped): return changes(.primaryKey) == nil ? nil : .possible
+        case (.changed, .constraint(.dropped, _)):
+            // A default is a constraint on SQL Server, and NOT NULL is one on
+            // PostgreSQL.
+            if changes(.primaryKey) != nil { return .possible }
+            if place.driver == .sqlserver { return changes(.defaultValue)?.after == SchemaChangeRow.Attribute.Value.none ? .possible : nil }
+            return place.driver == .postgres && changes(.nullable)?.after == .flag(true) ? .possible : nil
         default: return nil
         }
     }
 
-    private static func covers(_ traits: Set<SchemaStatement.Trait>?, _ row: SchemaChangeRow) -> Fit? {
-        guard let traits else { return .exact }
-        let changed = Set(row.attributes.map { attribute -> SchemaStatement.Trait? in
-            switch attribute.name {
-            case .type: .type
-            case .nullable: .nullable
-            case .defaultValue: .defaultValue
-            case .primaryKey, .columns, .unique, .rule: nil
+    private func matchIndex(_ name: String, _ row: SchemaChangeRow, with action: SchemaStatement.Action) -> Fit? {
+        switch (row.kind, action) {
+        case (.added, .index(.added, let written)), (.removed, .index(.dropped, let written)): return fits(written, name)
+        case (.changed, .index(_, let written)): return fits(written, name).map { _ in .possible }
+        case (.removed, .constraint(.dropped, let written)): return fits(written, name)
+        // An index goes with its columns.
+        case (.removed, .columnDropped), (.changed, .columnDropped): return .possible
+        case let (.changed, .columnRenamed(old, new)): return mentions([old, new], in: Self.texts(of: row)) ? .possible : nil
+        // MySQL makes an index for a key that has none, and drops it for one
+        // that can take its place.
+        case (.added, .foreignKeyAdded): return place.driver == .mysql ? .possible : nil
+        case (.removed, .index(.added, _)): return place.driver == .mysql ? .unclear : nil
+        default: return nil
+        }
+    }
+
+    private func matchForeignKey(_ text: String, _ row: SchemaChangeRow, with action: SchemaStatement.Action) -> Fit? {
+        // Written as `column → table.column`, or whole as
+        // `(column, …) → table (column, …)`.
+        let source = text.components(separatedBy: " → ").first ?? text
+        switch action {
+        case .foreignKeyAdded(let columns) where row.kind != .removed:
+            guard source.hasPrefix("(") else { return columns.contains { fits($0, source) != nil } ? .exact : nil }
+            let own = source.dropFirst().dropLast().components(separatedBy: ", ")
+            return own.count == columns.count && zip(columns, own).allSatisfy { fits($0, $1) != nil } ? .exact : nil
+        case .constraint(.altered, _): return row.kind == .changed ? .possible : nil
+        case .foreignKeyDropped, .constraint(.dropped, _): return row.kind == .removed ? .possible : nil
+        case .columnDropped(let column): return row.kind == .removed && mentions([column], in: [source]) ? .possible : nil
+        case let .columnRenamed(old, new): return mentions([old, new], in: [text] + Self.texts(of: row)) ? .possible : nil
+        default: return nil
+        }
+    }
+
+    private func matchConstraint(
+        _ part: TableRuleChange.Part, _ name: String, _ row: SchemaChangeRow, with action: SchemaStatement.Action
+    ) -> Fit? {
+        switch (row.kind, action) {
+        case (.added, .primaryKeyAdded), (.changed, .primaryKeyAdded), (.removed, .primaryKeyDropped):
+            return part == .primaryKey ? .exact : nil
+        case (.added, .constraint(.added, let written)), (.removed, .constraint(.dropped, let written)),
+             (.changed, .constraint(.added, let written)): return fits(written, name)
+        case (.changed, .constraint(.altered, let written)):
+            let isState = row.attributes.allSatisfy { $0.name == .rule("enforced") || $0.name == .rule("validated") }
+            return isState ? fits(written, name) : nil
+        // On MySQL a unique constraint is dropped as the index it is, and on
+        // PostgreSQL it is renamed with it.
+        case (.removed, .index(.dropped, let written)) where part != .check:
+            return fits(written, name).map { place.driver == .postgres ? .possible : $0 }
+        case (.added, .index(.added, let written)) where part != .check:
+            return place.driver == .postgres ? fits(written, name).map { _ in .possible } : nil
+        case (.removed, .columnDropped), (.changed, .columnDropped): return .possible
+        case let (_, .columnRenamed(old, new)): return mentions([old, new], in: Self.texts(of: row)) ? .possible : nil
+        // The server can write a cast into the condition.
+        case (.changed, .columnAltered(let column, _)): return mentions([column], in: Self.texts(of: row)) ? .possible : nil
+        default: return nil
+        }
+    }
+
+    private func covers(_ change: SchemaStatement.ColumnChange, _ row: SchemaChangeRow) -> Fit? {
+        let fits = row.attributes.map { fit(of: $0, with: change) }
+        guard fits.contains(where: { $0 != nil }) else { return nil }
+        return fits.allSatisfy { $0 == .exact } ? .exact : .possible
+    }
+
+    private func fit(of attribute: SchemaChangeRow.Attribute, with change: SchemaStatement.ColumnChange) -> Fit? {
+        switch attribute.name {
+        case .type:
+            guard let written = change.type else { return change.open.contains(.type) ? .possible : nil }
+            guard case .text(let after) = attribute.after, ColumnText.isSameType(written, after) else { return .possible }
+            return .exact
+        case .nullable:
+            if let isNullable = change.isNullable { return attribute.after == .flag(isNullable) ? .exact : nil }
+            guard change.open.contains(.nullable) else { return nil }
+            // What does not say NOT NULL takes NULL.
+            return attribute.after == .flag(true) ? .exact : .possible
+        case .defaultValue:
+            guard let written = change.defaultValue else {
+                guard change.open.contains(.defaultValue) else { return nil }
+                return place.driver == .mysql && attribute.after == SchemaChangeRow.Attribute.Value.none ? .exact : .possible
             }
-        })
-        let covered = changed.filter { $0.map(traits.contains) ?? false }
-        // A new type can bring another collation.
-        guard !covered.isEmpty || traits.contains(.type) && row.attributes.contains(where: { $0.name == .rule("collation") })
-        else { return nil }
-        return covered.count == changed.count ? .exact : .possible
+            guard case .text(let after) = attribute.after else { return ColumnText.isNoValue(written) ? .exact : nil }
+            if ColumnText.isNoValue(written) { return nil }
+            return ColumnText.isSameValue(written, after) ? .exact : .possible
+        case .rule: return change.open.contains(.rules) ? .possible : nil
+        case .primaryKey, .columns, .unique: return nil
+        }
     }
 }
