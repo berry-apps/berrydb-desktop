@@ -7,7 +7,8 @@ import Foundation
 /// which refuse `EXPLAIN UPDATE` in a read-only transaction (error 1792,
 /// observed on MySQL 8.4 and 9.7 and on MariaDB 11.8). The server does not
 /// keep these connections read-only, so only `PlanRouter` hands them out, and
-/// only for a request that plans a statement without running it.
+/// only for a request that plans a statement without running it or for a
+/// SELECT the app wrote itself.
 ///
 /// Like `MetadataConnections`, it reuses the session's configuration and its
 /// SSH tunnel's local port, never prompts for a credential or opens a second

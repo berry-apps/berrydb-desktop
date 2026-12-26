@@ -12,6 +12,8 @@ struct TableTabView: View {
     let isProduction: Bool
  /// FK jump: open the referenced row in another table tab.
     var onOpenReference: ((ForeignKeyInfo, BerryValue) -> Void)?
+    /// How the rows are found that a foreign key can refer to.
+    var references: ((ForeignKeyInfo) -> ReferenceSource?)?
     /// Runs a read that replaces the rows, after a question when changes are
     /// staged on them.
     let confirmReread: (@escaping @MainActor () -> Void) -> Void
@@ -230,7 +232,8 @@ struct TableTabView: View {
                       )
                 else { return }
                 onOpenReference?(fk, target.value)
-            }
+            },
+            references: references.map { source in { column in state.foreignKey(forColumnIndex: column).flatMap(source) } }
         )
         .inspectingRows(isOpen: $state.isRowInspectorOpen)
     }

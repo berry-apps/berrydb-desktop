@@ -2291,3 +2291,16 @@
 "Saved" = "Saved";
 "Now" = "Now";
 "Before the save" = "Before the save";
+"Choose Row" = "Choose Row";
+"Key or name" = "Key or name";
+"Use “%@”" = "Use “%@”";
+"The grid does not show all columns of this foreign key." = "The grid does not show all columns of this foreign key.";
+"%@, refers to %@" = "%@, refers to %@";
+"Choose the columns to see and to search beside the key" = "Choose the columns to see and to search beside the key";
+"There are more rows. Type a key or a part of a name to find them." = "There are more rows. Type a key or a part of a name to find them.";
+"Rows added in the open transaction are not in this list." = "Rows added in the open transaction are not in this list.";
+"The search was stopped. A key can still be typed." = "The search was stopped. A key can still be typed.";
+"The search in “%@” took too long and was stopped. A key can still be typed." = "The search in “%@” took too long and was stopped. A key can still be typed.";
+"The database does not say which columns of “%@” this key refers to. A key can still be typed." = "The database does not say which columns of “%@” this key refers to. A key can still be typed.";
+"“%@” can only be read in the session of this window, so it is not searched here. A key can still be typed." = "“%@” can only be read in the session of this window, so it is not searched here. A key can still be typed.";
+"“%@” could not be read, but a key can still be typed: %@" = "“%@” could not be read, but a key can still be typed: %@";

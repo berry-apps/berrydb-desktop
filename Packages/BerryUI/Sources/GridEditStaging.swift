@@ -384,7 +384,7 @@ final class GridEditStaging {
                 return
             }
             editError = nil
-            step(L("Edit Cell")) { newRows[insertIndex].cells[column] = .value(value) }
+            step(L("Edit Cell")) { put(value, row: row, column: column, key: [:]) }
             return
         }
         guard !isRowDeleted(row), let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
@@ -400,23 +400,50 @@ final class GridEditStaging {
             editError = Self.rejectedEditMessage(text, like: like, catalogType: catalogType)
             return
         }
-        guard newValue != original else { return takeBack(row: row, column: column, pk: pk, as: L("Edit Cell")) }
         editError = nil
-        step(L("Edit Cell")) {
-            changeSet?.stageUpdate(pk: pk, column: buffer.columns[column].name, value: newValue, original: original)
-            pendingDisplay[row, default: [:]][column] = newValue
+        step(L("Edit Cell")) { put(newValue, row: row, column: column, key: pk) }
+    }
+
+    /// `key` is that of a stored row, for which the value it has is no change.
+    private func put(_ value: BerryValue, row: Int, column: Int, key: ChangeSet.RowKey) {
+        guard let buffer else { return }
+        if isInsertedRow(row) { return newRows[row - buffer.rowCount].cells[column] = .value(value) }
+        let original = buffer.rows[row][column]
+        guard value != original else { return unstage(row: row, column: column, pk: key) }
+        changeSet?.stageUpdate(pk: key, column: buffer.columns[column].name, value: value, original: original)
+        pendingDisplay[row, default: [:]][column] = value
+    }
+
+    /// Fills the cells of a foreign key, given by the names of their columns,
+    /// in one step.
+    func stageKey(row: Int, _ values: [String: BerryValue]) {
+        guard !isApplying, let buffer else { return }
+        let cells = buffer.columns.indices.compactMap { index in
+            values.first { $0.key.caseInsensitiveCompare(buffer.columns[index].name) == .orderedSame }.map { (column: index, value: $0.value) }
         }
+        guard cells.count == values.count else {
+            editError = L("The grid does not show all columns of this foreign key.")
+            return
+        }
+        let isNew = isInsertedRow(row)
+        guard isNew ? newRows.indices.contains(row - buffer.rowCount) : !isRowDeleted(row),
+              let key = isNew ? [:] : pkValues(forRow: row)
+        else { return }
+        editError = nil
+        step(L("Choose Row")) { for cell in cells { put(cell.value, row: row, column: cell.column, key: key) } }
     }
 
     /// The cell of a stored row shows and keeps its stored value again.
     private func takeBack(row: Int, column: Int, pk: ChangeSet.RowKey, as name: String) {
-        guard let buffer else { return }
         editError = nil
-        step(name) {
-            changeSet?.unstageUpdate(pk: pk, column: buffer.columns[column].name)
-            pendingDisplay[row]?[column] = nil
-            if pendingDisplay[row]?.isEmpty == true { pendingDisplay[row] = nil }
-        }
+        step(name) { unstage(row: row, column: column, pk: pk) }
+    }
+
+    private func unstage(row: Int, column: Int, pk: ChangeSet.RowKey) {
+        guard let buffer else { return }
+        changeSet?.unstageUpdate(pk: pk, column: buffer.columns[column].name)
+        pendingDisplay[row]?[column] = nil
+        if pendingDisplay[row]?.isEmpty == true { pendingDisplay[row] = nil }
     }
 
     /// What a changed cell of a stored row held when it was read; nil for any

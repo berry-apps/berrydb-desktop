@@ -1175,6 +1175,7 @@ public final class BerryStore: Sendable {
                 t.add(column: "planKind", .text)
             }
         }
+        migrator.registerMigration("v100-reference-columns", migrate: createReferenceColumns)
         return migrator
     }
 
