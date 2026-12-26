@@ -420,6 +420,15 @@ struct ResultChartTests {
         #expect(ResultChartText.short(companies.categories[2], to: 24) == "Công ty Trá…Dịch vụ số 3")
     }
 
+    /// Ten names of seven letters fill 70 letters to the last one.
+    @Test func shortenedNamesDoNotTouch() throws {
+        let products = try bars("ABCDEFGHIJ".map { "PRODUCT-NAME-\($0)" })
+
+        let names = ResultChartText.axisNames(of: products, kind: .bar, letters: 70)
+        #expect(names == .init(places: Array(0 ..< 10), length: 6))
+        #expect(ResultChartText.axisNames(of: products, kind: .bar, letters: 75).length == 7)
+    }
+
     @Test func namesThatFitStayWhole() throws {
         let names = ResultChartText.axisNames(of: try bars(["paid", "open", "refunded"]), kind: .bar, letters: 70)
 

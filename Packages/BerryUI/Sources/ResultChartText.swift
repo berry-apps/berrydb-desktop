@@ -116,7 +116,8 @@ enum ResultChartText {
         let longest = min(most, chart.categories.map(\.count).max() ?? 1)
         let whole = AxisNames(places: namedPlaces(among: count, letters: letters, length: longest), length: longest)
         guard chart.scale == .category, kind != .histogram, whole.places.count * 2 <= count else { return whole }
-        let fitting = Int(letters / Double(max(1, count)))
+        // Half a letter stays free between two names.
+        let fitting = Int(letters / Double(max(1, count)) - 0.5)
         guard fitting >= 6, fitting < longest, chart.categories.allSatisfy({ keepsNumbers($0, at: fitting) }) else { return whole }
         let shortened = Set(chart.categories.map { short($0, to: fitting) })
         return shortened.count == count ? AxisNames(places: Array(0 ..< count), length: fitting) : whole
