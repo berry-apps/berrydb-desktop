@@ -4466,7 +4466,13 @@ public final class WorkspaceViewModel {
         // It can have had a window that is closed by now.
         if !hasDesigner(of: draft) { draft.windowID = nil }
         let tab = WorkspaceTab.alterTable(draft)
-        if !tabs.contains(where: { $0.id == tab.id }) { tabs.append(tab) }
+        if let place = tabs.firstIndex(where: { $0.id == tab.id }) {
+            // Without a connection no plan keeps the drafts, so the designer
+            // that is open can have another one of the same table.
+            if case .alterTable(let open) = tabs[place], !open.hasEdits { tabs[place] = tab }
+        } else {
+            tabs.append(tab)
+        }
         activeTabID = tab.id
     }
 
