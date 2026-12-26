@@ -262,16 +262,6 @@ public struct MySQLDialect: SQLDialect, BitLiteralWriting, MomentLiteralWriting 
     // An account is `user`@`host`, see `quotedUserAt`. `host` defaults to
     // `%`, any host, when nil or empty.
 
-    public func listUsersSQL() -> String? {
-        """
-        SELECT User AS user, Host AS host, (Super_priv = 'Y') AS superuser,
-               (account_locked = 'N') AS can_login
-        FROM mysql.user
-        WHERE User NOT IN ('mysql.sys', 'mysql.session', 'mysql.infoschema')
-        ORDER BY User, Host
-        """
-    }
-
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
         guard passwordRejection(password) == nil else { return nil }
         return "CREATE USER \(quotedUserAt(username, host)) IDENTIFIED BY \(plainQuotedString(password))"

@@ -29,7 +29,7 @@ public struct DynamoDBDriver: DatabaseDriver {
         // access is AWS IAM, outside the driver's reach. true here only
  // makes the Users tab show a static info panel (Phase D,
         // WorkspaceViewModel.userManagementInfoMessage) instead of hiding
-        // entirely — listUsersSQL() stays nil (inherited default), so real
+        // entirely — the dialect is no AccountReading, so real
         // management (userManagementSupported) is still always false.
         userManagement: true
     )

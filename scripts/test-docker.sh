@@ -104,7 +104,9 @@ Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELAS
 # without failing, so a green run says nothing about it otherwise. Names are
 # the display names Swift Testing prints; renaming a suite means renaming it
 # here, and the run fails until that is done.
-REQUIRED_SUITES="AI explain on MySQL
+REQUIRED_SUITES="Access change on real servers
+Access change on SQL Server
+AI explain on MySQL
 AI explain on Postgres
 Activity on MySQL and MariaDB
 Activity on Postgres
@@ -170,6 +172,7 @@ Indexes of Elasticsearch copied on servers
 KnownHosts over a real SSH connection
 libSQL driver conformance
 Load more rows from DynamoDB
+Logins on SQL Server
 Manual transaction on libSQL
 MCP live reads on MySQL and MariaDB
 MCP live reads on PostgreSQL
@@ -204,6 +207,8 @@ MySQL statements bounded one by one
 MySQL timestamps in a non-UTC session
 MySQL transaction scope
 Object tabs on Postgres
+Password change on real servers
+Password change on SQL Server
 pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
 Plan summary on libSQL
@@ -298,6 +303,8 @@ Table alteration on Postgres
 Table alteration on SQL Server
 TLS through an SSH tunnel
 Transaction of a schema change on servers
+User access on real servers
+User access on SQL Server
 User grants on real servers
 User passwords in history on real servers
 Whole foreign keys on libSQL

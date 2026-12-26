@@ -1,20 +1,21 @@
 import Foundation
 
-/// SASLprep (RFC 4013), which SCRAM-SHA-256 applies to a password before
-/// deriving a key from it, so that the same password typed in two Unicode
-/// forms signs in: https://www.rfc-editor.org/rfc/rfc4013.
+/// SASLprep (RFC 4013), which SCRAM-SHA-256 of MongoDB and PostgreSQL
+/// applies to a password before deriving a key from it, so that the same
+/// password typed in two Unicode forms signs in:
+/// https://www.rfc-editor.org/rfc/rfc4013.
 ///
 /// RFC 5802 section 2.2 treats the password as a "stored string", which
 /// prohibits code points Unicode 3.2 had not assigned.
-enum SASLprep {
+package enum SASLprep {
     /// The messages name the rule only. A character of the password would
     /// otherwise reach an error view or a log.
-    enum PreparationError: Error, LocalizedError, Equatable {
+    package enum PreparationError: Error, LocalizedError, Equatable {
         case prohibitedCharacter
         case unassignedCharacter
         case mixedDirections
 
-        var errorDescription: String? {
+        package var errorDescription: String? {
             switch self {
             case .prohibitedCharacter:
                 return "The password has a character SCRAM-SHA-256 does not allow, such as a control character"
@@ -27,7 +28,7 @@ enum SASLprep {
         }
     }
 
-    static func prepare(_ string: String) throws -> String {
+    package static func prepare(_ string: String) throws -> String {
         // The profile leaves printable ASCII unchanged.
         if string.utf8.allSatisfy({ (0x20...0x7E).contains($0) }) { return string }
 

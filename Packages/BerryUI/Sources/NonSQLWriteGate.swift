@@ -16,7 +16,7 @@ struct WriteNotApprovedError: LocalizedError, Equatable {
 /// write is classified, approved by `ProtectionGate` under the policy SQL
 /// statements use, and runs only against a `WriteAuthorization` that covers
 /// it, so no caller reaches `DataSourceConnection.write`, `createCollection`,
-/// `createUser` or `dropUser` on its own.
+/// `createUser`, `dropUser` or `changePassword` on its own.
 enum DataSourceWriteGate {
     static func policy(for session: DataSourceSession) -> ProtectionPolicy {
         ProtectionPolicy(session.protection, softDeletionConfirms: QueryService.confirmsDataDeletion)
@@ -75,6 +75,15 @@ enum DataSourceWriteGate {
         DataSourceDangerGuard.classifyDropUser(
             username: username,
             display: DataSourceUserCommandPreview.renderDrop(username: username, scope: session.connection.accountScope)
+        )
+    }
+
+    /// The password is left out, as in `createUserOperations`.
+    static func passwordChangeOperations(username: String, on session: DataSourceSession) -> [ClassifiedOperation] {
+        DataSourceDangerGuard.classifyPasswordChange(
+            display: DataSourceUserCommandPreview.renderPasswordChange(
+                username: username, scope: session.connection.accountScope
+            )
         )
     }
 
@@ -255,6 +264,13 @@ enum DataSourceWriteGate {
         try await session.connection.dropUser(username: username)
     }
 
+    static func changePassword(
+        of username: String, to password: String, on session: DataSourceSession, authorization: WriteAuthorization
+    ) async throws {
+        try spend(authorization, on: passwordChangeOperations(username: username, on: session), session: session)
+        try await session.connection.changePassword(of: username, to: password)
+    }
+
     // MARK: Approve, then write
 
     /// One approval for all of `changes`, then each in order until one
@@ -346,6 +362,25 @@ enum DataSourceWriteGate {
             return nil
         } catch {
             return error.localizedDescription
+        }
+    }
+
+    static func applyPasswordChange(
+        of username: String, to password: String, on session: DataSourceSession, presenter: (any WritePrompter)?
+    ) async -> PasswordChangeOutcome {
+        let operations = passwordChangeOperations(username: username, on: session)
+        guard let authorization = await authorize(operations, on: session, presenter: presenter) else { return .declined }
+        defer { authorization.finish() }
+        do {
+            try await changePassword(of: username, to: password, on: session, authorization: authorization)
+            return .changed
+        } catch {
+            let text = error.localizedDescription.replacingOccurrences(
+                of: password, with: DataSourceUserCommandPreview.maskedPassword
+            )
+            // A command that was cancelled had been sent.
+            let isStopped = if case DataSourceError.cancelled = error { true } else { error is CancellationError }
+            return isStopped || DataSourceError.isConnectionLost(error) ? .unknown(text) : .refused(text)
         }
     }
 

@@ -68,6 +68,10 @@ actor GateTestDataSourceConnection: DataSourceConnection {
 
     private(set) var createdUsers: [CreatedUser] = []
     private(set) var droppedUsers: [String] = []
+    private(set) var newPasswords: [String: String] = [:]
+    private let passwordFailure: (any Error)?
+
+    init(passwordFailure: (any Error)? = nil) { self.passwordFailure = passwordFailure }
 
     /// The writes as the commands a confirmation shows for them; a change
     /// set is not `Equatable`.
@@ -100,6 +104,11 @@ actor GateTestDataSourceConnection: DataSourceConnection {
 
     func dropUser(username: String) async throws {
         droppedUsers.append(username)
+    }
+
+    func changePassword(of username: String, to password: String) async throws {
+        if let passwordFailure { throw passwordFailure }
+        newPasswords[username] = password
     }
 
     nonisolated func cancelCurrentQuery() {}

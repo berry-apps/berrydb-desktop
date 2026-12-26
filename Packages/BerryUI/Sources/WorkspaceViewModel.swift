@@ -471,6 +471,11 @@ public final class WorkspaceViewModel {
     /// of the transaction's first read
     /// (https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-STATS-VIEWS).
     let monitorConnections = MetadataConnections(purpose: .monitor)
+    /// One connection per open session for the Users tab, apart from that of
+    /// the Processes view: a server with many tables takes a while to list
+    /// who may do what, and the session list has a time limit for its
+    /// answer. Replaced by tests.
+    @ObservationIgnored var accountConnections = MetadataConnections(purpose: .monitor)
     /// One connection per open session for its diagrams, apart from the
     /// catalog connection: a pass holds that one from its first statement to
     /// its last, and a diagram would open only after it. Replaced by tests.
@@ -726,6 +731,7 @@ public final class WorkspaceViewModel {
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
+        let accounts = accountConnections
         let operations = closeOperationMonitor()
         let diagrams = closeDiagramsOfWindow()
         let details = closeObjectsOfWindow()
@@ -737,6 +743,7 @@ public final class WorkspaceViewModel {
             await hold?()
             await connections.closeAll()
             await monitor.closeAll()
+            await accounts.closeAll()
             await operations?.value
             await diagrams?.closeAll()
             await details?.closeAll()
@@ -866,6 +873,7 @@ public final class WorkspaceViewModel {
             await workspace.harvestCoordinator?.cancelAll()
             await workspace.metadataConnections.closeAll()
             await workspace.monitorConnections.closeAll()
+            await workspace.accountConnections.closeAll()
             await workspace.closeOperationMonitor()?.value
             await workspace.diagramConnections.closeAll()
             await workspace.objectConnections.closeAll()
@@ -1549,6 +1557,12 @@ public final class WorkspaceViewModel {
     /// Where `storedSecrets(of:)` reads; tests replace the Keychain with
     /// items of their own, so no test writes to the login keychain.
     var secretReader: StoredProfileSecrets.Reader = StoredProfileSecrets.keychain
+
+    /// Stores the new password of an account for a saved connection the
+    /// person chose; tests replace the Keychain here too.
+    var savedPasswordWriter: PasswordChangeModel.SavePassword = {
+        KeychainService.savePassword($0, kind: .database, profileID: $1)
+    }
 
     /// Opens and closes the SQL sessions. A test that tunnels gives this
     /// and `tunnelKnownHosts` a host key store of its own, so the host keys
@@ -2629,6 +2643,7 @@ public final class WorkspaceViewModel {
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
+        let accounts = accountConnections
         closeDiagramLoaders()
         let diagrams = diagramConnections
         let details = objectConnections
@@ -2643,6 +2658,7 @@ public final class WorkspaceViewModel {
             if let profileID { await coordinator?.cancel(profileID: profileID) }
             await connections.close(sessionID: sessionID)
             await monitor.close(sessionID: sessionID)
+            await accounts.close(sessionID: sessionID)
             await diagrams.close(sessionID: sessionID)
             await details.close(sessionID: sessionID)
             await readOnlyClosed
@@ -3961,7 +3977,7 @@ public final class WorkspaceViewModel {
  // MARK: - User management
 
     public var userManagementSupported: Bool {
-        if let session { return session.capabilities.userManagement && session.dialect.listUsersSQL() != nil }
+        if let session { return session.capabilities.userManagement && session.dialect is any AccountReading }
         if let dataSourceSession { return dataSourceSession.capabilities.userManagement }
         return false
     }
@@ -3969,12 +3985,12 @@ public final class WorkspaceViewModel {
     /// A static, read-only note shown in the Users tab in place of real
     /// management — for a connection with no in-DB user
     /// system: DynamoDB (`capabilities.userManagement == true` but no real
-    /// `listUsersSQL()` — access is AWS IAM) or Qdrant
+    /// list of accounts — access is AWS IAM) or Qdrant
     /// (`DataSourceCapabilities.userManagementInfo` — access is an API key).
     /// nil whenever `userManagementSupported` is true (real management wins)
     /// or the active connection has no user-management story at all.
     public var userManagementInfoMessage: String? {
-        if let session, session.capabilities.userManagement, session.dialect.listUsersSQL() == nil {
+        if let session, session.capabilities.userManagement, !(session.dialect is any AccountReading) {
             return L("Access to this table is managed via AWS IAM — manage users and permissions in the AWS Console.")
         }
         if let dataSourceSession, dataSourceSession.capabilities.userManagementInfo {
@@ -3983,14 +3999,11 @@ public final class WorkspaceViewModel {
         return nil
     }
 
-    /// Streams the server's user/role list into a buffer, through the
-    /// single SQL path. Columns normalized to: user, host, superuser,
-    /// can_login. Not recorded in history: the app runs it each time the
-    /// Users tab loads, and history feeds the workload analysis.
-    public func loadUsers(into buffer: ResultBuffer) {
-        guard let session, let sql = session.dialect.listUsersSQL() else { return }
-        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false))
-        refreshUserDesignDialect(session)
+    /// Reads the server's accounts into the Users tab, and what the chosen
+    /// one can do.
+    func loadUsers(into model: DatabaseUsersModel) {
+        model.load(from: usersSource)
+        if let session { refreshUserDesignDialect(session) }
     }
 
     /// The session's dialect fitted to how the session reads a quoted
@@ -4012,14 +4025,15 @@ public final class WorkspaceViewModel {
         return session.dialect
     }
 
-    /// Drops a user or role. Returns an error message, also when the
-    /// confirmation was declined, and nil on success. A user that still owns
+    /// Drops an account or a role. Returns an error message, also when the
+    /// confirmation was declined, and nil on success. One that still owns
     /// objects is reported in the server's words: nothing is reassigned or
-    /// dropped along with it.
-    public func dropUser(
-        username: String, host: String?, presenter: (any WritePrompter)? = QueryService.writePrompter
+    /// dropped along with it. The connection's own account is refused.
+    func dropAccount(
+        _ account: AccountInfo, in listing: AccountListing? = nil, presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String? {
-        guard let session, let sql = session.dialect.dropUserSQL(username: username, host: host) else {
+        if let refusal = UserAccessText.dropRefusal(account, in: listing) { return refusal }
+        guard let session, let sql = (session.dialect as? any AccountReading)?.dropStatement(for: account) else {
             return L("Cannot drop this user")
         }
         do {
@@ -4104,7 +4118,7 @@ public final class WorkspaceViewModel {
     /// Drops a user once its name was typed, on every connection. Returns an
     /// error message, also when the confirmation was declined, and nil on
     /// success. A server error is returned as the server worded it, as the
-    /// SQL side's `dropUser(username:host:)` does.
+    /// SQL side's `dropAccount(_:)` does.
     public func dropDataSourceUser(
         username: String, presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String? {

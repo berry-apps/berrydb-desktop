@@ -31,7 +31,7 @@ public struct WorkspaceView: View {
     @State private var schemaScope: SchemaScopeModel?
     @State private var license: LicenseManager
     @State private var aiController: AIPanelController
-    @State private var usersBuffer = ResultBuffer()
+    @State private var usersModel = DatabaseUsersModel()
     /// Forwarded to `AboutSheetView`'s "Check for Updates…" button — kept as
     /// a plain closure (not the app target's own `UpdaterControlling` type)
     /// so BerryUI stays decoupled from BerryApp. Defaults to `nil`, which
@@ -1861,6 +1861,9 @@ public struct WorkspaceView: View {
                 if viewModel.canHaveHistory(object) {
                     Button(L("Show Changes in Time Machine")) { viewModel.openSchemaHistory(of: object) }
                 }
+                if viewModel.usersSource != nil, viewModel.userManagementSupported {
+                    Button(L("Who Can Reach This?")) { showAccess(to: object) }
+                }
             }
             Divider()
             ReadOnlyMenuNote()
@@ -1891,6 +1894,15 @@ public struct WorkspaceView: View {
                 .startsWrite()
             }
         }
+    }
+
+    /// Loaded first: the first load on a connection forgets what was chosen
+    /// on the one before.
+    private func showAccess(to object: SchemaObject) {
+        viewModel.loadUsers(into: usersModel)
+        usersModel.show(.tables)
+        usersModel.select(object.ref)
+        viewModel.openTool(.users)
     }
 
     /// The drop item of an object's context menu. An object no statement
@@ -2725,11 +2737,14 @@ public struct WorkspaceView: View {
             if viewModel.session != nil, viewModel.userManagementSupported {
                 UserManagementView(
                     session: viewModel.session,
-                    buffer: usersBuffer,
+                    model: usersModel,
                     driver: viewModel.session?.config.driver ?? .sqlite,
                     grantOptions: viewModel.userGrantOptions,
-                    onReload: { viewModel.loadUsers(into: usersBuffer) },
-                    onDrop: { username, host in await viewModel.dropUser(username: username, host: host) },
+                    tables: viewModel.tablesWithPrivileges,
+                    onReload: { viewModel.loadUsers(into: usersModel) },
+                    onDrop: { account in await viewModel.dropAccount(account, in: usersModel.listing) },
+                    passwordChange: { account, listing in viewModel.passwordChange(of: account, in: listing) },
+                    accessChange: { account, listing in viewModel.accessChange(of: account, in: listing) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
                     designRejection: { design in viewModel.userDesignRejection(design) },
                     onCreate: { design in await viewModel.applyUserDesign(design) },
@@ -2740,6 +2755,7 @@ public struct WorkspaceView: View {
                 DataSourceUserManagementView(
                     onLoad: { try await viewModel.loadDataSourceUsers() },
                     onDrop: { username in await viewModel.dropDataSourceUser(username: username) },
+                    passwordChange: { username in viewModel.dataSourcePasswordChange(of: username) },
                     preview: { username, roles in
                         DataSourceUserCommandPreview.render(
                             username: username, roles: roles, scope: viewModel.dataSourceSession?.connection.accountScope

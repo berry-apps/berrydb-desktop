@@ -354,6 +354,18 @@ public actor MongoConnection: DataSourceConnection {
         try await client.dropUser(database: accountScope?.accounts ?? database, username: username)
     }
 
+    public func changePassword(of username: String, to password: String) async throws {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        try await client.changePassword(database: accountScope?.accounts ?? database, username: username, password: password)
+        if signsIn(as: username) { useFromNowOn(password: password) }
+    }
+
+    public nonisolated func useFromNowOn(password: String) { client.useFromNowOn(password: password) }
+
+    public nonisolated func signsIn(as username: String) -> Bool {
+        client.signsIn(as: username, database: accountScope?.accounts ?? database)
+    }
+
     // MARK: - Control
 
     public nonisolated func cancelCurrentQuery() {

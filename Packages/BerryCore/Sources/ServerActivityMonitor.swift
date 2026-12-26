@@ -253,7 +253,7 @@ public struct ServerActivityMonitor: Sendable {
     }
 }
 
-/// Runs the monitor's statements on the monitor connection.
+/// Runs statements that only read on a side connection of `session`.
 struct MonitorQuerying: ActivityQuerying {
     let session: Session
     let connection: any DriverConnection

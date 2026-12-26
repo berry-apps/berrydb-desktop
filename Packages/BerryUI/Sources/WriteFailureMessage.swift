@@ -276,5 +276,10 @@ private func message(for refusal: OpenTransactionRefusal, bundle: Bundle) -> Str
             localized: "The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1.",
             bundle: bundle
         )
+    case .accountChange:
+        String(
+            localized: "A transaction is open. A change to an account made in it would be undone with it. Commit or roll back first.",
+            bundle: bundle
+        )
     }
 }
