@@ -64,8 +64,8 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
   - **MongoDB**: Collection browser, JSON document editor, custom filter syntax, and Replica Set support.
   - **AWS DynamoDB**: Query via PartiQL syntax, item inspection, and AWS SigV4 authentication.
 - **Vector & Full-Text Search**:
-  - **Elasticsearch**: Index browser, search query execution, and JSON document insert/edit/delete.
-  - **Qdrant**: Vector collections browser and distance metric inspector.
+  - **Elasticsearch**: Index browser, searches with their aggregations, ES|QL (Elasticsearch 8.11 or later) in a result grid, and JSON document insert/edit/delete.
+  - **Qdrant**: Collection browser with a column for each vector, and searches by a named, sparse or multiple vector or by a similar point (Qdrant 1.10 or later).
 
 ### 🔒 Keychain & Connection Security
 - **Keychain secrets**: Passwords, API keys, SSH passwords, and SSH key passphrases are stored in the macOS Keychain. SSH private keys stay in their own files; BerryDB stores only the path and a bookmark that lets it open the file.

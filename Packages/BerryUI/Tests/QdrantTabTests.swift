@@ -104,6 +104,12 @@ struct QdrantQueryTabTests {
         tab.choose(collection: "people")
         #expect(tab.vectorName == nil)
         #expect(tab.vectorFields.isEmpty)
+
+        tab.vectorName = "words"
+        tab.rawJSON = #"{"collection": "docs"}"#
+        tab.syncJSONToForm()
+        #expect(tab.collection == "docs")
+        #expect(tab.vectorName == nil)
     }
 
     @Test(arguments: [

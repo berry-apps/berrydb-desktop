@@ -133,7 +133,7 @@ public final class QdrantQueryTabState: Identifiable {
         guard let query = try? QdrantQueryScript.parse(rawJSON) else { return }
         switch query {
         case let .search(collection, vector, filter, topK, threshold):
-            self.collection = collection
+            choose(collection: collection)
             self.vectorName = vector.using
             self.vectorText = QdrantQueryScript.text(of: vector.target)
             self.loadsVectors = vector.loadsVectors
@@ -147,7 +147,7 @@ public final class QdrantQueryTabState: Identifiable {
             self.scoreThresholdText = threshold.map { String($0) } ?? ""
             self.payloadFilterText = filter.map(QdrantQueryScript.jsonText(for:)) ?? ""
         case let .scroll(collection, filter, withVectors):
-            self.collection = collection
+            choose(collection: collection)
             self.comparesWithPoint = false
             self.vectorText = ""
             self.loadsVectors = withVectors
@@ -196,7 +196,8 @@ public final class QdrantQueryTabState: Identifiable {
     /// The form needs a name where the vectors have one. That is no change
     /// of the user's.
     private func chooseFirstVector() {
-        guard mode == .form, vectorName == nil, vectorField == nil, let first = vectorFields.first else { return }
+        guard mode == .form, fieldsCollection == collection, vectorName == nil, vectorField == nil else { return }
+        guard let first = vectorFields.first else { return }
         let wasDirty = isDirty
         let isWrittenByForm = rawJSON == saved.form && rawJSON != saved.text
         vectorName = first.name
@@ -286,9 +287,10 @@ public final class QdrantQueryTabState: Identifiable {
         case .failed(let message): status = .failed; errorMessage = message
         case .running: return
         }
-        // Record the canonical JSON verbatim so history/replay runs the exact query.
+        // The text that ran, so that history/replay runs the exact query: the
+        // editor can hold another one by now.
         QueryService.historySink?.record(ExecutedStatement(
-            profileID: session.profileID, sql: rawJSON, startedAt: startedAt, duration: duration,
+            profileID: session.profileID, sql: ranText, startedAt: startedAt, duration: duration,
             status: status, rowCount: buffer.itemCount, errorMessage: errorMessage
         ))
     }
