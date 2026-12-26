@@ -3414,7 +3414,16 @@ public final class WorkspaceViewModel {
                     continue
                 }
                 // The ID of a window stays, so there no other has to go.
-                if !hasOwnWindow { closeWherever(isDiagram ? WorkspaceTab.diagramID(of: .table(object)) : renamed.id) }
+                if !hasOwnWindow {
+                    let taken = isDiagram ? WorkspaceTab.diagramID(of: .table(object)) : renamed.id
+                    // Either diagram is read again by the name. The one with
+                    // the review stays, which has the error of the run.
+                    if case .diagram(let other)? = self.tab(for: taken), other.schemaReview != nil {
+                        closeTab(id: tab.id)
+                        continue
+                    }
+                    closeWherever(taken)
+                }
                 guard let place = tabs.firstIndex(where: { $0.id == tab.id }) else { continue }
                 let oldID = tab.id
                 if case .diagram(let state) = renamed { state.load(.table(object)) }

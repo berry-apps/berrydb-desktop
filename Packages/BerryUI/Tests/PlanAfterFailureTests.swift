@@ -481,6 +481,32 @@ struct PlanAfterFailureTests {
         vm.disconnect()
     }
 
+    /// The review is open on the diagram of the removed table, and has the
+    /// error of a later statement.
+    @Test func theDiagramWithTheReviewStays() async throws {
+        let (gone, other, third) = (Server.table("a", ["x"]), Server.table("b", ["y"]), Server.table("d"))
+        let steps = [[gone, other, third], [other, third], [Server.table("a", ["y"]), third]]
+        let vm = try await Server(steps, failure: .init(statement: 3)).workspace()
+        for name in ["a", "b"] { vm.openDiagram(.table(object(name))) }
+        let shown = try diagram(vm.tabs.first)
+        let edits = try await plan(for: ["a", "b", "d"], in: vm)
+        edits.change { edited, original in
+            edited = edited.removing(table: edited.tables[0].id, of: original)
+            edited.tables[1].name = "a"
+            edited.tables[2].columns.append(ColumnDesign(name: "z", type: "integer"))
+        }
+        confirm(edits)
+        let review = try #require(vm.review(edits.alteration, isPlanned: true) {})
+        shown.schemaReview = review
+        await review.commit()?.value
+        #expect(review.isPartlyApplied && review.error != nil)
+        expectTabs([WorkspaceTab.diagramID(of: .table(object("a")))], in: vm)
+        let left = try diagram(vm.tabs.first)
+        #expect(left === shown && left.schemaReview === review)
+        #expect(edits.tables.map(\.name) == ["d"])
+        vm.disconnect()
+    }
+
     /// And for the designers, where a part of the plan is left.
     @Test func theDesignerOfARemovedTableDoesNotStandForAnother() async throws {
         let (gone, other, third) = (Server.table("a", ["x"]), Server.table("b", ["y"]), Server.table("c", ["a_id"]))
