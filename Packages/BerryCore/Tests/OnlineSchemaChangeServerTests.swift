@@ -104,7 +104,8 @@ struct PostgresBusyTableTests {
             #expect(error.remains == .invalidIndex("\(table.name)_code"))
             try await other.rows("ROLLBACK")
             #expect(try await fixture.rows("SHOW lock_timeout") == wait)
-            try await fixture.rows(error.removal)
+            let removal = try #require(error.removal)
+            try await fixture.rows(removal)
             #expect(try await !fixture.design(table).indexes.contains { $0.name == "\(table.name)_code" })
         }
     }
@@ -156,7 +157,8 @@ struct PostgresBusyTableTests {
                 try await fixture.alterOnline(table) { addIndex(&$0, isUnique: true) }
             }
             #expect(index.remains == .invalidIndex("\(table.name)_code"))
-            try await fixture.rows(index.removal)
+            let removal = try #require(index.removal)
+            try await fixture.rows(removal)
 
         }
     }

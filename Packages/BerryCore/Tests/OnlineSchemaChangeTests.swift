@@ -327,8 +327,13 @@ struct OnlineSchemaChangeTests {
         #expect(connection.statementsWithoutProbe.isEmpty)
     }
 
+    /// What the server says of an index that is there.
+    private func index(isValid: Bool) -> RecordedConnection.Reply {
+        .rows("pg_index", columns: ["indisvalid"], rows: [[.bool(isValid)]])
+    }
+
     @Test func anIncompleteIndexIsNamedAndNotRemoved() async throws {
-        let left = RecordedConnection.Reply.rows("pg_index", columns: ["?column?"], rows: [[.int(1)]])
+        let left = index(isValid: false)
         let connection = postgres([.fails("CREATE INDEX"), left])
         let error = try await #require(throws: UnfinishedChangeError.self) {
             try await apply(alteration(.postgres, addIndex), on: connection)
@@ -352,6 +357,57 @@ struct OnlineSchemaChangeTests {
         // Nothing is left when the wait ended before the build began.
         let clean = postgres([.fails("CREATE INDEX")])
         await #expect(throws: DriverError.self) { try await apply(alteration(.postgres, addIndex), on: clean) }
+    }
+
+    /// What the server has afterwards decides, not that it was stopped.
+    @Test func aStopAfterTheIndexWasBuiltOrRemovedSaysSo() async throws {
+        let built = postgres([.fails("CREATE INDEX", with: DriverError.cancelled), index(isValid: true)])
+        let error = try await #require(throws: UnfinishedChangeError.self) { try await apply(alteration(.postgres, addIndex), on: built) }
+        #expect(error.remains == .completedStep(done: 1, total: 1) && error.removal == nil)
+
+        let removal = alteration(.postgres) { $0.indexes = [] }
+        let removed = postgres([.fails("DROP INDEX", with: DriverError.cancelled)])
+        let gone = try await #require(throws: UnfinishedChangeError.self) { try await apply(removal, on: removed) }
+        #expect(gone.remains == .completedStep(done: 1, total: 1))
+
+        // Stopped before they did anything.
+        let notBuilt = postgres([.fails("CREATE INDEX", with: DriverError.cancelled)])
+        await #expect(throws: DriverError.self) { try await apply(alteration(.postgres, addIndex), on: notBuilt) }
+        let kept = postgres([.fails("DROP INDEX", with: DriverError.cancelled), index(isValid: true)])
+        await #expect(throws: DriverError.self) { try await apply(removal, on: kept) }
+    }
+
+    /// The first step of two adds the constraint, and the rows are checked by
+    /// the second.
+    @Test func aStopWhileAConstraintIsAddedNamesIt() async throws {
+        let added = alteration(.postgres) { design in
+            design.foreignKeys = [ForeignKeyDesign(column: "id", referencedTable: "ages", referencedColumn: "id")]
+        }
+        let there = postgres([.fails("NOT VALID", with: DriverError.cancelled), constraint(isChecked: false)])
+        let error = try await #require(throws: UnfinishedChangeError.self) { try await apply(added, on: there) }
+        #expect(error.remains == .uncheckedConstraint("users_id_fkey") && error.removal?.contains("DROP CONSTRAINT") == true)
+
+        let gone = DriverError.connectionLost("gone")
+        let lost = postgres([.fails("NOT VALID", with: gone), .fails("pg_constraint", with: gone)])
+        let unknown = try await #require(throws: UnfinishedChangeError.self) { try await apply(added, on: lost) }
+        #expect(unknown.remains == .possibleConstraint("users_id_fkey"))
+
+        let notAdded = postgres([.fails("NOT VALID", with: DriverError.cancelled)])
+        await #expect(throws: DriverError.self) { try await apply(added, on: notAdded) }
+        // Nothing has to be asked when the server refused it.
+        let refused = postgres([.fails("NOT VALID")])
+        await #expect(throws: DriverError.self) { try await apply(added, on: refused) }
+        #expect(!refused.statementsWithoutProbe.contains { $0.contains("pg_constraint") })
+    }
+
+    /// Both steps are done when the check of the rows is.
+    @Test func aStopAfterTheRowsWereCheckedSaysSo() async throws {
+        let added = alteration(.postgres) { design in
+            design.foreignKeys = [ForeignKeyDesign(column: "id", referencedTable: "ages", referencedColumn: "id")]
+        }
+        let connection = postgres([.fails("VALIDATE CONSTRAINT", with: DriverError.cancelled), constraint(isChecked: true)])
+        let error = try await #require(throws: UnfinishedChangeError.self) { try await apply(added, on: connection) }
+        #expect(error.remains == .completedStep(done: 2, total: 2) && error.removal == nil)
     }
 
     /// With the option on too, so that a refusal undoes the removal.
@@ -423,7 +479,7 @@ struct OnlineSchemaChangeTests {
     /// The step before the limit has succeeded, so what is said of the
     /// failure is not about it.
     @Test func aLimitThatFailsIsNotTheFaultOfTheStepBefore() async throws {
-        let left = RecordedConnection.Reply.rows("pg_index", columns: ["?column?"], rows: [[.int(1)]])
+        let left = index(isValid: false)
         let connection = postgres([.fails("SET lock_timeout = '5s'"), left])
         let change = alteration(.postgres) { design in
             design.columns.append(ColumnDesign(name: "age", type: "integer"))

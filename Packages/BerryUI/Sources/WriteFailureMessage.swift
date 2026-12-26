@@ -45,18 +45,25 @@ func writeFailureMessage(
         return whole
     case let unfinished as UnfinishedChangeError:
         // First, since the sheet shows the start of a long message.
-        let remains = switch unfinished.remains {
+        let remains: String
+        switch unfinished.remains {
         case .possibleIndex(let name):
-            String(localized: "The connection was lost, so whether the index \"\(name)\" was left on the table incomplete is not known. If it was, this statement removes it:", bundle: bundle)
+            remains = String(localized: "The connection was lost, so whether the index \"\(name)\" was left on the table incomplete is not known. If it was, this statement removes it:", bundle: bundle)
         case .invalidIndex(let name):
-            String(localized: "The index \"\(name)\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:", bundle: bundle)
+            remains = String(localized: "The index \"\(name)\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:", bundle: bundle)
         case .possibleConstraint(let name):
-            String(localized: "The connection was lost, so whether the constraint \"\(name)\" was left on the table without a check of all rows is not known. If it was, this statement removes it:", bundle: bundle)
+            remains = String(localized: "The connection was lost, so whether the constraint \"\(name)\" was left on the table without a check of all rows is not known. If it was, this statement removes it:", bundle: bundle)
         case .uncheckedConstraint(let name):
-            String(localized: "The constraint \"\(name)\" was added but not checked against all rows. It holds for new and changed rows. This statement removes it:", bundle: bundle)
+            remains = String(localized: "The constraint \"\(name)\" was added but not checked against all rows. It holds for new and changed rows. This statement removes it:", bundle: bundle)
+        case .completedStep(let done, let total):
+            return String(
+                localized: "Stopped. \(done) of \(total) statements were applied and stay in the database. The last of them had ended before the stop.",
+                bundle: bundle
+            )
         }
-        return [remains, unfinished.removal + ";", writeFailureMessage(unfinished.cause, namingTheRest: namingTheRest, bundle: bundle)]
-            .joined(separator: "\n")
+        let removal = unfinished.removal.map { $0 + ";" }
+        let cause = writeFailureMessage(unfinished.cause, namingTheRest: namingTheRest, bundle: bundle)
+        return [remains, removal, cause].compactMap { $0 }.joined(separator: "\n")
     case is TransactionControlRefused:
         // Only a script holds such a statement, so this names the sheet's
         // toggle as it is labelled.

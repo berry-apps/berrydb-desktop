@@ -337,8 +337,9 @@ extension PlannedStatement {
     }
 }
 
-/// A step of the gentler form failed and left something behind that the user
-/// has to decide on. Nothing removes it by itself.
+/// A step of the gentler form failed or was stopped, and the error alone does
+/// not say what is in the database now. Nothing removes by itself what the
+/// user has to decide on.
 public struct UnfinishedChangeError: LocalizedError, Sendable {
     public enum Remains: Sendable, Equatable {
         /// The connection was lost, so nobody could look whether the index is
@@ -351,28 +352,34 @@ public struct UnfinishedChangeError: LocalizedError, Sendable {
         case possibleConstraint(String)
         /// It holds for new rows, and the old ones were not all checked.
         case uncheckedConstraint(String)
+        /// The stop came when the step had done its work. `done` counts it
+        /// among the `total` of the run.
+        case completedStep(done: Int, total: Int)
     }
 
     public let remains: Remains
-    /// The statement that removes it.
-    public let removal: String
+    /// The statement that removes it. Nil where nothing is in the way.
+    public let removal: String?
     public let cause: any Error
 
-    public init(remains: Remains, removal: String, cause: any Error) {
+    public init(remains: Remains, removal: String?, cause: any Error) {
         self.remains = remains
         self.removal = removal
         self.cause = cause
     }
 
     public var errorDescription: String? {
-        switch remains {
+        let removes = removal.map { "\($0) removes it. " } ?? ""
+        return switch remains {
         case .possibleIndex(let name):
-            "The index \"\(name)\" may be left behind incomplete. \(removal) removes it. \(cause.localizedDescription)"
-        case .invalidIndex(let name): "The index \"\(name)\" is incomplete. \(removal) removes it. \(cause.localizedDescription)"
+            "The index \"\(name)\" may be left behind incomplete. \(removes)\(cause.localizedDescription)"
+        case .invalidIndex(let name): "The index \"\(name)\" is incomplete. \(removes)\(cause.localizedDescription)"
         case .possibleConstraint(let name):
-            "The constraint \"\(name)\" may be left behind unchecked. \(removal) removes it. \(cause.localizedDescription)"
+            "The constraint \"\(name)\" may be left behind unchecked. \(removes)\(cause.localizedDescription)"
         case .uncheckedConstraint(let name):
-            "The constraint \"\(name)\" was not checked against all rows. \(removal) removes it. \(cause.localizedDescription)"
+            "The constraint \"\(name)\" was not checked against all rows. \(removes)\(cause.localizedDescription)"
+        case .completedStep(let done, let total):
+            "\(done) of \(total) statements were applied and stay in the database. The last of them had ended before the stop."
         }
     }
 }

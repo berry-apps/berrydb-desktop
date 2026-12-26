@@ -200,7 +200,7 @@ public struct TableAlteration: Sendable {
             } catch {
                 await restoreWait()
                 guard let failed = begun.withLock({ $0 }) else { throw error }
-                throw await explained(error, at: steps[failed], on: session)
+                throw await explained(error, at: failed, of: steps, on: session)
             }
         }
     }
@@ -224,38 +224,60 @@ public struct TableAlteration: Sendable {
         }
     }
 
-    /// `cause` with what the step left behind.
-    private func explained(_ cause: any Error, at step: PlannedStatement, on session: Session) async -> any Error {
+    /// `cause` with what the step at `position` left behind. A stop or a lost
+    /// connection does not tell whether the statement had done its work, so
+    /// the server is asked for what it has now.
+    private func explained(_ cause: any Error, at position: Int, of steps: [PlannedStatement], on session: Session) async -> any Error {
+        let step = steps[position]
         let dialect = session.dialect
+        let failure = (cause as? PartialApplyError)?.failedAt.error ?? cause
+        func left(_ remains: UnfinishedChangeError.Remains, removal: String?) -> any Error {
+            UnfinishedChangeError(remains: remains, removal: removal, cause: cause)
+        }
+        /// For a step that did what it was to do.
+        func completed() -> any Error {
+            guard failure.isCancellation else { return cause }
+            return left(.completedStep(done: position + 1, total: steps.count), removal: nil)
+        }
         switch step.online {
         case .concurrentIndex(let index):
-            let failure = (cause as? PartialApplyError)?.failedAt.error ?? cause
             // Another session has made or is making one of that name
             // (duplicate_table, https://www.postgresql.org/docs/current/errcodes-appendix.html).
             if case DriverError.queryFailed(_, _, let fields?) = failure, fields.code == "42P07" { return cause }
             let name = dialect.qualifiedName(of: index)
             let removal = "DROP INDEX CONCURRENTLY \(name)"
-            // A statement that ended before the build began leaves nothing.
-            let sql = "SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid = to_regclass(\(dialect.stringLiteral(name))) AND NOT indisvalid"
+            let sql = "SELECT indisvalid FROM pg_catalog.pg_index WHERE indexrelid = to_regclass(\(dialect.stringLiteral(name)))"
             guard let found = await Task(operation: { try? await rows(sql, on: session) }).value else {
-                return UnfinishedChangeError(remains: .possibleIndex(index.name), removal: removal, cause: cause)
+                return left(.possibleIndex(index.name), removal: removal)
             }
-            return found.isEmpty ? cause : UnfinishedChangeError(remains: .invalidIndex(index.name), removal: removal, cause: cause)
-        case .validation(let name):
-            guard let table = step.changes.first?.table else { return cause }
-            let tableName = dialect.qualifiedName(of: table)
-            let removal = "ALTER TABLE \(tableName) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
-            // The answer can be lost, or a stop can come, after the check of
-            // the rows has succeeded.
-            let sql = "SELECT convalidated FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass(\(dialect.stringLiteral(tableName))) "
+            if found.first?.first == .bool(false) { return left(.invalidIndex(index.name), removal: removal) }
+            // A statement that ended before the build began leaves nothing.
+            let isBuild = if case .createIndex? = step.changes.first { true } else { false }
+            return found.isEmpty == isBuild ? cause : completed()
+        case .unvalidated, .validation:
+            guard let change = step.changes.first, let name = Self.constraintName(of: change) else { return cause }
+            let isNew = step.online == .unvalidated
+            // The server refused it, so it was not added.
+            if isNew, !session.mayHaveApplied(failure) { return cause }
+            let table = dialect.qualifiedName(of: change.table)
+            let removal = "ALTER TABLE \(table) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
+            let sql = "SELECT convalidated FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass(\(dialect.stringLiteral(table))) "
                 + "AND conname = \(dialect.stringLiteral(name))"
             guard let found = await Task(operation: { try? await rows(sql, on: session) }).value else {
-                return UnfinishedChangeError(remains: .possibleConstraint(name), removal: removal, cause: cause)
+                return left(.possibleConstraint(name), removal: removal)
             }
-            guard found.first?.first == .bool(false) else { return cause }
-            return UnfinishedChangeError(remains: .uncheckedConstraint(name), removal: removal, cause: cause)
-        case .lockLimit, .noLockLimit, .unvalidated, .onlineOrRefused, nil:
+            if found.first?.first == .bool(false) { return left(.uncheckedConstraint(name), removal: removal) }
+            return isNew || found.isEmpty ? cause : completed()
+        case .lockLimit, .noLockLimit, .onlineOrRefused, nil:
             return cause
+        }
+    }
+
+    private static func constraintName(of change: SchemaChange) -> String? {
+        switch change {
+        case .addForeignKey(_, let key): key.constraintName
+        case .addCheck(_, let check): check.name
+        default: nil
         }
     }
 

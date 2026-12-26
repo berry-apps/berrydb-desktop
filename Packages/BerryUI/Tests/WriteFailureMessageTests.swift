@@ -74,6 +74,14 @@ struct WriteFailureMessageTests {
         #expect(lines.first != writeFailureMessage(error).components(separatedBy: "\n").first)
     }
 
+    /// "Cancelled" alone would read as if nothing had been changed.
+    @Test func saysThatTheStopCameAfterTheStatement() throws {
+        let error = UnfinishedChangeError(remains: .completedStep(done: 1, total: 2), removal: nil, cause: DriverError.cancelled)
+        #expect(writeFailureMessage(error).contains("1 of 2"))
+        let translated = writeFailureMessage(error, namingTheRest: true, bundle: try vietnamese())
+        #expect(translated.contains("1 trên 2") && !translated.contains("\n"))
+    }
+
     @Test func saysWhichRowsAreInTheWay() throws {
         let table = TableRef(name: "orders")
         let rules: [RowRequirement.Rule] = [
