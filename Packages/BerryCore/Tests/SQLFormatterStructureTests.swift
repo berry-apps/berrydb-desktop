@@ -168,6 +168,38 @@ struct SQLFormatterStructureTests {
         }
     }
 
+    /// The time is counted in questions, so the result does not depend on the
+    /// machine. The last statement of the text makes Format compare them one
+    /// by one.
+    @Test func aTextThatTakesTooLongIsLeftAlone() {
+        let sql = String(repeating: "select  1;\n", count: 20) + "select  a, go from t"
+        func outcome(after limit: Int) -> SQLFormatter.Outcome {
+            var asked = 0
+            return SQLFormatter.format(sql, driver: .sqlserver, selection: nil, style: .init()) {
+                asked += 1
+                return asked > limit
+            }
+        }
+        for limit in [0, 1, 2, 12] {
+            #expect(outcome(after: limit) == .unchanged(.timeLimit), "\(limit)")
+        }
+        let whole = String(repeating: "SELECT 1;\n", count: 20) + "select  a, go from t"
+        #expect(outcome(after: 1000) == .formatted(whole, leaving: .meaningWouldChange))
+    }
+
+    /// MySQL before 8.0 skips the comment, and the `;` in it with it. No
+    /// layout can be compared then, however many statements there are.
+    @Test func aTextWithoutOneReadingIsLeftAtOnce() {
+        let sql = String(repeating: "select  1;\n", count: 50) + "select  1 /*!80000 + 1; select 2 */"
+        var asked = 0
+        let outcome = SQLFormatter.format(sql, driver: .mysql, selection: nil, style: .init()) {
+            asked += 1
+            return false
+        }
+        #expect(outcome == .unchanged(.meaningWouldChange))
+        #expect(asked < 5)
+    }
+
     // MARK: - Every statement in every layout
 
     /// Cuts a text without the lexer of the app: literals, quoted names and

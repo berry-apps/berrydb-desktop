@@ -2233,6 +2233,7 @@
 "Nothing was run." = "Nothing was run.";
 "Date only" = "Date only";
 "Not formatted: a routine or a trigger keeps the layout it is written in." = "Not formatted: a routine or a trigger keeps the layout it is written in.";
+"Not formatted: this took longer than 5 seconds, so the text was left as it is. Split it into smaller scripts." = "Not formatted: this took longer than 5 seconds, so the text was left as it is. Split it into smaller scripts.";
 "The other statements were formatted." = "The other statements were formatted.";
 "Indent" = "Indent";
 "%lld spaces" = "%lld spaces";

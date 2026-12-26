@@ -43,13 +43,27 @@ public enum SQLFormatter {
         /// A routine or a trigger. Its body has a layout of its own, which
         /// the rules for a query would take apart.
         case routine
+        /// It was not done within `longestWait`.
+        case timeLimit
     }
+
+    /// The editor stands still while it is formatted.
+    private static let longestWait = Duration.seconds(5)
 
     /// Formats `sql`, or the part of it in `selection`, for the engine of
     /// `driver`. The whole text is read either way: where a selection starts
     /// inside a string or a comment, the part alone reads as something else.
     public static func format(
         _ sql: String, driver: DriverID?, selection: NSRange? = nil, style: Style = Style()
+    ) -> Outcome {
+        let end = ContinuousClock.now + longestWait
+        return format(sql, driver: driver, selection: selection, style: style, isOutOfTime: { ContinuousClock.now >= end })
+    }
+
+    /// - Parameter isOutOfTime: asked between steps that each read the text or
+    ///   a statement once.
+    static func format(
+        _ sql: String, driver: DriverID?, selection: NSRange?, style: Style, isOutOfTime: () -> Bool
     ) -> Outcome {
         var part = sql.startIndex..<sql.endIndex
         if let selection {
@@ -65,17 +79,33 @@ public enum SQLFormatter {
         }
         if let refusal = source.refusal, source.pieces.isEmpty { return .unchanged(refusal) }
 
+        if isOutOfTime() { return .unchanged(.timeLimit) }
+
         let whole = sql.startIndex..<sql.endIndex
-        var left = statementsToLeave(in: source, of: sql, driver: driver)
+        let (ranges, areWhole) = statements(in: source, of: sql, driver: driver)
+        var left = statementsToLeave(in: source, ranges: ranges, areWhole: areWhole)
         var layout = SQLFormatterLayout(source, driver: driver, style: style, kept: left.map(\.tokens))
         func isSafe() -> Bool { readsTheSame(sql, apply(layout.edits(within: whole), to: sql, within: whole), driver: driver) }
+        if isOutOfTime() { return .unchanged(.timeLimit) }
         if !isSafe() {
+            // Where a server may read the text itself in a way that is not
+            // known, no layout of a part of it can be compared either.
+            guard readsTheSame(sql, sql, driver: driver) else { return .unchanged(.meaningWouldChange) }
             // A statement that would read as another one is left as it is.
-            left = statements(in: source, of: sql, driver: driver).ranges.compactMap { tokens in
-                if let known = left.first(where: { $0.tokens.overlaps(tokens) }) { return known }
+            var known = left[...]
+            left = []
+            for tokens in ranges {
+                if isOutOfTime() { return .unchanged(.timeLimit) }
+                while let first = known.first, first.tokens.upperBound < tokens.lowerBound { known.removeFirst() }
+                if let first = known.first, first.tokens.overlaps(tokens) {
+                    left.append(first)
+                    continue
+                }
                 let range = source.pieces[tokens.lowerBound].range.lowerBound..<source.pieces[tokens.upperBound].range.upperBound
-                let after = apply(layout.edits(within: range), to: sql, within: range)
-                return readsTheSame(String(sql[range]), after, driver: driver) ? nil : Left(tokens: tokens, reason: .meaningWouldChange)
+                let after = apply(layout.edits(within: range, of: tokens), to: sql, within: range)
+                if !readsTheSame(String(sql[range]), after, driver: driver) {
+                    left.append(Left(tokens: tokens, reason: .meaningWouldChange))
+                }
             }
             layout = SQLFormatterLayout(source, driver: driver, style: style, kept: left.map(\.tokens))
             guard isSafe() else { return .unchanged(.meaningWouldChange) }
@@ -96,8 +126,7 @@ public enum SQLFormatter {
         let reason: Refusal
     }
 
-    private static func statementsToLeave(in source: SQLFormatterText, of sql: String, driver: DriverID?) -> [Left] {
-        let (ranges, areWhole) = statements(in: source, of: sql, driver: driver)
+    private static func statementsToLeave(in source: SQLFormatterText, ranges: [ClosedRange<Int>], areWhole: Bool) -> [Left] {
         var left: [Left] = []
         for tokens in ranges {
             let words = source.pieces[tokens].lazy.filter { $0.depth == 0 }.compactMap(\.word)

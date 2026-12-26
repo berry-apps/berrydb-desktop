@@ -9,8 +9,9 @@ struct SQLFormatterLayout {
     /// Gaps on either side of a client command, which has its line to itself.
     private var aroundCommands: Set<Int> = []
     private var insideCommands: Set<Int> = []
-    /// Tokens of statements that stay as they are written.
-    private let kept: [ClosedRange<Int>]
+    /// For each gap, whether the token behind it is of a statement that
+    /// stays as it is written.
+    private var keeping: [Keeping]
     /// For each token, the depth of the line it starts, if it starts one.
     private var breaks: [Int?]
     /// The depth of its line when a line break has to stand before it.
@@ -19,10 +20,15 @@ struct SQLFormatterLayout {
     private var listCommas: Set<Int> = []
     private var closesCase: Set<Int> = []
 
+    private enum Keeping { case nothing, first, following }
+
     init(_ source: SQLFormatterText, driver: DriverID?, style: SQLFormatter.Style, kept: [ClosedRange<Int>]) {
         self.source = source
         self.style = style
-        self.kept = kept
+        keeping = Array(repeating: .nothing, count: source.gaps.count)
+        for tokens in kept {
+            for index in tokens { keeping[index] = index == tokens.lowerBound ? .first : .following }
+        }
         words = SQLFormatterWords(source, driver: driver)
         breaks = Array(repeating: nil, count: source.pieces.count)
         depths = Array(repeating: 0, count: source.pieces.count)
@@ -35,7 +41,9 @@ struct SQLFormatterLayout {
 
     /// The edits, in order, that lie within `part`. A gap or a word that
     /// reaches beyond it stays as it is.
-    func edits(within part: Range<String.Index>) -> [SQLFormatterEdit] {
+    /// - Parameter tokens: those of `part` where they are known, so that a
+    ///   text of many statements is not walked for each of them.
+    func edits(within part: Range<String.Index>, of tokens: ClosedRange<Int>? = nil) -> [SQLFormatterEdit] {
         func isInside(_ range: Range<String.Index>) -> Bool {
             part.lowerBound <= range.lowerBound && range.upperBound <= part.upperBound
         }
@@ -43,17 +51,16 @@ struct SQLFormatterLayout {
             gap.isEmpty && (gap.range.lowerBound == part.lowerBound || gap.range.upperBound == part.upperBound)
         }
         var edits: [SQLFormatterEdit] = []
-        var keptLeft = kept[...]
-        for (index, gap) in source.gaps.enumerated() {
-            while let first = keptLeft.first, first.upperBound < index { keptLeft.removeFirst() }
-            let isKept = keptLeft.first?.contains(index) ?? false
-            let isInKept = isKept && keptLeft.first?.lowerBound != index
-            if !isInKept, isInside(gap.range), !isAtEdge(gap), !insideCommands.contains(index), !source.joinsStrings(before: index) {
+        let indices: Range<Int> = tokens.map { $0.lowerBound..<($0.upperBound + 1) } ?? source.gaps.indices
+        for index in indices {
+            let gap = source.gaps[index]
+            if keeping[index] != .following, isInside(gap.range), !isAtEdge(gap), !insideCommands.contains(index),
+               !source.joinsStrings(before: index) {
                 edits += self.edits(of: gap, before: index)
             }
-            guard style.uppercasesKeywords, !isKept, let piece = source.piece(index), let word = piece.word, word != piece.text else {
-                continue
-            }
+            guard style.uppercasesKeywords, keeping[index] == .nothing,
+                  let piece = source.piece(index), let word = piece.word, word != piece.text
+            else { continue }
             if isInside(piece.range), words.isKeyword(index) || closesCase.contains(index) {
                 edits.append(SQLFormatterEdit(range: piece.range, text: word))
             }

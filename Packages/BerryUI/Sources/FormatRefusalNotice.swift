@@ -51,5 +51,10 @@ func formatRefusalText(_ refusal: SQLFormatter.Refusal, driver: DriverID?, bundl
         String(localized: "Not formatted: the new layout could change what this text does, so it was left as it is.", bundle: bundle)
     case .routine:
         String(localized: "Not formatted: a routine or a trigger keeps the layout it is written in.", bundle: bundle)
+    case .timeLimit:
+        String(
+            localized: "Not formatted: this took longer than 5 seconds, so the text was left as it is. Split it into smaller scripts.",
+            bundle: bundle
+        )
     }
 }

@@ -2233,6 +2233,7 @@
 "Nothing was run." = "Chưa chạy gì.";
 "Date only" = "Chỉ có ngày";
 "Not formatted: a routine or a trigger keeps the layout it is written in." = "Chưa định dạng: hàm, thủ tục hoặc trigger giữ nguyên bố cục đã viết.";
+"Not formatted: this took longer than 5 seconds, so the text was left as it is. Split it into smaller scripts." = "Chưa định dạng: việc này mất hơn 5 giây nên văn bản được giữ nguyên. Hãy chia thành các script nhỏ hơn.";
 "The other statements were formatted." = "Các câu lệnh khác đã được định dạng.";
 "Indent" = "Thụt lề";
 "%lld spaces" = "%lld dấu cách";
