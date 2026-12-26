@@ -90,7 +90,7 @@ public struct CostlyStatementReader: Sendable {
         }
         var request = StatementRequest(database: Self.database(of: session))
         (request.order, request.isAscending, request.limit) = (order, isAscending, limit)
-        return try await reading(on: session) { querying in
+        return try await reading(on: session) { [request] querying in
             try await Self.read(statistics, request: request, driver: session.config.driver, from: querying)
         }
     }
@@ -100,17 +100,26 @@ public struct CostlyStatementReader: Sendable {
             ?? session.config.database ?? ""
     }
 
+    /// Gives up as the list of sessions does, whose bounds it takes.
     private func reading<Value: Sendable>(
-        on session: Session, _ body: (any ActivityQuerying) async throws -> Value
+        on session: Session, _ body: @escaping @Sendable (any ActivityQuerying) async throws -> Value
     ) async throws -> Value {
-        let connection = try await connections.connection(for: session)
-        do {
-            return try await body(MonitorQuerying(session: session, connection: connection))
-        } catch {
-            // As for the list of sessions: the next read connects again.
-            if await !connection.ping() { await connections.discard(sessionID: session.id) }
-            throw error
+        let bound = ServerActivityMonitor.listBound, connections = connections
+        let connection = try await connections.connection(for: session, within: bound)
+        let answer: Value? = try await boundedResult(within: bound) {
+            do {
+                return try await body(MonitorQuerying(session: session, connection: connection))
+            } catch {
+                // The next read connects again.
+                if await !connection.ping() { await connections.discard(connection, sessionID: session.id) }
+                throw error
+            }
         }
+        guard let answer else {
+            await connections.abandon(connection, sessionID: session.id)
+            throw ServerActivityMonitor.noAnswer(within: bound)
+        }
+        return answer
     }
 
     static func read(

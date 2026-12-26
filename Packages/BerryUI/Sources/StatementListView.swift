@@ -50,7 +50,7 @@ struct StatementListView: View {
     private var header: some View {
         HStack(spacing: BerryTheme.Space.sm) {
             HStack(spacing: 4) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                 TextField(L("Search the statements read"), text: $model.search).textFieldStyle(.plain)
             }
             .padding(.horizontal, 6)
@@ -98,7 +98,7 @@ struct StatementListView: View {
     ) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: BerryTheme.Space.sm) {
-                Image(systemName: symbol).foregroundStyle(color)
+                Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
                 Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 actions().controlSize(.small)
@@ -277,13 +277,13 @@ struct StatementListView: View {
 
     private func planBar(_ plan: StatementListModel.Plan) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-            HStack(spacing: BerryTheme.Space.sm) {
+            WrappingBar(spacing: BerryTheme.Space.sm) {
                 Button(L("Back to the Statements"), systemImage: "chevron.backward") { model.closePlan() }.controlSize(.small)
-                Spacer()
-                PlanActions(plan: plan.result, buffer: plan.buffer, showsOriginal: $model.showsOriginalPlan)
+                HStack(spacing: BerryTheme.Space.xs) {
+                    PlanActions(plan: plan.result, buffer: plan.buffer, showsOriginal: $model.showsOriginalPlan)
+                }
             }
-            Text(verbatim: plan.statement.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
-                .font(.callout.monospaced()).lineLimit(2).textSelection(.enabled)
+            StatementLine(text: plan.statement.text)
             Text(note).font(.caption).foregroundStyle(.secondary)
         }
         .padding(10)
