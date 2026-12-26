@@ -126,6 +126,7 @@ Editor routines on MySQL
 Editor routines on SQL Server
 Elasticsearch driver conformance
 Elasticsearch family smoke
+Elasticsearch queries on servers
 Errors of MySQL and MariaDB in an editor tab
 Errors of PostgreSQL in an editor tab
 Errors of SQL Server in an editor tab

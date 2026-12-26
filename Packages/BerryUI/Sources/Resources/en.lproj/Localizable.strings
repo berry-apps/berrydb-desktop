@@ -452,6 +452,9 @@
 "Open Collection" = "Open Collection";
 "Truncate Collection…" = "Truncate Collection…";
 "New Elasticsearch Query" = "New Elasticsearch Query";
+"New ES|QL Query" = "New ES|QL Query";
+"Write ES|QL" = "Write ES|QL";
+"Replaces the text with an ES|QL query. It needs Elasticsearch 8.11 or later." = "Replaces the text with an ES|QL query. It needs Elasticsearch 8.11 or later.";
 "Drop Collection…" = "Drop Collection…";
 "Drop Selected Collections (%lld)…" = "Drop Selected Collections (%lld)…";
 "Mongo Shell Query" = "Mongo Shell Query";
@@ -1817,6 +1820,11 @@
 "Nothing was saved and your changes are kept." = "Nothing was saved and your changes are kept.";
 "%@: was \"%@\", is now \"%@\"" = "%@: was \"%@\", is now \"%@\"";
 "More rows left out" = "More rows left out";
+"Results are incomplete: %@" = "Results are incomplete: %@";
+"Results are incomplete: part of the data did not answer." = "Results are incomplete: part of the data did not answer.";
+"The query has no LIMIT, so the server returned only the first %lld rows." = "The query has no LIMIT, so the server returned only the first %lld rows.";
+"The server returns at most %lld rows, whatever LIMIT says." = "The server returns at most %lld rows, whatever LIMIT says.";
+"The server cannot read these columns, so they are empty: %@" = "The server cannot read these columns, so they are empty: %@";
 "The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file." = "The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file.";
 "No limit added" = "No limit added";
 "More items left out" = "More items left out";

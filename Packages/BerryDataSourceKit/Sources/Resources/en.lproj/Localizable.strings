@@ -22,3 +22,6 @@
 /* A search answered by only a part of the server */
 "Results are missing: %lld of %lld shards did not answer." = "Results are missing: %lld of %lld shards did not answer.";
 "Results are missing: the search reached the server's time limit." = "Results are missing: the search reached the server's time limit.";
+"This server is %@, which has no ES|QL. Write the search as JSON instead." = "This server is %@, which has no ES|QL. Write the search as JSON instead.";
+"ES|QL needs Elasticsearch 8.11 or later, and this server has %@. Write the search as JSON instead." = "ES|QL needs Elasticsearch 8.11 or later, and this server has %@. Write the search as JSON instead.";
+"This server does not offer ES|QL. An administrator can have switched it off (xpack.esql.enabled). Write the search as JSON instead." = "This server does not offer ES|QL. An administrator can have switched it off (xpack.esql.enabled). Write the search as JSON instead.";

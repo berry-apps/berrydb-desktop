@@ -223,6 +223,52 @@ struct ElasticsearchHTTPClient: Sendable {
         )
     }
 
+    /// `POST /_query`, from Elasticsearch 8.11 on
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-esql-query).
+    /// The server cancels the query when the connection closes, which is what
+    /// ending the task does
+    /// (https://github.com/elastic/elasticsearch/blob/v8.11.0/x-pack/plugin/esql/src/main/java/org/elasticsearch/xpack/esql/action/RestEsqlQueryAction.java).
+    func rows(of query: String) async throws -> ElasticsearchRows {
+        var req = try request(method: "POST", path: "_query", jsonBody: ["query": query])
+        // It sends nothing before the query is done, and the usual minute
+        // would end one that reads much. Stop ends it sooner.
+        req.timeoutInterval = 600
+        let onlyReads = ESQL.classify(query).effect == .read
+        let reply: Answer
+        do {
+            reply = try await answer(to: req, onlyReads ? .reads : .writes)
+        } catch DataSourceError.queryFailed(let message) where message.contains(Self.noHandler) {
+            throw await missingESQL()
+        }
+        guard reply.json["columns"] is [Any] else {
+            throw DataSourceError.queryFailed("Elasticsearch did not return columns")
+        }
+        return ElasticsearchRows(
+            fromJSON: reply.json, warnings: reply.response.value(forHTTPHeaderField: "Warning"), limit: ESQL(query).limit
+        )
+    }
+
+    /// Part of the answer for a path or a method the server does not have:
+    /// "no handler found for uri [/_query] and method [POST]" or "Incorrect
+    /// HTTP method for uri [/_query] and method [POST], allowed: …"
+    /// (https://github.com/elastic/elasticsearch/blob/main/server/src/main/java/org/elasticsearch/rest/RestController.java).
+    private static let noHandler = "for uri ["
+
+    /// Why the server has no ES|QL. OpenSearch says what it is in the answer
+    /// to `GET /`
+    /// (https://github.com/opensearch-project/OpenSearch/blob/main/server/src/main/java/org/opensearch/action/main/MainResponse.java),
+    /// which a user without the privilege for it cannot read.
+    private func missingESQL() async -> DataSourceError {
+        let root = try? await send(request(method: "GET", path: ""), .reads)
+        let version = root?["version"] as? [String: Any]
+        let number = version?["number"] as? String
+        if version?["distribution"] as? String == "opensearch" { return .refused(.openSearchHasNoESQL(version: number)) }
+        if let number, number.compare("8.11", options: .numeric) == .orderedAscending {
+            return .refused(.tooOldForESQL(version: number))
+        }
+        return .refused(.esqlNotOffered)
+    }
+
     /// One page per call, `pageToken` opaquely carrying `(pit_id,
     /// search_after)` forward — `nil` `pageToken` opens a fresh PIT.
     /// `_doc` order is the tiebreaker sort: cheapest to compute, and the

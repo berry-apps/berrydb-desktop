@@ -1987,6 +1987,9 @@ public struct WorkspaceView: View {
                 Button(L("New Elasticsearch Query")) {
                     viewModel.newElasticsearchQueryTab(index: ref.name, title: ref.name)
                 }
+                Button(L("New ES|QL Query")) {
+                    viewModel.newElasticsearchQueryTab(rawJSON: ESQL.query(reading: ref.name), title: ref.name)
+                }
                 Divider()
                 Button(L("Truncate Collection…"), role: .destructive) {
                     Task {

@@ -5211,7 +5211,9 @@ public final class WorkspaceViewModel {
                 openCollection(ref) // legacy description-style history entry
             }
         case .search:
-            if let query = try? ElasticsearchQueryScript.parse(sql) {
+            if ESQL.startsLikeQuery(sql) {
+                newElasticsearchQueryTab(rawJSON: sql, title: ESQL(sql).indexNames.first)
+            } else if let query = try? ElasticsearchQueryScript.parse(sql) {
                 newElasticsearchQueryTab(rawJSON: sql, title: query.index)
             } else if let ref = collections.first(where: { sql.contains($0.name) }) {
                 openCollection(ref) // legacy description-style history entry

@@ -22,3 +22,6 @@
 /* A search answered by only a part of the server */
 "Results are missing: %lld of %lld shards did not answer." = "Kết quả bị thiếu: %1$lld trong %2$lld shard không trả lời.";
 "Results are missing: the search reached the server's time limit." = "Kết quả bị thiếu: lượt tìm kiếm đã hết thời gian mà server cho phép.";
+"This server is %@, which has no ES|QL. Write the search as JSON instead." = "Máy chủ này là %@ và không có ES|QL. Hãy viết lệnh tìm kiếm dưới dạng JSON.";
+"ES|QL needs Elasticsearch 8.11 or later, and this server has %@. Write the search as JSON instead." = "ES|QL cần Elasticsearch 8.11 trở lên, còn máy chủ này dùng %@. Hãy viết lệnh tìm kiếm dưới dạng JSON.";
+"This server does not offer ES|QL. An administrator can have switched it off (xpack.esql.enabled). Write the search as JSON instead." = "Máy chủ này không cung cấp ES|QL. Quản trị viên có thể đã tắt tính năng này (xpack.esql.enabled). Hãy viết lệnh tìm kiếm dưới dạng JSON.";

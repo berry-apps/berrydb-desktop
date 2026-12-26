@@ -163,6 +163,21 @@ enum DataSourceWriteGate {
         return session.connection.query(query)
     }
 
+    /// The same for a query whose answer has columns, ES|QL. What is not known
+    /// to only read is approved first.
+    static func rows(
+        of query: String, on session: DataSourceSession, presenter: (any WritePrompter)?
+    ) async -> AsyncThrowingStream<ResultEvent, Error>? {
+        guard let connection = session.connection as? any RowQueryConnection else { return nil }
+        let operation = ESQL.classify(query)
+        if operation.effect != .read {
+            guard let authorization = await authorize([operation], on: session, presenter: presenter) else { return nil }
+            defer { authorization.finish() }
+            guard (try? spend(authorization, on: [operation], session: session)) != nil else { return nil }
+        }
+        return Task.isCancelled ? nil : connection.rows(of: query)
+    }
+
     static func createCollection(
         _ ref: CollectionRef, options: BerryDocument, on session: DataSourceSession, authorization: WriteAuthorization
     ) async throws {

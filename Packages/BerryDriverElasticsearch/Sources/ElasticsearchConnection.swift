@@ -224,6 +224,47 @@ public actor ElasticsearchConnection: DataSourceConnection {
     }
 }
 
+extension ElasticsearchConnection: RowQueryConnection {
+    /// Not in `cancelBox`: Stop in another tab of the connection would end
+    /// this query.
+    public nonisolated func rows(of query: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task { await self.sendRows(of: query, to: continuation) }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func sendRows(of query: String, to continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
+        guard !isClosed else {
+            continuation.finish(throwing: DriverError.notConnected)
+            return
+        }
+        let started = ContinuousClock.now
+        do {
+            let answer = try await client.rows(of: query)
+            continuation.yield(.columns(answer.columns))
+            for chunk in answer.rows.chunked(into: Self.batchSize) { continuation.yield(.rows(chunk)) }
+            continuation.yield(.complete(QueryStats(
+                rowsAffected: nil, duration: started.duration(to: .now), notices: answer.notices
+            )))
+            continuation.finish()
+        } catch {
+            continuation.finish(throwing: Self.driverError(Self.mapError(error)))
+        }
+    }
+
+    private static func driverError(_ error: DataSourceError) -> DriverError {
+        switch error {
+        case .connectionFailed(let detail): .connectionFailed(detail)
+        case .connectionLost(let detail): .connectionLost(detail)
+        case .queryFailed(let message): .queryFailed(message: message, code: nil)
+        case .cancelled: .cancelled
+        case .notConnected: .notConnected
+        default: .queryFailed(message: error.localizedDescription, code: nil)
+        }
+    }
+}
+
 extension Array {
     fileprivate func chunked(into size: Int) -> [[Element]] {
         guard size > 0, !isEmpty else { return isEmpty ? [] : [self] }
