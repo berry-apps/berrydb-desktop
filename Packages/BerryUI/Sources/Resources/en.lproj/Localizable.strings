@@ -3271,3 +3271,10 @@
 "The changes that are left are in the designer. What is deleted or converted has to be confirmed there again." = "The changes that are left are in the designer. What is deleted or converted has to be confirmed there again.";
 "The changes that are left stay planned on the diagram. What is deleted or converted has to be confirmed there again." = "The changes that are left stay planned on the diagram. What is deleted or converted has to be confirmed there again.";
 "The server did not confirm that the statements were saved: %@\nIt is not known whether they are applied." = "The server did not confirm that the statements were saved: %@\nIt is not known whether they are applied.";
+"Reading the table…" = "Reading the table…";
+"“%@” cannot be renamed to “%@”: another table has this name." = "“%@” cannot be renamed to “%@”: another table has this name.";
+"This table is planned for removal on the diagram. Changes that are applied here leave that as it is." = "This table is planned for removal on the diagram. Changes that are applied here leave that as it is.";
+"Keep the Table" = "Keep the Table";
+"The connection is to another kind of database now, so the changes that were planned on this diagram were given up." = "The connection is to another kind of database now, so the changes that were planned on this diagram were given up.";
+"The connection is to another server or file than the one these changes were planned for. Check them before the review." = "The connection is to another server or file than the one these changes were planned for. Check them before the review.";
+"Planned changes are not included." = "Planned changes are not included.";

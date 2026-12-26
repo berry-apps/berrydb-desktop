@@ -222,6 +222,7 @@ struct DiagramOutlineView: View {
             }
             Image(systemName: "tablecells").foregroundStyle(.secondary)
             Text(verbatim: DiagramText.name(of: table.ref, in: model)).lineLimit(1).truncationMode(.middle)
+            if let mark = table.mark { PlanSign(mark: mark) }
         }
         .help(DiagramText.name(of: table.ref, in: model))
         .accessibilityElement(children: .ignore)
@@ -236,6 +237,7 @@ struct DiagramOutlineView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 14)
             Text(verbatim: column.name).lineLimit(1).layoutPriority(1)
+            if let mark = column.mark { PlanSign(mark: mark) }
             Spacer(minLength: 4)
             // A match stands without its table above it.
             Text(verbatim: finder.found == nil ? column.type : table.ref.name)
@@ -260,6 +262,7 @@ struct DiagramOutlineView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .foregroundStyle(.secondary)
+            if let mark = key.mark { PlanSign(mark: mark) }
             if key.isLikely { Text(verbatim: L("likely")).italic().foregroundStyle(.secondary).fixedSize() }
         }
         .font(.callout)

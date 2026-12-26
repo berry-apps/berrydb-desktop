@@ -472,13 +472,14 @@ public final class DiagramTabState {
     /// Puts all of the diagram on the pasteboard.
     func copy(as format: DiagramCopyFormat) {
         guard canCopy, let drawing, let reading else { return }
+        let hasPlan = drawnPlan != nil
         copying?.cancel()
         message = nil
         copying = Task {
             if let written = await Self.text(of: reading, expanded: expanded.union([reading.root].compactMap { $0 }), as: format) {
                 guard !Task.isCancelled else { return }
                 GridCopy.write(written.text, formulaProtected: false, to: pasteboard)
-                let missing = DiagramText.notIncluded(written.losses)
+                let missing = DiagramText.notIncluded(written.losses) + (hasPlan ? [DiagramText.planLeftOut()] : [])
                 announce(
                     ([DiagramText.copied(tableCount: reading.model.tables.count, as: format)] + missing).joined(separator: " "),
                     for: missing.isEmpty ? Self.messageDuration : Self.errorDuration
@@ -532,7 +533,10 @@ public final class DiagramTabState {
             defer { saving = nil }
             let contents = await Self.contents(of: drawing, reading, showing: plan, expanded: expanded, selection: selection, from: loader)
             guard !Task.isCancelled, let file = await exporter.save(contents, named: name) else { return }
-            announce(DiagramText.saved(file), for: Self.messageDuration)
+            // A picture shows the plan, and a text is of what the server has.
+            let isText = [DiagramFileFormat.mermaid, .dbml, .sql].map(\.fileExtension).contains((file as NSString).pathExtension.lowercased())
+            let leftOut = plan != nil && isText ? [DiagramText.planLeftOut()] : []
+            announce(([DiagramText.saved(file)] + leftOut).joined(separator: " "), for: leftOut.isEmpty ? Self.messageDuration : Self.errorDuration)
         }
     }
 

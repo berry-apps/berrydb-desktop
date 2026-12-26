@@ -327,7 +327,7 @@ extension TableDesign {
     }
 }
 
-private extension DiagramMark {
+extension DiagramMark {
     init(_ kind: DesignEdit.Kind) {
         self = switch kind {
         case .added: .added

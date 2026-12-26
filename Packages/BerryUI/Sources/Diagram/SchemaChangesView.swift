@@ -1,5 +1,6 @@
 import AppKit
 import BerryCore
+import BerryDiagram
 import SwiftUI
 
 /// The plan of a database, with what a diagram does with it.
@@ -121,7 +122,7 @@ private struct PlannedTableRow: View {
             }
             ForEach(table.edits) { edit in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: Self.symbol(of: edit.kind)).foregroundStyle(Self.color(of: edit.kind)).accessibilityHidden(true)
+                    PlanSign(mark: DiagramMark(edit.kind))
                     Text(verbatim: plannedEditText(edit)).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
                     if table.edits.count > 1 { takeBack(edit) }
@@ -201,17 +202,27 @@ private struct PlannedTableRow: View {
         .toggleStyle(.checkbox)
     }
 
-    /// The signs of the diagram, which differ in shape too.
-    private static func symbol(of kind: DesignEdit.Kind) -> String {
-        switch kind {
+}
+
+/// The sign of the diagram for a planned change, in a list. The three differ
+/// in shape too. What it means is part of the text that is read out.
+struct PlanSign: View {
+    let mark: DiagramMark
+
+    var body: some View {
+        Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
+    }
+
+    private var symbol: String {
+        switch mark {
         case .added: "plus.circle.fill"
         case .changed: "smallcircle.filled.circle"
         case .removed: "minus.circle.fill"
         }
     }
 
-    private static func color(of kind: DesignEdit.Kind) -> Color {
-        switch kind {
+    private var color: Color {
+        switch mark {
         case .added: .green
         case .changed: .orange
         case .removed: .red
