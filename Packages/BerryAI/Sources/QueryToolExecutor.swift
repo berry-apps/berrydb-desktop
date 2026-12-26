@@ -1541,7 +1541,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("No artifact version found for id \(artifactID)")
         }
         guard withoutValues(version.payload) == nil else {
-            return .failed("The result of a saved version is not read in a conversation about an error")
+            return .failed("The result of a saved version is not read in a conversation with a question about an error or a screen")
         }
         let chunks = Self.resultChunks(version.resultSnapshotJSON)
         guard !chunks.isEmpty else {

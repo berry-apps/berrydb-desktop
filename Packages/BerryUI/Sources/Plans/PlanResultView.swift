@@ -19,15 +19,26 @@ struct PlanResultView: View {
     let onChangeLimit: (() -> Void)?
     /// Called with the place of the selected step in the plan.
     let onSelect: (Int?) -> Void
+    /// Where the assistant can be asked about it; nil for a plan that is not
+    /// open in a tab.
+    let asks: Asks?
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     /// What the user chose; nil leaves it to the width.
     @State private var showsDetails: Bool?
     @State private var selected: PlanOutline.Item?
     @State private var target: PlanOutlineView.Target?
 
+    struct Asks: Equatable {
+        let screen: AskScreen
+        /// What a link to a step of it holds.
+        let plan: UUID
+    }
+
     init(
         plan: PlanResult, buffer: ResultBuffer, failurePlace: ErrorExcerpt? = nil, goToFailure: (() -> Void)? = nil,
         failureNotes: [String] = [], failedQuery: FailedQuery? = nil, showsOriginal: Bool, showsDetails: Bool? = nil,
-        onStop: @escaping () -> Void = {}, onChangeLimit: (() -> Void)? = nil, onSelect: @escaping (Int?) -> Void = { _ in }
+        onStop: @escaping () -> Void = {}, onChangeLimit: (() -> Void)? = nil, onSelect: @escaping (Int?) -> Void = { _ in },
+        asks: Asks? = nil
     ) {
         self.plan = plan
         self.buffer = buffer
@@ -39,6 +50,7 @@ struct PlanResultView: View {
         self.onStop = onStop
         self.onChangeLimit = onChangeLimit
         self.onSelect = onSelect
+        self.asks = asks
         _showsDetails = State(initialValue: showsDetails)
     }
 
@@ -51,6 +63,15 @@ struct PlanResultView: View {
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onChange(of: workspace?.screenTarget, initial: true) { goToTarget() }
+    }
+
+    /// Goes to the step a link of an answer names. Every step of a plan that
+    /// is on the screen is still there.
+    private func goToTarget() {
+        guard let asks, case .step(let plan, let step)? = workspace?.screenTarget?.item, plan == asks.plan else { return }
+        target = .init(step: step, request: (target?.request ?? 0) + 1)
+        workspace?.arrive(isThere: true)
     }
 
     @ViewBuilder
@@ -136,7 +157,7 @@ struct PlanResultView: View {
                 }
             }
         } else {
-            PlanOutlineView(outline: outline, engineName: plan.engineName)
+            PlanOutlineView(outline: outline, engineName: plan.engineName, onSelect: { select($0) }, target: target)
         }
     }
 
@@ -147,6 +168,7 @@ struct PlanResultView: View {
                     .font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: BerryTheme.Space.sm)
+                if let asks { AskButton(screen: asks.screen).controlSize(.small) }
                 if outline.basis != nil, !showsOriginal, !showsDetails {
                     Button(L("Show Details"), systemImage: "sidebar.trailing") { self.showsDetails = true }
                         .controlSize(.small)

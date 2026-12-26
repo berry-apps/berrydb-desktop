@@ -185,7 +185,7 @@ struct ErrorQuestionPreview: View {
     }
 }
 
-private struct SentText: View {
+struct SentText: View {
     let text: String
 
     var body: some View {
@@ -198,7 +198,7 @@ private struct SentText: View {
 
 /// A disclosure group draws its arrow in the accent color, the one of the
 /// bubble this is in.
-private struct FoldButton: View {
+struct FoldButton: View {
     let title: String
     @Binding var isOpen: Bool
 
@@ -210,17 +210,17 @@ private struct FoldButton: View {
     }
 }
 
-/// A question about an error in the conversation: what was asked, and on
+/// A question of `AskedQuestion` in the conversation: what was asked, and on
 /// request the text the assistant got.
-struct ErrorQuestionMessage: View {
-    let kind: ErrorQuestion.Kind
+struct AskedQuestionMessage: View {
+    let title: String
     let text: String
     let onLayoutChange: () -> Void
     @State var showsText = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-            Text(kind.message)
+            Text(verbatim: title)
             if text.hasSuffix(ErrorQuestion.valuesNote) { Text(L("It was sent with its values.")).font(.caption) }
             FoldButton(title: L("Text for the assistant"), isOpen: $showsText)
             if showsText { SentText(text: text) }

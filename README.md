@@ -201,6 +201,7 @@ make run
 - Open the **AI Assistant** panel (or press **⌘J**):
   - Type a natural language prompt, e.g. *"Show top 10 customers by revenue this month"* or *"Find slow queries and suggest index optimization"*.
   - The assistant writes proposed SQL into the active editor tab. Before running a statement itself, it asks you to **Run** or **Deny**; read-only queries run automatically unless you turn off *Auto-run safe SELECTs*. On PostgreSQL, MySQL/MariaDB, and SQLite they run on a separate read-only connection; when that isn't possible, for example inside an open transaction, the card asks you instead and says why.
+  - On a query plan, the insights, the graph explorer, the schema history and the list of processes, **Ask…** (or **⇧⌘J**) offers questions about what is on the screen or selected, and shows the text before it is sent: names and counts, with the values left out.
 
 ### 4. Editing Data Directly in the Grid
 - Double-click a cell in the data grid to edit it inline (the result needs a primary key).

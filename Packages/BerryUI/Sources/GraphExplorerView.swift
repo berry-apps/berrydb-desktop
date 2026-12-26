@@ -20,6 +20,10 @@ struct GraphExplorerView: View {
     /// Hears of everything the explorer shows, so that it can be read while
     /// the explorer is not in sight.
     var onShow: (ToolScreens.GraphExplorer) -> Void = { _ in }
+    /// The table a link of an answer leads to, and whom to tell whether it is
+    /// there.
+    var target: ScreenTarget?
+    var onArrive: (Bool) -> Void = { _ in }
     let onClose: () -> Void
 
     private struct DetailKey: Equatable {
@@ -28,12 +32,15 @@ struct GraphExplorerView: View {
     }
 
     @State private var shown = ToolScreens.GraphExplorer()
+    /// The table to scroll to.
+    @State private var arrived: SchemaObjectKey?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("Graph Explorer")).font(.headline)
                 Spacer()
+                AskButton(screen: .graphExplorer, isEmpty: shown.tables?.isEmpty != false)
                 Button(L("Close")) { onClose() }
             }
             .padding()
@@ -72,11 +79,31 @@ struct GraphExplorerView: View {
             (shown.overview, shown.impact) = (dependencies, impact)
         }
         .onChange(of: shown, initial: true) { _, shown in onShow(shown) }
+        .onChange(of: target, initial: true) { goToTarget() }
+        .onChange(of: shown.tables) { goToTarget() }
+    }
+
+    /// Selects the table once the list is there.
+    private func goToTarget() {
+        guard case .table(let key)? = target?.item, let tables = shown.tables else { return }
+        let isThere = tables.contains(key)
+        if isThere {
+            shown.selected = key
+            arrived = key
+        }
+        onArrive(isThere)
     }
 
     private func tablePicker(_ tables: [SchemaObjectKey]) -> some View {
-        List(tables, id: \.self, selection: $shown.selected) { table in
-            Label(title(of: table), systemImage: "tablecells").tag(table)
+        ScrollViewReader { proxy in
+            List(tables, id: \.self, selection: $shown.selected) { table in
+                Label(title(of: table), systemImage: "tablecells").tag(table)
+            }
+            .onChange(of: arrived, initial: true) { _, table in
+                guard let table else { return }
+                proxy.scrollTo(table)
+                arrived = nil
+            }
         }
         .frame(width: 220)
     }

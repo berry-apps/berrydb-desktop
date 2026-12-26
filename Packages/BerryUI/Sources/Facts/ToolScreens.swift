@@ -15,6 +15,15 @@ struct ToolScreens {
         var isLoading = true
 
         var selected: Insight? { list.first { $0.place == selectedPlace } }
+
+        /// The selected finding and those about the same table, then the
+        /// others. With nothing selected all of them are others.
+        var ordered: (near: [Insight], others: [Insight]) {
+            guard let selected else { return ([], list) }
+            let rest = list.filter { $0.place != selected.place }
+            guard let table = selected.target else { return ([selected], rest) }
+            return ([selected] + rest.filter { $0.target == table }, rest.filter { $0.target != table })
+        }
     }
 
     struct GraphExplorer: Equatable {

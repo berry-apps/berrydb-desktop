@@ -1316,11 +1316,11 @@ public final class AIPanelController {
                     guard let self else { return }
                     // It was made without the comments and values of the tab,
                     // so it does not take the place of them.
-                    if holdsErrorQuestion { createDebugTab?(sql, title) } else { onPropose?(sql, title) }
+                    if holdsMaskedQuestion { createDebugTab?(sql, title) } else { onPropose?(sql, title) }
                 },
                 readActiveTab: { [weak self] in
                     guard let self, let tab = readActiveTab?() else { return nil }
-                    guard holdsErrorQuestion else { return tab }
+                    guard holdsMaskedQuestion else { return tab }
                     // The places are those of the text in the editor.
                     return ActiveTabSnapshot(
                         tabID: tab.tabID, tabTitle: tab.tabTitle, text: masked(tab.text, schemaNames), cursorLocation: 0,
@@ -1331,9 +1331,9 @@ public final class AIPanelController {
                     // A request that is still under way when the assistant is
                     // turned off, or when its texts have to be agreed to again.
                     guard let self, enabledForConnection, consentGiven else { return nil }
-                    let isAboutError = holdsErrorQuestion
-                    var access = TabAccess(givesRows: allowSampleRows && !isAboutError, keepsOwnText: !isAboutError)
-                    if isAboutError { access.names = askedNames }
+                    let isMasked = holdsMaskedQuestion
+                    var access = TabAccess(givesRows: allowSampleRows && !isMasked, keepsOwnText: !isMasked)
+                    if isMasked { access.names = askedNames }
                     // The on-device loop cuts a longer answer, and with it
                     // where the next part begins. The top of a part and its
                     // entries each take up to the limit.
@@ -1342,7 +1342,7 @@ public final class AIPanelController {
                 },
                 readOpenTabs: { [weak self] in
                     guard let self, let tabs = readOpenTabs?() else { return nil }
-                    guard holdsErrorQuestion else { return tabs }
+                    guard holdsMaskedQuestion else { return tabs }
                     return OpenTabsSnapshot(panes: tabs.panes.map { pane in
                         OpenTabsSnapshot.Pane(
                             id: pane.id, number: pane.number, focused: pane.focused, kind: pane.kind, title: pane.title,
@@ -1352,7 +1352,7 @@ public final class AIPanelController {
                 },
                 activeTabStatements: { [weak self] which in
                     guard let self else { return [] }
-                    if holdsErrorQuestion { throw TabIsNotRead() }
+                    if holdsMaskedQuestion { throw TabIsNotRead() }
                     return try activeTabStatements?(which) ?? []
                 },
                 createDebugTab: { [weak self] sql, title in self?.createDebugTab?(sql, title) },
@@ -1372,7 +1372,7 @@ public final class AIPanelController {
                 resolveArtifactID: { [weak self] tabID in self?.resolveArtifactID?(tabID) },
                 linkArtifact: { [weak self] tabID, artifactID in self?.linkArtifact?(tabID, artifactID) },
                 withoutValues: { [weak self] text in
-                    guard let self, holdsErrorQuestion else { return nil }
+                    guard let self, holdsMaskedQuestion else { return nil }
                     return masked(text, schemaNames)
                 },
                 readOnlyRoute: routeAutomaticRuns,
@@ -1795,14 +1795,15 @@ public final class AIPanelController {
         fileprivate let answerID: UUID
     }
 
-    /// The conversation got a failed statement without its values, which the
-    /// tools that read a tab would give it at the next message.
-    private var holdsErrorQuestion: Bool { transcript.contains { $0.role == .user && ErrorQuestion.Kind(asking: $0.text) != nil } }
+    /// The conversation got a failed statement or a screen without the values,
+    /// which the tools that read a tab would give it at the next message.
+    private var holdsMaskedQuestion: Bool { transcript.contains { $0.role == .user && AskedQuestion($0.text) != nil } }
     /// The columns of the last question, which `bind` is not told.
     @ObservationIgnored private var askedNames: [String] = []
 
     private struct TabIsNotRead: LocalizedError {
-        let errorDescription: String? = "The statements of a tab are not read in a conversation about an error. The user can run them."
+        let errorDescription: String? =
+            "The statements of a tab are not read in a conversation with a question about an error or a screen. The user can run them."
     }
 
     private var maskLanguage: ValueMask.Language { dataSourceSession == nil ? .sql(session?.config.driver) : .script }
@@ -1810,18 +1811,18 @@ public final class AIPanelController {
     /// A tool that is given `VALUE_1` would write it into a tab, a file or the
     /// database in the place of the user's value.
     private func refusal(of call: AIToolCall, _ names: [String]) -> String? {
-        guard holdsErrorQuestion,
+        guard holdsMaskedQuestion,
               call.args.values.contains(where: { ValueMask.hasPlaceholder($0, names: names + askedNames, in: maskLanguage) })
         else { return nil }
         return "Not done: the text has words such as VALUE_1 or NAME_1, which stand for what was left out of this conversation. "
-            + "Write the statement in your answer instead. Suggest a Fix, below the error, puts back what was left out."
+            + "Write the statement in your answer instead. The user puts back what was left out, or Suggest a Fix, below an error, does."
     }
 
     private func masked(_ text: String, _ names: [String]) -> String {
         let language = maskLanguage
         var mask = ValueMask(names: names + askedNames, language: language)
         guard text.utf8.count <= FailedQuery.statementLimit, !ValueMask.isAboutSecrets(text), let masked = mask.mask(statement: text) else {
-            return "The text is not given in a conversation about an error."
+            return "The text is not given in a conversation with a question about an error or a screen."
         }
         let note = "Values and unknown words are left out here too. The numbers of VALUE_1 and NAME_1 are for this text alone."
         return ([note, masked] + mask.resemblances).joined(separator: "\n\n")
@@ -1837,8 +1838,14 @@ public final class AIPanelController {
         if let fix { useFix?(fix) }
     }
 
-    /// Whether a question about an error can be asked now.
-    var canAskAboutError: Bool { !isTurnInProgress && !isInteractionPending }
+    /// The answers whose names lead to a screen, by the turn. Gone with the
+    /// app: a screen of an earlier day shows something else.
+    private var screenLinks: [UUID: ScreenLinks] = [:]
+    func links(in answer: UUID) -> ScreenLinks? { screenLinks[answer] }
+    @ObservationIgnored var openScreenItem: ((ScreenLinks.Link, ScreenLinks.Origin) -> Void)?
+
+    /// Whether a question can be asked as a message of its own now.
+    var canAskAlone: Bool { !isTurnInProgress && !isInteractionPending }
 
     /// Where a question goes and with whose consent. Taken at the click: the
     /// tables it names are read afterwards, and by then the panel can belong
@@ -1852,7 +1859,7 @@ public final class AIPanelController {
     /// Nil while the gate is closed: the panel shows why.
     func destination() -> Destination? {
         let route = sendRoute
-        guard let aiSession, canAskAboutError else { return nil }
+        guard let aiSession, canAskAlone else { return nil }
         if case .closed = route { return nil }
         return Destination(session: aiSession, conversation: aiSession.threadSwitchID, route: route)
     }
@@ -1865,30 +1872,59 @@ public final class AIPanelController {
         // The values are for this question: what the conversation keeps, and
         // sends along with the next message, has none.
         guard let masked = await question.content(kind),
-              let content = includingValues ? await question.content(kind, includingValues: true) : masked,
-              let now = self.destination(), now.session === destination.session, now.conversation == destination.conversation,
+              let content = includingValues ? await question.content(kind, includingValues: true) : masked
+        else { return }
+        let line = masked.statement.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        await askAlone(
+            content.text, keptAs: masked.text, note: includingValues ? ErrorQuestion.valuesNote : nil,
+            title: line.isEmpty ? kind.title : "\(kind.title): \(line)", knowing: question.knownNames, to: destination
+        ) { [weak self] answer in
+            guard kind == .fix, let statement = content.correction(in: answer.text) else { return }
+            self?.offeredFix = Fix(
+                query: query, statement: statement, droppedComments: content.droppedComments(in: statement), answerID: answer.id
+            )
+        }
+    }
+
+    /// Asks about a screen. The text is the one Ask shows under What Is Sent,
+    /// and the conversation keeps it whole.
+    func ask(_ question: ScreenQuestion, _ asked: ScreenQuestion.Asked, to destination: Destination) async {
+        let text = question.text(for: asked)
+        await askAlone(
+            text, keptAs: text, title: "\(asked.title) (\(question.topic))", knowing: question.names, to: destination
+        ) { [weak self] answer in
+            if !question.links.isEmpty { self?.screenLinks[answer.id] = question.links }
+        }
+    }
+
+    /// Sends `text` with no tools and nothing of the conversation. Nothing is
+    /// sent once `destination` is another one than at the click.
+    /// - Parameters:
+    ///   - kept: What the conversation keeps, with `note` below it.
+    ///   - names: What a masked text of a later tool call keeps as well.
+    ///   - finish: Called with an answer that arrived whole.
+    private func askAlone(
+        _ text: String, keptAs kept: String, note: String? = nil, title: String, knowing names: [String], to destination: Destination,
+        finish: @escaping (AITurn) -> Void
+    ) async {
+        guard let now = self.destination(), now.session === destination.session, now.conversation == destination.conversation,
               now.route == destination.route
         else { return }
         let aiSession = destination.session
-        let kept = includingValues ? masked.text + "\n\n" + ErrorQuestion.valuesNote : masked.text
-        let line = masked.statement.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         let provider: (any LocalCompletionProvider)?
         switch destination.route {
         case .closed: return
-        case .noCloudAccess: return aiSession.admitBlocked(masked.text, reason: LicenseWording.noCloudAccessInPanel())
+        case .noCloudAccess: return aiSession.admitBlocked(kept, reason: LicenseWording.noCloudAccessInPanel())
         case .onDevice: provider = makeOnDeviceProvider()
         case .backend: provider = nil
         }
         autoApproveSafeThisTurn = false
-        guard let admission = aiSession.admitAlone(
-            content.text, keptAs: kept, title: line.isEmpty ? kind.title : "\(kind.title): \(line)", provider: provider
-        ) else { return }
+        let keptWhole = [kept, note].compactMap(\.self).joined(separator: "\n\n")
+        guard let admission = aiSession.admitAlone(text, keptAs: keptWhole, title: title, provider: provider) else { return }
         offeredFix = nil
-        askedNames = question.knownNames
+        askedNames = names
         func run() async {
-            let answer = await aiSession.run(admission)
-            guard kind == .fix, let answer, let statement = content.correction(in: answer.text) else { return }
-            offeredFix = Fix(query: query, statement: statement, droppedComments: content.droppedComments(in: statement), answerID: answer.id)
+            if let answer = await aiSession.run(admission) { finish(answer) }
         }
         if provider == nil { await refreshingBalance(of: aiSession, after: run) } else { await run() }
     }

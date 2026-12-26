@@ -1507,6 +1507,8 @@ struct AIPanelView: View {
             ),
             onOpenArtifact: { artifactID in controller.openArtifact?(artifactID) },
             onOpenObject: { objectID in controller.openObject?(objectID) },
+            links: controller.links(in: turn.id),
+            onOpenLink: { link, origin in controller.openScreenItem?(link, origin) },
             onOpenTextInTab: { text in controller.openTextInTab?(text) },
             onOpenMermaidInTab: { source in controller.openMermaidInTab?(source) },
             onLayoutChange: { controller.noteWorkingBlockLayoutChange() },
@@ -1526,7 +1528,7 @@ struct AIPanelView: View {
     private func beginEditingMessage(_ messageID: UUID) {
         guard let turn = controller.aiSession?.transcript.first(where: { $0.messageID == messageID }) else { return }
         // Sent again it would be a message like any other, with tools.
-        guard ErrorQuestion.Kind(asking: turn.text) == nil else { return }
+        guard AskedQuestion(turn.text) == nil else { return }
         controller.editingMessageID = messageID
         controller.draft = turn.text
         promptFieldFocused = true
@@ -1649,6 +1651,9 @@ struct TurnView: View {
  /// opens the table/view a linkified `@{Name}` mention in the
     /// user's own bubble resolved to — `WorkspaceViewModel.selectObject(id:)`.
     var onOpenObject: (String) -> Void = { _ in }
+    /// What the answer can name on the screen its question was about.
+    var links: ScreenLinks?
+    var onOpenLink: (ScreenLinks.Link, ScreenLinks.Origin) -> Void = { _, _ in }
  /// Cmd-click on a working-block action's payload.
     var onOpenTextInTab: (String) -> Void = { _ in }
  /// opens a mermaid diagram in the answer bubble (or a step's
@@ -1700,7 +1705,7 @@ struct TurnView: View {
     var body: some View {
         switch turn.role {
         case .user:
-            let errorQuestion = ErrorQuestion.Kind(asking: turn.text)
+            let question = AskedQuestion(turn.text)
             VStack(alignment: .trailing, spacing: 4) {
                 HStack(spacing: 4) {
                     Spacer()
@@ -1708,7 +1713,7 @@ struct TurnView: View {
                        let index = siblingIDs.firstIndex(of: messageID) {
                         siblingNav(currentIndex: index, ids: siblingIDs)
                     }
-                    if canEditMessages, errorQuestion == nil, let messageID = turn.messageID {
+                    if canEditMessages, question == nil, let messageID = turn.messageID {
                         Button { onEditMessage(messageID) } label: {
                             Image(systemName: "pencil")
                         }
@@ -1732,8 +1737,8 @@ struct TurnView: View {
                 // openURL handler below is unchanged, just re-scoped to wrap
                 // this instead of a plain Text.
                 Group {
-                    if let errorQuestion {
-                        ErrorQuestionMessage(kind: errorQuestion, text: turn.text, onLayoutChange: onLayoutChange)
+                    if let question {
+                        AskedQuestionMessage(title: question.title, text: turn.text, onLayoutChange: onLayoutChange)
                     } else {
                         MarkdownMessageView(
                             text: styledMessageMarkdown(turn.text), onOpenMermaidInTab: onOpenMermaidInTab,
@@ -1849,8 +1854,14 @@ struct TurnView: View {
                     } else {
                         MarkdownMessageView(
                             text: turn.text, isStreaming: isStreaming, onOpenMermaidInTab: onOpenMermaidInTab,
-                            onLayoutChange: onLayoutChange
+                            onLayoutChange: onLayoutChange, links: links
                         )
+                            .environment(\.openURL, OpenURLAction { url in
+                                guard url.scheme == ScreenLinks.scheme else { return .systemAction }
+                                guard let links, let link = links.link(for: url) else { return .discarded }
+                                onOpenLink(link, links.origin)
+                                return .handled
+                            })
                             .padding(.horizontal, 4)
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2072,6 +2083,7 @@ extension TurnView: Equatable {
             && lhs.isStreaming == rhs.isStreaming
             && lhs.canEditMessages == rhs.canEditMessages
             && lhs.siblingIDs == rhs.siblingIDs
+            && lhs.links === rhs.links
     }
 }
 

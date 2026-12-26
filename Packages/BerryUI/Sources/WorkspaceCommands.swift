@@ -110,6 +110,8 @@ public struct WorkspaceMenuActions {
     /// Opens a diagram of the tables in the statement at the caret. Nil when
     /// no editor with a connection that has diagrams is in front.
     public var showTablesAsDiagram: (() -> Void)?
+    /// Opens Ask on the screen in front. Nil when that has no Ask button.
+    public var askAboutScreen: (() -> Void)?
     /// Nil when no diagram is in front.
     public var printDiagram: (() -> Void)?
  /// Global command palette (⌘K): fuzzy-search and run a workspace
@@ -162,6 +164,7 @@ public struct WorkspaceMenuActions {
         goToTable: @escaping () -> Void,
         openDiagram: (() -> Void)? = nil,
         showTablesAsDiagram: (() -> Void)? = nil,
+        askAboutScreen: (() -> Void)? = nil,
         printDiagram: (() -> Void)? = nil,
         commandPalette: @escaping () -> Void,
         importLegacyData: (() -> Void)? = nil
@@ -208,6 +211,7 @@ public struct WorkspaceMenuActions {
         self.goToTable = goToTable
         self.openDiagram = openDiagram
         self.showTablesAsDiagram = showTablesAsDiagram
+        self.askAboutScreen = askAboutScreen
         self.printDiagram = printDiagram
         self.commandPalette = commandPalette
         self.importLegacyData = importLegacyData
@@ -403,6 +407,9 @@ public struct WorkspaceCommands: Commands {
             Button(L("AI Assistant")) { actions?.toggleAI() }
                 .keyboardShortcut(combo(.aiAssistant))
                 .disabled(actions?.hasSession != true)
+            Button(L("Ask About This Screen…")) { actions?.askAboutScreen?() }
+                .keyboardShortcut(combo(.askAboutScreen))
+                .disabled(actions?.askAboutScreen == nil)
             Divider()
             Button(L("Show Tab Bar")) {
                 NSApp.sendAction(#selector(NSWindow.toggleTabBar(_:)), to: nil, from: nil)

@@ -119,10 +119,7 @@ extension TabFacts {
 
     /// The results beside a query. Its text is given apart from this.
     init(_ document: EditorDocument, _ reader: TabReader) {
-        var known: [String] = []
-        for columns in document.columnsByTable.values { known += columns }
-        for detail in document.tableDetails.values { known += detail.columns.map(\.name) }
-        let names = known
+        let names = document.knownColumns
         var lines = ["An SQL editor with \(document.text.isEmpty ? "no text" : "text") and \(Kind.result.count(document.results.count))."]
         if document.isRunning { lines.append("Statements are running now.") }
         if document.results.isEmpty { lines.append("Nothing was run here since the tab was opened.") }

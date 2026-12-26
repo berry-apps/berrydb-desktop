@@ -40,6 +40,8 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
     /// same name. Nil when the database has no schemas, or when nothing says
     /// which it is: a query plan names the table alone.
     public let targetSchema: String?
+    /// The index it is about, which belongs to that table.
+    public let targetIndex: String?
     /// A starting-point fix, or nil when the fix needs human judgement / more
  /// data (e.g. which column to index — that needs the workload).
     public let suggestedSQL: String?
@@ -50,7 +52,7 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
     public init(
         id: String, severity: Severity, category: Category,
         title: String, detail: String,
-        targetNode: String? = nil, targetName: String? = nil, targetSchema: String? = nil,
+        targetNode: String? = nil, targetName: String? = nil, targetSchema: String? = nil, targetIndex: String? = nil,
         suggestedSQL: String? = nil, exampleSQL: String? = nil
     ) {
         self.id = id
@@ -61,6 +63,7 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
         self.targetNode = targetNode
         self.targetName = targetName
         self.targetSchema = targetSchema
+        self.targetIndex = targetIndex
         self.suggestedSQL = suggestedSQL
         self.exampleSQL = exampleSQL
     }

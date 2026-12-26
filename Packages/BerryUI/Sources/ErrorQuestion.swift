@@ -138,14 +138,18 @@ struct ErrorQuestion: Sendable {
             words = " A word such as \(value) stands for a value that was left out, and one such as \(name) for a word that is neither part of the language nor a name in the schema that is known here, such as an alias. The same word stands for the same thing, and words that differ only in upper and lower case have different numbers. Keep these words as they are. Where one is said to resemble others, it can be a misspelling of one of them: if the error comes from that, write the right one in its place. Comments were left out."
         }
         return Content(
-            facts: facts.joined(separator: "\n\n"), instructions: Self.instructionsTitle + kind.request + language(answersIn) + words,
+            facts: facts.joined(separator: "\n\n"), instructions: Self.instructionsTitle + kind.request + Self.language(answersIn) + words,
             statement: sent ?? "", mask: mask, original: statement, language: language
         )
     }
 
-    fileprivate static let instructionsTitle = "What to answer:\n"
+    static let instructionsTitle = "What to answer:\n"
+    /// The service tells the model of tools that read the tab and propose a
+    /// statement. A question that stands alone has none.
+    static let standsAlone = "No tools are available for this question, so do not call one, and do not ask back: this message is all there is."
 
-    private func language(_ code: String?) -> String {
+    /// Which language to answer in, when it is not that of the question.
+    static func language(_ code: String?) -> String {
         guard let code, !code.hasPrefix("en"), let name = Locale(identifier: "en").localizedString(forLanguageCode: code) else { return "" }
         return " Answer in \(name)."
     }
@@ -222,8 +226,6 @@ extension ErrorQuestion.Kind {
         }
     }
 
-    /// The service tells the model of tools that read the tab and propose a
-    /// statement. A question that stands alone has none.
     fileprivate var request: String {
         let task = switch self {
         case .explain:
@@ -231,7 +233,7 @@ extension ErrorQuestion.Kind {
         case .fix:
             "If the cause is clear, say in one or two sentences what was wrong, then write the full corrected statement in the answer itself, in exactly one code block. Change only what the error requires. If the cause cannot be told from what is here, say so and write no code block."
         }
-        return task + " No tools are available for this question, so do not call one, and do not ask back: this message is all there is."
+        return task + " " + ErrorQuestion.standsAlone
     }
 
     /// The kind of a question the conversation holds, nil for any other
@@ -340,6 +342,11 @@ extension DataSourceSession {
 }
 
 extension EditorDocument: FailedQueryTab {
+    /// The columns of the tables that were looked up for this text.
+    var knownColumns: [String] {
+        columnsByTable.values.flatMap(\.self) + tableDetails.values.flatMap { $0.columns.map(\.name) }
+    }
+
     /// The mark says which one it was, also when only a part of a statement
     /// ran. An edit of the statement removes it.
     func range(of query: FailedQuery) -> NSRange? {

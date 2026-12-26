@@ -2015,6 +2015,10 @@ public final class WorkspaceViewModel {
     @ObservationIgnored weak var assistant: AIPanelController?
     @ObservationIgnored var showAssistant: (() -> Void)?
     @ObservationIgnored var showDetachedTab: ((String) -> Void)?
+    /// The screen whose Ask button is to open, asked for by the menu.
+    var askRequest: AskScreen?
+    /// What a link of an answer leads to, until its view has selected it.
+    var screenTarget: ScreenTarget?
 
     // MARK: - Outdated SSH algorithms
 

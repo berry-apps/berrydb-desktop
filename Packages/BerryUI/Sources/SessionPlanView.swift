@@ -9,6 +9,8 @@ import SwiftUI
 final class SessionPlan {
     typealias Capture = @MainActor () async throws -> RunningPlan
 
+    /// By which a link in an answer finds the plan again.
+    let id = UUID()
     let session: SessionSnapshot
     private(set) var result: PlanResult
     let buffer = ResultBuffer()
@@ -138,7 +140,7 @@ struct SessionPlanView: View {
             Divider()
             PlanResultView(
                 plan: plan.result, buffer: plan.buffer, showsOriginal: plan.showsOriginal, onStop: plan.stop,
-                onSelect: { plan.selectedStep = $0 }
+                onSelect: { plan.selectedStep = $0 }, asks: .init(screen: .activity, plan: plan.id)
             )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

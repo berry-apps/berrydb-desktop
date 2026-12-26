@@ -559,7 +559,7 @@ struct ErrorHelpTests {
         let (document, query) = try await failed(Self.wrong), question = await query.question()
         let ask = Task { await assistant.controller.ask(.fix, about: query, question: question, includingValues: false) }
         try await wait { assistant.controller.transcript.last?.text == "Two tab" }
-        #expect(!assistant.controller.canAskAboutError)
+        #expect(!assistant.controller.canAskAlone)
         assistant.controller.stopTurn()
         await ask.value
         #expect(assistant.controller.fix == nil)
@@ -926,7 +926,7 @@ struct ErrorHelpTests {
         await assistant.controller.ask(.fix, about: query, question: await query.question(), includingValues: false)
         #expect(assistant.controller.fix != nil)
         let sent = try #require(assistant.controller.transcript.first?.text)
-        let message = ErrorQuestionMessage(kind: .fix, text: sent, onLayoutChange: {}, showsText: true).padding()
+        let message = AskedQuestionMessage(title: ErrorQuestion.Kind.fix.message, text: sent, onLayoutChange: {}, showsText: true).padding()
         try await ViewSnapshot.write("message-open", size: CGSize(width: 280, height: 560), message)
         for width in [280.0, 420] {
             let panel = AIPanelView(controller: assistant.controller, onUpgrade: {}, onClose: {})

@@ -47,14 +47,18 @@ extension TabFacts {
             entries.append(Self.entry(of: entry, in: tree, reader))
         }
         if let selected { add(selected) }
-        let blocked = tree.rows.compactMap(\.subject.sessionID)
-        for id in near + blocked {
+        for id in near {
+            if let entry = model.entriesByID[id] { add(entry) }
+        }
+        let own = entries.count
+        for id in tree.rows.compactMap(\.subject.sessionID) {
             if let entry = model.entriesByID[id] { add(entry) }
         }
         for group in model.arrangement.groups {
             for entry in group.entries { add(entry) }
         }
         self.init(lines, entries)
+        self.near = own == 0 ? nil : own
     }
 
     private static func counts(_ arrangement: SessionArrangement, _ options: SessionArrangement.Options) -> String {

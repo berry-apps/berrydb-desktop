@@ -46,10 +46,22 @@ struct TabFacts {
     var summary: [String]
     /// What is selected comes first, then what is next to it.
     var entries: [Entry] = []
+    /// How many of the first entries are what is selected and what belongs to
+    /// it. Nil when nothing is selected, or when that is understood only with
+    /// all the rest, as the step of a plan is.
+    var near: Int?
 
     init(_ summary: [String], _ entries: [Entry] = []) {
         self.summary = summary
         self.entries = entries
+    }
+
+    /// Without what does not belong to the selected item, for a question about
+    /// that. The same when nothing is selected.
+    func aboutSelected() -> TabFacts {
+        guard let near, near < entries.count else { return self }
+        let note = "Only the selected one and what belongs to it are given here. \(entries.count - near) other entries of the screen are left out."
+        return TabFacts(summary + [note], Array(entries.prefix(near)))
     }
 
     struct Part: Equatable {

@@ -22,10 +22,16 @@ struct InsightPanelView: View {
     /// `Insight.id`, stable across refreshes so repeat feedback accumulates.
     let onApply: (String) -> Void
     let onDismissInsight: (String) -> Void
+    /// The finding a link of an answer leads to, and whom to tell whether it
+    /// is there.
+    var target: ScreenTarget?
+    var onArrive: (Bool) -> Void = { _ in }
     let onClose: () -> Void
 
     @State private var shown = ToolScreens.Insights()
     @State private var summary: DailyReviewSummary?
+    /// The finding to scroll to.
+    @State private var arrived: String?
 
     private var insights: [Insight] { shown.list }
 
@@ -42,6 +48,7 @@ struct InsightPanelView: View {
                     Label(L("Refresh"), systemImage: "arrow.clockwise")
                 }
                 .disabled(shown.isLoading)
+                AskButton(screen: .insights, isEmpty: insights.isEmpty)
                 Button(L("Close")) { onClose() }
             }
             .padding()
@@ -61,6 +68,19 @@ struct InsightPanelView: View {
         }
         .task { await refresh() }
         .onChange(of: shown, initial: true) { _, shown in onShow(shown) }
+        .onChange(of: target, initial: true) { goToTarget() }
+        .onChange(of: shown.isLoading) { goToTarget() }
+    }
+
+    /// Selects the finding once the list is there.
+    private func goToTarget() {
+        guard case .finding(let place)? = target?.item, !shown.isLoading else { return }
+        let isThere = insights.contains { $0.place == place }
+        if isThere {
+            shown.selectedPlace = place
+            arrived = place
+        }
+        onArrive(isThere)
     }
 
  /// Database Architecture Score — computed live from
@@ -149,17 +169,24 @@ struct InsightPanelView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List(selection: $shown.selectedPlace) {
-                ForEach(order, id: \.self) { severity in
-                    let group = insights.filter { $0.severity == severity }
-                    if !group.isEmpty {
-                        Section(sectionTitle(severity, count: group.count)) {
-                            ForEach(group, id: \.place) { row($0) }
+            ScrollViewReader { proxy in
+                List(selection: $shown.selectedPlace) {
+                    ForEach(order, id: \.self) { severity in
+                        let group = insights.filter { $0.severity == severity }
+                        if !group.isEmpty {
+                            Section(sectionTitle(severity, count: group.count)) {
+                                ForEach(group, id: \.place) { row($0) }
+                            }
                         }
                     }
                 }
+                .listStyle(.inset)
+                .onChange(of: arrived, initial: true) { _, place in
+                    guard let place else { return }
+                    proxy.scrollTo(place)
+                    arrived = nil
+                }
             }
-            .listStyle(.inset)
         }
     }
 

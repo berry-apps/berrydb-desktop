@@ -493,6 +493,7 @@ public struct WorkspaceView: View {
                 }
             }
             aiController.useFix = { [weak viewModel] in viewModel?.use($0) }
+            aiController.openScreenItem = { [weak viewModel] in viewModel?.go(to: $0, from: $1) }
             viewModel.assistant = aiController
             viewModel.showAssistant = { showAIPanel = true }
             viewModel.showDetachedTab = { openWindow(id: "detached-tab", value: $0) }
@@ -939,6 +940,7 @@ public struct WorkspaceView: View {
                 { viewModel.openDiagram(subject) }
             },
             showTablesAsDiagram: viewModel.showTablesAsDiagram,
+            askAboutScreen: viewModel.hasAskableTab ? { viewModel.askAboutScreen() } : nil,
             printDiagram: viewModel.printDiagram,
             commandPalette: { showCommandPalette = true },
             importLegacyData: LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
@@ -2852,6 +2854,7 @@ public struct WorkspaceView: View {
                 onOpenSQL: { viewModel.newEditorTab(text: $0) },
                 onApply: { viewModel.recordInsightApplied($0) },
                 onDismissInsight: { viewModel.recordInsightDismissed($0) },
+                target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
                 onClose: close
             )
             .onAppear { viewModel.openGraphView() }
@@ -2864,6 +2867,7 @@ public struct WorkspaceView: View {
                 simulateImpact: { await viewModel.simulateImpact(of: $0) },
                 onReveal: { viewModel.reveal($0) },
                 onShow: { viewModel.toolScreens.graph = $0 },
+                target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
                 onClose: close
             )
             .onAppear { viewModel.openGraphView() }
@@ -2879,6 +2883,7 @@ public struct WorkspaceView: View {
                 reveal: { changed in viewModel.listedObject(changed).map { object in { viewModel.select(object) } } },
                 recorded: { try await viewModel.recordedObjects() },
                 onShow: { viewModel.toolScreens.history = $0 },
+                target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
                 onClose: close
             )
         }

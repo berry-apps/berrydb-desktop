@@ -33,6 +33,14 @@ final class SchemaHistoryModel {
     }
 
     private(set) var marks: Marks = .loading { didSet { tell() } }
+    /// Nil while they are read for the first time, false when that failed.
+    var isLoaded: Bool? {
+        switch marks {
+        case .loading: nil
+        case .failed: false
+        case .loaded: true
+        }
+    }
     /// The marks to choose from, newest first. Of one `object`, those that
     /// touched it, with the counts of what they did to it. Not the first
     /// record: what the first check found is not a change. `isRecorded` tells

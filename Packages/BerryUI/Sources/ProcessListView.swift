@@ -116,6 +116,7 @@ struct ProcessListView: View {
     private var actions: some View {
         Spacer(minLength: 0)
         if model.state == .loading { ProgressView().controlSize(.small) }
+        AskButton(screen: .activity, isEmpty: model.sessions.isEmpty, showsTitle: !isNarrow)
         ReloadButton { model.reloadOnRequest() }
             .fixedSize()
             .disabled(model.state == .loading)

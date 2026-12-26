@@ -20,23 +20,19 @@ extension TabFacts {
         }
         lines.append("Findings: " + counts.map { "\($0.1) \($0.0)" }.joined(separator: ", ") + ".")
         if let reason = insights.workloadSkipped { lines.append("Recent queries were not looked at: \(Self.words(reason)).") }
-        let selected = insights.selected
-        if let selected { lines.append("Selected: \(selected.title).") }
-        let others = insights.list.filter { $0.place != selected?.place }
-        // Those about the same table come next.
-        let table = selected?.target
-        var ordered: [Insight] = selected.map { [$0] } ?? []
-        ordered += others.filter { table != nil && $0.target == table }
-        ordered += others.filter { table == nil || $0.target != table }
-        self.init(lines, ordered.map { insight in
+        if let selected = insights.selected { lines.append("Selected: \(selected.title).") }
+        let ordered = insights.ordered
+        self.init(lines, (ordered.near + ordered.others).map { insight in
             Entry(.finding, [insight.targetName, insight.title].compactMap(\.self).joined(separator: " ")) {
                 var text = "Finding (\(insight.severity.label), \(insight.category.rawValue)): \(insight.title). \(insight.reason)"
                 if let table = insight.target { text += "\n  about the table \(Self.name(table.database, table.name))" }
                 if let example = insight.exampleSQL { text += "\n  one of those statements: \(reader.own(example, limit: 1_000))" }
-                if let fix = insight.suggestedSQL { text += "\n  suggested statement, not run: \(reader.own(fix))" }
+                // The app wrote it, of names alone.
+                if let fix = insight.suggestedSQL { text += "\n  suggested statement, not run: \(fix)" }
                 return text
             }
         })
+        near = ordered.near.isEmpty ? nil : ordered.near.count
     }
 
     private static func words(_ reason: ProbeSkipReason) -> String {
@@ -82,8 +78,10 @@ extension TabFacts {
         } else if graph.selected != nil {
             lines.append("What depends on it is still being read.")
         }
+        let own = entries.count
         entries += tables.filter { $0 != graph.shown?.table }.map { table in Entry(.table, Self.name(table)) { "Table \(Self.name(table))" } }
         self.init(lines, entries)
+        near = own == 0 ? nil : own
     }
 
     // MARK: Schema history
@@ -115,10 +113,12 @@ extension TabFacts {
             if let failure = detail.failure { lines.append("What it did could not be read: \(reader.error(failure))") }
             entries = detail.groups.groups.map { group in Entry(.object, Self.name(group.id)) { Self.text(of: group, reader) } }
         }
+        let own = entries.count
         entries += history.shown.filter { $0.id != history.detail?.markID }.map { mark in
             Entry(.change, Self.time(mark.at)) { "Another change, of \(Self.time(mark.at)): \(Self.counts(of: mark))" }
         }
         self.init(lines, entries)
+        near = own == 0 ? nil : own
     }
 
     private static func name(_ key: SchemaObjectKey) -> String { name(key.database, key.name) }

@@ -96,6 +96,10 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.hasSession, action: "ai_assistant", perform: actions.toggleAI
             ),
             CommandPaletteEntry(
+                title: L("Ask About This Screen…"), subtitle: L("Of a plan, the insights, the graph, the schema history or the server activity"),
+                isEnabled: actions.askAboutScreen != nil, action: "ask_about_screen", perform: actions.askAboutScreen ?? {}
+            ),
+            CommandPaletteEntry(
                 title: L("New Connection…"), subtitle: L("Connect to a database"),
                 isEnabled: true, action: "new_connection", perform: actions.newConnection
             ),

@@ -32,7 +32,7 @@ public enum IndexAdvisor {
                     detail: "\(index.name)\(name.map { " on \($0)" } ?? "") has 0 scans since stats were "
                         + "last reset; it only adds write overhead. Confirm it isn't reserved for a rare "
                         + "job before dropping.",
-                    targetNode: index.id, targetName: name, targetSchema: table?.database,
+                    targetNode: index.id, targetName: name, targetSchema: table?.database, targetIndex: index.name,
                     suggestedSQL: dropIndexSQL(index.name, table: name, dialect: dialect)
                 )
             }

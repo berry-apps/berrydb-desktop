@@ -22,6 +22,10 @@ struct TimeMachineView: View {
     let reveal: (SchemaObjectKey) -> (() -> Void)?
     /// The tables and views to choose from.
     let recorded: SchemaHistoryModel.ReadRecorded
+    /// The change of one table a link of an answer leads to, and whom to tell
+    /// whether it is there.
+    let target: ScreenTarget?
+    let onArrive: (Bool) -> Void
     let onClose: () -> Void
 
     @State private var model: SchemaHistoryModel
@@ -35,6 +39,7 @@ struct TimeMachineView: View {
         reveal: @escaping (SchemaObjectKey) -> (() -> Void)?,
         recorded: @escaping SchemaHistoryModel.ReadRecorded = { [] },
         onShow: @escaping @MainActor (ToolScreens.SchemaHistory) -> Void = { _ in },
+        target: ScreenTarget? = nil, onArrive: @escaping (Bool) -> Void = { _ in },
         onClose: @escaping () -> Void
     ) {
         self.graphChangedAt = graphChangedAt
@@ -43,6 +48,8 @@ struct TimeMachineView: View {
         self.emptyText = emptyText
         self.reveal = reveal
         self.recorded = recorded
+        self.target = target
+        self.onArrive = onArrive
         self.onClose = onClose
         _model = State(initialValue: SchemaHistoryModel(
             startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries, recorded: recorded,
@@ -56,6 +63,7 @@ struct TimeMachineView: View {
                 Text(L("Time Machine")).font(.headline)
                 filter.padding(.leading, BerryTheme.Space.sm)
                 Spacer()
+                AskButton(screen: .schemaHistory, isEmpty: model.shown.marks.isEmpty)
                 Button(L("Close")) { onClose() }
             }
             .padding()
@@ -65,6 +73,25 @@ struct TimeMachineView: View {
         .task(id: graphChangedAt) { await model.loadMarks() }
         .onChange(of: start) { _, start in model.open(at: start?.changeID) }
         .onChange(of: object) { _, object in model.show(only: object) }
+        .onChange(of: target, initial: true) { goToTarget() }
+        .onChange(of: model.isLoaded) { goToTarget() }
+        .onChange(of: model.shown.object) { goToTarget() }
+    }
+
+    /// Shows the changes of the table and selects the one the answer is
+    /// about, once they are read.
+    private func goToTarget() {
+        guard case .change(let mark, let table)? = target?.item else { return }
+        // The screen itself says when it could not read them.
+        if case .failed = model.marks { return onArrive(true) }
+        guard object == table else {
+            object = table
+            return
+        }
+        guard model.isLoaded == true, model.shown.object == table else { return }
+        let isThere = model.shown.marks.contains { $0.id == mark }
+        if isThere { model.selectedID = mark }
+        onArrive(isThere)
     }
 
     /// Says which changes are shown, and chooses others.
