@@ -4,7 +4,7 @@ import Foundation
 /// Introspection via pg_catalog — faster and more accurate than
 /// information_schema. For Postgres, SchemaObject's
 /// `database` field means SCHEMA (namespace).
-public struct PostgresIntrospector: Introspector, CatalogReadScoping {
+public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
     let connection: PostgresDriverConnection
     private let dialect = PostgresDialect()
 
@@ -91,6 +91,46 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
         }
 
         return result
+    }
+
+    /// A domain can be one over another domain, and only the innermost has the
+    /// precision.
+    public func valueTypes(in table: TableRef) async throws -> [String: ColumnValueType] {
+        let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
+        let rows = try await connection.queryAll(
+            """
+            WITH RECURSIVE held AS (
+                SELECT a.attname, a.atttypid AS type, a.atttypmod AS modifier FROM pg_attribute a
+                WHERE a.attrelid = \(name)::regclass AND a.attnum > 0 AND NOT a.attisdropped
+                UNION ALL
+                SELECT h.attname, d.typbasetype, d.typtypmod FROM held h JOIN pg_type d ON d.oid = h.type WHERE d.typtype = 'd'
+            )
+            SELECT h.attname, format_type(h.type, h.modifier),
+                   CASE WHEN t.typtype = 'e' THEN to_json(ARRAY(
+                       SELECT e.enumlabel::text FROM pg_enum e WHERE e.enumtypid = t.oid ORDER BY e.enumsortorder
+                   ))::text END
+            FROM held h JOIN pg_type t ON t.oid = h.type WHERE t.typtype <> 'd'
+            """
+        )
+        var types: [String: ColumnValueType] = [:]
+        for row in rows {
+            guard case .text(let column) = row[0], case .text(var type) = row[1] else { continue }
+            if type == "money" { type += try await moneyDigits() }
+            var labels: [String]?
+            if case .text(let json) = row[2] { labels = try JSONDecoder().decode([String].self, from: Data(json.utf8)) }
+            types[column] = ColumnValueType(name: type, labels: labels)
+        }
+        return types
+    }
+
+    /// How many digits `money` keeps after the point, in brackets.
+    /// `lc_monetary` decides, and no function tells
+    /// (https://www.postgresql.org/docs/current/datatype-money.html).
+    private func moneyDigits() async throws -> String {
+        let kept = "SELECT count(*) FROM generate_series(1, 6) AS place WHERE (10::numeric ^ -place)::money <> 0::money"
+        let rows = try await connection.queryAll(kept)
+        guard let digits = rows.first?.first?.displayString else { return "" }
+        return "(\(digits))"
     }
 
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {

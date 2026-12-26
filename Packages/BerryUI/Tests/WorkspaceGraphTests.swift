@@ -310,7 +310,7 @@ struct WorkspaceGraphTests {
         #expect(outcome == .saved(comparison: nil, plan: .estimated))
         let stored = try replaySnapshots(of: sql, in: vm)
         #expect(stored.map(\.durationMS) == [420.5])
-        #expect(stored.first?.planJSON?.contains("SCAN orders") == true)
+        #expect(stored.first?.keptPlan?.contains("SCAN orders") == true)
         #expect(stored.map(\.planKind) == [.estimated])
         #expect(stored.map(\.sql) == [sql])
 
@@ -441,8 +441,11 @@ struct WorkspaceGraphTests {
     // MARK: The plan of a saved run
 
     private static let onePlan = RecordedConnection.Reply.rows(
-        "EXPLAIN", columns: ["QUERY PLAN"], rows: [[.text("Seq Scan on t")]]
+        "EXPLAIN", columns: ["QUERY PLAN"], rows: [[.json(#"[{"Plan": {"Node Type": "Seq Scan", "Relation Name": "t"}}]"#)]]
     )
+
+    /// Asked for once a plan is there, to keep it with the plan.
+    private static let version = "SHOW server_version"
 
     /// Saves `sql` as a run of a PostgreSQL session whose plans are made on
     /// `side`, and returns the outcome and what the store then holds. The
@@ -468,6 +471,12 @@ struct WorkspaceGraphTests {
         return (outcome, try store.queryReplaySnapshots(profileID: profileID, queryHash: QueryReplayRecord.hash(of: masked)))
     }
 
+    /// Read from the plan that was stored.
+    private func firstTable(of stored: [QueryReplaySnapshotRecord]) throws -> String? {
+        let plan = try KeptPlan(stored: #require(stored.first?.keptPlan))
+        return try plan.read().graph.steps.first?.object?.name
+    }
+
     private func reasonForNoPlan(_ outcome: ReplaySaveOutcome) -> String? {
         guard case .saved(nil, .unavailable(let reason)) = outcome else { return nil }
         return reason
@@ -479,8 +488,8 @@ struct WorkspaceGraphTests {
         let (outcome, stored) = try await savedRun(of: "UPDATE t SET a = 1 WHERE id = 1", rowLimit: 500, side: side)
 
         #expect(outcome == .saved(comparison: nil, plan: .estimated))
-        #expect(side.statements == ["EXPLAIN UPDATE t SET a = 1 WHERE id = 1"])
-        #expect(stored.first?.planJSON?.contains("Seq Scan on t") == true)
+        #expect(side.statements == ["EXPLAIN (VERBOSE, FORMAT JSON) UPDATE t SET a = 1 WHERE id = 1", Self.version])
+        #expect(try firstTable(of: stored) == "t")
         #expect(stored.map(\.planKind) == [.estimated])
     }
 
@@ -492,11 +501,11 @@ struct WorkspaceGraphTests {
         let (outcome, stored) = try await savedRun(of: "SELECT * FROM t", rowLimit: 500, side: side)
 
         #expect(outcome == .saved(comparison: nil, plan: .actual))
-        #expect(side.calls.map(\.entryPoint) == [.prepareReadOnly, .executeReadOnly])
-        #expect(side.statements == ["EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM t LIMIT 500"])
+        #expect(side.calls.map(\.entryPoint) == [.prepareReadOnly, .executeReadOnly, .executeReadOnly])
+        #expect(side.statements == ["EXPLAIN (ANALYZE, VERBOSE, BUFFERS, SETTINGS, FORMAT JSON) SELECT * FROM t LIMIT 500", Self.version])
         #expect(stored.map(\.sql) == ["SELECT * FROM t"])
         #expect(stored.map(\.planKind) == [.actual])
-        #expect(stored.first?.planJSON?.contains("Seq Scan on t") == true)
+        #expect(try firstTable(of: stored) == "t")
     }
 
     @Test func saveForReplayUsesEstimatedPlanOnProduction() async throws {
@@ -505,7 +514,7 @@ struct WorkspaceGraphTests {
         let (outcome, stored) = try await savedRun(of: "SELECT * FROM t", isProduction: true, side: side)
 
         #expect(outcome == .saved(comparison: nil, plan: .estimated))
-        #expect(side.statements == ["EXPLAIN SELECT * FROM t"])
+        #expect(side.statements == ["EXPLAIN (VERBOSE, FORMAT JSON) SELECT * FROM t", Self.version])
         #expect(stored.map(\.planKind) == [.estimated])
     }
 
@@ -517,7 +526,7 @@ struct WorkspaceGraphTests {
         let (outcome, _) = try await savedRun(of: "SELECT * FROM t", durationMS: durationMS, side: side)
 
         #expect(outcome == .saved(comparison: nil, plan: plan))
-        #expect(side.statements.count == 1)
+        #expect(side.statements.count == 2 && side.statements.last == Self.version)
     }
 
     @Test func saveForReplayStoresTheRunWhenThePlanFails() async throws {
@@ -529,7 +538,7 @@ struct WorkspaceGraphTests {
         #expect(reasonForNoPlan(outcome)?.contains("permission denied for table t") == true)
         #expect(ReplaySaveFeedback(outcome).showsCheckmark)
         #expect(stored.map(\.durationMS) == [12])
-        #expect(stored.map(\.planJSON) == [nil])
+        #expect(stored.map(\.keptPlan) == [nil])
         #expect(stored.map(\.planKind) == [nil])
     }
 
@@ -557,12 +566,12 @@ struct WorkspaceGraphTests {
         #expect(reasonForNoPlan(outcome) == L("the statement holds a password"))
         #expect(side.calls.isEmpty)
         #expect(stored.map(\.sql) == ["ALTER ROLE app PASSWORD '\(SQLSecretRedactor.mask)'"])
-        #expect(stored.map(\.planJSON) == [nil])
+        #expect(stored.map(\.keptPlan) == [nil])
     }
 
     /// Cut short, a plan could not be read.
     @Test func saveForReplayStoresNoPlanThatIsTooLarge() async throws {
-        let text = String(repeating: "x", count: ReplayPlanCapture.largestPlan)
+        let text = String(repeating: "x", count: KeptPlan.largest)
         let side = RecordedConnection(
             matching: .contains, replies: [.rows("EXPLAIN", columns: ["QUERY PLAN"], rows: [[.text(text)]])]
         )
@@ -570,7 +579,7 @@ struct WorkspaceGraphTests {
         let (outcome, stored) = try await savedRun(of: "SELECT * FROM t", side: side)
 
         #expect(reasonForNoPlan(outcome) == L("the plan is too large to keep"))
-        #expect(stored.map(\.planJSON) == [nil])
+        #expect(stored.map(\.keptPlan) == [nil])
         #expect(stored.map(\.planKind) == [nil])
     }
 
@@ -779,9 +788,13 @@ struct WorkspaceGraphTests {
             """, on: session)
     }
 
+    /// Connecting asks for a pass that nobody waits for. It reads the objects
+    /// and then the foreign keys, and tables made in between would be recorded
+    /// in two changes, so this returns once that pass is over.
     private func connectedWorkspace(_ profile: ConnectionProfile) async throws -> (WorkspaceViewModel, Session) {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
         await vm.connect(profile: profile)
+        try await until { await vm.schemaCheck != nil }
         return (vm, try #require(vm.session))
     }
 

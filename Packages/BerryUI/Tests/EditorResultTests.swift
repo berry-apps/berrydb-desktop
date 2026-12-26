@@ -483,7 +483,7 @@ struct FailedStatementTests {
                 guard atEnd, let content = scrollViews(in: view).last?.documentView else { return }
                 content.scroll(NSPoint(x: 0, y: content.isFlipped ? content.bounds.maxY : 0))
             },
-            EditorTabView(document: document, session: session, isProduction: false, confirmReread: { $0() })
+            EditorTabView(document: document, session: session, confirmReread: { $0() })
         )
     }
 

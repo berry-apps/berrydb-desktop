@@ -36,9 +36,12 @@ struct DiagramPaletteTests {
         #expect(contrast(palette.line, palette.canvas) >= 3)
         #expect(contrast(palette.key, palette.card) >= 4.5)
         #expect(contrast(palette.accent, palette.canvas) >= 3 && contrast(palette.accent, palette.card) >= 3)
-        #expect(contrast(palette.text, palette.litRow) >= 7)
-        #expect(contrast(palette.secondaryText, palette.litRow) >= 4.5)
-        #expect(contrast(palette.key, palette.litRow) >= 4.5)
+        #expect(contrast(palette.found, palette.canvas) >= 3 && contrast(palette.found, palette.card) >= 3)
+        for ground in [palette.litRow, palette.foundRow] {
+            #expect(contrast(palette.text, ground) >= 7)
+            #expect(contrast(palette.key, ground) >= 4.5)
+            #expect(contrast(palette.secondaryText, ground) >= 4.5)
+        }
         for group in palette.groups.indices {
             #expect(contrast(palette.groups[group], palette.card) >= 3)
             #expect(contrast(palette.text, palette.header(ofGroup: group)) >= 7)
@@ -63,6 +66,29 @@ struct DiagramPainterTests {
             guard let data = context.data, x >= 0, y >= 0, x < context.width, y < context.height else { return nil }
             let pixel = data.advanced(by: y * context.bytesPerRow + 4 * x).assumingMemoryBound(to: UInt8.self)
             return DiagramColor(UInt32(pixel[0]) << 16 | UInt32(pixel[1]) << 8 | UInt32(pixel[2]))
+        }
+    }
+
+    /// A ring outside the border, also around a card that is faint or drawn
+    /// without its columns, and a ground behind the row.
+    @Test func whatASearchFoundIsMarked() throws {
+        let scene = try DiagramSample.chain.scene()
+        let card = try #require(scene.cards.first { $0.id == DiagramNodeID(TableRef(name: "c")) })
+        let palette = DiagramPalette.light
+        for (zoom, selected) in [(1, nil), (1, "a"), (0.3, nil)] as [(CGFloat, String?)] {
+            let aids = DiagramAids(
+                selected: selected.map { .table(DiagramNodeID(TableRef(name: $0))) }, found: [card.id: ["b_id"]]
+            )
+            let size = CGSize(width: scene.size.width * zoom, height: scene.size.height * zoom)
+            let pixels = Pixels(context: try WindowPicture(scene, size: size, zoom: zoom, aids: aids).context)
+            func count(_ color: DiagramColor, y: CGFloat) -> Int {
+                (0..<Int(2 * size.width)).count { pixels[$0, Int(2 * zoom * y)] == color }
+            }
+            #expect(count(palette.found, y: card.frame.midY) > 0)
+            let row = try #require(card.rows.first { $0.name.string == "b_id" })
+            // The card is not one of those that belong to the selection.
+            let ground = (selected == nil ? palette : palette.faint).foundRow
+            #expect((count(ground, y: row.name.middle + 7) > 100) == (zoom == 1))
         }
     }
 

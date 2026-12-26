@@ -43,6 +43,31 @@ private struct ErrorOnServer {
     }
 }
 
+/// Statements that fail with a value in them, and what the assistant would
+/// get of them and of the server's words. `table` creates `people` with a
+/// number and a unique name.
+@MainActor
+private func expectNoValueSent(_ driver: any DatabaseDriver.Type, _ server: TestServer, table: String, name: String = "people") async throws {
+    // MySQL has no `int` to cast to, and MariaDB takes it and reads a text as 0.
+    let type = driver.id == .mysql ? "nothing" : "int"
+    for statement in [
+        "INSERT INTO people VALUES ('O'Zqann', 'x')", "INSERT INTO people VALUES ('Zqann', 'x')",
+        "INSERT INTO people VALUES (1, 'Zqann'), (2, 'Zqann')", "SELECT * FROM people WHERE name = Zqann",
+        "SELECT * FROM people WHERE name = 'the Zqann' Zqlee'", "SELECT id FROM people WHERE nmae = 'Zqann'",
+        "INSERT INTO people VALUES (1, \"Zqann\", 5)", "SELECT CAST('Zqann ''n'' Zqlee' AS int) FROM people WHERE nmae = 0xDEADBEEF",
+        "SELECT CAST('Zqann, (Zqlee)' AS \(type)) + CAST(\"Zqann\" AS \(type))",
+    ] {
+        let statement = statement.replacingOccurrences(of: "people", with: name)
+        let failure = try await ErrorOnServer(driver, server, table + statement).failure
+        let question = ErrorQuestion(
+            statement: statement, language: .sql(driver.id), engine: "", failure: failure, names: [name, "id", "name"]
+        )
+        let text = try #require(await question.content(.fix)?.text)
+        #expect(!["zqann", "zqlee", "deadbeef"].contains(where: text.lowercased().contains), "\(failure)\n\(text)")
+        #expect(failure.code.map { text.contains("Code: \($0)") } ?? true, "\(text)")
+    }
+}
+
 /// How a statement that waits on the server ends.
 private enum Ending: CaseIterable { case stop, lostConnection }
 
@@ -89,6 +114,11 @@ private func expectNoMark(
 @MainActor
 @Suite("Errors of PostgreSQL in an editor tab", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
 struct PostgresErrorPlaceServerTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func noValueIsSentToTheAssistant(server: TestServer) async throws {
+        try await expectNoValueSent(PostgresDriver.self, server, table: "CREATE TEMP TABLE people (id int, name varchar(40) UNIQUE);\n")
+    }
+
     private static let table = "CREATE TEMP TABLE people (id int PRIMARY KEY, name text);\n"
 
     @Test(arguments: TestServer.postgresFamily)
@@ -116,15 +146,17 @@ struct PostgresErrorPlaceServerTests {
         #expect(unfinished.place == ["2:24", "WHERE", "LIMIT 1000"])
     }
 
-    /// `aclitem` has no binary form, and neither has an array of it. The cast
-    /// the advice names returns the rows, so the error is the division's.
+    /// `aclitem` has no binary form, and neither has an array of it. The driver
+    /// reads them as text, except where the server refused a function's result
+    /// in an open transaction, which has ended then. The cast the advice names
+    /// returns the rows, so the error is the division's.
     @Test(arguments: TestServer.postgresFamily)
     func aColumnThatHasToBeCastSaysHow(server: TestServer) async throws {
         func failure(_ script: String) async throws -> QueryFailure { try await ErrorOnServer(PostgresDriver.self, server, script).failure }
-        for sql in ["SELECT * FROM pg_class", "SELECT makeaclitem(10, 10, 'SELECT', false)"] {
-            let error = try await failure(sql)
-            #expect(error.advice?.contains("relacl::text[]") == true, "\(sql): \(error)")
-        }
+        let hidden = "CREATE TEMP VIEW rights AS SELECT makeaclitem(10, 10, 'SELECT', false) AS one;\n"
+        #expect(try await failure("\(hidden) SELECT * FROM rights; SELECT 1 / 0").code == "22012")
+        let error = try await failure("\(hidden) BEGIN; SELECT * FROM rights")
+        #expect(error.advice?.contains("relacl::text[]") == true, "\(error)")
         #expect(try await failure("SELECT relacl::text[] FROM pg_class; SELECT 1 / 0").code == "22012")
         let missing = try await failure("SELECT no_such_function(1)")
         #expect(missing.code == "42883" && missing.advice == nil)
@@ -169,6 +201,11 @@ struct PostgresErrorPlaceServerTests {
 @MainActor
 @Suite("Errors of MySQL and MariaDB in an editor tab", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
 struct MySQLErrorPlaceServerTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func noValueIsSentToTheAssistant(server: TestServer) async throws {
+        try await expectNoValueSent(MySQLDriver.self, server, table: "CREATE TEMPORARY TABLE people (id int, name varchar(40) UNIQUE);\n")
+    }
+
     @Test(arguments: TestServer.mysqlFamily)
     func theNumberAndTheWordAreShown(server: TestServer) async throws {
         func error(_ script: String) async throws -> ErrorOnServer { try await ErrorOnServer(MySQLDriver.self, server, script) }
@@ -228,6 +265,13 @@ struct MySQLErrorPlaceServerTests {
 @MainActor
 @Suite("Errors of SQL Server in an editor tab", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
 struct SQLServerErrorPlaceServerTests {
+    @Test(arguments: TestServer.sqlServerFamily)
+    func noValueIsSentToTheAssistant(server: TestServer) async throws {
+        try await expectNoValueSent(
+            SQLServerDriver.self, server, table: "CREATE TABLE #people (id int, name varchar(40) UNIQUE);\n", name: "#people"
+        )
+    }
+
     @Test(arguments: TestServer.sqlServerFamily)
     func theNumberAndTheWordAreShown(server: TestServer) async throws {
         func error(_ script: String) async throws -> ErrorOnServer { try await ErrorOnServer(SQLServerDriver.self, server, script) }

@@ -12,3 +12,14 @@ public struct DataSourceUserInfo: Sendable, Equatable {
         self.roles = roles
     }
 }
+
+/// Accounts kept in another database than the one their roles are for.
+public struct DataSourceAccountScope: Sendable, Equatable {
+    public let accounts: String
+    public let roles: String
+
+    public init(accounts: String, roles: String) {
+        self.accounts = accounts
+        self.roles = roles
+    }
+}

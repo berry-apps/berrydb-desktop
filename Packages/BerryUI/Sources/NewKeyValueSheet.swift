@@ -34,7 +34,7 @@ struct NewKeyValueSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Image(systemName: "plus.circle")
+                Image(systemName: "plus.circle").accessibilityHidden(true)
                 Text(L("New Key")).font(.headline)
             }
 
@@ -64,6 +64,7 @@ struct NewKeyValueSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(change == nil || isCreating)
+                .startsWrite()
             }
         }
         .padding(16)

@@ -1,6 +1,7 @@
 import AppKit
 import BerryCore
 import BerryDriverKit
+import SwiftUI
 
 /// The app's one confirmation dialog for writes, SQL and NoSQL alike.
 /// `ProtectionGate` decides whether to ask and what a typed confirmation
@@ -15,22 +16,33 @@ public struct AlertWritePrompter: WritePrompter {
         await MainActor.run { Self.run(prompt) }
     }
 
+    public func explain(_ refusal: ReadOnlyRefusal, on target: WriteTarget) async {
+        await MainActor.run {
+            let openSettings = WorkspaceViewModel.protectionEditor(ofSession: target.sessionID)
+            let alert = NSAlert()
+            alert.messageText = L("Nothing was sent")
+            alert.informativeText = DriverError.refusedReadOnly(refusal).localizedDescription + "\n\n" + Self.location(of: target)
+            alert.addButton(withTitle: L("OK"))
+            if openSettings != nil { alert.addButton(withTitle: L("Connection Settings…")) }
+            if alert.runModal() == .alertSecondButtonReturn { openSettings?() }
+        }
+    }
+
     @MainActor
     private static func run(_ prompt: WritePrompt) -> WritePromptAnswer {
         let message: String
         switch prompt.level {
         case .safe: return .approved(typed: nil)
         case .confirm(let reason), .typedConfirm(_, let reason):
-            message = prompt.sessionAction == .cancelStatement
-                ? L("This cancels the statement of another database session. The session stays open.")
-                : Self.message(for: reason)
+            message = switch (prompt.sessionAction, prompt.session?.operation) {
+            case (_?, _?): L("This stops an operation of another client.")
+            case (.cancelStatement?, nil): L("This cancels the statement of another database session. The session stays open.")
+            default: Self.message(for: reason)
+            }
         }
         var lines = [location(of: prompt)]
         if let session = prompt.session {
-            lines += ProcessListText.details(of: session)
-            if prompt.sessionAction == .endSession, session.transactionAge != nil {
-                lines.append(L("Its open transaction will be undone. That can take a while, and its locks stay until it is done."))
-            }
+            lines += Self.lines(about: session, prompt.sessionAction)
         } else if let summary = effectSummary(prompt.operations) {
             lines.append(summary)
         }
@@ -39,14 +51,28 @@ public struct AlertWritePrompter: WritePrompter {
             lines.append(size.map { "\(name) (\($0))" } ?? name)
         }
         lines += WriteEstimateText.lines(for: prompt)
+        lines.append(levelText(of: prompt.protection))
         guard let typed = ask(
             message: message,
             details: lines.joined(separator: "\n"),
-            statements: prompt.operations.map(\.display),
-            typedName: prompt.expectedTypedName, action: prompt.sessionAction,
-            critical: prompt.expectedTypedName != nil || prompt.isProduction
+            statements: prompt.operations.map(\.display), label: prompt.protection.label,
+            typedName: prompt.expectedTypedName, action: prompt.sessionAction, session: prompt.session,
+            critical: prompt.expectedTypedName != nil || prompt.isProduction,
+            openSettings: WorkspaceViewModel.protectionEditor(ofSession: prompt.target.sessionID)
         ) else { return .declined }
         return .approved(typed: typed)
+    }
+
+    /// Who and what `action` meets, and what it cannot do.
+    static func lines(about session: SessionSnapshot, _ action: SessionAction?) -> [String] {
+        var lines = ProcessListText.details(of: session)
+        if session.operation?.mayGoOnOnShards == true {
+            lines.append(L("This may be a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it."))
+        }
+        if action == .endSession, session.transactionAge != nil {
+            lines.append(L("Its open transaction will be undone. That can take a while, and its locks stay until it is done."))
+        }
+        return lines
     }
 
     /// Nil when cancelled; otherwise the typed text, or nil text when no
@@ -54,7 +80,8 @@ public struct AlertWritePrompter: WritePrompter {
     /// a typo does not throw away the whole run.
     @MainActor
     private static func ask(
-        message: String, details: String, statements: [String], typedName: String?, action: SessionAction?, critical: Bool
+        message: String, details: String, statements: [String], label: EnvironmentLabel?, typedName: String?, action: SessionAction?,
+        session: SessionSnapshot?, critical: Bool, openSettings: (@MainActor () -> Void)?
     ) -> String?? {
         let alert = NSAlert()
         alert.alertStyle = critical ? .critical : .warning
@@ -71,6 +98,7 @@ public struct AlertWritePrompter: WritePrompter {
         stack.spacing = 8
         // The "Show All" button's target; NSButton holds its target weakly.
         var expander: ShowAllStatements?
+        if let label { stack.addArrangedSubview(NSHostingView(rootView: EnvironmentBadge(label: label))) }
         if !statements.isEmpty {
             let list = statementList(statements)
             stack.addArrangedSubview(list.view)
@@ -87,15 +115,20 @@ public struct AlertWritePrompter: WritePrompter {
             stack.frame = NSRect(origin: .zero, size: stack.fittingSize)
             alert.accessoryView = stack
         }
-        alert.addButton(withTitle: action.map(ProcessListText.title(of:)) ?? L("Run Statement"))
+        alert.addButton(withTitle: action.map { ProcessListText.title(of: $0, on: session) } ?? L("Run Statement"))
         // "Cancel" beside "Cancel Statement" would read as the same thing.
         let decline = alert.addButton(withTitle: action == .cancelStatement ? L("Keep Running") : L("Cancel"))
         decline.keyEquivalent = "\u{1b}"
+        if openSettings != nil {
+            alert.addButton(withTitle: L("Connection Settings…")).toolTip = L("Runs nothing and opens the settings of this connection.")
+        }
         if typedName != nil { alert.window.initialFirstResponder = field }
 
         return withExtendedLifetime(expander) {
             while true {
-                guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+                let answer = alert.runModal()
+                if answer == .alertThirdButtonReturn { openSettings?() }
+                guard answer == .alertFirstButtonReturn else { return nil }
                 guard let typedName else { return .some(nil) }
                 if field.stringValue == typedName { return .some(field.stringValue) }
                 field.stringValue = ""
@@ -144,7 +177,8 @@ public struct AlertWritePrompter: WritePrompter {
 
     private static func location(of prompt: WritePrompt) -> String {
         let place = location(of: prompt.target)
-        return prompt.isProduction ? place + " — " + String(localized: "PRODUCTION", bundle: berryModuleBundle) : place
+        guard let label = prompt.protection.label else { return place }
+        return place + " — " + (label == .production ? String(localized: "PRODUCTION", bundle: berryModuleBundle) : label.title)
     }
 
     static func location(of target: WriteTarget) -> String {
@@ -153,6 +187,17 @@ public struct AlertWritePrompter: WritePrompter {
             return String(localized: "Connection “\(connection)”, database “\(database)”", bundle: berryModuleBundle)
         }
         return String(localized: "Connection “\(connection)”", bundle: berryModuleBundle)
+    }
+
+    /// When the connection asks, so that a question too many or too few can be
+    /// traced to its setting.
+    static func levelText(of protection: ConnectionProtection) -> String {
+        switch protection.confirmation {
+        case .everyWrite where protection.isProduction: L("A production connection asks before every write.")
+        case .everyWrite: L("This connection asks before every write.")
+        case .destructive: L("This connection asks before statements that delete or drop something.")
+        case .never: L("This connection asks only before a session is ended, an account is dropped, a database is emptied or a log is cleared.")
+        }
     }
 
     /// "3 deletes, 1 drop" for the operations that change something. Nil
@@ -225,6 +270,20 @@ public struct AlertWritePrompter: WritePrompter {
             String(localized: "This clears a record that the server keeps, for everyone who looks at it.", bundle: berryModuleBundle)
         case .unrecognizedOnProduction:
             String(localized: "Statement not recognized as a read on a PRODUCTION connection.", bundle: berryModuleBundle)
+        case .write:
+            String(localized: "This statement writes.", bundle: berryModuleBundle)
+        case .unrecognized:
+            String(localized: "This statement is not recognized as a read.", bundle: berryModuleBundle)
+        case .batch(let count):
+            String(localized: "Run \(count) statements that write?", bundle: berryModuleBundle)
+        case .script(let name):
+            String(localized: "Run the script “\(name)”?", bundle: berryModuleBundle)
+        case .importRows(let table):
+            String(localized: "Import rows into “\(table)”?", bundle: berryModuleBundle)
+        case .externalTool(let tool, destructive: false):
+            String(localized: "Run \(tool)?", bundle: berryModuleBundle)
+        case .externalTool(let tool, destructive: true):
+            String(localized: "Run \(tool)? It drops or deletes existing data.", bundle: berryModuleBundle)
         case .externalToolOnProduction(let tool, destructive: false):
             String(localized: "Run \(tool) on a PRODUCTION connection?", bundle: berryModuleBundle)
         case .externalToolOnProduction(let tool, destructive: true):

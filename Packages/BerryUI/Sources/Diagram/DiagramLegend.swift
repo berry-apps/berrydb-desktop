@@ -46,6 +46,7 @@ struct DiagramLegend: View {
         case .zeroOrOne: L("One row or none")
         case .zeroOrMany: L("Any number of rows")
         case .notEnforced: L("Key the database does not enforce")
+        case .likely: L("Likely relationship that no foreign key declares")
         case .missingTable: L("Table not on the diagram, click to add")
         }
     }

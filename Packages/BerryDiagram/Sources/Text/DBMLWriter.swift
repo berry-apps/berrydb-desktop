@@ -51,6 +51,14 @@ public enum DBMLWriter {
             if key.parent != nil, line.hasPrefix("//") { losses.add(.keysInComments, key.name) }
             blocks.append(line)
         }
+        // A `Ref` is a foreign key wherever the file is read.
+        for guess in content.guesses {
+            guard let parent = guess.parent else { continue }
+            let pairs = guess.constraint.pairs
+            let child = names[guess.child] + "." + columns[guess.child].list(pairs.map(\.column))
+            let target = names[parent] + "." + columns[parent].list(pairs.compactMap(\.referencedColumn))
+            blocks.append("// Likely, and not declared as a foreign key: \(child) refers to \(target).")
+        }
         return WrittenDiagram(text: blocks.map { $0 + "\n" }.joined(separator: "\n"), losses: losses.list)
     }
 

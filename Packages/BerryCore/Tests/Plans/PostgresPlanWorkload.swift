@@ -74,6 +74,10 @@ enum PostgresPlanWorkload {
         "SET min_parallel_table_scan_size = 0",
     ]
 
+    private static let rowsOfOneCustomer = """
+        SELECT s.name, o.total FROM orders o CROSS JOIN small_table s WHERE o.customer_id = 5 ORDER BY o.total
+        """
+
     static let statements: [Statement] = [
         Statement(
             name: "join-of-three-tables",
@@ -86,6 +90,22 @@ enum PostgresPlanWorkload {
         Statement(
             name: "large-sort", settings: ["SET work_mem = '256kB'"], sql: "SELECT * FROM orders ORDER BY note",
             slowStep: "Sort"
+        ),
+        // The server has no statistics on the expression and expects 500 rows
+        // of the 50,000.
+        Statement(name: "wrong-count", sql: "SELECT * FROM orders WHERE id % 2 = 0 ORDER BY note"),
+        Statement(
+            name: "hash-in-parts", settings: ["SET work_mem = '256kB'", "SET enable_mergejoin = off"],
+            sql: "SELECT count(*) FROM orders a JOIN orders b ON b.note = a.note"
+        ),
+        Statement(
+            name: "groups-on-disk", settings: ["SET work_mem = '256kB'", "SET enable_sort = off"],
+            sql: "SELECT note, count(*) FROM orders GROUP BY note"
+        ),
+        // Every order of the joins is compared, and each table has 40 rows.
+        Statement(
+            name: "many-joins", settings: ["SET join_collapse_limit = 11", "SET geqo = off"],
+            sql: "SELECT count(*) FROM small_table t0" + (1...10).map { " JOIN small_table t\($0) ON t\($0).id = t0.id" }.joined()
         ),
         // 2,000 lookups of 50 rows each.
         Statement(
@@ -238,5 +258,13 @@ enum PostgresPlanWorkload {
             name: "window-that-stops",
             sql: "SELECT * FROM (SELECT id, row_number() OVER (ORDER BY id) AS place FROM orders) t WHERE place <= 10"
         ),
+        // One statement with and without the use of an index, as before and
+        // after it is made.
+        Statement(
+            name: "before-an-index",
+            settings: ["SET enable_indexscan = off", "SET enable_bitmapscan = off", "SET max_parallel_workers_per_gather = 0"],
+            sql: rowsOfOneCustomer
+        ),
+        Statement(name: "after-an-index", settings: ["SET enable_bitmapscan = off"], sql: rowsOfOneCustomer),
     ]
 }

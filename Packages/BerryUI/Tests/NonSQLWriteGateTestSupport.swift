@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import BerryKeyValueKit
 import Foundation
 
@@ -145,18 +146,21 @@ enum GateTestSessions {
     static let connectionName = "orders-db"
 
     static func dataSource(
-        _ connection: any DataSourceConnection, isProduction: Bool, kind: DataSourceKind = .document
+        _ connection: any DataSourceConnection, isProduction: Bool = false, protection: ConnectionProtection? = nil,
+        kind: DataSourceKind = .document
     ) -> DataSourceSession {
         DataSourceSession(
-            profileID: nil, isProduction: isProduction, connection: connection, kind: kind,
+            profileID: nil, isProduction: isProduction, protection: protection, connection: connection, kind: kind,
             capabilities: DataSourceCapabilities(write: true, userManagement: true),
             driverDisplayName: "MongoDB", displayName: connectionName
         )
     }
 
-    static func keyValue(_ connection: GateTestKeyValueConnection, isProduction: Bool) -> KeyValueSession {
+    static func keyValue(
+        _ connection: GateTestKeyValueConnection, isProduction: Bool = false, protection: ConnectionProtection? = nil
+    ) -> KeyValueSession {
         KeyValueSession(
-            profileID: nil, isProduction: isProduction, connection: connection,
+            profileID: nil, isProduction: isProduction, protection: protection, connection: connection,
             capabilities: KeyValueCapabilities(write: true, ttl: true),
             driverDisplayName: "Redis", displayName: connectionName, database: 0
         )

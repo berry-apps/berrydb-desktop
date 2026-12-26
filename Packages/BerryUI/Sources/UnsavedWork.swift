@@ -480,7 +480,7 @@ enum UnsavedWorkAlert {
         switch step {
         case .deletingConnection:
             String(
-                localized: "Its settings, saved passwords and saved queries go with it. The database itself is not changed.",
+                localized: "Its settings, saved passwords, saved queries and saved diagrams go with it. The database itself is not changed.",
                 bundle: bundle
             )
         case .resettingSample:

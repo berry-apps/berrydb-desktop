@@ -100,8 +100,8 @@ struct SQLServerPlanWordingTests {
         #expect(both.advice == nil)
         #expect(try await words(of: "converted").notes
             == ["A value is converted before it is compared, which can keep the server from searching an index."])
-        #expect(try await words(of: "scan-filter").advice
-            == "SQL Server suggests an index on orders (product_id). Each index makes writing a little slower.")
+        // The index that the server suggests is a finding.
+        #expect(try await words(of: "scan-filter").advice == nil)
     }
 
     private func words(of name: String) async throws -> PlanSummaryText {

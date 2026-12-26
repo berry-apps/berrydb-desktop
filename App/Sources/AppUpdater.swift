@@ -1,4 +1,5 @@
 import AppKit
+import BerryUI
 import Foundation
 
 /// Auto-update entry point. The Sparkle SPM product is an unconditional
@@ -199,15 +200,15 @@ final class SparkleUpdater: UpdaterControlling {
     private static func presentStuckRelaunchAlert() {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = String(localized: "Update Installer Isn't Responding")
-        alert.informativeText = String(localized: """
+        alert.messageText = L("Update Installer Isn't Responding")
+        alert.informativeText = L("""
             BerryDB asked its update installer to restart the app, but it hasn't \
             responded. The installer may still be waiting for BerryDB to quit — \
             quitting now can let it finish; otherwise check for the update again \
             after quitting.
             """)
-        alert.addButton(withTitle: String(localized: "Quit Now"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.addButton(withTitle: L("Quit Now"))
+        alert.addButton(withTitle: L("Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         NSApp.terminate(nil)
     }

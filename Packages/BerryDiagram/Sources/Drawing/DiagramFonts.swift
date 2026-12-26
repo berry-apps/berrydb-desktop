@@ -15,6 +15,10 @@ import CoreText
 /// | `primaryKeyName` | system 12, medium |
 /// | `columnType` | monospaced system 11 |
 /// | `footnote` | system 11 |
+/// | `note` | system 12 |
+/// | `noteStrong` | system 12, semibold |
+/// | `noteEmphasis` | system 12, italic |
+/// | `noteCode` | monospaced system 11 |
 public struct DiagramFonts: DiagramTextMeasuring {
     let font: @Sendable (DiagramTextRole) -> CTFont
 

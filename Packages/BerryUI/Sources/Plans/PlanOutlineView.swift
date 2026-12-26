@@ -14,6 +14,14 @@ struct PlanOutlineView: NSViewRepresentable {
     /// Called with the step the details are about: the selected one, or the
     /// last one of several.
     var onSelect: (PlanOutline.Item?) -> Void = { _ in }
+    /// The step to go to, which another part of the tab asked for.
+    var target: Target?
+
+    struct Target: Equatable {
+        var step: Int
+        /// Tells a second request for the same step from the first.
+        var request: Int
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -62,6 +70,7 @@ struct PlanOutlineView: NSViewRepresentable {
         guard let view = scrollView.documentView as? NSOutlineView else { return }
         context.coordinator.onSelect = onSelect
         context.coordinator.show(outline, in: view)
+        if let target { context.coordinator.go(to: target, in: view) }
     }
 
     private func help(for column: Column) -> String? {
@@ -69,7 +78,8 @@ struct PlanOutlineView: NSViewRepresentable {
         return switch column {
         case .action, .target, .native: nil
         case .rows:
-            outline.isMeasured ? L("Of all runs of the step together.")
+            outline.isMeasured
+                ? L("Of all runs of the step together.") + "\n" + L("≠ marks a count that is far from what the server expected.")
                 : L("The server's guess from its statistics, for one run of the step. It can be wrong for a new or recently changed table.")
         case .amount:
             hasTimes ? L("Of all runs of the step, with the steps below it.")
@@ -113,7 +123,7 @@ struct PlanOutlineView: NSViewRepresentable {
             switch self {
             case .action: item.text.action
             case .target: item.text.target
-            case .rows: item.numbers?.rows ?? ""
+            case .rows: (item.numbers?.isFarOff == true ? "≠ " : "") + (item.numbers?.rows ?? "")
             case .amount: item.numbers?.amount ?? ""
             case .share: (item.numbers?.isHeaviest == true ? "▲ " : "") + (item.numbers?.shareText ?? "")
             case .native: item.text.native
@@ -143,7 +153,7 @@ struct PlanOutlineView: NSViewRepresentable {
             }
             switch self {
             case .action, .share: return width
-            case .rows: return max(width, needed(outline.items.compactMap(\.numbers?.rows), PlanCell.numberFont))
+            case .rows: return max(width, needed(outline.items.map(text), PlanCell.numberFont))
             case .amount: return max(width, needed(outline.items.compactMap(\.numbers?.amount), PlanCell.numberFont))
             case .target:
                 guard outline.basis != nil else { return width }
@@ -232,6 +242,25 @@ struct PlanOutlineView: NSViewRepresentable {
             view.scrollRowToVisible(row)
         }
 
+        private var lastTarget: Target?
+
+        func go(to target: Target, in view: NSOutlineView) {
+            guard target != lastTarget, let outline, outline.items.indices.contains(target.step) else { return }
+            lastTarget = target
+            let item = outline.items[target.step]
+            // A row exists only when everything above it is open.
+            var above: [PlanOutline.Item] = [], next = item.step.parent
+            while let id = next {
+                above.append(outline.items[id])
+                next = outline.items[id].step.parent
+            }
+            for parent in above.reversed() { view.expandItem(parent) }
+            let row = view.row(forItem: item)
+            guard row >= 0 else { return }
+            view.selectRowIndexes([row], byExtendingSelection: false)
+            view.scrollRowToVisible(row)
+        }
+
         func text(ofRows rows: IndexSet) -> String? {
             let items = rows.compactMap { view?.item(atRow: $0) as? PlanOutline.Item }
             guard !items.isEmpty else { return nil }
@@ -267,7 +296,11 @@ struct PlanOutlineView: NSViewRepresentable {
             cell.show(item, column: column)
             // The words can be cut off, and the server's own line is shown
             // whole and unchanged.
-            cell.toolTip = column == .action ? "\(item.text.action)\n\(item.text.native)" : item.text.native
+            cell.toolTip = switch column {
+            case .action: "\(item.text.action)\n\(item.text.native)"
+            case .rows: item.farOff ?? item.text.native
+            default: item.text.native
+            }
             return cell
         }
 
@@ -407,7 +440,9 @@ private final class PlanCell: NSTableCellView {
         case .action:
             textField?.font = isHeaviest ? Self.heaviestFont : .systemFont(ofSize: 12)
             imageView?.image = NSImage(systemSymbolName: item.text.symbolName, accessibilityDescription: nil)
-        case .target, .native, .rows, .amount: break
+        case .target, .native, .amount: break
+        case .rows:
+            textField?.font = .monospacedDigitSystemFont(ofSize: 12, weight: item.numbers?.isFarOff == true ? .semibold : .regular)
         case .share:
             textField?.font = .monospacedDigitSystemFont(ofSize: 12, weight: isHeaviest ? .semibold : .regular)
             bar?.share = item.numbers?.share ?? 0

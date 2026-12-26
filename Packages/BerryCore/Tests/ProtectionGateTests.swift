@@ -41,8 +41,7 @@ struct ProtectionGateTests {
 
     private func covers(_ authorization: WriteAuthorization, _ sql: String, session: UUID? = nil) -> Bool {
         let operations = DangerGuard.classify(sql, driver: target.driver)
-        let level = ProtectionGate.level(for: [operations], policy: authorization.policy, target: target)
-        return authorization.covers(sql, sessionID: session ?? target.sessionID, policy: authorization.policy, level: level)
+        return authorization.covers(sql, operations: operations, sessionID: session ?? target.sessionID, policy: authorization.policy)
     }
 
     @Test func batchOnProductionAsksOnceWithDatabaseName() async {
@@ -242,10 +241,16 @@ struct ProtectionGateTests {
         #expect(!offProduction.covers(dropUser, sessionID: target.sessionID, policy: unlabelled))
     }
 
-    /// No policy turns these two off.
-    @Test(arguments: [true, false], [true, false])
-    func emptyingADatabaseAndClearingARecordAlwaysAsk(_ isProduction: Bool, _ softDeletionConfirms: Bool) async {
-        let policy = ProtectionPolicy(isProduction: isProduction, softDeletionConfirms: softDeletionConfirms)
+    private static let everyProtection: [ConnectionProtection] = {
+        let levels: [WriteConfirmation?] = [nil] + WriteConfirmation.allCases.map(Optional.some)
+        let labels: [EnvironmentLabel?] = [nil, .production]
+        return labels.flatMap { label in levels.map { ConnectionProtection(label: label, confirmation: $0) } }
+    }()
+
+    /// No label, level or switch turns these two off.
+    @Test(arguments: everyProtection, [true, false])
+    func emptyingADatabaseAndClearingARecordAlwaysAsk(_ protection: ConnectionProtection, _ softDeletionConfirms: Bool) async throws {
+        let policy = ProtectionPolicy(protection, softDeletionConfirms: softDeletionConfirms)
         let target = WriteTarget(sessionID: UUID(), connectionName: "cache", databaseName: nil, driver: nil)
         let flush = ClassifiedOperation(effect: .schemaDrop(.database), display: "FLUSHDB")
         let reset = ClassifiedOperation(effect: .schemaDrop(.records), display: "SLOWLOG RESET")
@@ -253,5 +258,22 @@ struct ProtectionGateTests {
             == .typedConfirm(objectName: "cache", reason: .emptyDatabase))
         #expect(ProtectionGate.level(for: [[reset]], policy: policy, target: target) == .confirm(.clearRecords))
         #expect(await ProtectionGate.authorize(.classified([flush], target: target), policy: policy, presenter: nil) == nil)
+        // Nor does the approval of a file.
+        let file = try #require(await ProtectionGate.authorize(
+            .sqlStream(name: "bundle", byteCount: nil, target: target), policy: policy, presenter: RecordingPrompter(.typeExpectedName)
+        ))
+        #expect(!file.covers(flush, sessionID: target.sessionID, policy: policy))
+    }
+
+    /// Read-only mode refuses them without a question.
+    @Test func readOnlyModeDoesNotAskAboutThem() async {
+        let policy = ProtectionPolicy(ConnectionProtection(confirmation: .never, isReadOnly: true), softDeletionConfirms: true)
+        let target = WriteTarget(sessionID: UUID(), connectionName: "cache", databaseName: nil, driver: nil)
+        for effect in [WriteEffect.schemaDrop(.database), .schemaDrop(.records)] {
+            let prompter = RecordingPrompter(.typeExpectedName)
+            let request = WriteRequest.classified([ClassifiedOperation(effect: effect, display: "it")], target: target)
+            #expect(await ProtectionGate.authorize(request, policy: policy, presenter: prompter) == nil)
+            #expect(prompter.prompts.isEmpty)
+        }
     }
 }

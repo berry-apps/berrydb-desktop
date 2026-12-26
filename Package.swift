@@ -416,7 +416,7 @@ let package = Package(
         // types, on BerryStore, which persists the graph, and on BerryCore.
         .target(
             name: "BerryGraph",
-            dependencies: ["BerryDriverKit", "BerryStore", "BerryCore"],
+            dependencies: ["BerryDriverKit", "BerryStore", "BerryCore", "BerryDiagram"],
             path: "Packages/BerryGraph/Sources"
         ),
 

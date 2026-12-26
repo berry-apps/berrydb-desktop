@@ -7,6 +7,7 @@ import SwiftUI
 struct KeyValueBrowserView: View {
     let model: KeyBrowserModel
 
+    @Environment(\.isReadOnlyConnection) private var isReadOnly
     @State private var showNewKeySheet = false
 
     var body: some View {
@@ -49,7 +50,7 @@ struct KeyValueBrowserView: View {
                     set: { next in Task { await model.switchDatabase(to: next) } }
                 )) {
                     ForEach(0..<16) { index in
-                        Text("DB \(index)").tag(index)
+                        Text(verbatim: "DB \(index)").tag(index)
                     }
                 }
                 .labelsHidden()
@@ -83,13 +84,14 @@ struct KeyValueBrowserView: View {
                 Label(L("New Key…"), systemImage: "plus")
             }
             .fixedSize()
+            .startsWrite()
         }
     }
 
     @ViewBuilder
     private var valueDetail: some View {
         if let selected = model.selected {
-            KeyValueDetailView(model: selected, canWrite: model.capabilities.write).id(selected.id)
+            KeyValueDetailView(model: selected, canWrite: model.capabilities.write && !isReadOnly).id(selected.id)
         } else if case .folder(let folder) = model.selection {
             ContentUnavailableView(
                 folder.rowText, systemImage: "folder", description: Text(L("Open the folder to see its keys"))

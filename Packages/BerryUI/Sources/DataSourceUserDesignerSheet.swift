@@ -46,7 +46,7 @@ struct DataSourceUserDesignerSheet: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: "person.badge.plus")
+            Image(systemName: "person.badge.plus").accessibilityHidden(true)
             Text(L("New User")).font(.headline)
         }
         .padding(10)
@@ -114,6 +114,7 @@ struct DataSourceUserDesignerSheet: View {
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
             .disabled(!isValid || isApplying)
+            .startsWrite()
         }
         .padding(10)
     }

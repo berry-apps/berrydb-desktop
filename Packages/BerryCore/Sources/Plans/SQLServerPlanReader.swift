@@ -1,6 +1,7 @@
 import BerryDriverKit
 
-/// Reads the plan that SQL Server answers under `SET SHOWPLAN_XML ON`. The
+/// Reads the plan that SQL Server answers under `SET SHOWPLAN_XML ON`, and
+/// under `SET STATISTICS XML ON` behind the rows of a statement that ran. The
 /// operators are described at
 /// https://learn.microsoft.com/en-us/sql/relational-databases/showplan-logical-and-physical-operators-reference.
 enum SQLServerPlanReader {
@@ -35,16 +36,22 @@ enum SQLServerPlanReader {
         // The steps do not tell a sample from the whole table.
         let isSampled = document.statements.contains { $0.text.range(of: "tablesample", options: .caseInsensitive) != nil }
         tree.markReads(isSampled: isSampled)
+        tree.readCounters()
         var graph = PlanGraph(
             kind: .estimated, steps: tree.steps, weights: runsOthers ? .severalStatements : tree.weigh(),
             attributes: runsOthers ? [] : planned.flatMap { document.statements[$0].attributes }
         )
         graph.smallCost = smallCost
+        if !runsOthers, tree.steps.contains(where: { $0.measured != nil }) { tree.addMeasured(to: &graph) }
+        // Of several statements, which ones run is not known.
+        if !runsOthers { graph.suggestedIndexes = document.statements.flatMap(\.suggestedIndexes) }
         return graph
     }
 
     private static func summary(of graph: PlanGraph, _ document: ShowplanDocument) -> PlanSummary {
         var summary = PlanSummary.make(ofNumbersIn: graph, countsWrites: true)
+        // Their plans come apart from this one.
+        if graph.kind == .actual { summary.hidesTriggers = graph.steps.contains { $0.operation == .modify } }
         if document.statements.contains(where: \.mayLoseAnIndex) { summary.cautions.append(.convertsValues) }
         if document.operators.contains(where: { $0.warnings.contains("NoJoinPredicate") }) {
             summary.cautions.append(.joinsWithoutCondition)
@@ -52,11 +59,6 @@ enum SQLServerPlanReader {
         guard graph.weights != .severalStatements else { return summary }
         // A function without a query of its own has no steps.
         if document.statements.count > 1 { summary.cautions.append(.leavesOutFunctions) }
-        if summary.isWorthALook {
-            let suggested = document.statements.flatMap(\.suggestedIndexes)
-            summary.suggestedIndex = suggested.max { Double($0.impact) ?? 0 < Double($1.impact) ?? 0 }
-                .map { PlanSummary.SuggestedIndex(table: $0.table, columns: $0.columns) }
-        }
         return summary
     }
 }
@@ -172,6 +174,60 @@ private struct SQLServerPlanTree {
         "Inserted Scan", "Log Row Scan", "Merge Interval", "Parameter Table Scan", "Segment", "Sequence", "Split",
         "Switch", "Table-valued function", "UDX",
     ]
+
+    // MARK: What was measured
+
+    /// Fills in what the threads counted, once every operator is there.
+    ///
+    /// An operator on the inner side of a nested loop is started anew for each
+    /// row, by whichever thread has it. Otherwise all threads work on one run
+    /// together: a scan by ten threads is one read of the table. An exchange
+    /// starts its threads together, so below it the threads count the same
+    /// runs.
+    mutating func readCounters() {
+        var isSearched = Array(repeating: false, count: steps.count)
+        for id in steps.indices {
+            guard let source = operators[id] else { continue }
+            if let parent = steps[id].parent, let above = operators[parent] {
+                let isInner = steps[parent].operation == .nestedLoop && steps[id].role == .inner
+                isSearched[id] = isInner || isSearched[parent] && above["PhysicalOp"] != "Parallelism"
+            }
+            guard !source.counters.isEmpty else { continue }
+            func counts(_ name: String) -> [Double] { source.counters.compactMap { $0[name].flatMap(Double.init) } }
+            let runs = counts("ActualExecutions")
+            steps[id].measured = PlanMeasurement(
+                rows: counts("ActualRows").reduce(0, +), runs: isSearched[id] ? runs.reduce(0, +) : runs.max() ?? 0,
+                time: counts("ActualElapsedms").max()
+            )
+            for name in ["ActualRows", "ActualRowsRead", "ActualExecutions"] {
+                let counted = counts(name)
+                guard !counted.isEmpty else { continue }
+                let total = counted.reduce(0, +)
+                steps[id].attributes.append(PlanAttribute(name: name, values: [total.formatted(.number.grouping(.never))]))
+            }
+            if let mode = source.counters.lazy.compactMap({ $0["ActualExecutionMode"] }).first {
+                steps[id].attributes.append(PlanAttribute(name: "ActualExecutionMode", values: [mode]))
+            }
+        }
+        // In batch mode an operator counts only its own time (observed on SQL
+        // Server 2022), and in row mode that of the operators below as well.
+        for id in steps.indices.reversed() where steps[id].value("ActualExecutionMode") == "Batch" {
+            let below = children[id].reduce(0) { $0 + (steps[$1].measured?.time ?? 0) }
+            steps[id].measured?.time? += below
+        }
+    }
+
+    func addMeasured(to graph: inout PlanGraph) {
+        graph.kind = .actual
+        let values = PlanStepValues(graph.attributes)
+        // Threads that work side by side also wait for each other, and the
+        // server counts that as time of the operator that waits.
+        let isParallel = operators.contains { ($0?.counters.count ?? 0) > 1 }
+        graph.weights = isParallel ? .noNumbers : PlanGraph.weigh(timesOf: steps)
+        graph.executionTime = values.number("ElapsedTime") ?? 0
+        // A plan that was kept says how long it took to make at the time.
+        if values["RetrievedFromCache"] == nil { graph.planningTime = values.number("CompileTime") }
+    }
 
     // MARK: Cost
 

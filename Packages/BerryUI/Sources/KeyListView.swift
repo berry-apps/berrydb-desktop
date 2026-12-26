@@ -229,8 +229,7 @@ private struct KeyRowView: View {
                     Image(systemName: "trash")
                 }
                 .buttonStyle(.borderless)
-                .help(L("Delete"))
-                .accessibilityLabel(L("Delete"))
+                .iconName(L("Delete"), spoken: L("Delete \(key.rowText)"))
                 .disabled(model.isDeleting)
             }
         }

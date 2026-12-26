@@ -129,6 +129,41 @@ struct BackupRoundTripServerTests {
         }
     }
 
+    /// Reading for a backup sets things up on the server, which its
+    /// read-only mode must not refuse.
+    @Test(arguments: [(DriverID.postgres, TestServer.postgresFamily, "public"), (.mysql, TestServer.mysqlFamily, nil)].flatMap { driver, servers, schema in
+        servers.map { StructureTarget(driver: driver, server: $0, schema: schema) }
+    })
+    func aConnectionInReadOnlyModeIsBackedUp(_ target: StructureTarget) async throws {
+        let isPostgres = target.driver == .postgres
+        let setup = isPostgres ? PostgresBackupFixture.tables : MySQLBackupFixture.tables
+        let catalog = isPostgres ? PostgresBackupFixture.catalog : MySQLBackupFixture.catalog
+        try await BackupRoundTrip.run(
+            target.driver, target.server, setup: setup,
+            copy: { source, empty in
+                var config = source.config
+                config.isReadOnly = true
+                let manager = ConnectionManager()
+                let mode = try await manager.open(config)
+                await #expect(throws: DriverError.self) {
+                    _ = try await BackupRoundTrip.rows("CREATE TABLE refused (id int)", on: mode)
+                }
+                let text: String
+                do {
+                    text = try await BackupRoundTrip.backUpAndRestore(nil, from: mode, into: empty)
+                } catch {
+                    await manager.close(mode.id)
+                    throw error
+                }
+                await manager.close(mode.id)
+                return text
+            }
+        ) { trip in
+            try await trip.expectSameCatalog(catalog)
+            try await trip.expectSameRows(["SELECT COUNT(*) FROM customers", "SELECT COUNT(*) FROM a_orders"])
+        }
+    }
+
     /// The two forms of `café` are one word for Swift and two tables for the
     /// server.
     @Test(arguments: [(DriverID.postgres, TestServer.postgresFamily, "public"), (.mysql, TestServer.mysqlFamily, nil)].flatMap { driver, servers, schema in

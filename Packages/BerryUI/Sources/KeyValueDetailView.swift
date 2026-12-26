@@ -130,8 +130,11 @@ private struct KeyValueStringView: View {
         VStack(spacing: 0) {
             if model.string?.isText == false {
                 fixedText(HexDump.format(model.string?.data ?? Data()))
-            } else if model.isEditable, canWrite {
-                editor
+            } else if model.isEditable {
+                // One that may only be read is the same view: a text of
+                // megabytes stops the window in any other. It takes over
+                // whether it can be changed when it is made.
+                editor.id(canWrite)
             } else {
                 fixedText(model.string?.text ?? "")
             }
@@ -145,12 +148,14 @@ private struct KeyValueStringView: View {
         if model.form == .json {
             SQLEditorTextView(
                 text: Bindable(model.json).text, documentID: model.id, onCursorMove: { _ in },
-                onRunCurrent: { _ in }, onRunAll: {}, highlight: { JSONSyntaxHighlighter.highlight($0) }
+                onRunCurrent: { _ in }, onRunAll: {}, highlight: { JSONSyntaxHighlighter.highlight($0) },
+                isEditable: canWrite
             )
         } else {
             SQLEditorTextView(
                 text: $model.text, documentID: model.id, onCursorMove: { _ in },
-                onRunCurrent: { _ in }, onRunAll: {}, highlight: { JSONSyntaxHighlighter.plain($0) }
+                onRunCurrent: { _ in }, onRunAll: {}, highlight: { JSONSyntaxHighlighter.plain($0) },
+                isEditable: canWrite
             )
         }
     }
@@ -168,7 +173,7 @@ private struct KeyValueStringView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-            if canWrite, let change = model.savingChange { KeyValueCommandText(change: change) }
+            if let change = model.savingChange { KeyValueCommandText(change: change) }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: BerryTheme.Space.sm) {
                     formPicker
@@ -191,7 +196,7 @@ private struct KeyValueStringView: View {
 
     @ViewBuilder
     private var formPicker: some View {
-        if model.isJSON, model.isEditable, canWrite {
+        if model.isJSON, model.isEditable {
             Picker(L("Show as"), selection: Binding(
                 get: { model.form }, set: { form in Task { await model.select(form) } }
             )) {
@@ -199,7 +204,7 @@ private struct KeyValueStringView: View {
                 Text(L("Text")).tag(KeyValueDetailModel.Form.text)
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
-            if model.form == .json {
+            if model.form == .json, canWrite {
                 Button(L("One Line")) { Task { await model.makeOneLine() } }
                     .buttonStyle(.compact)
                     .help(L("Takes out the line breaks and the indentation. What stands in the editor is what is saved."))
@@ -210,7 +215,8 @@ private struct KeyValueStringView: View {
 
     @ViewBuilder
     private var saveButtons: some View {
-        if model.isEditable, canWrite, model.isDirty {
+        // Also when the connection became read-only after the typing.
+        if model.savingChange != nil {
             HStack(spacing: BerryTheme.Space.sm) {
                 Button(L("Revert")) { Task { await model.revert() } }
                     .buttonStyle(.compact)
@@ -295,7 +301,7 @@ private struct KeyValueMembersView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(item: $viewed) { viewed in
-            CellViewerSheet(value: viewed.bytes.viewed, columnName: viewed.title, editable: false, onSave: nil)
+            CellViewerSheet(value: viewed.bytes.viewed, columnName: viewed.title, onSave: nil)
         }
     }
 
@@ -356,10 +362,10 @@ private struct KeyValueMembersView: View {
                     .help(isText ? L("Edit") : L("The value is not text, so it cannot be edited here."))
                     .accessibilityLabel(L("Edit"))
                     .disabled(!isText || model.edit != nil)
+                    .startsWrite()
             }
             KeyValueWriteButton(role: .destructive) { await model.remove(row) } label: { Image(systemName: "trash") }
-                .help(L("Remove"))
-                .accessibilityLabel(L("Remove"))
+                .iconName(L("Remove"), spoken: L("Remove \(row.name?.rowText ?? row.place ?? "")"))
         }
         .buttonStyle(.borderless)
         .disabled(model.isBusy)

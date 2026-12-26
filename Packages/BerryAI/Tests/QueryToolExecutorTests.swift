@@ -1731,6 +1731,8 @@ struct QueryToolExecutorTests {
         /// false hides the tab entirely (readActiveTab returns nil) — the
         /// "no open tab" shape run_sql's ad-hoc path handles.
         var hasActiveTab = true
+        /// What the model gets instead of `text`.
+        var textForModel: String?
 
         init(tabID: String, tabTitle: String, text: String = "") {
             self.tabID = tabID
@@ -1741,14 +1743,15 @@ struct QueryToolExecutorTests {
         func snapshot() -> ActiveTabSnapshot? {
             guard hasActiveTab else { return nil }
             return ActiveTabSnapshot(
-                tabID: tabID, tabTitle: tabTitle, text: text,
+                tabID: tabID, tabTitle: tabTitle, text: textForModel ?? text,
                 cursorLocation: 0, selectedRange: NSRange(location: 0, length: 0)
             )
         }
     }
 
     private func makeArtifactExecutor(
-        session: Session, gate: ScriptedGate, store: BerryStore, profileID: UUID, host: FakeTabHost
+        session: Session, gate: ScriptedGate, store: BerryStore, profileID: UUID, host: FakeTabHost,
+        withoutValues: @escaping (String) -> String? = { _ in nil }
     ) -> QueryToolExecutor {
         QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: gate,
@@ -1761,6 +1764,7 @@ struct QueryToolExecutorTests {
             store: store, profileID: profileID,
             resolveArtifactID: { tabID in tabID == host.tabID ? host.artifactID : nil },
             linkArtifact: { tabID, artifactID in if tabID == host.tabID { host.artifactID = artifactID } },
+            withoutValues: withoutValues,
             readOnlyRoute: sqliteReadOnlyRoute()
         )
     }
@@ -1788,6 +1792,19 @@ struct QueryToolExecutorTests {
         #expect(host.artifactID == artifactID) // linked back to the tab
         let version = try #require(try store.latestArtifactVersion(artifactID: artifactID))
         #expect(version.payload == "SELECT 1")
+    }
+
+    /// The model can get less than the tab has. The user opens the version.
+    @Test(arguments: ["create_debug_tab", "propose_sql"])
+    func anArtifactKeepsWhatWasWrittenNotWhatTheModelReads(tool: String) async throws {
+        let store = try BerryStore(path: ":memory:"), host = FakeTabHost(tabID: "editor:tab-1", tabTitle: "One")
+        host.textForModel = "SELECT 'VALUE_1'"
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(false), store: store, profileID: UUID(), host: host
+        )
+        _ = await executor.execute(AIToolCall(id: "c", name: tool, args: ["sql": "SELECT 1"]))
+        let artifactID = try #require(host.artifactID)
+        #expect(try store.artifactVersions(artifactID: artifactID).map(\.payload) == ["SELECT 1"])
     }
 
     @Test func runningSQLOnALinkedTabAppendsAVersionInsteadOfANewArtifact() async throws {
@@ -1910,6 +1927,24 @@ struct QueryToolExecutorTests {
         let obj = decode(outcome)
         #expect(obj["version_number"] as? Int == 1)
         #expect(obj["payload"] as? String == "SELECT 1")
+    }
+
+    /// Where the model gets a tab without its values, a version of it has none
+    /// either, nor does the result, which repeats the statements.
+    @Test(arguments: ["get_artifact", "get_artifact_overview", "read_artifact_chunk"])
+    func aSavedVersionIsReadWithoutItsValues(tool: String) async throws {
+        let store = try BerryStore(path: ":memory:"), artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "One")
+        try store.saveArtifact(artifact)
+        try store.appendArtifactVersion(
+            artifactID: artifact.id, payload: "SELECT 'zqann'", resultSnapshotJSON: #"{"statements":[{"sql":"SELECT 'zqann'"}]}"#
+        )
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(false), store: store, profileID: artifact.profileID,
+            host: FakeTabHost(tabID: "editor:unused", tabTitle: "One"), withoutValues: { $0.replacingOccurrences(of: "zqann", with: "VALUE_1") }
+        )
+        let outcome = await executor.execute(AIToolCall(id: "c", name: tool, args: ["artifact_id": artifact.id.uuidString, "chunk_index": "0"]))
+        #expect(!"\(outcome)".contains("zqann"))
+        #expect(tool != "get_artifact" || decode(outcome)["payload"] as? String == "SELECT 'VALUE_1'")
     }
 
     @Test func getArtifactOverviewReportsSingleChunkForAFlatResult() async throws {

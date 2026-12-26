@@ -96,6 +96,46 @@ struct PartialGridApplyTests {
         }
     }
 
+    /// What was saved cannot be undone. The steps after it still can, each on
+    /// the row it was made on, which has moved up.
+    @Test func onlyWhatWasNotSavedCanBeUndone() async throws {
+        try await withTable { session in
+            let state = await openTable(on: session)
+            state.stageEdit(row: 0, column: 1, text: "draft")
+            state.stageEdit(row: 2, column: 1, text: "draft")
+            state.stageEdit(row: 0, column: 1, text: "new")
+            state.stageDeleteRows([1])
+            state.pasteRows("e\tadded")
+            state.stageEdit(row: 2, column: 1, text: "bad")
+            state.stageDeleteRows([3])
+            state.staging.undo()
+
+            await state.save(on: session)
+
+            #expect(state.buffer.rows == texts([["a", "new"], ["c", "old"], ["d", "old"]]))
+            #expect(state.pendingDisplay == [1: [1: .text("bad")]])
+            #expect(state.staging.undoName == L("Edit Cell"))
+            #expect(state.staging.redoName == L("Delete Row"))
+            state.staging.redo()
+            #expect(state.deletedRowIndexes == [2])
+            state.staging.undo()
+            state.staging.undo()
+            #expect(state.pendingDisplay == [1: [1: .text("draft")]])
+            #expect(state.insertedRows == newRows([["e", "added"]]))
+            #expect(state.staging.undoName == L("Paste Row"))
+            state.staging.undo()
+            #expect(state.insertedRows.isEmpty)
+            state.staging.undo()
+            #expect(state.pendingCount == 0)
+            #expect(state.staging.undoName == nil)
+            for _ in 0..<3 { state.staging.redo() }
+            await state.save(on: session)
+            let rows = try await stored(in: session)
+            #expect(rows == texts([["a", "new"], ["c", "old"], ["d", "old"]]))
+            #expect(state.applyError?.contains("CHECK") == true)
+        }
+    }
+
     /// A blank new row sends no statement, so it is neither saved nor counted.
     @Test func newRowsThatWereSavedLeaveTheStagedOnes() async throws {
         try await withTable { session in

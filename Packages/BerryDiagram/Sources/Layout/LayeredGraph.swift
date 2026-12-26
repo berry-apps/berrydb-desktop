@@ -25,6 +25,8 @@ struct LayeredGraph: Sendable, Equatable {
         /// the right of the child.
         let leavesRight: Bool
         let parentEnd: DiagramCardinality.ParentEnd
+        /// A likely relationship never runs as one line with a key.
+        let isLikely: Bool
 
         init(_ edge: LayoutGraph.Edge, leavesRight: Bool) {
             parent = edge.parent
@@ -32,6 +34,7 @@ struct LayeredGraph: Sendable, Equatable {
             parentMain = edge.parentMain
             self.leavesRight = leavesRight
             parentEnd = edge.parentEnd
+            isLikely = edge.isLikely
         }
     }
 

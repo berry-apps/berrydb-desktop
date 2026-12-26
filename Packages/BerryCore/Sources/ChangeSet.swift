@@ -125,14 +125,13 @@ public struct ChangeSet: Sendable {
         changes.append(.delete(pk: pk))
     }
 
-    public mutating func clear() {
-        changes.removeAll()
+    /// Takes back every change of the rows with these keys.
+    public mutating func unstage(_ keys: Set<RowKey>) {
+        changes.removeAll { $0.key.map(keys.contains) ?? false }
     }
 
-    /// Drops the first `count` changes in staging order, the order `apply`
-    /// runs them in: those a save that stopped part-way has saved.
-    public mutating func removeFirst(_ count: Int) {
-        changes.removeFirst(min(count, changes.count))
+    public mutating func clear() {
+        changes.removeAll()
     }
 
     // MARK: - SQL generation (SQL preview + apply)
@@ -279,6 +278,14 @@ public struct ChangeSet: Sendable {
 }
 
 extension ChangeSet.Change {
+    /// The key of the stored row this changes; nil for a new row.
+    public var key: ChangeSet.RowKey? {
+        switch self {
+        case .update(let key, _), .delete(let key): key
+        case .insert: nil
+        }
+    }
+
     /// Whether this holds the edits of the row with the key `pk`.
     func updates(_ pk: ChangeSet.RowKey) -> Bool {
         if case .update(pk, _) = self { true } else { false }

@@ -23,6 +23,9 @@ struct SQLEditorTextView: NSViewRepresentable {
     var driver: DriverID?
     /// Reports after each Format why the text was left alone, or nil.
     var onFormat: ((SQLFormatter.Refusal?) -> Void)?
+    /// Opens a diagram of the tables in the statement at the caret. Nil
+    /// without a connection that has diagrams.
+    var onShowTables: (() -> Void)?
  /// One-shot ⌘/ trigger — toggles line comments on the selection.
     var commentToggleRequestID: Int = 0
     /// Opens the Go to Line box when this value changes.
@@ -41,11 +44,18 @@ struct SQLEditorTextView: NSViewRepresentable {
     /// query snippet's placeholder instead of just placing the caret.
     var pendingSelection: NSRange?
     var onDidFocus: (() -> Void)?
+    /// One-shot: an edit made for the user, which one Undo takes back.
+    var pendingEdit: Binding<PendingEdit?>?
     var highlight: @MainActor (NSTextStorage) -> Void = { SQLSyntaxHighlighter.highlight($0) }
     var showsLineNumbers = true
     var settings = EditorSettings.shared
     /// Shows a text to look at only.
     var isSample = false
+    /// False for a text that can be selected and copied but not changed.
+    var isEditable = true
+    /// What Format makes of the text where it is not SQL; nil when it cannot
+    /// read it.
+    var layOut: ((String) -> String?)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -64,7 +74,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         coordinator.wirePopup(into: textView)
 
         textView.string = text
-        textView.isEditable = !isSample
+        textView.isEditable = isEditable && !isSample
         textView.isSelectable = !isSample
         let editor = NumberedEditorView(textView: textView, settings: settings)
         editor.gutter.isHidden = !showsLineNumbers
@@ -134,6 +144,23 @@ struct SQLEditorTextView: NSViewRepresentable {
             DispatchQueue.main.async { [weak editor] in editor?.goToError() }
         }
         grabFocusIfNeeded(textView)
+        makePendingEdit(textView, coordinator)
+    }
+
+    /// Deferred, since it changes the text SwiftUI is showing right now.
+    private func makePendingEdit(_ textView: RunnableTextView, _ coordinator: Coordinator) {
+        guard let pendingEdit, pendingEdit.wrappedValue != nil else { return }
+        DispatchQueue.main.async { [weak textView, weak coordinator] in
+            // Another tab may be shown by now, and an update in between has
+            // asked for the same edit.
+            guard let textView, coordinator?.documentID == documentID, let edit = pendingEdit.wrappedValue else { return }
+            pendingEdit.wrappedValue = nil
+            textView.endComposition()
+            let text = textView.string as NSString
+            guard edit.range.upperBound <= text.length, text.substring(with: edit.range) == edit.old else { return }
+            textView.replace(edit.range, with: edit.new, caret: edit.range.location + (edit.new as NSString).length)
+            textView.scrollRangeToVisible(textView.selectedRange())
+        }
     }
 
     static func dismantleNSView(_ editor: NumberedEditorView, coordinator: Coordinator) {
@@ -164,6 +191,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             window.makeFirstResponder(textView)
             if let selection, selection.location + selection.length <= (textView.string as NSString).length {
                 textView.setSelectedRange(selection)
+                textView.scrollRangeToVisible(selection)
             }
             onDidFocus?()
         }
@@ -214,6 +242,23 @@ struct SQLEditorTextView: NSViewRepresentable {
 
         func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
 
+        func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+            guard let show = parent.onShowTables else { return menu }
+            // The click that opened the menu is where the statement is, unless
+            // it was made on what a person had selected.
+            let selected = view.selectedRange()
+            let isChosen = selected == (view as? RunnableTextView)?.chosenSelection
+            let source = isChosen ? selected : NSRange(location: charIndex, length: 0)
+            let pasting = [#selector(NSText.paste(_:)), #selector(NSTextView.pasteAsPlainText(_:))]
+            let place = (menu.items.lastIndex { $0.action.map(pasting.contains) == true } ?? menu.items.count - 1) + 1
+            menu.insertItem(.separator(), at: place)
+            menu.insertItem(ActionMenuItem(L("Show Tables as Diagram"), key: "", isEnabled: true) { [weak view] in
+                view?.setSelectedRange(source)
+                show()
+            }, at: place + 1)
+            return menu
+        }
+
         /// Shows the document of `view`, whose earlier requests are done.
         func takeOver(_ view: SQLEditorTextView) {
             documentID = view.documentID
@@ -250,18 +295,23 @@ struct SQLEditorTextView: NSViewRepresentable {
         func performFormat() {
             guard let textView else { return }
             let selection = textView.selectedRange()
-            let hasSelection = selection.length > 0
-            let outcome = SQLFormatter.format(
-                textView.string, driver: parent.driver, selection: hasSelection ? selection : nil
-            )
+            let hasSelection = parent.layOut == nil && selection.length > 0
             let formatted: String
-            switch outcome {
-            case .formatted(let text):
+            if let layOut = parent.layOut {
+                guard let text = layOut(textView.string), text != textView.string else { return }
                 formatted = text
-                parent.onFormat?(nil)
-            case .unchanged(let refusal):
-                parent.onFormat?(refusal)
-                return
+            } else {
+                let outcome = SQLFormatter.format(
+                    textView.string, driver: parent.driver, selection: hasSelection ? selection : nil
+                )
+                switch outcome {
+                case .formatted(let text):
+                    formatted = text
+                    parent.onFormat?(nil)
+                case .unchanged(let refusal):
+                    parent.onFormat?(refusal)
+                    return
+                }
             }
             let target = hasSelection ? selection : NSRange(location: 0, length: (textView.string as NSString).length)
             let newSelection = hasSelection
@@ -573,7 +623,22 @@ final class RunnableTextView: NSTextView {
         super.viewWillMove(toWindow: newWindow)
     }
 
+    /// What a person had selected before a right click. AppKit selects the
+    /// word under the click before it asks the delegate for the menu, and it
+    /// stays selected when the menu closes.
+    private(set) var chosenSelection: NSRange?
+    private var wordOfMenu: NSRange?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let before = selectedRange()
+        chosenSelection = before.length > 0 && before != wordOfMenu ? before : nil
+        let menu = super.menu(for: event)
+        if selectedRange() != before { wordOfMenu = selectedRange() }
+        return menu
+    }
+
     override func mouseDown(with event: NSEvent) {
+        wordOfMenu = nil
         // Clicking back into the text dismisses the suggestions.
         completionPopup?.hide()
         super.mouseDown(with: event)

@@ -17,14 +17,15 @@ struct KeyValueAccess {
     var selectDatabase: @MainActor (Int) async -> String?
 }
 
-/// Every control that writes to a key-value store is one of these.
+/// Every control that writes to a key-value store is one of these. It is
+/// inactive on a read-only connection.
 struct KeyValueWriteButton<Label: View>: View {
     var role: ButtonRole?
     let action: @MainActor () async -> Void
     @ViewBuilder let label: Label
 
     var body: some View {
-        Button(role: role) { Task { await action() } } label: { label }
+        Button(role: role) { Task { await action() } } label: { label }.startsWrite()
     }
 }
 

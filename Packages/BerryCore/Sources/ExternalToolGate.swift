@@ -154,6 +154,8 @@ public enum ExternalToolError: Error, Equatable, LocalizedError {
     /// The arguments built for a tool that opens its file itself do not
     /// name the file the approval showed.
     case fileDiffers(approved: String)
+    /// The connection asks for more since the run was approved.
+    case strictnessRaised
 
     public var errorDescription: String? {
         switch self {
@@ -161,6 +163,8 @@ public enum ExternalToolError: Error, Equatable, LocalizedError {
             "The tool was not started: it would run with \(built.joined(separator: " ")), and the run was approved with \(approved.joined(separator: " "))."
         case .fileDiffers(let approved):
             "The tool was not started: it would not read \(approved), the file the run was approved for."
+        case .strictnessRaised:
+            "The tool was not started: the settings of the connection became stricter after the run was approved. Start it again to be asked under them."
         }
     }
 }
@@ -210,21 +214,25 @@ public enum ExternalToolGate {
             policy: QueryService.policy(for: session), presenter: presenter
         ) else { throw DriverError.cancelled }
         return ApprovedToolRun(
-            plan: plan, run: run, sessionID: session.id, authorization: authorization,
+            plan: plan, run: run, session: session, authorization: authorization,
             launcher: launcher, inheritedEnvironment: inheritedEnvironment
         )
     }
 
-    /// Starts `command` for `run` on the session `sessionID`. Refused with
+    /// Starts `command` for `run` on `session`. Refused with
     /// `DriverError.cancelled` unless `authorization` is the gate's approval
     /// of exactly this run on that session and has not finished: an
     /// approval of statements or of a script starts no tool. Refused as well
-    /// when the command's flags are not the approved ones.
+    /// when the command's flags are not the approved ones, and when the
+    /// connection became stricter while the question was on the screen.
     static func start(
-        _ command: ExternalToolCommand, for run: ExternalToolRun, sessionID: UUID,
+        _ command: ExternalToolCommand, for run: ExternalToolRun, on session: Session,
         authorization: WriteAuthorization, launcher: any ExternalToolLauncher
     ) async throws -> ExternalToolOutput {
-        guard authorization.permits(run, sessionID: sessionID) else { throw DriverError.cancelled }
+        guard authorization.permits(run, sessionID: session.id) else { throw DriverError.cancelled }
+        let policy = QueryService.policy(for: session)
+        guard !policy.protection.isReadOnly else { throw DriverError.refusedReadOnly(.file) }
+        guard policy.isMet(by: authorization.policy) else { throw ExternalToolError.strictnessRaised }
         let built = SQLCLIImporter.notableFlags(in: command.arguments)
         guard built == run.flags else { throw ExternalToolError.flagsDiffer(approved: run.flags, built: built) }
         return try await launcher.run(command)
@@ -237,7 +245,7 @@ public enum ExternalToolGate {
 public struct ApprovedToolRun: Sendable {
     public let plan: ExternalToolPlan
     public let run: ExternalToolRun
-    let sessionID: UUID
+    let session: Session
     let authorization: WriteAuthorization
     let launcher: any ExternalToolLauncher
     let inheritedEnvironment: [String: String]
@@ -276,7 +284,7 @@ public struct ApprovedToolRun: Sendable {
             capturesStandardOutput: plan.executable == .psql && !plan.scriptOptions.psqlStopsOnError
         )
         return try await ExternalToolGate.start(
-            command, for: run, sessionID: sessionID, authorization: authorization, launcher: launcher
+            command, for: run, on: session, authorization: authorization, launcher: launcher
         )
     }
 
@@ -289,11 +297,13 @@ public struct ApprovedToolRun: Sendable {
 extension ProtectionGate {
     /// What a client tool run asks for. On production the database name is
     /// typed for every run, whatever the estimate holds: an estimate that is
-    /// empty, partial or missing lowers nothing. Elsewhere the run asks what
+    /// empty, partial or missing lowers nothing. Where a chosen level asks
+    /// before scripts, every run takes a click. Elsewhere the run asks what
     /// its statements would ask one by one in an in-process import, once,
     /// as far as the estimate read them: the soft deletion confirms are not
-    /// asked, as for a script, so an UPDATE or DELETE without WHERE asks and
-    /// an account drop asks for a typed name.
+    /// asked, as for a script, so an UPDATE or DELETE without WHERE asks.
+    /// An account drop or the end of a session in the estimate is asked for
+    /// at every level as it would be by itself.
     static func level(for run: ExternalToolRun, policy: ProtectionPolicy, target: WriteTarget) -> DangerLevel {
         if policy.isProduction {
             return .typedConfirm(
@@ -301,9 +311,15 @@ extension ProtectionGate {
                 reason: .externalToolOnProduction(tool: run.executable.binaryName, destructive: run.destructive)
             )
         }
-        guard case .script(let script)? = run.estimate else { return .safe }
-        let operations = script.effects.map { ClassifiedOperation(effect: $0.effect, display: "") }
-        let asking = asks(in: operations, policy: policy).filter { !$0.reason.isSoftDataDeletion }
-        return combine(asking, target: target)?.level(target: target) ?? .safe
+        var operations: [ClassifiedOperation] = []
+        if case .script(let script)? = run.estimate {
+            operations = script.effects.map { ClassifiedOperation(effect: $0.effect, display: "") }
+        }
+        let asking = asks(in: operations, policy: policy).filter {
+            policy.asksBeforeScripts ? $0.isAskedByItself : !$0.reason.isSoftDataDeletion
+        }
+        if let level = combine(asking, target: target)?.level(target: target) { return level }
+        return policy.asksBeforeScripts
+            ? .confirm(.externalTool(tool: run.executable.binaryName, destructive: run.destructive)) : .safe
     }
 }

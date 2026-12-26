@@ -60,7 +60,7 @@ struct UserManagementView: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: "person.2")
+            Image(systemName: "person.2").accessibilityHidden(true)
             Text(L("Users")).font(.headline)
             Spacer()
             Button {
@@ -68,6 +68,7 @@ struct UserManagementView: View {
             } label: {
                 Label(L("New User…"), systemImage: "plus")
             }
+            .startsWrite()
             ReloadButton {
                 dropError = nil
                 onReload()
@@ -138,6 +139,7 @@ struct UserManagementView: View {
             .foregroundStyle(.red)
             .frame(width: 56)
             .disabled(droppingUser != nil)
+            .startsWrite()
         }
         .font(.callout)
         .padding(.vertical, 3)

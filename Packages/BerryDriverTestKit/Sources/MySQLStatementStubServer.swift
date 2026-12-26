@@ -420,6 +420,9 @@ private final class StubSession: ChannelInboundHandler {
         // Not searched for the driver's own texts, which are short: that takes
         // a second for a statement of 32 MB in a debug build.
         guard sql.utf8.count < Self.longestSearched else { return execute(sql, asText: true) }
+        // A side connection's comment changes nothing about what is asked.
+        let purpose = sql.hasPrefix("/* BerryDB") ? sql.range(of: "*/ ")?.upperBound : nil
+        let sql = String(sql[(purpose ?? sql.startIndex)...])
         if sql.contains("CONNECTION_ID()") {
             send(Self.row(String(id)))
         } else if sql.contains("PROCESSLIST") {

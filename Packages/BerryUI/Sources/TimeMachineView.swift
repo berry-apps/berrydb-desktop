@@ -302,7 +302,7 @@ struct TimeMachineView: View {
                             GridRow {
                                 Text(SchemaChangeText.name(of: attribute.name)).foregroundStyle(.secondary)
                                 Text(SchemaChangeText.value(attribute.before)).strikethrough().monospaced().textSelection(.enabled)
-                                Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                                Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityLabel(L("changed to"))
                                 Text(SchemaChangeText.value(attribute.after)).monospaced().textSelection(.enabled)
                             }
                         }

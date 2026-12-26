@@ -19,7 +19,7 @@ struct WriteNotApprovedError: LocalizedError, Equatable {
 /// `createUser` or `dropUser` on its own.
 enum DataSourceWriteGate {
     static func policy(for session: DataSourceSession) -> ProtectionPolicy {
-        ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: QueryService.confirmsDataDeletion)
+        ProtectionPolicy(session.protection, softDeletionConfirms: QueryService.confirmsDataDeletion)
     }
 
     /// These sessions keep no database name, so a typed confirmation that
@@ -43,6 +43,14 @@ enum DataSourceWriteGate {
         )
     }
 
+    /// The same on `session`, where read-only mode also takes in what is not
+    /// known to only read.
+    static func operations(for query: DataSourceQuery, on session: DataSourceSession) -> [ClassifiedOperation] {
+        let writes = operations(for: query)
+        guard writes.isEmpty, session.protection.isReadOnly, DataSourceDangerGuard.hasUnprovenStage(query) else { return writes }
+        return [ClassifiedOperation(effect: .unknown, display: "")]
+    }
+
     static func createCollectionOperations(
         _ ref: CollectionRef, options: BerryDocument, kind: DataSourceKind
     ) -> [ClassifiedOperation] {
@@ -53,22 +61,27 @@ enum DataSourceWriteGate {
 
     /// The password is not part of the operation: the gate, its dialog and
     /// the approval itself see only the masked command.
-    static func createUserOperations(username: String, roles: [String]) -> [ClassifiedOperation] {
+    static func createUserOperations(
+        username: String, roles: [String], on session: DataSourceSession
+    ) -> [ClassifiedOperation] {
         DataSourceDangerGuard.classifyCreateUser(
-            display: DataSourceUserCommandPreview.render(username: username, roles: roles)
+            display: DataSourceUserCommandPreview.render(
+                username: username, roles: roles, scope: session.connection.accountScope
+            )
         )
     }
 
-    static func dropUserOperations(username: String) -> [ClassifiedOperation] {
+    static func dropUserOperations(username: String, on session: DataSourceSession) -> [ClassifiedOperation] {
         DataSourceDangerGuard.classifyDropUser(
-            username: username, display: DataSourceUserCommandPreview.renderDrop(username: username)
+            username: username,
+            display: DataSourceUserCommandPreview.renderDrop(username: username, scope: session.connection.accountScope)
         )
     }
 
     /// What one request for `changes` asks for, for a surface that shows
     /// the request before the gate is asked, such as the assistant's
-    /// approval card. The soft deletion switch is not applied, so the card
-    /// still names the risk.
+    /// approval card. Neither the soft deletion switch nor a connection that
+    /// never asks is applied, so the card still names the risk.
     static func level(for changes: [DataSourceChangeSet], on session: DataSourceSession) -> DangerLevel {
         level(for: changes.flatMap { operations(for: $0, kind: session.kind) }, on: session)
     }
@@ -78,7 +91,7 @@ enum DataSourceWriteGate {
     static func level(for operations: [ClassifiedOperation], on session: DataSourceSession) -> DangerLevel {
         ProtectionGate.level(
             for: operations.map { [$0] },
-            policy: ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: true),
+            policy: .namingRisks(of: session.protection),
             target: target(for: session)
         )
     }
@@ -142,7 +155,7 @@ enum DataSourceWriteGate {
     static func stream(
         _ query: DataSourceQuery, on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> AsyncThrowingStream<DataSourceEvent, Error>? {
-        let operations = operations(for: query)
+        let operations = operations(for: query, on: session)
         guard !operations.isEmpty else { return session.connection.query(query) }
         guard let authorization = await authorize(operations, on: session, presenter: presenter) else { return nil }
         defer { authorization.finish() }
@@ -163,14 +176,14 @@ enum DataSourceWriteGate {
         username: String, password: String, roles: [String],
         on session: DataSourceSession, authorization: WriteAuthorization
     ) async throws {
-        try spend(authorization, on: createUserOperations(username: username, roles: roles), session: session)
+        try spend(authorization, on: createUserOperations(username: username, roles: roles, on: session), session: session)
         try await session.connection.createUser(username: username, password: password, roles: roles)
     }
 
     static func dropUser(
         username: String, on session: DataSourceSession, authorization: WriteAuthorization
     ) async throws {
-        try spend(authorization, on: dropUserOperations(username: username), session: session)
+        try spend(authorization, on: dropUserOperations(username: username, on: session), session: session)
         try await session.connection.dropUser(username: username)
     }
 
@@ -206,7 +219,8 @@ enum DataSourceWriteGate {
                 succeeded += 1
             } catch {
                 return DataSourceBatchOutcome(
-                    succeeded: succeeded, affected: affected, outcome: .failed(error.localizedDescription)
+                    succeeded: succeeded, affected: affected, outcome: .failed(error.localizedDescription),
+                    isConnectionLost: DataSourceError.isConnectionLost(error)
                 )
             }
         }
@@ -235,7 +249,7 @@ enum DataSourceWriteGate {
         username: String, password: String, roles: [String],
         on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> String? {
-        let operations = createUserOperations(username: username, roles: roles)
+        let operations = createUserOperations(username: username, roles: roles, on: session)
         guard let authorization = await authorize(operations, on: session, presenter: presenter) else {
             return WriteNotApprovedError().localizedDescription
         }
@@ -254,7 +268,7 @@ enum DataSourceWriteGate {
         username: String, on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> String? {
         guard let authorization = await authorize(
-            dropUserOperations(username: username), on: session, presenter: presenter
+            dropUserOperations(username: username, on: session), on: session, presenter: presenter
         ) else {
             return WriteNotApprovedError().localizedDescription
         }
@@ -283,7 +297,7 @@ enum DataSourceWriteGate {
 /// `DataSourceWriteGate`.
 enum KeyValueWriteGate {
     static func policy(for session: KeyValueSession) -> ProtectionPolicy {
-        ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: QueryService.confirmsDataDeletion)
+        ProtectionPolicy(session.protection, softDeletionConfirms: QueryService.confirmsDataDeletion)
     }
 
     /// A typed confirmation that names no single key asks for the

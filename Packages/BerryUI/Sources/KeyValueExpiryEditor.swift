@@ -14,6 +14,7 @@ struct KeyValueExpiryButton: View {
                 Button { isEditing = true } label: { label }
                     .buttonStyle(.compact)
                     .help(L("Change when the key expires"))
+                    .startsWrite()
                     .popover(isPresented: $isEditing, arrowEdge: .bottom) {
                         KeyValueExpiryEditor(model: model) { isEditing = false }
                     }
