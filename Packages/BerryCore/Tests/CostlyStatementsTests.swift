@@ -191,7 +191,9 @@ struct CostlyStatementsTests {
         // PostgreSQL takes the values only out of statements it plans.
         (.postgres, "COMMENT ON TABLE n IS N'the orders'", "COMMENT ON TABLE n IS ?"),
         (.postgres, "ALTER ROLE app PASSWORD 'opensesame'", "ALTER ROLE app PASSWORD ?"),
-        (.postgres, "SELECT a FROM o WHERE b = $1 LIMIT $2", "SELECT a FROM o WHERE b = $1 LIMIT $2"),
+        (.postgres, "DECLARE c CURSOR FOR SELECT a1 FROM o WHERE card = 4111 AND b > 1_000.5", "DECLARE c CURSOR FOR SELECT a1 FROM o WHERE card = ? AND b > ?"),
+        (.postgres, "CALL pay($1, 42)", "CALL pay($1, ?)"),
+        (.postgres, "SELECT a::numeric(10,2) FROM o WHERE b = $1 LIMIT $2", "SELECT a::numeric(10,2) FROM o WHERE b = $1 LIMIT $2"),
         // MySQL puts a space on both sides of every token.
         (.mysql, "SELECT COUNT ( * ) , `a` . `b` FROM `s` . `a` WHERE `b` IN (...)", "SELECT COUNT(*), `a`.`b` FROM `s`.`a` WHERE `b` IN (...)"),
         (.mysql, "SELECT `a` FROM `t` WHERE `b` = ? ;", "SELECT `a` FROM `t` WHERE `b` = ?;"),

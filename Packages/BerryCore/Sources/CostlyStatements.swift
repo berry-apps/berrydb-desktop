@@ -238,12 +238,22 @@ enum ListedStatementText {
             index = end + 1
             start = tokens[end].range.upperBound
         }
-        let hasNumbers = driver == .sqlserver
+        var hasNumbers = driver == .sqlserver
+        if driver == .postgres {
+            let first = tokens.first(where: { $0.kind != .punctuation("(") })
+            let lead = first?.text(in: text).uppercased() ?? ""
+            hasNumbers = !ServerActivityMonitor.plannedLeads.contains(lead)
+        }
         var clean = ""
         while index < tokens.count {
             let token = tokens[index]
             let isText = !quotesAreNames && token.kind == .quotedIdentifier && text.unicodeScalars[token.range.lowerBound] == "\""
-            let end = isText ? index : endOfValue(at: index, in: tokens, of: text, hasNumbers: hasNumbers)
+            var end: Int?
+            if isText {
+                end = index
+            } else if driver != .postgres || !isJoined(index, in: tokens) || tokens[index - 1].kind != .punctuation("$") {
+                end = endOfValue(at: index, in: tokens, of: text, hasNumbers: hasNumbers)
+            }
             // MySQL puts a space on both sides of every token.
             if driver != .mysql || !isTight(token, after: clean, in: text) { clean += gap(start..<token.range.lowerBound, in: text) }
             clean += end == nil ? token.text(in: text) : "?"
@@ -300,12 +310,13 @@ enum ListedStatementText {
         return last
     }
 
-    /// `x1F` behind a zero, `e5`, and `e` before a sign. Not the `AND` of
-    /// `a=1AND b=2`, which SQL Server accepts.
+    /// `x1F` behind a zero, `e5`, `e` before a sign, and the `_000` that
+    /// PostgreSQL reads from 16 on. Not the `AND` of `a=1AND b=2`, which SQL
+    /// Server accepts.
     private static func continuesNumber(_ word: String, after before: String) -> Bool {
         let letters = word.lowercased().unicodeScalars
         if letters.first == "x" { return before == "0" }
-        guard letters.first == "e" else { return false }
+        guard letters.first == "e" || letters.first == "_" else { return false }
         guard let second = letters.dropFirst().first else { return true }
         return isDigit(second)
     }
