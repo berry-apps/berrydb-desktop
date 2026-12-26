@@ -2307,6 +2307,7 @@
 "Restore from File…" = "Khôi phục từ file…";
 "This backup is from an earlier version. Its TIMESTAMP values are in the time zone of the server it came from, which the file does not name. If this connection is in another one, they are shifted. To keep them, first set it here with SET SESSION time_zone." = "Backup này từ phiên bản cũ. Các giá trị TIMESTAMP theo múi giờ của máy chủ nguồn, và file không ghi múi giờ đó. Nếu kết nối này dùng múi giờ khác, các giá trị sẽ bị lệch. Để giữ đúng, trước tiên hãy đặt múi giờ đó tại đây bằng SET SESSION time_zone.";
 "“%@” is already there and is not a backup of BerryDB, so it stays. Choose another name." = "“%@” đã có sẵn và không phải backup của BerryDB, nên được giữ nguyên. Hãy chọn tên khác.";
+"BerryDB is not allowed to save in “%@”. Choose another folder, or change its permissions in the Finder." = "BerryDB không được phép lưu vào “%@”. Hãy chọn thư mục khác, hoặc đổi quyền của thư mục trong Finder.";
 "The earlier backup stays until the new one is complete, and is then moved to the Trash. On a disk without a Trash it is deleted." = "Backup cũ được giữ đến khi backup mới hoàn tất, sau đó chuyển vào Thùng rác. Trên ổ đĩa không có Thùng rác, backup cũ bị xoá.";
 "The backup is saved under another name" = "Backup đã được lưu dưới tên khác";
 "It is saved as “%@”. Something else was saved under the chosen name after this backup had started, and that was kept." = "Backup được lưu thành “%@”. Sau khi lượt backup này bắt đầu, một mục khác đã được lưu dưới tên đã chọn, và mục đó được giữ nguyên.";

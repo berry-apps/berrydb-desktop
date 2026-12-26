@@ -2307,6 +2307,7 @@
 "Restore from File…" = "Restore from File…";
 "This backup is from an earlier version. Its TIMESTAMP values are in the time zone of the server it came from, which the file does not name. If this connection is in another one, they are shifted. To keep them, first set it here with SET SESSION time_zone." = "This backup is from an earlier version. Its TIMESTAMP values are in the time zone of the server it came from, which the file does not name. If this connection is in another one, they are shifted. To keep them, first set it here with SET SESSION time_zone.";
 "“%@” is already there and is not a backup of BerryDB, so it stays. Choose another name." = "“%@” is already there and is not a backup of BerryDB, so it stays. Choose another name.";
+"BerryDB is not allowed to save in “%@”. Choose another folder, or change its permissions in the Finder." = "BerryDB is not allowed to save in “%@”. Choose another folder, or change its permissions in the Finder.";
 "The earlier backup stays until the new one is complete, and is then moved to the Trash. On a disk without a Trash it is deleted." = "The earlier backup stays until the new one is complete, and is then moved to the Trash. On a disk without a Trash it is deleted.";
 "The backup is saved under another name" = "The backup is saved under another name";
 "It is saved as “%@”. Something else was saved under the chosen name after this backup had started, and that was kept." = "It is saved as “%@”. Something else was saved under the chosen name after this backup had started, and that was kept.";

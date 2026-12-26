@@ -199,6 +199,20 @@ struct ReplaceBackupTests {
         }
     }
 
+    /// Its name is said, and not that of the hidden part.
+    @Test func aFolderThatMayNotBeWrittenToIsNamed() async throws {
+        try await inFolder { folder in
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+            let error = await #expect(throws: PartialFile.FolderNotWritable.self) {
+                try await PartialFile.write(to: folder.appendingPathComponent("shop.sql")) { @Sendable (_: URL) async throws -> Void in
+                    Issue.record("The backup was begun.")
+                }
+            }
+            #expect(error?.folder == folder.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        }
+    }
+
     /// A bundle is told by its manifest.
     @Test func aBundleThatAppearedLaterStays() async throws {
         try await inFolder { folder in

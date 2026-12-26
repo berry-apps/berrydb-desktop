@@ -157,6 +157,8 @@ struct DataSourceBackupSheet: View {
                 if finished == nil { onCreated() }
             } catch is PartialFile.AlreadyBeingWritten {
                 status = L("Another backup is being written under this name. Choose another name.")
+            } catch let error as PartialFile.FolderNotWritable {
+                status = L("BerryDB is not allowed to save in “\(error.folder)”. Choose another folder, or change its permissions in the Finder.")
             } catch {
                 status = error.localizedDescription
             }

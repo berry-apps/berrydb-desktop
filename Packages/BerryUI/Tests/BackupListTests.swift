@@ -68,6 +68,11 @@ struct BackupListTests {
             #expect(locations.all.map(\.isChosen) == [false, true])
             try locations.choose(folder)
             #expect(locations.all.map(\.isChosen) == [true, false])
+            // One that may not be read would look like one without backups.
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder.path)
+            #expect(locations.all.map(\.isChosen) == [false] && locations.unreachable.count == 1)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            #expect(locations.unreachable.isEmpty)
         }
         // A folder that is gone.
         #expect(locations.all.map(\.isChosen) == [false])

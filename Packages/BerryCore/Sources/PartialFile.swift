@@ -8,6 +8,11 @@ public enum PartialFile {
     /// replace the other's result.
     public struct AlreadyBeingWritten: Error {}
 
+    /// Its user may not write to the folder, or its disk is read-only.
+    public struct FolderNotWritable: Error {
+        public let folder: String
+    }
+
     /// The places being written to. In lower case, since a volume usually
     /// takes "Shop.sql" and "shop.sql" for one name.
     private static let places = OSAllocatedUnfairLock<Set<String>>(initialState: [])
@@ -39,6 +44,14 @@ public enum PartialFile {
         removePartsOfDeadRuns(in: folder)
         let partial = folder.appendingPathComponent(".\(UUID().uuidString).partial")
         defer { try? files.removeItem(at: partial) }
+        do {
+            // Before anything is read for it. An error later on would name
+            // the hidden part.
+            try Data().write(to: partial)
+            try files.removeItem(at: partial)
+        } catch let error as CocoaError where error.code == .fileWriteNoPermission || error.code == .fileWriteVolumeReadOnly {
+            throw FolderNotWritable(folder: folder.path)
+        }
         let result = try await body(partial)
         // A stream that is read in a cancelled task ends early without an
         // error, so the part can look complete.
