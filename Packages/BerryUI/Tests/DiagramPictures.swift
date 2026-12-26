@@ -95,6 +95,7 @@ struct DiagramPictures {
             let review = try #require(state.schemaReview, "\(edits.failure ?? "no review")")
             try await ViewSnapshot.write("diagram-planned-review", size: CGSize(width: 720, height: 520), ReviewChangesSheet(model: review))
             state.schemaReview = nil
+            try await partialFailure(of: edits, in: vm)
             let refused = DiagramSchemaEditing(perform: { _ in }, refusal: ReadOnlyText.reason, steps: DiagramUndo(state: state, edits: nil))
             try await ViewSnapshot.write(
                 "diagram-read-only", size: CGSize(width: 1100, height: 620), settle: .milliseconds(400),
@@ -103,6 +104,9 @@ struct DiagramPictures {
 
             await vm.plan(.removeTable(id("customers")), on: state)?.value
             try await write("diagram-planned-removal")
+            if let draft = edits.drafts.first(where: { edits.dropped.contains($0.id) }) {
+                try await ViewSnapshot.write("designer-planned-removal", size: CGSize(width: 900, height: 620), AlterTableTabView(viewModel: vm, draft: draft, onClose: {}))
+            }
             if let draft = edits.drafts.first(where: { $0.design.name == "orders" }) {
                 edits.conflicts = [SchemaConflict(
                     id: draft.id, name: "orders",
@@ -110,6 +114,31 @@ struct DiagramPictures {
                 )]
             }
             try await write("diagram-planned-conflict")
+        }
+    }
+
+    /// The review after its first statement stayed applied and the second was
+    /// refused, with the tables read again and without. The run is a closure:
+    /// SQLite, which the sample is, undoes everything.
+    private func partialFailure(of edits: SchemaEdits, in vm: WorkspaceViewModel) async throws {
+        let session = try #require(vm.session)
+        let statements = try edits.alteration.plannedStatements(dialect: session.dialect)
+        let failure = PartialApplyError(
+            applied: [statements[0].sql], failedStatement: statements[1].sql, notRun: [], total: 2,
+            failedAt: StatementFailure(index: 1, line: nil, error: DriverError.queryFailed(message: "Duplicate column name 'note'", code: 1060)),
+            failedMayBeApplied: false
+        )
+        let outcomes = [
+            ("diagram-planned-partial", PlanAfterRun()),
+            ("diagram-planned-partial-unread", PlanAfterRun(givenUp: ["orders"], isUnread: true)),
+        ]
+        for (name, after) in outcomes {
+            let review = ReviewChangesSheetModel(
+                statements: statements, changesSchema: true, session: session, fileName: "schema changes",
+                partialNote: { after.note(isPartial: true) }, keepsPart: { true }
+            ) { _ in writeFailureMessage(failure, namingTheRest: true) }
+            await review.commit()?.value
+            try await ViewSnapshot.write(name, size: CGSize(width: 720, height: 560), ReviewChangesSheet(model: review))
         }
     }
 

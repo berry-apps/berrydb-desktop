@@ -118,6 +118,66 @@ struct DesignerReviewServerTests {
         }
     }
 
+    /// A new column and a renamed table have the names of removed ones by the
+    /// time the last statement fails. Neither may be planned for removal, and
+    /// a further run must not cost a row.
+    @Test(arguments: TestServer.mysqlFamily)
+    func whatTookARemovedNameIsNotRemovedAfterAFailure(server: TestServer) async throws {
+        try await withWorkspace(server) { workspace, session in
+            for sql in [
+                "CREATE TABLE archive (id int PRIMARY KEY)", "CREATE TABLE recent (id int PRIMARY KEY, amount int)",
+                "INSERT INTO recent VALUES (7, 70)",
+            ] {
+                for try await _ in session.connection.execute(sql) {}
+            }
+            try await workspace.refreshObjects()
+            let edits = workspace.plannedSchema(in: nil)
+            for name in ["archive", "recent", "orders", "customers"] { _ = edits.take(try await design(name, in: workspace)) }
+            edits.change { edited, original in
+                let ids = edited.tables.map(\.id)
+                edited = edited.removing(table: ids[0], of: original)
+                edited = edited.renaming(table: ids[1], to: "archive", from: original)
+                for place in edited.tables.indices {
+                    if edited.tables[place].id == ids[2] {
+                        edited.tables[place].columns.removeAll { $0.name == "stray" }
+                        edited.tables[place].columns.append(ColumnDesign(name: "stray", type: "varchar(20)"))
+                    }
+                    if edited.tables[place].id == ids[3] {
+                        edited.tables[place].columns.append(ColumnDesign(name: "x", type: "berry_no_such_type"))
+                    }
+                }
+            }
+            for table in edits.tables {
+                if table.isRemoved { edits.acknowledge(table.id, true) }
+                table.draft.acknowledgedDrops = Set(table.review.droppedColumns)
+            }
+            let review = try #require(workspace.review(edits.alteration, isPlanned: true) { Issue.record("applied") })
+            #expect(review.statements.last?.sql.contains("berry_no_such_type") == true)
+            await review.commit()?.value
+
+            #expect(review.error?.contains("berry_no_such_type") == true)
+            #expect(review.isPartlyApplied && !edits.isUnread)
+            #expect(edits.tables.map(\.name) == ["customers"] && edits.dropped.isEmpty && edits.acknowledged.isEmpty)
+            #expect(edits.tables.flatMap(\.edits).map(\.name) == ["x"])
+            #expect(edits.drafts.allSatisfy { $0.acknowledgedDrops.isEmpty })
+
+            edits.change { edited, _ in
+                guard let place = edited.tables.firstIndex(where: { $0.name == "customers" }) else { return }
+                edited.tables[place].columns[edited.tables[place].columns.count - 1].type = "int"
+            }
+            let again = try #require(workspace.review(edits.alteration, isPlanned: true) {})
+            await again.commit()?.value
+            #expect(again.error == nil)
+            #expect(try await design("archive", in: workspace).columns.map(\.name) == ["id", "amount"])
+            #expect(try await design("orders", in: workspace).columns.last?.name == "stray")
+            var rows = 0
+            for try await event in session.connection.execute("SELECT id FROM archive WHERE amount = 70") {
+                if case .rows(let read) = event { rows += read.count }
+            }
+            #expect(rows == 1)
+        }
+    }
+
     /// The message goes with the sheet; the statement that brings the key back
     /// has to outlive it.
     @Test(arguments: TestServer.mysqlFamily)
