@@ -220,27 +220,83 @@ enum ListedStatementText {
     /// text as it was sent.
     static func withoutValues(_ text: String, driver: DriverID) -> String {
         let read = SQLLexer.lex(text, driver: driver)
-        var tokens = read.statements.flatMap(\.tokens)[...]
-        var start = text.startIndex
+        let tokens = read.statements.flatMap(\.tokens)
+        var index = 0, start = text.startIndex
         if driver == .sqlserver, let end = declarationEnd(tokens, in: text) {
+            index = end + 1
             start = tokens[end].range.upperBound
-            tokens = tokens[(end + 1)...]
         }
+        let hasNumbers = driver == .sqlserver
         var clean = ""
-        for token in tokens {
-            let isValue = switch token.kind {
-            case .string, .dollarBody: true
-            case .number: driver == .sqlserver
-            default: false
-            }
-            let gap = text.unicodeScalars[start..<token.range.lowerBound]
+        while index < tokens.count {
+            let token = tokens[index]
+            let end = endOfValue(at: index, in: tokens, of: text, hasNumbers: hasNumbers)
             // MySQL puts a space on both sides of every token.
-            if driver != .mysql || !isTight(token, after: clean, in: text) { clean += String(gap) }
-            clean += isValue ? "?" : token.text(in: text)
-            start = token.range.upperBound
+            if driver != .mysql || !isTight(token, after: clean, in: text) { clean += gap(start..<token.range.lowerBound, in: text) }
+            clean += end == nil ? token.text(in: text) : "?"
+            let last = end ?? index
+            start = tokens[last].range.upperBound
+            index = last + 1
         }
-        clean += String(text.unicodeScalars[start...])
+        clean += gap(start..<text.endIndex, in: text)
         return SQLSecretRedactor.redact(clean.trimmingCharacters(in: .whitespacesAndNewlines), driver: driver)
+    }
+
+    /// What stands between two tokens: space and comments. A comment can hold
+    /// values too, such as a statement that was commented out or the number of
+    /// a request, so one with a digit or a quote goes.
+    private static func gap(_ range: Range<String.Index>, in text: String) -> String {
+        let gap = String(text.unicodeScalars[range])
+        let mayHoldValue = gap.unicodeScalars.contains { isDigit($0) || $0 == "'" || $0 == "\"" }
+        return mayHoldValue ? " " : gap
+    }
+
+    /// The last token of the value that begins at `index`. Nil where none does.
+    private static func endOfValue(at index: Int, in tokens: [SQLToken], of text: String, hasNumbers: Bool) -> Int? {
+        switch tokens[index].kind {
+        case .string, .dollarBody: return index
+        case .number where hasNumbers: return endOfNumber(at: index, in: tokens, of: text)
+        case .punctuation(".") where hasNumbers:
+            // `.5`
+            guard isJoined(index + 1, in: tokens), tokens[index + 1].kind == .number else { return nil }
+            return endOfNumber(at: index + 1, in: tokens, of: text)
+        default: return nil
+        }
+    }
+
+    /// The lexer reads the digits of a number as one token, and `0x1F`, `1.5`
+    /// and `1.5e-3` as several that stand side by side.
+    private static func endOfNumber(at index: Int, in tokens: [SQLToken], of text: String) -> Int {
+        var last = index
+        while isJoined(last + 1, in: tokens) {
+            let next = tokens[last + 1], before = tokens[last].text(in: text)
+            let goesOn: Bool
+            switch next.kind {
+            case .number, .punctuation("."): goesOn = true
+            case .punctuation("-"), .punctuation("+"): goesOn = before == "e" || before == "E"
+            case .word: goesOn = continuesNumber(next.text(in: text), after: before)
+            default: goesOn = false
+            }
+            guard goesOn else { return last }
+            last += 1
+        }
+        return last
+    }
+
+    /// `x1F` behind a zero, `e5`, and `e` before a sign. Not the `AND` of
+    /// `a=1AND b=2`, which SQL Server accepts.
+    private static func continuesNumber(_ word: String, after before: String) -> Bool {
+        let letters = word.lowercased().unicodeScalars
+        if letters.first == "x" { return before == "0" }
+        guard letters.first == "e" else { return false }
+        guard let second = letters.dropFirst().first else { return true }
+        return isDigit(second)
+    }
+
+    private static func isDigit(_ scalar: Unicode.Scalar) -> Bool { ("0"..."9").contains(scalar) }
+
+    private static func isJoined(_ index: Int, in tokens: [SQLToken]) -> Bool {
+        index > 0 && index < tokens.count && tokens[index].range.lowerBound == tokens[index - 1].range.upperBound
     }
 
     /// Whether a digest of MySQL reads better, and as one name or call, when
@@ -259,7 +315,7 @@ enum ListedStatementText {
 
     /// SQL Server puts `(@1 int,@2 varchar(8000))` before a text with
     /// parameters. The position of its last parenthesis.
-    private static func declarationEnd(_ tokens: ArraySlice<SQLToken>, in text: String) -> Int? {
+    private static func declarationEnd(_ tokens: [SQLToken], in text: String) -> Int? {
         guard tokens.first?.kind == .punctuation("("), tokens.count > 1, tokens[1].text(in: text).hasPrefix("@") else { return nil }
         return tokens.indices.first { $0 > 0 && tokens[$0].kind == .punctuation(")") && tokens[$0].depth == 0 }
     }
