@@ -101,6 +101,10 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     case mermaidDiagram(MermaidTabState)
     /// The entity-relationship diagram of a table and those next to it.
     case diagram(DiagramTabState)
+    /// What a table, view, routine or trigger is, and its definition.
+    case object(ObjectTabState)
+    /// A chart of the rows a result held when it was opened.
+    case chart(ChartTabState)
     /// A Mongo collection / Qdrant point-collection tab.
     case collection(CollectionTabState)
     /// A Mongo shell query tab — sibling of `.editor` for the NoSQL side.
@@ -124,6 +128,8 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .elasticsearchQuery(let state): "elasticsearchQuery:\(state.id.uuidString)"
         case .mermaidDiagram(let state): "mermaidDiagram:\(state.id.uuidString)"
         case .diagram(let state): Self.diagramID(of: state.subject)
+        case .object(let state): Self.objectID(of: state.object)
+        case .chart(let state): "chart:\(state.id.uuidString)"
         }
     }
 
@@ -152,6 +158,10 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         "table:\(scope(object.catalog))\(object.id)"
     }
 
+    static func objectID(of object: SchemaObject) -> String {
+        "object:\(scope(object.catalog))\(object.id)"
+    }
+
     public var title: String {
         switch self {
         case .table(let state):
@@ -174,7 +184,15 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .elasticsearchQuery(let state): state.title
         case .mermaidDiagram(let state): state.title
         case .diagram(let state): L("\(state.name) – Diagram")
+        case .object(let state): L("\(Self.shownName(of: state.object)) – Details")
+        case .chart(let state): L("\(state.source.title) – Chart")
         }
+    }
+
+    /// With its schema, unless that is the one tables are in by default.
+    private static func shownName(of object: SchemaObject) -> String {
+        guard let schema = object.database, !["", "public", "dbo"].contains(schema) else { return object.name }
+        return "\(schema).\(object.name)"
     }
 
     public var systemImage: String {
@@ -189,6 +207,8 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .elasticsearchQuery: "magnifyingglass"
         case .mermaidDiagram: "point.3.connected.trianglepath.dotted"
         case .diagram: DiagramText.systemImage
+        case .object: ObjectText.systemImage
+        case .chart: "chart.bar"
         }
     }
 }
@@ -747,8 +767,10 @@ public final class WorkspaceViewModel {
             case .qdrantQuery(let state): state.cancel()
             case .elasticsearchQuery(let state): state.cancel()
             case .diagram(let state): closeDiagram(state)
+            case .object(let state): state.close()
             case .tool(.importCSV): csvImport?.stop()
-            case .tool, .alterTable, .mermaidDiagram: break
+            // A chart draws from rows it holds, without the connection.
+            case .tool, .alterTable, .mermaidDiagram, .chart: break
             }
         }
     }
@@ -860,7 +882,7 @@ public final class WorkspaceViewModel {
     /// opened/closed/pane-split, not every tab/pane mutation (see
  /// See the rejected alternative for why an unbounded
     /// version of this would be a mistake).
-    private func logWorkspaceAction(_ kind: String, description: String) {
+    func logWorkspaceAction(_ kind: String, description: String) {
         logWorkspaceAction(kind, description: description, profileID: activeProfileID)
     }
 
@@ -2238,6 +2260,7 @@ public final class WorkspaceViewModel {
         listedDatabase = database
         listsProfileDatabase = isProfileDatabase
         refreshSavedDiagrams()
+        for case .object(let state) in tabs { state.schemaWasListed() }
     }
 
     /// Lists the objects again when the connection is in another database
@@ -3019,12 +3042,6 @@ public final class WorkspaceViewModel {
     public func ddl(of object: SchemaObject) async -> String? {
         guard let catalog else { return nil }
         return try? await catalog.ddl(of: object)
-    }
-
- /// quick-info panel.
-    public func tableStats(of object: SchemaObject) async -> TableStats? {
-        guard let catalog else { return nil }
-        return try? await catalog.tableStats(object.ref)
     }
 
     /// Open (or focus existing) DDL editor tab for a View, Function, Procedure, or Trigger.
@@ -3867,6 +3884,12 @@ public final class WorkspaceViewModel {
             closeProcessList()
         case .diagram(let state):
             closeDiagram(state)
+        case .object(let state):
+            state.close()
+            logWorkspaceAction("tab_closed", description: "Closed tab \"\(tabs[index].title)\"")
+        case .chart(let state):
+            logWorkspaceAction("tab_closed", description: "Closed tab \"\(tabs[index].title)\"")
+            state.close()
         case .tool, .alterTable, .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
@@ -4111,7 +4134,7 @@ public final class WorkspaceViewModel {
         case .mongoShell(let state): state.initialText = state.text
         case .qdrantQuery(let state): state.markSaved()
         case .elasticsearchQuery(let state): state.initialText = state.rawJSON
-        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .collection: break
+        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection: break
         }
     }
 
@@ -4278,6 +4301,8 @@ public final class WorkspaceViewModel {
             case .elasticsearchQuery(let state): kind = "elasticsearchQuery"; sql = state.rawJSON
             case .mermaidDiagram: kind = "mermaidDiagram"
             case .diagram: kind = "diagram"
+            case .object: kind = "object"
+            case .chart: kind = "chart"
             }
             return OpenTabsSnapshot.Pane(
                 id: tab.id,
@@ -4316,6 +4341,8 @@ public final class WorkspaceViewModel {
             case .elasticsearchQuery: kind = "elasticsearchQuery"
             case .mermaidDiagram: kind = "mermaidDiagram"
             case .diagram: kind = "diagram"
+            case .object: kind = "object"
+            case .chart: kind = "chart"
             }
             return UIGraphSnapshot.Tab(id: tab.id, kind: kind, title: tab.title)
         }
@@ -4774,7 +4801,7 @@ public final class WorkspaceViewModel {
             linked = (state.rawJSON, state.title, state.savedQueryID)
         case .elasticsearchQuery(let state):
             linked = (state.rawJSON, state.title, state.savedQueryID)
-        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .collection:
+        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection:
             return nil
         }
         guard let linkedID = linked.savedQueryID,

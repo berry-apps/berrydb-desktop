@@ -6,7 +6,6 @@ import SwiftUI
 struct WorkspaceDiagramTab: View {
     let viewModel: WorkspaceViewModel
     let state: DiagramTabState
-    @State private var ddlObject: SchemaObject?
 
     var body: some View {
         DiagramTabView(
@@ -18,11 +17,8 @@ struct WorkspaceDiagramTab: View {
             switch action {
             case .openData: viewModel.select(table)
             case .openDiagram: viewModel.openDiagram(of: table)
-            case .showDDL: ddlObject = table
+            case .showDDL: viewModel.showObject(table, at: .definition)
             }
-        }
-        .sheet(item: $ddlObject) { table in
-            DDLSheet(session: viewModel.session, object: table, load: { await viewModel.ddl(of: table) })
         }
     }
 }

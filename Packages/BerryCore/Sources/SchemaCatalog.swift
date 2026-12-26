@@ -116,6 +116,23 @@ public actor SchemaCatalog {
         try await read(object.catalog, quietly: quietly) { try await $0.ddl(of: object) }
     }
 
+    /// The foreign keys a table has and those that refer to it. Throws
+    /// `DriverError.unsupported` on an engine without foreign keys.
+    public func foreignKeys(touching table: TableRef) async throws -> [ForeignKeyConstraint] {
+        // Only the read is bound to the catalog; no key names it.
+        let named = TableRef(database: table.database, name: table.name)
+        return try await read(table.catalog) { try await $0.foreignKeyConstraints(.touching([named])) }
+    }
+
+    /// Whether the server lists `object` now. It asks the server and leaves
+    /// the cached list as it is.
+    public func isListed(_ object: SchemaObject) async throws -> Bool {
+        let listed = try await read(object.catalog) { try await $0.objects(in: object.database) }
+        return listed.contains {
+            $0.kind == object.kind && $0.name == object.name && $0.database == object.database
+        }
+    }
+
     /// What a backup of `objects` writes besides their rows, or nil on an
     /// engine whose introspector does not describe it.
     func schemaDump(

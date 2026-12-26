@@ -48,6 +48,18 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.openDiagram != nil, action: "open_diagram", perform: actions.openDiagram ?? {}
             ),
             CommandPaletteEntry(
+                title: L("Quick Info"), subtitle: L("Columns, indexes, keys and size of the open or selected table"),
+                isEnabled: actions.quickInfo != nil, action: "quick_info", perform: actions.quickInfo ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Show DDL"), subtitle: L("The definition of the open or selected object"),
+                isEnabled: actions.showDDL != nil, action: "show_ddl", perform: actions.showDDL ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Visualize Result"), subtitle: L("A chart of the result in front"),
+                isEnabled: actions.visualizeResult != nil, action: "visualize_result", perform: actions.visualizeResult ?? {}
+            ),
+            CommandPaletteEntry(
                 title: L("Show Tables as Diagram"), subtitle: L("Of the statement at the caret"),
                 isEnabled: actions.showTablesAsDiagram != nil, action: "show_tables_as_diagram", perform: actions.showTablesAsDiagram ?? {}
             ),

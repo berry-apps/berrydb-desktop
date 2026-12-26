@@ -78,6 +78,7 @@ public struct DetachedTabWindow: View {
                         sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, note: note
                     )
                 },
+                onVisualize: { viewModel.openChart(of: $0, in: document) },
                 planLibrary: viewModel.planLibrary
             )
         case .table(let state):
@@ -127,6 +128,10 @@ public struct DetachedTabWindow: View {
             )
         case .diagram(let state):
             WorkspaceDiagramTab(viewModel: viewModel, state: state)
+        case .object(let state):
+            WorkspaceObjectTab(viewModel: viewModel, state: state)
+        case .chart(let state):
+            ChartTabView(state: state)
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source, title: state.title)
         }

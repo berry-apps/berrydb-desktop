@@ -44,7 +44,7 @@ extension WorkspaceViewModel {
         return { state.print() }
     }
 
-    private var selectedTable: SchemaObject? {
+    var selectedTable: SchemaObject? {
         guard selectedObjectIDs.count <= 1, let id = selectedObjectIDs.first ?? selectedObjectID else { return nil }
         return objects.first { $0.id == id }
     }
@@ -161,7 +161,7 @@ extension WorkspaceViewModel {
 
     /// The database that holds a table. On MySQL and MariaDB it is what the
     /// catalog calls a schema; SQLite has a file in its place.
-    private func databaseName(of table: SchemaObject, in session: Session) -> String {
+    func databaseName(of table: SchemaObject, in session: Session) -> String {
         if session.config.driver == .mysql, let database = table.database { return database }
         return table.catalog ?? session.config.database ?? session.displayName
     }

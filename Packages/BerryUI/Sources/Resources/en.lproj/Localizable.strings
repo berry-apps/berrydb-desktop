@@ -5,11 +5,9 @@
 "Go to Table…" = "Go to Table…";
 "Go to table or collection…" = "Go to table or collection…";
 "No matches" = "No matches";
-"Quick Info…" = "Quick Info…";
 "Size" = "Size";
 "Engine" = "Engine";
 "Comment" = "Comment";
-"Stats not available" = "Stats not available";
 "Stop" = "Stop";
 "Stopped" = "Stopped";
 "Disconnect" = "Disconnect";
@@ -933,7 +931,71 @@
 "Schema changes are recorded for saved connections only." = "Schema changes are recorded for saved connections only.";
 "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample." = "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample.";
 
-/* Visualize Result (AI SQL Copilot) */
+/* The tab of a table, view, routine or trigger */
+"Quick Info" = "Quick Info";
+"%@ – Details" = "%@ – Details";
+"%@ – Chart" = "%@ – Chart";
+"Columns, indexes, keys and size of the open or selected table" = "Columns, indexes, keys and size of the open or selected table";
+"The definition of the open or selected object" = "The definition of the open or selected object";
+"A chart of the result in front" = "A chart of the result in front";
+"Overview" = "Overview";
+"Definition" = "Definition";
+"Show the rows" = "Show the rows";
+"Change the columns, indexes and keys" = "Change the columns, indexes and keys";
+"Copy the definition" = "Copy the definition";
+"Open in a Query Tab" = "Open in a Query Tab";
+"Open the definition in a query tab, to change it" = "Open the definition in a query tab, to change it";
+"Save as .sql…" = "Save as .sql…";
+"Save the definition as a file" = "Save the definition as a file";
+"Definition copied." = "Definition copied.";
+"Saved as %@." = "Saved as %@.";
+"Reading…" = "Reading…";
+"Reading the columns…" = "Reading the columns…";
+"Reading the definition…" = "Reading the definition…";
+"The columns could not be read" = "The columns could not be read";
+"The definition could not be read" = "The definition could not be read";
+"“%@” is gone" = "“%@” is gone";
+"The database does not list it any more: it was dropped or renamed." = "The database does not list it any more: it was dropped or renamed.";
+"The database does not list it any more: it was dropped or renamed. What is shown was read before." = "The database does not list it any more: it was dropped or renamed. What is shown was read before.";
+"The connection to the server was lost. What is shown was read before." = "The connection to the server was lost. What is shown was read before.";
+"Could not be read again: %@" = "Could not be read again: %@";
+"View" = "View";
+"Function" = "Function";
+"Trigger" = "Trigger";
+"%@ in %@" = "%@ in %@";
+"%@ in database %@" = "%@ in database %@";
+"%@ in schema %@ of database %@" = "%@ in schema %@ of database %@";
+"Counting…" = "Counting…";
+"Counted" = "Counted";
+"Estimate of the database" = "Estimate of the database";
+"Estimate, up to six hours old" = "Estimate, up to six hours old";
+"Estimate, with its indexes" = "Estimate, with its indexes";
+"With its indexes" = "With its indexes";
+"Without its indexes" = "Without its indexes";
+"Not counted, because that would run the view" = "Not counted, because that would run the view";
+"A view holds no rows of its own" = "A view holds no rows of its own";
+"The database gives no number" = "The database gives no number";
+"Not read: %@" = "Not read: %@";
+"Not read yet." = "Not read yet.";
+"Cannot undo changes" = "Cannot undo changes";
+"No type" = "No type";
+"No default" = "No default";
+"Copy Type" = "Copy Type";
+"Referenced By" = "Referenced By";
+"refers to" = "refers to";
+"Not enforced" = "Not enforced";
+"Existing rows not checked" = "Existing rows not checked";
+"Show the details of %@" = "Show the details of %@";
+"A table that your login may not see" = "A table that your login may not see";
+"No columns." = "No columns.";
+"No indexes." = "No indexes.";
+"Refers to no other table." = "Refers to no other table.";
+"No table refers to this one." = "No table refers to this one.";
+"This kind of database has no foreign keys." = "This kind of database has no foreign keys.";
+"1 line" = "1 line";
+"%@ lines" = "%@ lines";
+
+/* Visualize Result */
 "Visualize Result" = "Visualize Result";
 "X" = "X";
 "Y" = "Y";
@@ -979,6 +1041,14 @@
 "Nothing to draw" = "Nothing to draw";
 "No row has a value in the chosen columns. Choose other columns, or Count to count rows." = "No row has a value in the chosen columns. Choose other columns, or Count to count rows.";
 "This result has no rows to draw." = "This result has no rows to draw.";
+"%@ of “%@”" = "%@ of “%@”";
+"1 row" = "1 row";
+"All %@ rows" = "All %@ rows";
+"First %@ rows" = "First %@ rows";
+"As of %@" = "As of %@";
+"This result has %@ rows now." = "This result has %@ rows now.";
+"The query was run again and has %@ rows now." = "The query was run again and has %@ rows now.";
+"Show Newer Rows" = "Show Newer Rows";
 
 /* Export as an Excel workbook */
 "Excel workbook (.xlsx)" = "Excel workbook (.xlsx)";

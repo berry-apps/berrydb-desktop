@@ -1,0 +1,218 @@
+import BerryDriverKit
+import SwiftUI
+
+/// The tab of an object with what the workspace does for it.
+struct WorkspaceObjectTab: View {
+    let viewModel: WorkspaceViewModel
+    let state: ObjectTabState
+
+    var body: some View {
+        ObjectTabView(state: state, isConnectionLost: viewModel.isConnectionLost) { viewModel.perform($0, on: state) }
+            // Also when the schema was listed again while another tab was
+            // shown here.
+            .task(id: state.revision) { state.readIfNeeded() }
+    }
+}
+
+/// What a table, view, routine or trigger is, and its definition: a bar with
+/// what can be done, the shown section, and a line that says when it was read.
+struct ObjectTabView: View {
+    let state: ObjectTabState
+    let isConnectionLost: Bool
+    let onAction: (ObjectAction) -> Void
+
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider()
+            notice
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            statusBar
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: Bar
+
+    /// Without the labels where a narrow pane has no room for them.
+    private var headerBar: some View {
+        ViewThatFits(in: .horizontal) {
+            if showButtonLabels { headerButtons(showsLabels: true) }
+            headerButtons(showsLabels: false)
+        }
+    }
+
+    private func headerButtons(showsLabels: Bool) -> some View {
+        HStack(spacing: BerryTheme.Space.xs) {
+            ReloadButton { state.read() }
+                .disabled(isConnectionLost)
+            if state.hasOverview { sectionPicker }
+            switch state.section {
+            case .overview: overviewButtons
+            case .definition: definitionButtons
+            }
+            Spacer(minLength: 0)
+        }
+        .buttonStyle(IconButtonStyle(showsLabel: showsLabels))
+        .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
+        .padding(.horizontal, 6)
+        .frame(height: 24)
+        .background(.bar)
+    }
+
+    private var sectionPicker: some View {
+        Picker(L("Section"), selection: Bindable(state).section) {
+            Text(L("Overview")).tag(ObjectTabState.Section.overview)
+            Text(L("Definition")).tag(ObjectTabState.Section.definition)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+        .padding(.horizontal, BerryTheme.Space.xs)
+    }
+
+    /// Neither the data nor the design of an object that is gone can be
+    /// opened.
+    @ViewBuilder
+    private var overviewButtons: some View {
+        Group {
+            button(L("Open Data"), "tablecells", help: L("Show the rows")) { onAction(.openData(nil)) }
+            if state.hasForeignKeys {
+                button(L("Diagram"), DiagramText.systemImage, help: L("Show the tables that foreign keys connect to this one")) {
+                    onAction(.openDiagram(nil))
+                }
+            }
+            if state.object.kind == .table {
+                button(L("Edit Table…"), "tablecells.badge.ellipsis", help: L("Change the columns, indexes and keys")) {
+                    onAction(.editTable)
+                }
+                .startsWrite()
+            }
+        }
+        .disabled(state.isGone || isConnectionLost)
+    }
+
+    @ViewBuilder
+    private var definitionButtons: some View {
+        Group {
+            button(L("Copy"), "doc.on.doc", help: L("Copy the definition")) { state.copyDefinition() }
+            button(L("Open in a Query Tab"), "curlybraces.square", help: L("Open the definition in a query tab, to change it")) {
+                onAction(.openDefinitionInQueryTab)
+            }
+            button(L("Save as .sql…"), "square.and.arrow.down", help: L("Save the definition as a file")) { state.saveDefinition() }
+        }
+        .disabled(!state.canCopy)
+    }
+
+    private func button(_ title: String, _ image: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(title, systemImage: image, action: action).help(help)
+    }
+
+    // MARK: Notice
+
+    @ViewBuilder
+    private var notice: some View {
+        if state.hasContent {
+            if state.isGone {
+                TabNotice(ObjectText.goneReason(keepsContent: true), isWarning: true) { tryAgain }
+                Divider()
+            } else if let failure = state.failure {
+                TabNotice(ObjectText.notReadAgain(failure), isWarning: true) { tryAgain }
+                Divider()
+            }
+        }
+    }
+
+    private var tryAgain: some View {
+        Button(L("Try Again")) { state.read() }.disabled(state.isReading || isConnectionLost)
+    }
+
+    // MARK: Content
+
+    @ViewBuilder
+    private var content: some View {
+        if state.hasContent {
+            switch state.section {
+            case .overview:
+                if let detail = state.detail.value {
+                    ObjectOverviewView(state: state, detail: detail, isUsable: !state.isGone && !isConnectionLost, onAction: onAction)
+                }
+            case .definition:
+                definition(state.definition.value ?? "")
+            }
+        } else if state.isGone {
+            ContentUnavailableView {
+                Label(ObjectText.gone(state.object), systemImage: "questionmark.square.dashed")
+            } description: {
+                Text(verbatim: ObjectText.goneReason(keepsContent: false))
+            } actions: {
+                tryAgain
+            }
+        } else if let failure = state.failure, !state.isReading {
+            QueryErrorView(
+                failure: failure,
+                title: state.section == .overview ? L("The columns could not be read") : L("The definition could not be read")
+            )
+        } else {
+            LateProgress(text: state.section == .overview ? L("Reading the columns…") : L("Reading the definition…"))
+        }
+    }
+
+    /// The text view of the query editor, which cannot be changed here: with
+    /// its colors, line numbers, Find and size of the letters.
+    private func definition(_ text: String) -> some View {
+        SQLEditorTextView(
+            text: .constant(text), documentID: state.documentID, onCursorMove: { _ in },
+            // The text view takes ⌘R before the button does.
+            onRunCurrent: { _ in state.read() }, onRunAll: {},
+            driver: state.driver,
+            pendingFocus: state.wantsFocus, onDidFocus: { state.wantsFocus = false },
+            isEditable: false
+        )
+        .accessibilityLabel(L("Definition"))
+    }
+
+    // MARK: Status
+
+    private var statusBar: some View {
+        HStack(spacing: BerryTheme.Space.md) {
+            WindowEnvironmentBadge()
+            if let message = state.message {
+                Text(verbatim: message)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                let place = ObjectText.place(of: state.object, in: state.database)
+                Text(verbatim: place)
+                    .truncationMode(.middle)
+                    .help(place)
+                if state.section == .definition, state.hasContent {
+                    Text(verbatim: ObjectText.lines(state.lineCount))
+                        .monospacedDigit()
+                        .layoutPriority(1)
+                }
+            }
+            if state.isReading, state.hasContent {
+                ProgressView()
+                    .controlSize(.mini)
+                    .accessibilityLabel(L("Reading…"))
+            }
+            Spacer(minLength: 0)
+            if let readAt = state.readAt {
+                Text(verbatim: DiagramText.readAt(readAt, isConnectionLost: isConnectionLost))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .layoutPriority(1)
+            }
+        }
+        .font(.caption)
+        .lineLimit(1)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(.bar)
+    }
+}

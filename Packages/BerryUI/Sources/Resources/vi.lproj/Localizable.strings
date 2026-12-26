@@ -5,11 +5,9 @@
 "Go to Table…" = "Đi đến bảng…";
 "Go to table or collection…" = "Tìm bảng hoặc collection…";
 "No matches" = "Không có kết quả";
-"Quick Info…" = "Thông tin nhanh…";
 "Size" = "Kích thước";
 "Engine" = "Engine";
 "Comment" = "Ghi chú";
-"Stats not available" = "Không có dữ liệu thống kê";
 "Stop" = "Dừng";
 "Stopped" = "Đã dừng";
 "Disconnect" = "Ngắt kết nối";
@@ -933,7 +931,71 @@
 "Schema changes are recorded for saved connections only." = "Thay đổi schema chỉ được ghi cho các kết nối đã lưu.";
 "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample." = "Một cửa sổ khác đang kết nối tới cơ sở dữ liệu mẫu này với tên “%@”. Hãy ngắt kết nối ở đó rồi đặt lại mẫu.";
 
-/* Visualize Result (AI SQL Copilot) */
+/* The tab of a table, view, routine or trigger */
+"Quick Info" = "Thông tin nhanh";
+"%@ – Details" = "%@ – Chi tiết";
+"%@ – Chart" = "%@ – Biểu đồ";
+"Columns, indexes, keys and size of the open or selected table" = "Cột, index, khóa và kích thước của bảng đang mở hoặc đang chọn";
+"The definition of the open or selected object" = "Định nghĩa của đối tượng đang mở hoặc đang chọn";
+"A chart of the result in front" = "Biểu đồ của kết quả đang xem";
+"Overview" = "Tổng quan";
+"Definition" = "Định nghĩa";
+"Show the rows" = "Xem các dòng";
+"Change the columns, indexes and keys" = "Sửa cột, index và khóa";
+"Copy the definition" = "Sao chép định nghĩa";
+"Open in a Query Tab" = "Mở trong tab truy vấn";
+"Open the definition in a query tab, to change it" = "Mở định nghĩa trong tab truy vấn để sửa";
+"Save as .sql…" = "Lưu thành .sql…";
+"Save the definition as a file" = "Lưu định nghĩa thành tệp";
+"Definition copied." = "Đã sao chép định nghĩa.";
+"Saved as %@." = "Đã lưu thành %@.";
+"Reading…" = "Đang đọc…";
+"Reading the columns…" = "Đang đọc các cột…";
+"Reading the definition…" = "Đang đọc định nghĩa…";
+"The columns could not be read" = "Không đọc được các cột";
+"The definition could not be read" = "Không đọc được định nghĩa";
+"“%@” is gone" = "“%@” không còn nữa";
+"The database does not list it any more: it was dropped or renamed." = "Cơ sở dữ liệu không còn liệt kê đối tượng này: nó đã bị xóa hoặc đổi tên.";
+"The database does not list it any more: it was dropped or renamed. What is shown was read before." = "Cơ sở dữ liệu không còn liệt kê đối tượng này: nó đã bị xóa hoặc đổi tên. Nội dung bên dưới được đọc từ trước.";
+"The connection to the server was lost. What is shown was read before." = "Đã mất kết nối tới máy chủ. Nội dung bên dưới được đọc từ trước.";
+"Could not be read again: %@" = "Không đọc lại được: %@";
+"View" = "View";
+"Function" = "Hàm";
+"Trigger" = "Trigger";
+"%@ in %@" = "%@ trong %@";
+"%@ in database %@" = "%@ trong cơ sở dữ liệu %@";
+"%@ in schema %@ of database %@" = "%@ trong schema %@ của cơ sở dữ liệu %@";
+"Counting…" = "Đang đếm…";
+"Counted" = "Đã đếm";
+"Estimate of the database" = "Ước tính của cơ sở dữ liệu";
+"Estimate, up to six hours old" = "Ước tính, có thể cũ tới sáu giờ";
+"Estimate, with its indexes" = "Ước tính, gồm cả index";
+"With its indexes" = "Gồm cả index";
+"Without its indexes" = "Không gồm index";
+"Not counted, because that would run the view" = "Chưa đếm, vì đếm sẽ phải chạy view";
+"A view holds no rows of its own" = "View không tự chứa dòng nào";
+"The database gives no number" = "Cơ sở dữ liệu không cho biết con số này";
+"Not read: %@" = "Chưa đọc được: %@";
+"Not read yet." = "Chưa đọc.";
+"Cannot undo changes" = "Không hoàn tác được thay đổi";
+"No type" = "Không có kiểu";
+"No default" = "Không có giá trị mặc định";
+"Copy Type" = "Sao chép kiểu";
+"Referenced By" = "Được tham chiếu bởi";
+"refers to" = "tham chiếu tới";
+"Not enforced" = "Không được kiểm tra";
+"Existing rows not checked" = "Các dòng có sẵn chưa được kiểm tra";
+"Show the details of %@" = "Xem chi tiết của %@";
+"A table that your login may not see" = "Một bảng mà tài khoản đăng nhập không được xem";
+"No columns." = "Không có cột nào.";
+"No indexes." = "Không có index nào.";
+"Refers to no other table." = "Không tham chiếu tới bảng nào khác.";
+"No table refers to this one." = "Không có bảng nào tham chiếu tới bảng này.";
+"This kind of database has no foreign keys." = "Loại cơ sở dữ liệu này không có khóa ngoại.";
+"1 line" = "1 dòng";
+"%@ lines" = "%@ dòng";
+
+/* Visualize Result */
 "Visualize Result" = "Trực quan hóa kết quả";
 "X" = "X";
 "Y" = "Y";
@@ -979,6 +1041,14 @@
 "Nothing to draw" = "Không có gì để vẽ";
 "No row has a value in the chosen columns. Choose other columns, or Count to count rows." = "Không dòng nào có giá trị ở các cột đã chọn. Hãy chọn cột khác, hoặc chọn Đếm để đếm số dòng.";
 "This result has no rows to draw." = "Kết quả này không có dòng nào để vẽ.";
+"%@ of “%@”" = "%@ của “%@”";
+"1 row" = "1 dòng";
+"All %@ rows" = "Toàn bộ %@ dòng";
+"First %@ rows" = "%@ dòng đầu";
+"As of %@" = "Lấy lúc %@";
+"This result has %@ rows now." = "Kết quả này hiện có %@ dòng.";
+"The query was run again and has %@ rows now." = "Truy vấn đã chạy lại và hiện có %@ dòng.";
+"Show Newer Rows" = "Xem dòng mới hơn";
 
 /* Export as an Excel workbook */
 "Excel workbook (.xlsx)" = "Bảng tính Excel (.xlsx)";

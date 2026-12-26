@@ -390,7 +390,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     func perform(_ command: EditorCommand) {
         switch command {
         case .find: showFind()
-        case .replace: showFind(replacing: true)
+        case .replace: showFind(replacing: textView.isEditable)
         case .larger: settings.zoom(.zoomIn, in: tabID)
         case .smaller: settings.zoom(.zoomOut, in: tabID)
         case .actualSize: settings.zoom(.actualSize, in: tabID)
@@ -410,6 +410,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         let finder = finder ?? EditorFinder(self)
         if self.finder == nil {
             self.finder = finder
+            finder.bar.canReplace = textView.isEditable
             addSubview(finder.bar)
             updateLines()
         }

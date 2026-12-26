@@ -3,8 +3,9 @@ import BerryDriverKit
 import Charts
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The state of Visualize Result: what is asked for, the chart made from it
+/// A chart of the rows of a result: what is asked for, the chart made from it
 /// off the main actor, and the picture of it.
 @MainActor
 @Observable
@@ -28,7 +29,7 @@ final class ResultChartModel {
     private(set) var isLoading = false
     /// What the last copy or save did.
     private(set) var message: String?
-    @ObservationIgnored private let rows: [[BerryValue]]
+    private var rows: [[BerryValue]]
     @ObservationIgnored private let pasteboard: NSPasteboard
     @ObservationIgnored private var loading: Task<Void, Never>?
 
@@ -59,9 +60,7 @@ final class ResultChartModel {
     var hasRows: Bool { !rows.isEmpty && !columns.isEmpty }
     var canCopy: Bool { chart?.points.isEmpty == false }
 
-    /// The first chart. A view makes its model each time its parent is
-    /// drawn again and keeps only the first, so the rows are not read when
-    /// a model is made but when its sheet appears.
+    /// Makes the first chart. Making the model alone reads no rows.
     func start() {
         if chart == nil, loading == nil { load() }
     }
@@ -80,8 +79,11 @@ final class ResultChartModel {
         }
     }
 
-    /// Stops the work of a sheet that is closed.
-    func cancel() { loading?.cancel() }
+    /// Ends the work for a chart that is closed and lets its rows go.
+    func close() {
+        loading?.cancel()
+        rows = []
+    }
 
     func waitUntilLoaded() async { await loading?.value }
 
@@ -114,6 +116,17 @@ final class ResultChartModel {
         say(L("Picture copied."))
     }
 
+    /// The picture for the Copy command of the Edit menu, which puts it on the
+    /// pasteboard itself.
+    func pictureToCopy() -> [NSItemProvider] {
+        guard let png = picture() else {
+            say(L("The picture could not be made."))
+            return []
+        }
+        say(L("Picture copied."))
+        return [NSItemProvider(item: png as NSData, typeIdentifier: UTType.png.identifier)]
+    }
+
     /// `chooseFile` shows the save panel and returns nil when it is
     /// cancelled.
     func savePicture(chooseFile: @MainActor () -> URL? = { ExportPanel.chooseFile(named: "chart", fileExtension: "png") }) {
@@ -133,113 +146,212 @@ final class ResultChartModel {
     }
 }
 
-/// Visualize Result: a chart of the rows a result holds, in a sheet like
-/// `DDLSheet`. It never runs the query again.
-struct VisualizeResultView: View {
-    private let onClose: () -> Void
-    @State private var model: ResultChartModel
+/// The chart of a result: a bar with the choices, the chart in all the room
+/// that is left, and a line that says which rows it is made from.
+struct ChartTabView: View {
+    let state: ChartTabState
 
-    init(columns: [ColumnMeta], rows: [[BerryValue]], isCutOff: Bool, onClose: @escaping () -> Void) {
-        self.onClose = onClose
-        _model = State(initialValue: ResultChartModel(columns: columns, rows: rows, isCutOff: isCutOff))
-    }
-
-    init(model: ResultChartModel, onClose: @escaping () -> Void) {
-        self.onClose = onClose
-        _model = State(initialValue: model)
-    }
+    private var model: ResultChartModel { state.model }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(L("Visualize Result")).font(.headline).padding()
-            Divider()
-            if model.hasRows {
-                controls
-                content.padding()
-            } else {
-                unavailable(L("This result has no rows to draw."))
+        let request = Bindable(state.model).request
+        VStack(spacing: 0) {
+            WrappingBar(spacing: BerryTheme.Space.sm, startsAtLeading: true) {
+                kindPicker(request.kind)
+                choices(request)
+                actions
             }
+            .controlSize(.small)
+            .padding(.horizontal, BerryTheme.Space.sm)
+            .padding(.vertical, 3)
+            .background(.bar)
             Divider()
-            footer
+            if let newer = state.newerResult {
+                newerNotice(newer)
+                Divider()
+            }
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .contextMenu { pictureButtons }
+                // With the keyboard on the chart, Copy of the Edit menu takes
+                // its picture. A shortcut of the button would take the key
+                // from a text that is selected elsewhere in the window.
+                .focusable(interactions: .edit)
+                .onCopyCommand(perform: copyPicture)
+            Divider()
+            statusBar
         }
-        .frame(minWidth: 640, minHeight: 520)
-        .task { model.start() }
-        .onDisappear { model.cancel() }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: ObjectIdentifier(state.model)) { state.model.start() }
     }
 
-    private var isHistogram: Bool { model.request.kind == .histogram }
+    private var copyPicture: (() -> [NSItemProvider])? {
+        guard model.canCopy else { return nil }
+        return { state.model.pictureToCopy() }
+    }
 
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker(L("Chart type"), selection: $model.request.kind) {
-                ForEach(ResultChart.Kind.allCases) { Text(ResultChartText.name($0)).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .fixedSize()
-            HStack(spacing: 16) {
-                columnPicker(L("X"), selection: $model.request.x).disabled(isHistogram)
-                columnPicker(isHistogram ? L("Value") : L("Y"), selection: $model.request.y)
-                Picker(L("Split by"), selection: $model.request.split) {
-                    Text(L("None")).tag(Int?.none)
-                    ForEach(model.columns.indices, id: \.self) { Text(model.columns[$0]).tag(Int?.some($0)) }
-                }
-                Picker(L("Combine"), selection: $model.request.combine) {
+    // MARK: Choices
+
+    private func kindPicker(_ kind: Binding<ResultChart.Kind>) -> some View {
+        Picker(L("Chart type"), selection: kind) {
+            ForEach(ResultChart.Kind.allCases) { Text(ResultChartText.name($0)).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+    }
+
+    /// A histogram has one column and always counts, so the other choices
+    /// are not there.
+    @ViewBuilder
+    private func choices(_ request: Binding<ResultChart.Request>) -> some View {
+        let isHistogram = model.request.kind == .histogram
+        if !isHistogram { columnPicker(L("X"), selection: request.x) }
+        columnPicker(isHistogram ? L("Value") : L("Y"), selection: request.y)
+        if !isHistogram {
+            choice(L("Combine")) {
+                Picker(L("Combine"), selection: request.combine) {
                     // A bar always stands for all rows of its X value.
                     ForEach(ResultChart.Combine.allCases.filter { $0 != .none || model.request.kind != .bar }) {
                         Text(ResultChartText.name($0)).tag($0)
                     }
                 }
-                .disabled(isHistogram)
             }
         }
-        .padding(.horizontal)
-        .padding(.top, 10)
+        choice(L("Split by")) {
+            Picker(L("Split by"), selection: request.split) {
+                Text(L("None")).tag(Int?.none)
+                ForEach(model.columns.indices, id: \.self) { Text(verbatim: model.columns[$0]).tag(Int?.some($0)) }
+            }
+        }
     }
 
     private func columnPicker(_ title: String, selection: Binding<Int>) -> some View {
-        Picker(title, selection: selection) {
-            ForEach(model.columns.indices, id: \.self) { Text(model.columns[$0]).tag($0) }
+        choice(title) {
+            Picker(title, selection: selection) {
+                ForEach(model.columns.indices, id: \.self) { Text(verbatim: model.columns[$0]).tag($0) }
+            }
         }
     }
 
-    @ViewBuilder private var content: some View {
-        if let chart = model.chart {
+    /// The name of a choice beside its menu, which is cut before it is wider
+    /// than the names of most columns.
+    private func choice(_ title: String, @ViewBuilder menu: () -> some View) -> some View {
+        HStack(spacing: BerryTheme.Space.xs) {
+            Text(verbatim: title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            menu()
+                .labelsHidden()
+                .frame(maxWidth: 170)
+        }
+        .fixedSize()
+    }
+
+    private var actions: some View {
+        HStack(spacing: BerryTheme.Space.xs) { pictureButtons }
+            .buttonStyle(IconButtonStyle(showsLabel: true))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: true))
+    }
+
+    @ViewBuilder
+    private var pictureButtons: some View {
+        Button(L("Copy as Picture"), systemImage: "doc.on.doc") { model.copyPicture() }
+            .disabled(!model.canCopy)
+        Button(L("Save as PNG…"), systemImage: "square.and.arrow.down") { model.savePicture() }
+            .disabled(!model.canCopy)
+    }
+
+    // MARK: Chart
+
+    private func newerNotice(_ newer: EditorResult) -> some View {
+        TabNotice(ChartText.newer(newer, than: state.source)) {
+            Button(L("Show Newer Rows")) { state.take(newer) }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if !model.hasRows {
+            unavailable(L("This result has no rows to draw."))
+        } else if let chart = model.chart {
             if chart.points.isEmpty {
-                VStack(spacing: 8) {
+                VStack(spacing: BerryTheme.Space.sm) {
                     unavailable(L("No row has a value in the chosen columns. Choose other columns, or Count to count rows."))
                     ResultChartNotices(chart: chart, isCutOff: model.isCutOff)
                 }
+                .padding(BerryTheme.Space.md)
             } else {
                 ResultChartCard(chart: chart, request: model.drawn, columns: model.columns, isCutOff: model.isCutOff)
                     .opacity(model.isLoading ? 0.4 : 1)
                     .overlay { if model.isLoading { ProgressView().controlSize(.small) } }
+                    .padding(BerryTheme.Space.md)
             }
         } else {
-            ProgressView(L("Drawing the chart…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+            LateProgress(text: L("Drawing the chart…"))
         }
     }
 
     private func unavailable(_ reason: String) -> some View {
-        ContentUnavailableView(L("Nothing to draw"), systemImage: "chart.bar", description: Text(reason))
+        ContentUnavailableView(L("Nothing to draw"), systemImage: "chart.bar", description: Text(verbatim: reason))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var footer: some View {
-        HStack {
+    // MARK: Status
+
+    private var statusBar: some View {
+        HStack(spacing: BerryTheme.Space.md) {
+            WindowEnvironmentBadge()
             if let message = model.message {
-                Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: message)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(verbatim: ChartText.origin(of: state.source))
+                    .truncationMode(.middle)
+                Text(verbatim: ChartText.rows(of: state.source))
+                    .monospacedDigit()
+                    .layoutPriority(2)
+                Text(verbatim: state.source.statement)
+                    .fontDesign(.monospaced)
+                    .foregroundStyle(.secondary)
+                    .layoutPriority(-1)
+                    .help(state.source.statement)
             }
-            Spacer()
-            Button(L("Copy as Picture")) { model.copyPicture() }
-                .keyboardShortcut("c", modifiers: .command)
-                .disabled(!model.canCopy)
-            Button(L("Save as PNG…")) { model.savePicture() }
-                .keyboardShortcut("s", modifiers: .command)
-                .disabled(!model.canCopy)
-            Button(L("Close")) { onClose() }
-                .keyboardShortcut(.cancelAction)
+            Spacer(minLength: 0)
+            Text(verbatim: ChartText.taken(at: state.source.takenAt))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .layoutPriority(1)
         }
-        .padding()
+        .font(.caption)
+        .lineLimit(1)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(.bar)
+    }
+}
+
+/// Which rows a chart is made from, in words.
+enum ChartText {
+    static func origin(of source: ChartSource) -> String { L("\(source.name) of “\(source.title)”") }
+
+    static func rows(of source: ChartSource) -> String {
+        if source.isCutOff { return L("First \(source.rowCount.formatted()) rows") }
+        return source.rowCount == 1 ? L("1 row") : L("All \(source.rowCount.formatted()) rows")
+    }
+
+    static func taken(at date: Date) -> String {
+        L("As of \(date.formatted(date: .omitted, time: .shortened))")
+    }
+
+    static func newer(_ result: EditorResult, than source: ChartSource) -> String {
+        let count = result.buffer.rowCount.formatted()
+        return result.id == source.resultID
+            ? L("This result has \(count) rows now.")
+            : L("The query was run again and has \(count) rows now.")
     }
 }
 
@@ -259,8 +371,8 @@ private struct ResultChartNotices: View {
     }
 }
 
-/// A chart with its title and its notices: what the sheet shows and what
-/// the picture holds, so that neither can say less than the other.
+/// A chart with its title and its notices: what the tab shows and what the
+/// picture holds, so that neither can say less than the other.
 struct ResultChartCard: View {
     let chart: ResultChart
     let request: ResultChart.Request
