@@ -159,7 +159,6 @@ struct BackupManagerView: View {
         Button(action: action) { Label(title, systemImage: icon) }
             .buttonStyle(IconButtonStyle(showsLabel: showsName))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showsName))
-            .focusEffectDisabled()
             .disabled(!enabled)
             .help(title)
     }
