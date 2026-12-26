@@ -1066,7 +1066,7 @@
 "The check was stopped." = "The check was stopped.";
 "Checked: the backup is as it was written." = "Checked: the backup is as it was written.";
 "Checked: it can be read to its end, but it has no checksum to compare." = "Checked: it can be read to its end, but it has no checksum to compare.";
-"Checked: the backup is damaged or was cut off. It cannot be restored." = "Checked: the backup is damaged or was cut off. It cannot be restored.";
+"Checked: the backup is not as it was written. It was damaged, cut off or edited, and cannot be restored." = "Checked: the backup is not as it was written. It was damaged, cut off or edited, and cannot be restored.";
 "Nothing was left out." = "Nothing was left out.";
 "This backup does not say what it holds." = "This backup does not say what it holds.";
 "Its end is missing. It may have been cut off." = "Its end is missing. It may have been cut off.";
@@ -1077,7 +1077,7 @@
 "Use Own Folder" = "Use Own Folder";
 "Move “%@” to the Trash?" = "Move “%@” to the Trash?";
 "This backup is damaged: a file is missing or not as it was written. Nothing was restored." = "This backup is damaged: a file is missing or not as it was written. Nothing was restored.";
-"This file is damaged or was cut off: it is not as it was written. Nothing was run." = "This file is damaged or was cut off: it is not as it was written. Nothing was run.";
+"This backup is not as it was written: it was damaged, cut off or edited. An edited one runs as a plain script once the lines that start with “-- BerryDB” are removed. Nothing was run." = "This backup is not as it was written: it was damaged, cut off or edited. An edited one runs as a plain script once the lines that start with “-- BerryDB” are removed. Nothing was run.";
 "All tables from the same moment" = "All tables from the same moment";
 "Tables are read one after another" = "Tables are read one after another";
 "Tables were read one after another" = "Tables were read one after another";

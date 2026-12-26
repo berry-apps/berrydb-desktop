@@ -52,7 +52,10 @@ public enum PartialFile {
     private static func removePartsOfDeadRuns(in folder: URL) {
         let files = FileManager.default
         let items = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for item in items where item.pathExtension == "partial" && item.lastPathComponent.hasPrefix(".") {
+        for item in items where item.pathExtension == "partial" {
+            // Other programs have hidden parts of their own.
+            let name = item.deletingPathExtension().lastPathComponent
+            guard name.hasPrefix("."), UUID(uuidString: String(name.dropFirst())) != nil else { continue }
             let modified = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let modified, modified < Date(timeIntervalSinceNow: -86400) { try? files.removeItem(at: item) }
         }

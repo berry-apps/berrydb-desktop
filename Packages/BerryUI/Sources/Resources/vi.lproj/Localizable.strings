@@ -1066,7 +1066,7 @@
 "The check was stopped." = "Đã dừng kiểm tra.";
 "Checked: the backup is as it was written." = "Đã kiểm tra: backup đúng như lúc được ghi.";
 "Checked: it can be read to its end, but it has no checksum to compare." = "Đã kiểm tra: đọc được đến cuối, nhưng không có checksum để so sánh.";
-"Checked: the backup is damaged or was cut off. It cannot be restored." = "Đã kiểm tra: backup bị hỏng hoặc bị cắt ngang. Không thể phục hồi.";
+"Checked: the backup is not as it was written. It was damaged, cut off or edited, and cannot be restored." = "Đã kiểm tra: backup không còn đúng như lúc được ghi. File bị hỏng, bị cắt ngang hoặc đã bị sửa, nên không thể phục hồi.";
 "Nothing was left out." = "Không bỏ sót mục nào.";
 "This backup does not say what it holds." = "Backup này không ghi lại nội dung của nó.";
 "Its end is missing. It may have been cut off." = "Thiếu phần cuối. Backup có thể đã bị cắt ngang.";
@@ -1077,7 +1077,7 @@
 "Use Own Folder" = "Dùng thư mục riêng";
 "Move “%@” to the Trash?" = "Chuyển “%@” vào Thùng rác?";
 "This backup is damaged: a file is missing or not as it was written. Nothing was restored." = "Backup này bị hỏng: một file bị thiếu hoặc không đúng như lúc được ghi. Chưa phục hồi gì.";
-"This file is damaged or was cut off: it is not as it was written. Nothing was run." = "File này bị hỏng hoặc bị cắt ngang: nó không đúng như lúc được ghi. Chưa có câu lệnh nào được chạy.";
+"This backup is not as it was written: it was damaged, cut off or edited. An edited one runs as a plain script once the lines that start with “-- BerryDB” are removed. Nothing was run." = "Backup này không còn đúng như lúc được ghi: file bị hỏng, bị cắt ngang hoặc đã bị sửa. Nếu đã sửa file, hãy xoá các dòng bắt đầu bằng “-- BerryDB” để chạy như script thường. Chưa có câu lệnh nào được chạy.";
 "All tables from the same moment" = "Mọi bảng ở cùng một thời điểm";
 "Tables are read one after another" = "Các bảng được đọc lần lượt";
 "Tables were read one after another" = "Các bảng đã được đọc lần lượt";

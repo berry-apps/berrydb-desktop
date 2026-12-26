@@ -49,11 +49,15 @@ struct ReplaceBackupTests {
     /// list shows, with the data of the database in it.
     @Test func partsOfDeadRunsAreRemoved() async throws {
         try await inFolder { folder in
-            let old = folder.appendingPathComponent(".old.partial"), recent = folder.appendingPathComponent(".recent.partial")
-            for part in [old, recent] { try Data("rows".utf8).write(to: part) }
-            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -2 * 86400)], ofItemAtPath: old.path)
+            let recent = ".\(UUID().uuidString).partial", old = ".\(UUID().uuidString).partial", other = ".download.partial"
+            for name in [old, recent, other] { try Data("rows".utf8).write(to: folder.appendingPathComponent(name)) }
+            for name in [old, other] {
+                let path = folder.appendingPathComponent(name).path
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -2 * 86400)], ofItemAtPath: path)
+            }
             try await PartialFile.write(to: folder.appendingPathComponent("shop.sql")) { @Sendable partial in try Data().write(to: partial) }
-            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == [".recent.partial", "shop.sql"])
+            // One of another program is not touched.
+            #expect(try Set(FileManager.default.contentsOfDirectory(atPath: folder.path)) == [recent, other, "shop.sql"])
         }
     }
 

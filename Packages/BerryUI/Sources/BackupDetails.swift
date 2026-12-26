@@ -100,7 +100,7 @@ func checkText(_ finding: BackupCheck.Finding) -> String {
     switch finding {
     case .whole: L("Checked: the backup is as it was written.")
     case .notRecorded: L("Checked: it can be read to its end, but it has no checksum to compare.")
-    case .damaged: L("Checked: the backup is damaged or was cut off. It cannot be restored.")
+    case .damaged: L("Checked: the backup is not as it was written. It was damaged, cut off or edited, and cannot be restored.")
     }
 }
 
