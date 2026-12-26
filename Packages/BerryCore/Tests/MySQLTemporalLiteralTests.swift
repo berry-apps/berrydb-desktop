@@ -204,8 +204,23 @@ struct MySQLTemporalLiteralTests {
                 var stale = refused[0]
                 stale.timestampZones = zones
                 let changes = stale
-                await #expect(throws: TimeZoneChangedError.self, "\(server.label): \(zones)") { try await changes.apply(on: session) }
+                let named = TimeZoneChangedError(zone: zones.count == 1 ? zones.first : nil)
+                await #expect(throws: named, "\(server.label): \(zones)") { try await changes.apply(on: session) }
             }
+
+            // A zero date is the same in each zone. Not every mode takes it.
+            _ = try await MySQLBackslash.rows("SET sql_mode = ''", on: session)
+            var zero = empty
+            zero.timestampZones = [""]
+            zero.stageInsert(values: ["at": .text("0000-00-00T00:00:00"), "note": .text("zero")])
+            try await zero.apply(on: session)
+            let zeroRow = try await MySQLBackslash.rows("SELECT at FROM `\(name)` WHERE note = 'zero'", on: session)
+            let zeroKey = try #require(zeroRow.first?.first)
+            var gone = empty
+            gone.timestampZones = [""]
+            gone.stageDelete(pk: ["at": zeroKey])
+            try await gone.apply(on: session)
+            #expect(try await MySQLBackslash.rows("SELECT at FROM `\(name)` WHERE note = 'zero'", on: session).isEmpty, "\(server.label)")
             _ = try await MySQLBackslash.rows("SET time_zone = 'Europe/Berlin'", on: session)
 
             var allowed = empty

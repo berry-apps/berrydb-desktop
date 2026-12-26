@@ -17,8 +17,9 @@ public struct RepeatedHourError: LocalizedError, Equatable {
     }
 
     public var errorDescription: String? {
-        (line.map { "Line \($0): " } ?? "")
-            + "\"\(value)\" in \(column) is in an hour that comes twice in the time zone of the session, when the clocks go back."
+        let what = "\"\(value)\" in \(column) is in an hour that comes twice in the time zone of the session, when the clocks go back."
+        guard let line else { return what }
+        return "Line \(line): \(what) Run SET time_zone = '+00:00' before the import."
     }
 }
 
@@ -26,10 +27,25 @@ public struct RepeatedHourError: LocalizedError, Equatable {
 /// read in, or that one is not known. A key without a zone could then find
 /// another row. Nothing was saved.
 public struct TimeZoneChangedError: LocalizedError, Equatable {
-    public init() {}
+    /// The one the rows were read in, nil when it is not known. With it back
+    /// the save goes through, where reading the rows again drops the changes.
+    public let zone: String?
+
+    /// `zone` as the server named it. It is shown within a statement to run,
+    /// so one that could end its quotes is left out.
+    public init(zone: String? = nil) {
+        guard let zone, !zone.isEmpty, !zone.contains("'"), !zone.contains("\\") else {
+            self.zone = nil
+            return
+        }
+        self.zone = zone
+    }
 
     public var errorDescription: String? {
-        "The time zone of the session is not known to be the one that the rows were read in. Read them again before changing them."
+        guard let zone else {
+            return "The time zone of the session is not known to be the one that the rows were read in. Read them again before changing them."
+        }
+        return "The time zone of the session is no longer \(zone), in which the rows were read. Set it again before changing them."
     }
 }
 
@@ -53,6 +69,8 @@ enum RepeatedHours {
 
     /// Throws the error of a place whose time comes twice. The server is
     /// asked, since only it has the rules of its time zones.
+    ///
+    /// Not needed in a zone that has one offset (`Zone.repeatsHours`).
     static func requireNone(
         in places: [Place], dialect: any MomentLiteralWriting, on session: Session, authorization: WriteAuthorization
     ) async throws {
@@ -70,7 +88,33 @@ enum RepeatedHours {
         }
     }
 
-    static func firstRow(of sql: String, on session: Session, authorization: WriteAuthorization) async throws -> [BerryValue] {
+    struct Zone {
+        /// As in `QueryStats.timestampZones`.
+        let name: String
+        let repeatsHours: Bool
+    }
+
+    /// The time zone that `session` has now, nil where the server does not
+    /// tell it. Every literal of a moment names it as well, so there a save
+    /// with one fails by itself.
+    static func zone(
+        of session: Session, dialect: any MomentLiteralWriting, authorization: WriteAuthorization
+    ) async throws -> Zone? {
+        let sql = "SELECT \(dialect.sessionTimeZone) AS zone, \(dialect.systemTimeZone) AS system_zone"
+        let answer: [BerryValue]
+        do {
+            answer = try await firstRow(of: sql, on: session, authorization: authorization)
+        } catch let error as DriverError {
+            // Not a lost connection or a stop. MySQL goes on with a
+            // transaction after a statement it refused.
+            guard case .queryFailed = error, !error.isStopByServer else { throw error }
+            return nil
+        }
+        guard answer.count == 2, let name = answer[0].displayString else { return nil }
+        return Zone(name: name, repeatsHours: !dialect.hasOneOffset(zone: name, system: answer[1].displayString))
+    }
+
+    private static func firstRow(of sql: String, on session: Session, authorization: WriteAuthorization) async throws -> [BerryValue] {
         var row: [BerryValue] = []
         let events = QueryService.execute(
             sql, on: session, autoLimit: nil, recordHistory: false,
@@ -102,11 +146,13 @@ extension ChangeSet {
             add(values.map { ($0.key, $0.value) }, to: &places, dialect: dialect)
         }
         guard !places.isEmpty else { return }
+        let zone = try await RepeatedHours.zone(of: session, dialect: dialect, authorization: authorization)
         if !timestampZones.isEmpty, places.contains(where: { !$0.isMoment }) {
-            let sql = "SELECT \(dialect.sessionTimeZone) AS zone"
-            let answer = try await RepeatedHours.firstRow(of: sql, on: session, authorization: authorization)
-            guard let zone = answer.first?.displayString, timestampZones == [zone] else { throw TimeZoneChangedError() }
+            guard let zone, timestampZones == [zone.name] else {
+                throw TimeZoneChangedError(zone: timestampZones.count == 1 ? timestampZones.first : nil)
+            }
         }
+        guard let zone, zone.repeatsHours else { return }
         try await RepeatedHours.requireNone(in: places, dialect: dialect, on: session, authorization: authorization)
     }
 

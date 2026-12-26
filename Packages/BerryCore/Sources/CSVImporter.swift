@@ -441,6 +441,7 @@ public enum CSVImporter {
                     } else {
                         for sql in preparation { try await runner.run(sql) }
                     }
+                    let mayRepeat = try await hoursMayRepeat(in: mapping, on: session, authorization: authorization)
                     var batches = try Batches(records, size: max(1, batchSize), byteLimit: batchByteLimit, mapping: mapping)
                     while true {
                         try Task.checkCancellation()
@@ -449,9 +450,11 @@ public enum CSVImporter {
                         sent = batch
                         firstLine = firstLine ?? batch.first?.line
                         lastLine = batch.last?.line
-                        try await requireSingleMoments(
-                            in: batch, mapping: mapping, nullMarker: nullMarker, on: session, authorization: authorization
-                        )
+                        if mayRepeat {
+                            try await requireSingleMoments(
+                                in: batch, mapping: mapping, nullMarker: nullMarker, on: session, authorization: authorization
+                            )
+                        }
                         try await runner.run(insertSQL(batch))
                         sent = []
                         inserted += batch.count
@@ -523,6 +526,18 @@ public enum CSVImporter {
         // No single row fails when only the batch trips a constraint; the
         // batch's own error and lines then say what is known.
         return Result(insertedRows: 0, failure: line ?? failure)
+    }
+
+    /// Whether a column stores moments and the clock of the session shows some
+    /// times twice. Asked once, since the import has the session to itself.
+    private static func hoursMayRepeat(
+        in mapping: [ColumnMapping], on session: Session, authorization: WriteAuthorization
+    ) async throws -> Bool {
+        guard let dialect = session.dialect as? any MomentLiteralWriting,
+              mapping.contains(where: { column in column.catalogType.map { dialect.isMomentType($0) } == true })
+        else { return false }
+        let zone = try await RepeatedHours.zone(of: session, dialect: dialect, authorization: authorization)
+        return zone?.repeatsHours == true
     }
 
     /// Throws `RepeatedHourError` for a moment that the server would store as

@@ -173,6 +173,10 @@ public struct MySQLDialect: SQLDialect, BitLiteralWriting, MomentLiteralWriting 
 
     public var sessionTimeZone: String { "@@SESSION.time_zone" }
 
+    public var systemTimeZone: String { "@@system_time_zone" }
+
+    public func hasOneOffset(zone: String, system: String?) -> Bool { MySQLSessionZone(session: zone, system: system) != nil }
+
     /// A key that was typed is a text, with the zone it was typed with.
     public func literal(_ value: BerryValue, catalogType: String?) -> String {
         let isTimestamp = catalogType.map(isMomentType) ?? false

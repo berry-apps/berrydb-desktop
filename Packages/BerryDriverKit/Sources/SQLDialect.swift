@@ -482,6 +482,12 @@ public protocol MomentLiteralWriting: SQLDialect {
     /// An expression for the time zone of the session, as in
     /// `QueryStats.timestampZones`.
     var sessionTimeZone: String { get }
+    /// An expression for the time zone of the server, which a session can
+    /// name as its own without saying which one that is.
+    var systemTimeZone: String { get }
+    /// Whether the clock of a session with these two answers shows no time
+    /// twice, as in UTC and at an offset.
+    func hasOneOffset(zone: String, system: String?) -> Bool
 }
 
 extension MomentLiteralWriting {
