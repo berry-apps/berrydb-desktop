@@ -179,6 +179,25 @@ struct WriteFailureMessageTests {
         #expect(refuses != openTransactionNote(.mysql, changesSchema: true))
     }
 
+    /// A libSQL server puts "SQLite error: " before the same words.
+    @Test(arguments: ["en", "vi"])
+    func saysWhatToDoAboutABrokenView(language: String) throws {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        let advice = language == "vi" ? "hãy sửa hoặc xoá nó rồi thử lại." : "repair or remove it, then try again."
+        for message in ["error in view v: no such table: main.gone", "SQLite error: error in trigger tr: no such column: gone"] {
+            let error = DriverError.queryFailed(message: message, code: 1)
+            let lines = writeFailureMessage(error, bundle: bundle).components(separatedBy: "\n")
+            #expect(lines.count == 2 && lines.first == error.localizedDescription)
+            #expect(lines.last?.hasSuffix(advice) == true)
+        }
+        // These worked until the change that was refused.
+        for message in ["error in view v after drop column: no such column: a", "error in view v after rename: no such column: a"] {
+            let error = DriverError.queryFailed(message: message, code: 1)
+            #expect(writeFailureMessage(error, bundle: bundle) == error.localizedDescription)
+        }
+    }
+
     @Test func keepsTheServersOwnError() {
         #expect(writeFailureMessage(refused) == refused.localizedDescription)
     }

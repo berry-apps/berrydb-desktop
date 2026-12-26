@@ -374,6 +374,38 @@ struct SchemaDesignSQLiteTests {
         }
     }
 
+    /// Two alterations that wait while another one has turned the setting off
+    /// must not take that for what they have to leave behind.
+    @Test func alterationsThatWaitLeaveTheSettingAsItWas() async throws {
+        try await withTables { fixture, users in
+            let session = fixture.session
+            try await fixture.rows("CREATE TABLE other (id INTEGER, note TEXT)")
+            let other = try await TableDesign.load(TableRef(name: "other"), from: session.connection.introspector)
+            var renamed = users
+            var renamedOther = other
+            renamed.columns[1].name = "label"
+            renamedOther.columns[1].name = "memo"
+            let alterations = [
+                TableAlteration(original: users, edited: renamed, driver: .sqlite),
+                TableAlteration(original: other, edited: renamedOther, driver: .sqlite),
+            ]
+            let waiting = try await session.alone(for: .schemaChange) { () async throws -> [Task<Int, any Error>] in
+                try await fixture.rows("PRAGMA legacy_alter_table = OFF")
+                // Detached, since a plain task would belong to this turn.
+                let tasks = alterations.map { alteration in
+                    Task.detached { try await alteration.apply(on: session) }
+                }
+                try await session.gate.untilQueued(2)
+                try await fixture.rows("PRAGMA legacy_alter_table = ON")
+                return tasks
+            }
+            for task in waiting { _ = try await task.value }
+            #expect(try await fixture.detail(TableRef(name: "usr")).columns.map(\.name) == ["id", "label"])
+            #expect(try await fixture.detail(TableRef(name: "other")).columns.map(\.name) == ["id", "memo"])
+            #expect(try await fixture.rows("PRAGMA legacy_alter_table") == [[.int(1)]])
+        }
+    }
+
     @Test func aFailureLeavesAllTablesAndTheSettingAsTheyWere() async throws {
         try await withTables { fixture, original in
             try await fixture.rows("PRAGMA legacy_alter_table = ON")

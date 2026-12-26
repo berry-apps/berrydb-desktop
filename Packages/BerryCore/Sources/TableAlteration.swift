@@ -129,13 +129,12 @@ public struct TableAlteration: Sendable {
             return try await SQLiteRebuildRun(session: session, planned: planned, approval: approval, check: check, onStep: onStep).run()
         }
         let turnsOffLegacyAlter = planned.contains { $0.sql == SQLiteSchemaChangeEmitter.checksOthers }
-        let wasLegacyAlter = turnsOffLegacyAlter ? await legacyAlter(on: session) == true : false
+        let runAll: @Sendable () async throws -> Int = {
+            try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: check)
+        }
         do {
-            let count = try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: check)
-            if wasLegacyAlter { await restoreLegacyAlter(on: session) }
-            return count
+            return try await turnsOffLegacyAlter ? keepingLegacyAlter(on: session, runAll) : runAll()
         } catch {
-            if wasLegacyAlter { await restoreLegacyAlter(on: session) }
             guard var partial = error as? PartialApplyError else { throw error }
             partial.restoring = (try? restoring(planned, applied: partial.applied.count, dialect: session.dialect)) ?? []
             throw partial
@@ -228,6 +227,23 @@ public struct TableAlteration: Sendable {
         switch try? await rows("PRAGMA legacy_alter_table", on: session).first?.first {
         case .int(let value): value != 0
         default: nil
+        }
+    }
+
+    /// Reads the setting, runs `body` and puts the setting back in one turn on
+    /// the connection. Another alteration that read it in between would take
+    /// OFF for what it has to leave behind.
+    private func keepingLegacyAlter(on session: Session, _ body: @Sendable () async throws -> Int) async throws -> Int {
+        try await session.alone(for: .schemaChange) {
+            let wasOn = await legacyAlter(on: session) == true
+            do {
+                let count = try await body()
+                if wasOn { await restoreLegacyAlter(on: session) }
+                return count
+            } catch {
+                if wasOn { await restoreLegacyAlter(on: session) }
+                throw error
+            }
         }
     }
 

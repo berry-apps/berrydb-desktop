@@ -913,7 +913,7 @@ extension PostgresColumnChangeTests {
             """
             CREATE TABLE \(schema).t (
                 id int PRIMARY KEY, email text, code text, deleted_at date, starts int, ends int, seen int, base int,
-                twice int GENERATED ALWAYS AS (base * 2) STORED, "from" int DEFAULT 3,
+                twice int GENERATED ALWAYS AS (base * 2) STORED, "from" int DEFAULT 3, label text,
                 CONSTRAINT ordered CHECK (starts < ends), CONSTRAINT late CHECK ("from" > 1))
             """,
             "CREATE UNIQUE INDEX one_active ON \(schema).t (email) WHERE deleted_at IS NULL",
@@ -921,6 +921,12 @@ extension PostgresColumnChangeTests {
             "CREATE STATISTICS \(schema).pair ON starts, ends FROM \(schema).t",
             "CREATE VIEW \(schema).v AS SELECT seen FROM \(schema).t",
             "CREATE POLICY own ON \(schema).t USING (seen > 0)",
+            "CREATE FUNCTION \(schema).trimmed(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT btrim($1)'",
+            // It depends on the other function besides the column.
+            """
+            CREATE FUNCTION \(schema).labels() RETURNS SETOF text LANGUAGE sql
+            BEGIN ATOMIC SELECT \(schema).trimmed(label) FROM \(schema).t; END
+            """,
         ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
             #expect(try await fixture.uses(of: "deleted_at", in: table) == (["one_active"], []))
             #expect(try await fixture.uses(of: "code", in: table) == (["folded"], []))
@@ -928,6 +934,9 @@ extension PostgresColumnChangeTests {
             #expect(try await fixture.uses(of: "from", in: table) == (["late"], []))
             let seen = try await fixture.uses(of: "seen", in: table)
             #expect(seen.removed.isEmpty && seen.refused.count == 2)
+            let label = try await fixture.uses(of: "label", in: table)
+            #expect(label.removed.isEmpty && label.refused.count == 1)
+            #expect(label.refused.first?.contains("labels()") == true)
             // Before PostgreSQL 15 it would go too.
             let base = try await fixture.uses(of: "base", in: table)
             #expect(base.removed + base.refused == ["twice"])
@@ -967,8 +976,9 @@ extension PostgresColumnChangeTests {
             "CREATE TABLE \(schema).two () INHERITS (\(schema).p, \(schema).q)",
             "CREATE TABLE \(schema).left_side () INHERITS (\(schema).p)", "CREATE TABLE \(schema).right_side () INHERITS (\(schema).p)",
             "CREATE TABLE \(schema).joined () INHERITS (\(schema).left_side, \(schema).right_side)",
+            "CREATE TABLE \(schema).below () INHERITS (\(schema).two)",
         ]
-        let indexes: [String] = ["c", "own", "two", "joined"].map { "CREATE INDEX i_\($0) ON \(schema).\($0) (a)" }
+        let indexes: [String] = ["c", "own", "two", "joined", "below"].map { "CREATE INDEX i_\($0) ON \(schema).\($0) (a)" }
         let cleanup = ["DROP SCHEMA \(schema) CASCADE"]
         try await AlterationFixture.run(config(.postgres, server), setup: setup + indexes, cleanup: cleanup) { fixture in
             func found(_ column: String, in name: String) async throws -> Set<String> {
@@ -979,7 +989,8 @@ extension PostgresColumnChangeTests {
             }
             #expect(try await found("gone", in: "e") == ["shared -", "one_active e_1", "pair e_2", "halves e_2"])
             #expect(try await found("code", in: "e") == ["shared -", "late -"])
-            // `own` declares the column itself and `two` has it from `q` too.
+            // `own` declares the column itself, and `two` has it from `q` too
+            // and keeps it for `below`.
             #expect(try await found("a", in: "p") == ["i_c c", "i_joined joined"])
 
             try await fixture.alter(TableRef(database: schema, name: "e")) { $0.removeColumn("gone") }
@@ -988,7 +999,7 @@ extension PostgresColumnChangeTests {
                 SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
                 WHERE c.relnamespace = '\(schema)'::regnamespace ORDER BY 1
                 """)
-            #expect(left == [[.text("i_own")], [.text("i_two")]])
+            #expect(left == [[.text("i_below")], [.text("i_own")], [.text("i_two")]])
             #expect(try await found("day", in: "e").isEmpty)
         }
     }
@@ -1004,10 +1015,15 @@ extension MySQLColumnChangeTests {
         let table = TableRef(database: server.database, name: name)
         try await AlterationFixture.run(config(.mysql, server), setup: [
             """
-            CREATE TABLE \(name) (id int PRIMARY KEY, a int, b int, c int, d int CHECK (id < d), CONSTRAINT \(name)_one CHECK (a > 0),
+            CREATE TABLE \(name) (id int PRIMARY KEY, a int, b int, c int, CONSTRAINT \(name)_one CHECK (a > 0),
                 CONSTRAINT \(name)_two CHECK (b < c)) ENGINE = InnoDB
             """,
         ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
+            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.first?.displayString?.contains("MariaDB") == true
+            // MySQL refuses a check at a column that uses another one
+            // (https://github.com/mysql/mysql-server/blob/mysql-8.4.0/mysql-test/r/check_constraints.result).
+            let check: String = isMariaDB ? "CHECK (id < d)" : ", ADD CONSTRAINT \(name)_three CHECK (id < d)"
+            try await fixture.rows("ALTER TABLE \(name) ADD COLUMN d int \(check)")
             #expect(try await fixture.uses(of: "a", in: table) == (["\(name)_one"], []))
             #expect(try await fixture.uses(of: "b", in: table) == ([], ["\(name)_two"]))
             await #expect(throws: DriverError.self) { try await fixture.alter(table) { $0.removeColumn("b") } }
@@ -1015,7 +1031,6 @@ extension MySQLColumnChangeTests {
             func checks() async throws -> Set<String> {
                 Set(try await fixture.design(table).dependents?.filter { $0.kind == .constraint }.map(\.name) ?? [])
             }
-            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.first?.displayString?.contains("MariaDB") == true
             let ofD = try await fixture.uses(of: "d", in: table)
             guard isMariaDB else {
                 #expect(try await checks().count == 2 && ofD.removed.isEmpty && ofD.refused.count == 1)

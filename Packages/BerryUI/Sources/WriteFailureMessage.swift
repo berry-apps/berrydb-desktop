@@ -115,6 +115,11 @@ func writeFailureMessage(
             localized: "The file has changed since it was chosen. Choose it again to import it. Nothing was imported.",
             bundle: bundle
         )
+    case let broken as DriverError where namesABrokenObject(broken):
+        let advice = String(
+            localized: "This view or trigger was already broken: repair or remove it, then try again.", bundle: bundle
+        )
+        return broken.localizedDescription + "\n" + advice
     case is CancellationError:
         return DriverError.cancelled.localizedDescription
     default:
@@ -152,6 +157,16 @@ private func message(for failure: TableRebuildError, bundle: Bundle) -> String {
             bundle: bundle
         )
     }
+}
+
+/// Whether SQLite refused a schema change because of a view or trigger that
+/// failed before it. For one that the change itself would break, the message
+/// goes on with "after drop column" or "after rename" behind the name
+/// (observed with SQLite 3.54.0).
+private func namesABrokenObject(_ error: DriverError) -> Bool {
+    let message = error.detail
+    guard message.contains("error in view ") || message.contains("error in trigger ") else { return false }
+    return !message.contains(" after drop column: ") && !message.contains(" after rename: ")
 }
 
 /// The editor tab with `PartialApplyError.restoring`.
