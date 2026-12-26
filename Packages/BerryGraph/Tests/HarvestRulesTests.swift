@@ -7,7 +7,7 @@ import Testing
 @testable import BerryGraph
 
 /// The scripted catalog of the harvest tests with rules beside it.
-final class RulesIntrospector: TableRulesReading, @unchecked Sendable {
+final class RulesIntrospector: TableRulesReading, CatalogReadScoping, @unchecked Sendable {
     let catalog = ScriptedIntrospector()
     private let lock = NSLock()
     private var stored: [TableRef: TableRules] = [:]
@@ -16,6 +16,8 @@ final class RulesIntrospector: TableRulesReading, @unchecked Sendable {
         set { lock.withLock { stored = newValue } }
     }
     var failure: (any Error)?
+    /// Runs before the rules of some tables are given, and may throw.
+    var onRules: (@Sendable (_ refs: [TableRef]) throws -> Void)?
     /// Closed, it keeps a pass at its first read of rules.
     let gate = Gate()
 
@@ -39,9 +41,13 @@ final class RulesIntrospector: TableRulesReading, @unchecked Sendable {
             catalog.record("refused rules")
             throw failure
         }
+        try onRules?(refs)
         let known = rules
         return Dictionary(uniqueKeysWithValues: refs.map { ($0, known[$0] ?? TableRules()) })
     }
+
+    func beginCatalogReads() async throws -> CatalogReadScope? { try await catalog.beginCatalogReads() }
+    func endCatalogReads(_ scope: CatalogReadScope, commit: Bool) async { await catalog.endCatalogReads(scope, commit: commit) }
 
     var ruleReads: [Int] { catalog.calls.filter { $0.name == "rules" }.map(\.count) }
 }

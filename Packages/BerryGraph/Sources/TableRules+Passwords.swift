@@ -56,7 +56,7 @@ extension GraphReader.ChangeEntry {
 }
 
 extension SchemaDefinition.Column {
-    fileprivate func withoutPasswords() -> Self {
+    func withoutPasswords() -> Self {
         Self(
             name: name, type: type, nullable: nullable,
             defaultValue: defaultValue.map { SQLSecretRedactor.redact($0, driver: nil) }, primaryKey: primaryKey

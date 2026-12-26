@@ -1,0 +1,368 @@
+import BerryDriverKit
+import BerryStore
+import Foundation
+import Testing
+
+@testable import BerryGraph
+
+/// Short forms for the objects of a comparison.
+enum Compared {
+    typealias Column = SchemaDefinition.Column
+
+    static func column(
+        _ name: String, _ type: String = "integer", nullable: Bool = false, default value: String? = nil, key: Bool = false
+    ) -> Column {
+        Column(name: name, type: type, nullable: nullable, defaultValue: value, primaryKey: key)
+    }
+
+    static func table(
+        _ name: String, in schema: String? = "public", _ columns: [Column], rules: TableRules? = TableRules(),
+        unread: SchemaSnapshot.Unread? = nil
+    ) -> SchemaSnapshot.Object {
+        SchemaSnapshot.Object(
+            key: SchemaObjectKey(database: schema, name: name, kind: "table"),
+            definition: unread == nil ? SchemaDefinition(columns: columns, indexes: []) : nil,
+            rules: unread == nil ? rules : nil, unread: unread
+        )
+    }
+
+    static func view(_ name: String, in schema: String? = "public", _ query: String?) -> SchemaSnapshot.Object {
+        SchemaSnapshot.Object(
+            key: SchemaObjectKey(database: schema, name: name, kind: "view"),
+            definition: SchemaDefinition(columns: [column("id")], indexes: []), rules: TableRules(viewText: query)
+        )
+    }
+
+    static func snapshot(_ engine: SchemaSnapshot.Engine = .postgres, _ objects: [SchemaSnapshot.Object]) -> SchemaSnapshot {
+        let schemas = Set(objects.compactMap(\.key.database)).sorted()
+        return SchemaSnapshot(engine: engine, version: "1", readAt: Date(timeIntervalSince1970: 0), schemas: schemas, objects: objects)
+    }
+
+    static func key(
+        _ name: String? = "orders_customer_fkey", _ columns: [String] = ["customer_id"], to table: String, in schema: String? = "public",
+        _ referenced: [String] = ["id"], onDelete: ForeignKeyAction? = .noAction, isTargetKnown: Bool = true
+    ) -> TableRules.ForeignKey {
+        let target = isTargetKnown ? TableRef(database: schema, name: table) : ForeignKeyConstraint.unknownTarget
+        let pairs = zip(columns, referenced).map { ForeignKeyConstraint.Pair(column: $0, referencedColumn: isTargetKnown ? $1 : nil) }
+        return TableRules.ForeignKey(ForeignKeyConstraint(
+            source: TableRef(database: schema, name: "orders"), target: target, name: name, ordinal: 0, pairs: pairs,
+            onDelete: onDelete, onUpdate: .noAction, isEnforced: true, isValidated: true
+        ))
+    }
+}
+
+@Suite("Comparison of two schemas")
+struct SchemaComparisonTests {
+    private typealias Rename = SchemaComparison.Rename
+
+    private func compare(
+        _ engine: SchemaSnapshot.Engine = .postgres, _ source: [SchemaSnapshot.Object], _ target: [SchemaSnapshot.Object],
+        _ settings: SchemaComparison.Settings = .init()
+    ) throws -> SchemaComparison {
+        try SchemaComparison(source: Compared.snapshot(engine, source), target: Compared.snapshot(engine, target), settings: settings)
+    }
+
+    private func facts(_ change: TableRuleChange?) -> [String] { (change?.facts ?? []).map(\.name) }
+
+    /// One of everything that is compared.
+    private func shop(in schema: String? = "public") -> [SchemaSnapshot.Object] {
+        let qualifier = schema.map { "\($0)." } ?? ""
+        var index = TableRules.Index(name: "orders_total_idx", method: "btree", isUnique: false, parts: [.init("total", options: "DESC")])
+        index.filter = "(total > 0)"
+        return [
+            Compared.table("customers", in: schema, [
+                Compared.column("id", default: "nextval('\(qualifier)customers_id_seq'::regclass)", key: true),
+            ], rules: TableRules(
+                constraints: [.init(name: "customers_pkey", kind: .primaryKey, columns: ["id"], definition: "PRIMARY KEY (id)")],
+                indexes: [.init(name: "customers_pkey", method: "btree", isUnique: true, parts: [.init("id")])]
+            )),
+            Compared.table("orders", in: schema, [
+                Compared.column("id"), Compared.column("customer_id"), Compared.column("total", "numeric(10,2)", nullable: true),
+            ], rules: TableRules(
+                constraints: [.init(name: "positive", kind: .check, definition: "CHECK ((total > (0)::numeric))")],
+                indexes: [index], foreignKeys: [Compared.key(to: "customers", in: schema)]
+            )),
+            Compared.view("open_orders", in: schema, " SELECT id\n   FROM \(qualifier)orders;"),
+        ]
+    }
+
+    // MARK: Equal
+
+    @Test func theSameSchemaTwiceHasNoDifferences() throws {
+        let result = try compare(shop(), shop())
+        #expect(result.differences == 0 && result.isComplete)
+        #expect(result.entries.map(\.id.name) == ["customers", "open_orders", "orders"])
+        #expect(result.entries.allSatisfy { $0.outcome == .equal && $0.definition == nil && $0.rules.isEmpty })
+        #expect(try compare([], []).entries.isEmpty)
+    }
+
+    @Test func oneChosenSchemaOnEachSideIsComparedUnderAnyName() throws {
+        let settings = SchemaComparison.Settings(sourceSchemas: ["dev"], targetSchemas: ["staging"])
+        let result = try compare(shop(in: "dev"), shop(in: "staging"), settings)
+        #expect(result.schemaPair == .init(source: "dev", target: "staging"))
+        #expect(result.differences == 0, "\(result.entries.filter { $0.outcome != .equal })")
+        // Without the choice they are two schemas of different names.
+        let all = try compare(shop(in: "dev"), shop(in: "staging"))
+        #expect(all.schemaPair == nil && all.count(.onlyInSource) == 3 && all.count(.onlyInTarget) == 3)
+    }
+
+    /// There the schema is the database, and two databases on one server
+    /// cannot have one name.
+    @Test func twoDatabasesOfMySQLAreComparedUnderAnyName() throws {
+        func orders(_ database: String) -> [SchemaSnapshot.Object] {
+            [Compared.view("v", in: database, "select `\(database)`.`orders`.`id` AS `id` from `\(database)`.`orders`")]
+        }
+        let result = try compare(.mysql, orders("shop_dev"), orders("shop_staging"))
+        #expect(result.differences == 0 && result.entries.count == 1)
+    }
+
+    @Test(arguments: [
+        (SchemaSnapshot.Engine.mysql, "int(11)", "int", true), (.mysql, "bigint(20) unsigned", "bigint unsigned", true),
+        (.mysql, "tinyint(1)", "tinyint", false), (.mysql, "int(5) unsigned zerofill", "int unsigned", false),
+        (.mysql, "varchar(20)", "varchar(30)", false), (.mysql, "enum('a','B')", "enum('a','b')", false),
+        (.sqlite, "INTEGER", "integer", true), (.sqlite, "INT", "INTEGER", false), (.sqlite, "VARCHAR (20)", "varchar(20)", true),
+        (.sqlserver, "nvarchar(50)", "nvarchar(100)", false), (.postgres, "numeric(10,2)", "numeric(12,2)", false),
+        (.postgres, "timestamp without time zone", "timestamp with time zone", false),
+    ] as [(SchemaSnapshot.Engine, String, String, Bool)])
+    func typesAreEqualOnlyWhereTheEngineTakesThemForOne(
+        engine: SchemaSnapshot.Engine, one: String, other: String, areEqual: Bool
+    ) throws {
+        let result = try compare(
+            engine, [Compared.table("t", [Compared.column("x", one)])], [Compared.table("t", [Compared.column("x", other)])]
+        )
+        #expect((result.differences == 0) == areEqual)
+    }
+
+    @Test(arguments: [
+        (SchemaSnapshot.Engine.sqlserver, "((0))", "(0)", true), (.sqlserver, "(getdate())", "getdate()", true),
+        (.sqlserver, "((1)+(2))", "((1)-(2))", false), (.sqlserver, "((1)+(2))", "(1)+(2)", true),
+        (.postgres, "'now()'::text", "now()", false), (.postgres, "'a'::text", "'a'::character varying", false),
+        (.postgres, "'a  b'::text", "'a b'::text", false), (.mysql, "a  b", "a b", false), (.sqlite, "( 1 )", "1", true),
+        (.sqlite, "a b", "ab", false),
+    ] as [(SchemaSnapshot.Engine, String, String, Bool)])
+    func defaultsAreEqualOnlyWhereTheEngineTakesThemForOne(
+        engine: SchemaSnapshot.Engine, one: String, other: String, areEqual: Bool
+    ) throws {
+        let result = try compare(
+            engine, [Compared.table("t", [Compared.column("x", default: one)])], [Compared.table("t", [Compared.column("x", default: other)])]
+        )
+        #expect((result.differences == 0) == areEqual)
+    }
+
+    @Test func aNameTheServerMadeUpIsNoDifference() throws {
+        func table(_ engine: SchemaSnapshot.Engine, _ name: String) -> [SchemaSnapshot.Object] {
+            [Compared.table("orders", [Compared.column("x")], rules: TableRules(
+                constraints: [.init(name: name, kind: .check, definition: "([x]>(0))")]
+            ))]
+        }
+        let made: [(SchemaSnapshot.Engine, String, String)] = [
+            (.sqlserver, "CK__orders__x__4BAC3F29", "CK__orders__x__5CD6CB2B"), (.mysql, "orders_chk_1", "orders_chk_2"),
+            (.mariadb, "CONSTRAINT_1", "CONSTRAINT_2"),
+        ]
+        for (engine, one, other) in made {
+            #expect(try compare(engine, table(engine, one), table(engine, other)).differences == 0, "\(one)")
+        }
+        let chosen = try compare(.sqlserver, table(.sqlserver, "positive"), table(.sqlserver, "above_zero"))
+        #expect(facts(chosen.entries.first?.rules.first) == ["name"])
+    }
+
+    // MARK: Different
+
+    @Test func whatOnlyOneSideHasIsListed() throws {
+        let result = try compare(shop() + [Compared.table("coupons", [Compared.column("id")])], Array(shop().dropLast()))
+        #expect(result.entries.filter { $0.outcome == .onlyInSource }.map(\.id.name) == ["coupons", "open_orders"])
+        #expect(result.differences == 2 && result.isComplete)
+        let back = try compare(Array(shop().dropLast()), shop())
+        #expect(back.entries.filter { $0.outcome == .onlyInTarget }.map(\.id.name) == ["open_orders"])
+        // A view does not match a table of its name.
+        let kinds = try compare([Compared.table("x", [Compared.column("id")])], [Compared.view("x", "SELECT 1")])
+        #expect(kinds.count(.onlyInSource) == 1 && kinds.count(.onlyInTarget) == 1)
+    }
+
+    @Test func eachPartOfATableIsCompared() throws {
+        let plain = [Compared.column("a", "text"), Compared.column("b", "text")]
+        func difference(_ old: TableRules, _ new: TableRules, _ columns: [Compared.Column]? = nil) throws -> SchemaComparison.Entry {
+            let result = try compare([Compared.table("t", plain, rules: old)], [Compared.table("t", columns ?? plain, rules: new)])
+            #expect(result.differences == 1 && result.isComplete)
+            return try #require(result.entries.first)
+        }
+        let columns = try #require(try difference(TableRules(), TableRules(), [
+            Compared.column("b", "text", nullable: true, default: "'x'::text"), Compared.column("a", "text"), Compared.column("c", "text"),
+        ]).definition)
+        #expect(columns.columnsAdded == ["c"] && columns.columnsReordered)
+        #expect(columns.columnsChanged.first?.from.nullable == false && columns.columnsChanged.first?.to.nullable == true)
+
+        let check = TableRules.Constraint(name: "c", kind: .check, definition: "CHECK ((a <> b))")
+        var other = check
+        other.definition = "CHECK ((a = b))"
+        #expect(facts(try difference(TableRules(constraints: [check]), TableRules(constraints: [other])).rules.first) == ["definition"])
+        other = check
+        other.isValidated = false
+        #expect(facts(try difference(TableRules(constraints: [check]), TableRules(constraints: [other])).rules.first) == ["validated"])
+
+        let index = TableRules.Index(name: "i", method: "btree", isUnique: false, parts: [.init("a")])
+        var partial = index
+        partial.filter = "(a IS NOT NULL)"
+        #expect(facts(try difference(TableRules(indexes: [index]), TableRules(indexes: [partial])).rules.first) == ["filter"])
+
+        let key = Compared.key(nil, ["a"], to: "p"), cascading = Compared.key(nil, ["a"], to: "p", onDelete: .cascade)
+        #expect(facts(try difference(TableRules(foreignKeys: [key]), TableRules(foreignKeys: [cascading])).rules.first) == ["on_delete"])
+
+        var comment = TableRules.Column(name: "a")
+        comment.comment = "in cents"
+        #expect(facts(try difference(TableRules(), TableRules(columns: [comment])).rules.first) == ["comment"])
+        comment = TableRules.Column(name: "a")
+        comment.collation = "C"
+        #expect(facts(try difference(TableRules(), TableRules(columns: [comment])).rules.first) == ["collation"])
+    }
+
+    @Test func aDifferentQueryOfAViewIsReported() throws {
+        let result = try compare([Compared.view("v", "SELECT 1")], [Compared.view("v", "SELECT 2")])
+        #expect(result.entries.first?.rules.first?.part == .viewQuery && result.differences == 1)
+        #expect(try compare([Compared.view("v", "SELECT  1")], [Compared.view("v", "SELECT\n1")]).differences == 0)
+    }
+
+    /// The server keeps an index for each, under the same name.
+    @Test func aPrimaryKeyAndItsIndexAreOneDifference() throws {
+        func table(_ columns: [String]) -> SchemaSnapshot.Object {
+            let rules = columns.isEmpty ? TableRules() : TableRules(
+                constraints: [.init(name: "t_pkey", kind: .primaryKey, columns: columns)],
+                indexes: [.init(name: "t_pkey", method: "btree", isUnique: true, parts: columns.map { .init($0) })]
+            )
+            return Compared.table("t", ["a", "b"].map { Compared.column($0, key: columns.contains($0)) }, rules: rules)
+        }
+        let pairs: [([String], [String])] = [(["a"], ["a", "b"]), (["a"], []), ([], ["a"])]
+        for (one, other) in pairs {
+            let entry = try #require(try compare([table(one)], [table(other)]).entries.first)
+            #expect(entry.rules.map(\.part) == [.primaryKey] && entry.definition == nil, "\(one) \(other)")
+        }
+    }
+
+    /// A MySQL column names its collation only when it is not the table's.
+    @Test func theCollationOfATableCountsForItsColumns() throws {
+        func table(_ collation: String) -> [SchemaSnapshot.Object] {
+            var rules = TableRules()
+            rules.collation = collation
+            return [Compared.table("t", [Compared.column("id", "int"), Compared.column("name", "varchar(20)")], rules: rules)]
+        }
+        let entry = try #require(try compare(.mysql, table("utf8mb4_bin"), table("utf8mb4_0900_ai_ci")).entries.first)
+        #expect(entry.rules.map(\.name) == ["name"] && facts(entry.rules.first) == ["collation"])
+        #expect(try compare(.mysql, table("utf8_general_ci"), table("utf8mb3_general_ci")).differences == 0)
+        #expect(try compare(.mysql, table("utf8mb4_bin"), table("utf8mb4_0900_ai_ci"), .init(ignored: [.collation])).differences == 0)
+    }
+
+    @Test func whatIsIgnoredIsNoDifference() throws {
+        var comment = TableRules.Column(name: "a")
+        comment.comment = "in cents"
+        let index = TableRules.Index(name: "i", method: "btree", isUnique: false, parts: [.init("a")])
+        let renamed = TableRules.Index(name: "j", method: "btree", isUnique: false, parts: [.init("a")])
+        let one = [Compared.table("t", [Compared.column("a"), Compared.column("b")], rules: TableRules(indexes: [index]))]
+        let other = [Compared.table("t", [Compared.column("b"), Compared.column("a")], rules: TableRules(columns: [comment], indexes: [renamed]))]
+        let entry = try #require(try compare(one, other).entries.first)
+        #expect(entry.definition?.columnsReordered == true && entry.rules.map(\.part) == [.index, .column])
+        #expect(try compare(one, other, .init(ignored: [.columnOrder, .comments, .names])).differences == 0)
+        #expect(try compare(one, other, .init(ignored: [.columnOrder, .comments])).differences == 1)
+    }
+
+    // MARK: Not compared
+
+    /// Nothing that was not read may pass for equal.
+    @Test func whatWasNotReadIsNeverEqual() throws {
+        let columns = [Compared.column("a")]
+        var check = TableRules.Constraint(name: "c", kind: .check)
+        check.unknown = ["definition"]
+        var column = TableRules.Column(name: "a")
+        column.unknown = ["expression"]
+        var index = TableRules.Index(name: "i", method: nil, isUnique: false, parts: [.init("a")])
+        index.unknown = ["filter"]
+        let hidden = Compared.key("k", ["a"], to: "", isTargetKnown: false)
+        let cases: [(SchemaSnapshot.Object, String?, String?)] = [
+            (Compared.table("t", columns, unread: .refused("no")), nil, nil), (Compared.table("t", columns, unread: .noAnswer), nil, nil),
+            (Compared.table("t", columns, rules: nil), nil, "rules"),
+            (Compared.table("t", columns, rules: TableRules(unknown: ["constraints"])), nil, "constraints"),
+            (Compared.table("t", columns, rules: TableRules(constraints: [check])), "c", "definition"),
+            (Compared.table("t", columns, rules: TableRules(columns: [column])), "a", "expression"),
+            (Compared.table("t", columns, rules: TableRules(indexes: [index])), "i", "filter"),
+            (Compared.table("t", columns, rules: TableRules(foreignKeys: [hidden])), "k", "references"),
+            (Compared.view("t", nil), nil, "view_text"),
+        ]
+        for (object, part, fact) in cases {
+            let result = try compare([object], [object])
+            let entry = try #require(result.entries.first)
+            #expect(entry.outcome == .notCompared && !result.isComplete, "\(fact ?? "all")")
+            #expect(entry.gaps.contains { $0.side == .source && $0.part == part && $0.fact == fact })
+            #expect(entry.gaps.contains { $0.side == .target && $0.part == part && $0.fact == fact })
+        }
+        // A side that has it does not make up for the other one.
+        for sides in [(nil, "SELECT 1"), ("SELECT 1", nil)] as [(String?, String?)] {
+            let result = try compare([Compared.view("v", sides.0)], [Compared.view("v", sides.1)])
+            #expect(result.entries.first?.outcome == .notCompared && result.differences == 0)
+        }
+    }
+
+    @Test func aDefaultThatOneSideHidesIsNotCompared() throws {
+        var column = TableRules.Column(name: "a")
+        column.unknown = ["default"]
+        let hidden = Compared.table("t", [Compared.column("a")], rules: TableRules(columns: [column]))
+        let shown = Compared.table("t", [Compared.column("a", default: "((0))")])
+        for (one, other) in [(hidden, shown), (shown, hidden)] {
+            let entry = try #require(try compare(.sqlserver, [one], [other]).entries.first)
+            #expect(entry.outcome == .notCompared && entry.gaps.map(\.fact) == ["default"])
+        }
+    }
+
+    @Test func anObjectThatIsOnlyOnOneSideIsCertainWithoutItsDetails() throws {
+        let result = try compare([Compared.table("t", [], unread: .refused("no"))], [])
+        #expect(result.count(.onlyInSource) == 1 && result.isComplete)
+    }
+
+    @Test func differentEnginesAreRefused() {
+        #expect(throws: SchemaComparison.Failure.differentEngines(.mysql, .mariadb)) {
+            try SchemaComparison(source: Compared.snapshot(.mysql, []), target: Compared.snapshot(.mariadb, []))
+        }
+    }
+
+    // MARK: Renames
+
+    @Test func aRenameIsOfferedAndCountsOnlyOnceConfirmed() throws {
+        func customers(_ column: String) -> SchemaSnapshot.Object {
+            Compared.table("customers", [Compared.column("id"), Compared.column(column, "text"), Compared.column("note", "text")], rules: TableRules(
+                constraints: [.init(name: "c", kind: .check, definition: "CHECK ((\(column) <> ''::text))")],
+                indexes: [.init(name: "i", method: "btree", isUnique: true, parts: [.init(column)])]
+            ))
+        }
+        let (old, new) = ([customers("email")], [customers("email_address")])
+        let rename = Rename(schema: "public", table: "customers", column: "email", target: "email_address")
+        let entry = try #require(try compare(old, new).entries.first)
+        #expect(entry.definition?.columnsRemoved == ["email"] && entry.definition?.columnsAdded == ["email_address"])
+        #expect(entry.suggestions == [rename])
+        let confirmed = try compare(old, new, .init(renames: [rename]))
+        #expect(confirmed.differences == 0 && confirmed.entries.first?.suggestions == [])
+        #expect(try compare(old, new, .init(declined: [rename])).entries.first?.suggestions == [])
+    }
+
+    @Test func aRenamedTableIsFollowedByWhatRefersToIt() throws {
+        func shop(_ name: String) -> [SchemaSnapshot.Object] {
+            let columns = [Compared.column("id"), Compared.column("name", "text"), Compared.column("city", "text")]
+            return [
+                Compared.table(name, columns),
+                Compared.table("orders", [Compared.column("customer_id")], rules: TableRules(foreignKeys: [Compared.key(to: name)])),
+                Compared.view("v", "SELECT \(name).id FROM public.\(name)"),
+            ]
+        }
+        let result = try compare(shop("customers"), shop("clients"))
+        let rename = Rename(schema: "public", table: "customers", target: "clients")
+        #expect(result.entries.first { $0.id.name == "customers" }?.suggestions == [rename])
+        #expect(result.count(.onlyInSource) == 1 && result.count(.onlyInTarget) == 1 && result.count(.different) == 2)
+        let confirmed = try compare(shop("customers"), shop("clients"), .init(renames: [rename]))
+        #expect(confirmed.differences == 0 && confirmed.entries.count == 3)
+        #expect(confirmed.entries.first { $0.id.name == "customers" }?.targetName == "clients")
+    }
+
+    @Test func settingsAreTheSameAfterTheyWereStored() throws {
+        let settings = SchemaComparison.Settings(
+            sourceSchemas: ["a"], ignored: [.names, .collation], renames: [Rename(schema: nil, table: "t", column: "x", target: "y")]
+        )
+        #expect(try JSONDecoder().decode(SchemaComparison.Settings.self, from: JSONEncoder().encode(settings)) == settings)
+    }
+}

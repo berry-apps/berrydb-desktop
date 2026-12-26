@@ -44,15 +44,19 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// them is not compared: the account lost or got the right to see it,
     /// which is no change of the schema. It is listed as unreadable beside
     /// something that did change.
-    static func all(from old: TableRules, to new: TableRules) -> [TableRuleChange] {
+    ///
+    /// Two databases can differ in what one database does not count as a
+    /// change: with `names`, that a constraint or an index of the same shape
+    /// has another name, and with `comments`, the comment of a column.
+    static func all(from old: TableRules, to new: TableRules, names: Bool = false, comments: Bool = false) -> [TableRuleChange] {
         let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
         var changes: [TableRuleChange] = []
         if !hidden.contains("constraints") {
-            changes += compare(old.constraints.map(Item.init), new.constraints.map(Item.init))
+            changes += compare(old.constraints.map(Item.init), new.constraints.map(Item.init), names: names)
         }
-        changes += compare(old.foreignKeys.map(Item.init), new.foreignKeys.map(Item.init))
-        changes += compare(old.indexes.map(Item.init), new.indexes.map(Item.init))
-        if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns) }
+        changes += compare(old.foreignKeys.map(Item.init), new.foreignKeys.map(Item.init), names: names)
+        changes += compare(old.indexes.map(Item.init), new.indexes.map(Item.init), names: names)
+        if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments) }
         changes += compareQueries(old, new)
         return changes.contains(where: \.isChange) ? changes : []
     }
@@ -69,7 +73,7 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// Two items are the same one when they have the same name and shape, else
     /// the same shape, else the same name: a constraint is often changed by
     /// dropping it and adding another, under a name the server may choose.
-    private static func compare(_ old: [Item], _ new: [Item]) -> [TableRuleChange] {
+    private static func compare(_ old: [Item], _ new: [Item], names: Bool) -> [TableRuleChange] {
         var before = old
         var pairs: [(old: Item, new: Item)] = []
         var after = new
@@ -85,18 +89,35 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
                 return false
             }
         }
-        return pairs.compactMap { $0.new.change(from: $0.old) } + after.map { $0.whole(.added) } + before.map { $0.whole(.removed) }
+        let changed = pairs.compactMap { pair -> TableRuleChange? in
+            let change = pair.new.change(from: pair.old)
+            guard names, pair.old.name != pair.new.name else { return change }
+            let name = Fact(name: "name", before: pair.old.name, after: pair.new.name, isUnreadable: nil)
+            return TableRuleChange(
+                part: pair.new.part, kind: .changed, name: pair.new.name, relation: pair.new.relation,
+                facts: [name] + (change?.facts ?? [])
+            )
+        }
+        return changed + after.map { $0.whole(.added) } + before.map { $0.whole(.removed) }
     }
 
     /// Only columns with something to tell are listed, so one that is missing
     /// on a side has none of the facts there.
-    private static func compareColumns(_ old: [TableRules.Column], _ new: [TableRules.Column]) -> [TableRuleChange] {
+    private static func compareColumns(
+        _ old: [TableRules.Column], _ new: [TableRules.Column], comments: Bool
+    ) -> [TableRuleChange] {
+        func comment(_ name: String, _ columns: [TableRules.Column]) -> String? { columns.first { $0.name == name }?.comment }
         let before = Dictionary(old.map { ($0.name, Item($0)) }, uniquingKeysWith: { first, _ in first })
         let after = Dictionary(new.map { ($0.name, Item($0)) }, uniquingKeysWith: { first, _ in first })
         let names = new.map(\.name) + old.map(\.name).filter { after[$0] == nil }
         return names.compactMap { name in
             let plain = Item(TableRules.Column(name: name))
-            return (after[name] ?? plain).change(from: before[name] ?? plain)
+            let change = (after[name] ?? plain).change(from: before[name] ?? plain)
+            guard comments else { return change }
+            let (was, now) = (comment(name, old), comment(name, new))
+            guard was != now else { return change }
+            let fact = Fact(name: "comment", before: was, after: now, isUnreadable: nil)
+            return TableRuleChange(part: .column, kind: .changed, name: name, relation: nil, facts: (change?.facts ?? []) + [fact])
         }
     }
 

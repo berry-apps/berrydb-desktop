@@ -90,7 +90,7 @@ public struct TableRules: Codable, Sendable, Hashable {
             }
         }
 
-        public let name: String
+        public var name: String
         public var method: String?
         public let isUnique: Bool
         public var parts: [Part]
@@ -114,12 +114,12 @@ public struct TableRules: Codable, Sendable, Hashable {
     }
 
     public struct ForeignKey: Codable, Sendable, Hashable {
-        public let name: String?
-        public let columns: [String]
-        public let referencedSchema: String?
+        public var name: String?
+        public var columns: [String]
+        public var referencedSchema: String?
         /// Nil when the account may not see the table.
-        public let referencedTable: String?
-        public let referencedColumns: [String]
+        public var referencedTable: String?
+        public var referencedColumns: [String]
         public let onDelete: String?
         public let onUpdate: String?
         /// Nil when it depends on the connection, as on SQLite.
