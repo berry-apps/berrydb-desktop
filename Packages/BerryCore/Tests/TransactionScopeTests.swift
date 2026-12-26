@@ -280,6 +280,32 @@ struct TransactionScopeTests {
         }
     }
 
+    /// A stop after the last statement comes before the COMMIT, so nothing is
+    /// applied, and that is certain. Where each statement stands alone it
+    /// comes too late to undo any.
+    @Test func aStopBeforeTheCommitIsNoDoubt() async throws {
+        let stop: @Sendable () async throws -> Void = { withUnsafeCurrentTask { $0?.cancel() } }
+        let atomic = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
+        let session = session(.postgres, PostgresDialect(), on: atomic)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        // No statement, since one that is running would end by the stop.
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                try await TransactionScope.run([], on: session, changesSchema: true, namesFailure: true, check: stop)
+            }.value
+        }
+        #expect(atomic.statementsWithoutProbe.contains("ROLLBACK"))
+        #expect(!atomic.statementsWithoutProbe.contains("COMMIT"))
+
+        let alone = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql)])
+        let other = self.session(.mysql, MySQLDialect(), on: alone)
+        await #expect(throws: UnconfirmedApplyError.self) {
+            try await Task {
+                try await TransactionScope.run([], on: other, changesSchema: true, namesFailure: true, check: stop)
+            }.value
+        }
+    }
+
     /// Either half missing leaves the statements on their own: a driver that
     /// reports no transactions, or a dialect that spells none.
     @Test(arguments: [false, true])

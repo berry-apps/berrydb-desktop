@@ -204,7 +204,8 @@ public enum TransactionScope {
             changesSchema: changesSchema, authorization: approval, work: changesSchema ? .schemaChange : .edits
         )
         options.joinsOnly = joinsOnly
-        let ranAll = OSAllocatedUnfairLock(initialState: false)
+        /// Set once every statement ran.
+        let finished = OSAllocatedUnfairLock<TransactionScopeRunner?>(initialState: nil)
         let outcome: Outcome<(any Error)?>
         do {
             outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
@@ -217,13 +218,15 @@ public enum TransactionScope {
                     }
                     if let onSaved, await !runner.isAtomic { await onSaved(index + 1) }
                 }
-                ranAll.withLock { $0 = true }
+                finished.withLock { $0 = runner }
                 return (nil, .commit)
             }
         } catch {
-            let isUnconfirmed = ranAll.withLock { $0 } && session.mayHaveApplied(error)
-            if namesFailure, isUnconfirmed { throw UnconfirmedApplyError(cause: error, total: statements.count) }
-            throw error
+            guard namesFailure, let runner = finished.withLock({ $0 }), session.mayHaveApplied(error) else { throw error }
+            // Stopped between the last statement and the COMMIT, which was
+            // not sent then.
+            if await runner.wasUndone { throw error }
+            throw UnconfirmedApplyError(cause: error, total: statements.count)
         }
         guard let error = outcome.value else { return statements.count }
         guard let failure = outcome.failures.first, outcome.kept > 0 || namesFailure else { throw error }
@@ -304,6 +307,9 @@ public actor TransactionScopeRunner {
     /// statements must not wait for the turn it has.
     private let held: [SessionGate.Hold]
     private var phase = Phase.alone
+    /// Whether an error ended the scope before it was to save its statements,
+    /// and all of them were undone. Never true where they stand alone.
+    private(set) var wasUndone = false
     /// The savepoint the scope runs behind when a transaction was already
     /// open. That transaction is not the scope's to end.
     private var joinedAt: String?
@@ -548,6 +554,7 @@ public actor TransactionScopeRunner {
             defer { tracker.setTransactionJoined(wasJoined, sessionID: session.id) }
             do {
                 try await undoInOpenTransaction(savepoint: joinedAt, after: error)
+                wasUndone = true
                 return error
             } catch {
                 return error
@@ -557,7 +564,11 @@ public actor TransactionScopeRunner {
         defer { tracker.endScopeOrigin(sessionID: session.id) }
         switch phase {
         case .alone, .committedByServer, .ended: break
-        case .open, .rollbackOnly: await rollBack()
+        case .open, .rollbackOnly:
+            await rollBack()
+            // Without a COMMIT the server undoes them, also when the ROLLBACK
+            // did not reach it.
+            wasUndone = true
         }
         return error
     }
