@@ -101,6 +101,9 @@ struct CommandPaletteEntryTests {
         // hasSession is false -> "New Table…" is disabled.
         #expect(built.first { $0.title == "New Table…" }?.isEnabled == false)
 
+        // It starts at the open connection, so it is there once one is open.
+        #expect(built.first { $0.action == "compare_schemas" }?.isEnabled == false)
+
         // hasIntelligence is false -> "Insights"/"Graph Explorer" are disabled.
         #expect(built.first { $0.title == "Insights" }?.isEnabled == false)
         #expect(built.first { $0.title == "Graph Explorer" }?.isEnabled == false)

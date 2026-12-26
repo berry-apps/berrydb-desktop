@@ -9,7 +9,7 @@ import Foundation
 ///
 /// Two texts are only made equal where the engine takes them for one. What is
 /// left is reported, so a doubt ends in a difference and not in silence.
-struct ComparableSpelling: Sendable {
+struct ComparableSpelling: Sendable, Equatable {
     let engine: SchemaSnapshot.Engine
     let ignored: Set<SchemaComparison.Ignorable>
     /// The schema whose name is left out, because its counterpart has
@@ -21,13 +21,13 @@ struct ComparableSpelling: Sendable {
     /// here.
     var columns: [ColumnRename] = []
 
-    struct TableRename: Sendable {
+    struct TableRename: Sendable, Equatable {
         let schema: String?
         let here: String
         let name: String
     }
 
-    struct ColumnRename: Sendable {
+    struct ColumnRename: Sendable, Equatable {
         let schema: String?
         /// Its name on this side.
         let table: String

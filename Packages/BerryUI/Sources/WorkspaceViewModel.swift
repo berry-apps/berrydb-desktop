@@ -33,6 +33,8 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
  /// Time Machine Timeline — a tab, not a
     /// modal, same reasoning as `.insights`.
     case timeline
+    /// The schemas of two connections side by side.
+    case compareSchemas
  /// User & permission management — a tab,
     /// not a modal, same reasoning as `.insights`.
     case users
@@ -49,6 +51,7 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .insights: "lightbulb"
         case .graphExplorer: "point.3.connected.trianglepath.dotted"
         case .timeline: "clock.arrow.2.circlepath"
+        case .compareSchemas: "square.split.2x1"
         case .users: "person.2"
         }
     }
@@ -65,6 +68,7 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .insights: L("Database Insights")
         case .graphExplorer: L("Graph Explorer")
         case .timeline: L("Time Machine")
+        case .compareSchemas: L("Compare Schemas")
         case .users: L("Users")
         }
     }
@@ -3425,6 +3429,15 @@ public final class WorkspaceViewModel {
         processes = nil
     }
 
+    /// The comparison of schemas, while its tab is open.
+    private(set) var schemaCompare: SchemaCompareModel?
+
+    /// Stops its readings, which are on connections of their own.
+    private func closeSchemaCompare() {
+        schemaCompare?.cancel()
+        schemaCompare = nil
+    }
+
     public var processListSupported: Bool {
         guard let session else { return false }
         return session.capabilities.processList && session.dialect.processListSQL() != nil
@@ -3737,6 +3750,7 @@ public final class WorkspaceViewModel {
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
             if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver) }
             if kind == .processes { processes = makeProcessList() }
+            if kind == .compareSchemas { schemaCompare = makeSchemaCompare() }
             tabs.append(.tool(kind))
         }
         activeTabID = tabID
@@ -3895,6 +3909,8 @@ public final class WorkspaceViewModel {
             csvImport = nil
         case .tool(.processes):
             closeProcessList()
+        case .tool(.compareSchemas):
+            closeSchemaCompare()
         case .diagram(let state):
             closeDiagram(state)
         case .tool, .alterTable, .mermaidDiagram:
@@ -3926,6 +3942,7 @@ public final class WorkspaceViewModel {
         newTableDraft = nil
         csvImport = nil
         closeProcessList()
+        closeSchemaCompare()
     }
 
     /// An editor saves its text 800 ms after the last change

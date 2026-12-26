@@ -92,6 +92,18 @@ public struct SchemaComparison: Sendable, Equatable {
 
         public func object(_ side: Side) -> SchemaSnapshot.Object? { side == .source ? source : target }
 
+        /// What differs, in the form the schema history lists changes in. A
+        /// comparison has no time, so theirs says nothing.
+        public var changes: [GraphReader.ChangeEntry] {
+            func entry(_ kind: GraphReader.ChangeEntry.Kind, _ diff: SchemaDefinitionDiff?, _ rules: [TableRuleChange]?) -> GraphReader.ChangeEntry {
+                GraphReader.ChangeEntry(
+                    at: .distantPast, kind: kind, database: id.database, name: id.name, objectKind: id.kind, diff: diff,
+                    relation: nil, rules: rules
+                )
+            }
+            return (definition.map { [entry(.changed, $0, nil)] } ?? []) + (rules.isEmpty ? [] : [entry(.rulesChanged, nil, rules)])
+        }
+
         /// Its name in the target when a rename was confirmed.
         public var targetName: String? {
             guard let source, let target, source.key.name != target.key.name else { return nil }
@@ -107,6 +119,7 @@ public struct SchemaComparison: Sendable, Equatable {
     public let entries: [Entry]
     /// The schemas of different names that were compared with each other.
     public let schemaPair: SchemaPair?
+    private let spellings: [Side: ComparableSpelling]
 
     public struct SchemaPair: Sendable, Equatable {
         public let source: String
@@ -119,6 +132,17 @@ public struct SchemaComparison: Sendable, Equatable {
 
     public func count(_ outcome: Outcome) -> Int { entries.filter { $0.outcome == outcome }.count }
 
+    /// The object of `entry` as it was compared: without the name of a schema
+    /// that is called otherwise on the other side, and under the names of the
+    /// source.
+    public func compared(_ entry: Entry, on side: Side) -> SchemaSnapshot.Object? {
+        guard let object = entry.object(side), let spelling = spellings[side] else { return nil }
+        return SchemaSnapshot.Object(
+            key: object.key, definition: spelling.definition(object, without: .init()), rules: spelling.rules(object),
+            unread: object.unread
+        )
+    }
+
     public var differences: Int { count(.onlyInSource) + count(.onlyInTarget) + count(.different) }
 
     // MARK: - Working it out
@@ -127,7 +151,8 @@ public struct SchemaComparison: Sendable, Equatable {
         guard source.engine == target.engine else { throw Failure.differentEngines(source.engine, target.engine) }
         let pair = Self.pair(source, target, settings)
         schemaPair = pair
-        let matching = Matching(engine: source.engine, pair: pair, settings: settings)
+        let matching = Matching(target, pair: pair, settings: settings)
+        spellings = [.source: matching.source, .target: matching.target]
         var targets = Dictionary(
             target.objects.map { (matching.place(ofTarget: $0.key), $0) }, uniquingKeysWith: { first, _ in first }
         )
@@ -175,20 +200,52 @@ private struct Matching {
     let source: ComparableSpelling
     let target: ComparableSpelling
 
-    init(engine: SchemaSnapshot.Engine, pair: Comparison.SchemaPair?, settings: Comparison.Settings) {
+    init(_ snapshot: SchemaSnapshot, pair: Comparison.SchemaPair?, settings: Comparison.Settings) {
+        let engine = snapshot.engine
         self.pair = pair
         self.settings = settings
         source = ComparableSpelling(engine: engine, ignored: settings.ignored, ownSchema: pair?.source)
         var target = ComparableSpelling(engine: engine, ignored: settings.ignored, ownSchema: pair?.target)
         func schema(_ rename: Comparison.Rename) -> String? { rename.schema == pair?.source ? pair?.target ?? rename.schema : rename.schema }
-        let tables = settings.renames.filter { $0.column == nil }
+        let renames = Self.applicable(settings.renames, to: snapshot, schema)
+        let tables = renames.filter { $0.column == nil }
         target.tables = tables.map { ComparableSpelling.TableRename(schema: schema($0), here: $0.target, name: $0.table) }
-        target.columns = settings.renames.compactMap { rename -> ComparableSpelling.ColumnRename? in
+        target.columns = renames.compactMap { rename -> ComparableSpelling.ColumnRename? in
             guard let column = rename.column else { return nil }
             let table = tables.first { $0.schema == rename.schema && $0.table == rename.table }?.target ?? rename.table
             return ComparableSpelling.ColumnRename(schema: schema(rename), table: table, here: rename.target, name: column)
         }
         self.target = target
+    }
+
+    /// Without the renames that no longer fit the target. One to a name that
+    /// something else has there by now would put two things in one place, and
+    /// only one of them would be compared.
+    private static func applicable(
+        _ renames: Set<Comparison.Rename>, to target: SchemaSnapshot, _ schema: (Comparison.Rename) -> String?
+    ) -> [Comparison.Rename] {
+        struct Name: Hashable { let schema: String?, table: String, column: String? }
+        var taken: Set<Name> = []
+        for object in target.objects {
+            taken.insert(Name(schema: object.key.database, table: object.key.name, column: nil))
+            for column in object.definition?.columns ?? [] {
+                taken.insert(Name(schema: object.key.database, table: object.key.name, column: column.name))
+            }
+        }
+        var result: [Comparison.Rename] = []
+        // The tables first: the columns of a renamed one are looked up under
+        // its name in the target.
+        func order(_ rename: Comparison.Rename) -> (String, String, String) { (rename.column ?? "", rename.table, rename.target) }
+        for rename in renames.sorted(by: { order($0) < order($1) }) {
+            let own = schema(rename)
+            let table = result.first { $0.column == nil && $0.schema == rename.schema && $0.table == rename.table }?.target ?? rename.table
+            let isTable = rename.column == nil
+            let old = isTable ? Name(schema: own, table: rename.table, column: nil) : Name(schema: own, table: table, column: rename.column)
+            let new = isTable ? Name(schema: own, table: rename.target, column: nil) : Name(schema: own, table: table, column: rename.target)
+            guard taken.contains(new), taken.insert(old).inserted else { continue }
+            result.append(rename)
+        }
+        return result
     }
 
     func place(ofSource key: SchemaObjectKey) -> Place {

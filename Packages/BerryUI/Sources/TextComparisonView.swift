@@ -6,17 +6,22 @@ import SwiftUI
 struct TextComparisonView: View, Equatable {
     let before: String
     let after: String
+    /// What stands above each text where it is not a matter of time.
+    var beforeTitle: String?
+    var afterTitle: String?
 
     /// With `equatable()` the texts are compared once, not at each redraw of
     /// what is around them.
-    nonisolated static func == (one: Self, other: Self) -> Bool { one.before == other.before && one.after == other.after }
+    nonisolated static func == (one: Self, other: Self) -> Bool { 
+        one.before == other.before && one.after == other.after && one.beforeTitle == other.beforeTitle && one.afterTitle == other.afterTitle
+    }
 
     var body: some View {
         let comparison = TextComparison(before, after)
         HStack(alignment: .top, spacing: BerryTheme.Space.md) {
-            side(L("Before"), comparison.before) { $0.strikethroughStyle = .single; $0.backgroundColor = Color.red.opacity(0.15) }
+            side(beforeTitle ?? L("Before"), comparison.before) { $0.strikethroughStyle = .single; $0.backgroundColor = Color.red.opacity(0.15) }
             Divider()
-            side(L("After"), comparison.after) { $0.underlineStyle = .single; $0.backgroundColor = Color.green.opacity(0.15) }
+            side(afterTitle ?? L("After"), comparison.after) { $0.underlineStyle = .single; $0.backgroundColor = Color.green.opacity(0.15) }
         }
     }
 

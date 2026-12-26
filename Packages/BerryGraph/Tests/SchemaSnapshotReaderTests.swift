@@ -29,7 +29,7 @@ struct SchemaSnapshotReaderTests {
         let fake = await catalog(tables: 5)
         fake.catalog.scopesReads = true
         let seen = Mutex<[SchemaSnapshotReader.Progress]>([])
-        let snapshot = try await reader(fake, chunk: 2).read(schemas: nil) { step in seen.withLock { $0.append(step) } }
+        let snapshot = try await reader(fake, chunk: 2).read(schemas: nil, progress: { step in seen.withLock { $0.append(step) } })
         #expect(snapshot.objects.count == 5 && snapshot.objects.allSatisfy { $0.unread == nil && $0.definition != nil && $0.rules != nil })
         #expect(snapshot.schemas == ["shop"] && snapshot.version == "17.2")
         #expect(fake.catalog.calls.map(\.name) == ["summaries", "rules", "details", "rules", "details", "rules", "details"])

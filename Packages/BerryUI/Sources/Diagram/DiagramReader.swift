@@ -119,16 +119,18 @@ actor DiagramReader {
     // MARK: Giving up
 
     /// What `work` answers, unless the limit passes or the caller is cancelled
-    /// before. `work` runs in a task of its own and may go on after that; a
-    /// task group would wait for it.
-    private static func answer<T: Sendable>(
-        within limit: Duration, _ work: @escaping @Sendable () async throws -> T
+    /// before; without a limit, only until the caller is cancelled. `work` runs
+    /// in a task of its own and may go on after that; a task group would wait
+    /// for it.
+    static func answer<T: Sendable>(
+        within limit: Duration?, _ work: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         let answer = FirstAnswer<Result<T, any Error>>()
         let working = Task {
             do { answer.give(.success(try await work())) } catch { answer.give(.failure(error)) }
         }
         let timer = Task {
+            guard let limit else { return }
             // Task.sleep(nanoseconds:) and not Task.sleep(for:), which can
             // crash in a release build
             // (https://github.com/swiftlang/swift/issues/86204).

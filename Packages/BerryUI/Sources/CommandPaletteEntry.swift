@@ -80,6 +80,10 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.hasIntelligence, action: "timeline", perform: actions.showTimeline
             ),
             CommandPaletteEntry(
+                title: L("Compare Schemas…"), subtitle: L("What differs between two databases"),
+                isEnabled: actions.hasSession, action: "compare_schemas", perform: actions.compareSchemas
+            ),
+            CommandPaletteEntry(
                 title: L("Import CSV…"), subtitle: L("Load a CSV file into a table"),
                 isEnabled: actions.canImport, action: "import_csv", perform: actions.importCSV
             ),

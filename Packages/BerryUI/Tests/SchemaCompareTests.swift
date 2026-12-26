@@ -1,0 +1,286 @@
+@testable import BerryCore
+import BerryDriverKit
+import BerryDriverSQLite
+import BerryStore
+import Foundation
+import Testing
+
+@testable import BerryGraph
+@testable import BerryUI
+
+/// Two small shops for the tests and the pictures of the comparison.
+enum ComparedShops {
+    typealias Column = SchemaDefinition.Column
+
+    static func table(
+        _ name: String, _ columns: [(String, String)], rules: TableRules = TableRules(), unread: SchemaSnapshot.Unread? = nil
+    ) -> SchemaSnapshot.Object {
+        let own = columns.map { Column(name: $0.0, type: $0.1, nullable: false, defaultValue: nil, primaryKey: false) }
+        return SchemaSnapshot.Object(
+            key: SchemaObjectKey(database: "public", name: name, kind: "table"),
+            definition: unread == nil ? SchemaDefinition(columns: own, indexes: []) : nil, rules: unread == nil ? rules : nil, unread: unread
+        )
+    }
+
+    static func snapshot(_ objects: [SchemaSnapshot.Object], version: String = "17.2") -> SchemaSnapshot {
+        SchemaSnapshot(engine: .postgres, version: version, readAt: Date(timeIntervalSince1970: 0), schemas: ["public"], objects: objects)
+    }
+
+    static func profile(_ name: String, driver: String = "postgres", host: String? = nil) -> ConnectionProfile {
+        ConnectionProfile(driverID: driver, name: name, host: host ?? name.lowercased(), database: "shop")
+    }
+}
+
+/// `DriverRegistry` is shared, so these run one after another.
+@Suite("Reading both sides of a schema comparison", .serialized)
+struct SchemaSidesReaderTests {
+    private static let script = [
+        "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL DEFAULT 'none' UNIQUE)",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers (id) ON DELETE CASCADE, total REAL CHECK (total > 0))",
+        "CREATE INDEX orders_total ON orders (total DESC) WHERE total > 10",
+        "CREATE VIEW big_orders AS SELECT id FROM orders WHERE total > 100",
+    ]
+
+    private func database(_ statements: [String], manager: ConnectionManager) async throws -> URL {
+        DriverRegistry.register(SQLiteDriver.self)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("compare-\(UUID().uuidString).sqlite")
+        try Data().write(to: file)
+        let session = try await manager.open(ConnectionConfig.sqlite(path: file.path))
+        for statement in statements { try await run(statement, on: session) }
+        await manager.close(session.id)
+        return file
+    }
+
+    private func run(_ sql: String, on session: Session) async throws {
+        for try await _ in session.connection.execute(sql) {}
+    }
+
+    private func side(_ file: URL) -> SchemaSidesReader.Side {
+        SchemaSidesReader.Side(config: .sqlite(path: file.path), profileID: nil, isProduction: true, schemas: nil)
+    }
+
+    private func closed(_ manager: ConnectionManager, butFor count: Int = 0) async throws {
+        let deadline = ContinuousClock.now + .seconds(150)
+        while await manager.openSessionCount > count {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("a connection of the comparison stays open")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    @Test func twoDatabasesFromOneScriptAreEqualAndUntouched() async throws {
+        let manager = ConnectionManager()
+        let one = try await database(Self.script, manager: manager), other = try await database(Self.script, manager: manager)
+        defer { for file in [one, other] { try? FileManager.default.removeItem(at: file) } }
+        let before = try [one, other].map { try Data(contentsOf: $0) }
+        let sides = try await SchemaSidesReader(manager: manager).read(source: side(one), target: side(other), report: { _, _ in })
+        let result = try SchemaComparison(source: sides.source, target: sides.target)
+        #expect(result.entries.count == 3 && result.differences == 0 && result.isComplete, "\(result.entries.filter { $0.outcome != .equal })")
+        try await closed(manager)
+        #expect(try [one, other].map { try Data(contentsOf: $0) } == before)
+    }
+
+    @Test func whatDiffersIsFoundWhileATransactionIsOpen() async throws {
+        let manager = ConnectionManager()
+        var changed = Self.script
+        changed[1] = changed[1].replacingOccurrences(of: "CASCADE", with: "SET NULL")
+        changed[2] = changed[2].replacingOccurrences(of: "> 10", with: "> 20")
+        let one = try await database(Self.script, manager: manager), other = try await database(changed, manager: manager)
+        defer { for file in [one, other] { try? FileManager.default.removeItem(at: file) } }
+
+        let user = try await manager.open(ConnectionConfig.sqlite(path: one.path))
+        try await run("BEGIN", on: user)
+        try await run("INSERT INTO customers (email) VALUES ('a')", on: user)
+        let sides = try await SchemaSidesReader(manager: manager).read(source: side(one), target: side(other), report: { _, _ in })
+        try await closed(manager, butFor: 1)
+        // Fails when no transaction is open any more.
+        try await run("ROLLBACK", on: user)
+        await manager.close(user.id)
+
+        let result = try SchemaComparison(source: sides.source, target: sides.target)
+        #expect(result.entries.filter { $0.outcome == .different }.map(\.id.name) == ["orders"])
+        let facts = result.entries.first { $0.id.name == "orders" }?.rules.flatMap(\.facts).map(\.name) ?? []
+        #expect(Set(facts) == ["on_delete", "filter"])
+    }
+
+    @Test func theSideThatFailedIsNamed() async throws {
+        let manager = ConnectionManager()
+        let one = try await database([], manager: manager)
+        defer { try? FileManager.default.removeItem(at: one) }
+        let missing = one.deletingLastPathComponent().appendingPathComponent("missing-\(UUID().uuidString).sqlite")
+        do {
+            _ = try await SchemaSidesReader(manager: manager).read(source: side(one), target: side(missing), report: { _, _ in })
+            Issue.record("a missing file was read")
+        } catch let failure as SchemaSidesReader.SideFailure {
+            #expect(failure.side == .target)
+        }
+        try await closed(manager)
+        #expect(!FileManager.default.fileExists(atPath: missing.path))
+    }
+}
+
+@MainActor private final class Counter {
+    var count = 0
+}
+
+@MainActor
+@Suite("Schema comparison screen")
+struct SchemaCompareModelTests {
+    private let one = ComparedShops.profile("Dev"), other = ComparedShops.profile("Staging")
+
+    private func makeModel(
+        _ profiles: [ConnectionProfile]? = nil, read: @escaping SchemaCompareModel.Read
+    ) -> SchemaCompareModel {
+        let all = profiles ?? [one, other]
+        let model = SchemaCompareModel(source: all.first?.id, profiles: { all }, storedSchemas: { _ in ["public"] }, read: read)
+        model.choose(all.last?.id, for: .target)
+        return model
+    }
+
+    private func wait(_ condition: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(150)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("the awaited condition never held")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    private var snapshots: (source: SchemaSnapshot, target: SchemaSnapshot) {
+        let source = [
+            ComparedShops.table("customers", [("id", "integer"), ("email", "text")]), ComparedShops.table("coupons", [("id", "integer")]),
+            ComparedShops.table("orders", [("id", "integer")]), ComparedShops.table("payroll", [], unread: .refused("permission denied")),
+        ]
+        let target = [
+            ComparedShops.table("customers", [("id", "integer"), ("email_address", "text")]), ComparedShops.table("orders", [("id", "integer")]),
+            ComparedShops.table("payroll", [("id", "integer")]),
+        ]
+        return (ComparedShops.snapshot(source), ComparedShops.snapshot(target))
+    }
+
+    @Test func theListShowsDifferencesAndCanBeSearched() async throws {
+        let shops = snapshots
+        let model = makeModel { _, _, _ in shops }
+        model.compare()
+        try await wait { model.phase == .done }
+        #expect(model.sections.map(\.outcome) == [.onlyInSource, .different])
+        #expect(model.selectedID?.name == "coupons")
+        let outcome = try #require(model.outcome)
+        #expect(!outcome.comparison.isComplete && SchemaCompareText.summary(of: outcome.comparison).contains("Not complete: 1"))
+
+        // A column that differs is found as well as a table.
+        model.search = "EMAIL"
+        #expect(model.sections.flatMap(\.rows).map(\.id.name) == ["customers"] && model.selected?.id.name == "customers")
+        model.search = ""
+        model.filter = .notCompared
+        #expect(model.sections.flatMap(\.rows).map(\.id.name) == ["payroll"])
+        model.filter = .all
+        #expect(model.sections.flatMap(\.rows).count == 4)
+        model.kinds = .views
+        #expect(model.sections.isEmpty && model.selected == nil)
+        #expect(model.schemas(of: one.id) == ["public"])
+    }
+
+    @Test func anAnswerAboutARenameIsWorkedOutWithoutReadingAgain() async throws {
+        let shops = snapshots
+        let reads = Counter()
+        let model = makeModel { _, _, _ in
+            reads.count += 1
+            return shops
+        }
+        model.compare()
+        try await wait { model.phase == .done }
+        func customers() -> SchemaComparison.Entry? { model.outcome?.comparison.entries.first { $0.id.name == "customers" } }
+        let rename = try #require(customers()?.suggestions.first)
+        model.answer(rename, isRename: true)
+        try await wait { customers()?.outcome == .equal }
+        #expect(model.confirmedRenames(of: try #require(customers())) == [rename])
+        model.undo(rename)
+        try await wait { customers()?.outcome == .different }
+        model.answer(rename, isRename: false)
+        try await wait { customers()?.suggestions == [] }
+        #expect(reads.count == 1)
+    }
+
+    @Test func aCancelledReadingLeavesNoResult() async throws {
+        let asked = Counter()
+        let model = makeModel { _, _, _ in
+            asked.count += 1
+            try await Task.sleep(for: .seconds(600))
+            throw DriverError.notConnected
+        }
+        model.compare()
+        try await wait { asked.count == 1 }
+        #expect(model.isRunning && !model.canCompare)
+        model.cancel()
+        #expect(model.phase == .idle && model.outcome == nil && model.canCompare)
+    }
+
+    @Test func aFailureNamesItsSide() async throws {
+        let model = makeModel { _, _, _ in throw SchemaSidesReader.SideFailure(side: .target, error: DriverError.connectionLost("reset by peer")) }
+        model.compare()
+        try await wait { !model.isRunning }
+        guard case let .failed(reason) = model.phase else {
+            Issue.record("\(model.phase)")
+            return
+        }
+        #expect(reason.contains("“Staging”") && !reason.contains("“Dev”"))
+        let engines = SchemaCompareText.failure(SchemaComparison.Failure.differentEngines(.mysql, .mariadb), "Dev", "Staging")
+        #expect(engines.contains("MySQL") && engines.contains("MariaDB"))
+    }
+
+    @Test func onlyConnectionsOfOneEngineAreOffered() {
+        let lite = ComparedShops.profile("File", driver: "sqlite"), remote = ComparedShops.profile("Edge", driver: "libsql")
+        let cache = ComparedShops.profile("Cache", driver: "redis")
+        let model = makeModel([one, other, lite, remote, cache]) { _, _, _ in throw CancellationError() }
+        #expect(model.target.profileID == cache.id)
+        #expect(model.connections().map(\.name) == ["Dev", "Staging", "File", "Edge"])
+        #expect(model.connections(beside: model.source).map(\.name) == ["Dev", "Staging"])
+        model.choose(other.id, for: .target)
+        model.choose(lite.id, for: .source)
+        #expect(model.target.profileID == nil && !model.canCompare)
+        #expect(model.connections(beside: model.source).map(\.name) == ["File", "Edge"])
+    }
+
+    @Test func theSameDatabaseTwiceIsPointedOut() {
+        let twin = ComparedShops.profile("Dev again", host: "DEV")
+        let model = makeModel([one, twin]) { _, _, _ in throw CancellationError() }
+        #expect(model.isSameTwice)
+        model.source.schema = "a"
+        #expect(model.isSameTwice)
+        model.target.schema = "b"
+        #expect(!model.isSameTwice)
+        model.target.schema = "a"
+        #expect(model.isSameTwice)
+    }
+
+    @Test func aDefinitionIsWrittenALineForEachPart() {
+        var index = TableRules.Index(name: "orders_total", method: "btree", isUnique: false, parts: [.init("total", options: "DESC")])
+        index.filter = "(total > 0)"
+        let orders = ComparedShops.table("orders", [("id", "integer"), ("total", "numeric")], rules: TableRules(
+            constraints: [.init(name: "orders_pkey", kind: .primaryKey, columns: ["id"], definition: "PRIMARY KEY (id)")], indexes: [index]
+        ))
+        #expect(SchemaCompareText.definition(of: orders, showsNames: true) == """
+            id integer NOT NULL
+            total numeric NOT NULL
+
+            CONSTRAINT orders_pkey PRIMARY KEY (id)
+            INDEX orders_total (total DESC) USING btree WHERE (total > 0)
+            """)
+        #expect(!SchemaCompareText.definition(of: orders, showsNames: false).contains("orders_"))
+    }
+
+    @Test func theToolOpensOnceAndStopsWithItsTab() throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.openTool(.compareSchemas)
+        let model = try #require(vm.schemaCompare)
+        vm.openTool(.compareSchemas)
+        #expect(vm.schemaCompare === model && vm.tabs.count == 1)
+        vm.closeTab(id: "tool:compareSchemas")
+        #expect(vm.schemaCompare == nil)
+    }
+}

@@ -359,6 +359,42 @@ struct SchemaComparisonTests {
         #expect(confirmed.entries.first { $0.id.name == "customers" }?.targetName == "clients")
     }
 
+    /// A saved answer can be older than a table that took the old name since.
+    /// Every object of the target must still be in the result.
+    @Test func aRenameOntoATakenNameIsNotApplied() throws {
+        let columns = [Compared.column("id"), Compared.column("a"), Compared.column("b")]
+        let source = [Compared.table("customers", columns)]
+        let target = [Compared.table("clients", columns), Compared.table("customers", columns)]
+        let table = Rename(schema: "public", table: "customers", target: "clients")
+        let both = try compare(source, target, .init(renames: [table]))
+        #expect(both.entries.map(\.id.name) == ["clients", "customers"] && both.count(.onlyInTarget) == 1)
+        let two = try compare(source, [target[0], Compared.table("buyers", columns)], .init(renames: [
+            table, Rename(schema: "public", table: "customers", target: "buyers"),
+        ]))
+        #expect(two.entries.count == 2 && two.count(.onlyInTarget) == 1)
+        let column = Rename(schema: "public", table: "customers", column: "a", target: "b")
+        #expect(try compare(source, [target[1]], .init(renames: [column])).differences == 0)
+        // Of a renamed table.
+        let moved = Compared.table("clients", [Compared.column("id"), Compared.column("a"), Compared.column("c")])
+        let last = Rename(schema: "public", table: "customers", column: "b", target: "c")
+        #expect(try compare(source, [moved], .init(renames: [table, last])).differences == 0)
+    }
+
+    /// What the screen shows of a definition marks nothing that was not
+    /// counted as different.
+    @Test func theComparedObjectsAreSpelledAlike() throws {
+        let settings = SchemaComparison.Settings(sourceSchemas: ["dev"], targetSchemas: ["staging"])
+        let result = try compare(shop(in: "dev"), shop(in: "staging"), settings)
+        for entry in result.entries {
+            let one = try #require(result.compared(entry, on: .source)), other = try #require(result.compared(entry, on: .target))
+            #expect(one.definition == other.definition && one.rules == other.rules, "\(entry.id.name)")
+            #expect(entry.changes.isEmpty)
+        }
+        let different = try compare([Compared.view("v", "SELECT 1")], [Compared.view("v", "SELECT 2")])
+        #expect(different.entries.first?.changes.map(\.kind) == [.rulesChanged])
+        #expect(different.entries.first.flatMap { result.compared($0, on: .source)?.key.name } == "v")
+    }
+
     @Test func settingsAreTheSameAfterTheyWereStored() throws {
         let settings = SchemaComparison.Settings(
             sourceSchemas: ["a"], ignored: [.names, .collation], renames: [Rename(schema: nil, table: "t", column: "x", target: "y")]

@@ -915,6 +915,7 @@ public struct WorkspaceView: View {
             showInsights: { viewModel.openTool(.insights) },
             showGraphExplorer: { viewModel.openTool(.graphExplorer) },
             showTimeline: { viewModel.openTool(.timeline) },
+            compareSchemas: { viewModel.openTool(.compareSchemas) },
             unlockIntelligence: { showLicense = true },
             newTable: { viewModel.openTool(.newTable) },
             importCSV: { viewModel.openTool(.importCSV) },
@@ -2839,6 +2840,10 @@ public struct WorkspaceView: View {
             .onAppear { viewModel.openGraphView() }
             .onDisappear { viewModel.closeGraphView() }
             .task { await viewModel.reloadSchemaStatus() }
+        case .compareSchemas:
+            if let model = viewModel.schemaCompare {
+                SchemaCompareView(model: model, onClose: close)
+            }
         case .timeline:
             TimeMachineView(
                 schema: schemaPanel,

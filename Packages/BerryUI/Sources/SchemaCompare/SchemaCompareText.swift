@@ -1,0 +1,254 @@
+import BerryDriverKit
+import BerryGraph
+import BerryStore
+import Foundation
+
+/// The words of a schema comparison. What only one side has is said with the
+/// name of the side, never with "added" or "removed": neither side is older.
+enum SchemaCompareText {
+    typealias Outcome = SchemaComparison.Outcome
+
+    static func engine(_ engine: SchemaSnapshot.Engine) -> String {
+        switch engine {
+        case .postgres: "PostgreSQL"
+        case .mysql: "MySQL"
+        case .mariadb: "MariaDB"
+        case .sqlserver: "SQL Server"
+        case .sqlite: "SQLite"
+        }
+    }
+
+    /// Why there is no result, naming the side where one side is the reason.
+    static func failure(_ error: any Error, _ source: String, _ target: String) -> String {
+        if case let SchemaComparison.Failure.differentEngines(one, other) = error {
+            return L("“\(source)” is \(engine(one)) and “\(target)” is \(engine(other)). Only databases of the same engine can be compared, because types and definitions are written differently in each.")
+        }
+        guard let failure = error as? SchemaSidesReader.SideFailure else { return error.localizedDescription }
+        let name = failure.side == .source ? source : target
+        let reason = failure.error.localizedDescription
+        if case .connectionLost? = failure.error as? DriverError {
+            return L("The connection to “\(name)” was lost, so the comparison was stopped. \(reason)")
+        }
+        return L("The schema of “\(name)” could not be read. \(reason)")
+    }
+
+    static func title(_ outcome: Outcome, _ source: String, _ target: String) -> String {
+        switch outcome {
+        case .onlyInSource: L("Only in \(source)")
+        case .onlyInTarget: L("Only in \(target)")
+        case .different: L("Different")
+        case .notCompared: L("Not compared completely")
+        case .equal: L("The same")
+        }
+    }
+
+    static func symbol(_ outcome: Outcome) -> String {
+        switch outcome {
+        case .onlyInSource: "arrow.left.circle"
+        case .onlyInTarget: "arrow.right.circle"
+        case .different: "pencil.circle"
+        case .notCompared: "questionmark.circle"
+        case .equal: "equal.circle"
+        }
+    }
+
+    static func title(_ filter: SchemaCompareModel.Filter) -> String {
+        switch filter {
+        case .differences: L("Differences")
+        case .onlyInSource: L("Only in the source")
+        case .onlyInTarget: L("Only in the target")
+        case .different: L("Different")
+        case .notCompared: L("Not compared completely")
+        case .equal: L("The same")
+        case .all: L("Everything")
+        }
+    }
+
+    static func title(_ kinds: SchemaCompareModel.Kinds) -> String {
+        switch kinds {
+        case .all: L("Tables and views")
+        case .tables: L("Tables")
+        case .views: L("Views")
+        }
+    }
+
+    static func title(_ difference: SchemaComparison.Ignorable) -> String {
+        switch difference {
+        case .columnOrder: L("Order of columns")
+        case .comments: L("Comments of columns")
+        case .collation: L("Collation")
+        case .names: L("Names of constraints and indexes")
+        }
+    }
+
+    // MARK: Result
+
+    /// What the comparison found, in one line. It says "no differences" only
+    /// when everything was read.
+    static func summary(of comparison: SchemaComparison) -> String {
+        let count = comparison.entries.count
+        let differences = comparison.differences
+        if count == 0 { return L("Neither side has a table or view that its account can see.") }
+        if comparison.isComplete {
+            return differences == 0 ? L("No differences. Tables and views compared: \(count).")
+                : L("Tables and views that differ: \(differences) of \(count).")
+        }
+        let open = comparison.entries.filter { !$0.gaps.isEmpty }.count
+        let found = differences == 0 ? L("No differences in what could be read.")
+            : L("Tables and views that differ: \(differences) of \(count).")
+        return found + " " + L("Not complete: \(open) could not be compared in full, so there can be more differences.")
+    }
+
+    /// What a comparison never looks at, so that its result is not taken for
+    /// more than it is.
+    static func limits(of engine: SchemaSnapshot.Engine) -> [String] {
+        var limits = [
+            L("Not compared: functions, procedures, triggers, permissions, sequences, custom types, partitions, foreign tables, storage options, comments of tables and views, whether a view is materialized, and whether a foreign key can be deferred."),
+            L("Passwords in definitions are hidden before the comparison, so two different passwords look the same."),
+        ]
+        if engine.hidesObjectsWithoutRights {
+            limits.append(L("\(Self.engine(engine)) does not list a table the account has no rights to. Such a table is missing here, or looks as if only the other side had it."))
+        }
+        return limits
+    }
+
+    static func versions(_ source: SchemaSnapshot, _ target: SchemaSnapshot) -> String? {
+        guard source.version != target.version else { return nil }
+        return L("The servers have different versions (\(source.version) and \(target.version)). A definition that each writes in its own way is listed as different.")
+    }
+
+    // MARK: One object
+
+    static func gap(_ gap: SchemaComparison.Gap, of object: SchemaSnapshot.Object?, in side: String) -> String {
+        if gap.part == nil, gap.fact == nil {
+            switch object?.unread {
+            case let .refused(reason): return L("\(side): not read, because the account may not see it. \(reason)")
+            case let .failed(reason): return L("\(side): not read. \(reason)")
+            case .noAnswer, nil: return L("\(side): listed, but the server did not describe it. It may have been dropped meanwhile.")
+            }
+        }
+        let fact = gap.fact.map { $0 == "rules" ? L("Constraints, indexes and foreign keys") : SchemaChangeText.ruleName($0) } ?? ""
+        let what = [gap.part, fact].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
+        return L("\(side): the server did not give “\(what)”.")
+    }
+
+    static func rename(_ rename: SchemaComparison.Rename) -> String {
+        guard let column = rename.column else { return L("The table “\(rename.table)” may be called “\(rename.target)” in the target.") }
+        return L("The column “\(column)” may be called “\(rename.target)” in the target.")
+    }
+
+    static func confirmed(_ rename: SchemaComparison.Rename) -> String {
+        L("“\(rename.column ?? rename.table)” is compared with “\(rename.target)”.")
+    }
+
+    static func caption(of row: SchemaChangeRow, _ source: String, _ target: String) -> String {
+        let subject = part(of: row.subject)
+        switch row.kind {
+        case .removed: return L("\(subject), only in \(source)")
+        case .added: return L("\(subject), only in \(target)")
+        case .changed: return L("\(subject), different")
+        }
+    }
+
+    private static func part(of subject: SchemaChangeRow.Subject) -> String {
+        switch subject {
+        case .column: L("Column")
+        case .index: L("Index")
+        case .foreignKey: L("Foreign key")
+        case .viewQuery: L("Query of the view")
+        case .columnOrder: L("Order of columns")
+        case .earlierDefinitionGone, .unspecified: L("Definition")
+        case let .constraint(part, _):
+            switch part {
+            case .primaryKey: L("Primary key")
+            case .unique: L("Unique constraint")
+            case .check: L("Check")
+            default: L("Constraint")
+            }
+        }
+    }
+
+    /// The whole row as one sentence for VoiceOver.
+    static func spoken(_ row: SchemaChangeRow, _ source: String, _ target: String) -> String {
+        var parts = [[caption(of: row, source, target), SchemaChangeText.name(of: row)].compactMap { $0 }.joined(separator: ": ")]
+        guard row.subject != .viewQuery else { return parts[0] }
+        parts += row.attributes.map { attribute in
+            let name = SchemaChangeText.name(of: attribute.name)
+            let one = SchemaChangeText.value(attribute.before)
+            let other = SchemaChangeText.value(attribute.after)
+            switch row.kind {
+            case .removed: return "\(name): \(one)"
+            case .added: return "\(name): \(other)"
+            case .changed: return "\(name): \(source) \(one), \(target) \(other)"
+            }
+        }
+        return parts.joined(separator: ". ")
+    }
+
+    // MARK: Definition
+
+    /// Everything that is compared of a table or view, a line for each part.
+    /// It is no statement to run.
+    static func definition(of object: SchemaSnapshot.Object, showsNames: Bool) -> String {
+        var lines: [String] = []
+        if let query = object.rules?.viewText { lines += [query, ""] }
+        let columns = object.definition?.columns ?? []
+        let more = Dictionary((object.rules?.columns ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        lines += columns.map { line(of: $0, more[$0.name]) }
+        guard let rules = object.rules else { return lines.joined(separator: "\n") }
+        func called(_ name: String?) -> String { showsNames ? name.map { " \($0)" } ?? "" : "" }
+        var parts: [String] = rules.constraints.map { constraint in
+            let word = keyword(constraint.kind)
+            var text = constraint.definition ?? "(\((constraint.columns ?? []).joined(separator: ", ")))"
+            // PostgreSQL writes the whole constraint out.
+            if !text.hasPrefix(word) { text = "\(word) \(text)" }
+            return "CONSTRAINT" + called(constraint.name) + " \(text)" + state(constraint.isEnforced, constraint.isValidated)
+        }
+        parts += rules.foreignKeys.map { key in
+            let table = [key.referencedSchema, key.referencedTable ?? "?"].compactMap { $0 }.joined(separator: ".")
+            var text = "FOREIGN KEY" + called(key.name) + " (\(key.columns.joined(separator: ", "))) -> \(table)"
+            text += " (\(key.referencedColumns.joined(separator: ", ")))"
+            if let action = key.onDelete { text += " ON DELETE \(action)" }
+            if let action = key.onUpdate { text += " ON UPDATE \(action)" }
+            return text + state(key.isEnforced, key.isValidated)
+        }
+        parts += rules.indexes.map { index in
+            let keys = index.parts.map { [$0.text, $0.options].compactMap { $0 }.joined(separator: " ") }
+            var text = (index.isUnique ? "UNIQUE INDEX" : "INDEX") + called(index.name) + " (\(keys.joined(separator: ", ")))"
+            if let method = index.method { text += " USING \(method)" }
+            if let included = index.included, !included.isEmpty { text += " INCLUDE (\(included.joined(separator: ", ")))" }
+            if let filter = index.filter { text += " WHERE \(filter)" }
+            return text
+        }
+        // The servers list them in the order they were made.
+        if !parts.isEmpty { lines += [""] + parts.sorted() }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func line(of column: SchemaDefinition.Column, _ more: TableRules.Column?) -> String {
+        var text = "\(column.name) \(column.type)"
+        if !column.nullable { text += " NOT NULL" }
+        if let value = column.defaultValue { text += " DEFAULT \(value)" }
+        guard let more else { return text }
+        if let collation = more.collation { text += " COLLATE \(collation)" }
+        if let expression = more.expression { text += " GENERATED AS (\(expression))\(more.generation.map { " \($0.rawValue)" } ?? "")" }
+        if let identity = more.identity { text += " \(identity)" }
+        if let update = more.onUpdate { text += " ON UPDATE \(update)" }
+        if more.isInvisible == true { text += " INVISIBLE" }
+        if let comment = more.comment { text += " COMMENT \(comment)" }
+        return text
+    }
+
+    private static func keyword(_ kind: TableRules.Constraint.Kind) -> String {
+        switch kind {
+        case .primaryKey: "PRIMARY KEY"
+        case .unique: "UNIQUE"
+        case .check: "CHECK"
+        case .exclusion: "EXCLUDE"
+        }
+    }
+
+    private static func state(_ isEnforced: Bool?, _ isValidated: Bool?) -> String {
+        (isEnforced == false ? " NOT ENFORCED" : "") + (isValidated == false ? " NOT VALID" : "")
+    }
+}
