@@ -162,6 +162,45 @@ struct SchemaRunTests {
         #expect(all.unknown == Set(original.tables.map(\.id)) && all.touched.isEmpty && !all.isNothing)
     }
 
+    /// The run counted other statements than the ones at hand, so the
+    /// position says nothing.
+    @Test func anErrorAboutAnotherNumberOfStatementsLeavesEveryTableOpen() throws {
+        let original = SchemaDesign(tables: [table("t", ["a"]), table("u", ["b"])])
+        var edited = original
+        edited.tables[0].columns.remove(at: 1)
+        edited.tables[1].columns.remove(at: 1)
+        let alteration = TableAlteration(original: original, edited: edited, driver: .mysql)
+        let statements = try alteration.plannedStatements(dialect: MySQLDialect())
+        try #require(statements.count == 2)
+        let listed = [PlannedStatement(sql: "SET SESSION lock_wait_timeout = 5")] + statements
+
+        let run = alteration.run(of: listed, endedBy: stopped(after: 1, of: statements))
+        #expect(run.unknown == Set(original.tables.map(\.id)))
+        #expect(run.touched.isEmpty && run.changes.isEmpty && !run.isNothing)
+        #expect(alteration.run(of: statements, endedBy: stopped(after: 1, of: statements)).changes == statements[0].changes)
+
+        func undone(mayBeApplied: Bool) -> UndoneApplyError {
+            UndoneApplyError(
+                failedStatement: statements[0].sql, failedAt: StatementFailure(index: 0, line: nil, error: DriverError.cancelled),
+                total: 2, failedMayBeApplied: mayBeApplied
+            )
+        }
+        #expect(alteration.run(of: listed, endedBy: undone(mayBeApplied: true)).unknown == Set(original.tables.map(\.id)))
+        #expect(alteration.run(of: listed, endedBy: undone(mayBeApplied: false)).isNothing)
+    }
+
+    /// The statement can name a key for which the design has no name.
+    @Test func aKeyIsFollowedByWhatItIsOn() throws {
+        let original = SchemaDesign(tables: [table("t", []), table("u", ["t_id"])])
+        var edited = original
+        edited.tables[1].foreignKeys = [ForeignKeyDesign(column: "t_id", referencedTable: "t", referencedColumn: "id")]
+        let alteration = TableAlteration(original: original, edited: edited, driver: .mysql)
+        let named = ForeignKeySpec(constraintName: "u_t_id_fkey", column: "t_id", referencedTable: "t", referencedColumn: "id")
+        let table = TableRef(database: "shop", name: "u")
+        let run = alteration.run(of: [PlannedStatement(sql: "ALTER", changes: [.addForeignKey(table, named)])], endedBy: nil)
+        #expect(run.tables[1].foreignKeys.map(\.id) == edited.tables[1].foreignKeys.map(\.id))
+    }
+
     @Test func whatWasRolledBackLeavesNothing() throws {
         let before = table("t", ["a"])
         var after = before

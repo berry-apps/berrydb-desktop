@@ -3327,7 +3327,7 @@ public final class WorkspaceViewModel {
             let run = alteration.run(of: planned, endedBy: error)
             let partial = error as? PartialApplyError
             if !run.isNothing {
-                let changes = planned.prefix(partial?.applied.count ?? 0).flatMap(\.changes)
+                let changes = run.changes
                 let isOpen = self.session?.id == session.id
                 if isOpen {
                     followOnDiagrams(changes, of: alteration)

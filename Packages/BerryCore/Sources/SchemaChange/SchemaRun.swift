@@ -19,6 +19,9 @@ public struct SchemaRun: Sendable, Equatable {
     /// as they were before it.
     public private(set) var unknown: Set<UUID> = []
 
+    /// What the statements did that ran for certain, in their order.
+    public private(set) var changes: [SchemaChange] = []
+
     init(tables: [TableDesign]) { self.tables = tables }
 
     /// Whether nothing of the alteration is in the database, for certain.
@@ -28,6 +31,7 @@ public struct SchemaRun: Sendable, Equatable {
     /// the ids of what it adds.
     @discardableResult
     fileprivate mutating func follow(_ changes: [SchemaChange], toward wanted: SchemaDesign) -> Set<UUID> {
+        self.changes += changes
         // One ALTER TABLE of MySQL calls every column by the name it has
         // before the statement, so that two can swap their names.
         let before = Dictionary(tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -80,11 +84,23 @@ public struct SchemaRun: Sendable, Equatable {
 extension TableAlteration {
     /// What is in the database after `statements`, those of this alteration,
     /// ended with `error`; nil when all of them ran.
+    ///
+    /// The error counts statements by their position. When it was thrown for
+    /// another number of them, nobody can tell which ones it means, so every
+    /// table counts as unknown. Taken by position all the same, a statement
+    /// that removed a column could stay planned after it ran.
     public func run(of statements: [PlannedStatement], endedBy error: (any Error)?) -> SchemaRun {
         let applied: Int
         var open = 0..<0
+        let all = 0..<statements.count
         switch error {
         case nil: applied = statements.count
+        case let partial as PartialApplyError where partial.total != statements.count:
+            applied = 0
+            open = all
+        case let undone as UndoneApplyError where undone.failedMayBeApplied && undone.total != statements.count:
+            applied = 0
+            open = all
         case let partial as PartialApplyError:
             applied = partial.applied.count
             if partial.failedMayBeApplied { open = applied..<applied + 1 }
@@ -93,7 +109,7 @@ extension TableAlteration {
             if undone.failedMayBeApplied { open = undone.failedAt.index..<undone.failedAt.index + 1 }
         case is UnconfirmedApplyError:
             applied = 0
-            open = 0..<statements.count
+            open = all
         default: applied = 0
         }
         // The names of columns in its indexes and keys are those of the
@@ -102,7 +118,7 @@ extension TableAlteration {
         var run = SchemaRun(tables: original.tables)
         for statement in statements.prefix(applied) { run.follow(statement.changes, toward: wanted) }
         var further = run
-        for statement in statements[open.clamped(to: 0..<statements.count)] {
+        for statement in statements[open.clamped(to: all)] {
             run.leaveOpen(further.follow(statement.changes, toward: wanted))
         }
         return run
@@ -175,10 +191,10 @@ private extension TableDesign {
 }
 
 private extension ForeignKeySpec {
-    /// Whether it describes `key`: by the name of the constraint, and without
-    /// one by what it is on.
+    /// Whether it describes `key`: by the name of the constraint, and by what
+    /// it is on where the design has none. The statement can give it one.
     func isSame(as key: ForeignKeyDesign) -> Bool {
-        if let constraintName { return constraintName == key.constraintName }
+        if let constraintName, let name = key.constraintName { return constraintName == name }
         return key.constraintName == nil && pairs == key.pairs && referencedTable == key.referencedTable
     }
 }
