@@ -55,15 +55,18 @@ struct SQLiteTableRulesTests {
     }
 
     /// Built again without it, the index would take the collation of the
-    /// column.
-    @Test func aCollationNamedInAnIndexIsKeptInItsRules() async throws {
+    /// column, so only another one is a rule of the index.
+    @Test func aCollationOtherThanTheColumnsIsARuleOfTheIndex() async throws {
         let all = try await rules([
             "CREATE TABLE t (a TEXT COLLATE NOCASE, b TEXT)", "CREATE UNIQUE INDEX exact ON t (a COLLATE BINARY, b)",
-            "CREATE INDEX folded ON t (a, b)",
+            "CREATE INDEX folded ON t (a, b)", "CREATE INDEX named ON t (a COLLATE NOCASE, b COLLATE BINARY)",
+            "CREATE INDEX other ON t (b COLLATE NOCASE DESC, a)",
         ], of: ["t"])
         let indexes = try #require(all[TableRef(name: "t")]?.indexes)
-        #expect(indexes.map(\.name) == ["exact", "folded"])
-        #expect(indexes.map { $0.parts.map(\.options) } == [["COLLATE BINARY", nil], ["COLLATE NOCASE", nil]])
+        #expect(indexes.map(\.name) == ["exact", "folded", "named", "other"])
+        #expect(indexes.map { $0.parts.map(\.options) } == [
+            ["COLLATE BINARY", nil], [nil, nil], [nil, nil], ["COLLATE NOCASE DESC", nil],
+        ])
     }
 
     /// SQLite drops the check of a column with it, and refuses the column
