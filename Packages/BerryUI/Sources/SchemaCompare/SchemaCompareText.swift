@@ -18,6 +18,59 @@ enum SchemaCompareText {
         }
     }
 
+    // MARK: Sides
+
+    /// The name of a connection, and where `others` has the same name the
+    /// first of host, port, database, tunnel and account that tells them
+    /// apart.
+    static func label(of profile: ConnectionProfile, among others: [ConnectionProfile]) -> String {
+        let namesakes = others.filter { other in
+            other.id != profile.id && other.name.localizedCaseInsensitiveCompare(profile.name) == .orderedSame
+        }
+        guard !namesakes.isEmpty else { return profile.name }
+        let own = places(of: profile)
+        let theirs = namesakes.map { places(of: $0) }
+        let telling = own.indices.first { index in !theirs.contains { $0[index] == own[index] } }
+        return "\(profile.name) (\(own[telling ?? own.count - 1]))"
+    }
+
+    /// Where a connection leads, each time with one thing more.
+    private static func places(of profile: ConnectionProfile) -> [String] {
+        if let path = profile.filePath, !path.isEmpty {
+            return [URL(fileURLWithPath: path).lastPathComponent, path, path, path, path]
+        }
+        let host = profile.host ?? ""
+        let server = profile.port.map { "\(host):\($0)" } ?? host
+        let database = "\(server)/\(profile.database ?? "")"
+        let tunnel = profile.sshEnabled ? "\(database), SSH \(profile.sshHost ?? "")" : database
+        return [host, server, database, tunnel, "\(profile.username ?? "")@\(tunnel)"]
+    }
+
+    /// The database that is read, or nil when the connection names none. On
+    /// MySQL and MariaDB that is the chosen schema.
+    private static func databaseName(of profile: ConnectionProfile, schema: String?) -> String? {
+        let name: String? = switch profile.driver {
+        case .sqlite, .libsql: profile.filePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? profile.host
+        case .mysql: schema ?? profile.database
+        default: profile.database
+        }
+        return name.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Connection, database and schema.
+    static func fullName(_ label: String, of profile: ConnectionProfile, schema: String?) -> String {
+        let isMySQL = profile.driver == .mysql
+        let database = databaseName(of: profile, schema: schema) ?? (isMySQL ? L("all databases") : L("default database"))
+        let own = isMySQL ? nil : schema
+        return [label, database, own].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func database(of profile: ConnectionProfile, schema: String?) -> String {
+        if let name = databaseName(of: profile, schema: schema) { return L("Database: \(name)") }
+        return profile.driver == .mysql ? L("This connection names no database, so all of them are read.")
+            : L("This connection names no database, so the default one of its account is read.")
+    }
+
     /// Why there is no result, naming the side where one side is the reason.
     static func failure(_ error: any Error, _ source: String, _ target: String) -> String {
         if case let SchemaComparison.Failure.differentEngines(one, other) = error {

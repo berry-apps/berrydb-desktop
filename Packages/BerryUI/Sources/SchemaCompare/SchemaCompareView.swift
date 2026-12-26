@@ -122,7 +122,7 @@ struct SchemaCompareView: View {
         return VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             Picker(title, selection: Binding(get: { choice.profileID }, set: { model.choose($0, for: side) })) {
                 Text(L("Choose a connection")).tag(UUID?.none)
-                ForEach(connections) { profile in Text(profile.name).tag(UUID?.some(profile.id)) }
+                ForEach(connections) { profile in Text(model.label(of: profile)).tag(UUID?.some(profile.id)) }
             }
             Picker(L("Schema"), selection: schema(of: side)) {
                 Text(L("All schemas")).tag(String?.none)
@@ -130,6 +130,9 @@ struct SchemaCompareView: View {
             }
             .accessibilityLabel(L("Schema of \(title)"))
             .disabled(schemas.isEmpty)
+            if let database = model.database(of: side) {
+                Text(database).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle).help(database)
+            }
         }
         .frame(maxWidth: 320)
         .disabled(model.isRunning)
@@ -228,8 +231,8 @@ struct SchemaCompareView: View {
             ForEach(doubts, id: \.self) { doubt in
                 Text(doubt).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            Text(L("Source: \(outcome.source.name). Target: \(outcome.target.name)."))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            Text(L("Source: \(outcome.source.fullName). Target: \(outcome.target.fullName)."))
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if !model.ignored.isEmpty {
                 let ignored = SchemaComparison.Ignorable.allCases.filter(model.ignored.contains).map { SchemaCompareText.title($0) }
                 Text(L("Ignored: \(ignored.joined(separator: ", "))"))

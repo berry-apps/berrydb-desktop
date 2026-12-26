@@ -19,8 +19,13 @@ final class SchemaCompareModel {
     struct Side: Equatable, Sendable {
         let profile: ConnectionProfile
         let schema: String?
+        /// The name of the connection, with more where another has the same.
+        let label: String
 
-        var name: String { schema.map { "\(profile.name) · \($0)" } ?? profile.name }
+        /// Short, for headings: the database is in `fullName`.
+        var name: String { schema.map { "\(label) · \($0)" } ?? label }
+        /// With the database that is read.
+        var fullName: String { SchemaCompareText.fullName(label, of: profile, schema: schema) }
         var schemas: [String]? { schema.map { [$0] } }
     }
 
@@ -172,6 +177,16 @@ final class SchemaCompareModel {
 
     private func profile(_ id: UUID?) -> ConnectionProfile? { profiles().first { $0.id == id } }
 
+    /// What a connection is called in the pickers and in the result.
+    func label(of profile: ConnectionProfile) -> String { SchemaCompareText.label(of: profile, among: connections()) }
+
+    /// Which database a side reads, in a sentence. It is the one saved in the
+    /// connection, which need not be the one that is open in the workspace.
+    func database(of side: SchemaComparison.Side) -> String? {
+        let choice = self.choice(side)
+        return profile(choice.profileID).map { SchemaCompareText.database(of: $0, schema: choice.schema) }
+    }
+
     func schemas(of id: UUID?) -> [String] {
         id.flatMap { knownSchemas[$0]?.sorted() } ?? []
     }
@@ -220,8 +235,8 @@ final class SchemaCompareModel {
 
     func compare() {
         guard canCompare, let one = profile(self.source.profileID), let other = profile(self.target.profileID) else { return }
-        let source = Side(profile: one, schema: self.source.schema)
-        let target = Side(profile: other, schema: self.target.schema)
+        let source = Side(profile: one, schema: self.source.schema, label: label(of: one))
+        let target = Side(profile: other, schema: self.target.schema, label: label(of: other))
         if comparedSides != [self.source, self.target] { (renames, declined) = ([], []) }
         comparedSides = [self.source, self.target]
         if let open = saved.first(where: { $0.id == openSavedID }), !isOf(open, source, target) { openSavedID = nil }

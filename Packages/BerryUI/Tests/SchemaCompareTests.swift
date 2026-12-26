@@ -26,8 +26,10 @@ enum ComparedShops {
         SchemaSnapshot(engine: .postgres, version: version, readAt: Date(timeIntervalSince1970: 0), schemas: ["public"], objects: objects)
     }
 
-    static func profile(_ name: String, driver: String = "postgres", host: String? = nil) -> ConnectionProfile {
-        ConnectionProfile(driverID: driver, name: name, host: host ?? name.lowercased(), database: "shop")
+    static func profile(
+        _ name: String, driver: String = "postgres", host: String? = nil, port: Int? = nil, database: String? = "shop"
+    ) -> ConnectionProfile {
+        ConnectionProfile(driverID: driver, name: name, host: host ?? name.lowercased(), port: port, database: database)
     }
 }
 
@@ -335,6 +337,49 @@ struct SchemaCompareModelTests {
         model.choose(lite.id, for: .source)
         #expect(model.target.profileID == nil && !model.canCompare)
         #expect(model.connections(beside: model.source).map(\.name) == ["File", "Edge"])
+    }
+
+    /// Two connections of one name have to look different in the pickers and
+    /// in the result, by the first thing that tells them apart.
+    @Test func connectionsOfOneNameAreToldApart() async throws {
+        let shop = ComparedShops.profile("Shop", host: "db1", port: 5432)
+        let moved = ComparedShops.profile("shop", host: "db2", port: 5432)
+        let tested = ComparedShops.profile("Shop", host: "db1", port: 5433)
+        let archive = ComparedShops.profile("Shop", host: "db1", port: 5432, database: "archive")
+        let shops = snapshots
+        #expect(makeModel([shop, other]) { _, _, _ in shops }.label(of: shop) == "Shop")
+        #expect(makeModel([shop, moved]) { _, _, _ in shops }.label(of: shop) == "Shop (db1)")
+        #expect(makeModel([shop, tested, moved]) { _, _, _ in shops }.label(of: shop) == "Shop (db1:5432)")
+        let model = makeModel([shop, archive]) { _, _, _ in shops }
+        #expect(model.label(of: shop) == "Shop (db1:5432/shop)" && model.label(of: archive) == "Shop (db1:5432/archive)")
+        model.target.schema = "public"
+        model.compare()
+        try await wait { model.phase == .done }
+        let outcome = try #require(model.outcome)
+        #expect(outcome.name(.source) == "Shop (db1:5432/shop)" && outcome.name(.target) == "Shop (db1:5432/archive) · public")
+        #expect(outcome.target.fullName == "Shop (db1:5432/archive) · archive · public")
+    }
+
+    @Test func theDatabaseThatIsReadIsNamed() {
+        func named(_ name: String) -> String { L("Database: \(name)") }
+        func names(_ profile: ConnectionProfile, _ schema: String? = nil) -> [String] {
+            [SchemaCompareText.fullName(profile.name, of: profile, schema: schema), SchemaCompareText.database(of: profile, schema: schema)]
+        }
+        #expect(names(one, "public") == ["Dev · shop · public", named("shop")])
+        let bare = ComparedShops.profile("Dev", database: nil)
+        #expect(names(bare) == ["Dev · \(L("default database"))", L("This connection names no database, so the default one of its account is read.")])
+        // There the schema is the database.
+        let mysql = ComparedShops.profile("Dev", driver: "mysql"), all = ComparedShops.profile("Dev", driver: "mysql", database: "")
+        #expect(names(mysql) == ["Dev · shop", named("shop")])
+        #expect(names(mysql, "other") == ["Dev · other", named("other")])
+        #expect(names(all) == ["Dev · \(L("all databases"))", L("This connection names no database, so all of them are read.")])
+        let file = ConnectionProfile(driverID: "sqlite", name: "File", filePath: "/data/shop.sqlite")
+        #expect(names(file) == ["File · shop.sqlite", named("shop.sqlite")])
+
+        let model = makeModel { _, _, _ in throw CancellationError() }
+        #expect(model.database(of: .source) == named("shop"))
+        model.choose(nil, for: .target)
+        #expect(model.database(of: .target) == nil)
     }
 
     @Test func theSameDatabaseTwiceIsPointedOut() {

@@ -2387,3 +2387,8 @@
 "Ignored: %@" = "Ignored: %@";
 "Used by both sides, but in the schema of one: %@. Check that the other side is meant to use it." = "Used by both sides, but in the schema of one: %@. Check that the other side is meant to use it.";
 "Used by the server" = "Used by the server";
+"Database: %@" = "Database: %@";
+"all databases" = "all databases";
+"default database" = "default database";
+"This connection names no database, so all of them are read." = "This connection names no database, so all of them are read.";
+"This connection names no database, so the default one of its account is read." = "This connection names no database, so the default one of its account is read.";

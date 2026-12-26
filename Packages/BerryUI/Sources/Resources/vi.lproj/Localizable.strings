@@ -2387,3 +2387,8 @@
 "Ignored: %@" = "Bỏ qua: %@";
 "Used by both sides, but in the schema of one: %@. Check that the other side is meant to use it." = "Cả hai bên đều dùng, nhưng chỉ nằm trong schema của một bên: %@. Kiểm tra xem bên kia có chủ ý dùng nó không.";
 "Used by the server" = "Được máy chủ sử dụng";
+"Database: %@" = "Database: %@";
+"all databases" = "mọi database";
+"default database" = "database mặc định";
+"This connection names no database, so all of them are read." = "Kết nối này không ghi tên database nên sẽ đọc tất cả.";
+"This connection names no database, so the default one of its account is read." = "Kết nối này không ghi tên database nên sẽ đọc database mặc định của tài khoản.";
