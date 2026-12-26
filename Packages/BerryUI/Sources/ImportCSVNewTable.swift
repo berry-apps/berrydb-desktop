@@ -122,9 +122,13 @@ final class ImportCSVNewTable {
     /// (https://dev.mysql.com/doc/refman/8.4/en/identifier-case-sensitivity.html).
     private func distinct(_ name: String) -> String { driver == .postgres ? name : name.lowercased() }
 
-    /// Whether `object` takes the name of this table. A routine or a trigger
-    /// does so on SQL Server alone (checked on servers by the suites “CSV file
-    /// into a new table”).
+    /// Whether `object` takes the name of this table. On SQL Server a routine
+    /// does so too: it is an object of the schema like a table
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-objects-transact-sql),
+    /// where its name has to be unique
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-function-transact-sql).
+    /// `aProcedureTakesItsName` and `aFunctionLeavesItsNameFree` are the tests
+    /// that ask the servers.
     func isNamed(as object: SchemaObject) -> Bool {
         guard object.kind.isRelational || driver == .sqlserver, distinct(object.name) == distinct(name) else { return false }
         guard let schema, let other = object.database else { return true }
