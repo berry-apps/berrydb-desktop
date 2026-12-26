@@ -364,7 +364,8 @@ extension WorkspaceViewModel {
     /// failed.
     func readAgain(_ edits: SchemaEdits, besides unknown: Set<UUID> = []) async -> [String] {
         let reader = catalog
-        guard let listed = try? await reader?.objects(forceRefresh: true) else { return [] }
+        // A server that does not even list its tables is not asked for each.
+        guard (try? await reader?.objects(forceRefresh: true)) != nil else { return [] }
         var (isWhole, givenUp) = (true, [String]())
         for draft in edits.drafts {
             // Another connection says nothing about these tables.
@@ -377,7 +378,7 @@ extension WorkspaceViewModel {
             let ref = draft.createsTable ? draft.design.plainRef : draft.original.plainRef
             let current: TableDesign?
             do {
-                current = try await currentDesign(of: ref, in: edits, listed: listed)
+                current = try await currentDesign(of: ref, in: edits)
             } catch {
                 isWhole = false
                 continue
@@ -423,20 +424,14 @@ extension WorkspaceViewModel {
         }
     }
 
-    /// The table as it is on the server. Nil when it is not there. `listed`
-    /// is what the server has just listed; a table of another database than
-    /// the listed one is not among it.
-    func currentDesign(of table: TableRef, in edits: SchemaEdits, listed: [SchemaObject]) async throws -> TableDesign? {
+    /// The table as it is on the server. Nil only when the server says that it
+    /// is not there: what is planned for a table that is gone is given up.
+    func currentDesign(of table: TableRef, in edits: SchemaEdits) async throws -> TableDesign? {
         guard let catalog else { throw DriverError.notConnected }
-        let isListed = listed.contains { $0.kind == .table && $0.name == table.name && $0.database == table.database }
-        // Reading a table that is not there is an error on PostgreSQL, after
-        // which an open transaction can only be rolled back
-        // (https://www.postgresql.org/docs/current/tutorial-transactions.html).
-        if !isListed, edits.driver == .postgres, transaction.isActive { return nil }
         do {
             let ref = TableRef(database: table.database, name: table.name, catalog: edits.database)
-            // As for the designer: what the server refuses to tell must not
-            // cost the open transaction.
+            // Reading a table that is not there is an error on PostgreSQL,
+            // which must not cost the open transaction.
             var design = try await catalog.keepingTransaction { try await catalog.tableDesign(ref) }
             design.catalog = edits.database
             // The other engines answer with no column.
@@ -481,19 +476,41 @@ extension WorkspaceViewModel {
     /// unless edits are staged in the grid, and those that still have the name
     /// which another table gets. That grid goes with its edits: they name rows
     /// by their keys, and would be applied to the rows of the other table.
-    func closeTabs(endedBy change: SchemaChange, in database: String?) {
+    /// Returns the name of that table when edits went.
+    func closeTabs(endedBy change: SchemaChange, in database: String?) -> String? {
         let table: TableRef
         switch change {
         case .dropTable(let ref, _), .createTable(let ref, _): table = ref
         case .renameTable(let ref, let name): table = TableRef(database: ref.database, name: name)
-        default: return
+        default: return nil
         }
         let object = SchemaObject(kind: .table, name: table.name, database: table.database, catalog: database)
         closeWherever(WorkspaceTab.objectID(of: object))
-        let id = WorkspaceTab.tableID(of: object)
-        guard case .table(let state)? = tab(for: id) else { return }
-        if case .dropTable = change, state.pendingCount > 0 { return }
-        closeWherever(id)
+        let hasEdits = stagedGrid(of: table, in: database) != nil
+        if case .dropTable = change, hasEdits { return nil }
+        closeWherever(WorkspaceTab.tableID(of: object))
+        return hasEdits ? table.name : nil
+    }
+
+    /// The open grid of a table, when edits are staged in it.
+    func stagedGrid(of table: TableRef, in database: String?) -> TableTabState? {
+        let object = SchemaObject(kind: .table, name: table.name, database: table.database, catalog: database)
+        guard case .table(let grid)? = tab(for: WorkspaceTab.tableID(of: object)), grid.pendingCount > 0 else { return nil }
+        return grid
+    }
+
+    /// Says that edits went which were staged while the statements ran, too
+    /// late to hold them back. The diagram says it for its own plan; a
+    /// designer that is done has closed.
+    func tellClosedGrids(_ names: [String], in edits: SchemaEdits?) {
+        guard !names.isEmpty else { return }
+        let list = names.joined(separator: ", ")
+        let note = L("Another table has this name now, so the open tab with its unsaved changes was closed: \(list).")
+        guard let edits else {
+            quickActionError = note
+            return
+        }
+        edits.failure = [edits.failure, note].compactMap { $0 }.joined(separator: " ")
     }
 
     /// Closes a tab in the panes or in a window of its own.

@@ -29,6 +29,7 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
     private(set) var sent: [String] = []
     private var applied = 0
     private var refusesReadings = false
+    private var lastReadableStatement: Int?
     private var isHolding = false
     private var isHoldingStatements = false
     private var held: [CheckedContinuation<Void, Never>] = []
@@ -68,16 +69,20 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
         sent.append(sql)
         let number = sent.count
         if isHoldingStatements { await withCheckedContinuation { held.append($0) } }
+        if number == lastReadableStatement { refusesReadings = true }
         guard let failure, number == failure.statement else {
             applied += 1
             return
         }
         if failure.isApplied { applied += 1 }
-        refusesReadings = failure.endsReadings
+        if failure.endsReadings { refusesReadings = true }
         throw failure.error
     }
 
     func answerReadings() { refusesReadings = false }
+
+    /// No table can be read once this statement, counted from 1, was sent.
+    func endReadings(at statement: Int) { lastReadableStatement = statement }
 
     /// Gives no answer about a table until `release()`.
     func hold() { isHolding = true }

@@ -3311,20 +3311,27 @@ public final class WorkspaceViewModel {
         // ends, and nothing would lead to the plan then.
         let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: catalog)]
         let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+        // Edits can have been staged since the review was opened, in a window
+        // of their own.
+        if let message = unsavedGridReason(in: alteration, isPlanned: isPlanned) { return message }
+        var closed: [String] = []
         do {
             try await alteration.apply(on: session, authorization: authorization, namesFailure: true)
             let changes = alteration.plan.changes
             let isOpen = self.session?.id == session.id
             if isOpen {
                 followOnDiagrams(changes, of: alteration)
-                followRenames(among: changes, in: catalog)
+                closed = followRenames(among: changes, in: catalog)
             }
             let run = alteration.run(of: planned, endedBy: nil)
             if let edits {
                 await followInPlans(edits, run, changes, of: alteration, isOpen: isOpen, isComplete: true, isPlanned: isPlanned)
             }
+            tellClosedGrids(closed, in: isPlanned ? edits : nil)
             if alteration.original.tables.isEmpty {
-                try await refreshObjects(harvestReason: .ownDDL)
+                // Everything ran. An error of the list must not be taken for
+                // one of the run, or Commit would offer to send it again.
+                try? await refreshObjects(harvestReason: .ownDDL)
             } else {
                 refreshSchema(harvestReason: .ownDDL)
             }
@@ -3339,7 +3346,7 @@ public final class WorkspaceViewModel {
                 let isOpen = self.session?.id == session.id
                 if isOpen {
                     followOnDiagrams(changes, of: alteration)
-                    followRenames(among: changes, in: catalog)
+                    closed = followRenames(among: changes, in: catalog)
                 }
                 var after: PlanAfterRun?
                 if let edits {
@@ -3347,6 +3354,7 @@ public final class WorkspaceViewModel {
                         edits, run, changes, of: alteration, isOpen: isOpen, isComplete: false, isPlanned: isPlanned
                     )
                 }
+                tellClosedGrids(closed, in: isPlanned ? edits : nil)
                 outcome?.isPartial = true
                 if let after, isPlanned || after.isInDesigner { outcome?.note = after.note(isPartial: partial != nil) }
                 refreshSchema(harvestReason: .ownDDL)
@@ -3355,10 +3363,15 @@ public final class WorkspaceViewModel {
                 edits?.clearTicks()
             }
             if let restoring = partial?.restoring, !restoring.isEmpty {
-                openBehind(restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle())
+                openRestoring(restoring, of: session)
             }
             if isPlanned, let changed = error as? TableChangedError {
                 return L("The table “\(changed.table.name)” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different.")
+            }
+            // An error after which something may be applied comes in one that
+            // says so, never as the bare stop.
+            if isPlanned, run.isNothing, Self.isStop(error) {
+                return L("The run was stopped before its changes were saved, so nothing was applied.")
             }
             // A designer shows the statements it ran and needs no more than
             // the server's words, unless the outcome is not known.
@@ -3367,6 +3380,10 @@ public final class WorkspaceViewModel {
             }
             return writeFailureMessage(error, namingTheRest: true)
         }
+    }
+
+    private static func isStop(_ error: any Error) -> Bool {
+        if case DriverError.cancelled = error { true } else { error is CancellationError }
     }
 
     func openGrid(of table: TableDesign) -> TableTabState? {
@@ -3385,11 +3402,13 @@ public final class WorkspaceViewModel {
     /// The changes are followed in their order, in which each new name was
     /// free on the server. A tab that still has such a name shows a table
     /// that is gone, and closes first: two tabs with one id would stand for
-    /// each other.
-    private func followRenames(among changes: [SchemaChange], in database: String?) {
-        guard let session else { return }
+    /// each other. Returns the names of the tables whose staged edits went
+    /// with such a grid.
+    private func followRenames(among changes: [SchemaChange], in database: String?) -> [String] {
+        guard let session else { return [] }
+        var closed: [String] = []
         for (step, change) in changes.enumerated() {
-            closeTabs(endedBy: change, in: database)
+            if let name = closeTabs(endedBy: change, in: database) { closed.append(name) }
             guard case .renameTable(let table, let name) = change else { continue }
             let old = TableRef(database: table.database, name: table.name, catalog: database)
             let object = SchemaObject(kind: .table, name: name, database: table.database, catalog: database)
@@ -3439,6 +3458,7 @@ public final class WorkspaceViewModel {
                 renameTab(oldID, to: renamed.id)
             }
         }
+        return closed
     }
 
     /// The designer of a new table goes on with the table that is there now.
@@ -4566,6 +4586,17 @@ public final class WorkspaceViewModel {
             groups[place].tabIDs.append(WorkspaceTab.editor(document).id)
         }
         persistEditor(document)
+    }
+
+    /// A tab with the statements that bring back what a failed run on
+    /// `session` removed. The connection can be closed by then, and the tab
+    /// stands among those of another one, so its title says where they belong.
+    func openRestoring(_ statements: [String], of session: Session) {
+        let title = restoringTabTitle()
+        openBehind(
+            statements.map { $0 + ";" }.joined(separator: "\n"),
+            title: self.session?.id == session.id ? title : "\(title) (\(session.displayName))"
+        )
     }
 
     /// Maximum file size (1 MB) before warning user about sluggish interactive editing.
