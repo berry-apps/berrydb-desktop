@@ -1287,6 +1287,16 @@ public final class BerryStore: Sendable {
             // saved, or where it ran.
             try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ?", arguments: [Date()])
         }
+        migrator.registerMigration("v230-schema-comparison") { db in
+            try db.create(table: "schema_comparison") { t in
+                t.primaryKey("id", .blob)
+                t.column("name", .text).notNull()
+                t.column("sourceProfileID", .blob).notNull().indexed().references("connection_profile", onDelete: .cascade)
+                t.column("targetProfileID", .blob).notNull().indexed().references("connection_profile", onDelete: .cascade)
+                t.column("settingsJSON", .text).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+        }
         return migrator
     }
 

@@ -93,6 +93,13 @@ final class SchemaCompareModel {
     typealias Read = @MainActor (_ source: Side, _ target: Side, _ report: @escaping Report) async throws
         -> (source: SchemaSnapshot, target: SchemaSnapshot)
 
+    /// Where comparisons to run again are kept.
+    struct Storage {
+        var load: @MainActor () async throws -> [SavedSchemaComparison] = { [] }
+        var save: @MainActor (SavedSchemaComparison) throws -> Void = { _ in }
+        var delete: @MainActor (UUID) throws -> Void = { _ in }
+    }
+
     // MARK: Choice
 
     var source: Choice
@@ -100,6 +107,14 @@ final class SchemaCompareModel {
     private(set) var ignored: Set<SchemaComparison.Ignorable> = []
     private(set) var renames: Set<SchemaComparison.Rename> = []
     private(set) var declined: Set<SchemaComparison.Rename> = []
+
+    // MARK: Saved
+
+    private(set) var saved: [SavedSchemaComparison] = []
+    /// The one that is open and keeps what is decided from now on.
+    private(set) var openSavedID: UUID?
+    /// Why the last saving, loading or deleting did not work.
+    private(set) var storageFailure: String?
 
     // MARK: State
 
@@ -117,7 +132,10 @@ final class SchemaCompareModel {
     @ObservationIgnored private let profiles: @MainActor () -> [ConnectionProfile]
     @ObservationIgnored private let storedSchemas: @MainActor (UUID) async -> [String]
     @ObservationIgnored private let read: Read
+    @ObservationIgnored private let storage: Storage
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// The sides the answers about renames are for, source first.
+    @ObservationIgnored private var comparedSides: [Choice] = []
     /// Tells the answer of the last reading or comparing from an older one.
     @ObservationIgnored private var turn = 0
     /// Those the app has a copy of and those a comparison found.
@@ -127,12 +145,13 @@ final class SchemaCompareModel {
     ///   of, to choose from without connecting.
     init(
         source: UUID?, profiles: @escaping @MainActor () -> [ConnectionProfile],
-        storedSchemas: @escaping @MainActor (UUID) async -> [String], read: @escaping Read
+        storedSchemas: @escaping @MainActor (UUID) async -> [String], storage: Storage = Storage(), read: @escaping Read
     ) {
         self.source = Choice(profileID: source)
         target = Choice()
         self.profiles = profiles
         self.storedSchemas = storedSchemas
+        self.storage = storage
         self.read = read
     }
 
@@ -203,8 +222,9 @@ final class SchemaCompareModel {
         guard canCompare, let one = profile(self.source.profileID), let other = profile(self.target.profileID) else { return }
         let source = Side(profile: one, schema: self.source.schema)
         let target = Side(profile: other, schema: self.target.schema)
-        // The answers about renames are about the tables of these two sides.
-        if let outcome, outcome.source != source || outcome.target != target { (renames, declined) = ([], []) }
+        if comparedSides != [self.source, self.target] { (renames, declined) = ([], []) }
+        comparedSides = [self.source, self.target]
+        if let open = saved.first(where: { $0.id == openSavedID }), !isOf(open, source, target) { openSavedID = nil }
         self.turn += 1
         let turn = self.turn
         phase = .reading
@@ -283,11 +303,13 @@ final class SchemaCompareModel {
 
     func setIgnored(_ difference: SchemaComparison.Ignorable, _ isIgnored: Bool) {
         if isIgnored { ignored.insert(difference) } else { ignored.remove(difference) }
+        keepDecisions()
         workOutAgain()
     }
 
     func answer(_ rename: SchemaComparison.Rename, isRename: Bool) {
         if isRename { renames.insert(rename) } else { declined.insert(rename) }
+        keepDecisions()
         workOutAgain()
     }
 
@@ -298,12 +320,93 @@ final class SchemaCompareModel {
             let isColumnOfIt = rename.column == nil && other.table == rename.table && other.schema == rename.schema
             return other != rename && !isColumnOfIt
         }
+        keepDecisions()
         workOutAgain()
     }
 
     func confirmedRenames(of entry: SchemaComparison.Entry) -> [SchemaComparison.Rename] {
         let own = renames.filter { $0.table == entry.id.name && $0.schema == entry.id.database }
         return own.sorted { ($0.column ?? "") < ($1.column ?? "") }
+    }
+
+    // MARK: Running again
+
+    func loadSaved() async {
+        do {
+            saved = try await storage.load()
+        } catch {
+            storageFailure = error.localizedDescription
+        }
+    }
+
+    /// Saves what is chosen now under a name, and keeps later decisions there.
+    func save(as name: String) {
+        guard let one = source.profileID, let other = target.profileID else { return }
+        var settings = self.settings
+        settings.sourceSchemas = source.schema.map { [$0] }
+        settings.targetSchemas = target.schema.map { [$0] }
+        if comparedSides != [source, target] { (settings.renames, settings.declined) = ([], []) }
+        store(SavedSchemaComparison(name: name, sourceProfileID: one, targetProfileID: other, settingsJSON: ""), settings)
+    }
+
+    /// Takes the choice and the decisions of a saved comparison and runs it.
+    func open(_ comparison: SavedSchemaComparison) {
+        guard !isRunning else { return }
+        guard let settings = Self.settings(of: comparison) else {
+            storageFailure = L("“\(comparison.name)” was saved by another version of BerryDB and cannot be read.")
+            return
+        }
+        source = Choice(profileID: comparison.sourceProfileID, schema: settings.sourceSchemas?.first)
+        target = Choice(profileID: comparison.targetProfileID, schema: settings.targetSchemas?.first)
+        (ignored, renames, declined) = (settings.ignored, settings.renames, settings.declined)
+        comparedSides = [source, target]
+        openSavedID = comparison.id
+        compare()
+    }
+
+    func delete(_ comparison: SavedSchemaComparison) {
+        do {
+            try storage.delete(comparison.id)
+            saved.removeAll { $0.id == comparison.id }
+            if openSavedID == comparison.id { openSavedID = nil }
+            storageFailure = nil
+        } catch {
+            storageFailure = error.localizedDescription
+        }
+    }
+
+    private func keepDecisions() {
+        guard let open = saved.first(where: { $0.id == openSavedID }), var settings = Self.settings(of: open) else { return }
+        (settings.ignored, settings.renames, settings.declined) = (ignored, renames, declined)
+        store(open, settings)
+    }
+
+    private func store(_ comparison: SavedSchemaComparison, _ settings: SchemaComparison.Settings) {
+        do {
+            var comparison = comparison
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            comparison.settingsJSON = String(decoding: try encoder.encode(settings), as: UTF8.self)
+            comparison.updatedAt = Date()
+            try storage.save(comparison)
+            saved.removeAll { $0.id == comparison.id }
+            saved.append(comparison)
+            saved.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            openSavedID = comparison.id
+            storageFailure = nil
+        } catch {
+            storageFailure = error.localizedDescription
+        }
+    }
+
+    private static func settings(of comparison: SavedSchemaComparison) -> SchemaComparison.Settings? {
+        try? JSONDecoder().decode(SchemaComparison.Settings.self, from: Data(comparison.settingsJSON.utf8))
+    }
+
+    private func isOf(_ comparison: SavedSchemaComparison, _ source: Side, _ target: Side) -> Bool {
+        guard comparison.sourceProfileID == source.profile.id, comparison.targetProfileID == target.profile.id else { return false }
+        let settings = Self.settings(of: comparison)
+        return settings?.sourceSchemas == source.schemas && settings?.targetSchemas == target.schemas
     }
 
     // MARK: The list

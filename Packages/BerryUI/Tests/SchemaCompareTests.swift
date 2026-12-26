@@ -131,10 +131,12 @@ struct SchemaCompareModelTests {
     private let one = ComparedShops.profile("Dev"), other = ComparedShops.profile("Staging")
 
     private func makeModel(
-        _ profiles: [ConnectionProfile]? = nil, read: @escaping SchemaCompareModel.Read
+        _ profiles: [ConnectionProfile]? = nil, storage: SchemaCompareModel.Storage = .init(), read: @escaping SchemaCompareModel.Read
     ) -> SchemaCompareModel {
         let all = profiles ?? [one, other]
-        let model = SchemaCompareModel(source: all.first?.id, profiles: { all }, storedSchemas: { _ in ["public"] }, read: read)
+        let model = SchemaCompareModel(
+            source: all.first?.id, profiles: { all }, storedSchemas: { _ in ["public"] }, storage: storage, read: read
+        )
         model.choose(all.last?.id, for: .target)
         return model
     }
@@ -204,6 +206,48 @@ struct SchemaCompareModelTests {
         model.answer(rename, isRename: false)
         try await wait { customers()?.suggestions == [] }
         #expect(reads.count == 1)
+    }
+
+    @Test func aSavedComparisonRemembersTheAnswersAndRunsAgain() async throws {
+        let shops = snapshots
+        let store = try BerryStore(path: ":memory:")
+        for profile in [one, other] { try store.save(profile) }
+        let storage = SchemaCompareModel.Storage(
+            load: { try store.savedSchemaComparisons() }, save: { try store.save($0) }, delete: { try store.deleteSchemaComparison(id: $0) }
+        )
+        let model = makeModel(storage: storage) { _, _, _ in shops }
+        model.target.schema = "public"
+        model.save(as: "Release check")
+        model.compare()
+        try await wait { model.phase == .done }
+        let rename = try #require(model.outcome?.comparison.entries.first { $0.id.name == "customers" }?.suggestions.first)
+        model.answer(rename, isRename: true)
+        model.setIgnored(.comments, true)
+        #expect(model.storageFailure == nil)
+
+        let later = makeModel(storage: storage) { _, _, _ in shops }
+        await later.loadSaved()
+        let saved = try #require(later.saved.first)
+        #expect(later.saved.count == 1 && saved.name == "Release check")
+        later.open(saved)
+        try await wait { later.phase == .done }
+        #expect(later.renames == [rename] && later.ignored == [.comments] && later.target.schema == "public")
+        #expect(later.outcome?.comparison.entries.first { $0.id.name == "customers" }?.outcome == .equal)
+
+        // Another choice is another comparison, and leaves the saved one.
+        later.target.schema = nil
+        later.compare()
+        #expect(later.openSavedID == nil && later.renames.isEmpty)
+        try await wait { later.phase == .done }
+        #expect(try store.savedSchemaComparisons().map(\.settingsJSON) == [saved.settingsJSON])
+        later.delete(saved)
+        #expect(try store.savedSchemaComparisons().isEmpty && later.saved.isEmpty)
+    }
+
+    @Test func aSavedComparisonOfAnotherVersionIsNotRun() {
+        let model = makeModel { _, _, _ in throw CancellationError() }
+        model.open(SavedSchemaComparison(name: "old", sourceProfileID: one.id, targetProfileID: other.id, settingsJSON: "[]"))
+        #expect(model.phase == .idle && model.storageFailure?.contains("old") == true)
     }
 
     @Test func aCancelledReadingLeavesNoResult() async throws {

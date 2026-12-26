@@ -19,6 +19,14 @@ extension WorkspaceViewModel {
                     return counts.compactMap { $0.database }
                 }.value
             },
+            storage: SchemaCompareModel.Storage(
+                load: { [weak self] in
+                    guard let store = self?.store else { return [] }
+                    return try await Task.detached { try store.savedSchemaComparisons() }.value
+                },
+                save: { [weak self] comparison in try self?.openStore().save(comparison) },
+                delete: { [weak self] id in try self?.openStore().deleteSchemaComparison(id: id) }
+            ),
             read: { [weak self] source, target, report in
                 guard let self else { throw CancellationError() }
                 let one = try await self.reading(source, as: .source)
@@ -26,6 +34,13 @@ extension WorkspaceViewModel {
                 return try await SchemaSidesReader(manager: self.connectionManager).read(source: one, target: other, report: report)
             }
         )
+    }
+
+    private func openStore() throws -> BerryStore {
+        guard let store else {
+            throw SchemaSidesReader.Refusal(errorDescription: L("BerryDB could not open its own database, so nothing was saved."))
+        }
+        return store
     }
 
     /// What a side connects with. The saved profile is left as it is, also

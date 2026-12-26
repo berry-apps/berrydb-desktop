@@ -10,6 +10,8 @@ struct SchemaCompareView: View {
     let onClose: () -> Void
 
     @State private var showsLimits = false
+    @State private var isNaming = false
+    @State private var name = ""
 
     private typealias Side = SchemaComparison.Side
 
@@ -18,9 +20,15 @@ struct SchemaCompareView: View {
             HStack {
                 Text(L("Compare Schemas")).font(.headline)
                 Spacer()
+                savedOnes
                 Button(L("Close")) { onClose() }
             }
             .padding()
+            if let failure = model.storageFailure {
+                Label(failure, systemImage: "exclamationmark.triangle").font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal).padding(.bottom, BerryTheme.Space.sm)
+            }
             Divider()
             VStack(alignment: .leading, spacing: 0) {
                 sides.padding(.horizontal).padding(.vertical, BerryTheme.Space.sm)
@@ -29,6 +37,46 @@ struct SchemaCompareView: View {
             }
             .scrollsSideways(under: 620)
         }
+        .task { await model.loadSaved() }
+        .alert(L("Save Comparison"), isPresented: $isNaming) {
+            TextField(L("Name"), text: $name)
+            Button(L("Save")) {
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { model.save(as: trimmed) }
+            }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("Keeps the two sides, what is ignored and which renames were confirmed. Later answers are added to it."))
+        }
+    }
+
+    // MARK: Saved
+
+    private var savedOnes: some View {
+        Menu(L("Saved Comparisons")) {
+            ForEach(model.saved) { comparison in
+                Button { model.open(comparison) } label: {
+                    if comparison.id == model.openSavedID {
+                        Label(comparison.name, systemImage: "checkmark")
+                    } else {
+                        Text(comparison.name)
+                    }
+                }
+            }
+            if !model.saved.isEmpty { Divider() }
+            Button(L("Save Comparison…")) {
+                name = ""
+                isNaming = true
+            }
+            .disabled(!model.canCompare)
+            if !model.saved.isEmpty {
+                Menu(L("Delete")) {
+                    ForEach(model.saved) { comparison in Button(comparison.name) { model.delete(comparison) } }
+                }
+            }
+        }
+        .fixedSize()
+        .disabled(model.isRunning)
     }
 
     // MARK: Sides

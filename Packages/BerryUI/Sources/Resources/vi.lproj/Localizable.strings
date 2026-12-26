@@ -2378,3 +2378,9 @@
 "Query of the view" = "Truy vấn của view";
 "Unique constraint" = "Ràng buộc duy nhất";
 "Check" = "Ràng buộc kiểm tra";
+"Saved Comparisons" = "So sánh đã lưu";
+"Save Comparison" = "Lưu so sánh";
+"Save Comparison…" = "Lưu so sánh…";
+"Keeps the two sides, what is ignored and which renames were confirmed. Later answers are added to it." = "Lưu hai bên, những gì được bỏ qua và các lần đổi tên đã xác nhận. Các câu trả lời sau này cũng được thêm vào.";
+"“%@” was saved by another version of BerryDB and cannot be read." = "“%@” được lưu bởi một phiên bản BerryDB khác nên không đọc được.";
+"BerryDB could not open its own database, so nothing was saved." = "BerryDB không mở được database của ứng dụng nên chưa lưu được gì.";
