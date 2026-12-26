@@ -199,16 +199,20 @@ struct StatementListView: View {
                 if let statement { Text(verbatim: statement).font(.callout.monospaced()).textSelection(.enabled) }
                 Text(L("BerryDB changes nothing on the server.")).font(.caption)
             }
-        } actions: {
-            // Side by side they get one width, that of the longest, and make
-            // the whole message wider than its pane.
-            VStack(spacing: BerryTheme.Space.sm) {
+        }
+        .scrollsWhereLow {
+            // Among the actions of the message they would get one width, that
+            // of the longest, and make it wider than its pane.
+            let actions = Group {
                 if let statement { CopyTextButton(title: L("Copy Statement for the Administrator"), text: statement) }
                 if let page = model.statistics?.documentation(missing.version) { Link(L("Documentation of \(source)"), destination: page) }
                 Button(L("Try Again")) { model.reload() }
             }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: BerryTheme.Space.md) { actions }.padding(.horizontal, BerryTheme.Space.md)
+                VStack(spacing: BerryTheme.Space.sm) { actions }
+            }
         }
-        .scrollsWhereLow()
     }
 
     private var table: some View {

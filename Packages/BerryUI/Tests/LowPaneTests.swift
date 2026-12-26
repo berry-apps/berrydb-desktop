@@ -29,6 +29,22 @@ struct LowPaneTests {
             ViewSnapshot.Marker().frame(height: 1)
         }
         let below = try await markedFrame(in: designer, size: size)
-        #expect(below.minY >= -0.5, "the designer goes on \(-below.minY) points below its pane")
+        #expect(below.minY >= -0.5, "what follows the designer is at \(below)")
+    }
+
+    /// Low and narrow, low, and with room for all.
+    @Test(arguments: [CGSize(width: 320, height: 150), CGSize(width: 620, height: 120), CGSize(width: 320, height: 460)])
+    func theButtonsOfALongMessageStayInSight(size: CGSize) async throws {
+        let message = ContentUnavailableView {
+            Label("Not installed", systemImage: "stopwatch")
+        } description: {
+            Text(verbatim: Array(repeating: "The server has to load the extension first.", count: 6).joined(separator: " "))
+        }
+        let pane = message.scrollsWhereLow {
+            Button("Try Again") {}.background(ViewSnapshot.Marker())
+        }
+        let button = try await markedFrame(in: pane, size: size)
+        #expect(CGRect(origin: .zero, size: size).contains(button), "the button is at \(button)")
+        #expect(button.height > 10)
     }
 }

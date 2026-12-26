@@ -414,6 +414,10 @@ struct StatementListTests {
                         "statements-missing-\(driver.rawValue)-\(state.rawValue)-\(width)", size: CGSize(width: width, height: 460),
                         looks: [.light], view(model, driver)
                     )
+                    try await ViewSnapshot.write(
+                        "statements-missing-\(driver.rawValue)-\(state.rawValue)-\(width)-low", size: CGSize(width: width, height: 260),
+                        looks: [.light], view(model, driver)
+                    )
                 }
             }
         }
