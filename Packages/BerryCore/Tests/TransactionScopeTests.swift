@@ -306,6 +306,28 @@ struct TransactionScopeTests {
         }
     }
 
+    /// The stop came in time, but the server refused the ROLLBACK, so the
+    /// statements can still be in an open transaction. One that was lost
+    /// with its connection is undone.
+    @Test(arguments: [false, true])
+    func aRefusedRollbackIsNoProofOfAnUndo(isLost: Bool) async throws {
+        let failure: any Error = isLost ? DriverError.connectionLost("reset") : Self.refused
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres), .fails("ROLLBACK", with: failure)]
+        )
+        let session = session(.postgres, PostgresDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let stop: @Sendable () async throws -> Void = { withUnsafeCurrentTask { $0?.cancel() } }
+        let run = Task {
+            try await TransactionScope.run([], on: session, changesSchema: true, namesFailure: true, check: stop)
+        }
+        let result = await run.result
+        #expect(connection.statementsWithoutProbe.contains("ROLLBACK"))
+        guard case .failure(let error) = result else { Issue.record("no error"); return }
+        #expect((error is UnconfirmedApplyError) == !isLost)
+        #expect((error is CancellationError) == isLost)
+    }
+
     /// Either half missing leaves the statements on their own: a driver that
     /// reports no transactions, or a dialect that spells none.
     @Test(arguments: [false, true])

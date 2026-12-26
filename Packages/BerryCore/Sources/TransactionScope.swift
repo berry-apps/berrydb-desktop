@@ -568,10 +568,11 @@ public actor TransactionScopeRunner {
         switch phase {
         case .alone, .committedByServer, .ended: break
         case .open, .rollbackOnly:
-            await rollBack()
-            // Without a COMMIT the server undoes them, also when the ROLLBACK
-            // did not reach it.
-            wasUndone = true
+            // Without a COMMIT the server undoes them when the connection
+            // ends. One that lives and refused the ROLLBACK can still have
+            // the transaction.
+            let failed = await rollBack()
+            wasUndone = failed?.isLostConnection != false
         }
         return error
     }
