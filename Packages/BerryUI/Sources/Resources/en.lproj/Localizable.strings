@@ -1221,7 +1221,7 @@
 /* Single exec + delete warnings + saved-query files */
 "Warn Before Deleting Data" = "Warn Before Deleting Data";
 "This DELETE will remove data." = "This DELETE will remove data.";
-"DROP removes the object and its data." = "DROP removes the object and its data.";
+"DROP removes the object, with the data in it if it holds any." = "DROP removes the object, with the data in it if it holds any.";
 "TRUNCATE removes every row in the table." = "TRUNCATE removes every row in the table.";
 "This run contains %lld data-deleting statement(s). Run them all?" = "This run contains %lld data-deleting statement(s). Run them all?";
 "Deletes data" = "Deletes data";
@@ -2199,7 +2199,7 @@
 "Open transaction, to be rolled back" = "Open transaction, to be rolled back";
 "An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it." = "An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it.";
 "Type “%@” to confirm." = "Type “%@” to confirm.";
-"This drops a column or constraint and the data in it." = "This drops a column or constraint and the data in it.";
+"This drops a constraint, or a column with the data in it." = "This drops a constraint, or a column with the data in it.";
 "This ends another database session." = "This ends another database session.";
 "This drops a database account." = "This drops a database account.";
 "Statement not recognized as a read on a PRODUCTION connection." = "Statement not recognized as a read on a PRODUCTION connection.";

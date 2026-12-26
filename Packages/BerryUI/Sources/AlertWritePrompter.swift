@@ -324,13 +324,13 @@ public struct AlertWritePrompter: WritePrompter {
         case .deleteData:
             String(localized: "This DELETE will remove data.", bundle: berryModuleBundle)
         case .dropObject:
-            String(localized: "DROP removes the object and its data.", bundle: berryModuleBundle)
+            String(localized: "DROP removes the object, with the data in it if it holds any.", bundle: berryModuleBundle)
         case .truncateTable:
             String(localized: "TRUNCATE removes every row in the table.", bundle: berryModuleBundle)
         case .deleteBatch(let count):
             String(localized: "This run contains \(count) data-deleting statement(s). Run them all?", bundle: berryModuleBundle)
         case .dropColumn:
-            String(localized: "This drops a column or constraint and the data in it.", bundle: berryModuleBundle)
+            String(localized: "This drops a constraint, or a column with the data in it.", bundle: berryModuleBundle)
         case .terminateSession:
             String(localized: "This ends another database session.", bundle: berryModuleBundle)
         case .stopServer:

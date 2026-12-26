@@ -58,7 +58,7 @@ struct AlertWritePrompterTests {
         let bundle = try #require(Bundle(path: path))
         for key in [
             "Type “%@” to confirm.",
-            "This drops a column or constraint and the data in it.",
+            "This drops a constraint, or a column with the data in it.",
             "This ends another database session.",
             "This drops a database account.",
             "Statement not recognized as a read on a PRODUCTION connection.",

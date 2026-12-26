@@ -1221,7 +1221,7 @@
 /* Single exec + delete warnings + saved-query files */
 "Warn Before Deleting Data" = "Cảnh báo trước khi xóa dữ liệu";
 "This DELETE will remove data." = "Lệnh DELETE này sẽ xóa dữ liệu.";
-"DROP removes the object and its data." = "DROP xóa đối tượng và toàn bộ dữ liệu của nó.";
+"DROP removes the object, with the data in it if it holds any." = "DROP xóa đối tượng, cùng dữ liệu trong đó nếu có.";
 "TRUNCATE removes every row in the table." = "TRUNCATE xóa toàn bộ dòng trong bảng.";
 "This run contains %lld data-deleting statement(s). Run them all?" = "Lượt chạy này có %lld câu lệnh xóa dữ liệu. Chạy tất cả?";
 "Deletes data" = "Xóa dữ liệu";
@@ -2199,7 +2199,7 @@
 "Open transaction, to be rolled back" = "Giao dịch đang mở, sẽ bị hoàn tác";
 "An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it." = "Một lần lưu trước đã lưu tài liệu này, nên không chèn thêm gì. Đóng cửa sổ này và tải lại collection để xem.";
 "Type “%@” to confirm." = "Gõ “%@” để xác nhận.";
-"This drops a column or constraint and the data in it." = "Lệnh này xóa một cột hoặc ràng buộc cùng dữ liệu trong đó.";
+"This drops a constraint, or a column with the data in it." = "Lệnh này xóa một ràng buộc, hoặc một cột cùng dữ liệu trong đó.";
 "This ends another database session." = "Lệnh này kết thúc một phiên database khác.";
 "This drops a database account." = "Lệnh này xóa một tài khoản database.";
 "Statement not recognized as a read on a PRODUCTION connection." = "Câu lệnh không được nhận diện là câu đọc trên kết nối PRODUCTION.";
