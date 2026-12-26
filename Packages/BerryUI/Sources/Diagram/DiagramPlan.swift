@@ -325,13 +325,6 @@ extension TableDesign {
         let unique = indexes.filter { $0.isUnique && $0.extras?.isEmpty == true }.map { UniqueKey(name: $0.name, columns: $0.columns) }
         return (primary.isEmpty ? [] : [UniqueKey(name: nil, columns: primary)]) + unique
     }
-
-    /// The name that a column of `before` has in `now`, or the one it had
-    /// where it is gone.
-    static func name(_ column: String, from before: TableDesign, in now: TableDesign) -> String {
-        guard let id = before.columns.first(where: { $0.name == column })?.id else { return column }
-        return now.columns.first { $0.id == id }?.name ?? column
-    }
 }
 
 private extension DiagramMark {

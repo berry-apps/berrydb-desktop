@@ -174,6 +174,19 @@ extension SchemaChange {
     }
 }
 
+extension ForeignKeyDesign {
+    /// This key of `table` by the names that the table it refers to and its
+    /// columns have after `changes`. Its own columns stay as they are.
+    public func following(_ changes: [SchemaChange], in table: TableDesign) -> ForeignKeyDesign {
+        let change = SchemaChange.addForeignKey(table.plainRef, ForeignKeySpec(self)).renamed(by: changes)
+        guard case .addForeignKey(_, let spec) = change else { return self }
+        var key = self
+        key.referencedTable = spec.referencedTable
+        for (place, pair) in spec.pairs.enumerated() { key.pairs[place].referencedColumn = pair.referencedColumn }
+        return key
+    }
+}
+
 /// What a statement can cost beyond the change it makes.
 public enum ChangeRisk: Sendable, Hashable {
     /// The values of the column are deleted with it.

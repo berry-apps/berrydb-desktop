@@ -106,3 +106,12 @@ struct ColumnNames {
 
     func id(of name: String) -> UUID? { exact[name] ?? folded[name.lowercased()] }
 }
+
+extension TableDesign {
+    /// The name that a column which was read as part of `before` has in
+    /// `now`, or the one it had where it is gone.
+    public static func name(_ column: String, from before: TableDesign, in now: TableDesign) -> String {
+        guard let id = ColumnNames(before.columns).id(of: column) else { return column }
+        return now.columns.first { $0.id == id }?.name ?? column
+    }
+}

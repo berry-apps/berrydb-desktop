@@ -301,30 +301,10 @@ final class SchemaEdits {
     /// Somebody applied a part of what is planned, or another change of a
     /// designer. The keys that are still to come refer to the names of before.
     func follow(_ changes: [SchemaChange]) {
-        let isRename = { (change: SchemaChange) -> Bool in
-            switch change {
-            case .renameTable, .renameColumn, .alterColumn: true
-            default: false
-            }
-        }
-        let renames = changes.filter(isRename)
-        guard !renames.isEmpty else { return }
         func following(_ design: TableDesign, _ original: TableDesign?) -> TableDesign {
-            var design = design
             let known = original?.foreignKeys ?? []
-            for place in design.foreignKeys.indices where !known.contains(design.foreignKeys[place]) {
-                // In the order they ran: a column is renamed in a table that
-                // has its new name by then.
-                for change in renames {
-                    guard design.foreignKeys[place].refers(to: change.table, from: design) else { continue }
-                    switch change {
-                    case .renameTable(_, let name): design.foreignKeys[place].referencedTable = name
-                    case .renameColumn(_, let from, let to): design.foreignKeys[place].rename(from, to: to)
-                    case .alterColumn(_, let from, let to): design.foreignKeys[place].rename(from.name, to: to.name)
-                    default: break
-                    }
-                }
-            }
+            var design = design
+            design.foreignKeys = design.foreignKeys.map { known.contains($0) ? $0 : $0.following(changes, in: design) }
             return design
         }
         let originals = Dictionary(drafts.map { ($0.id, $0.original) }, uniquingKeysWith: { first, _ in first })
@@ -382,12 +362,6 @@ final class SchemaEdits {
         drafts.append(existing)
         settled = snapshot
         return existing
-    }
-}
-
-private extension ForeignKeyDesign {
-    mutating func rename(_ column: String, to name: String) {
-        for place in pairs.indices where pairs[place].referencedColumn == column { pairs[place].referencedColumn = name }
     }
 }
 

@@ -168,6 +168,38 @@ struct DesignEditTests {
         #expect(settled.tables[2].foreignKeys[0].referencedColumn == "sku")
     }
 
+    /// A diagram draws the settled design, and the names of columns that it
+    /// read. Both have to be those of the statements, also where a new column
+    /// takes the old name or a key is written in another case.
+    @Test(arguments: [false, true])
+    func whatIsDrawnHasTheNamesOfTheStatements(isNameTaken: Bool) throws {
+        let (parent, child) = (table("p", columns: ["code"]), table("c", columns: ["p_code"]))
+        var tables = [parent, child]
+        tables[0].columns[1].name = "sku"
+        if isNameTaken { tables[0].columns.append(ColumnDesign(name: "code", type: "int")) }
+        tables[1].foreignKeys = [ForeignKeyDesign(column: "p_code", referencedTable: "p", referencedColumn: "CODE")]
+        let original = SchemaDesign(tables: [parent, child]), edited = SchemaDesign(tables: tables)
+        let expected = isNameTaken ? "code" : "sku"
+        #expect(steps(plan(original, edited)).last == "key c.p_code -> p.\(expected)")
+        #expect(edited.settled(from: original, driver: .postgres).tables[1].foreignKeys[0].referencedColumn == expected)
+        // What was read means the column that had the name then.
+        #expect(TableDesign.name("CODE", from: parent, in: tables[0]) == "sku")
+    }
+
+    /// Two columns that swap their names, and a table with another name: all
+    /// of it ran, and the key is still to come.
+    @Test func aKeyFollowsWhatRanBeforeIt() {
+        var key = ForeignKeyDesign(column: "a", referencedTable: "p", referencedColumn: "a")
+        key.pairs.append(.init(column: "b", referencedColumn: "b"))
+        let child = table("c", columns: ["a", "b"])
+        let renamed = TableRef(name: "q")
+        let after = key.following([
+            .renameTable(TableRef(name: "p"), to: "q"), .renameColumn(renamed, from: "a", to: "b"), .renameColumn(renamed, from: "b", to: "a"),
+        ], in: child)
+        #expect(after.id == key.id && after.referencedTable == "q")
+        #expect(after.pairs == [.init(column: "a", referencedColumn: "b"), .init(column: "b", referencedColumn: "a")])
+    }
+
     /// The server keeps such a key by itself.
     @Test func aKeptKeyToARenamedColumnIsNoChange() {
         let (parent, child) = (table("p"), table("c", keys: [("p_id", "p")]))
