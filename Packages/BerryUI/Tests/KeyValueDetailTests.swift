@@ -261,7 +261,8 @@ struct KeyValueDetailTests {
     /// A row shows the start of a long value, and copies and opens all of it.
     @Test func aLongItemIsCopiedAndShownWhole() async throws {
         let job = #"{"job":"\#(String(repeating: "ab ", count: 1700))"}"#
-        let raw = KeyValueBytes(Data([0xFF] + Array(repeating: 0x61, count: 5000)))
+        let noText: [UInt8] = [0xFF] + Array(repeating: 0x61, count: 5000)
+        let raw = KeyValueBytes(Data(noText))
         store.pages["l"] = [KeyValuePage(value: .list([KeyValueBytes(job), raw, "short", "two\nlines"]), total: 4)]
         let values = await store.open("l").rows.compactMap(\.value)
         try #require(values.count == 4)
