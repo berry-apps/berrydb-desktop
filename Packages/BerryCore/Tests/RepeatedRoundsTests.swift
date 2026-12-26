@@ -31,6 +31,12 @@ struct RepeatedRoundsTests {
         }
         let entry = try #require(sink.statements.first)
         #expect(entry.sql == "EXEC p\nGO 3")
+        let read = try #require(RepeatedRounds.rounds(in: entry.sql))
+        #expect(read.statement == "EXEC p")
+        #expect(read.count == 3)
+        for once in ["EXEC p", "EXEC p\nGO", "SELECT 1 AS\nGO, 2", "EXEC p\nGO 1"] {
+            #expect(RepeatedRounds.rounds(in: once)?.count == nil, "\(once)")
+        }
         #expect(entry.startedAt == Date(timeIntervalSince1970: 1))
         #expect(entry.duration == .milliseconds(60))
         #expect(entry.rowCount == 6)
