@@ -38,8 +38,10 @@ public struct ParameterInput: Sendable, Equatable {
             guard let number = Int64(written) else { throw .doesNotFit(type) }
             return .int(number)
         case .decimal:
-            // SQL Server has 38 digits, the fewest of the engines.
-            guard written.wholeMatch(of: /[+-]?(\d+(\.\d*)?|\.\d+)/) != nil, written.filter(\.isNumber).count <= 38 else {
+            // SQL Server has 38 digits, the fewest of the engines. Not `\d`,
+            // here and below, which also takes the digits of other scripts.
+            guard written.wholeMatch(of: /[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)/) != nil,
+                  written.filter(\.isNumber).count <= 38 else {
                 throw .doesNotFit(type)
             }
             return .text(written)
@@ -50,17 +52,15 @@ public struct ParameterInput: Sendable, Equatable {
             guard Self.isDate(written) else { throw .doesNotFit(type) }
             return .text(written)
         case .timestamp:
-            guard let match = written.wholeMatch(
-                of: /(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,7})?)?(Z|[+-]\d{2}:\d{2})?/
-            ), Self.isDate(String(match.1)), Int(match.2)! < 24, Int(match.3)! < 60, match.4.map({ Int($0)! < 60 }) ?? true
-            else { throw .doesNotFit(type) }
-            if match.5 != nil, driver == .mysql { throw .offset }
+            let time = /([^T ]+)[T ]([01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,7})?)?(Z|[+-][0-9]{2}:[0-9]{2})?/
+            guard let match = written.wholeMatch(of: time), Self.isDate(String(match.1)) else { throw .doesNotFit(type) }
+            if match.3 != nil, driver == .mysql { throw .offset }
             return .text(written)
         }
     }
 
     private static func isDate(_ text: String) -> Bool {
-        guard let match = text.wholeMatch(of: /(\d{4})-(\d{2})-(\d{2})/) else { return false }
+        guard let match = text.wholeMatch(of: /([0-9]{4})-([0-9]{2})-([0-9]{2})/) else { return false }
         let day = DateComponents(
             calendar: Calendar(identifier: .gregorian), year: Int(match.1), month: Int(match.2), day: Int(match.3)
         )

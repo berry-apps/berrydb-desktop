@@ -42,6 +42,16 @@ struct ParameterInputTests {
         #expect(throws: ParameterInput.Problem.doesNotFit(type)) { try value(type, text) }
     }
 
+    /// Keyboards for Arabic, Hindi and Japanese type such digits. No engine
+    /// reads them as a number.
+    @Test(arguments: [
+        (ParameterType.integer, "１２"), (.decimal, "１２.5"), (.decimal, "٣"), (.date, "２０２６-12-31"), (.date, "2026-12-३१"),
+        (.timestamp, "2026-12-31 １０:00"), (.timestamp, "2026-12-31 10:００"), (.timestamp, "2026-12-31 10:00:0٣"),
+    ])
+    func aDigitOutsideASCIIDoesNotFit(type: ParameterType, text: String) {
+        #expect(throws: ParameterInput.Problem.doesNotFit(type)) { try value(type, text) }
+    }
+
     @Test func mySQLTakesNoOffset() {
         #expect(throws: ParameterInput.Problem.offset) { try value(.timestamp, "2026-12-31 10:00Z", .mysql) }
     }
