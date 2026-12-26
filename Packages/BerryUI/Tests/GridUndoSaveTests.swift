@@ -480,17 +480,33 @@ struct GridUndoSaveTests {
         }
     }
 
+    /// One write is asked about, several take the typed name, as in a save.
     @Test func productionAsksAsForAnyWrite() async throws {
         try await SQLiteGridFixture.with(Self.setup, isProduction: true) { fixture in
             let grid = try await fixture.openTable()
             grid.stageEdit(row: 0, column: 1, text: "new")
             await grid.save(on: fixture.session)
             await undo(grid, on: fixture.session)
-            let review = try #require(grid.staging.review)
-            #expect(review.expectedName == "shop")
-            #expect(!review.canCommit)
+            let one = try #require(grid.staging.review)
+            #expect(one.question != nil)
+            #expect(one.expectedName == nil)
+            #expect(try await fixture.behindTheGrid(Self.names).first == [.text("new")])
             await grid.staging.commitReview()
             #expect(try await fixture.behindTheGrid(Self.names).first == [.text("one")])
+
+            grid.stageEdit(row: 0, column: 1, text: "first")
+            grid.stageEdit(row: 1, column: 1, text: "second")
+            await grid.save(on: fixture.session)
+            await undo(grid, on: fixture.session)
+            let several = try #require(grid.staging.review)
+            #expect(several.expectedName == "shop")
+            #expect(!several.canCommit)
+            #expect(several.commit() == nil)
+            let saved: [[BerryValue]] = [[.text("first")], [.text("second")], [.text("three")]]
+            #expect(try await fixture.behindTheGrid(Self.names) == saved)
+            await grid.staging.commitReview()
+            let before: [[BerryValue]] = [[.text("one")], [.text("two")], [.text("three")]]
+            #expect(try await fixture.behindTheGrid(Self.names) == before)
         }
     }
 
