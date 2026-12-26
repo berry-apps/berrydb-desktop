@@ -502,6 +502,41 @@ struct DocumentEditorTests {
 
     /// On production the question stands in the sheet, and nobody is asked a
     /// second time.
+    /// Two lists of the same length, or two texts that start alike, are not
+    /// shown as if nothing had changed.
+    @Test(arguments: [DataSourceKind.document, .vector])
+    func versionsThatDifferLookDifferent(kind: DataSourceKind) throws {
+        func list(_ last: Int64) -> BerryDocument {
+            .array((0..<300).map { .object([("n", .int($0)), ("price", .int(1))]) } + [.int(last)])
+        }
+        let start = String(repeating: "a", count: 90)
+        let cases: [[BerryDocument?]] = [
+            [list(1), list(2), list(3)], [list(1), list(1), list(2)],
+            [.string(start + "x"), .string(start + "y"), .string(start + "x" + start + "z")],
+            [.vector([1, 0]), .vector([0, 1]), .vector([1, 1])], [.array([.int(1), .int(2)]), .array([.int(2), .int(1)]), nil],
+        ]
+        for versions in cases {
+            let field = DocumentEditor.Conflict.Field(
+                name: "x", opened: versions[0], theirs: versions[1], mine: versions[2], kind: kind
+            )
+            for one in 0..<3 {
+                for other in 0..<one {
+                    #expect((field.lines[one] == field.lines[other]) == (versions[one] == versions[other]), "\(field.lines)")
+                }
+            }
+        }
+        #expect(DocumentEditor.Conflict.Field(name: "x", opened: list(1), theirs: list(2), mine: nil, kind: kind).lines[0]?.hasPrefix("…") == true)
+        let line = DocumentEditor.ReviewLine(DocumentChange(path: ["x"], old: list(1), new: list(2)), kind: kind)
+        #expect(line.old?.text.hasSuffix(",1]") == true && line.new?.text.hasSuffix(",2]") == true)
+    }
+
+    /// Plain JSON has no order of its fields to tell apart.
+    @Test func theOrderOfJSONFieldsIsNoDifference() {
+        let one = BerryDocument.object([("a", .int(1)), ("b", .int(2))]), other = BerryDocument.object([("b", .int(2)), ("a", .int(1))])
+        let field = DocumentEditor.Conflict.Field(name: "x", opened: one, theirs: other, mine: nil, kind: .search)
+        #expect(field.lines[0] == field.lines[1] && field.lines[2] == nil)
+    }
+
     @Test func theQuestionOfTheConnectionIsAskedInTheReview() async throws {
         let connection = OneDocumentConnection(stored: Self.everyType)
         let session = GateTestSessions.dataSource(connection, isProduction: true)

@@ -151,7 +151,8 @@ struct DocumentConflictView: View {
     }
 
     private func row(_ field: DocumentEditor.Conflict.Field) -> some View {
-        let opened = text(field.opened), theirs = text(field.theirs), mine = text(field.mine)
+        let lines = field.lines.map { $0 ?? L("No field") }
+        let opened = lines[0], theirs = lines[1], mine = lines[2]
         return columns(field.name, opened, theirs, mine)
             .font(.system(.callout, design: .monospaced))
             .textSelection(.enabled)
@@ -159,8 +160,6 @@ struct DocumentConflictView: View {
             .accessibilityLabel(Text(verbatim: field.name))
             .accessibilityValue(L("When you opened it: \(opened). On the server now: \(theirs). Your version: \(mine)."))
     }
-
-    private func text(_ value: BerryDocument?) -> String { value.map { DocumentEditor.line($0) } ?? L("No field") }
 
     private func columns(_ first: String, _ second: String, _ third: String, _ fourth: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {

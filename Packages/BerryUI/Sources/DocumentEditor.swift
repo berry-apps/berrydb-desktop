@@ -744,29 +744,55 @@ final class DocumentEditor: Identifiable {
                 self.kind = change.new == nil ? .removed : .changed
             }
             name = change.path.isEmpty ? L("The whole document") : change.name
-            var oldText = change.old.map { DocumentEditor.preview($0) }
-            var newText = change.new.map { DocumentEditor.preview($0) }
-            if case .string(let before)? = change.old, case .string(let after)? = change.new,
-               let parts = Self.around(before, after) {
-                oldText = parts.old
-                newText = parts.new
+            let versions = [change.old, change.new]
+            let texts: [String?] = if change.old == nil || change.new == nil {
+                versions.map { version in version.map { DocumentEditor.preview($0) } }
+            } else {
+                DocumentEditor.compared(versions, kind: kind, room: DocumentEditor.longestText, lead: 30)
             }
             func value(_ text: String?, _ document: BerryDocument?) -> Value? {
                 guard let text, let document else { return nil }
                 return Value(text: text, type: DocumentValueType.title(of: document, kind: kind))
             }
-            old = value(oldText, change.old)
-            new = value(newText, change.new)
+            old = value(texts[0], change.old)
+            new = value(texts[1], change.new)
         }
+    }
 
-        /// Two long texts from shortly before the place where they differ,
-        /// which can be past all that a line shows.
-        private static func around(_ old: String, _ new: String) -> (old: String, new: String)? {
-            guard max(old.utf8.count, new.utf8.count) > DocumentEditor.longestText else { return nil }
-            let common = old.commonPrefix(with: new, options: .literal).count, lead = 30
-            guard common > lead else { return nil }
-            func rest(_ text: String) -> String { "…" + DocumentEditor.line(.string(String(text.dropFirst(common - lead)))) }
-            return (rest(old), rest(new))
+    /// Versions of one value, each in one line. Long ones start `lead`
+    /// characters before the place where they differ, which can be past the
+    /// `room` that a line has.
+    nonisolated private static func compared(
+        _ values: [BerryDocument?], kind: DataSourceKind, room: Int, lead: Int
+    ) -> [String?] {
+        let texts = values.map { value in value.map { written($0, kind: kind) } }
+        func common(_ texts: [String]) -> Int {
+            guard let first = texts.first, texts.contains(where: { $0 != first }) else { return 0 }
+            return texts.dropFirst().reduce(first) { $0.commonPrefix(with: $1, options: .literal) }.count
+        }
+        let present = texts.compactMap { $0 }
+        let isLong = present.contains { $0.utf8.count > room }
+        func shown(_ text: String, from place: Int) -> String {
+            guard isLong, place > lead else { return line(.string(text)) }
+            return "…" + line(.string(String(text.dropFirst(place - lead))))
+        }
+        let place = common(present)
+        var lines = texts.map { text in text.map { shown($0, from: place) } }
+        // One that leaves the others later still has to look different.
+        for index in texts.indices {
+            guard let text = texts[index] else { continue }
+            let twin = texts.indices.first { $0 < index && lines[$0] == lines[index] && texts[$0] != text }
+            if let twin, let other = texts[twin] { lines[index] = shown(text, from: common([other, text])) }
+        }
+        return lines
+    }
+
+    /// `value` as a whole. The fields of plain JSON stand in one order, so
+    /// that two versions differ only where their values do.
+    nonisolated private static func written(_ value: BerryDocument, kind: DataSourceKind) -> String {
+        switch value {
+        case .object, .array, .vector: ExtendedJSON.text(kind == .document ? value : sortedByName(value))
+        default: value.gridCellString
         }
     }
 
@@ -857,6 +883,17 @@ final class DocumentEditor: Identifiable {
             let opened: BerryDocument?
             let theirs: BerryDocument?
             let mine: BerryDocument?
+            /// The three in this order, each in one line of a narrow column.
+            /// Nil where there is no field.
+            let lines: [String?]
+
+            init(name: String, opened: BerryDocument?, theirs: BerryDocument?, mine: BerryDocument?, kind: DataSourceKind) {
+                self.name = name
+                self.opened = opened
+                self.theirs = theirs
+                self.mine = mine
+                lines = DocumentEditor.compared([opened, theirs, mine], kind: kind, room: 40, lead: 15)
+            }
         }
 
         let theirs: BerryDocument
@@ -880,11 +917,13 @@ final class DocumentEditor: Identifiable {
                 shown.append(path)
                 let name = path.isEmpty ? L("The whole document") : DocumentChange(path: path, old: nil, new: nil).name
                 fields.append(Field(
-                    name: name, opened: old.value(at: path), theirs: new.value(at: path), mine: mine.value(at: path)
+                    name: name, opened: old.value(at: path), theirs: new.value(at: path), mine: mine.value(at: path), kind: kind
                 ))
             }
             if edit.vector != nil {
-                fields.append(Field(name: "vector", opened: opened["vector"], theirs: theirs["vector"], mine: edited["vector"]))
+                fields.append(Field(
+                    name: "vector", opened: opened["vector"], theirs: theirs["vector"], mine: edited["vector"], kind: kind
+                ))
             }
             self.fields = fields
         }
