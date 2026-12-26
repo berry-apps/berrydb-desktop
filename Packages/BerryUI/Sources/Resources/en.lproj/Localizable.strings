@@ -3015,6 +3015,7 @@
 "Separator" = "Separator";
 "What stands between the levels of a key name" = "What stands between the levels of a key name";
 "%@ keys scanned, more on the server" = "%@ keys scanned, more on the server";
+"%@ keys found, more on the server" = "%@ keys found, more on the server";
 "%@ keys" = "%@ keys";
 "Scan All" = "Scan All";
 "Scan This Folder" = "Scan This Folder";

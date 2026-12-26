@@ -6,7 +6,7 @@ import Testing
 
 @Suite("Tree of keys")
 struct KeySpaceIndexTests {
-    private func index(_ keys: [KeyValueBytes], separator: KeyValueBytes? = ":", open: [KeyValueBytes] = []) async -> KeySpaceIndex {
+    private func makeIndex(_ keys: [KeyValueBytes], separator: KeyValueBytes? = ":", open: [KeyValueBytes] = []) async -> KeySpaceIndex {
         let index = KeySpaceIndex()
         await index.split(by: separator)
         await index.add(keys.map { KeyValueEntry(key: $0, type: .string) })
@@ -27,7 +27,7 @@ struct KeySpaceIndexTests {
     }
 
     @Test func keysOfOnePrefixAreInOneFolder() async {
-        let index = await index(["user:2", "plain", "user:1:cart", "user:1", "user:1:name", "a:b"], open: ["user:", "user:1:"])
+        let index = await makeIndex(["user:2", "plain", "user:1:cart", "user:1", "user:1:name", "a:b"], open: ["user:", "user:1:"])
         #expect(await outline(index) == [
             "a: (1+)",
             "user: (4+)",
@@ -41,7 +41,7 @@ struct KeySpaceIndexTests {
     }
 
     @Test func separatorsInOddPlaces() async {
-        let index = await index([":", "::x", "a:", "a::b"], open: [":", "::", "a:", "a::"])
+        let index = await makeIndex([":", "::x", "a:", "a::b"], open: [":", "::", "a:", "a::"])
         #expect(await outline(index) == [
             ": (2+)",
             "  : (1+)",
@@ -56,14 +56,14 @@ struct KeySpaceIndexTests {
 
     @Test func aSeparatorOfTwoCharactersAndNamesThatAreNoText() async {
         let bytes = KeyValueBytes(Data([0xFF]) + Data("::".utf8) + Data([0xFE]))
-        let index = await index(["a::b", "a:b", bytes], separator: "::", open: ["a::", KeyValueBytes(Data([0xFF, 0x3A, 0x3A]))])
+        let index = await makeIndex(["a::b", "a:b", bytes], separator: "::", open: ["a::", KeyValueBytes(Data([0xFF, 0x3A, 0x3A]))])
         #expect(await outline(index) == ["a:: (1+)", "  b", #"\xff:: (1+)"#, #"  \xfe"#, "a:b"])
         #expect(await index.rows(keeping: nil)[3].id == .key(bytes))
     }
 
     /// The separator changes the view of the keys, not the keys.
     @Test func theListHasTheSameKeys() async {
-        let index = await index(["b", "a:1", "a:0"])
+        let index = await makeIndex(["b", "a:1", "a:0"])
         await index.split(by: nil)
         #expect(await outline(index) == ["a:0", "a:1", "b"])
         await index.split(by: ":")
@@ -72,7 +72,7 @@ struct KeySpaceIndexTests {
     }
 
     @Test func keysThatComeLaterAreSortedIn() async {
-        let index = await index(["k:5", "k:1", "k:9"], open: ["k:"])
+        let index = await makeIndex(["k:5", "k:1", "k:9"], open: ["k:"])
         _ = await index.rows(keeping: nil)
         await index.add(["k:7", "k:0", "k:5", "k:95", "b"].map { KeyValueEntry(key: $0, type: .hash) })
         #expect(await outline(index) == ["k: (6+)", "  0", "  1", "  5", "  7", "  9", "  95", "b"])
@@ -80,7 +80,7 @@ struct KeySpaceIndexTests {
     }
 
     @Test func aDeletedKeyLeavesWithItsEmptyFolder() async {
-        let index = await index(["a:1", "b:1", "b:2"], open: ["b:"])
+        let index = await makeIndex(["a:1", "b:1", "b:2"], open: ["b:"])
         await index.remove("a:1")
         await index.remove("b:2")
         #expect(await outline(index) == ["b: (1+)", "  1"])
@@ -88,7 +88,7 @@ struct KeySpaceIndexTests {
     }
 
     @Test func aFolderIsCompleteWithTheOneItIsIn() async {
-        let index = await index(["a:b:1", "c:1"], open: ["a:"])
+        let index = await makeIndex(["a:b:1", "c:1"], open: ["a:"])
         await index.markComplete("a:")
         #expect(await outline(index) == ["a: (1)", "  b: (1)", "c: (1+)"])
         await index.markComplete("")
@@ -100,7 +100,7 @@ struct KeySpaceIndexTests {
 
     @Test func aLargeLevelShowsItsStartAndTheSelection() async {
         let keys = (0..<3000).map { KeyValueBytes("k:\(1000 + $0)") }
-        let index = await index(keys, open: ["k:"])
+        let index = await makeIndex(keys, open: ["k:"])
         #expect(await outline(index).count == 1 + 500 + 1)
         #expect(await outline(index).last == "  k: … 2500")
         let kept = await outline(index, keeping: "k:3999")
@@ -113,7 +113,7 @@ struct KeySpaceIndexTests {
 
     @Test func theWayToTheSelectionIsShown() async {
         let keys = (0..<900).map { KeyValueBytes("\(1000 + $0):x") } + ["zz:y:1"]
-        let index = await index(keys)
+        let index = await makeIndex(keys)
         await index.reveal("zz:y:1")
         #expect(await outline(index, keeping: "zz:y:1").suffix(4) == ["zz: (1+)", "  y: (1+)", "    1", " … 400"])
     }
@@ -149,6 +149,7 @@ struct KeyBrowserModelTests {
         #expect(tree.isTree)
         #expect(names(tree) == ["user:", "b"])
         #expect(!tree.hasMore)
+        #expect(!tree.isFiltered)
         #expect(tree.count == 2)
 
         store.scans = pages(["user", "b"])
@@ -188,6 +189,7 @@ struct KeyBrowserModelTests {
         #expect(model.selected === detail)
         #expect(names(model) == ["user:", "1:", "cart", "2", "x"])
         #expect(model.pattern == "u*")
+        #expect(model.isFiltered)
         #expect(model.count == 3)
         #expect(store.scanned.count == 2, "nothing is read again")
     }
@@ -211,9 +213,15 @@ struct KeyBrowserModelTests {
         store.scans = (0..<100).map { page in
             KeyValueScanPage(entries: (0..<500).map { KeyValueEntry(key: "\(page):\($0)", type: .string) }, nextCursor: String(page + 1))
         }
-        store.duringScan = { [store] in if store.scanned.count == 10 { model.stopScan() } }
+        var stopped: Task<Void, Never>?
+        store.duringScan = { [store] in
+            guard store.scanned.count == 10 else { return }
+            stopped = model.stopScan()
+        }
         await model.startScan()
         await model.scanAll()
+        await stopped?.value
+        #expect(model.count == 4500, "the keys of all pages before Stop are shown")
         #expect(store.scanned.count == 10)
         #expect(!model.isScanning)
         #expect(model.hasMore)

@@ -10,19 +10,19 @@ struct KeyBrowserSettings {
     let profileID: UUID?
     let defaults: UserDefaults
 
-    private func name(_ setting: String) -> String? {
+    private func defaultsKey(of setting: String) -> String? {
         profileID.map { "berry.keyBrowser.\(setting).\($0.uuidString)" }
     }
 
     /// Nil while nobody has chosen.
     var showsTree: Bool? {
-        get { name("tree").flatMap { defaults.object(forKey: $0) as? Bool } }
-        nonmutating set { if let name = name("tree") { defaults.set(newValue, forKey: name) } }
+        get { defaultsKey(of: "tree").flatMap { defaults.object(forKey: $0) as? Bool } }
+        nonmutating set { if let key = defaultsKey(of: "tree") { defaults.set(newValue, forKey: key) } }
     }
 
     var separator: String {
-        get { name("separator").flatMap { defaults.string(forKey: $0) } ?? Self.defaultSeparator }
-        nonmutating set { if let name = name("separator") { defaults.set(newValue, forKey: name) } }
+        get { defaultsKey(of: "separator").flatMap { defaults.string(forKey: $0) } ?? Self.defaultSeparator }
+        nonmutating set { if let key = defaultsKey(of: "separator") { defaults.set(newValue, forKey: key) } }
     }
 }
 
@@ -57,6 +57,8 @@ final class KeyBrowserModel {
     private(set) var count = 0
     /// Whether a scan of all keys has not come to its end.
     private(set) var hasMore = false
+    /// Whether the keys were scanned with a pattern that not every key has.
+    private(set) var isFiltered = false
     private(set) var isScanning = false
     private(set) var message: String?
     private(set) var database: Int
@@ -76,6 +78,8 @@ final class KeyBrowserModel {
     @ObservationIgnored private var scannedPattern = ""
     /// The scan under way. An older one stops after its current call.
     @ObservationIgnored private var scan = 0
+    /// How often the keys were read from the start.
+    @ObservationIgnored private var starts = 0
     @ObservationIgnored private var measurement = 0
     @ObservationIgnored private var refreshes = 0
     @ObservationIgnored private var hasScanned = false
@@ -106,7 +110,9 @@ final class KeyBrowserModel {
         hasScanned = true
         // A page of the older scan must not come in behind `removeAll`.
         scan += 1
+        starts += 1
         (cursor, scannedPattern) = (nil, pattern)
+        isFiltered = !["", "*"].contains(pattern)
         cancelMeasuring()
         memory = [:]
         // Folders that are new to it are not split before the first page
@@ -126,9 +132,12 @@ final class KeyBrowserModel {
         await run(pattern: scannedPattern, isWhole: true) { _, _ in false }
     }
 
-    func stopScan() {
+    /// What was found since the list was drawn last is shown.
+    @discardableResult
+    func stopScan() -> Task<Void, Never> {
         scan += 1
         isScanning = false
+        return Task { await refresh() }
     }
 
     /// The pattern for the keys below `folder` that match what was scanned;
@@ -161,8 +170,8 @@ final class KeyBrowserModel {
     /// Reads every key below a folder, without the rest of the database being
     /// shown.
     func scanFolder(_ folder: KeyValueBytes) async {
-        guard let pattern = pattern(for: folder) else { return }
-        await run(pattern: pattern, isWhole: false, folder: folder) { _, _ in false }
+        guard let below = pattern(for: folder) else { return }
+        await run(pattern: below, isWhole: false, folder: folder) { _, _ in false }
     }
 
     private func run(
@@ -170,7 +179,7 @@ final class KeyBrowserModel {
         until isEnough: (_ found: Int, _ calls: Int) -> Bool
     ) async {
         scan += 1
-        let run = scan
+        let run = scan, start = starts
         isScanning = true
         message = nil
         var cursor = isWhole ? self.cursor : nil
@@ -191,8 +200,13 @@ final class KeyBrowserModel {
                     isWaitingForKeys = false
                     await chooseView(for: entries)
                 }
-                if cursor == nil { await index.markComplete(folder) }
-                guard run == scan else { return }
+                // The keys of a scan that began meanwhile are not complete.
+                if cursor == nil, start == starts { await index.markComplete(folder) }
+                guard run == scan else {
+                    // Stop keeps the page that was on its way into the list.
+                    if start == starts { await refresh() }
+                    return
+                }
                 // Four times a second, whatever the speed of the server.
                 if shown.duration(to: .now) > .milliseconds(250) {
                     await refresh()
@@ -249,7 +263,7 @@ final class KeyBrowserModel {
 
     private func refresh() async {
         refreshes += 1
-        let refresh = refreshes
+        let started = refreshes
         let kept: KeyValueBytes? = switch selection {
         case .key(let key), .folder(let key): key
         case .more, nil: nil
@@ -257,7 +271,7 @@ final class KeyBrowserModel {
         let rows = await index.rows(keeping: kept)
         let count = await index.count
         // One that was asked for later knows more.
-        guard refresh == refreshes else { return }
+        guard started == refreshes else { return }
         if self.rows != rows { self.rows = rows }
         self.count = count
     }
@@ -378,16 +392,16 @@ final class KeyBrowserModel {
         guard !isDeleting else { return }
         isDeleting = true
         defer { isDeleting = false }
-        let database = database
+        let place = Place(database: database, key: key)
         do {
             message = nil
             try await access.write(.delete(key: key))
         } catch {
             return message = KeyValueWriteGate.message(for: error)
         }
-        drafts[Place(database: database, key: key)] = nil
+        drafts[place] = nil
         // Another database can have been chosen since.
-        guard database == self.database else { return }
+        guard place.database == database else { return }
         if selection == .key(key) { (selection, selected) = (nil, nil) }
         await index.remove(key)
         await refresh()
@@ -404,7 +418,9 @@ final class KeyBrowserModel {
             isSwitchingDatabase = false
             return
         }
-        // A different database is an entirely different key space.
+        // A different database is an entirely different key space. A refresh
+        // under way still brings the keys of the one that was left.
+        refreshes += 1
         keepDraft()
         (selection, selected, rows, count, hasMore) = (nil, nil, [], 0, false)
         database = next

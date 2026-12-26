@@ -3015,6 +3015,7 @@
 "Separator" = "Dấu phân tách";
 "What stands between the levels of a key name" = "Ký tự ngăn cách các cấp trong tên key";
 "%@ keys scanned, more on the server" = "Đã quét %@ key, trên máy chủ còn nữa";
+"%@ keys found, more on the server" = "Đã tìm thấy %@ key, trên máy chủ còn nữa";
 "%@ keys" = "%@ key";
 "Scan All" = "Quét hết";
 "Scan This Folder" = "Quét thư mục này";

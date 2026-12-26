@@ -96,8 +96,7 @@ struct KeyListView: View {
     private var scanBar: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             let count = model.count.formatted()
-            Text(model.hasMore ? L("\(count) keys scanned, more on the server") : L("\(count) keys"))
-                .font(.caption).foregroundStyle(.secondary)
+            Text(progress(count)).font(.caption).foregroundStyle(.secondary)
             if model.isScanning {
                 HStack {
                     ProgressView().controlSize(.small)
@@ -113,6 +112,13 @@ struct KeyListView: View {
         .buttonStyle(.compact)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(BerryTheme.Space.sm)
+    }
+
+    /// With a pattern the server goes through many keys for each that it
+    /// lists, so the number says nothing about how far it came.
+    private func progress(_ count: String) -> String {
+        guard model.hasMore else { return L("\(count) keys") }
+        return model.isFiltered ? L("\(count) keys found, more on the server") : L("\(count) keys scanned, more on the server")
     }
 }
 

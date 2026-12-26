@@ -28,10 +28,10 @@ final class FakeKeyValueStore {
         KeyValueAccess(
             scan: { [self] pattern, cursor in
                 scanned.append((pattern, cursor))
-                let scans = scans
+                let pages = scans
                 await duringScan()
                 let index = cursor.flatMap(Int.init) ?? 0
-                return scans.indices.contains(index) ? scans[index] : KeyValueScanPage(entries: [], nextCursor: nil)
+                return pages.indices.contains(index) ? pages[index] : KeyValueScanPage(entries: [], nextCursor: nil)
             },
             page: { [self] key, next in
                 reads += 1
