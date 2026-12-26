@@ -71,7 +71,7 @@ let package = Package(
         // below 2048 bits from its numbers, which the SSH agent does for keys
         // from 1024 bits on, the size OpenSSH accepts. Version 5 needs
         // Swift 6.2.
-        .package(url: "https://github.com/apple/swift-crypto.git", exact: "4.5.1"),
+        .package(url: "https://github.com/apple/swift-crypto.git", exact: "5.4.0"),
         // The SSH transport of the in-process engine, from a fork in the
         // project owner's account: apple/swift-nio-ssh 0.15.5 plus fixes
         // written for this project, which THIRD-PARTY-NOTICES.md lists. The
@@ -111,7 +111,7 @@ let package = Package(
         // pinned exactly so a protocol or API change cannot enter implicitly.
         .package(
             url: "https://github.com/modelcontextprotocol/swift-sdk.git",
-            exact: "0.12.1"
+            exact: "1.0.0"
         ),
     ] + (appStore ? [] : [
         .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.11.0"),
