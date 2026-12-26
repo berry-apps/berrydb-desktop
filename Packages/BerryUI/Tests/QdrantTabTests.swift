@@ -384,6 +384,29 @@ struct QdrantPointTests {
         #expect(state.vectorFields == [title])
     }
 
+    @Test func theAssistantKnowsWhatWasLeftOut() throws {
+        func payload(_ text: String, _ events: [DataSourceEvent]) throws -> [String: Any] {
+            let query = try #require(try QdrantQueryScript.parse(text).readQuery)
+            var summary = AIDataSourceStatement.ReadSummary(of: query)
+            for event in events { summary.add(event) }
+            return summary.payload
+        }
+        let page = DataSourceEvent.items(Array(repeating: Self.bare, count: 7))
+        let end = DataSourceEvent.complete(DataSourceStats(itemsReturned: 14, duration: .zero, nextPageToken: "n:3"))
+        for script in [#"{"collection": "docs"}"#, #"{"collection": "docs", "similar_to": 1}"#] {
+            let told = try payload(script, [page, page, end])
+            #expect(told["result_count"] as? Int == 14)
+            #expect(told["more_available"] as? Bool == true)
+            #expect((told["note"] as? String)?.contains("with_vector") == true)
+            let sample = try #require(told["sample"] as? [[String: String]])
+            #expect(sample.count == 10)
+            #expect(sample.allSatisfy { $0["document"]?.contains("18446744073709551615") == true })
+        }
+        let whole = try payload(#"{"collection": "docs", "with_vector": true}"#, [.items([Self.whole])])
+        #expect(whole["note"] == nil)
+        #expect(try payload(#"{"collection": "docs"}"#, [])["note"] == nil)
+    }
+
     /// The same gate as every other write: read-only mode refuses it, and
     /// without an answer nothing is written.
     @Test(arguments: [true, false])

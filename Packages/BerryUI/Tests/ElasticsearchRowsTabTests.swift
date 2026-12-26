@@ -233,6 +233,18 @@ struct ElasticsearchRowsTabTests {
         #expect(throws: (any Error).self) { try AIDataSourceStatement.resolve(paid, kind: .search) }
     }
 
+    @Test func theAssistantGetsTheAggregations() {
+        var summary = AIDataSourceStatement.ReadSummary(of: .esSearch(index: "logs", query: .null, from: 0, size: 2))
+        summary.add(.items([.object([("id", .int(-1))]), .object([("_id", .string("b"))])]))
+        summary.add(.complete(DataSourceStats(itemsReturned: 2, duration: .zero, aggregations: #"{"n":{"value":1}}"#)))
+        let told = summary.payload
+        #expect(told["result_count"] as? Int == 2)
+        #expect(told["aggregations"] as? String == #"{"n":{"value":1}}"#)
+        #expect(told["note"] == nil && told["more_available"] == nil)
+        // Only a point has ids that are not what they look like.
+        #expect((told["sample"] as? [[String: String]])?.first?["document"]?.contains("-1") == true)
+    }
+
     @Test func eachNoticeHasAText() {
         let notices: [ResultNotice] = [
             .partial(reason: nil), .partial(reason: "no copy of the shard"), .limitOfServer(1_000), .maximumOfServer(10_000),
