@@ -84,9 +84,21 @@ struct HTTPRequestEffectTests {
         #expect(count.withLock { $0 } == 1)
     }
 
-    @Test("The message for an unknown outcome is translated")
-    func messageIsTranslated() throws {
-        guard case .connectionLost(let english) = DriverError.writeOutcomeUnknown else {
+    @Test("A server that answered with an error of its own is not called lost")
+    func answeredIsNotLost() {
+        let (answered, lost) = (DriverError.writeOutcomeUnknownAfterServerError, DriverError.writeOutcomeUnknown)
+        #expect(answered.isWriteOutcomeUnknown && answered.isAnsweredWithUnknownOutcome)
+        #expect(answered.localizedDescription.hasPrefix("The server reported an error of its own"))
+        #expect(lost.isWriteOutcomeUnknown && !lost.isAnsweredWithUnknownOutcome)
+        #expect(lost.localizedDescription.hasPrefix("Connection lost: The server did not answer"))
+        #expect(!DriverError.connectionLost("closed").isWriteOutcomeUnknown)
+    }
+
+    @Test("The message for an unknown outcome is translated", arguments: [
+        DriverError.writeOutcomeUnknown, .writeOutcomeUnknownAfterServerError,
+    ])
+    func messageIsTranslated(error: DriverError) throws {
+        guard case .connectionLost(let english) = error else {
             Issue.record("expected connectionLost")
             return
         }

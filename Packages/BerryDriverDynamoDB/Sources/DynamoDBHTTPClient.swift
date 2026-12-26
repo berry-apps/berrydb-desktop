@@ -111,7 +111,7 @@ struct DynamoDBHTTPClient: Sendable {
         // (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html#Programming.Errors.MessagesAndCodes.http5xx).
         // Of 503 the page only says that the service is unavailable, which
         // does not rule out that the write was carried out.
-        if http.statusCode >= 500, effect == .writes { throw DriverError.writeOutcomeUnknown }
+        if http.statusCode >= 500, effect == .writes { throw DriverError.writeOutcomeUnknownAfterServerError }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard (200..<300).contains(http.statusCode) else {
             throw mapError(status: http.statusCode, json: json)

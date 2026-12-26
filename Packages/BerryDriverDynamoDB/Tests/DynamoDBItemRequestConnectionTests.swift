@@ -86,6 +86,8 @@ struct DynamoDBItemRequestConnectionTests {
         for ending in [Ending.status(500), .status(503), .lost(.networkConnectionLost), .lost(.timedOut)] {
             let (error, sent) = try await failure(of: operation, ending: ending)
             #expect(error?.isWriteOutcomeUnknown == true, "\(ending): \(String(describing: error))")
+            let isAnswered = if case .status = ending { true } else { false }
+            #expect(error?.isAnsweredWithUnknownOutcome == isAnswered, "\(ending)")
             #expect(sent == 1, "\(ending)")
         }
     }

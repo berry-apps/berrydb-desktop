@@ -122,8 +122,8 @@ struct WriteFailureMessageTests {
 
     /// An error that already says so is not followed by the same in other
     /// words.
-    @Test func saysOnceThatTheOutcomeIsUnknown() {
-        let unknown = DriverError.writeOutcomeUnknown
+    @Test(arguments: [DriverError.writeOutcomeUnknown, .writeOutcomeUnknownAfterServerError])
+    func saysOnceThatTheOutcomeIsUnknown(unknown: DriverError) {
         let dynamoDB = ExternalToolFixture.session(driver: .dynamodb, isProduction: false, transactions: false)
         let second = partial(applied: ["UPDATE 1"], total: 2, error: unknown, mayBeApplied: true)
 

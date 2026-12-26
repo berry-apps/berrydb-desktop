@@ -64,6 +64,8 @@ public struct QueryFailure: Sendable, Equatable {
 
     public init(_ error: any Error) {
         switch error as? DriverError {
+        case let answered? where answered.isAnsweredWithUnknownOutcome:
+            message = answered.localizedDescription
         case .queryFailed(let message, let code, let fields)?:
             self.message = message
             let code = fields?.code ?? code.map(String.init)
