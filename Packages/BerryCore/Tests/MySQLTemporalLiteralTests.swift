@@ -19,6 +19,47 @@ import Testing
 /// values are compared on the server.
 @Suite("MySQL timestamps in a non-UTC session", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
 struct MySQLTemporalLiteralTests {
+    /// The driver reads the zone with the database, which it does after the
+    /// first SELECT.
+    private static func setZone(_ zone: String, on session: Session) async throws {
+        _ = try await MySQLBackslash.rows("SET time_zone = '\(zone)'", on: session)
+        _ = try await MySQLBackslash.rows("SELECT 1", on: session)
+    }
+
+    /// The question for the zone does not run between two statements of the
+    /// user, and the session of a region has none.
+    @Test(arguments: TestServer.mysqlFamily)
+    func theZoneIsReadWithoutAStatementOfItsOwn(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let manager = ConnectionManager()
+        let session = try await manager.open(ConnectionConfig(
+            driver: .mysql, name: server.label, host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        ))
+        let name = "berry_tz_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        var failure: (any Error)?
+        do {
+            _ = try await MySQLBackslash.rows("CREATE TABLE `\(name)` (at TIMESTAMP NULL, note INT NULL)", on: session)
+            _ = try await MySQLBackslash.rows("INSERT INTO `\(name)` VALUES ('2024-03-04 10:00:00', 1), ('2024-03-04 10:00:00', 1)", on: session)
+            _ = try await MySQLBackslash.rows("SET time_zone = '+00:00'", on: session)
+            _ = try await MySQLBackslash.rows("UPDATE `\(name)` SET at = '2024-03-04 03:00:00', note = 2", on: session)
+            #expect(try await MySQLBackslash.rows("SELECT ROW_COUNT()", on: session) == [[.int(2)]], "\(server.label)")
+            let select = "SELECT at FROM `\(name)` LIMIT 1"
+            let known = try await MySQLBackslash.rows(select, on: session)
+            #expect(known.first?.first?.displayString == "2024-03-04T03:00:00.000Z", "\(server.label)")
+            _ = try await MySQLBackslash.rows("SET time_zone = 'Asia/Ho_Chi_Minh'", on: session)
+            for _ in 1...2 {
+                let sent = try await MySQLBackslash.rows(select, on: session)
+                #expect(sent.first?.first?.displayString == "2024-03-04T10:00:00.000", "\(server.label)")
+            }
+        } catch {
+            failure = error
+        }
+        _ = try? await MySQLBackslash.rows("DROP TABLE IF EXISTS `\(name)`", on: session)
+        await manager.close(session.id)
+        if let failure { throw failure }
+    }
+
     @Test(arguments: TestServer.mysqlFamily)
     func timestampsWithMicrosecondsRoundTripInNonUTCSession(server: TestServer) async throws {
         DriverRegistry.register(MySQLDriver.self)
@@ -31,7 +72,7 @@ struct MySQLTemporalLiteralTests {
         let table = TableRef(name: name)
         var failure: (any Error)?
         do {
-            _ = try await MySQLBackslash.rows("SET time_zone = '+07:00'", on: session)
+            try await Self.setZone("+07:00", on: session)
             _ = try await MySQLBackslash.rows(
                 "CREATE TABLE `\(name)` (id INT PRIMARY KEY, at TIMESTAMP(6) NULL, wall DATETIME(6) NULL, day DATE NULL, note VARCHAR(20) NULL)",
                 on: session
@@ -105,7 +146,7 @@ struct MySQLTemporalLiteralTests {
         let shown = "2024-03-10T16:30:00.120Z"
         var failure: (any Error)?
         do {
-            _ = try await MySQLBackslash.rows("SET autocommit = 1, time_zone = '+07:00'", on: session)
+            try await Self.setZone("+07:00", on: session)
             _ = try await MySQLBackslash.rows("CREATE TABLE `\(name)` (at TIMESTAMP(2) NOT NULL PRIMARY KEY, note VARCHAR(20) NULL)", on: session)
             _ = try await MySQLBackslash.rows("INSERT INTO `\(name)` VALUES ('2024-03-10 23:30:00.12', 'first')", on: session)
             let select = "SELECT at, note FROM `\(name)`"
@@ -116,7 +157,7 @@ struct MySQLTemporalLiteralTests {
 
             let input = ColumnInput(catalogType: "timestamp(2)", driver: .mysql, isNullable: false).shownInUTC
             for zone in ["-05:30", "+00:00", "+07:00"] {
-                _ = try await MySQLBackslash.rows("SET time_zone = '\(zone)'", on: session)
+                try await Self.setZone(zone, on: session)
                 _ = try await MySQLBackslash.rows("DELETE FROM `\(name)`", on: session)
                 _ = try await MySQLBackslash.rows(insert.trimmingCharacters(in: CharacterSet(charactersIn: "; \n")), on: session)
                 let stored = try await MySQLBackslash.rows("SELECT CAST(UNIX_TIMESTAMP(at) AS CHAR) FROM `\(name)`", on: session)
@@ -138,9 +179,9 @@ struct MySQLTemporalLiteralTests {
                 #expect(after.map { $0.map(\.displayString) } == [[shown, zone], ["2024-03-10T17:30:00.000Z", nil]], "\(server.label) \(zone)")
             }
 
-            // A comment in front can hold a part of the statement that sets
-            // the zone, so the values are left as the server sent them.
-            let unknown = try await MySQLBackslash.rows("/* time_zone */ \(select) WHERE note IS NULL", on: session)
+            // Only some servers run a comment with an exclamation mark, so the
+            // values are left as the server sent them.
+            let unknown = try await MySQLBackslash.rows("SELECT /*! ALL */ at, note FROM `\(name)` WHERE note IS NULL", on: session)
             #expect(unknown.first?.first?.displayString == "2024-03-11T00:30:00.000", "\(server.label): \(unknown)")
         } catch {
             failure = error

@@ -5,8 +5,13 @@ import Foundation
 /// shows it there, and does not say which zone that is
 /// (https://dev.mysql.com/doc/refman/8.4/en/datetime.html), so a driver that
 /// does not know it cannot tell which moment the value is.
+///
+/// Only a zone with one offset is known here. The name of a region stands
+/// for the rules in the tables of the server, which can be others than those
+/// of this Mac, and in an hour that comes twice the text fits two moments.
 struct MySQLSessionZone: Sendable {
-    let zone: TimeZone
+    /// Seconds ahead of UTC.
+    let offset: Int
 
     /// `session` is the `time_zone` of the session, and `system` the zone of
     /// the server that `SYSTEM` stands for, an abbreviation
@@ -15,9 +20,9 @@ struct MySQLSessionZone: Sendable {
     init?(session: String?, system: String?) {
         let name = (session?.uppercased() == "SYSTEM" ? system : session)?.uppercased() ?? ""
         if name == "UTC" || name == "ETC/UTC" {
-            zone = .gmt
-        } else if session?.uppercased() != "SYSTEM", let seconds = Self.offset(name), let fixed = TimeZone(secondsFromGMT: seconds) {
-            zone = fixed
+            offset = 0
+        } else if session?.uppercased() != "SYSTEM", let seconds = Self.offset(name) {
+            offset = seconds
         } else {
             return nil
         }
@@ -34,14 +39,8 @@ struct MySQLSessionZone: Sendable {
     }
 
     /// The moment at which the clock shows `local`, a time decoded as if it
-    /// was one in UTC. Nil for an hour that comes twice when the clocks go
-    /// back, since the server sends the same text both times.
-    func moment(of local: Date) -> Date? {
-        // A day before and after, the offsets are those on both sides of a
-        // change that is near.
-        let near = [-86_400.0, 86_400.0].map { zone.secondsFromGMT(for: local.addingTimeInterval($0)) }
-        let fitting = Set(near).filter { zone.secondsFromGMT(for: local.addingTimeInterval(-Double($0))) == $0 }
-        guard fitting.count == 1, let offset = fitting.first else { return nil }
+    /// was one in UTC.
+    func moment(of local: Date) -> Date {
         // By way of the microseconds, so that one moment is the same `Date`
         // whichever zone it was read in.
         let seconds = local.timeIntervalSince1970

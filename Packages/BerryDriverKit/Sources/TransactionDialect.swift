@@ -350,6 +350,14 @@ public struct TransactionDialect: Sendable, Equatable {
         }
     }
 
+    /// The first word of `statement` behind comments and opening brackets.
+    /// Nil when there is none, and when a comment near it holds code that only
+    /// some servers run.
+    public func firstWord(of statement: String) -> String? {
+        let start = leadingTokens(of: statement, limit: 16, skipping: { _ in false })
+        return start.comments.isEmpty ? start.tokens.first { $0 != "(" } : nil
+    }
+
     private func leadingTokens(of statement: String, limit: Int) -> [String] {
         leadingTokens(of: statement, limit: limit, skipping: { _ in false }).tokens
     }

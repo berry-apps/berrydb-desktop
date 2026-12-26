@@ -235,14 +235,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// The user has a transaction open. Kept only for read-only mode.
     private var holdsTransaction = false
 
-    private enum SessionZone {
-        /// Nil when the session does not name one for certain.
-        case known(MySQLSessionZone?)
-        /// A statement that may have changed it ran since it was read.
-        case unread
-    }
-
-    private var sessionZone = SessionZone.unread
+    /// The time zone of the session, nil while it is not certain which one it
+    /// is.
+    private var sessionZone: MySQLSessionZone?
+    /// A statement that may have changed it ran since it was read. Stays
+    /// false on a server that does not know the variables.
+    private var isZoneUnread = false
+    private var knowsZoneVariables = false
     private nonisolated let announced = OSAllocatedUnfairLock(initialState: CurrentDatabase.unknown)
     /// Whether names that differ in case are one database, once read.
     private var ignoresDatabaseCase: Bool?
@@ -637,41 +636,66 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         }
     }
 
+    private static let zoneVariables = "@@SESSION.time_zone AS session_zone, @@system_time_zone AS system_zone"
+
     /// The ID and the time zone of the session, which `sessionZone` keeps.
     private func sessionRow() async -> MySQLRow? {
-        let sql = "SELECT CONNECTION_ID() AS id, @@SESSION.time_zone AS session_zone, @@system_time_zone AS system_zone"
+        let sql = "SELECT CONNECTION_ID() AS id, \(Self.zoneVariables)"
         guard let row = try? await connection.simpleQuery(sql).get().first else { return nil }
-        let session = row.column("session_zone")?.string, system = row.column("system_zone")?.string
-        sessionZone = .known(MySQLSessionZone(session: session, system: system))
+        if let session = row.column("session_zone")?.string, let system = row.column("system_zone")?.string {
+            sessionZone = MySQLSessionZone(session: session, system: system)
+            knowsZoneVariables = true
+        }
         return row
     }
 
+    /// For a statement that is about to run.
+    private func forgetZone(before statement: String) {
+        guard Self.mayChangeZone(statement) else { return }
+        sessionZone = nil
+        isZoneUnread = knowsZoneVariables
+    }
+
+    /// The current database, and the time zone with it when that is unread.
+    /// The zone is never asked for alone: a statement of the app between two
+    /// of the user changes what `ROW_COUNT()`, `FOUND_ROWS()` and
+    /// `@@warning_count` answer
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-functions.html).
+    /// Until something else needs the database, the zone stays unknown. The
+    /// caller has the turn, so no `SET` runs between question and answer.
+    private func databaseAndZone() async throws -> String? {
+        guard isZoneUnread else { return try await currentDatabase() }
+        guard let row = try await queryAll("SELECT DATABASE() AS db, \(Self.zoneVariables)").first, row.count == 3 else { return nil }
+        sessionZone = MySQLSessionZone(session: row[1].displayString, system: row[2].displayString)
+        isZoneUnread = false
+        return row[0].displayString
+    }
+
     /// The time zone that `statement` reads its rows in, nil when that is not
-    /// certain: a procedure, a prepared statement and MariaDB's
-    /// `SET STATEMENT … FOR` can set another one first, and so can the hint
-    /// `SET_VAR`
-    /// (https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html#optimizer-hints-set-var).
-    private func zoneOfRows(in statement: String) async -> MySQLSessionZone? {
-        guard Self.keepsZone(statement) else { return nil }
-        if case .unread = sessionZone { _ = await sessionRow() }
-        guard case .known(let zone) = sessionZone else { return nil }
-        return zone
+    /// certain.
+    private func zoneOfRows(in statement: String) -> MySQLSessionZone? {
+        Self.keepsZone(statement) ? sessionZone : nil
     }
 
     /// What cannot change the database cannot change the time zone either,
     /// except a `SET` that begins with something else:
     /// `SET autocommit = 1, time_zone = '+07:00'`.
     static func mayChangeZone(_ statement: String) -> Bool {
-        mayChangeDatabase(statement) || leadingWord(of: statement) == "SET"
+        mayChangeDatabase(statement) || (leadingWord(of: statement) == "SET" && names("TIME_ZONE", in: statement))
     }
 
+    /// Whether `statement` is one that reads its rows in the time zone the
+    /// session had before it. A procedure, a prepared statement and MariaDB's
+    /// `SET STATEMENT … FOR` can set another one first, and so can the hint
+    /// `SET_VAR`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html#optimizer-hints-set-var).
     static func keepsZone(_ statement: String) -> Bool {
-        let lead = leadingWord(of: statement)
-        guard reads.contains(lead) else { return false }
-        // A hint stands behind the first word of the statement. A comment in
-        // front can be one the server runs.
-        let start = statement.prefix(4096).uppercased()
-        return !start.contains("SET_VAR") && (!lead.isEmpty || !start.contains("TIME_ZONE"))
+        guard let first = TransactionDialect.mysql.firstWord(of: statement) else { return false }
+        return ["SELECT", "WITH", "TABLE"].contains(first) && !names("SET_VAR", in: statement)
+    }
+
+    private static func names(_ word: String, in statement: String) -> Bool {
+        statement.range(of: word, options: .caseInsensitive) != nil
     }
 
  // MARK: - Execute
@@ -811,9 +835,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                 }
             }
             if !parameters.isEmpty { try await requirePlaceholders(in: statement, for: parameters.count) }
-            let zone = await zoneOfRows(in: statement)
+            let zone = zoneOfRows(in: statement)
             if Self.mayChangeDatabase(statement) { current = .unknown }
-            if Self.mayChangeZone(statement) { sessionZone = .unread }
+            forgetZone(before: statement)
             isAlone = try await enterReadOnlyMode(for: statement)
             var stats = try await stream(
                 bounded(statement), binds: Self.binds(for: parameters), zone: zone, owner: statementTurn, clock: clock,
@@ -1147,7 +1171,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             if let text = textWithZeroDate(from: data) { return .text(text) }
             if let date = data.date {
                 let isMoment = data.type == .timestamp || data.type == .timestamp2
-                if isMoment, let moment = zone?.moment(of: date) { return .timestamp(moment, hasTimezone: true) }
+                if isMoment, let zone { return .timestamp(zone.moment(of: date), hasTimezone: true) }
                 return .timestamp(date, hasTimezone: false)
             }
         case .json:
@@ -1563,7 +1587,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     private func requireDatabase(_ database: String) async throws {
-        let name = try await currentDatabase()
+        let name = try await databaseAndZone()
         if let name, await isSameDatabase(name, database) { return }
         throw DriverError.databaseChanged(expected: database, current: name)
     }
@@ -1608,7 +1632,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// For a statement that did not change it. Nil when it cannot be read.
     private func databaseOfLastStatement() async -> String? {
         if case .known(let name) = current { return name }
-        guard let name = try? await currentDatabase() else { return nil }
+        guard let name = try? await databaseAndZone() else { return nil }
         current = .known(name)
         return name
     }
@@ -2040,8 +2064,8 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
         cancelBox.started(by: statementTurn)
         do {
             let sql = Self.statement(statement, form: form, timeout: timeout, groupConcatMaxLength: nil)
-            let zone = await zoneOfRows(in: statement)
-            if Self.mayChangeZone(statement) { sessionZone = .unread }
+            let zone = zoneOfRows(in: statement)
+            forgetZone(before: statement)
             let stats = try await stream(
                 sql, binds: Self.binds(for: parameters), zone: zone, owner: statementTurn, clock: clock, started: started,
                 into: writer
