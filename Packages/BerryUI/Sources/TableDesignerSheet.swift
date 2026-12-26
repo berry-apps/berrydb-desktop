@@ -624,9 +624,8 @@ struct TableDesignerSheet: View {
 
     private func dropToggle(_ column: String) -> some View {
         tick(column, in: $draft.acknowledgedDrops) {
-            Text(L("Delete column \"\(column)\" and its data"))
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
+            let question = L("Delete column \"\(column)\" and its data")
+            AccessNote(text: question, symbol: "trash", color: .red).accessibilityLabel(question)
         }
     }
 
