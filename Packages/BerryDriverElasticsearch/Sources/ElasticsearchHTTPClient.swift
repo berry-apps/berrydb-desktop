@@ -186,7 +186,7 @@ struct ElasticsearchHTTPClient: Sendable {
     /// are all in it, and it takes aliases, data streams and patterns
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-field-caps).
     func fields(of index: String) async throws -> [SearchField] {
-        let json = try await send(request(method: "GET", path: "\(index)/_field_caps", query: [
+        let json = try await send(request(method: "GET", path: "\(Self.onePart(index))/_field_caps", query: [
             URLQueryItem(name: "fields", value: "*"), URLQueryItem(name: "ignore_unavailable", value: "true"),
         ]), .reads)
         return ElasticsearchWire.fields(fromCapabilities: json)
@@ -195,21 +195,21 @@ struct ElasticsearchHTTPClient: Sendable {
     /// `PUT /{name}` with an empty body — dynamic mapping infers field types
     /// from the first document indexed, so no upfront mapping is required.
     func createIndex(name: String) async throws {
-        let req = try request(method: "PUT", path: name)
+        let req = try request(method: "PUT", path: Self.onePart(name))
         _ = try await send(req, .writesOnce)
     }
 
     /// Not sent again: a program that keeps writing can have created the
     /// index anew since the first request dropped it.
     func dropIndex(name: String) async throws {
-        let req = try request(method: "DELETE", path: name)
+        let req = try request(method: "DELETE", path: Self.onePart(name))
         _ = try await send(req, .writes)
     }
 
     /// `GET /{name}/_mapping` — a real, authoritative field/type catalog
     /// (unlike Mongo's sample-based inference), flattened to dot-path keys.
     func mapping(index: String) async throws -> [String: String] {
-        let req = try request(method: "GET", path: "\(index)/_mapping")
+        let req = try request(method: "GET", path: "\(Self.onePart(index))/_mapping")
         let json = try await send(req, .reads)
         guard let indexEntry = json[index] as? [String: Any],
               let mappings = indexEntry["mappings"] as? [String: Any],
@@ -245,13 +245,21 @@ struct ElasticsearchHTTPClient: Sendable {
         subscript(position: Int) -> [String: Any] { hits[position] }
     }
 
-    /// The name of an index in the path of a read. A slash in it would make
+    /// The name of an index in the path of a request. A slash in it would make
     /// that another request: a search of `logs/_doc` is
     /// `POST /logs/_doc/_search`, which saves a document with the id `_search`
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-index),
-    /// and a read is never asked about.
+    /// and a read is never asked about. So would the first word of another
+    /// route: `POST /_index_template/_search` saves a template. No index has
+    /// such a name
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-indices-create);
+    /// `_all` stands for every index.
     private static func onePart(_ index: String) throws -> String {
         guard !index.contains("/") else { throw DataSourceError.refused(.indexHasSlash(index)) }
+        let first = index.prefix { $0 != "," }
+        guard !first.hasPrefix("_") || first == "_all", index != ".", index != ".." else {
+            throw DataSourceError.refused(.noIndexName(index))
+        }
         return index
     }
 
@@ -407,7 +415,7 @@ struct ElasticsearchHTTPClient: Sendable {
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-index).
     func indexDocument(index: String, id: String?, source: [String: Any]) async throws -> String {
         let req = try request(
-            method: id == nil ? "POST" : "PUT", path: "\(index)/_doc", documentID: id,
+            method: id == nil ? "POST" : "PUT", path: "\(Self.onePart(index))/_doc", documentID: id,
             query: Self.refreshTrue, jsonBody: source
         )
         let json = try await send(req, id == nil ? .writes : .writesTheSame)
@@ -424,13 +432,16 @@ struct ElasticsearchHTTPClient: Sendable {
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-update).
     func updateDocument(index: String, id: String, patch: [String: Any]) async throws {
         let req = try request(
-            method: "POST", path: "\(index)/_update", documentID: id, query: Self.refreshTrue, jsonBody: ["doc": patch]
+            method: "POST", path: "\(Self.onePart(index))/_update", documentID: id,
+            query: Self.refreshTrue, jsonBody: ["doc": patch]
         )
         _ = try await send(req, .writesTheSame)
     }
 
     func deleteDocument(index: String, id: String) async throws {
-        let req = try request(method: "DELETE", path: "\(index)/_doc", documentID: id, query: Self.refreshTrue)
+        let req = try request(
+            method: "DELETE", path: "\(Self.onePart(index))/_doc", documentID: id, query: Self.refreshTrue
+        )
         _ = try await send(req, .writesOnce)
     }
 
@@ -439,7 +450,9 @@ struct ElasticsearchHTTPClient: Sendable {
     /// again: it would also delete what was added since the first request.
     func deleteByQuery(index: String, query: BerryDocument) async throws -> Int {
         let body: [String: Any] = ["query": ElasticsearchWire.queryDSLBody(query)]
-        let req = try request(method: "POST", path: "\(index)/_delete_by_query", query: Self.refreshTrue, jsonBody: body)
+        let req = try request(
+            method: "POST", path: "\(Self.onePart(index))/_delete_by_query", query: Self.refreshTrue, jsonBody: body
+        )
         let json = try await send(req, .writes)
         return (json["deleted"] as? NSNumber)?.intValue ?? 0
     }

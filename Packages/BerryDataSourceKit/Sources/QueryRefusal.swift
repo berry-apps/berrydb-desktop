@@ -8,6 +8,8 @@ public enum QueryRefusal: Sendable, Equatable {
     /// The version has it, or is not known.
     case esqlNotOffered
     case indexHasSlash(String)
+    /// A name that only a part of the server's own can have.
+    case noIndexName(String)
     /// The id of a document that a server in between can take for a part of
     /// the path.
     case idReadsAsPath(String)
@@ -45,6 +47,11 @@ public enum QueryRefusal: Sendable, Equatable {
         case .indexHasSlash(let index):
             return String(
                 localized: "The name of an index cannot have a slash: \(index). Nothing was sent.",
+                bundle: dataSourceKitModuleBundle
+            )
+        case .noIndexName(let index):
+            return String(
+                localized: "No index can have the name \(index). Nothing was sent.",
                 bundle: dataSourceKitModuleBundle
             )
         case .idReadsAsPath(let id):

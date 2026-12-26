@@ -26,6 +26,7 @@
 "ES|QL needs Elasticsearch 8.11 or later, and this server has %@. Write the search as JSON instead." = "ES|QL cần Elasticsearch 8.11 trở lên, còn máy chủ này dùng %@. Hãy viết lệnh tìm kiếm dưới dạng JSON.";
 "This server does not offer ES|QL. An administrator can have switched it off (xpack.esql.enabled). Write the search as JSON instead." = "Máy chủ này không cung cấp ES|QL. Quản trị viên có thể đã tắt tính năng này (xpack.esql.enabled). Hãy viết lệnh tìm kiếm dưới dạng JSON.";
 "The name of an index cannot have a slash: %@. Nothing was sent." = "Tên index không được có dấu gạch chéo: %@. Chưa gửi gì đi.";
+"No index can have the name %@. Nothing was sent." = "Không index nào có thể có tên %@. Chưa gửi gì đi.";
 "A document with the id %@ cannot be written: a proxy on the way could read the id as the path of something else, even of the whole index. Nothing was sent." = "Không thể ghi tài liệu có ID %@: một proxy trên đường đi có thể hiểu ID này là đường dẫn của thứ khác, kể cả của toàn bộ index. Chưa gửi gì đi.";
 "The points of this collection have no vectors, so there is nothing to compare. Nothing was sent." = "Các point của collection này không có vector nên không có gì để so sánh. Chưa gửi gì đi.";
 "The vectors of this collection have names. Choose the one to search by, in JSON with \"using\": %@. Nothing was sent." = "Các vector của collection này có tên. Hãy chọn vector để tìm, trong JSON là \"using\": %@. Chưa gửi gì đi.";
