@@ -99,9 +99,11 @@ struct SchemaSnapshotReaderTests {
         let detail = TableDetail(ref: TableRef(name: "t"), columns: [
             ColumnInfo(name: "a", declaredType: "nvarchar", isNullable: true, defaultValue: secret, isPrimaryKey: false, exactType: "nvarchar(50)"),
             ColumnInfo(name: "b", declaredType: "int", isNullable: true, defaultValue: "((0))", isPrimaryKey: false),
+            ColumnInfo(name: "c", declaredType: "text", isNullable: true, defaultValue: "uuid()", isPrimaryKey: false, exactDefault: "(uuid())"),
         ], indexes: [], foreignKeys: [])
         let definition = SchemaDefinition(exactly: detail)
-        #expect(definition.columns.map(\.type) == ["nvarchar(50)", "int"])
-        #expect(definition.columns.first?.defaultValue?.contains("hunter2") == false && definition.columns.last?.defaultValue == "((0))")
+        #expect(definition.columns.map(\.type) == ["nvarchar(50)", "int", "text"])
+        #expect(definition.columns.first?.defaultValue?.contains("hunter2") == false && definition.columns[1].defaultValue == "((0))")
+        #expect(definition.columns[2].defaultValue == "(uuid())")
     }
 }

@@ -118,13 +118,13 @@ public struct SchemaSnapshotReader: Sendable {
 }
 
 extension SchemaDefinition {
-    /// With the whole type of each column, and without the passwords its
-    /// default can hold. The stored definitions have neither.
+    /// With the whole type and default of each column, and without the
+    /// passwords the default can hold. The stored definitions have neither.
     init(exactly detail: TableDetail) {
         let columns = detail.columns.map { column in
             Column(
                 name: column.name, type: column.exactType ?? column.declaredType, nullable: column.isNullable,
-                defaultValue: column.defaultValue, primaryKey: column.isPrimaryKey
+                defaultValue: column.exactDefault ?? column.defaultValue, primaryKey: column.isPrimaryKey
             ).withoutPasswords()
         }
         self.init(columns: columns, indexes: detail.indexes.map { Index(name: $0.name, unique: $0.isUnique, columns: $0.columns) })

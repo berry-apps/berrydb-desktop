@@ -319,7 +319,7 @@ struct SchemaComparisonTests {
         (SchemaSnapshot.Engine.sqlserver, "((0))", "(0)", true), (.sqlserver, "(getdate())", "getdate()", true),
         (.sqlserver, "((1)+(2))", "((1)-(2))", false), (.sqlserver, "((1)+(2))", "(1)+(2)", true),
         (.postgres, "'now()'::text", "now()", false), (.postgres, "'a'::text", "'a'::character varying", false),
-        (.postgres, "'a  b'::text", "'a b'::text", false), (.mysql, "a  b", "a b", false), (.sqlite, "( 1 )", "1", true),
+        (.postgres, "'a  b'::text", "'a b'::text", false), (.mysql, "'a  b'", "'a b'", false), (.mysql, "'uuid()'", "(uuid())", false), (.mysql, "'(uuid())'", "(uuid())", false), (.sqlite, "( 1 )", "1", true),
         (.sqlite, "a b", "ab", false),
     ] as [(SchemaSnapshot.Engine, String, String, Bool)])
     func defaultsAreEqualOnlyWhereTheEngineTakesThemForOne(

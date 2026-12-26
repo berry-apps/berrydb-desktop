@@ -73,9 +73,11 @@ struct ComparableSpelling: Sendable, Equatable {
         return Set(columns.map { names[$0.name] ?? $0.name })
     }
 
-    /// MySQL gives a text without its quotes, so its spaces belong to the
-    /// value
-    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html).
+    /// Whether a default is read as SQL. On MySQL it is a text or an
+    /// expression in parentheses (`ColumnInfo.exactDefault`), and those tell
+    /// the two apart. Its expressions cannot name a schema: a function of the
+    /// user is not allowed there
+    /// (https://dev.mysql.com/doc/refman/8.4/en/data-type-defaults.html).
     var defaultsAreSQL: Bool { engine != .mysql }
 
     /// Whether the type of a column can name a schema.

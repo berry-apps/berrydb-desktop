@@ -19,6 +19,24 @@ struct MySQLColumnRulesTests {
         #expect(facts.comment == nil && facts.generation == nil)
     }
 
+    /// No two defaults that mean something else have one text.
+    @Test(arguments: [
+        ("uuid()", "varchar(36)", "", "'uuid()'"), ("uuid()", "varchar(36)", "DEFAULT_GENERATED", "(uuid())"),
+        ("(uuid())", "varchar(36)", "", "'(uuid())'"), ("concat(_utf8mb4\\'a\\')", "varchar(9)", "DEFAULT_GENERATED", "(concat(_utf8mb4'a'))"),
+        ("it's", "varchar(9)", "", "'it''s'"), ("\\", "varchar(9)", "", "'\\\\'"), ("", "varchar(9)", "", "''"),
+        ("0", "int", "", "'0'"), ("b'1'", "bit(1)", "", "b'1'"),
+        // Marked from 8.0 on.
+        ("CURRENT_TIMESTAMP", "datetime", "", "CURRENT_TIMESTAMP"), ("CURRENT_TIMESTAMP", "datetime", "DEFAULT_GENERATED", "CURRENT_TIMESTAMP"),
+        ("CURRENT_TIMESTAMP(3)", "timestamp(3)", "DEFAULT_GENERATED on update CURRENT_TIMESTAMP(3)", "CURRENT_TIMESTAMP(3)"),
+        ("CURRENT_TIMESTAMP", "varchar(30)", "", "'CURRENT_TIMESTAMP'"), ("now()", "datetime", "DEFAULT_GENERATED", "(now())"),
+        ("2026-01-01 00:00:00", "datetime", "", "'2026-01-01 00:00:00'"),
+    ])
+    func aTextAndAnExpressionAreToldApart(value: String, type: String, extra: String, exact: String) {
+        #expect(MySQLIntrospector.exactDefault(value, type: type, extra: extra, version: "8.4.11") == exact)
+        #expect(MySQLIntrospector.exactDefault(value, type: type, extra: extra, version: "11.8.2-MariaDB-ubu2404") == nil)
+        #expect(MySQLIntrospector.exactDefault(nil, type: type, extra: extra, version: "8.4.11") == nil)
+    }
+
     @Test func aGeneratedColumnWithoutItsExpressionSaysSo() {
         let known = MySQLIntrospector.column("a", collation: nil, comment: "c", extra: "STORED GENERATED", expression: "`b` + 1")
         #expect(known.generation == .stored)
@@ -91,6 +109,43 @@ struct MySQLTableRulesTests {
             let key = try #require(table.foreignKeys.first)
             #expect(key.name == "up" && key.columns == ["y", "z"] && key.referencedColumns == ["b", "a"])
             #expect(key.onDelete == "CASCADE" && key.onUpdate == "SET NULL")
+        } catch {
+            try? await exec([drop])
+            await connection.close()
+            throw error
+        }
+        try await exec([drop])
+        await connection.close()
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aDefaultIsReadAsSQL(server: TestServer) async throws {
+        let connection = try await MySQLDriverConnection(config: ConnectionConfig(
+            driver: .mysql, name: "defaults", host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        ))
+        func exec(_ statements: [String]) async throws {
+            for sql in statements { for try await _ in connection.execute(sql) {} }
+        }
+        let drop = "DROP DATABASE IF EXISTS \(Self.database)"
+        do {
+            try await exec([
+                drop, "CREATE DATABASE \(Self.database) CHARACTER SET utf8mb4",
+                """
+                CREATE TABLE \(Self.database).d (
+                    a varchar(36) DEFAULT 'uuid()', b varchar(36) DEFAULT (uuid()), c datetime DEFAULT CURRENT_TIMESTAMP,
+                    e bit(1) DEFAULT b'1', f varchar(9) DEFAULT 'it''s', g int)
+                """,
+            ])
+            let version = try await connection.queryAll("SELECT VERSION()").first?.first?.displayString ?? ""
+            let one = try await connection.introspector.tableDetail(ref("d")).columns
+            let many = try #require(try await connection.introspector.tableDetails([ref("d")]).first).columns
+            #expect(one.map(\.exactDefault) == many.map(\.exactDefault))
+            let written = one.map { $0.exactDefault ?? $0.defaultValue }
+            #expect(written[0] == "'uuid()'" && written[1] != written[0])
+            if !version.contains("MariaDB") {
+                #expect(written == ["'uuid()'", "(uuid())", "CURRENT_TIMESTAMP", "b'1'", "'it''s'", nil])
+            }
         } catch {
             try? await exec([drop])
             await connection.close()
