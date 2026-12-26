@@ -929,7 +929,7 @@
           <div class="md:col-span-5 s-card spotlight rounded-2xl p-6 space-y-4">
             <div class="font-mono text-xs font-bold t-emerald">AI Egress Boundary</div>
             <p class="text-xs t-secondary leading-relaxed">
-              On <strong class="t-primary">macOS 26 with Apple Intelligence</strong>, on-device turns keep prompts and schema context locally with zero network transfer. Cloud mode shares only questions, DB engine type, cached schema names, and up to 100 result rows per tool run.
+              On <strong class="t-primary">macOS 26 with Apple Intelligence</strong>, on-device turns keep prompts and schema context locally with zero network transfer. Cloud mode shares your questions, the database type, your schema, what your open tabs show, and up to 100 result rows per query it runs.
             </p>
             <div class="grid grid-cols-2 gap-2.5 font-mono text-[11px]">
               <div class="s-recessed rounded-xl p-3">
@@ -1028,7 +1028,7 @@
               <span class="t-accent font-mono">+</span>
             </summary>
             <p class="text-xs t-secondary mt-3 leading-relaxed">
-              On macOS 26 with Apple Intelligence, on-device turns transmit nothing to BerryDB's AI service. Cloud mode transmits user questions, engine type, table/column schema names, and up to 100 query result rows per tool run. All MCP tool output returned to Claude Code, Codex, or Antigravity flows to that agent's model provider.
+              On macOS 26 with Apple Intelligence, on-device turns transmit nothing to BerryDB's AI service. Cloud mode sends your questions, the database type, the names and definitions of tables, views and columns, what your open tabs show, and up to 100 rows of each query it runs. All MCP tool output returned to Claude Code, Codex, or Antigravity flows to that agent's model provider.
             </p>
           </details>
           <details class="s-card rounded-xl p-5 group">
@@ -1469,7 +1469,7 @@
       } else {
         pill.className = 'px-2 py-0.5 rounded font-mono text-[10px] badge-accent cursor-pointer';
         pill.textContent = 'Cloud AI (Encrypted)';
-        note.textContent = "Transmits question, engine type, cached schema names, and up to 100 result rows per tool run.";
+        note.textContent = "Sends your question, the database type, your schema, what your open tabs show, and up to 100 result rows per query.";
       }
     }
 

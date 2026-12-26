@@ -552,7 +552,7 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
               </div>
               <ul class="space-y-2 text-xs t-secondary leading-relaxed">
                 <li><strong>Apple Intelligence (macOS 26+):</strong> Runs locally on Apple Silicon Foundation Models — <strong>its turns send nothing to BerryDB's service</strong> or external model hosts.</li>
-                <li><strong>Cloud Mode:</strong> Sends your questions, the database type, table and column names, and up to 100 rows of each query the assistant runs over TLS to BerryDB's AI service. Table sample rows are sent only when <em>Allow sending sample rows</em> is on.</li>
+                <li><strong>Cloud Mode:</strong> Sends your questions, the database type, the names and definitions of tables, views and columns, what your open tabs show, and up to 100 rows of each query the assistant runs over TLS to BerryDB's AI service. Table sample rows and the rows open in a tab are sent only when <em>Allow sending sample rows</em> is on.</li>
                 <li><strong>Switching Back to Cloud:</strong> When an on-device conversation switches to Cloud mode, its earlier messages go with the next question as context.</li>
               </ul>
             </div>

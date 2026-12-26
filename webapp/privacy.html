@@ -204,7 +204,7 @@
   <main class="relative z-10 max-w-3xl mx-auto px-4 sm:px-6 py-12 space-y-8 text-[15px] leading-relaxed t-secondary">
     <div class="space-y-2">
       <h1 class="font-display text-3xl font-bold t-primary">Privacy Policy</h1>
-      <p class="t-muted">Last updated: December 15, 2026</p>
+      <p class="t-muted">Last updated: December 26, 2026</p>
       <p>BerryDB is a database client for macOS made by Berry Apps. This policy explains what the app and BerryDB&rsquo;s servers handle.</p>
     </div>
     <section class="space-y-3">
@@ -222,7 +222,7 @@
     </section>
     <section class="space-y-3">
       <h2 class="font-display text-xl font-semibold t-primary">AI assistant</h2>
-      <p>When you use the AI assistant in cloud mode, the app sends your question, the database type, your schema (table and column names) and the results of queries the assistant runs (up to 100 rows each) to BerryDB&rsquo;s AI service. If the assistant reads your open editor tabs or your query history, the SQL in those tabs, or the SQL of recent queries on that connection with details such as their duration, row count or how often they ran, is included. Sample rows from your tables are sent only if you turn that on.</p>
+      <p>When you use the AI assistant in cloud mode, the app sends your question, the conversation so far, the database type, your schema and the results of queries the assistant runs (up to 100 rows each) to BerryDB&rsquo;s AI service. The schema includes the names of tables, views and columns, column types, default values, keys, indexes, check conditions, row security policies with the roles they name, comments, the SQL of views, rules and triggers, and the server&rsquo;s counts for tables and indexes, such as rows and scans. If the assistant reads your open tabs, what they show is included: the SQL of editors and other queries, filters, errors, query plans, columns and row counts, diagrams with their titles and notes, table designs, schema history, insights, saved queries, the names of artifacts, backups and files to import, database users and their rights, and server activity, that is the user, database and statement of each session, without the values in the statement. The assistant can also read the titles of your tabs and what you recently did with tabs and sessions, saved artifacts with their results, the skills you installed, the answers of MCP servers you turned on, and the SQL of recent queries on that connection with details such as their duration, row count or how often they ran. Sample rows from your tables, and the rows open in a tab, are sent only if you turn that on.</p>
       <p>BerryDB&rsquo;s AI service passes the request to a third-party AI model provider, currently Anthropic, DeepSeek or OpenRouter, which generates the answer, and returns the answer to the app. The service does not store your conversations: it keeps what a request needs in memory only while the request runs, and records the number of tokens and the cost of each request to charge AI credit. AI model providers process requests under their own API terms, which can include keeping a request for a limited time for abuse monitoring.</p>
       <p>On macOS 26 with Apple Intelligence, you can choose Apple&rsquo;s on-device model. Those requests are not sent to BerryDB.</p>
     </section>
