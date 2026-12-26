@@ -17,7 +17,8 @@ public struct TemporalColumn: Equatable, Sendable {
         /// The column stores a moment, shown in UTC.
         case moment
         /// MySQL's `TIMESTAMP`: a moment, shown in the time zone of the
-        /// connection.
+        /// connection. Where the driver knows which one that is, the grid
+        /// shows it in UTC (`shownInUTC`).
         case connection
         /// PostgreSQL's `timetz` and SQL Server's `datetimeoffset` store the
         /// offset, which is a part of the text.
@@ -26,7 +27,7 @@ public struct TemporalColumn: Equatable, Sendable {
 
     public let hasDay: Bool
     /// Nil for a column without a time.
-    public let clock: Clock?
+    public private(set) var clock: Clock?
     /// What is kept of a second. The rest would be rounded, up to the next
     /// day.
     private enum Precision: Equatable {
@@ -76,11 +77,18 @@ public struct TemporalColumn: Equatable, Sendable {
         return (hasDay ? "2025-01-31 " : "") + time + zone
     }
 
+    /// The same column where the values that are shown are moments in UTC.
+    var shownInUTC: TemporalColumn {
+        var column = self
+        if clock == .connection { column.clock = .moment }
+        return column
+    }
+
     /// A text of the grid as it is edited: without the `Z` of a moment, since
     /// a time without a zone is one in UTC there. A moment that is copied to a
     /// column without a zone keeps the time that was shown.
     func edited(_ text: String) -> String {
-        clock != .offset && text.hasSuffix("Z") ? String(text.dropLast()) : text
+        clock != .offset && clock != .connection && text.hasSuffix("Z") ? String(text.dropLast()) : text
     }
 
     /// Day, time, AM or PM, zone and era. The time follows a space or a `T`.
@@ -103,14 +111,17 @@ public struct TemporalColumn: Equatable, Sendable {
         guard hasDay == (groups[1] != nil), hasDay || groups[5] != nil else { throw unread }
 
         let time = try clockText(groups, number, unread)
-        let zone = try zoneText(groups, number, unread)
+        var zone = try zoneText(groups, number, unread)
         var day = ""
         let isBC = groups[15] != nil
         if hasDay {
             let year = number(1)
             // MySQL stores this day unless its mode forbids it, and then says
             // so. Another day of the month or the year 0 would become it.
-            let isZero = driver == .mysql && year == 0 && number(2) == 0 && number(3) == 0 && time == "00:00:00"
+            let hasNoDate = year == 0 && number(2) == 0 && number(3) == 0
+            let isZero = driver == .mysql && hasNoDate && time == "00:00:00" && groups[10] == nil
+            // It is no moment.
+            if isZero { zone = "" }
             let exists = BerryValue.daysSince1970(year: isBC ? 1 - year : year, month: number(2), day: number(3)) != nil
             guard isZero || (year > 0 && exists), driver == .postgres || (year <= 9999 && !isBC) else { throw unread }
             day = String(format: "%04d-%02d-%02d", year, number(2), number(3))
@@ -119,7 +130,9 @@ public struct TemporalColumn: Equatable, Sendable {
             // known. A value outside of it can become a zero date
             // (https://dev.mysql.com/doc/refman/8.4/en/datetime.html).
             let first = "1970-01-02", last = "2038-01-18"
-            if clock == .connection, !isZero, day < first || day > last { throw .outOfRange(first, last) }
+            let isTimestamp = driver == .mysql && (clock == .connection || clock == .moment)
+            let isLater = day > last || (day == last && zone.hasPrefix("-"))
+            if isTimestamp, !isZero, day < first || isLater { throw .outOfRange(first, last) }
         } else if isBC {
             throw unread
         }
@@ -171,17 +184,19 @@ public struct TemporalColumn: Equatable, Sendable {
     private func zoneText(
         _ groups: [String?], _ number: (Int) -> Int, _ unread: CellInput.Refusal
     ) throws(CellInput.Refusal) -> String {
-        guard clock == .moment || clock == .offset else {
+        if clock == .local || clock == nil {
             // PostgreSQL drops a zone here without a word, and MySQL turns
             // the time into one of the connection's time zone.
             guard groups[10] == nil else { throw unread }
             return ""
         }
+        if clock == .connection, groups[10] == nil { return "" }
         let zone = groups[10] ?? "Z"
         if ["Z", "UTC", "GMT"].contains(zone.uppercased()) { return "+00:00" }
         guard let sign = groups[11] else {
-            // The offset of a region depends on the day.
-            guard clock == .moment else { throw unread }
+            // The offset of a region depends on the day, and only PostgreSQL
+            // reads its name.
+            guard clock == .moment, driver == .postgres else { throw unread }
             return " " + zone
         }
         let hour = number(12), minute = number(13), second = number(14)

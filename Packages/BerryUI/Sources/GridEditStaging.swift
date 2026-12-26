@@ -226,7 +226,22 @@ final class GridEditStaging {
         return key
     }
 
-    func input(of column: ColumnMeta) -> ColumnInput? { inputs[column.name.lowercased()] }
+    /// How a column is entered, or its cell in `row`. A time without a zone is
+    /// read as the ones on screen are: in UTC where they are moments, and in
+    /// the time zone of the connection where the driver does not know it. One
+    /// column can show both, for an hour that came twice.
+    func input(of column: ColumnMeta, row: Int? = nil) -> ColumnInput? {
+        guard let input = inputs[column.name.lowercased()] else { return nil }
+        guard input.isShownByTheSession, let buffer,
+              let index = buffer.columns.firstIndex(where: { $0.name == column.name }) else { return input }
+        if let row, row < buffer.rowCount, case .timestamp(_, let isMoment) = buffer.rows[row][index] {
+            return isMoment ? input.shownInUTC : input
+        }
+        let showsMoments = buffer.rows.contains { cells in
+            if case .timestamp(_, hasTimezone: true) = cells[index] { true } else { false }
+        }
+        return showsMoments ? input.shownInUTC : input
+    }
 
     /// By the name each column has in the grid.
     func inputs(of columns: [ColumnMeta]) -> [String: ColumnInput] {
@@ -287,7 +302,14 @@ final class GridEditStaging {
     /// the paste as well.
     func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
         guard !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
-        let types = buffer.columns.map { (text: ColumnText(catalogType: typeName(of: $0)), input: input(of: $0)) }
+        // In a copy of this app a moment has its `Z`, so that a time without
+        // one is not in UTC, whatever the other rows show.
+        let types = buffer.columns.map { column in
+            (
+                text: ColumnText(catalogType: typeName(of: column)),
+                input: removingFormulaProtection ? inputs[column.name.lowercased()] : input(of: column)
+            )
+        }
         var records: [CSVParser.Record] = []
         if let line = CSVParser.parse(text, delimiter: CSVParser.clipboardDelimiter(of: text), { records.append($0) }) {
             editError = L("Nothing was pasted: a quote opens on line \(line) of the text and is never closed.")
@@ -362,7 +384,7 @@ final class GridEditStaging {
         let shown = displayValue(row: row, column: column) ?? stored
         if let shownText = shown?.displayString, text == shownText { return }
         let catalogType = typeName(of: buffer.columns[column])
-        let entry = input(of: buffer.columns[column])
+        let entry = input(of: buffer.columns[column], row: row)
         let storedText = stored?.displayString
         var isStored = text == storedText
         var text = text

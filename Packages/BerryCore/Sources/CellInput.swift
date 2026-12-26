@@ -82,6 +82,11 @@ public enum CellInput: Equatable, Sendable {
         }
     }
 
+    /// The input of a column whose values are shown as moments in UTC.
+    fileprivate var shownInUTC: CellInput {
+        if case .temporal(let column) = self { .temporal(column.shownInUTC) } else { self }
+    }
+
     /// `text` as it is edited.
     public func edited(_ text: String) -> String {
         if case .temporal(let column) = self { column.edited(text) } else { text }
@@ -320,7 +325,7 @@ public struct NumberLimit: Equatable, Sendable {
 public struct ColumnInput: Equatable, Sendable {
     /// The type whose values the column holds (`ColumnValueType`).
     public let type: String
-    public let input: CellInput
+    public private(set) var input: CellInput
     public let isNullable: Bool
     private let takesEmptyText: Bool
     /// Whether the column stores a JSON document in a form of its own and
@@ -341,6 +346,20 @@ public struct ColumnInput: Equatable, Sendable {
         // (https://www.postgresql.org/docs/current/datatype-json.html).
         let name = ReadValueExactness.typeName(catalogType)
         isJSONStoredAnew = isChecked && (name == "jsonb" || (name == "json" && driver != .postgres))
+    }
+
+    /// Whether the values say if they are shown in UTC: those of MySQL's
+    /// `TIMESTAMP` are when the driver knows the time zone of the session.
+    public var isShownByTheSession: Bool {
+        if case .temporal(let column) = input { column.clock == .connection } else { false }
+    }
+
+    /// The same column where its values are shown in UTC. A time that is
+    /// entered without a zone is one in UTC as well then.
+    public var shownInUTC: ColumnInput {
+        var shown = self
+        shown.input = input.shownInUTC
+        return shown
     }
 
     /// `text` as it is sent, nil for NULL. An emptied date or number is NULL:

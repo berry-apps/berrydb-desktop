@@ -12,11 +12,11 @@ import Testing
 ///
 /// The server converts a `TIMESTAMP` to the session's time zone when it
 /// sends it and from that zone when it reads a literal
-/// (https://dev.mysql.com/doc/refman/8.4/en/datetime.html), and the driver
-/// takes the wall-clock time it receives as UTC, so the literal is written
-/// without an offset and the same text lands on the same instant. Six
-/// fraction digits keep the microseconds, so a key compared with the
-/// literal matches its row. The values are compared on the server.
+/// (https://dev.mysql.com/doc/refman/8.4/en/datetime.html). The driver knows
+/// that zone and reads the moment, and the literal is written so that a
+/// session of any zone stores the same one. Six fraction digits keep the
+/// microseconds, so a key compared with the literal matches its row. The
+/// values are compared on the server.
 @Suite("MySQL timestamps in a non-UTC session", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
 struct MySQLTemporalLiteralTests {
     @Test(arguments: TestServer.mysqlFamily)
@@ -45,6 +45,8 @@ struct MySQLTemporalLiteralTests {
             )
             let read = try await MySQLBackslash.rows("SELECT at, wall, day FROM `\(name)` WHERE id = 1", on: session)
             let row = try #require(read.first)
+            #expect(row.map(\.displayString) == ["2024-03-10T16:30:00.123456Z", "2024-03-10T23:30:00.123456", "2024-03-10"],
+                    "\(server.label): \(row)")
 
             var insert = ChangeSet(table: table, pkColumns: ["id"])
             insert.stageInsert(values: ["id": .int(2), "at": row[0], "wall": row[1], "day": row[2]])
@@ -79,6 +81,67 @@ struct MySQLTemporalLiteralTests {
                 #expect(update.uncomparedColumns(dialect: session.dialect).isEmpty)
                 try await update.apply(on: session)
             }
+        } catch {
+            failure = error
+        }
+        _ = try? await MySQLBackslash.rows("DROP TABLE IF EXISTS `\(name)`", on: session)
+        await manager.close(session.id)
+        if let failure { throw failure }
+    }
+
+    /// A row copied as INSERT in one session and run in another one, a filter
+    /// with the text that is shown, a key that was typed, and an imported
+    /// file, each in a session of another zone.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aMomentIsTheSameInEverySession(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let manager = ConnectionManager()
+        let session = try await manager.open(ConnectionConfig(
+            driver: .mysql, name: server.label, host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        ))
+        let name = "berry_tz_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let table = TableRef(name: name)
+        let shown = "2024-03-10T16:30:00.120Z"
+        var failure: (any Error)?
+        do {
+            _ = try await MySQLBackslash.rows("SET autocommit = 1, time_zone = '+07:00'", on: session)
+            _ = try await MySQLBackslash.rows("CREATE TABLE `\(name)` (at TIMESTAMP(2) NOT NULL PRIMARY KEY, note VARCHAR(20) NULL)", on: session)
+            _ = try await MySQLBackslash.rows("INSERT INTO `\(name)` VALUES ('2024-03-10 23:30:00.12', 'first')", on: session)
+            let select = "SELECT at, note FROM `\(name)`"
+            let row = try #require(try await MySQLBackslash.rows(select, on: session).first)
+            #expect(row.first?.displayString == shown, "\(server.label): \(row)")
+            let columns = ["at", "note"].map { ColumnMeta(name: $0, declaredType: "") }
+            let insert = ClipboardFormatter.sqlInserts(table: table, columns: columns, rows: [row], dialect: session.dialect)
+
+            let input = ColumnInput(catalogType: "timestamp(2)", driver: .mysql, isNullable: false).shownInUTC
+            for zone in ["-05:30", "+00:00", "+07:00"] {
+                _ = try await MySQLBackslash.rows("SET time_zone = '\(zone)'", on: session)
+                _ = try await MySQLBackslash.rows("DELETE FROM `\(name)`", on: session)
+                _ = try await MySQLBackslash.rows(insert.trimmingCharacters(in: CharacterSet(charactersIn: "; \n")), on: session)
+                let stored = try await MySQLBackslash.rows("SELECT CAST(UNIX_TIMESTAMP(at) AS CHAR) FROM `\(name)`", on: session)
+                #expect(stored == [[.text("1710088200.12")]], "\(server.label) \(zone): \(insert)")
+                #expect(try await MySQLBackslash.rows(select, on: session) == [row], "\(server.label) \(zone)")
+
+                for value in [shown, "2024-03-10 16:30:00.12", "2024-03-10 21:30:00.12+05:00"] {
+                    let condition = FilterBuilder.Condition(column: "at", value: value)
+                    let filter = FilterBuilder.whereClause([condition], dialect: session.dialect, inputs: ["at": input])
+                    let found = try await MySQLBackslash.rows("\(select) WHERE \(filter)", on: session)
+                    #expect(found == [row], "\(server.label) \(zone): \(filter)")
+                }
+
+                var changes = ChangeSet(table: table, pkColumns: ["at"], catalogTypes: ["at": "timestamp(2)", "note": "varchar(20)"])
+                changes.stageUpdate(pk: ["at": .text("2024-03-10T16:30:00.12+00:00")], column: "note", value: .text(zone))
+                changes.stageInsert(values: ["at": .text("2024-03-10T17:30:00+00:00")])
+                try await changes.apply(on: session)
+                let after = try await MySQLBackslash.rows("\(select) ORDER BY at", on: session)
+                #expect(after.map { $0.map(\.displayString) } == [[shown, zone], ["2024-03-10T17:30:00.000Z", nil]], "\(server.label) \(zone)")
+            }
+
+            // A comment in front can hold a part of the statement that sets
+            // the zone, so the values are left as the server sent them.
+            let unknown = try await MySQLBackslash.rows("/* time_zone */ \(select) WHERE note IS NULL", on: session)
+            #expect(unknown.first?.first?.displayString == "2024-03-11T00:30:00.000", "\(server.label): \(unknown)")
         } catch {
             failure = error
         }

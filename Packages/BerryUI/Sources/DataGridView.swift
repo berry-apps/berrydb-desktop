@@ -324,7 +324,7 @@ public struct DataGridView: NSViewRepresentable {
 
         private func openInput(row: Int, column: Int, typed: String? = nil, problem: String? = nil) {
             guard let tableView, let parent, let buffer, let staging = parent.staging, tableView.window != nil,
-                  let input = inputs[column] else { return }
+                  let input = staging.input(of: buffer.columns[column], row: row) else { return }
             let isAppended = row >= buffer.rowCount
             let value = parent.overlay?(row, column) ?? (isAppended ? .null : buffer.rows[row][column])
             let stamp = staging.stamp(ofRow: row)

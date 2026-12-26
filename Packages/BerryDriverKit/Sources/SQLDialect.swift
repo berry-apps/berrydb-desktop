@@ -75,10 +75,10 @@ public protocol SQLDialect: Sendable {
     func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String?
     /// A calendar date, without a time or an offset.
     func dateLiteral(_ components: DateComponents) -> String
-    /// An instant as a literal. `hasTimezone` is the flag the driver decoded
-    /// the value with: true for a column that stores an instant, such as
-    /// PostgreSQL's `timestamptz`, false for a wall-clock time decoded as
-    /// UTC.
+    /// A time as a literal. `hasTimezone` is the flag the driver decoded the
+    /// value with: true for a moment, such as one of PostgreSQL's
+    /// `timestamptz`, false for a wall-clock time decoded as UTC. A moment is
+    /// written so that it stays the same in a session of any time zone.
     func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String
     /// A query whose first value tells `adjustedForQuotingSettings(_:)` how
     /// the session reads a quoted string now, or nil when
@@ -464,12 +464,27 @@ public protocol BitLiteralWriting: SQLDialect {
     func bitLiteral(_ value: BerryValue) -> String
 }
 
+/// A dialect whose server does not read the zone of a time that is written to
+/// a `timestamp` column, which stores moments.
+public protocol MomentLiteralWriting: SQLDialect {
+    /// `text`, a time with `Z` or an offset, as the same moment; nil for any
+    /// other text.
+    func momentLiteral(_ text: String) -> String?
+}
+
 extension SQLDialect {
     /// Writes a value as the literal to store it with in a column whose type
     /// the catalog names `catalogType`, nil when it is not known. A function
     /// for the whole column, since an import writes many values to each.
     public func literalWriter(to catalogType: String?) -> (BerryValue) -> String {
         if ColumnText.isBit(catalogType), let dialect = self as? any BitLiteralWriting { return dialect.bitLiteral }
+        if let catalogType, ReadValueExactness.typeName(catalogType) == "timestamp",
+           let dialect = self as? any MomentLiteralWriting {
+            return { value in
+                guard case .text(let text) = value, let moment = dialect.momentLiteral(text) else { return dialect.literal(value) }
+                return moment
+            }
+        }
         return { self.literal($0) }
     }
 }

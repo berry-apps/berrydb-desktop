@@ -77,8 +77,8 @@ struct GridCopyTests {
         staging.pasteRows(paste.text, removingFormulaProtection: paste.formulaProtected)
         #expect(staging.editError == nil)
         #expect(staging.newRows.map(\.cells) == [[
-            .value(.int(1)), .value(.text("2024-01-02T03:04:05.125")), .value(.text("2024-01-02T03:04:05.125")), .value(.text("ok")),
-            .value(.text("a\t=b")),
+            .value(.int(1)), .value(.text("2024-01-02T03:04:05.125+00:00")), .value(.text("2024-01-02T03:04:05.125")),
+            .value(.text("ok")), .value(.text("a\t=b")),
         ]])
 
         // The same text from another program has a line that is no row.
@@ -146,6 +146,47 @@ struct GridCopyTests {
         #expect(target.value == .text("1970-01-01T00:00:00.000"))
         staging.stageEdit(row: 0, column: 0, text: "1970-01-01T00:00:00.000")
         #expect(staging.pendingCount == 0 && staging.editError == nil)
+    }
+
+    /// A `TIMESTAMP` of MySQL is shown in UTC, or as the server sent it where
+    /// its zone is not known. What is typed, pasted and copied follows the
+    /// cell, or the column for a new row.
+    @Test func aTimestampIsEnteredInTheZoneItIsShownIn() async throws {
+        let time = Date(timeIntervalSince1970: 1_704_164_645)
+        let input = ColumnInput(catalogType: "timestamp", driver: .mysql, isNullable: true)
+        func grid(_ values: [BerryValue]) async -> (GridEditStaging, ResultBuffer) {
+            let buffer = ResultBuffer(), staging = GridEditStaging()
+            buffer.consume(AsyncThrowingStream { continuation in
+                continuation.yield(.columns([ColumnMeta(name: "id", declaredType: ""), ColumnMeta(name: "at", declaredType: "")]))
+                continuation.yield(.rows(values.enumerated().map { [.int(Int64($0.offset)), $0.element] }))
+                continuation.finish()
+            })
+            await buffer.waitUntilFinished()
+            staging.open(ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"]), pkColumns: ["id"], inputs: ["at": input], buffer: buffer)
+            return (staging, buffer)
+        }
+
+        let (mixed, rows) = await grid([.timestamp(time, hasTimezone: false), .timestamp(time, hasTimezone: true), .null])
+        for (row, sent) in ["2024-05-06T07:08:00", "2024-05-06T07:08:00+00:00", "2024-05-06T07:08:00+00:00"].enumerated() {
+            mixed.stageEdit(row: row, column: 1, text: "2024-05-06 07:08")
+            #expect(mixed.editError == nil)
+            #expect(mixed.displayValue(row: row, column: 1) == .text(sent), "\(row)")
+        }
+        // The text that is opened for editing is no edit.
+        let opened = try #require(CellTarget.from(buffer: rows, row: 1, column: 1, in: mixed))
+        #expect(opened.value == .text("2024-01-02T03:04:05.000"))
+        mixed.pasteRows("9\t2024-05-06 07:08")
+        #expect(mixed.newRows.last?.cells.last == .value(.text("2024-05-06T07:08:00+00:00")))
+        // In a copy each row says which one it is.
+        let text = try #require(GridCopy.text(format: .csv, buffer: rows, rowIndexes: [0, 1], tableRef: nil, dialect: nil))
+        mixed.pasteRows(text, removingFormulaProtection: true)
+        #expect(mixed.newRows.suffix(2).map { $0.cells[1] } == [
+            .value(.text("2024-01-02T03:04:05")), .value(.text("2024-01-02T03:04:05+00:00")),
+        ])
+
+        let (unknown, sent) = await grid([.timestamp(time, hasTimezone: false), .null])
+        withExtendedLifetime(sent) { unknown.stageEdit(row: 1, column: 1, text: "2024-05-06 07:08") }
+        #expect(unknown.displayValue(row: 1, column: 1) == .text("2024-05-06T07:08:00"))
     }
 
     /// Rows with a binary value longer than the grid shows are staged with

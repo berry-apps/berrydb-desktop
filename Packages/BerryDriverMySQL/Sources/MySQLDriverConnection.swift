@@ -234,6 +234,15 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private var current: CurrentDatabase { didSet { announce() } }
     /// The user has a transaction open. Kept only for read-only mode.
     private var holdsTransaction = false
+
+    private enum SessionZone {
+        /// Nil when the session does not name one for certain.
+        case known(MySQLSessionZone?)
+        /// A statement that may have changed it ran since it was read.
+        case unread
+    }
+
+    private var sessionZone = SessionZone.unread
     private nonisolated let announced = OSAllocatedUnfairLock(initialState: CurrentDatabase.unknown)
     /// Whether names that differ in case are one database, once read.
     private var ignoresDatabaseCase: Bool?
@@ -616,13 +625,53 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 
     private func refreshConnectionID() async {
         do {
-            let rows = try await connection.simpleQuery("SELECT CONNECTION_ID() AS id").get()
-            if let value = rows.first?.column("id")?.int {
+            // The zone comes with the ID, which costs no round trip. A server
+            // in between may not know the variables.
+            var row = await sessionRow()
+            if row == nil { row = try await connection.simpleQuery("SELECT CONNECTION_ID() AS id").get().first }
+            if let value = row?.column("id")?.int {
                 cancelBox.connectionID = UInt64(value)
             }
         } catch {
             cancelBox.connectionID = nil
         }
+    }
+
+    /// The ID and the time zone of the session, which `sessionZone` keeps.
+    private func sessionRow() async -> MySQLRow? {
+        let sql = "SELECT CONNECTION_ID() AS id, @@SESSION.time_zone AS session_zone, @@system_time_zone AS system_zone"
+        guard let row = try? await connection.simpleQuery(sql).get().first else { return nil }
+        let session = row.column("session_zone")?.string, system = row.column("system_zone")?.string
+        sessionZone = .known(MySQLSessionZone(session: session, system: system))
+        return row
+    }
+
+    /// The time zone that `statement` reads its rows in, nil when that is not
+    /// certain: a procedure, a prepared statement and MariaDB's
+    /// `SET STATEMENT … FOR` can set another one first, and so can the hint
+    /// `SET_VAR`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html#optimizer-hints-set-var).
+    private func zoneOfRows(in statement: String) async -> MySQLSessionZone? {
+        guard Self.keepsZone(statement) else { return nil }
+        if case .unread = sessionZone { _ = await sessionRow() }
+        guard case .known(let zone) = sessionZone else { return nil }
+        return zone
+    }
+
+    /// What cannot change the database cannot change the time zone either,
+    /// except a `SET` that begins with something else:
+    /// `SET autocommit = 1, time_zone = '+07:00'`.
+    static func mayChangeZone(_ statement: String) -> Bool {
+        mayChangeDatabase(statement) || leadingWord(of: statement) == "SET"
+    }
+
+    static func keepsZone(_ statement: String) -> Bool {
+        let lead = leadingWord(of: statement)
+        guard reads.contains(lead) else { return false }
+        // A hint stands behind the first word of the statement. A comment in
+        // front can be one the server runs.
+        let start = statement.prefix(4096).uppercased()
+        return !start.contains("SET_VAR") && (!lead.isEmpty || !start.contains("TIME_ZONE"))
     }
 
  // MARK: - Execute
@@ -667,7 +716,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// the stream's reader takes them, off the event loop.
     private enum Written: Sendable {
         case columns([MySQLProtocol.ColumnDefinition41])
-        case rows([MySQLRow])
+        /// With the time zone they are in, which may be another one by the
+        /// time they are read.
+        case rows([MySQLRow], MySQLSessionZone?)
         case complete(QueryStats)
     }
 
@@ -675,7 +726,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         switch written {
         case .columns(let definitions):
             .columns(definitions.map { ColumnMeta(name: $0.name, declaredType: String(describing: $0.columnType)) })
-        case .rows(let rows): .rows(rows.map(berryValues(from:)))
+        case .rows(let rows, let zone): .rows(rows.map { berryValues(from: $0, zone: zone) })
         case .complete(let stats): .complete(stats)
         }
     }
@@ -691,8 +742,12 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         /// what it had written when the cancel reached it.
         private var isUnread = false
         private let writer: PacedWriter<Written>
+        private let zone: MySQLSessionZone?
 
-        init(writer: PacedWriter<Written>) { self.writer = writer }
+        init(writer: PacedWriter<Written>, zone: MySQLSessionZone?) {
+            self.writer = writer
+            self.zone = zone
+        }
 
         /// True when the row completed a batch.
         func add(_ row: MySQLRow) -> Bool {
@@ -711,7 +766,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 
         func flush() {
             guard !batch.isEmpty else { return }
-            isUnread = !writer.yield(.rows(batch))
+            isUnread = !writer.yield(.rows(batch, zone))
             batch = []
             batchBytes = 0
         }
@@ -756,10 +811,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                 }
             }
             if !parameters.isEmpty { try await requirePlaceholders(in: statement, for: parameters.count) }
+            let zone = await zoneOfRows(in: statement)
             if Self.mayChangeDatabase(statement) { current = .unknown }
+            if Self.mayChangeZone(statement) { sessionZone = .unread }
             isAlone = try await enterReadOnlyMode(for: statement)
             var stats = try await stream(
-                bounded(statement), binds: Self.binds(for: parameters), owner: statementTurn, clock: clock, started: started, into: writer
+                bounded(statement), binds: Self.binds(for: parameters), zone: zone, owner: statementTurn, clock: clock,
+                started: started, into: writer
             )
             if lead == "EXPLAIN", statement.uppercased().contains("ANALYZE") { try await requireWholeRun(of: statementTurn) }
             await cancelBox.ended(by: statementTurn)
@@ -869,6 +927,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private func stream(
         _ statement: String,
         binds: [MySQLData] = [],
+        zone: MySQLSessionZone?,
         owner: StatementTurn,
         clock: ContinuousClock,
         started: ContinuousClock.Instant,
@@ -885,7 +944,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         try requireNotCancelled(owner)
         // The onRow callback runs sequentially on the connection's event loop →
         // the box needs no lock.
-        let state = StreamState(writer: writer)
+        let state = StreamState(writer: writer, zone: zone)
         if !binds.isEmpty, Self.isPlanRequest(sql) {
             return try await streamPlan(sql, binds: binds, owner: owner, state: state, clock: clock, started: started)
         }
@@ -1033,7 +1092,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// MySQL 8.4.11 and MariaDB 11.8.9). The `MySQLData` is built as that
     /// method builds it, including the UNSIGNED flag, which decides how a
     /// binary-protocol integer is read.
-    static func berryValues(from row: MySQLRow) -> [BerryValue] {
+    static func berryValues(from row: MySQLRow, zone: MySQLSessionZone? = nil) -> [BerryValue] {
         zip(row.columnDefinitions, row.values).map { definition, buffer in
             berryValue(
                 from: MySQLData(
@@ -1042,12 +1101,16 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                     buffer: buffer,
                     isUnsigned: definition.flags.contains(.COLUMN_UNSIGNED)
                 ),
-                definition: definition
+                definition: definition, zone: zone
             )
         }
     }
 
-    static func berryValue(from data: MySQLData, definition: MySQLProtocol.ColumnDefinition41) -> BerryValue {
+    /// `zone` is that of the session. Without it a `TIMESTAMP` is the time
+    /// the server sent, and no moment.
+    static func berryValue(
+        from data: MySQLData, definition: MySQLProtocol.ColumnDefinition41, zone: MySQLSessionZone? = nil
+    ) -> BerryValue {
         if data.buffer == nil { return .null }
         switch data.type {
         case .tiny, .short, .long, .int24, .longlong, .year:
@@ -1083,7 +1146,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         case .datetime, .timestamp, .timestamp2, .datetime2:
             if let text = textWithZeroDate(from: data) { return .text(text) }
             if let date = data.date {
-                return .timestamp(date, hasTimezone: data.type == .timestamp || data.type == .timestamp2)
+                let isMoment = data.type == .timestamp || data.type == .timestamp2
+                if isMoment, let moment = zone?.moment(of: date) { return .timestamp(moment, hasTimezone: true) }
+                return .timestamp(date, hasTimezone: false)
             }
         case .json:
             if let value = data.string { return .json(value) }
@@ -1401,7 +1466,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private static func runsAStatement(_ connectionID: UInt64, on companion: MySQLConnection) async -> Bool {
         do {
             let rows = try await ask(runningStatementQuery(connectionID: connectionID), on: companion)
-            return runsAStatement(listed: rows.first.map(berryValues(from:)))
+            return runsAStatement(listed: rows.first.map { berryValues(from: $0) })
         } catch {
             return true
         }
@@ -1615,7 +1680,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         do {
             try await MySQLLongPackets.requireAccepted(sql, on: connection)
             let rows = try await connection.simpleQuery(sql).get()
-            return rows.map(Self.berryValues(from:))
+            return rows.map { Self.berryValues(from: $0) }
         } catch {
             // Interrupted, it may have met the KILL sent for the statement
             // before it (`sendCancel(to:)`).
@@ -1975,8 +2040,10 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
         cancelBox.started(by: statementTurn)
         do {
             let sql = Self.statement(statement, form: form, timeout: timeout, groupConcatMaxLength: nil)
+            let zone = await zoneOfRows(in: statement)
+            if Self.mayChangeZone(statement) { sessionZone = .unread }
             let stats = try await stream(
-                sql, binds: Self.binds(for: parameters), owner: statementTurn, clock: clock, started: started,
+                sql, binds: Self.binds(for: parameters), zone: zone, owner: statementTurn, clock: clock, started: started,
                 into: writer
             )
             // Before COMMIT, which a KILL on its way could end.
