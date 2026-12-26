@@ -14,13 +14,20 @@ struct KeyServerView: View {
             header
             Divider()
             if let problem = model.problem {
-                KeyValueNotice(text: model.readAt.map { L("\(problem) These are the figures of \($0.formatted(date: .omitted, time: .standard)).") } ?? problem)
+                KeyValueNotice(text: Self.notice(problem, readAt: model.readAt))
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(WindowSightObserver { model.isAway = $0 })
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
+    }
+
+    /// Why there are no newer figures, and from when the ones on screen are.
+    static func notice(_ problem: String, readAt: Date?) -> String {
+        guard let readAt else { return problem }
+        let reason = KeyValueWriteGate.sentence(problem)
+        return L("\(reason) These are the figures of \(readAt.formatted(date: .omitted, time: .standard)).")
     }
 
     private var header: some View {
