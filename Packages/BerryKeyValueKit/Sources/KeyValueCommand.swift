@@ -35,6 +35,8 @@ public struct KeyValueCommand: Sendable, Equatable {
             return .read
         case "REPLICAOF" where words.suffix(2) == ["NO", "ONE"], "SLAVEOF" where words.suffix(2) == ["NO", "ONE"]:
             return .serverSideEffect
+        case "SHUTDOWN" where words.contains("ABORT"), "FAILOVER" where words.contains("ABORT"):
+            return .serverSideEffect
         case "ACL LOG" where words.contains("RESET"):
             return .schemaDrop(.records)
         default: break
@@ -51,6 +53,7 @@ public struct KeyValueCommand: Sendable, Equatable {
         case .clearRecords: return .schemaDrop(.records)
         case .server: return .serverSideEffect
         case .endSession: return .sessionControl
+        case .stopServer: return .serverWide(.stop)
         case .privilege: return .privilege
         case .dropAccounts: return .accountDrop
         case .procedure: return .procedural

@@ -142,7 +142,7 @@ public enum ProtectionGate {
 
         /// Reaches beyond the user's own data or empties a whole database, so
         /// no question about a whole file stands in for it.
-        var isAskedByItself: Bool { [.dropAccount, .terminateSession, .emptyDatabase, .emptyServer].contains(reason) }
+        var isAskedByItself: Bool { [.dropAccount, .terminateSession, .stopServer, .emptyDatabase, .emptyServer].contains(reason) }
 
         func level(target: WriteTarget) -> DangerLevel {
             guard isTyped else { return .confirm(reason) }
@@ -173,6 +173,7 @@ public enum ProtectionGate {
         case .never:
             switch operation.effect {
             case .sessionControl: return confirm(.terminateSession)
+            case .serverWide(.stop): return confirm(.stopServer)
             case .accountDrop: return typed(.dropAccount)
             default: return nil
             }
@@ -190,6 +191,8 @@ public enum ProtectionGate {
                 return strict(.dropColumn, elsewhere: .dropColumn)
             case .sessionControl:
                 return strict(.terminateSession, elsewhere: .terminateSession)
+            case .serverWide(.stop):
+                return strict(.stopServer, elsewhere: .stopServer)
             case .accountDrop:
                 return typed(.dropAccount)
             case .serverWide(.swapDatabases):
@@ -220,6 +223,8 @@ public enum ProtectionGate {
                 ask = confirm(.dropColumn)
             case .sessionControl:
                 ask = confirm(.terminateSession)
+            case .serverWide(.stop):
+                ask = confirm(.stopServer)
             case .serverWide(.swapDatabases):
                 ask = confirm(.swapDatabases)
             case .accountDrop:
@@ -258,7 +263,7 @@ public enum ProtectionGate {
         switch reason {
         case .emptyServer: 8
         case .emptyDatabase: 7
-        case .updateWithoutWhere, .deleteWithoutWhere, .swapDatabases: 6
+        case .updateWithoutWhere, .deleteWithoutWhere, .swapDatabases, .stopServer: 6
         case .terminateSession: 5
         case .unrecognizedOnProduction, .unrecognized: 4
         case .writeOnProduction, .write: 3

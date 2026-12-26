@@ -26,6 +26,8 @@ public enum WriteEffect: Hashable, Sendable {
 
     /// What reaches everyone who uses the server.
     public enum ServerWideKind: Hashable, Sendable {
+        /// The server ends, or another one takes over from it.
+        case stop
         /// Two databases change places. A second time undoes it.
         case swapDatabases
     }

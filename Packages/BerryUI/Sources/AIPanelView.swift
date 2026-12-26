@@ -1600,6 +1600,7 @@ struct AIPanelView: View {
         case .deleteBatch(let count): L("Contains \(count) data-deleting statements")
         case .dropColumn: L("Drops a column or constraint")
         case .terminateSession: L("Ends another session")
+        case .stopServer: L("Stops the server, or lets another one take over")
         case .dropAccount: L("Drops a database account")
         case .emptyDatabase: L("Removes every key of a database")
         case .emptyServer: L("Removes every key of all databases")

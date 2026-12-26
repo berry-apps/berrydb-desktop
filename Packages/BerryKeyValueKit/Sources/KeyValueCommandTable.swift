@@ -24,6 +24,8 @@ public struct KeyValueCommandInfo: Sendable {
         case clearRecords = "C"
         case server = "S"
         case endSession = "E"
+        /// Ends the server, or lets a replica take over.
+        case stopServer = "H"
         case privilege = "P"
         case dropAccounts = "X"
         case procedure = "J"
@@ -381,8 +383,8 @@ public struct KeyValueCommandInfo: Sendable {
     S BGREWRITEAOF
     W REPLICAOF | host port | NO ONE
     W SLAVEOF | host port | NO ONE
-    E FAILOVER | [TO host port [FORCE]] [ABORT] [TIMEOUT milliseconds]
-    E SHUTDOWN | [NOSAVE | SAVE] [NOW] [FORCE] [ABORT]
+    H FAILOVER | [TO host port [FORCE]] [ABORT] [TIMEOUT milliseconds]
+    H SHUTDOWN | [NOSAVE | SAVE] [NOW] [FORCE] [ABORT]
     N SUBSCRIBE | channel [channel …]
     N PSUBSCRIBE | pattern [pattern …]
     N SSUBSCRIBE | channel [channel …]

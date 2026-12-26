@@ -29,6 +29,8 @@ public enum DangerReason: Equatable, Sendable {
     case dropColumn
     /// Ends or cancels another session on the server.
     case terminateSession
+    /// Stops the server, or lets another one take over from it.
+    case stopServer
     /// Drops a user, role or login.
     case dropAccount
     /// Removes every key of a key-value database.

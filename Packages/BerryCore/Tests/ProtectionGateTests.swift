@@ -275,6 +275,16 @@ struct ProtectionGateTests {
         #expect(!file.covers(flushAll, sessionID: target.sessionID, policy: policy))
     }
 
+    /// The level that asks least still asks before nobody can work any more.
+    @Test func stoppingTheServerAsksAtEveryLevel() {
+        let target = WriteTarget(sessionID: UUID(), connectionName: "cache", databaseName: nil, driver: nil)
+        let stop = ClassifiedOperation(effect: .serverWide(.stop), display: "SHUTDOWN")
+        for protection in Self.everyProtection {
+            let policy = ProtectionPolicy(protection, softDeletionConfirms: false)
+            #expect(ProtectionGate.level(for: [[stop]], policy: policy, target: target) != .safe)
+        }
+    }
+
     /// Read-only mode refuses them without a question.
     @Test func readOnlyModeDoesNotAskAboutThem() async {
         let policy = ProtectionPolicy(ConnectionProtection(confirmation: .never, isReadOnly: true), softDeletionConfirms: true)

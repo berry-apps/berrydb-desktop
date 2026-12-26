@@ -3069,14 +3069,17 @@
 
 /* Confirmations of the console */
 "This removes every key of the database." = "This removes every key of the database.";
+"This stops the server for everyone, or lets another one take over from it." = "This stops the server for everyone, or lets another one take over from it.";
 "This swaps two whole databases for every client of the server." = "This swaps two whole databases for every client of the server.";
 "This removes or replaces every key of ALL databases of the server, whichever one is chosen." = "This removes or replaces every key of ALL databases of the server, whichever one is chosen.";
 "This clears a record that the server keeps, for everyone who looks at it." = "This clears a record that the server keeps, for everyone who looks at it.";
 "database emptied" = "database emptied";
+"server stop" = "server stop";
 "databases swapped" = "databases swapped";
 "all databases emptied" = "all databases emptied";
 "server record cleared" = "server record cleared";
 "Removes every key of a database" = "Removes every key of a database";
+"Stops the server, or lets another one take over" = "Stops the server, or lets another one take over";
 "Swaps two whole databases" = "Swaps two whole databases";
 "Removes every key of all databases" = "Removes every key of all databases";
 "Clears a record of the server" = "Clears a record of the server";
