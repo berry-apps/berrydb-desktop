@@ -61,7 +61,7 @@ extension DiagramTabState {
     func showHiddenLikely() { changeLikely { $0.hidden = [] } }
 
     private func changeLikely(_ change: (inout DiagramLikelyChoice) -> Void) {
-        guard canChange, let earlier = drawing, var reading else { return }
+        guard canChange, let earlier = drawing, var reading = newest else { return }
         remember()
         change(&reading.choice.likely)
         show(reading, after: earlier) { [self] drawing in

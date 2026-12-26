@@ -33,11 +33,11 @@ struct SavedDiagramTests {
         let diagram = self.diagram("a", of: one)
         try store.addDiagram(diagram)
         try store.renameDiagram(id: diagram.id, to: "b")
-        try store.updateDiagram(id: diagram.id, database: "shop 2", content: Data("new".utf8))
+        #expect(try store.updateDiagram(id: diagram.id, database: "shop 2", content: Data("new".utf8)))
         let read = try #require(try store.savedDiagram(id: diagram.id))
         #expect(read.name == "b" && read.database == "shop 2" && read.content == Data("new".utf8))
         try store.deleteDiagram(id: diagram.id)
-        try store.updateDiagram(id: diagram.id, database: "shop", content: Data())
+        #expect(try !store.updateDiagram(id: diagram.id, database: "shop", content: Data()))
         #expect(try store.savedDiagram(id: diagram.id) == nil)
     }
 

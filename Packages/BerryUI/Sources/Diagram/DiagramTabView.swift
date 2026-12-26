@@ -50,7 +50,13 @@ struct DiagramTabView: View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            if let other = state.keeper?.otherDatabase {
+            if state.document.isDeleted {
+                noticeRow(DiagramText.deleted, isWarning: true) {
+                    if onKeep != nil { Button(L("Save Diagram…")) { startNaming() } }
+                }
+                Divider()
+            }
+            if let other = state.otherDatabase {
                 noticeRow(DiagramText.otherDatabase(state.database, now: other), isWarning: true) {
                     Button(L("Read from “\(other)”")) { state.readFromOtherDatabase() }
                 }
@@ -67,9 +73,9 @@ struct DiagramTabView: View {
                 noticeRow(DiagramText.unknownNames(state.unknownNames), interruption: nil)
                 Divider()
             }
-            if let tables = state.keeper?.newTables, !tables.isEmpty {
-                noticeRow(DiagramText.newTables(tables), isWarning: false) {
-                    Button(tables.count == 1 ? L("Add Table") : L("Add Tables")) { state.addNewTables() }.disabled(!state.canChange || !canReload)
+            if !state.newTables.isEmpty {
+                noticeRow(DiagramText.newTables(state.newTables), isWarning: false) {
+                    Button(state.newTables.count == 1 ? L("Add Table") : L("Add Tables")) { state.addNewTables() }.disabled(!state.canChange || !canReload)
                     Button(L("Not Now")) { state.dismissNewTables() }
                 }
                 Divider()
