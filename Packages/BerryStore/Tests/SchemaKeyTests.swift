@@ -136,6 +136,29 @@ struct SchemaKeyTests {
         #expect(try keys(store) == ["b": ["tenant_id"]])
     }
 
+    /// An earlier version of the app deletes a connection without the tables
+    /// it does not know, and writes relations without their key.
+    @Test func whatAnEarlierVersionLeavesIsFoundWhenTheStoreOpens() throws {
+        let path = NSTemporaryDirectory() + "berry-orphans-\(UUID().uuidString).sqlite"
+        defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
+        let kept = UUID()
+        do {
+            let store = try BerryStore(path: path)
+            for id in [profile, kept] {
+                _ = try store.applySchemaListing(profileID: id, objects: objects, relations: [pair("note_id", "id", of: "", to: "notes")], now: t1)
+                _ = try store.applySchemaViewSources(profileID: id, views: [.init(view: .init(database: "shop", name: "v"), sources: [])])
+                try store.applySchemaRules(
+                    profileID: id, rules: [SchemaRulesRecord(database: "shop", name: "lines", kind: "table", rules: "{}")], scope: nil
+                )
+            }
+            #expect(try store.hasSchemaRelationsWithoutKey(profileID: kept))
+            try store.write { try $0.execute(sql: "DELETE FROM schema_graph_state WHERE profileID = ?", arguments: [profile]) }
+        }
+        let store = try BerryStore(path: path)
+        #expect(try store.schemaRules(profileID: profile).isEmpty && store.schemaViewSources(profileID: profile).isEmpty)
+        #expect(try store.schemaRules(profileID: kept).count == 1 && store.schemaViewSources(profileID: kept).count == 1)
+    }
+
     @Test func aKeyOfTwoColumnsCountsOnce() throws {
         let store = try BerryStore(path: ":memory:")
         let one = pair("note_id", "id", of: "note", key: "n", to: "notes")

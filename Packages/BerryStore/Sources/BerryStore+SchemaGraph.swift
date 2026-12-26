@@ -1287,6 +1287,18 @@ extension BerryStore {
         try db.execute(sql: "DELETE FROM schema_object_embedding WHERE profileID = ?", arguments: [profileID.uuidString])
     }
 
+    /// An earlier version of the app does not know these tables, so a
+    /// connection that it deletes from this store leaves its rows in them,
+    /// with the texts of views and checks. It does delete the state. Writes
+    /// nothing when there are none.
+    static func deleteOrphanedSchemaRows(_ db: Database) throws {
+        for table in ["schema_object_rules", "schema_rules_change", "schema_view_sources"] {
+            let orphaned = "FROM \(table) WHERE profileID NOT IN (SELECT profileID FROM schema_graph_state)"
+            guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 \(orphaned))") == true else { continue }
+            try db.execute(sql: "DELETE \(orphaned)")
+        }
+    }
+
     /// Both history tables have an `id` and a `removedAt`, and each has an index
     /// that starts with the profile and `removedAt`, so the age step is a range
     /// scan and the cap step reads the oldest rows in index order. The cap step

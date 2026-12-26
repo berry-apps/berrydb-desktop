@@ -122,6 +122,8 @@ public final class BerryStore: Sendable {
         } catch {
             throw Self.openError(afterFailedMigration: error, migrator: migrator, in: writer)
         }
+        // What is left when this fails is deleted at the next opening.
+        try? writer.writeWithoutTransaction { try Self.deleteOrphanedSchemaRows($0) }
         Self.eraseMaskedPasswords(in: writer, isNew: isNew)
     }
 
