@@ -49,7 +49,8 @@ final class RedisChannel: KeyValueChannel {
             guard let connection = try await connections.next() else { throw CancellationError() }
             let channel = RedisChannel(connection: connection, end: end)
             // The client ignores a refused number and stays on database 0
-            // (valkey-swift 1.4.0, ValkeyChannelHandler.swift).
+            // (valkey-swift 1.4.0 and 1.7.0, ValkeyChannelHandler.swift).
+            // Remove this once a release fails the connection instead.
             if configuration.databaseNumber != 0 {
                 let reply = try await channel.send(["SELECT", KeyValueBytes(String(configuration.databaseNumber))], waits: false)
                 if case .error(let message) = reply { throw KeyValueServerError(message: message) }

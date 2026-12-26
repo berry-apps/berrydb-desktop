@@ -62,6 +62,8 @@ public actor RedisConnection: KeyValueConnection {
             // ignores the reply (valkey-swift 1.4.0, ValkeyChannelHandler.swift),
             // so with a number the server refuses it stays on database 0
             // without a word. Asked once more, the server says why.
+            // Version 1.7.0 does the same. Remove this once a release fails
+            // the connection instead.
             if configuration.databaseNumber != 0 {
                 try await client.select(index: configuration.databaseNumber)
             }
@@ -138,8 +140,10 @@ public actor RedisConnection: KeyValueConnection {
     /// the pool is failed when the client stops.
     ///
     /// The pool tries again when the server refuses to sign it on, as with a
-    /// wrong password, and does not say so (valkey-swift 1.4.0). So a server
-    /// that has not answered after a second is asked for its `refusal`.
+    /// wrong password, and does not say so (valkey-swift 1.4.0, and 1.7.0 in
+    /// PoolStateMachine.swift). So a server that has not answered after a
+    /// second is asked for its `refusal`. Remove that once a release hands the
+    /// server's answer to whoever waits for a connection.
     private static func ping(
         _ client: ValkeyClient, within limit: Duration, stopping runTask: Task<Void, Never>,
         orThrow refusal: @escaping @Sendable () async -> (any Error)?
