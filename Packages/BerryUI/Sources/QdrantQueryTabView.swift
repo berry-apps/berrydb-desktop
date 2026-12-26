@@ -228,6 +228,7 @@ struct QdrantQueryTabView: View {
 
     private var points: DocumentGridView {
         var grid = DocumentGridView(buffer: state.buffer)
+        grid.showsPoints = true
         guard let session, let onFindSimilar, !state.resultFields.isEmpty else { return grid }
         let collection = state.resultCollection
         grid.points = PointGrid(

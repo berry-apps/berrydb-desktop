@@ -139,8 +139,9 @@ struct DocumentCellViewerSheet: View {
 
     static func text(of document: BerryDocument, kind: DataSourceKind) -> String {
         if kind == .document { return ExtendedJSON.text(document, indented: true) }
+        let object = kind == .vector ? PointID.jsonObject(ofPoint: document) : document.jsonObject
         guard let data = try? JSONSerialization.data(
-            withJSONObject: document.jsonObject, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]
+            withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]
         ) else {
             return "{}"
         }
@@ -155,7 +156,9 @@ struct DocumentCellViewerSheet: View {
     static func parse(_ text: String, kind: DataSourceKind, replacing opened: BerryDocument) throws -> BerryDocument {
         if kind == .document { return try ExtendedJSON.parseTyped(text, replacing: opened) }
         guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else { throw InvalidJSON() }
-        guard json is [String: Any] else { throw ExtendedJSONError.notADocument }
-        return BerryDocument(jsonObject: json)
+        guard let object = json as? [String: Any] else { throw ExtendedJSONError.notADocument }
+        guard kind == .vector else { return BerryDocument(jsonObject: object) }
+        guard let point = PointID.point(fromJSONObject: object) else { throw QdrantQueryError.unreadablePoint }
+        return point
     }
 }

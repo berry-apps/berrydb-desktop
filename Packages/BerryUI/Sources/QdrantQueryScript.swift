@@ -128,13 +128,18 @@ public enum QdrantQueryScript {
             for raw in rawPoints {
                 guard let object = raw as? [String: Any] else { throw QdrantQueryError.upsertNeedsPoints }
                 guard object["vector"] != nil else { throw QdrantQueryError.pointNeedsVector }
-                points.append(BerryDocument(jsonObject: object))
+                guard let point = PointID.point(fromJSONObject: object) else { throw QdrantQueryError.unreadablePoint }
+                points.append(point)
             }
             return .upsert(collection: collection, points: points)
 
         case "delete":
             guard let rawIDs = dict["ids"] as? [Any], !rawIDs.isEmpty else { throw QdrantQueryError.deleteNeedsIDs }
-            return .delete(collection: collection, ids: rawIDs.map { BerryDocument(jsonObject: $0) })
+            let ids = try rawIDs.map { raw -> BerryDocument in
+                guard let id = PointID(jsonObject: raw) else { throw QdrantQueryError.unreadablePoint }
+                return id.document
+            }
+            return .delete(collection: collection, ids: ids)
 
         case "search", "scroll", nil:
             try checkFilter(dict["filter"])
@@ -182,11 +187,11 @@ public enum QdrantQueryScript {
         case let .upsert(collection, points):
             dict["op"] = "upsert"
             dict["collection"] = collection
-            dict["points"] = points.map(\.jsonObject)
+            dict["points"] = points.map { PointID.jsonObject(ofPoint: $0) }
         case let .delete(collection, ids):
             dict["op"] = "delete"
             dict["collection"] = collection
-            dict["ids"] = ids.map(\.jsonObject)
+            dict["ids"] = ids.map { PointID($0)?.jsonObject ?? $0.jsonObject }
         }
         return json(of: dict)
     }

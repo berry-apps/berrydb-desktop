@@ -672,7 +672,7 @@ struct ErrorHelpTests {
                     AnyView(MongoShellTabView(state: state, session: session, collections: ["users"], onApplyWrites: refuse)))
         case .qdrant:
             let session = Self.store(.vector, "Qdrant", error)
-            let state = QdrantQueryTabState(title: "Q", rawJSON: #"{"op":"delete","collection":"users","ids":["ann@example.com"]}"#)
+            let state = QdrantQueryTabState(title: "Q", rawJSON: #"{"op":"delete","collection":"users","ids":[1],"note":"ann@example.com"}"#)
             state.mode = .json
             state.run(session: session, applyWrites: { await apply($0, session) })
             try await wait { !state.isRunning }

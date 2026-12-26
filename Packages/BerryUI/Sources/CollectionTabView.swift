@@ -114,6 +114,7 @@ struct CollectionTabView: View {
             onViewDocument: { document in Task { await open(document) } },
             onDelete: { documents in Task { await state.delete(documents, write: onWrite) } }
         )
+        grid.showsPoints = state.kind == .vector
         if let onFindSimilar, !state.vectorFields.isEmpty {
             grid.points = PointGrid(
                 fields: state.vectorFields,

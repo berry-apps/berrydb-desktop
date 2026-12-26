@@ -101,6 +101,28 @@ struct QdrantVectorSearchTests {
         #expect(body.contains("\"query\":\(text)"), "\(body)")
     }
 
+    /// As a document has it, the id is a negative number.
+    @Test func aPointWithALargeIDIsWritten() async throws {
+        let server = try Server(params: Self.plain)
+        let id = PointID.number(.max).document
+        let whole = BerryDocument.object([("vector", .vector([1, 2]))])
+        let changes: [DataSourceChangeSet] = [
+            .insert(collection: "docs", document: .object([("id", id), ("vector", .vector([1, 2]))])),
+            .update(collection: "docs", id: id, patch: whole),
+            .update(collection: "docs", id: id, patch: .object([("payload", .object([]))])),
+            .delete(collection: "docs", id: id),
+        ]
+        for change in changes { _ = try await server.connection.write(change) }
+        #expect(server.bodies.count == changes.count)
+        for body in server.bodies { #expect(body.contains("18446744073709551615"), "\(body)") }
+    }
+
+    @Test func aPageCanStartAtALargeID() async throws {
+        let server = try Server(params: Self.plain)
+        try await server.run(.qdrantScroll(collection: "docs", filter: nil, pageToken: "n:18446744073709551615"))
+        #expect(try #require(server.bodies.last).contains("\"offset\":18446744073709551615"))
+    }
+
     @Test func sparseAndMultipleVectorsHaveTheirOwnForm() async throws {
         let server = try Server(params: Self.named)
         try await server.search(VectorQuery(.sparse(indices: [4_294_967_295, 7], values: [0.5, 1]), using: "words"))

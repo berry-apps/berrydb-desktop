@@ -17,7 +17,9 @@ public struct DocumentGridView: NSViewRepresentable {
     private let buffer: DataSourceResultBuffer
     var onViewDocument: ((BerryDocument) -> Void)?
     var onDelete: (([BerryDocument]) -> Void)?
-    /// For a store of vectors.
+    /// Whether the documents are the points of a vector store.
+    var showsPoints = false
+    /// For a store of vectors, once its vectors are known.
     var points: PointGrid?
 
     public init(
@@ -166,8 +168,10 @@ public struct DocumentGridView: NSViewRepresentable {
                 cell.textColor = text == nil ? .tertiaryLabelColor : .labelColor
                 return cell
             }
-            let value = buffer.items[row][columns[columnIndex]] ?? .null
-            cell.stringValue = value.gridCellString
+            let name = columns[columnIndex]
+            let value = buffer.items[row][name] ?? .null
+            let isPointID = name == "id" && parent?.showsPoints == true
+            cell.stringValue = (isPointID ? PointID(value)?.text : nil) ?? value.gridCellString
             cell.textColor = value == .null ? .tertiaryLabelColor : .labelColor
             return cell
         }

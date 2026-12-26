@@ -299,7 +299,7 @@ struct QdrantHTTPClient: Sendable {
     }
 
     private static func decodeOffset(_ token: String) -> Any {
-        if token.hasPrefix("n:"), let n = Int64(token.dropFirst(2)) { return n }
+        if token.hasPrefix("n:"), let n = UInt64(token.dropFirst(2)) { return n }
         if token.hasPrefix("s:") { return String(token.dropFirst(2)) }
         return token
     }

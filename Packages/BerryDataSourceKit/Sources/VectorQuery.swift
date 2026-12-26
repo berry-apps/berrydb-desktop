@@ -64,6 +64,28 @@ public enum PointID: Sendable, Hashable {
     }
 }
 
+extension PointID {
+    /// A point as JSON, where its id is the number that the server has.
+    /// `BerryDocument.jsonObject` writes the upper half as negative numbers,
+    /// which are the ids of no point.
+    public static func jsonObject(ofPoint point: BerryDocument) -> Any {
+        let json = point.jsonObject
+        guard let id = point["id"].flatMap({ PointID($0) }), var object = json as? [String: Any] else { return json }
+        object["id"] = id.jsonObject
+        return object
+    }
+
+    /// The point that `object` says. `BerryDocument.init(jsonObject:)` makes
+    /// a fraction of an id from the upper half. Nil when the id is none; a
+    /// point does not need one before it is saved.
+    public static func point(fromJSONObject object: [String: Any]) -> BerryDocument? {
+        let point = BerryDocument(jsonObject: object)
+        guard let value = object["id"], case .object(let fields) = point else { return point }
+        guard let id = PointID(jsonObject: value) else { return nil }
+        return .object(fields.map { name, value in (name, name == "id" ? id.document : value) })
+    }
+}
+
 /// What a Qdrant search compares the points of a collection with.
 public struct VectorQuery: Sendable, Equatable, ExpressibleByArrayLiteral {
     public enum Target: Sendable, Equatable {

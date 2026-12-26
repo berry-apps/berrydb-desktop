@@ -64,11 +64,11 @@ public enum DataSourceCommandPreview {
     private static func qdrant(_ change: DataSourceChangeSet) -> String {
         switch change {
         case .insert(let collection, let document):
-            return "PUT /collections/\(collection)/points\n\(json(document))"
+            return "PUT /collections/\(collection)/points\n\(json(PointID.jsonObject(ofPoint: document)))"
         case .update(let collection, let id, let patch):
-            return "PUT /collections/\(collection)/points (or .../payload)\nid: \(json(id))\n\(json(patch))"
+            return "PUT /collections/\(collection)/points (or .../payload)\nid: \(pointID(id))\n\(json(patch))"
         case .delete(let collection, let id):
-            return "POST /collections/\(collection)/points/delete\n{ \"points\": [\(json(id))] }"
+            return "POST /collections/\(collection)/points/delete\n{ \"points\": [\(pointID(id))] }"
         case .updateByFilter(let collection, let filter, let update, _):
             return "PUT /collections/\(collection)/points (filter)\n\(json(filter))\n\(json(update))"
         case .deleteByFilter(let collection, let filter, _):
@@ -108,9 +108,13 @@ public enum DataSourceCommandPreview {
         return json(id)
     }
 
-    private static func json(_ document: BerryDocument) -> String {
+    private static func pointID(_ id: BerryDocument) -> String { json(PointID(id)?.jsonObject ?? id.jsonObject) }
+
+    private static func json(_ document: BerryDocument) -> String { json(document.jsonObject) }
+
+    private static func json(_ object: Any) -> String {
         guard let data = try? JSONSerialization.data(
-            withJSONObject: document.jsonObject, options: [.sortedKeys, .fragmentsAllowed]
+            withJSONObject: object, options: [.sortedKeys, .fragmentsAllowed]
         ), let string = String(data: data, encoding: .utf8) else {
             return "null"
         }

@@ -214,6 +214,7 @@ struct QdrantPointTests {
         var grid = DocumentGridView(buffer: documents)
         let pages = VectorField(name: "pages", kind: .multi, size: 2)
         grid.points = PointGrid(fields: [title, words, pages], onFindSimilar: { _, _ in }, onCopyVector: { _, _ in })
+        grid.showsPoints = true
         coordinator.parent = grid
         coordinator.sync(buffer: documents)
         #expect(table.tableColumns.map(\.title) == ["id", "payload", "title", "words", "pages"])
@@ -221,6 +222,8 @@ struct QdrantPointTests {
             let cell = coordinator.tableView(table, viewFor: table.tableColumns[column], row: row) as? NSTextField
             return cell?.stringValue
         }
+        #expect(text(0, 0) == "18446744073709551615")
+        #expect(text(2, 0) == "2")
         #expect(text(0, 2) == "[0.1, 2, 3, …] (4)")
         #expect(text(0, 3) == "{7: 0.5, 4294967295: 1} (2)")
         #expect(text(0, 4) == "NULL")
@@ -231,6 +234,24 @@ struct QdrantPointTests {
         coordinator.parent = grid
         coordinator.sync(buffer: documents)
         #expect(table.tableColumns.map(\.title) == ["id", "payload", "vector"])
+        #expect(text(0, 0) == "18446744073709551615")
+
+        // Another store can have an `id` that is a negative number.
+        grid.showsPoints = false
+        coordinator.parent = grid
+        coordinator.sync(buffer: documents)
+        #expect(text(0, 0) == "-1")
+    }
+
+    @Test func theDocumentSheetHasTheIDOfThePoint() throws {
+        let shown = DocumentCellViewerSheet.text(of: Self.bare, kind: .vector)
+        #expect(shown.contains("18446744073709551615") && !shown.contains("-1"))
+        #expect(try DocumentCellViewerSheet.parse(shown, kind: .vector, replacing: Self.bare)["id"] == .int(-1))
+        #expect(throws: QdrantQueryError.unreadablePoint) {
+            try DocumentCellViewerSheet.parse(#"{"id": -5, "vector": [1]}"#, kind: .vector, replacing: .object([]))
+        }
+        // The other stores have no such ids.
+        #expect(DocumentCellViewerSheet.text(of: Self.bare, kind: .search).contains("-1"))
     }
 
     @Test func theMenuOffersEachVectorOrTheClickedOne() async throws {

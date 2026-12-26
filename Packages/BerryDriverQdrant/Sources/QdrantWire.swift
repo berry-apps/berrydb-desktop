@@ -12,6 +12,9 @@ enum QdrantWire {
         switch doc {
         case .string(let s): return s
         case .objectID(let s): return s
+        // The other half of the ids, which `berryDocument(fromPointID:)`
+        // makes negative.
+        case .int(let i) where i < 0: return UInt64(bitPattern: i)
         case .int(let i): return i
         default: return doc.jsonObject
         }

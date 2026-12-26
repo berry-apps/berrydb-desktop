@@ -64,13 +64,13 @@ struct QdrantQueryScriptTests {
     }
 
     @Test func parsesDeleteToDeleteChangeSets() throws {
-        let q = try QdrantQueryScript.parse(#"{ "op": "delete", "collection": "docs", "ids": [1, "abc"] }"#)
+        let q = try QdrantQueryScript.parse(#"{ "op": "delete", "collection": "docs", "ids": [1, "5c56c793-69f3-4fbf-87e6-c4bf54c28c26"] }"#)
         guard case let .delete(_, ids) = q else { Issue.record("expected .delete"); return }
-        #expect(ids == [.int(1), .string("abc")])
+        #expect(ids == [.int(1), .string("5c56c793-69f3-4fbf-87e6-c4bf54c28c26")])
         let changes = try #require(q.changeSets)
         #expect(changes.count == 2)
         guard case let .delete(_, id) = changes[1] else { Issue.record("expected .delete change"); return }
-        #expect(id == .string("abc"))
+        #expect(id == ids[1])
     }
 
     @Test func roundTripsThroughJSON() throws {
@@ -83,6 +83,8 @@ struct QdrantQueryScriptTests {
             #"{ "collection": "docs", "similar_to": 18446744073709551615 }"#,
             #"{ "collection": "docs", "similar_to": "5c56c793-69f3-4fbf-87e6-c4bf54c28c26", "top": 3 }"#,
             #"{ "op": "delete", "collection": "docs", "ids": [1, 2] }"#,
+            #"{ "op": "delete", "collection": "docs", "ids": [18446744073709551615] }"#,
+            #"{ "op": "upsert", "collection": "docs", "points": [{ "id": 18446744073709551615, "vector": [1, 2] }] }"#,
         ] {
             let once = try QdrantQueryScript.parse(text)
             let twice = try QdrantQueryScript.parse(QdrantQueryScript.json(for: once))
@@ -120,6 +122,35 @@ struct QdrantQueryScriptTests {
         #expect(problem("\"vector\": [1], \"top\": 1.5") == .needsNumber("top"))
         #expect(problem("\"vector\": [1], \"score_threshold\": \"0,7\"") == .needsNumber("score_threshold"))
         #expect(problem("\"vector\": [1], \"top\": \"5\", \"score_threshold\": null") == nil)
+    }
+
+    /// Read as a signed number or a fraction, the id would be that of another
+    /// point or of none.
+    @Test func aWriteNamesThePointsByTheirIDs() throws {
+        let largest = PointID.number(.max).document
+        let delete = try QdrantQueryScript.parse(#"{"op": "delete", "collection": "docs", "ids": [18446744073709551615]}"#)
+        guard case .delete(_, let id)? = delete.changeSets?.first else {
+            Issue.record("no delete")
+            return
+        }
+        #expect(id == largest)
+        #expect(QdrantQueryScript.json(for: delete).contains("18446744073709551615"))
+        let upsert = try QdrantQueryScript.parse(
+            #"{"op": "upsert", "collection": "docs", "points": [{"id": 18446744073709551615, "vector": [1]}, {"vector": [1]}]}"#
+        )
+        guard case let .upsert(_, points) = upsert else {
+            Issue.record("no upsert")
+            return
+        }
+        #expect(points.map { $0["id"] } == [largest, nil])
+        #expect(QdrantQueryScript.json(for: upsert).contains("18446744073709551615"))
+        for wrong in ["-5", "1.5", "true", "null", "\"abc\"", "18446744073709551616"] {
+            for part in ["\"op\": \"delete\", \"ids\": [1, \(wrong)]", "\"op\": \"upsert\", \"points\": [{\"id\": \(wrong), \"vector\": [1]}]"] {
+                #expect(throws: QdrantQueryError.unreadablePoint, "\(part)") {
+                    try QdrantQueryScript.parse("{\"collection\": \"docs\", \(part)}")
+                }
+            }
+        }
     }
 
     /// None of the keys makes a query that the write gate does not see.
