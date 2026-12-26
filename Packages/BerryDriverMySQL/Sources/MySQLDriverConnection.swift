@@ -1168,7 +1168,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                 return .date(components)
             }
         case .datetime, .timestamp, .timestamp2, .datetime2:
-            if let text = textWithZeroDate(from: data) { return .text(text) }
+            if let text = textThatIsNoDate(from: data) { return .text(text) }
             if let date = data.date {
                 let isMoment = data.type == .timestamp || data.type == .timestamp2
                 if isMoment, let zone { return .timestamp(zone.moment(of: date), hasTimezone: true) }
@@ -1227,15 +1227,22 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         return text + (fraction % 1000 == 0 ? String(format: ".%03d", fraction / 1000) : String(format: ".%06d", fraction))
     }
 
-    /// The text of a `DATETIME` or `TIMESTAMP` whose year, month or day is 0,
-    /// which is no day of a calendar. A `Date` made of it would be another day.
-    private static func textWithZeroDate(from data: MySQLData) -> String? {
+    /// The text, as the server writes it, of a `DATETIME` or `TIMESTAMP` that
+    /// a `Date` made of it would change. One whose year, month or day is 0 is
+    /// no day of a calendar. From 2^32 seconds on, before 1834 and after 2106,
+    /// a `Date` does not keep the microseconds, and the last ones of the year
+    /// 9999 become the year 10000. Before 1582 a formatter turns to the Julian
+    /// calendar, days apart. A `TIMESTAMP` ends within 2^32 seconds.
+    private static func textThatIsNoDate(from data: MySQLData) -> String? {
+        let isTimestamp = data.type == .timestamp || data.type == .timestamp2
+        func isKept(_ year: Int) -> Bool { isTimestamp || (1835...2105).contains(year) }
         if let text = plainText(from: data) {
-            return text.hasPrefix("0000") || text.contains("-00") ? text : nil
+            let hasZero = text.hasPrefix("0000") || text.contains("-00")
+            return hasZero || !isKept(Int(text.prefix(4)) ?? 0) ? text : nil
         }
         guard let time = data.time else { return nil }
         let (year, month, day) = (time.year ?? 0, time.month ?? 0, time.day ?? 0)
-        guard year == 0 || month == 0 || day == 0 else { return nil }
+        guard year == 0 || month == 0 || day == 0 || !isKept(Int(year)) else { return nil }
         let clock = String(format: "%02d:%02d:%02d", time.hour ?? 0, time.minute ?? 0, time.second ?? 0)
         let fraction = time.microsecond.map { $0 > 0 ? String(format: ".%06d", $0) : "" } ?? ""
         return String(format: "%04d-%02d-%02d ", year, month, day) + clock + fraction

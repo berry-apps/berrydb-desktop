@@ -115,4 +115,24 @@ struct MySQLRowMappingTests {
             ["838:59:59.000", "2024-01-02T03:04:05.123456", "2024-01-02", nil],
         ])
     }
+
+    /// As the server writes them, in both protocols: a `Date` rounds the first
+    /// to the year 10000, and a formatter takes the third for a day in the
+    /// Julian calendar.
+    @Test func timesFarFromTodayAreShownAsTheyAre() async throws {
+        let connection = try await MySQLDriverConnection(config: Self.config())
+        defer { Task { await connection.close() } }
+        let table = "row_mapping_" + UUID().uuidString.prefix(8).lowercased()
+        let stored = [
+            "9999-12-31 23:59:59.999999", "2200-01-01 00:00:00.123457", "1500-01-01 00:00:00.000001", "0001-01-01 00:00:00.500000",
+        ]
+        _ = try await drain(connection.execute("CREATE TEMPORARY TABLE \(table) (at DATETIME(6) PRIMARY KEY)"))
+        for text in stored { _ = try await drain(connection.execute("INSERT INTO \(table) VALUES ('\(text)')")) }
+        for text in stored {
+            let value = BerryValue.text(text)
+            let sql = "SELECT at FROM \(table) WHERE at = \(MySQLDialect().literal(value))"
+            #expect(try await drain(connection.execute(sql)) == [[value]])
+            #expect(try await connection.queryAll(sql) == [[value]])
+        }
+    }
 }
