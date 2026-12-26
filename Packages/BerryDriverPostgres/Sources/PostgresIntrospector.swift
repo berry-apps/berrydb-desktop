@@ -238,13 +238,19 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
         }
     }
 
- /// `pg_stat_user_tables.n_live_tup` (autovacuum's estimate, cheap
-    /// no table scan), `pg_total_relation_size` (table + indexes + TOAST),
-    /// `obj_description` for any `COMMENT ON TABLE`. Postgres has no storage
-    /// engine concept, so `engine` is always nil. `n_live_tup` is 0 (not null)
-    /// until autovacuum's first pass on a freshly-populated table — that's a
-    /// real "0 rows counted yet" state, distinct from "no stats row exists at
-    /// all" (a table with zero rows ever inserted), so it's surfaced as-is.
+    /// The server's own estimate of the live rows, `pg_total_relation_size`
+    /// (table, indexes and TOAST) and the comment, without a scan of the
+    /// table. PostgreSQL has no storage engine, so `engine` is always nil.
+    /// The estimate is 0 and not nil until the first ANALYZE or VACUUM of a
+    /// new table, and is given as it is.
+    ///
+    /// It is read with the function behind `pg_stat_user_tables` and not from
+    /// that view, which groups over every table of the database
+    /// (https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/catalog/system_views.sql):
+    /// only a constant `relid` reaches into the groups, and a join with
+    /// `parts` does not. Reasoned from the definition, not measured. The
+    /// function answers 0 for what stores no rows, which the view leaves out,
+    /// so only tables and materialized views are asked.
     ///
     /// A partitioned table has no rows and no size of its own, so its numbers
     /// are those of its partitions together, at any depth. They are found
@@ -266,8 +272,7 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
                 JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
             )
             SELECT
-                (SELECT sum(s.n_live_tup)::bigint FROM parts p
-                 JOIN pg_stat_user_tables s ON s.relid = p.id WHERE p.kind <> 'p'),
+                (SELECT sum(pg_stat_get_live_tuples(p.id))::bigint FROM parts p WHERE p.kind IN ('r', 'm')),
                 (SELECT sum(pg_total_relation_size(p.id))::bigint FROM parts p),
                 obj_description(\(qualified)::regclass, 'pg_class'),
                 (SELECT CASE WHEN bool_or(p.kind = 'p') THEN count(*) FILTER (WHERE p.kind <> 'p') END FROM parts p)

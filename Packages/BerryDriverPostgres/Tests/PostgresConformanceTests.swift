@@ -174,6 +174,17 @@ struct PostgresConformanceTests {
         try await harness.exec(conn, ["DROP TABLE \(name)"])
     }
 
+    /// The estimate comes from the table itself: `pg_stat_user_tables` leaves
+    /// out the tables of the system. A view stores no rows.
+    @Test func theEstimateIsThatOfATable() async throws {
+        let conn = try await harness.makeConnection()
+        defer { Task { await conn.close() } }
+        let table = try await conn.introspector.tableStats(TableRef(database: "pg_catalog", name: "pg_class"))
+        #expect(table.estimatedRowCount != nil)
+        let view = try await conn.introspector.tableStats(TableRef(database: "pg_catalog", name: "pg_tables"))
+        #expect(view.estimatedRowCount == nil)
+    }
+
     /// A session reports the rows it inserted at most once a second
     /// (https://www.postgresql.org/docs/current/monitoring-stats.html). A
     /// report after the ANALYZE would be added to what that has counted.
