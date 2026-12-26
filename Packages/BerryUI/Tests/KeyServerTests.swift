@@ -55,7 +55,12 @@ struct KeyServerTests {
 
     private func figures(_ text: String, _ rates: KeyServerReading.Rates? = nil) -> [String: String] {
         let all = KeyServerFigure.all(of: KeyServerReading(text, readAt: .now), rates: rates)
-        return Dictionary(uniqueKeysWithValues: all.map { ($0.name, [$0.value, $0.detail].compactMap { $0 }.joined(separator: "|")) })
+        var shown: [String: String] = [:]
+        for figure in all {
+            let parts: [String?] = [figure.value, figure.detail]
+            shown[figure.name] = parts.compactMap { $0 }.joined(separator: "|")
+        }
+        return shown
     }
 
     // MARK: Figures
@@ -68,7 +73,8 @@ struct KeyServerTests {
         #expect(shown["Role"] == "Primary|0 replicas")
         #expect(shown["Connected clients"] == nil, "one that is not reported is left out, not zero")
         #expect(shown["Commands"] == nil, "a rate needs two readings")
-        #expect(figures(info(["maxmemory": "4194304"]))["Memory"]?.contains("|25%") == true)
+        let limited = figures(info(["maxmemory": "4194304"]))
+        #expect(limited["Memory"]?.contains("|25%") == true)
         let databases = KeyServerReading(info(), readAt: .now).databases
         #expect(databases == [.init(name: "db2", keys: 12, expiring: 3), .init(name: "db10", keys: 1, expiring: 0)])
         #expect(KeyServerReading("redis_version:6.0.1\n", readAt: .now).version == "Redis 6.0.1")
@@ -99,10 +105,32 @@ struct KeyServerTests {
 
     // MARK: Reading
 
-    @Test func everyPartIsRead() async {
+    private func readAll(_ model: KeyServerModel) async {
+        for part in KeyServerModel.Part.allCases {
+            model.part = part
+            await model.read()
+        }
+    }
+
+    /// The list of all clients is asked for only where it is shown.
+    @Test func eachPartAsksForItsOwn() async {
         answerAll()
         let model = KeyServerModel(database: 0, access: server.access())
         await model.read()
+        #expect(server.sent == ["INFO"])
+        model.part = .clients
+        #expect(model.readAt == nil)
+        await model.read()
+        #expect(server.sent == ["INFO", "CLIENT LIST"])
+        model.part = .slow
+        await model.read()
+        #expect(server.sent.dropFirst(2) == ["SLOWLOG GET 256", "CONFIG GET slowlog-log-slower-than"])
+    }
+
+    @Test func everyPartIsRead() async {
+        answerAll()
+        let model = KeyServerModel(database: 0, access: server.access())
+        await readAll(model)
         #expect(model.problem == nil)
         #expect(model.clients.map(\.name) == ["web", ""])
         #expect(model.clients.first?.command == "client list")
@@ -120,14 +148,14 @@ struct KeyServerTests {
         server.answer("CLIENT LIST", .error("NOPERM no permissions to run the 'client|list' command"))
         server.answer("CONFIG GET slowlog-log-slower-than", .error("ERR unknown command 'CONFIG'"))
         let model = KeyServerModel(database: 0, access: server.access())
-        await model.read()
+        await readAll(model)
         #expect(model.refusals.keys.sorted() == ["CLIENT LIST", "CONFIG GET"])
         #expect(model.reading != nil)
         #expect(model.slowCommands.count == 2)
         #expect(model.slowThreshold == nil)
         #expect(model.problem == nil)
         answerAll()
-        await model.read()
+        await readAll(model)
         #expect(model.refusals.isEmpty)
     }
 
@@ -149,34 +177,89 @@ struct KeyServerTests {
 
     private func reads() -> Int { server.sent.filter { $0 == "INFO" }.count }
 
-    @Test func itReadsOnlyWhileItIsOnScreen() async throws {
+    @Test func itReadsOnlyWhileItCanBeSeen() async throws {
         answerAll()
         let pauses = Pauses()
         let model = KeyServerModel(database: 0, access: server.access(), pause: { _ in await pauses.pause() })
         model.appear()
-        try await until("the first pause") { await pauses.count == 1 }
+        await model.waitUntilRead()
         #expect(reads() == 1)
+        #expect(await pauses.count == 0, "it repeats only once that is turned on")
+        model.interval = .fiveSeconds
+        try await until("the first pause") { await pauses.count == 1 }
+        #expect(reads() == 2)
         await pauses.end()
         try await until("the second pause") { await pauses.count == 2 }
-        #expect(reads() == 2)
+        #expect(reads() == 3)
+
+        // The window is covered or in the Dock.
+        model.isAway = true
+        await pauses.end()
+        await model.waitUntilRead()
+        #expect(reads() == 3)
+        model.isAway = false
+        try await until("it goes on in sight") { await pauses.count == 3 }
+        #expect(reads() == 4)
+
+        // Another part of the connection is in front.
         model.disappear()
         await pauses.end()
         await model.waitUntilRead()
-        #expect(reads() == 2)
-        model.appear()
-        try await until("it goes on") { await pauses.count == 3 }
-        #expect(reads() == 3)
-        model.refreshesItself = false
-        await model.waitUntilRead()
-        await pauses.end()
         #expect(reads() == 4)
+        model.appear()
+        try await until("it goes on in front") { await pauses.count == 4 }
+        #expect(reads() == 5)
+
+        model.interval = .off
+        await pauses.end()
+        await model.waitUntilRead()
+        #expect(reads() == 5)
         model.close()
+    }
+
+    /// Runs while the server answers.
+    @MainActor
+    private final class Meanwhile {
+        var action: @MainActor () -> Void = {}
+    }
+
+    @Test func thePartOpenedDuringAReadIsReadToo() async {
+        answerAll()
+        let meanwhile = Meanwhile()
+        var access = server.access()
+        let send = access.send
+        access.send = { step, channel, authorization in
+            meanwhile.action()
+            return try await send(step, channel, authorization)
+        }
+        let model = KeyServerModel(database: 0, access: access)
+        meanwhile.action = { model.part = .clients }
+        await model.read()
+        #expect(server.sent == ["INFO", "CLIENT LIST"])
+        #expect(model.clients.count == 2)
+        #expect(model.readAt != nil)
+    }
+
+    /// Valkey and Redis call the same field differently.
+    @Test(arguments: ["redis_mode", "server_mode"])
+    func aNodeOfAClusterIsNamed(_ field: String) async {
+        server.answer("INFO", .bytes(KeyValueBytes("\(field):cluster\r\ntcp_port:7001\r\n")))
+        server.answer("CLUSTER MYID", .bytes("07c37dfeb235213a872192d90877d0cd55635b91"))
+        let model = KeyServerModel(database: 0, access: server.access())
+        await model.read()
+        #expect(model.reading?.isClusterNode == true)
+        #expect(model.nodeID == "07c37dfeb235213a872192d90877d0cd55635b91")
+        server.answer("INFO", .bytes(KeyValueBytes(info())))
+        await model.read()
+        #expect(model.reading?.isClusterNode == false)
+        #expect(model.nodeID == nil)
     }
 
     @Test func aLostConnectionKeepsTheFiguresAndStops() async throws {
         answerAll()
         let pauses = Pauses()
         let model = KeyServerModel(database: 0, access: server.access(), pause: { _ in await pauses.pause() })
+        model.interval = .fiveSeconds
         model.appear()
         try await until("the first pause") { await pauses.count == 1 }
         let readAt = model.readAt

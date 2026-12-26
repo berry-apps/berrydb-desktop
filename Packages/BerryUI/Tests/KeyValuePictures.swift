@@ -162,12 +162,13 @@ struct KeyValuePictures {
         answers.answer("CONFIG GET slowlog-log-slower-than", .error("NOPERM User ann has no permissions to run the 'config|get' command"))
         var now = Date(timeIntervalSinceNow: -10)
         let model = KeyServerModel(database: 0, access: answers.access(), now: { now })
-        model.refreshesItself = false
         await model.read()
         now = .now
-        for part in [KeyServerView.Part.overview, .clients, .slow] {
+        for part in KeyServerModel.Part.allCases {
+            model.part = part
+            await model.read()
             for (suffix, size) in [("wide", Self.wide), ("narrow", CGSize(width: 480, height: 480)), ("least", Self.narrow)] {
-                try await ViewSnapshot.write("redis-server-\(part)-\(suffix)", size: size, KeyServerView(model: model, part: part) { _ in })
+                try await ViewSnapshot.write("redis-server-\(part)-\(suffix)", size: size, KeyServerView(model: model) { _ in })
             }
         }
     }

@@ -3068,10 +3068,11 @@
 "Overview" = "Overview";
 "Clients" = "Clients";
 "Slow Commands" = "Slow Commands";
-"Every 5 seconds" = "Every 5 seconds";
 "%@ These are the figures of %@." = "%@ These are the figures of %@.";
 "The server refused %@: %@" = "The server refused %@: %@";
 "One node of a cluster, on port %@. The figures are of this node alone." = "One node of a cluster, on port %@. The figures are of this node alone.";
+"Node ID: %@" = "Node ID: %@";
+"How often the figures on screen are read again." = "How often the figures on screen are read again.";
 "How much happens per second is known from the second reading on." = "How much happens per second is known from the second reading on.";
 "Keys per database" = "Keys per database";
 "%@ of them expire" = "%@ of them expire";

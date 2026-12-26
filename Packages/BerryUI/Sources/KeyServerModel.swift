@@ -11,7 +11,10 @@ import Observation
 final class KeyServerModel {
     typealias Pause = @Sendable (Duration) async throws -> Void
 
-    static let interval: Duration = .seconds(5)
+    enum Part: Hashable, CaseIterable { case overview, clients, slow }
+
+    /// Nothing more often: the server goes through all clients for their list.
+    static let intervals: [RefreshInterval] = [.off, .fiveSeconds, .tenSeconds, .thirtySeconds]
     /// The answers take a moment, so a server that needs longer is not there.
     static let timeLimit: Duration = .seconds(10)
     /// The server keeps 128 by default.
@@ -19,6 +22,8 @@ final class KeyServerModel {
 
     private(set) var reading: KeyServerReading?
     private(set) var rates: KeyServerReading.Rates?
+    /// Of a node of a cluster.
+    private(set) var nodeID: String?
     private(set) var clients: [KeyServerClient] = []
     private(set) var slowCommands: [KeySlowCommand] = []
     /// In microseconds; negative when the server records nothing.
@@ -27,10 +32,28 @@ final class KeyServerModel {
     private(set) var refusals: [String: String] = [:]
     /// Why there are no newer figures.
     private(set) var problem: String?
-    private(set) var readAt: Date?
+    private var readTimes: [Part: Date] = [:]
+    /// When the open part was read last.
+    var readAt: Date? { readTimes[part] }
     private(set) var isReading = false
-    var refreshesItself = true {
-        didSet { if refreshesItself != oldValue { goOn() } }
+    /// The one on screen, and the only one the server is asked for.
+    var part = Part.overview {
+        didSet { if part != oldValue { goOn() } }
+    }
+    /// Off until somebody turns it on, so that nothing is read in the
+    /// background unasked.
+    var interval = RefreshInterval.off {
+        didSet {
+            guard interval != oldValue else { return }
+            if interval == .off { refresh += 1 } else { goOn() }
+        }
+    }
+    /// Nobody can see the window: nothing is read then.
+    var isAway = false {
+        didSet {
+            guard isAway != oldValue else { return }
+            if isAway { refresh += 1 } else if problem == nil, interval != .off || readAt == nil { goOn() }
+        }
     }
 
     @ObservationIgnored private var channel: (any KeyValueChannel)?
@@ -63,7 +86,10 @@ final class KeyServerModel {
 
     func disappear() {
         views = max(views - 1, 0)
-        if views == 0 { goOn() }
+        guard views == 0 else { return }
+        refresh += 1
+        // The next view reports for itself where its window is.
+        isAway = false
     }
 
     func close() {
@@ -78,14 +104,16 @@ final class KeyServerModel {
     /// are on screen and the server answers.
     private func goOn() {
         refresh += 1
-        guard views > 0 else { return }
-        let refresh = refresh
+        guard views > 0, !isAway else { return }
+        let current = refresh
         refreshing = Task { [weak self, pause] in
+            var rest = Duration.zero
             repeat {
-                guard let self, refresh == self.refresh else { return }
+                guard let self, current == self.refresh else { return }
                 await self.read()
-                guard self.refreshesItself, self.problem == nil else { return }
-            } while (try? await pause(Self.interval)) != nil
+                guard self.interval != .off, self.problem == nil else { return }
+                rest = self.interval.duration
+            } while (try? await pause(rest)) != nil
         }
     }
 
@@ -103,21 +131,33 @@ final class KeyServerModel {
         isReading = true
         defer { isReading = false }
         do {
-            if let text = try await ask("INFO")?.text {
-                let next = KeyServerReading(text, readAt: now())
-                rates = next.rates(since: reading)
-                reading = next
+            // Another part can be opened while one is read.
+            var done: Part?
+            while done != part {
+                let next = part
+                switch next {
+                case .overview: try await readOverview()
+                case .clients: if let text = try await ask("CLIENT LIST")?.text { clients = KeyServerClient.list(in: text) }
+                case .slow: try await readSlowCommands()
+                }
+                readTimes[next] = now()
+                done = next
             }
-            if let text = try await ask("CLIENT LIST")?.text { clients = KeyServerClient.list(in: text) }
-            try await readSlowCommands()
             problem = nil
-            readAt = now()
         } catch {
             // What was read before stays, with its time.
             channel?.close()
             channel = nil
             problem = KeyValueWriteGate.message(for: error)
         }
+    }
+
+    private func readOverview() async throws {
+        guard let text = try await ask("INFO")?.text else { return }
+        let next = KeyServerReading(text, readAt: now())
+        rates = next.rates(since: reading)
+        reading = next
+        nodeID = next.isClusterNode ? try await ask("CLUSTER MYID")?.text : nil
     }
 
     private func readSlowCommands() async throws {

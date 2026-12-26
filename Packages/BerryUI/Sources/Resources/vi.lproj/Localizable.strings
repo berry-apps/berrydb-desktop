@@ -3068,10 +3068,11 @@
 "Overview" = "Tổng quan";
 "Clients" = "Máy khách";
 "Slow Commands" = "Lệnh chậm";
-"Every 5 seconds" = "Mỗi 5 giây";
 "%@ These are the figures of %@." = "%@ Đây là số liệu lúc %@.";
 "The server refused %@: %@" = "Máy chủ từ chối %@: %@";
 "One node of a cluster, on port %@. The figures are of this node alone." = "Một nút của cụm, ở cổng %@. Số liệu chỉ của nút này.";
+"Node ID: %@" = "ID của nút: %@";
+"How often the figures on screen are read again." = "Bao lâu đọc lại số liệu trên màn hình một lần.";
 "How much happens per second is known from the second reading on." = "Số lượng mỗi giây chỉ có từ lần đọc thứ hai.";
 "Keys per database" = "Số key theo cơ sở dữ liệu";
 "%@ of them expire" = "%@ key trong đó có hạn";

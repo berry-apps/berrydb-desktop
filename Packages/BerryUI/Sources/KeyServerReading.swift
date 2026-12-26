@@ -26,6 +26,11 @@ struct KeyServerReading: Equatable {
 
     func number(_ name: String) -> Double? { values[name].flatMap(Double.init) }
 
+    /// Valkey 9.0 reports the mode as `server_mode` unless it is set to pass
+    /// for Redis; Valkey 7.2 and Redis report it as `redis_mode` (`server.c`
+    /// of Valkey 7.2.4 and 9.0.0 and of Redis 6.0.0, read and not tried).
+    var isClusterNode: Bool { (values["server_mode"] ?? values["redis_mode"]) == "cluster" }
+
     /// `Valkey 9.2.2` or `Redis 7.4.0`. Valkey names the Redis version it is
     /// compatible with beside its own.
     var version: String? {

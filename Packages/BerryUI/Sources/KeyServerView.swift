@@ -6,17 +6,8 @@ struct KeyServerView: View {
     @Bindable var model: KeyServerModel
     let onOpenKey: (KeyValueBytes) -> Void
 
-    enum Part: Hashable { case overview, clients, slow }
-
-    @State private var part: Part
     @State private var clientOrder = [KeyPathComparator(\KeyServerClient.memory, order: .reverse)]
     @State private var slowOrder = [KeyPathComparator(\KeySlowCommand.at, order: .reverse)]
-
-    init(model: KeyServerModel, part: Part = .overview, onOpenKey: @escaping (KeyValueBytes) -> Void) {
-        self.model = model
-        self.onOpenKey = onOpenKey
-        _part = State(initialValue: part)
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,6 +18,7 @@ struct KeyServerView: View {
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(WindowSightObserver { model.isAway = $0 })
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
     }
@@ -49,17 +41,29 @@ struct KeyServerView: View {
     }
 
     private var partPicker: some View {
-        Picker(L("Show as"), selection: $part) {
-            Text(L("Overview")).tag(Part.overview)
-            Text(L("Clients")).tag(Part.clients)
-            Text(L("Slow Commands")).tag(Part.slow)
+        Picker(L("Show as"), selection: $model.part) {
+            Text(L("Overview")).tag(KeyServerModel.Part.overview)
+            Text(L("Clients")).tag(KeyServerModel.Part.clients)
+            Text(L("Slow Commands")).tag(KeyServerModel.Part.slow)
         }
         .labelsHidden()
     }
 
     private var refreshControls: some View {
         HStack(spacing: BerryTheme.Space.sm) {
-            Toggle(L("Every 5 seconds"), isOn: $model.refreshesItself).toggleStyle(.checkbox).font(.caption)
+            let rhythm = model.interval == .off ? L("Refresh: off") : model.interval.title
+            Menu {
+                Picker(L("Refresh"), selection: $model.interval) {
+                    ForEach(KeyServerModel.intervals, id: \.self) { Text($0.title) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Text(rhythm)
+            }
+            .controlSize(.small)
+            .help(L("How often the figures on screen are read again."))
+            .accessibilityLabel(L("Refresh"))
+            .accessibilityValue(rhythm)
             Button { model.reload() } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless)
                 .help(L("Reload"))
@@ -73,7 +77,7 @@ struct KeyServerView: View {
         if model.readAt == nil, model.problem == nil {
             ProgressView()
         } else {
-            switch part {
+            switch model.part {
             case .overview: overview
             case .clients: clients
             case .slow: slowCommands
@@ -95,9 +99,12 @@ struct KeyServerView: View {
             VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
                 refusal(of: "INFO")
                 if let reading = model.reading {
-                    if reading.values["redis_mode"] == "cluster" {
+                    if reading.isClusterNode {
                         Text(L("One node of a cluster, on port \(reading.values["tcp_port"] ?? "?"). The figures are of this node alone."))
                             .font(.caption).foregroundStyle(.secondary)
+                        if let id = model.nodeID {
+                            Text(L("Node ID: \(id)")).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: BerryTheme.Space.md, alignment: .topLeading)], alignment: .leading, spacing: BerryTheme.Space.md) {
                         ForEach(KeyServerFigure.all(of: reading, rates: model.rates)) { figure in
