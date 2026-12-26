@@ -1,4 +1,5 @@
 import BerryDriverKit
+import Foundation
 
 /// The part a statement has in a plan written for tables that others go on
 /// using.
