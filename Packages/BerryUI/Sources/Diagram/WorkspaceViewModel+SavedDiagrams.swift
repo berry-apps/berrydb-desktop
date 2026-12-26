@@ -33,6 +33,12 @@ extension WorkspaceViewModel {
 
     private func add(_ kept: KeptDiagram, as id: UUID = UUID(), named name: String) -> UUID? {
         guard let profileID = activeProfileID, let store else { return nil }
+        // Another window can have deleted the connection. The store would only
+        // name the rule that the new row breaks.
+        if let profiles = try? store.allProfiles(), !profiles.contains(where: { $0.id == profileID }) {
+            quickActionError = DiagramText.connectionDeleted
+            return nil
+        }
         return changing {
             let diagram = SavedDiagram(id: id, profileID: profileID, name: name, database: kept.database, content: try JSONEncoder().encode(kept))
             try store.addDiagram(diagram)
@@ -40,10 +46,14 @@ extension WorkspaceViewModel {
         }
     }
 
-    /// Lists the diagrams again after `change`, or says why it failed.
+    /// Lists the diagrams again after `change`, in every window, or says why
+    /// it failed.
     @discardableResult
     private func changing<Result>(_ change: () throws -> Result) -> Result? {
-        defer { refreshSavedDiagrams() }
+        defer {
+            refreshSavedDiagrams()
+            for workspace in Self.openWorkspaces.allObjects where workspace !== self { workspace.refreshSavedDiagrams() }
+        }
         do {
             return try change()
         } catch {

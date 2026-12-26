@@ -105,7 +105,7 @@ final class DiagramDocument {
 
     /// Has another window lay out what this one cannot.
     func handOver(from tab: DiagramTabState) {
-        tabs.first { $0 !== tab && $0.isComplete && !$0.isReading }?.layOutAgain()
+        tabs.first { $0 !== tab && $0.canLayOut }?.layOutAgain()
     }
 
     // MARK: Writing

@@ -76,6 +76,12 @@ extension DiagramTabState {
     /// Also before the last change is on the screen: a person moves one table
     /// after the other.
     var canEdit: Bool { board != nil && isComplete && !isReading }
+    /// Whether this window knows the tables, also when they are not on the
+    /// screen yet. One that is reading lays out what is there when that ends.
+    var canLayOut: Bool {
+        guard !isReading, otherDatabase == nil, let own = unshown?.reading ?? reading else { return false }
+        return own.interruption == nil
+    }
     /// Whether the diagram can be given a name.
     var canKeep: Bool { document.isDeleted || !isKept && canChange && drawing?.cards.isEmpty == false }
 
@@ -139,17 +145,18 @@ extension DiagramTabState {
     }
 
     private func showChange(_ reading: DiagramReading, focus: DiagramTarget? = nil, isOwn: Bool = true) {
-        guard let earlier = drawing else { return }
-        let finish = unshown?.finish
+        // Nil in a window that is still opening.
+        let (earlier, finish) = (drawing, unshown?.finish)
         show(reading, after: earlier, focus: focus, isOwn: isOwn) { [self] drawing in
-            if let finish { finish(drawing) } else { viewport = viewport.map { drawing.viewport($0, after: earlier) } }
+            if let finish { return finish(drawing) }
+            if let earlier { viewport = viewport.map { drawing.viewport($0, after: earlier) } }
         }
     }
 
     /// Shows what another window changed. One that is reading does it when
     /// that ends.
     func follow() {
-        if isComplete, !isReading, let newest { showChange(newest, isOwn: false) }
+        if canLayOut, let newest { showChange(newest, isOwn: false) }
     }
 
     /// As a change of this window.
@@ -315,6 +322,10 @@ extension DiagramText {
 
     static var deleted: String {
         localized("This diagram was deleted. Changes to it are not kept until it is saved again.", berryModuleBundle)
+    }
+
+    static var connectionDeleted: String {
+        localized("The connection of this diagram was deleted, so the diagram cannot be saved. It can still be copied and exported.", berryModuleBundle)
     }
 
     static func otherDatabase(_ database: String, now other: String, bundle: Bundle = berryModuleBundle) -> String {

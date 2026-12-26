@@ -2270,6 +2270,7 @@
 /* Diagrams that are kept under a name */
 "The last change to the diagram was not saved. %@" = "The last change to the diagram was not saved. %@";
 "This diagram was deleted. Changes to it are not kept until it is saved again." = "This diagram was deleted. Changes to it are not kept until it is saved again.";
+"The connection of this diagram was deleted, so the diagram cannot be saved. It can still be copied and exported." = "The connection of this diagram was deleted, so the diagram cannot be saved. It can still be copied and exported.";
 "This diagram is of the database “%@”, and the connection is in “%@”. Nothing was read, because tables of the same names are others there." = "This diagram is of the database “%@”, and the connection is in “%@”. Nothing was read, because tables of the same names are others there.";
 "1 table is new in the database:" = "1 table is new in the database:";
 "%lld tables are new in the database:" = "%lld tables are new in the database:";

@@ -60,9 +60,13 @@ struct DiagramTabView: View {
             }
             if let other = state.otherDatabase {
                 noticeRow(DiagramText.otherDatabase(state.database, now: other), isWarning: true) {
-                    Button(L("Read from “\(other)”")) { state.readFromOtherDatabase() }
+                    Button(L("Read from “\(other)”")) { state.readFromOtherDatabase() }.disabled(state.isReading)
                 }
                 Divider()
+                if let failure = state.reloadFailure {
+                    noticeRow(failure, isWarning: true) {}
+                    Divider()
+                }
             } else if let notice = state.reloadFailure {
                 noticeRow(notice, interruption: .failed(notice))
                 Divider()
