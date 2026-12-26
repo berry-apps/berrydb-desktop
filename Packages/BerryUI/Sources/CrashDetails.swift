@@ -14,9 +14,9 @@ struct CrashDetails: Codable, Equatable, Sendable {
     /// another run, whose process and addresses differ.
     let id: String
     let text: String
-    /// The time in which the crash lies. MetricKit gives the time that a
-    /// payload covers, of a crash in it none (MXDiagnosticPayload.h). The two
-    /// ends can be the same moment.
+    /// The time in which the crash lies: MetricKit gives only the time that a
+    /// whole payload covers (MXDiagnosticPayload.h). The two ends can be the
+    /// same moment.
     let recorded: Range<Date>
 
     /// - Parameters:
