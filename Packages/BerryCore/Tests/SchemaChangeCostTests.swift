@@ -106,6 +106,11 @@ struct SchemaChangeCostTests {
         #expect(blocked([statement(renamed), statement(Self.index)], on: .sqlserver, "16.0.4135.4") == [nil, nil])
     }
 
+    private static let keysBuiltOnline: [(isPrimary: Bool, isClustered: Bool?, kept: StatementCost.Blocked?)] = [
+        (true, nil, .everything), (true, true, .everything), (true, false, nil),
+        (false, nil, nil), (false, true, .everything), (false, false, nil),
+    ]
+
     /// An online build ends with a lock, and the statements after it run
     /// while others wait for that one.
     @Test func theLastLockOfAnOnlineBuildCountsForWhatFollows() {
@@ -113,7 +118,13 @@ struct SchemaChangeCostTests {
         let key = SchemaChange.addKey(Self.orders, KeySpec(name: "k", columns: ["code"], isClustered: false))
         let version = "16.0.4135.4"
         #expect(blocked([online(Self.index), online(key)], on: .sqlserver, version) == [.nothing, .writes])
-        #expect(blocked([online(key), online(Self.index)], on: .sqlserver, version) == [.nothing, .everything])
+        // The manual names two locks for the end of a key that is not
+        // clustered, which a unique constraint is unless it says so.
+        #expect(blocked([online(key), online(Self.index)], on: .sqlserver, version) == [.nothing, nil])
+        for (isPrimary, isClustered, kept) in Self.keysBuiltOnline {
+            let key = SchemaChange.addKey(Self.orders, KeySpec(name: "k", columns: ["code"], isPrimary: isPrimary, isClustered: isClustered))
+            #expect(blocked([online(key), online(Self.index)], on: .sqlserver, version) == [.nothing, kept], "\(isPrimary) \(String(describing: isClustered))")
+        }
         #expect(blocked([online(key), online(Self.otherIndex)], on: .sqlserver, version) == [.nothing, .nothing])
     }
 

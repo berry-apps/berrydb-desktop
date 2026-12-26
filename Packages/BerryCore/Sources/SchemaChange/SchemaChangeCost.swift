@@ -181,12 +181,20 @@ extension SchemaServer {
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/indexes/how-online-index-operations-work).
     /// ALTER TABLE needs one that nobody else can use the table with
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql,
-    /// "Locks and ALTER TABLE"). The page on its index options asks for less
-    /// where the key is not clustered, and the stricter one counts here.
+    /// "Locks and ALTER TABLE"). For a key that is not clustered the page on
+    /// the index options names a shared lock instead
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-index-option-transact-sql),
+    /// so what such a key keeps is not known. Left to the server, a primary
+    /// key is clustered where it can be, and a unique constraint is not.
     private static func lockKept(by statement: PlannedStatement, blocking own: StatementCost.Blocked?) -> StatementCost.Blocked? {
         guard statement.online == .onlineOrRefused, own != nil else { return own }
-        if case .createIndex? = statement.changes.first { return .writes }
-        return .everything
+        switch statement.changes.first {
+        case .createIndex?: return .writes
+        case .addKey(_, let key)?:
+            let isClustered = key.isClustered ?? key.isPrimary
+            return isClustered ? .everything : nil
+        default: return .everything
+        }
     }
 
     /// For the forms that let others write, and nil for the usual ones. What
