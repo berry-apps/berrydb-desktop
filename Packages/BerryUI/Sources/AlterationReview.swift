@@ -209,6 +209,21 @@ func unsavedGridMessage(_ table: String, bundle: Bundle = berryModuleBundle) -> 
     )
 }
 
+/// Whether a column has another name or is gone after the statement. MySQL,
+/// MariaDB and SQL Server then leave views, triggers and routines as they are
+/// (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html,
+/// https://mariadb.com/docs/server/reference/sql-statements/data-definition/alter/alter-table,
+/// https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-rename-transact-sql).
+private func takesColumnName(_ statement: PlannedStatement) -> Bool {
+    statement.changes.contains { change in
+        switch change {
+        case .dropColumn, .renameColumn: true
+        case .alterColumn(_, let old, let new): old.name != new.name
+        default: false
+        }
+    }
+}
+
 /// The warnings that do not hold back a schema change, each once however many
 /// statements it applies to. What a removed column takes with it comes first.
 /// `driver` is the engine they run on, for what only some of them do.
@@ -222,6 +237,12 @@ func alterationWarnings(
     // Several tables of one review can lose a column of the same name.
     var warnings = uses.sorted { ($0.table.name, $0.column) < ($1.table.name, $1.column) }.flatMap {
         removedColumnNotes($0, column: "\($0.table.name).\($0.column)", bundle: bundle)
+    }
+    if driver == .mysql || driver == .sqlserver, statements.contains(where: takesColumnName) {
+        warnings.append(String(
+            localized: "Views, triggers and routines may use a column that is removed or gets another name. This server doesn't check them, so they fail the next time they run.",
+            bundle: bundle
+        ))
     }
     if risks.contains(where: { if case .valuesConverted = $0 { true } else { false } }) {
         warnings.append(String(

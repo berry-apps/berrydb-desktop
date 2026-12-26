@@ -97,6 +97,28 @@ struct AlterationReviewTests {
         #expect(alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.indexRebuild])], driver: .mysql).count == 1)
     }
 
+    /// PostgreSQL and SQLite name what uses the column, or refuse.
+    @Test func viewsAreMentionedWhereTheServerDoesNotCheckThem() throws {
+        let table = TableRef(name: "orders")
+        let old = ColumnSpec(name: "a", type: "int"), wider = ColumnSpec(name: "a", type: "bigint")
+        let renamed = ColumnSpec(name: "b", type: "bigint")
+        func warnings(_ change: SchemaChange, _ driver: DriverID, _ language: String = "en") throws -> [String] {
+            alterationWarnings(for: [PlannedStatement(sql: "x", changes: [change])], driver: driver, bundle: try bundle(language))
+        }
+        let losing: [SchemaChange] = [
+            .dropColumn(table, old), .renameColumn(table, from: "a", to: "b"), .alterColumn(table, from: old, to: renamed),
+        ]
+        for change in losing {
+            for driver in [DriverID.mysql, .sqlserver] {
+                let said = try warnings(change, driver)
+                let translated = try warnings(change, driver, "vi")
+                #expect(said.count == 1 && said != translated)
+            }
+            for driver in [DriverID.postgres, .sqlite, .libsql] { #expect(try warnings(change, driver).isEmpty) }
+        }
+        #expect(try warnings(.alterColumn(table, from: old, to: wider), .mysql).isEmpty)
+    }
+
     /// A unique index that goes with the column is named beside the tick and
     /// in the review, with what the table accepts without it.
     @Test func whatGoesWithAColumnIsSaid() throws {
