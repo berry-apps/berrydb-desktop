@@ -659,6 +659,11 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
                       <td class="py-3 px-4 font-mono"><span class="px-2 py-0.5 rounded badge-emerald">Cache</span></td>
                       <td class="py-3 px-4">Chronologically lists recorded schema diffs (tables and views added, modified, or removed, plus foreign-key changes) cursor-paged via <code class="font-mono">since</code> / <code class="font-mono">next_since</code>.</td>
                     </tr>
+                    <tr>
+                      <td class="py-3 px-4 font-mono font-semibold t-primary">berrydb_get_er_diagram</td>
+                      <td class="py-3 px-4 font-mono"><span class="px-2 py-0.5 rounded badge-emerald">Cache</span></td>
+                      <td class="py-3 px-4">Draws one schema, a list of tables, or one table and its neighbors as <code class="font-mono">mermaid</code>, <code class="font-mono">dbml</code> or plain <code class="font-mono">text</code>. A scope too large for one answer is refused, never cut.</td>
+                    </tr>
                     <tr style="background-color: var(--accent-soft);">
                       <td class="py-3 px-4 font-mono font-semibold t-accent">berrydb_execute_read_query</td>
                       <td class="py-3 px-4 font-mono"><span class="px-2 py-0.5 rounded badge-accent">Live Read</span></td>
