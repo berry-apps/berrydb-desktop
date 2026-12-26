@@ -313,7 +313,7 @@ extension WorkspaceViewModel {
         let shown = isOpen ? diagrams(of: database) : []
         if isPlanned || hadPlan { for state in shown { state.load() } }
         showPlan(on: shown)
-        if edits.hasEdits || !run.unknown.isEmpty {
+        if edits.hasEdits || !run.unknown.isEmpty || edits.drafts.contains(where: \.isWorkedOut) {
             edits.isUnread = true
             if isOpen {
                 edits.isChecking = true
@@ -358,8 +358,11 @@ extension WorkspaceViewModel {
         for draft in edits.drafts {
             // Another connection says nothing about these tables.
             guard catalog === reader else { return givenUp }
-            let isAsked = unknown.contains(draft.id) || !draft.createsTable && (draft.hasEdits || edits.dropped.contains(draft.id))
-            guard isAsked else { continue }
+            // One without edits is read too when it was only worked out: the
+            // server spells its types in another way, and an open designer
+            // would be refused with every further edit.
+            let isPlanned = draft.hasEdits || draft.isWorkedOut || edits.dropped.contains(draft.id)
+            guard unknown.contains(draft.id) || !draft.createsTable && isPlanned else { continue }
             let ref = draft.createsTable ? draft.design.plainRef : draft.original.plainRef
             let current: TableDesign?
             do {
@@ -381,17 +384,32 @@ extension WorkspaceViewModel {
                 moveDesigner(of: draft, to: edits.adopt(current, for: draft))
             } else if unknown.contains(draft.id) {
                 draft.restart(from: current)
-            } else if draft.original.columns.map(\.name).sorted() == current.columns.map(\.name).sorted() {
-                rebase(draft, onto: current, in: edits)
             } else if draft.isWorkedOut {
-                givenUp.append(draft.original.name)
-                edits.giveUp(draft, from: current)
+                if draft.original.columns.map(\.name).sorted() == current.columns.map(\.name).sorted() {
+                    rebase(draft, onto: current, in: edits)
+                } else {
+                    if draft.hasEdits { givenUp.append(draft.original.name) }
+                    edits.giveUp(draft, from: current)
+                }
+            } else if hasOnlyOtherKeys(current, than: draft.original, driver: edits.driver) {
+                rebase(draft, onto: current, in: edits)
             }
             // One that others changed is left to the next review, which shows
             // the difference.
         }
         if isWhole { edits.isUnread = false }
         return givenUp
+    }
+
+    /// Whether a table that no statement was about has at most other foreign
+    /// keys now. Those change with the tables they refer to; any other
+    /// difference was made by somebody else.
+    private func hasOnlyOtherKeys(_ current: TableDesign, than read: TableDesign, driver: DriverID) -> Bool {
+        guard let differences = read.differences(in: current, driver: driver) else { return true }
+        // Empty for something that a design does not show.
+        return !differences.isEmpty && differences.allSatisfy { edit in
+            if case .foreignKey = edit.subject { true } else { false }
+        }
     }
 
     /// The table as it is on the server. Nil when it is not there. `listed`

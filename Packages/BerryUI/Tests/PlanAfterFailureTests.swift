@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -456,7 +457,7 @@ struct PlanAfterFailureTests {
         let review = try #require(vm.review(edits.alteration, isPlanned: true) {})
         await server.holdStatements()
         let run = review.commit()
-        let deadline = ContinuousClock.now + DiagramServer.hangLimit
+        let deadline = ContinuousClock.now + hangLimit
         while await server.sent.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         #expect(await server.sent.count == 1)
         vm.disconnect()
@@ -464,6 +465,54 @@ struct PlanAfterFailureTests {
         await run?.value
         #expect(!edits.hasEdits && removals(in: edits) == [])
         expectNoTicks(edits)
+    }
+
+    // MARK: Read again
+
+    /// Nothing is left to do for the table, and its designer goes on with the
+    /// words of the server.
+    @Test func aTableThatIsDoneIsReadAgain() async throws {
+        let (table, other) = (Server.table("t"), Server.table("u", ["b"]))
+        let server = Server([[table, other], [Server.table("t", ["c"]), other]], failure: .init(statement: 2))
+        let vm = try await server.workspace()
+        let edits = try await plan(for: ["t", "u"], in: vm)
+        edits.change { edited, _ in
+            // Added columns come in the order of the tables.
+            edited.tables[0].columns.append(ColumnDesign(name: "c", type: "int", isNullable: false))
+            edited.tables[1].columns.append(ColumnDesign(name: "d", type: "int"))
+        }
+        let done = edits.drafts[0]
+        vm.showDesigner(done)
+        let review = try await run(edits, in: vm)
+        #expect(review.isPartlyApplied)
+        #expect(edits.tables.map(\.name) == ["u"])
+        #expect(done.original.columns.map(\.type) == ["integer", "integer"])
+        #expect(!done.isWorkedOut && !done.hasEdits && edits.draftWith(id: done.id) === done)
+        vm.disconnect()
+    }
+
+    /// Somebody else gave a column another type while the plan ran. The next
+    /// review has to show that.
+    @Test func whatOthersChangedInAnotherTableIsLeftToTheReview() async throws {
+        let (table, other) = (Server.table("t", ["a"]), Server.table("u", ["b"]))
+        let changed = TableDetail(
+            ref: other.ref, columns: other.columns.map { column in
+                ColumnInfo(
+                    name: column.name, declaredType: column.name == "b" ? "bigint" : column.declaredType, isNullable: column.isNullable,
+                    defaultValue: column.defaultValue, isPrimaryKey: column.isPrimaryKey
+                )
+            }, indexes: [], foreignKeys: [], uniqueKeys: other.uniqueKeys
+        )
+        let server = Server([[table, other], [Server.table("t", []), changed]], failure: .init(statement: 2))
+        let vm = try await server.workspace()
+        let edits = try await plan(for: ["t", "u"], in: vm)
+        edits.change { edited, _ in for place in edited.tables.indices { edited.tables[place].columns.remove(at: 1) } }
+        let review = try await run(edits, in: vm)
+        #expect(review.isPartlyApplied && !edits.isUnread)
+        let left = try #require(edits.drafts.first { $0.original.name == "u" })
+        #expect(edits.tables.map(\.name) == ["u"] && left.original.columns.map(\.type) == ["integer", "integer"])
+        #expect(edits.failure == nil)
+        vm.disconnect()
     }
 
     // MARK: Without a reading
