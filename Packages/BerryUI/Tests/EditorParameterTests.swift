@@ -223,6 +223,28 @@ struct EditorParameterTests {
         #expect(shown(parameters.inputs) == ["?1": "20", "?2": "1", "?3": "3"])
     }
 
+    /// The text is read once for all places of the caret, and again when it or
+    /// the engine is another one. What nobody waits for any more is not read.
+    @Test func theTextIsReadForTheLatestCaret() async {
+        let reader = EditorTextReader()
+        let text = "SELECT 1; SELECT 22"
+        #expect(await reader.statement(at: 3, in: text, driver: .sqlite) == NSRange(location: 0, length: 8))
+        #expect(await reader.statement(at: 15, in: text, driver: .sqlite) == NSRange(location: 10, length: 9))
+        #expect(await reader.statement(at: 15, in: "SELECT 1, 'a'; SELECT 22", driver: .sqlite) == NSRange(location: 15, length: 9))
+        let batches = "SELECT 1\nGO\nSELECT 2"
+        #expect(await reader.statement(at: 3, in: batches, driver: .sqlite) == NSRange(location: 0, length: 20))
+        #expect(await reader.statement(at: 3, in: batches, driver: .sqlserver) == NSRange(location: 0, length: 8))
+        #expect(await reader.places(in: "SELECT :id", driver: .sqlite)?.names == [":id"])
+
+        let late = Task { () -> Bool in
+            withUnsafeCurrentTask { $0?.cancel() }
+            let range = await reader.statement(at: 3, in: text, driver: .sqlite)
+            let places = await reader.places(in: "SELECT :id", driver: .sqlite)
+            return range == nil && places == nil
+        }
+        #expect(await late.value)
+    }
+
     /// In a list, or behind the same code, nothing tells one place from
     /// another once the text before them is edited.
     @Test func aBareValueOfAnUncertainPlaceIsDropped() {

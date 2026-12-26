@@ -9,6 +9,7 @@ struct ParameterPanel: View {
     let text: String
     let driver: DriverID?
     @FocusState private var focused: String?
+    @State private var reader = EditorTextReader()
 
     /// Rows seen at once; more of them scroll.
     private static let visibleRows = 4
@@ -23,9 +24,8 @@ struct ParameterPanel: View {
             // `EditorTabView.schedulePersist`.
             if isShown || text.utf8.count > 10_000 { try? await Task.sleep(nanoseconds: 250_000_000) }
             guard !Task.isCancelled else { return }
-            let reading = Task.detached { [text, driver] in EditorParameters.places(in: text, driver: driver) }
-            let places = await reading.value
-            if !Task.isCancelled { parameters.show(places) }
+            let places = await reader.places(in: text, driver: driver)
+            if let places, !Task.isCancelled { parameters.show(places) }
         }
     }
 

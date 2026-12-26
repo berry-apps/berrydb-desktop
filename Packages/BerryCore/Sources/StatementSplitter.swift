@@ -60,14 +60,31 @@ public enum StatementSplitter {
     /// run sends together, because one needs a variable of another, are taken
     /// one by one here, and one of a repeated batch runs once.
     public static func statement(at utf16Cursor: Int, in script: String, driver: DriverID? = nil) throws -> Statement? {
-        let reading = Reading(script, driver: driver, isForCaret: true, listsRounds: false)
-        if let refusal = reading.refusal {
-            let end = min(reading.statements.last?.range.upperBound ?? 0, utf16Cursor)
-            let passed = (script as NSString).substring(with: NSRange(location: end, length: utf16Cursor - end))
-            let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";"))
-            if reading.statements.isEmpty || !passed.trimmingCharacters(in: separators).isEmpty { throw refusal }
+        try CaretStatements(script, driver: driver).statement(at: utf16Cursor)
+    }
+
+    /// The statements of a script that a cursor can stand in, for a cursor
+    /// that moves while the script stays the same.
+    public struct CaretStatements: Sendable {
+        private let script: String
+        private let reading: Reading
+
+        public init(_ script: String, driver: DriverID?) {
+            self.script = script
+            reading = Reading(script, driver: driver, isForCaret: true, listsRounds: false)
         }
-        return statement(at: utf16Cursor, among: reading.statements).map { Statement(sql: $0.sql, range: $0.range) }
+
+        /// See `StatementSplitter.statement(at:in:driver:)`.
+        public func statement(at utf16Cursor: Int) throws -> Statement? {
+            if let refusal = reading.refusal {
+                let end = min(reading.statements.last?.range.upperBound ?? 0, utf16Cursor)
+                let passed = (script as NSString).substring(with: NSRange(location: end, length: utf16Cursor - end))
+                let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";"))
+                if reading.statements.isEmpty || !passed.trimmingCharacters(in: separators).isEmpty { throw refusal }
+            }
+            let found = StatementSplitter.statement(at: utf16Cursor, among: reading.statements)
+            return found.map { Statement(sql: $0.sql, range: $0.range) }
+        }
     }
 
     /// The statement being typed at the cursor, for completion: inside the
