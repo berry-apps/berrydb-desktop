@@ -401,6 +401,26 @@ struct SchemaChangeOriginTests {
         #expect(found(row(.added, .index("j"), [(.columns, .text("a"))]), "ALTER TABLE orders RENAME INDEX i TO j", .mysql, "shop") == "made 1")
     }
 
+    /// Its options are recorded, too. A statement that gives an index a mark
+    /// takes it from another one.
+    @Test func whatSetsAnOptionOfAnIndexIsLinkedToIt() {
+        let row = SchemaChangeRow(kind: .changed, subject: .index("i"), attributes: [.init(name: .rule("properties"), before: .none, after: .text("x"))])
+        func found(_ sql: String, _ driver: DriverID, _ schema: String) -> String {
+            origin(row, schema: schema, in: history(driver, [(sql, "shop", .saved)]))
+        }
+        for sql in [
+            "ALTER INDEX public.i SET (fillfactor = 50)", "COMMENT ON INDEX i IS 'x'", "CLUSTER public.orders USING i", "CLUSTER orders USING j",
+            "ALTER TABLE orders REPLICA IDENTITY USING INDEX j", "ALTER TABLE orders REPLICA IDENTITY DEFAULT",
+        ] {
+            #expect(found(sql, .postgres, "public") == "possibly 1", "\(sql)")
+        }
+        for sql in ["ALTER INDEX j SET (fillfactor = 50)", "COMMENT ON INDEX j IS 'x'", "CLUSTER people USING i", "CLUSTER orders"] {
+            #expect(found(sql, .postgres, "public") == "not found", "\(sql)")
+        }
+        #expect(found("ALTER INDEX i ON dbo.orders REBUILD WITH (FILLFACTOR = 80)", .sqlserver, "dbo") == "possibly 1")
+        #expect(found("ALTER INDEX j ON dbo.orders REBUILD WITH (FILLFACTOR = 80)", .sqlserver, "dbo") == "not found")
+    }
+
     /// PostgreSQL checks a foreign key with triggers on both of its tables.
     @Test func switchedTriggersAreLinkedToTheKeysTheyCheck() {
         func row(_ subject: SchemaChangeRow.Subject, isEnforced: Bool) -> SchemaChangeRow {
