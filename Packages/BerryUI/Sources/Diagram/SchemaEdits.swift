@@ -355,12 +355,28 @@ final class SchemaEdits {
     // MARK: A table that changed on the server
 
     /// Somebody applied a part of what is planned, or another change of a
-    /// designer. The keys that are still to come refer to the names of before.
-    func follow(_ changes: [SchemaChange]) {
+    /// designer. A key that is still to come refers to the names of before,
+    /// unless it was part of `alteration`: that one means the names that hold
+    /// once all of it ran. Following the changes would point it at another
+    /// column or table where a name was given on, as when two are swapped.
+    func follow(_ changes: [SchemaChange], of alteration: TableAlteration) {
+        let settled = alteration.edited.settled(from: alteration.original, driver: alteration.driver)
+        let planned = Dictionary(alteration.edited.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let final = Dictionary(settled.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func followed(_ key: ForeignKeyDesign, in design: TableDesign) -> ForeignKeyDesign {
+            guard planned[design.id]?.foreignKeys.contains(key) == true,
+                  let named = final[design.id]?.foreignKeys.first(where: { $0.id == key.id }),
+                  named.pairs.count == key.pairs.count
+            else { return key.following(changes, in: design) }
+            var key = key
+            key.referencedTable = named.referencedTable
+            for place in key.pairs.indices { key.pairs[place].referencedColumn = named.pairs[place].referencedColumn }
+            return key
+        }
         func following(_ design: TableDesign, _ original: TableDesign?) -> TableDesign {
             let known = original?.foreignKeys ?? []
             var design = design
-            design.foreignKeys = design.foreignKeys.map { known.contains($0) ? $0 : $0.following(changes, in: design) }
+            design.foreignKeys = design.foreignKeys.map { known.contains($0) ? $0 : followed($0, in: design) }
             return design
         }
         let originals = Dictionary(drafts.map { ($0.id, $0.original) }, uniquingKeysWith: { first, _ in first })

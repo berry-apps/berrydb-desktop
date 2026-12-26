@@ -289,7 +289,7 @@ extension WorkspaceViewModel {
         // table closes: that of the table with its name now has the same id.
         for draft in edits.drafts where run.removed.contains(draft.id) { closeDesigner(of: draft) }
         edits.forget(run.removed)
-        edits.follow(changes)
+        edits.follow(changes, of: alteration)
         var after = PlanAfterRun()
         for draft in edits.drafts {
             if run.touched.contains(draft.id), let now = run.tables.first(where: { $0.id == draft.id }) {

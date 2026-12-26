@@ -206,6 +206,55 @@ struct PlanAfterFailureTests {
         vm.disconnect()
     }
 
+    // MARK: Keys
+
+    /// The key was refused after its parent got new names. It means the
+    /// column that is called `a` by now, not the one that was.
+    @Test(arguments: [false, true])
+    func aKeyToASwappedColumnKeepsItsColumn(isLost: Bool) async throws {
+        let child = Server.table("u", ["t_a"])
+        let server = Server(
+            [[Server.table("t", ["a", "b"]), child], [Server.table("t", ["b", "a"]), child]],
+            failure: .init(statement: 2, endsReadings: isLost)
+        )
+        let vm = try await server.workspace()
+        let edits = try await plan(for: ["t", "u"], in: vm)
+        edits.change { edited, _ in
+            Taken.byEachOther.edit(&edited.tables[0])
+            edited.tables[1].foreignKeys = [ForeignKeyDesign(column: "t_a", referencedTable: "t", referencedColumn: "a")]
+        }
+        let review = try await run(edits, in: vm)
+        #expect(review.isPartlyApplied)
+        #expect(edits.tables.map(\.name) == ["u"])
+        let key = try #require(edits.drafts.first { $0.original.name == "u" }?.design.foreignKeys.first)
+        #expect(key.referencedTable == "t" && key.referencedColumn == "a")
+        vm.disconnect()
+    }
+
+    /// "a to c, b to a", and a key to the new a.
+    @Test(arguments: [false, true])
+    func aKeyToATableThatTookANameKeepsItsTable(isLost: Bool) async throws {
+        let (first, second, child) = (Server.table("a", ["x"]), Server.table("b", ["y"]), Server.table("u", ["a_id"]))
+        let (third, renamed) = (Server.table("c", ["x"]), Server.table("a", ["y"]))
+        let server = Server(
+            [[first, second, child], [second, third, child], [renamed, third, child]],
+            failure: .init(statement: 3, endsReadings: isLost)
+        )
+        let vm = try await server.workspace()
+        let edits = try await plan(for: ["a", "b", "u"], in: vm)
+        edits.change { edited, _ in
+            edited.tables[0].name = "c"
+            edited.tables[1].name = "a"
+            edited.tables[2].foreignKeys = [ForeignKeyDesign(column: "a_id", referencedTable: "a", referencedColumn: "id")]
+        }
+        let review = try await run(edits, in: vm)
+        #expect(review.isPartlyApplied)
+        #expect(edits.tables.map(\.name) == ["u"])
+        let key = try #require(edits.drafts.first { $0.original.name == "u" }?.design.foreignKeys.first)
+        #expect(key.referencedTable == "a" && key.referencedColumn == "id")
+        vm.disconnect()
+    }
+
     // MARK: Open tabs
 
     private func object(_ name: String) -> SchemaObject { SchemaObject(kind: .table, name: name, database: "shop") }

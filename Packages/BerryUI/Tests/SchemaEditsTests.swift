@@ -201,7 +201,7 @@ struct SchemaEditsTests {
         addColumn("note", to: invoices, in: edits)
         edits.follow([
             .renameTable(TableRef(name: "customers"), to: "clients"), .renameColumn(TableRef(name: "clients"), from: "id", to: "number"),
-        ])
+        ], of: TableAlteration(original: SchemaDesign(tables: []), edited: SchemaDesign(tables: []), driver: .postgres))
         #expect(orders.design.foreignKeys.map(\.referencedTable) == ["clients"])
         #expect(orders.design.foreignKeys.first?.referencedColumn == "number")
         // One that was read is read again with the names it has by now.
