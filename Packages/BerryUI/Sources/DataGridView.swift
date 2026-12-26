@@ -227,6 +227,7 @@ public struct DataGridView: NSViewRepresentable {
                 }
             }
             showSort(in: tableView)
+            for (column, input) in zip(tableView.tableColumns, inputs) { column.headerToolTip = Self.zoneNote(of: input) }
             if let place = parent?.staging?.takeReveal() { (tableView as? GridTableView)?.show(place) }
         }
 
@@ -239,6 +240,12 @@ public struct DataGridView: NSViewRepresentable {
                   cell.stamp != staging.stamp(ofRow: cell.row)
             else { return }
             window.makeFirstResponder(tableView)
+        }
+
+        /// The zone of the times below, which a time without one does not tell.
+        private static func zoneNote(of input: ColumnInput?) -> String? {
+            guard case .temporal(let column)? = input?.input, column.clock != nil else { return nil }
+            return column.note
         }
 
         private func showSort(in tableView: NSTableView) {
@@ -330,7 +337,7 @@ public struct DataGridView: NSViewRepresentable {
 
         private func openInput(row: Int, column: Int, typed: String? = nil, problem: String? = nil) {
             guard let tableView, let parent, let buffer, let staging = parent.staging, tableView.window != nil,
-                  let input = inputs[column] else { return }
+                  let input = staging.input(of: buffer.columns[column]) else { return }
             let isAppended = row >= buffer.rowCount
             let value = parent.overlay?(row, column) ?? (isAppended ? .null : buffer.rows[row][column])
             let stamp = staging.stamp(ofRow: row)

@@ -215,10 +215,11 @@ public actor SchemaCatalog {
         }
     }
 
-    /// How INSERT statements for `table` must be written.
-    public func insertRules(for table: TableRef) async throws -> TableInsertRules {
+    /// How INSERT statements for `table` must be written, for rows whose
+    /// times without a zone are of `zones` (`QueryStats.timestampZones`).
+    public func insertRules(for table: TableRef, rowsIn zones: Set<String> = []) async throws -> TableInsertRules {
         try await read(table.catalog) {
-            try await ($0 as? any SchemaDumping)?.insertRules(for: table) ?? TableInsertRules()
+            try await ($0 as? any SchemaDumping)?.insertRules(for: table, rowsIn: zones) ?? TableInsertRules()
         }
     }
 

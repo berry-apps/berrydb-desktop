@@ -58,11 +58,13 @@ struct BinaryTextTests {
     /// rounded to what a `Date` can hold that far from today.
     @Test func timestampsAreRoundedNotCut() {
         for (instant, text) in [
-            (-0.25, "1969-12-31T23:59:59.750Z"), (1_710_113_400.007, "2024-03-10T23:30:00.007Z"),
-            (253_402_300_799.999, "9999-12-31T23:59:59.999Z"),
+            (-0.25, "1969-12-31T23:59:59.750"), (1_710_113_400.007, "2024-03-10T23:30:00.007"),
+            (253_402_300_799.999, "9999-12-31T23:59:59.999"),
         ] {
-            let value = BerryValue.timestamp(Date(timeIntervalSince1970: instant), hasTimezone: false)
-            #expect(value.displayString == text)
+            let date = Date(timeIntervalSince1970: instant)
+            let onTheWall = BerryValue.timestamp(date, hasTimezone: false), moment = BerryValue.timestamp(date, hasTimezone: true)
+            #expect(onTheWall.displayString == text && onTheWall.fullText == text)
+            #expect(moment.displayString == text + "Z" && moment.fullText == text + "Z")
         }
     }
 }

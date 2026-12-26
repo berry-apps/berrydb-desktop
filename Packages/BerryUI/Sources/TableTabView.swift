@@ -65,7 +65,7 @@ struct TableTabView: View {
         .sheet(isPresented: $showSQLExport) {
             SQLExportSheet(
                 source: state.exportSource(session: session),
-                load: { await .read(of: state.object, on: session) },
+                load: { await .read(of: state.object, rowsIn: state.buffer.timestampZones, on: session) },
                 chooseDestination: { batchSize, definition in
                     guard let session else { return nil }
                     return ExportPanel.chooseSQLDestination(
@@ -173,6 +173,7 @@ struct TableTabView: View {
                 if let session {
                     FilterBuilderPopover(
                         columns: state.buffer.columns.map(\.name),
+                        inputs: state.staging.inputs(of: state.buffer.columns),
                         dialect: session.dialect
                     ) { clause in
                         state.filterClause = clause

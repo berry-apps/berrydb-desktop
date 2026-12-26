@@ -80,7 +80,9 @@ extension MySQLIntrospector: SchemaDumping {
         return dump
     }
 
-    public func insertRules(for table: TableRef) async throws -> TableInsertRules {
+    public func insertRules(for table: TableRef) async throws -> TableInsertRules { try await insertRules(for: table, rowsIn: []) }
+
+    public func insertRules(for table: TableRef, rowsIn zones: Set<String>) async throws -> TableInsertRules {
         let schema = try await currentSchema(of: [SchemaObject(kind: .table, name: table.name, database: table.database)])
         let found = try await columns(of: [table.name], in: schema)[table.name.spelledOut] ?? Columns()
         var rules = TableInsertRules(generatedColumns: found.generated)
@@ -91,8 +93,8 @@ extension MySQLIntrospector: SchemaDumping {
             """
         ).first?.integer(0)
         guard let timestamps, timestamps > 0 else { return rules }
-        let zones = try await connection.queryAll("SELECT @@SESSION.time_zone, @@system_time_zone").first
-        (rules.opening, rules.closing) = Self.zoneLines(session: zones?.text(0) ?? "", system: zones?.text(1) ?? "")
+        let now = try await connection.queryAll("SELECT @@SESSION.time_zone, @@system_time_zone").first
+        (rules.opening, rules.closing) = Self.zoneLines(rowsIn: zones, session: now?.text(0) ?? "", system: now?.text(1) ?? "")
         rules.wholeTable = Self.wholeTable(found.selected)
         let object = SchemaObject(kind: .table, name: table.name, database: schema)
         if let printed = try? await ddl(of: object), !Self.zonedDefaults(in: printed).isEmpty {
@@ -109,16 +111,29 @@ extension MySQLIntrospector: SchemaDumping {
         return .init(columns: columns.joined(separator: ", "), opening: lines.opening, closing: lines.closing)
     }
 
-    /// Rows that are in a grid have their TIMESTAMP values as the session that
-    /// read them got them, so an export of these names its time zone.
+    /// `SET time_zone` can have run since the rows were read, so `zones` goes
+    /// before the zone the session has now. Rows of more than one have none
+    /// that a file could name.
+    static func zoneLines(
+        rowsIn zones: Set<String>, session: String, system: String
+    ) -> (opening: [String], closing: [String]) {
+        guard let zone = zones.first else { return zoneLines(session: session, system: system) }
+        let isKnown = zones.count == 1 && !zone.isEmpty
+        return isKnown ? zoneLines(session: zone, system: system) : zoneLines(session: "", system: "")
+    }
+
+    /// Rows that are in a grid have a TIMESTAMP as a moment, which is the same
+    /// in a session of any time zone, or, where the driver did not know its
+    /// zone, as the server sent it. For these an export names the time zone.
     /// `system` is only an abbreviation such as `CST`, which no server takes
     /// and which stands for several time zones, so there a comment has to do.
+    /// `GMT` is what a server in London says when it starts in winter.
     static func zoneLines(session: String, system: String) -> (opening: [String], closing: [String]) {
         var zone: String? = session
-        if session == "SYSTEM" { zone = ["UTC", "GMT"].contains(system) ? utc : nil }
+        if session == "SYSTEM" { zone = system == "UTC" ? utc : nil }
         guard let zone, !zone.isEmpty else {
             let name = system.isEmpty ? "unknown" : String(system.prefix(64).filter { !$0.isNewline })
-            return (["-- TIMESTAMP values are in the time zone of the server they come from: \(name)."], [])
+            return (["-- A TIMESTAMP value written without a time zone is in that of the server it comes from: \(name)."], [])
         }
         // As in a backup, so that an import that stops puts them back, too.
         let opening = [saving, savingZone, "SET SESSION time_zone = \(MySQLStringLiteral.render(zone))"]

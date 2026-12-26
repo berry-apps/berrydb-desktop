@@ -48,6 +48,23 @@ struct MySQLSchemaDumpTests {
         #expect(unknown.opening.allSatisfy { $0.hasPrefix("-- ") && $0.contains("CST") } && unknown.closing.isEmpty)
     }
 
+    /// The session was set to UTC after the rows were read.
+    @Test func anExportNamesTheTimeZoneTheRowsWereReadIn() {
+        func opening(_ zones: Set<String>, system: String = "CET") -> [String] {
+            MySQLIntrospector.zoneLines(rowsIn: zones, session: "+00:00", system: system).opening
+        }
+        #expect(opening([]).last == "SET SESSION time_zone = '+00:00';")
+        #expect(opening(["Europe/Berlin"]).last == "SET SESSION time_zone = 'Europe/Berlin';")
+        #expect(opening(["SYSTEM"], system: "UTC").last == "SET SESSION time_zone = '+00:00';")
+        let server = opening(["SYSTEM"])
+        #expect(server.count == 1 && server.first?.hasSuffix(": CET.") == true, "\(server)")
+        let unknown: [Set<String>] = [[""], ["Europe/Berlin", "+00:00"], ["Europe/Berlin", ""]]
+        for zones in unknown {
+            let lines = opening(zones)
+            #expect(lines.count == 1 && lines.first?.hasSuffix(": unknown.") == true, "\(zones): \(lines)")
+        }
+    }
+
     /// The time zone of the session can change between two tables, so it is
     /// asked in the statement that reads the values.
     @Test func eachTimestampIsConvertedByTheZoneOfItsStatement() {

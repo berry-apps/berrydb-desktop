@@ -207,8 +207,9 @@ struct SaveRecorderTests {
     private static func mysql(in zone: String) -> Session {
         let connection = RecordedConnection(matching: .contains, replies: [
             .noTransactionIsOpen(MySQLDriver.dialect.transactions),
-            .rows("time_zone", columns: ["zone"], rows: [[.text(zone)]]),
+            // A moment as a literal names the time zone of the session, too.
             .rows("FROM_UNIXTIME", columns: ["repeated"], rows: [[.int(0)]]),
+            .rows("time_zone", columns: ["zone"], rows: [[.text(zone)]]),
             .rows("SELECT", columns: ["id", "name"], rows: [[.int(2), .text("new")]]),
         ])
         return session(on: connection, driver: .mysql, dialect: MySQLDriver.dialect)

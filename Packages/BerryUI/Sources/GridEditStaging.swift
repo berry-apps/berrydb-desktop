@@ -233,7 +233,20 @@ final class GridEditStaging {
         return key
     }
 
-    func input(of column: ColumnMeta) -> ColumnInput? { inputs[column.name.lowercased()] }
+    /// How a column is entered. A time without a zone is read as the driver
+    /// read those on screen: in UTC, or in the time zone of the connection
+    /// where that is not known.
+    func input(of column: ColumnMeta) -> ColumnInput? {
+        let input = inputs[column.name.lowercased()]
+        return buffer?.showsTimestampsInUTC == true ? input?.shownInUTC : input
+    }
+
+    /// By the name each column has in the grid.
+    func inputs(of columns: [ColumnMeta]) -> [String: ColumnInput] {
+        var found: [String: ColumnInput] = [:]
+        for column in columns { found[column.name] = input(of: column) }
+        return found
+    }
 
     // MARK: - Staging
 
@@ -631,6 +644,10 @@ final class GridEditStaging {
     /// DEFAULTs take effect; a NULL the user chose is written.
     func combinedChangeSet() -> ChangeSet? {
         guard var combined = changeSet, let buffer else { return nil }
+        // Where the times are moments, one without a zone is of a row that a
+        // save read back after the session's zone had changed. A read that
+        // was stopped has no statistics.
+        combined.timestampZones = buffer.showsTimestampsInUTC ? [""] : buffer.timestampZones
         for row in newRows {
             var values: ChangeSet.RowKey = [:]
             for (index, cell) in row.cells.enumerated() {

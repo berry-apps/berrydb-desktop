@@ -56,6 +56,9 @@ public struct ChangeSet: Sendable {
     /// of an engine without transactions; elsewhere the rows are read first
     /// (`SaveObserver`).
     var expected: [RowKey: [Cell]] = [:]
+    /// `QueryStats.timestampZones` of the rows. A save in another zone is
+    /// refused when it has a time without one. Empty compares nothing.
+    public var timestampZones: Set<String> = []
 
     public init(table: TableRef, pkColumns: [String], catalogTypes: [String: String] = [:]) {
         self.table = table
@@ -290,7 +293,9 @@ public struct ChangeSet: Sendable {
     /// back and rethrows. Each statement has to change the one row it is
     /// for: `RowConflictError` says which one did not, and nothing is saved.
     /// Inside a transaction that was already open only the statements of this
-    /// change set are undone, and it stays open.
+    /// change set are undone, and it stays open. `RepeatedHourError` refuses a
+    /// time that the server could take for another moment, and
+    /// `TimeZoneChangedError` one that was read in another time zone.
     ///
     /// On an engine without transactions the rows are not counted, and a
     /// failure after the first statement is a `PartialApplyError`, which says
@@ -327,6 +332,7 @@ public struct ChangeSet: Sendable {
         let check = RowCheck(changes: self, session: session, authorization: approval)
         let alreadyDeleted = try await TransactionScope.run(on: session, options: options) { runner in
             var alreadyDeleted = 0
+            try await requireSingleMoments(on: session, authorization: approval)
             try await observer?.willSave(self, on: session, approval: approval)
             for (index, (change, sql)) in zip(changes, sqls).enumerated() {
                 let rows = try await runner.runCounting(sql)

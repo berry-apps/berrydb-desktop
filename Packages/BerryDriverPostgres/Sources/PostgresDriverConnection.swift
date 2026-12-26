@@ -873,7 +873,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let (year, month, day) = BerryValue.day(since1970: Int(days) + daysTo2000)
         let date = String(format: "%04d-%02d-%02d", year < 1 ? 1 - year : year, month, day)
         let clock = clockText(rest)
-        return year < 1 ? "\(date) \(clock)\(cell.dataType == .timestamptz ? "+00" : "") BC" : "\(date)T\(clock)Z"
+        let isMoment = cell.dataType == .timestamptz
+        return year < 1 ? "\(date) \(clock)\(isMoment ? "+00" : "") BC" : "\(date)T\(clock)\(isMoment ? "Z" : "")"
     }
 
     /// `HH:MM:SS`, with a fraction when there is one.

@@ -12,6 +12,8 @@ public enum BerryValue: Sendable, Hashable {
     case text(String)
     case bytes(Data)
     case date(DateComponents)
+    /// A moment when `hasTimezone`. Otherwise what a clock on the wall shows,
+    /// in the `Date` that a clock in UTC shows it at.
     case timestamp(Date, hasTimezone: Bool)
     case json(String)
     case uuid(UUID)
@@ -49,8 +51,9 @@ extension BerryValue {
         case .date(let c):
             let y = c.year ?? 0, m = c.month ?? 0, d = c.day ?? 0
             return String(format: "%04d-%02d-%02d", y, m, d)
-        case .timestamp(let date, _):
-            return Self.timestampText(date)
+        case .timestamp(let date, let hasTimezone):
+            let text = Self.timestampText(date)
+            return hasTimezone || !text.hasSuffix("Z") ? text : String(text.dropLast())
         case .uuid(let u):
             return u.uuidString.lowercased()
         case .unknown(let raw, let typeName):

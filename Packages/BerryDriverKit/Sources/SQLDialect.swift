@@ -78,10 +78,10 @@ public protocol SQLDialect: Sendable {
     func infinityLiteral(isNegative: Bool) -> String
     /// A calendar date, without a time or an offset.
     func dateLiteral(_ components: DateComponents) -> String
-    /// An instant as a literal. `hasTimezone` is the flag the driver decoded
-    /// the value with: true for a column that stores an instant, such as
-    /// PostgreSQL's `timestamptz`, false for a wall-clock time decoded as
-    /// UTC.
+    /// A time as a literal. `hasTimezone` is the flag the driver decoded the
+    /// value with: true for a moment, such as one of PostgreSQL's
+    /// `timestamptz`, false for a wall-clock time decoded as UTC. A moment is
+    /// written so that it stays the same in a session of any time zone.
     func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String
     /// A query whose first value tells `adjustedForQuotingSettings(_:)` how
     /// the session reads a quoted string now, or nil when
@@ -483,12 +483,47 @@ public protocol BitLiteralWriting: SQLDialect {
     func bitLiteral(_ value: BerryValue) -> String
 }
 
+/// A dialect whose server does not read the zone of a time that is written to
+/// a `timestamp` column, which stores moments.
+public protocol MomentLiteralWriting: SQLDialect {
+    /// `text`, a time with `Z` or an offset, as the same moment; nil for any
+    /// other text.
+    func momentLiteral(_ text: String) -> String?
+    /// As `momentLiteral`, to compare a column with. It takes a moment that no
+    /// column stores, too.
+    func comparedMomentLiteral(_ text: String) -> String?
+    /// An expression for how many other moments the clock of the session shows
+    /// as it shows `literal`: 0, and 1 for an hour that comes twice.
+    func countOfSameTime(as literal: String) -> String
+    /// An expression for the time zone of the session, as in
+    /// `QueryStats.timestampZones`.
+    var sessionTimeZone: String { get }
+    /// An expression for the time zone of the server, which a session can
+    /// name as its own without saying which one that is.
+    var systemTimeZone: String { get }
+    /// Whether the clock of a session with these two answers shows no time
+    /// twice, as in UTC and at an offset.
+    func hasOneOffset(zone: String, system: String?) -> Bool
+}
+
+extension MomentLiteralWriting {
+    /// Whether a column of `catalogType` stores moments that are written in
+    /// the time zone of the session.
+    public func isMomentType(_ catalogType: String) -> Bool { ReadValueExactness.typeName(catalogType) == "timestamp" }
+}
+
 extension SQLDialect {
     /// Writes a value as the literal to store it with in a column whose type
     /// the catalog names `catalogType`, nil when it is not known. A function
     /// for the whole column, since an import writes many values to each.
     public func literalWriter(to catalogType: String?) -> (BerryValue) -> String {
         if ColumnText.isBit(catalogType), let dialect = self as? any BitLiteralWriting { return dialect.bitLiteral }
+        if let catalogType, let dialect = self as? any MomentLiteralWriting, dialect.isMomentType(catalogType) {
+            return { value in
+                guard case .text(let text) = value, let moment = dialect.momentLiteral(text) else { return dialect.literal(value) }
+                return moment
+            }
+        }
         return { self.literal($0) }
     }
 }

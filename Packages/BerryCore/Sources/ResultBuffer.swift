@@ -31,6 +31,9 @@ public final class ResultBuffer {
     public private(set) var readAt: Date?
     @ObservationIgnored private let now: @MainActor () -> Date
     public private(set) var stats: QueryStats?
+    /// Whether a moment is among the rows of `consume`. For a read that was
+    /// stopped or still runs, since `showsTimestampsInUTC` comes with `stats`.
+    @ObservationIgnored private var hasMoments = false
     public private(set) var state: State = .running
     /// What is known of the stopped statement while `state` is `.cancelled`.
     public private(set) var cancellation = ExecutedStatement.Status.cancelled
@@ -80,6 +83,14 @@ public final class ResultBuffer {
 
     public var rowCount: Int { rows.count }
 
+    /// Whether a MySQL `TIMESTAMP` is shown as a moment in UTC. All columns of
+    /// that type in one result are of one kind, so any moment tells it of all.
+    public var showsTimestampsInUTC: Bool { stats?.showsTimestampsInUTC ?? hasMoments }
+
+    /// The time zones of the times without one (`QueryStats.timestampZones`).
+    /// A read that was stopped does not tell them.
+    public var timestampZones: Set<String> { stats?.timestampZones ?? [""] }
+
     /// Seed column metadata for a result that finished with ZERO rows — network
     /// drivers (Postgres/MySQL) only emit columns alongside the first row, so an
     /// empty table's SELECT arrives with no columns. The caller supplies them
@@ -107,6 +118,7 @@ public final class ResultBuffer {
         arrangement += 1
         savedKeys = []
         stats = nil
+        hasMoments = false
         isCutShort = false
         isAppending = false
         appendError = nil
@@ -140,6 +152,7 @@ public final class ResultBuffer {
                         }
                         self.columns = metas
                     case .rows(let batch):
+                        if !self.hasMoments { self.hasMoments = batch.contains(where: \.hasMoment) }
                         self.rows.append(contentsOf: intake.take(batch))
                         self.isCutShort = intake.isFull
                         if intake.isFull { run?.fill() }
@@ -329,13 +342,16 @@ public final class ResultBuffer {
         version += 1
         // Totals of every row shown, since the status line describes those.
         let capacities = [stats?.consumedCapacity, newStats?.consumedCapacity].compactMap { $0 }
-        stats = QueryStats(
+        var total = QueryStats(
             rowsAffected: stats?.rowsAffected,
             duration: (stats?.duration ?? .zero) + (newStats?.duration ?? .zero),
             resume: newStats?.resume,
             consumedCapacity: capacities.isEmpty ? nil : capacities.reduce(0, +),
             database: newStats?.database
         )
+        total.showsTimestampsInUTC = stats?.showsTimestampsInUTC == true && newStats?.showsTimestampsInUTC == true
+        total.timestampZones = (stats?.timestampZones ?? []).union(newStats?.timestampZones ?? [])
+        stats = total
     }
 
     /// Stops the statement and waits for the server to say how it ended, at
@@ -414,6 +430,13 @@ private struct RowIntake {
 }
 
 extension [BerryValue] {
+    fileprivate var hasMoment: Bool {
+        for value in self {
+            if case .timestamp(_, hasTimezone: true) = value { return true }
+        }
+        return false
+    }
+
     /// The bytes held outside the row itself, which only a few kinds of value
     /// have.
     var payloadBytes: Int {
@@ -433,10 +456,13 @@ extension QueryStats {
     /// A cursor stands after every row that was sent, so loading more from it
     /// would skip the rows that were left out.
     fileprivate func withoutResume() -> QueryStats {
-        QueryStats(
+        var stats = QueryStats(
             rowsAffected: rowsAffected, duration: duration, consumedCapacity: consumedCapacity, database: database,
             notices: notices
         )
+        stats.showsTimestampsInUTC = showsTimestampsInUTC
+        stats.timestampZones = timestampZones
+        return stats
     }
 }
 

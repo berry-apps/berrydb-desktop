@@ -211,6 +211,10 @@ public protocol SchemaDumping: Introspector {
 
     func insertRules(for table: TableRef) async throws -> TableInsertRules
 
+    /// For rows that were read before, whose times without a zone are of
+    /// `zones` (`QueryStats.timestampZones`).
+    func insertRules(for table: TableRef, rowsIn zones: Set<String>) async throws -> TableInsertRules
+
     /// Nil on an engine whose backups change no setting that has to be put
     /// back.
     var restoreSettings: SchemaDump.SessionSettings? { get }
@@ -218,6 +222,10 @@ public protocol SchemaDumping: Introspector {
 
 public extension SchemaDumping {
     var restoreSettings: SchemaDump.SessionSettings? { nil }
+
+    func insertRules(for table: TableRef, rowsIn zones: Set<String>) async throws -> TableInsertRules {
+        try await insertRules(for: table)
+    }
 }
 
 /// Orders things so that each comes after what it needs.

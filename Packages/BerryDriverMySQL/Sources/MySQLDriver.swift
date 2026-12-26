@@ -28,7 +28,7 @@ public struct MySQLDriver: DatabaseDriver {
     }
 }
 
-public struct MySQLDialect: SQLDialect, BitLiteralWriting {
+public struct MySQLDialect: SQLDialect, BitLiteralWriting, MomentLiteralWriting {
     /// Whether the session's `sql_mode` holds `NO_BACKSLASH_ESCAPES`, or nil
     /// while it has not been read. Only `plainQuotedString` and the password
     /// statements built on it depend on it; see `adjustedForQuotingSettings`.
@@ -154,6 +154,36 @@ public struct MySQLDialect: SQLDialect, BitLiteralWriting {
         guard let modes else { return MySQLDialect(noBackslashEscapes: nil) }
         let names = modes.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
         return MySQLDialect(noBackslashEscapes: names.contains("NO_BACKSLASH_ESCAPES"))
+    }
+
+    /// A `TIMESTAMP` is read in the time zone of the session, so a moment is
+    /// written in that one. The driver decodes a `TIMESTAMP` whose zone it
+    /// does not know as a time without one, and then the text it came as is
+    /// the right one in the same session.
+    public func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String {
+        let text = SQLTimestampText.utc(date, fractionDigits: 6)
+        return hasTimezone ? MySQLMoment.literal(utc: text) : stringLiteral(text)
+    }
+
+    public func momentLiteral(_ text: String) -> String? {
+        MySQLMoment.utc(text).map { MySQLMoment.literal(utc: $0) }
+    }
+
+    public func comparedMomentLiteral(_ text: String) -> String? { MySQLMoment.comparedLiteral(text) }
+
+    public func countOfSameTime(as literal: String) -> String { MySQLMoment.countOfSameTime(as: literal) }
+
+    public var sessionTimeZone: String { "@@SESSION.time_zone" }
+
+    public var systemTimeZone: String { "@@system_time_zone" }
+
+    public func hasOneOffset(zone: String, system: String?) -> Bool { MySQLSessionZone(session: zone, system: system) != nil }
+
+    /// A key that was typed is a text, with the zone it was typed with.
+    public func literal(_ value: BerryValue, catalogType: String?) -> String {
+        let isTimestamp = catalogType.map(isMomentType) ?? false
+        if isTimestamp, case .text(let text) = value, let moment = momentLiteral(text) { return moment }
+        return literal(value)
     }
 
     /// A `bit` column stores the bytes of a string, so that `'5'` becomes 53,
