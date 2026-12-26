@@ -219,6 +219,7 @@ struct DynamoDBQueryTabTests {
             #expect(fixture.prompter.texts == [request.text])
             #expect(await fixture.requests() == (approves ? [request] : []))
             #expect(fixture.state.outcome == (approves ? .written(.deleteItem) : .notApproved))
+            #expect(fixture.state.hasUnsentText == !approves, "the history has only what was sent")
             #expect(!fixture.state.canOpenItems)
         }
         let readOnly = Fixture(protection: ConnectionProtection(isReadOnly: true))
@@ -309,6 +310,7 @@ struct DynamoDBQueryTabTests {
         state.cancel()
         await state.waitUntilFinished()
         #expect(state.outcome == .notSent)
+        #expect(state.hasUnsentText)
         #expect(await fixture.requests().isEmpty)
     }
 

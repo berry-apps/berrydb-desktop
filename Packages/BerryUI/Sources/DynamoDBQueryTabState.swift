@@ -294,6 +294,7 @@ public final class DynamoDBQueryTabState: Identifiable {
             if request.operation.writes {
                 authorization = await DynamoDBItemGate.authorize([request], on: session, presenter: presenter())
                 guard authorization != nil else {
+                    sentJSON = nil
                     outcome = .notApproved
                     return
                 }
@@ -309,6 +310,7 @@ public final class DynamoDBQueryTabState: Identifiable {
             default: Task.isCancelled && !request.operation.writes
             }
             if wasStopped {
+                if request.operation.writes { sentJSON = nil }
                 outcome = request.operation.writes ? .notSent : .stopped
             } else {
                 failure = QueryFailure(error)
