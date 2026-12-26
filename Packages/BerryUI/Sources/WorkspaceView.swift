@@ -283,7 +283,7 @@ public struct WorkspaceView: View {
                         importSQLInitialURL = nil
                     },
                     onSuccess: {
-                        viewModel.refreshSchemaAfterScript()
+                        viewModel.refreshSchema(harvestReason: .ownDDL)
                     }
                 )
             }
@@ -295,7 +295,7 @@ public struct WorkspaceView: View {
                 running: viewModel.runningWork,
                 onDismiss: { showRestoreDumpSheet = false },
                 onSuccess: {
-                    viewModel.refreshSchemaAfterScript()
+                    viewModel.refreshSchema(harvestReason: .ownDDL)
                 }
             )
         }

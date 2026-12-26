@@ -863,6 +863,19 @@ public final class WorkspaceViewModel {
         guard let store else { return }
         QueryService.historySink = StoreHistorySink(store: store)
         snapshotSink = StoreSnapshotSink(store: store)
+        runningWork.untilEnd = { [weak self] item in self?.historyGap(of: item) }
+    }
+
+    /// The statements of a script that runs from a file are not in the
+    /// history, so a change that is read later can be theirs. Noted as it
+    /// starts for a client that outlives the app, and again by what this
+    /// returns, since the schema can be read in between.
+    private func historyGap(of item: UnsavedWork.Item) -> (@MainActor () -> Void)? {
+        if case .runningBackup = item { return nil }
+        guard let store, let profileID = activeProfileID else { return nil }
+        let note: @MainActor () -> Void = { try? store.noteHistoryGap(profileID: profileID) }
+        note()
+        return note
     }
 
     /// Bounded recent-actions log for the AI `get_ui_state` tool
@@ -1181,13 +1194,6 @@ public final class WorkspaceViewModel {
             try? await refreshObjects(harvestReason: harvestReason)
             try? await refreshCollections()
         }
-    }
-
-    /// Reads the schema again after a script of a file ran, whose statements
-    /// are not in the history. A change that is found now can be theirs.
-    func refreshSchemaAfterScript() {
-        if let profileID = activeProfileID { try? store?.noteHistoryGap(profileID: profileID) }
-        refreshSchema(harvestReason: .ownDDL)
     }
 
     public typealias ConnectionGroup = (name: String?, profiles: [ConnectionProfile])
