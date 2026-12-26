@@ -52,6 +52,9 @@ public struct RowLimits: Sendable, Equatable {
     public var filteredTables: Set<TableRef> = []
     /// Whether a rollback takes back what was written to the table.
     public var followsRollback = true
+    /// Whether the catalog can leave out triggers and foreign keys that the
+    /// account has no right on, and does not say so.
+    public var mayOmitEffects = false
 
     public init() {}
 }

@@ -742,6 +742,9 @@ final class GridEditStaging {
         if !undo.runsTriggers.isEmpty {
             notices.append(L("Commit runs triggers, which can change other rows: \(undo.runsTriggers.joined(separator: ", "))."))
         }
+        if undo.mayMissEffects, !edits.isEmpty {
+            notices.append(L("This account may not see all triggers and foreign keys of the table. If there are others, what they change is not undone."))
+        }
         return ReviewChangesSheetModel(
             title: L("Undo Last Save"),
             statements: edits.statements(dialect: session.dialect).map { PlannedStatement(sql: $0) },

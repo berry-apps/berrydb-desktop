@@ -1107,6 +1107,30 @@ extension GridOnServer {
         }
     }
 
+    /// `reader` has rights on the table alone, and the account of the grid on
+    /// all of them.
+    func whatAnAccountMayNotSeeIsSaid(as reader: String) async throws {
+        #expect(await SchemaCatalog(session: session).undoFacts(of: TableRef(name: texts))?.limits.mayOmitEffects == false)
+        try await behindTheGrid("CREATE USER '\(reader)'@'%' IDENTIFIED BY '\(session.config.password ?? "")'")
+        let manager = ConnectionManager()
+        var failure: (any Error)?
+        do {
+            try await behindTheGrid("GRANT SELECT, INSERT, UPDATE, DELETE ON \(texts) TO '\(reader)'@'%'")
+            let config = session.config
+            let limited = try await manager.open(ConnectionConfig(
+                driver: config.driver, name: reader, host: config.host, port: config.port,
+                username: reader, password: config.password, database: config.database
+            ))
+            let facts = await SchemaCatalog(session: limited).undoFacts(of: TableRef(name: texts))
+            await manager.close(limited.id)
+            #expect(facts?.limits.mayOmitEffects == true)
+        } catch {
+            failure = error
+        }
+        try await behindTheGrid("DROP USER '\(reader)'@'%'")
+        if let failure { throw failure }
+    }
+
     /// A table `(id, …)` of its own, dropped however `body` ends.
     private func withTable(_ suffix: String, _ columns: String, _ body: (String) async throws -> Void) async throws {
         let table = texts + suffix
@@ -1430,6 +1454,13 @@ struct GridSaveMySQLTests {
     @Test(arguments: TestServer.mysqlFamily, ["MyISAM", "MEMORY"])
     func anEngineWithoutTransactionsIsNotUndone(server: TestServer, engine: String) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.anEngineWithoutTransactionsIsNotUndone(engine) }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func whatAnAccountMayNotSeeIsSaid(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.whatAnAccountMayNotSeeIsSaid(as: "berry_reader_\(UUID().uuidString.prefix(8).lowercased())")
+        }
     }
 
     @Test(arguments: TestServer.mysqlFamily)

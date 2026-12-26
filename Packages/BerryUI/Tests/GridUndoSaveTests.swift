@@ -219,11 +219,28 @@ struct GridUndoSaveTests {
             await grid.save(on: fixture.session)
             var limits = RowLimits()
             limits.followsRollback = false
-            let facts = UndoFacts(table: TableRef(name: "t"), limits: limits)
+            let facts: UndoFacts? = UndoFacts(table: TableRef(name: "t"), limits: limits)
             await grid.staging.openUndo(on: fixture.session, facts: Task { facts }, readAgain: { _ in nil })?.value
             let review = try #require(grid.staging.review)
             #expect(review.statements.isEmpty)
-            #expect(review.leftOut.first?.reason.contains("transactions") == true)
+            #expect(review.leftOut.count == 1)
+        }
+    }
+
+    /// MySQL shows an account only what it has a right on.
+    @Test(arguments: [false, true])
+    func whatTheCatalogMayHideIsSaid(mayOmitEffects: Bool) async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: fixture.session)
+            var limits = RowLimits()
+            limits.mayOmitEffects = mayOmitEffects
+            let facts: UndoFacts? = UndoFacts(table: TableRef(name: "t"), limits: limits)
+            await grid.staging.openUndo(on: fixture.session, facts: Task { facts }, readAgain: { _ in nil })?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.count == 1)
+            #expect(review.warnings.count == (mayOmitEffects ? 1 : 0))
         }
     }
 

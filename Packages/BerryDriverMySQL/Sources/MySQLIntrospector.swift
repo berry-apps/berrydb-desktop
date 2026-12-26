@@ -87,9 +87,23 @@ public struct MySQLIntrospector: TableTriggerReading {
 
     /// A rollback leaves the rows of MyISAM, MEMORY and Aria as they are
     /// (https://dev.mysql.com/doc/refman/8.4/en/nontransactional-tables.html).
+    ///
+    /// Triggers are listed to an account with the TRIGGER privilege on their
+    /// table, and foreign keys to one with any privilege on theirs, which can
+    /// lie in every database. So only TRIGGER on all of them shows everything
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-user-privileges-table.html).
+    /// A right that comes from a role is not in this view, and then more is
+    /// said to be hidden than is.
     public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
         var limits = RowLimits()
         limits.followsRollback = try await tableStats(table).engineSupportsTransactions == true
+        let rights = try await connection.queryAll(
+            """
+            SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES
+            WHERE PRIVILEGE_TYPE = 'TRIGGER' AND REPLACE(GRANTEE, '''', '') = CURRENT_USER()
+            """
+        )
+        limits.mayOmitEffects = (rights.first?.integer(0) ?? 0) == 0
         return limits
     }
 

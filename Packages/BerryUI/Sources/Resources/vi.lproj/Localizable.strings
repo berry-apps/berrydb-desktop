@@ -2982,6 +2982,7 @@
 "The server made its key and did not say which." = "Máy chủ tự tạo khoá của hàng và không cho biết khoá nào.";
 "Only edits can be undone in this database, since it cannot check that a whole row is as it was saved." = "Cơ sở dữ liệu này chỉ hoàn tác được các chỉnh sửa, vì không kiểm tra được cả hàng có còn như khi lưu hay không.";
 "The storage engine of the table has no transactions, so an undo that fails halfway could not be taken back." = "Công cụ lưu trữ của bảng không có giao dịch, nên nếu hoàn tác bị lỗi giữa chừng thì không thể trả lại như cũ.";
+"This account may not see all triggers and foreign keys of the table. If there are others, what they change is not undone." = "Tài khoản này có thể không thấy hết trigger và khoá ngoại của bảng. Nếu còn trigger hoặc khoá ngoại khác, những gì chúng thay đổi không được hoàn tác.";
 "It could not be found out whether rows of other tables change with it." = "Không xác định được các hàng của bảng khác có thay đổi theo hay không.";
 "Its values could not be read when it was saved." = "Không đọc được các giá trị của hàng khi lưu.";
 "Nothing was undone: the server did not store the earlier values of the row “%@” (%@). A trigger or a setting of the session may set others." = "Chưa hoàn tác gì: máy chủ không lưu các giá trị trước đó của hàng “%1$@” (%2$@). Có thể một trigger hoặc một thiết lập của phiên đặt giá trị khác.";

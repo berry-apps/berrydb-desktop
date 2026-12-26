@@ -12,6 +12,8 @@ public struct SaveUndo: Sendable {
     public let ranTriggers: [String]
     /// Those that run with `changes`.
     public let runsTriggers: [String]
+    /// Whether the account may not see all triggers and foreign keys.
+    public var mayMissEffects: Bool { facts.limits.mayOmitEffects }
     /// The rows of `changes`, in the same order.
     let rows: [LastSave.Row]
     /// As they are now.
