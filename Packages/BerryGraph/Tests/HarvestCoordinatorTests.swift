@@ -238,12 +238,57 @@ struct HarvestCoordinatorTests {
         let reader = GraphReader(store: store)
         #expect(try reader.tableGraph(profileID: profile).blastRadius(of: "table:shop.t0") == ["view:shop.v"])
 
-        fake.viewsError = DriverError.queryFailed(message: "permission denied", code: nil)
+        var refusal = ServerErrorFields()
+        refusal.isRefusal = true
+        fake.viewsError = DriverError.queryFailed(message: "permission denied", code: nil, fields: refusal)
         let refused = await coordinator.request(.userAction, for: profile)
         guard case .updated(nil, 0, 0, 0, 0) = refused else { Issue.record("\(refused)"); return }
         #expect(try reader.tableGraph(profileID: profile).viewsWithUnknownSources == ["view:shop.v"])
         #expect(try store.schemaGraphState(profileID: profile)?.lastErrorCode == nil)
         #expect(try store.schemaChangeMarks(profileID: profile).count == 1)
+        guard case .unchanged = await coordinator.request(.userAction, for: profile) else { Issue.record("changed again"); return }
+    }
+
+    /// A server that was slow once does not take away what is known, and its
+    /// unchanged version does not keep the sources from being read again.
+    @Test func aFailedReadOfViewSourcesKeepsThemAndIsTriedAgain() async throws {
+        let fake = ScriptedIntrospector(); fake.seed(tables: 2); fake.token = "v1"
+        let view = TableRef(database: "shop", name: "v")
+        fake.summaries.append(SchemaObjectSummary(ref: view, kind: .view, fingerprint: "fp"))
+        fake.views = [ViewSources(view: view, sources: [TableRef(database: "shop", name: "t0")])]
+        let (store, coordinator) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        func impacted() throws -> Set<String> { try GraphReader(store: store).tableGraph(profileID: profile).blastRadius(of: "table:shop.t0") }
+
+        fake.token = "v2"
+        fake.viewsError = DriverError.connectionLost("gone")
+        _ = await coordinator.request(.userAction, for: profile)
+        #expect(try impacted() == ["view:shop.v"])
+        fake.viewsError = nil
+        fake.views = [ViewSources(view: view, sources: [TableRef(database: "shop", name: "t1")])]
+        _ = await coordinator.request(.ownDDL, for: profile)
+        #expect(try impacted().isEmpty)
+        #expect(try store.schemaGraphState(profileID: profile)?.versionToken == "v2")
+    }
+
+    /// The right to read the sources can come without any table changing.
+    @Test func aRefreshSeesViewSourcesOfAnUnchangedCatalog() async throws {
+        let fake = ScriptedIntrospector(); fake.seed(tables: 2); fake.token = "v1"
+        let view = TableRef(database: "shop", name: "v")
+        fake.summaries.append(SchemaObjectSummary(ref: view, kind: .view, fingerprint: "fp"))
+        var refusal = ServerErrorFields()
+        refusal.isRefusal = true
+        fake.viewsError = DriverError.queryFailed(message: "permission denied", code: nil, fields: refusal)
+        let (store, coordinator) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        #expect(try GraphReader(store: store).tableGraph(profileID: profile).viewsWithUnknownSources == ["view:shop.v"])
+
+        fake.viewsError = nil
+        fake.views = [ViewSources(view: view, sources: [TableRef(database: "shop", name: "t0")])]
+        let refreshed = await coordinator.request(.userAction, for: profile)
+        guard case .updated(nil, 0, 0, 0, 0) = refreshed else { Issue.record("\(refreshed)"); return }
+        #expect(try GraphReader(store: store).tableGraph(profileID: profile).viewsWithUnknownSources.isEmpty)
+        #expect(fake.calls.filter { $0.name == "summaries" }.count == 1)
         guard case .unchanged = await coordinator.request(.userAction, for: profile) else { Issue.record("changed again"); return }
     }
 

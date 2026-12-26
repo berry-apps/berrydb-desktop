@@ -294,6 +294,36 @@ extension BerryStore {
         }
     }
 
+    /// Forgets the sources of views that are gone or have a new version under
+    /// `changeID`, for a pass that could not read them. Returns whether there
+    /// were any.
+    public func deleteOutdatedViewSources(profileID: UUID, changeID: Int64?, scope: PassScope? = nil) throws -> Bool {
+        try write { db in
+            try Self.requireScope(scope, profileID: profileID, db)
+            try db.execute(sql: """
+                DELETE FROM schema_view_sources WHERE profileID = ?1 AND NOT EXISTS (
+                    SELECT 1 FROM schema_object o
+                    WHERE o.profileID = ?1 AND o.database = schema_view_sources.database AND o.name = schema_view_sources.name
+                      AND o.kind = 'view' AND o.removedAt IS NULL AND o.changeID IS NOT ?2
+                )
+                """, arguments: [profileID, changeID ?? -1])
+            guard db.changesCount > 0 else { return false }
+            try Self.upsertState(db, profileID: profileID) { $0.revision += 1 }
+            return true
+        }
+    }
+
+    /// Whether a current relation does not know its foreign key, as one that
+    /// an earlier version of the app wrote.
+    public func hasSchemaRelationsWithoutKey(profileID: UUID) throws -> Bool {
+        try read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT EXISTS (SELECT 1 FROM schema_relation INDEXED BY schema_relation_current
+                    WHERE profileID = ? AND removedAt IS NULL AND keyID = '')
+                """, arguments: [profileID]) ?? false
+        }
+    }
+
     /// The sources of every view for which they are known.
     public func schemaViewSources(profileID: UUID) throws -> [SchemaViewSources] {
         let decoder = JSONDecoder()

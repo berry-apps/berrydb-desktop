@@ -616,15 +616,28 @@ struct HarvestPass: Sendable {
         // newer than the token stored at the end and the next pass lists again.
         let token = try await introspector.schemaVersionToken(scope: scope)
         try Task.checkCancellation()
-        if let token, token == state?.versionToken, state?.lastCheckedAt != nil {
+        let bulk = introspector.bulkIntrospection
+        // An earlier version of the app that opened this store since wrote
+        // relations without the key they belong to.
+        let hasKeys = try !bulk || stored { try !store.hasSchemaRelationsWithoutKey(profileID: profileID) }
+        if let token, token == state?.versionToken, state?.lastCheckedAt != nil, hasKeys {
+            // The token does not move with a right that is granted, so a
+            // refresh by hand reads the sources of the views again.
+            var viewsChanged = false
+            if reason == .userAction {
+                viewsChanged = try await readViewSources(introspector, scope: scope, passScope: passScope, changeID: nil).isChanged
+            }
             try stored {
-                try store.updateSchemaGraphState(profileID: profileID, scope: passScope) { Self.markChecked(&$0, at: checkedAt) }
+                try store.updateSchemaGraphState(profileID: profileID, scope: passScope) { state in
+                    Self.markChecked(&state, at: checkedAt)
+                    if viewsChanged { state.lastChangedAt = checkedAt }
+                }
             }
             progress.isSameVersion = true
-            return .unchanged(checkedAt: checkedAt)
+            return viewsChanged
+                ? .updated(changeID: nil, added: 0, changed: 0, removed: 0, completed: 0) : .unchanged(checkedAt: checkedAt)
         }
 
-        let bulk = introspector.bulkIntrospection
         let objects = try await introspector.objectSummaries(scope: scope).map {
             SchemaListedObject(database: $0.ref.database, name: $0.ref.name, kind: $0.kind.rawValue, fingerprint: $0.fingerprint)
         }
@@ -690,35 +703,19 @@ struct HarvestPass: Sendable {
         }
 
         // The last read of the catalog, because PostgreSQL refuses every
-        // statement after a failed one in the same transaction. An account
-        // that may not read the sources, or a slow server, leaves them
-        // unknown; it does not cost the pass what was read before.
-        let views: [ViewSources]
-        do {
-            views = try await introspector.viewSources(scope: scope)
-        } catch {
-            views = []
-        }
-        try Task.checkCancellation()
-        let viewsChanged = try stored {
-            try store.applySchemaViewSources(
-                profileID: profileID,
-                views: views.map { view in
-                    SchemaViewSources(view: .init(view.view), sources: view.sources.map(SchemaViewSources.Name.init))
-                },
-                scope: passScope
-            )
-        }
+        // statement after a failed one in the same transaction.
+        let views = try await readViewSources(introspector, scope: scope, passScope: passScope, changeID: progress.changeID)
 
         try stored { try finishChange(progress) }
         // Every addition, removal and new version is stamped with a change
         // row; a first definition is written in place without one, and so
         // are the keys and view sources a reader of the graph sees.
-        let changedAnything = progress.changeID != nil || progress.completed > 0 || listing.keysRecorded || viewsChanged
+        let changedAnything = progress.changeID != nil || progress.completed > 0 || listing.keysRecorded || views.isChanged
         try stored {
             try store.updateSchemaGraphState(profileID: profileID, scope: passScope) { state in
                 Self.markChecked(&state, at: checkedAt)
-                state.versionToken = token
+                // Without the sources the next pass has to look again.
+                state.versionToken = views.isRead ? token : nil
                 if changedAnything { state.lastChangedAt = checkedAt }
             }
         }
@@ -727,6 +724,34 @@ struct HarvestPass: Sendable {
             changeID: progress.changeID, added: listing.added, changed: progress.changed,
             removed: listing.removed, completed: progress.completed
         )
+    }
+
+    /// Reads which tables each view uses. An account that may not read that
+    /// leaves it unknown, also what was known before the right was taken
+    /// away. After another failure, such as that of a slow server, what is
+    /// stored stays for the views that did not change under `changeID`, and
+    /// `isRead` is false. Neither costs the pass what it has read before.
+    private func readViewSources(
+        _ introspector: any Introspector, scope: SchemaScope, passScope: PassScope, changeID: Int64?
+    ) async throws -> (isRead: Bool, isChanged: Bool) {
+        let views: [ViewSources]
+        do {
+            views = try await introspector.viewSources(scope: scope)
+        } catch let error as DriverError where error.isRefusal {
+            views = []
+        } catch {
+            try Task.checkCancellation()
+            return (false, try stored {
+                try store.deleteOutdatedViewSources(profileID: profileID, changeID: changeID, scope: passScope)
+            })
+        }
+        try Task.checkCancellation()
+        let sources = views.map { view in
+            SchemaViewSources(view: .init(view.view), sources: view.sources.map(SchemaViewSources.Name.init))
+        }
+        return (true, try stored {
+            try store.applySchemaViewSources(profileID: profileID, views: sources, scope: passScope)
+        })
     }
 
     /// The writes for one chunk. A detail is matched to its listed object by
