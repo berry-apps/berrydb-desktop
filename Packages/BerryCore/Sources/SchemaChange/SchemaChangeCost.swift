@@ -471,6 +471,9 @@ extension SchemaServer {
 struct NamesBefore {
     private var tables: [TableRef: TableRef] = [:]
     private var created: Set<TableRef> = []
+    /// Tables, by their new names, that lose their primary key only after the
+    /// renames, as on MySQL.
+    private var losingKeyLater: Set<TableRef> = []
     private var columns: [TableRef: [String: String]] = [:]
     /// Columns that the same list adds or gives another type.
     private var changed: [TableRef: Set<String>] = [:]
@@ -493,9 +496,9 @@ struct NamesBefore {
             case .alterColumn(let table, let old, let new):
                 if old.name != new.name { columns[table, default: [:]][new.name] = old.name }
                 if old.type != new.type { changed[table, default: []].insert(new.name) }
-            case .dropTable, .dropColumn, .createIndex, .dropIndex, .renameIndex, .addForeignKey, .dropForeignKey, .addKey, .dropKey,
-                 .addCheck, .dropCheck, .renameConstraint: break
-            case .rebuildTable: break
+            case .dropKey(let table, _): if tables[table] != nil { losingKeyLater.insert(table) }
+            case .dropTable, .dropColumn, .createIndex, .dropIndex, .renameIndex, .addForeignKey, .dropForeignKey, .addKey,
+                 .addCheck, .dropCheck, .renameConstraint, .rebuildTable: break
             }
         }
         // A copy is made before the renames and named by what is there then.
@@ -523,6 +526,7 @@ struct NamesBefore {
     /// tables are renamed, so its name can be one that another table takes.
     func table(of change: SchemaChange) -> TableRef? {
         switch change {
+        case .dropKey(let table, _) where losingKeyLater.contains(table): break
         case .renameTable, .dropTable, .dropColumn, .dropIndex, .dropForeignKey, .dropKey, .dropCheck, .rebuildTable:
             if tables.values.contains(change.table) { return change.table }
         case .createTable, .addColumn, .renameColumn, .alterColumn, .createIndex, .renameIndex, .addForeignKey, .addKey, .addCheck,

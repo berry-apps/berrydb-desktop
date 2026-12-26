@@ -101,7 +101,7 @@ public enum OnlineSchemaChange: Sendable, Equatable {
             var parts: Set<[String]> = []
             for change in statement.changes {
                 if !removed.isDisjoint(with: added(by: change, names)) { return true }
-                parts.formUnion(Self.removed(by: change, isRebuilt: isRebuilt))
+                parts.formUnion(Self.removed(by: change, names, isRebuilt: isRebuilt))
             }
             removed.formUnion(parts)
         }
@@ -111,8 +111,8 @@ public enum OnlineSchemaChange: Sendable, Equatable {
     /// What an index, a key or a check that is removed is known by. One with
     /// another name on the same column takes its place too. A check does not
     /// say what it is about, so any new one counts.
-    private static func removed(by change: SchemaChange, isRebuilt: Bool) -> Set<[String]> {
-        let table = change.table.spelledOut
+    private static func removed(by change: SchemaChange, _ names: NamesBefore, isRebuilt: Bool) -> Set<[String]> {
+        let table = (names.table(of: change) ?? change.table).spelledOut
         switch change {
         case .dropIndex(_, let index):
             return parts("index", index.name, index.columns, table).union(isRebuilt ? [["any index", table]] : [])

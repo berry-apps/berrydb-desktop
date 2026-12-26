@@ -256,6 +256,9 @@ struct ConstraintComparison {
             isClustered: keys.primaryKey?.isClustered
         )
         result.added = [.addKey(renamedTable, spec)]
+        // MySQL does both in one statement after the renames, when another
+        // table can have the old name.
+        if driver == .mysql, let old = keys.primaryKey { result.dropped = [.dropKey(renamedTable, old)] }
         return result
     }
 

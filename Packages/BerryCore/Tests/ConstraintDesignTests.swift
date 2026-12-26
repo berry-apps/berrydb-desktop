@@ -99,6 +99,35 @@ struct ConstraintDesignTests {
         ])
     }
 
+    /// MySQL drops the old key after the renames, when another table has the
+    /// name that this one had.
+    @Test func aKeyIsDroppedFromItsOwnTableWhenNamesMove() throws {
+        var (first, second) = (orders(on: .mysql), orders(on: .mysql))
+        first.columns[1].isNullable = false
+        second.columns[1].isNullable = false
+        second.name = "items"
+        var (archive, renamed) = (first, second)
+        archive.name = "archive"
+        renamed.name = "orders"
+        move(&archive)
+        move(&renamed)
+        let made = DesignEditDiff.plan(
+            original: SchemaDesign(tables: [first, second]), edited: SchemaDesign(tables: [archive, renamed]), driver: .mysql
+        )
+        #expect(made.blocked.isEmpty)
+        let emitter = try #require(DriverID.mysql.schemaChangeEmitter)
+        let planned = try emitter.statements(for: made, dialect: DriverID.mysql.testDialect)
+        #expect(planned.map(\.sql) == [
+            "ALTER TABLE `sales`.`orders` RENAME TO `sales`.`archive`",
+            "ALTER TABLE `sales`.`items`\n  RENAME TO `sales`.`orders`,\n  DROP PRIMARY KEY,\n  ADD PRIMARY KEY (`code`)",
+            "ALTER TABLE `sales`.`archive`\n  DROP PRIMARY KEY,\n  ADD PRIMARY KEY (`code`)",
+        ])
+        let names = NamesBefore(made.changes)
+        let losing = made.changes.filter { if case .dropKey = $0 { true } else { false } }
+        #expect(losing.map { names.table(of: $0)?.name } == ["orders", "items"])
+        #expect(OnlineSchemaChange.mysql.suits(planned, dialect: DriverID.mysql.testDialect))
+    }
+
     @Test(arguments: engines)
     func aLongerKeyKeepsTheOrderItHad(driver: DriverID) {
         var table = orders(on: driver)
