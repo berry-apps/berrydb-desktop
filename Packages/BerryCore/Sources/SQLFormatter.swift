@@ -43,13 +43,27 @@ public enum SQLFormatter {
         /// A routine or a trigger. Its body has a layout of its own, which
         /// the rules for a query would take apart.
         case routine
+        /// It was not done within `longestWait`.
+        case timeLimit
     }
+
+    /// The editor stands still while it is formatted.
+    private static let longestWait = Duration.seconds(5)
 
     /// Formats `sql`, or the part of it in `selection`, for the engine of
     /// `driver`. The whole text is read either way: where a selection starts
     /// inside a string or a comment, the part alone reads as something else.
     public static func format(
         _ sql: String, driver: DriverID?, selection: NSRange? = nil, style: Style = Style()
+    ) -> Outcome {
+        let end = ContinuousClock.now + longestWait
+        return format(sql, driver: driver, selection: selection, style: style, isOutOfTime: { ContinuousClock.now >= end })
+    }
+
+    /// - Parameter isOutOfTime: asked between steps that each read the text or
+    ///   a statement once.
+    static func format(
+        _ sql: String, driver: DriverID?, selection: NSRange?, style: Style, isOutOfTime: () -> Bool
     ) -> Outcome {
         var part = sql.startIndex..<sql.endIndex
         if let selection {
@@ -65,19 +79,36 @@ public enum SQLFormatter {
         }
         if let refusal = source.refusal, source.pieces.isEmpty { return .unchanged(refusal) }
 
+        if isOutOfTime() { return .unchanged(.timeLimit) }
+
         let whole = sql.startIndex..<sql.endIndex
-        var left = statementsToLeave(in: source, of: sql, driver: driver)
-        var layout = SQLFormatterLayout(source, driver: driver, style: style, kept: left.map(\.tokens))
+        let (ranges, areWhole) = statements(in: source, of: sql, driver: driver)
+        let starts = ranges.map(\.lowerBound)
+        var left = statementsToLeave(in: source, ranges: ranges, areWhole: areWhole)
+        var layout = SQLFormatterLayout(source, driver: driver, style: style, starts: starts, kept: left.map(\.tokens))
         func isSafe() -> Bool { readsTheSame(sql, apply(layout.edits(within: whole), to: sql, within: whole), driver: driver) }
+        if isOutOfTime() { return .unchanged(.timeLimit) }
         if !isSafe() {
+            // Where a server may read the text itself in a way that is not
+            // known, no layout of a part of it can be compared either.
+            guard readsTheSame(sql, sql, driver: driver) else { return .unchanged(.meaningWouldChange) }
             // A statement that would read as another one is left as it is.
-            left = statements(in: source, of: sql, driver: driver).ranges.compactMap { tokens in
-                if let known = left.first(where: { $0.tokens.overlaps(tokens) }) { return known }
+            var known = left[...]
+            left = []
+            for tokens in ranges {
+                if isOutOfTime() { return .unchanged(.timeLimit) }
+                while let first = known.first, first.tokens.upperBound < tokens.lowerBound { known.removeFirst() }
+                if let first = known.first, first.tokens.overlaps(tokens) {
+                    left.append(first)
+                    continue
+                }
                 let range = source.pieces[tokens.lowerBound].range.lowerBound..<source.pieces[tokens.upperBound].range.upperBound
-                let after = apply(layout.edits(within: range), to: sql, within: range)
-                return readsTheSame(String(sql[range]), after, driver: driver) ? nil : Left(tokens: tokens, reason: .meaningWouldChange)
+                let after = apply(layout.edits(within: range, of: tokens), to: sql, within: range)
+                if !readsTheSame(String(sql[range]), after, driver: driver) {
+                    left.append(Left(tokens: tokens, reason: .meaningWouldChange))
+                }
             }
-            layout = SQLFormatterLayout(source, driver: driver, style: style, kept: left.map(\.tokens))
+            layout = SQLFormatterLayout(source, driver: driver, style: style, starts: starts, kept: left.map(\.tokens))
             guard isSafe() else { return .unchanged(.meaningWouldChange) }
         }
 
@@ -96,8 +127,7 @@ public enum SQLFormatter {
         let reason: Refusal
     }
 
-    private static func statementsToLeave(in source: SQLFormatterText, of sql: String, driver: DriverID?) -> [Left] {
-        let (ranges, areWhole) = statements(in: source, of: sql, driver: driver)
+    private static func statementsToLeave(in source: SQLFormatterText, ranges: [ClosedRange<Int>], areWhole: Bool) -> [Left] {
         var left: [Left] = []
         for tokens in ranges {
             let words = source.pieces[tokens].lazy.filter { $0.depth == 0 }.compactMap(\.word)
@@ -106,7 +136,7 @@ public enum SQLFormatter {
             left.append(Left(tokens: areWhole ? tokens : tokens.lowerBound...(source.pieces.count - 1), reason: .routine))
             if !areWhole { break }
         }
-        if source.refusal == .unterminated, let last = ranges.last {
+        if source.refusal == .unterminated || source.hasStringInsideAWord, let last = ranges.last {
             // Any quote can be the one without a partner, and then what
             // follows it is read inside out: strings as code, code as strings.
             let quote = source.pieces.firstIndex(where: \.isQuoted) ?? last.lowerBound
@@ -126,7 +156,7 @@ public enum SQLFormatter {
         in source: SQLFormatterText, of sql: String, driver: DriverID?
     ) -> (ranges: [ClosedRange<Int>], areWhole: Bool) {
         let pieces = source.pieces
-        guard let split = try? StatementSplitter.split(sql, driver: driver) else {
+        guard let split = try? StatementSplitter.split(sql, driver: driver, listsRounds: false) else {
             let ends = pieces.indices.filter { pieces[$0].isPunctuation(";") && pieces[$0].depth == 0 }
             let starts = [0] + ends.map { $0 + 1 }
             return (zip(starts, ends + [pieces.count - 1]).filter { $0 <= $1 }.map { $0...$1 }, false)
@@ -137,7 +167,8 @@ public enum SQLFormatter {
             guard let range = Range(statement.range, in: sql) else { continue }
             while next < pieces.count, pieces[next].range.lowerBound < range.lowerBound { next += 1 }
             let first = next
-            while next < pieces.count, pieces[next].range.upperBound <= range.upperBound { next += 1 }
+            // For MySQL the `$$` of a script is part of the word in `END$$`.
+            while next < pieces.count, pieces[next].range.lowerBound < range.upperBound { next += 1 }
             if first < next { ranges.append(first...(next - 1)) }
         }
         return (ranges, true)
@@ -260,6 +291,9 @@ struct SQLFormatterText {
     let pieces: [Piece]
     /// `gaps[i]` stands before `pieces[i]`; the last one ends the text.
     let gaps: [Gap]
+    /// The pieces that start a statement with no `;` before it, where SQL
+    /// Server reads the text.
+    let transactSQLStarts: [Int]
     /// What rules out any layout of the text.
     let refusal: SQLFormatter.Refusal?
 
@@ -291,6 +325,13 @@ struct SQLFormatterText {
         gaps.append(Gap(scalars[position...]))
         self.pieces = pieces
         self.gaps = gaps
+        var starts: [Int] = []
+        var count = 0
+        for statement in lexed.statements {
+            for boundary in statement.transactSQLBoundaries { starts.append(count + boundary) }
+            count += statement.tokens.count
+        }
+        transactSQLStarts = starts
         if lexed.hazards.contains(.unterminated) {
             refusal = .unterminated
         } else if pieces.contains(where: { $0.kind == .punctuation("\\") }) {
@@ -328,6 +369,30 @@ struct SQLFormatterText {
         }
         return true
     }
+
+    /// Whether a string touches a word, as in `'It's here'`. Two quotes that
+    /// are missing make the number of quotes even again, so nothing is left
+    /// open, and what is a string and what is code have changed places. A
+    /// prefix such as `N'…'`, the type in `date'…'` and a keyword can touch a
+    /// string that is whole.
+    var hasStringInsideAWord: Bool {
+        for index in pieces.indices.dropFirst() where gaps[index].isEmpty {
+            let left = pieces[index - 1], right = pieces[index]
+            if left.kind == .string {
+                if right.kind == .number { return true }
+                if let word = right.word, !SQLFormatterWords.keywords.contains(word) { return true }
+            } else if right.kind == .string, let word = left.word {
+                // `_utf8mb4'…'` names a character set of MySQL.
+                let opensString = Self.beforeStrings.contains(word) || word.hasPrefix("_")
+                if !opensString, !SQLFormatterWords.keywords.contains(word) { return true }
+            }
+        }
+        return false
+    }
+
+    private static let beforeStrings: Set<String> = [
+        "N", "E", "U", "X", "B", "DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ", "INTERVAL",
+    ]
 
     /// PostgreSQL joins two strings only over a line break
     /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS),

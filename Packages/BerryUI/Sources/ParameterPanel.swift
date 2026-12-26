@@ -9,6 +9,7 @@ struct ParameterPanel: View {
     let text: String
     let driver: DriverID?
     @FocusState private var focused: String?
+    @State private var reader = EditorTextReader()
 
     /// Rows seen at once; more of them scroll.
     private static let visibleRows = 4
@@ -23,9 +24,8 @@ struct ParameterPanel: View {
             // `EditorTabView.schedulePersist`.
             if isShown || text.utf8.count > 10_000 { try? await Task.sleep(nanoseconds: 250_000_000) }
             guard !Task.isCancelled else { return }
-            let reading = Task.detached { [text, driver] in EditorParameters.places(in: text, driver: driver) }
-            let places = await reading.value
-            if !Task.isCancelled { parameters.show(places) }
+            let places = await reader.places(in: text, driver: driver)
+            if let places, !Task.isCancelled { parameters.show(places) }
         }
     }
 
@@ -79,7 +79,10 @@ struct ParameterPanel: View {
         ScrollView {
             VStack(spacing: BerryTheme.Space.xs) {
                 ForEach(parameters.names, id: \.self) { name in
-                    ParameterRow(name: name, input: input(name), problem: parameters.problems[name], focused: $focused)
+                    ParameterRow(
+                        name: name, subject: parameters.subjects[name], input: input(name),
+                        problem: parameters.problems[name], focused: $focused
+                    )
                 }
             }
             .padding(.horizontal, BerryTheme.Space.md)
@@ -99,6 +102,8 @@ struct ParameterPanel: View {
 
 private struct ParameterRow: View {
     let name: String
+    /// The code before a `?`, which has no name to know it by.
+    let subject: String?
     @Binding var input: ParameterInput
     let problem: ParameterInput.Problem?
     var focused: FocusState<String?>.Binding
@@ -106,12 +111,12 @@ private struct ParameterRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: BerryTheme.Space.sm) {
-                Text(verbatim: name)
+                title
                     .font(.system(.callout, design: .monospaced))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(width: 110, alignment: .leading)
-                    .help(Text(verbatim: name))
+                    .help(Text(verbatim: subject.map { "\(name)  \($0)" } ?? name))
                 Picker(L("Type of \(name)"), selection: $input.type) {
                     ForEach(ParameterType.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
                 }
@@ -133,6 +138,11 @@ private struct ParameterRow: View {
             }
         }
         .frame(minHeight: 22)
+    }
+
+    private var title: Text {
+        guard let subject else { return Text(verbatim: name) }
+        return Text(verbatim: name) + Text(verbatim: " " + subject).foregroundStyle(.secondary)
     }
 
     @ViewBuilder

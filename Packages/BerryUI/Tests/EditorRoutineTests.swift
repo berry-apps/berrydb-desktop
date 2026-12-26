@@ -154,6 +154,36 @@ struct EditorRoutineTests {
         ])
     }
 
+    /// Each round puts a new result in the place of the last one. The tab that
+    /// is open stays open, also before the round has any rows, and the summary
+    /// counts what every round returned.
+    @Test func theOpenResultStaysWhileRoundsRun() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .rows("SELECT 1", columns: ["a"], rows: [[.int(1)]]),
+            .rows("SELECT 2", columns: ["b"], rows: [[.int(1)], [.int(2)]]),
+        ])
+        let session = Self.session(.sqlserver, on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Script", text: "SELECT 1; SELECT 2\nGO 3")
+        document.autoLimit = nil
+        document.run(.all, on: session, presenter: Approving())
+        try await until { await !document.isRunning }
+        #expect(document.startedCount == 6)
+        #expect(document.returnedRowCount == 9)
+
+        let last = try #require(document.results.last)
+        let time = document.totalTime
+        document.pane.selected = .result(last.id)
+        let next = EditorResult(
+            sql: last.sql, buffer: ResultBuffer(), origin: .run, sessionID: session.id, rowLimit: nil
+        )
+        document.showNextRound(next, at: 1)
+        #expect(document.shownTab == .result(next.id))
+        #expect(document.resultSets.map(\.result.sql) == ["SELECT 1", "SELECT 2"])
+        #expect(document.returnedRowCount == 9)
+        #expect(document.totalTime == time)
+    }
+
     /// The statement at the caret runs once, whatever its batch does.
     @Test func theStatementAtTheCaretIsNotRepeated() async throws {
         let connection = RecordedConnection(matching: .contains)

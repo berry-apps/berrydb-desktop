@@ -122,6 +122,75 @@ struct SQLFormatterStructureTests {
             == "SELECT 1;\n\nSELECT 2;\nSELECT 3;\n\n-- note\nSELECT 4")
     }
 
+    // MARK: - Scripts
+
+    /// T-SQL is written without `;`, so its line breaks and what the lines
+    /// begin with are all that shows where a statement starts and which block
+    /// it is in.
+    @Test func statementsWithoutASemicolonKeepTheirLines() {
+        let script = """
+        declare @a int
+        set @a=1
+        if @a = 1
+        begin
+            select a, b from t where a=1
+
+            -- why
+            print @a
+            set @a = 2;
+            exec p @a
+        end
+        else
+        \tprint 'x'
+        select 1 print 2
+        """
+        let expected = """
+        declare @a int
+        SET @a = 1
+        if @a = 1
+        begin
+            SELECT a,
+                b
+            FROM t
+            WHERE a = 1
+
+            -- why
+            print @a
+            SET @a = 2;
+            exec p @a
+        end
+        ELSE
+        \tprint 'x'
+        SELECT 1
+        print 2
+        """
+        #expect(formatted(script, driver: .sqlserver) == expected)
+        #expect(formatted(expected, driver: .sqlserver) == expected)
+        // Outside a block, a `;` parts two statements well enough.
+        #expect(formatted("if @a = 1\n    set @a=2;\n  select 1", driver: .sqlserver) == "if @a = 1\n    SET @a = 2;\nSELECT 1")
+        let oneLine = "DECLARE @a int SET @a = 1 PRINT @a"
+        #expect(formatted(oneLine, driver: .sqlserver) == oneLine)
+    }
+
+    @Test(arguments: ["//", "$$"])
+    func routinesBetweenDelimitersKeepTheirLines(mark: String) {
+        func script(_ last: String) -> String {
+            """
+            delimiter \(mark)
+            create procedure a() begin
+              select  1;
+              end\(mark)
+
+            create procedure b() begin select  2; end \(mark)
+            DROP procedure if EXISTS c \(mark)
+            create procedure c() begin select  3; end \(mark)
+            delimiter ;
+            \(last)
+            """
+        }
+        #expect(SQLFormatter.format(script("select  4"), driver: .mysql) == .formatted(script("SELECT 4"), leaving: .routine))
+    }
+
     // MARK: - What is left as it is
 
     @Test(arguments: [
@@ -166,6 +235,53 @@ struct SQLFormatterStructureTests {
             #expect(SQLFormatter.format("select  0;\n" + sql, driver: driver)
                 == .formatted("SELECT 0;\n" + sql, leaving: .unterminated), "\(driver)")
         }
+    }
+
+    /// The time is counted in questions, so the result does not depend on the
+    /// machine. The last statement of the text makes Format compare them one
+    /// by one.
+    @Test func aTextThatTakesTooLongIsLeftAlone() {
+        let sql = String(repeating: "select  1;\n", count: 20) + "select  a, go from t"
+        func outcome(after limit: Int) -> SQLFormatter.Outcome {
+            var asked = 0
+            return SQLFormatter.format(sql, driver: .sqlserver, selection: nil, style: .init()) {
+                asked += 1
+                return asked > limit
+            }
+        }
+        for limit in [0, 1, 2, 12] {
+            #expect(outcome(after: limit) == .unchanged(.timeLimit), "\(limit)")
+        }
+        let whole = String(repeating: "SELECT 1;\n", count: 20) + "select  a, go from t"
+        #expect(outcome(after: 1000) == .formatted(whole, leaving: .meaningWouldChange))
+    }
+
+    /// MySQL before 8.0 skips the comment, and the `;` in it with it. No
+    /// layout can be compared then, however many statements there are.
+    @Test func aTextWithoutOneReadingIsLeftAtOnce() {
+        let sql = String(repeating: "select  1;\n", count: 50) + "select  1 /*!80000 + 1; select 2 */"
+        var asked = 0
+        let outcome = SQLFormatter.format(sql, driver: .mysql, selection: nil, style: .init()) {
+            asked += 1
+            return false
+        }
+        #expect(outcome == .unchanged(.meaningWouldChange))
+        #expect(asked < 5)
+    }
+
+    /// With two quotes missing none is open, and `not in` reads as code.
+    @Test func whatFollowsAQuoteInsideAWordIsKept() {
+        let twice = "update t set a = 'It's  not in', b = 'It's  not in' where id = 1;\nselect  1"
+        let before = "update t set a = 'the dogs'  tails', b = 'x  y' where c = 'cats'  tails'"
+        for driver in [DriverID.postgres, .mysql, .sqlserver, .sqlite, .dynamodb] {
+            for sql in [twice, before] {
+                #expect(SQLFormatter.format(sql, driver: driver) == .unchanged(.unterminated), "\(driver)")
+                #expect(SQLFormatter.format("select  0;\n" + sql, driver: driver)
+                    == .formatted("SELECT 0;\n" + sql, leaving: .unterminated), "\(driver)")
+            }
+        }
+        #expect(formatted("select  date'2026-12-31', 'a'from t where b like'c'", driver: .postgres)
+            == "SELECT date'2026-12-31',\n    'a'from t\nWHERE b like'c'")
     }
 
     // MARK: - Every statement in every layout

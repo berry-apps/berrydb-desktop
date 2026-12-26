@@ -251,6 +251,9 @@ struct TransactSQLBatch {
     static let heldBytes = 1 << 20
     /// The rounds of a batch are listed before a run, so there is a limit.
     static let mostRepeats = 10_000
+    /// The same for all rounds of one batch together. A statement of a list
+    /// takes about 100 bytes, so 5,000 before a `GO 10000` would fill 5 GB.
+    static let mostStatements = 1_000_000
 
     var words: TransactSQLBatchWords
     var pieces: [Piece] = []

@@ -14,6 +14,14 @@ public final class RepeatedRounds: QueryHistorySink, @unchecked Sendable {
     private var count = 0
     private var isFinished = false
 
+    /// The statement in the text of an entry, and how many rounds the entry
+    /// stands for. Nil for a statement that ran once.
+    public static func rounds(in text: String) -> (statement: String, count: Int)? {
+        guard let mark = text.range(of: "\nGO ", options: .backwards), let count = Int(text[mark.upperBound...]), count > 1
+        else { return nil }
+        return (String(text[..<mark.lowerBound]), count)
+    }
+
     /// - Parameter count: how often the statement runs when nothing stops it.
     init(_ count: Int, into next: any QueryHistorySink) {
         expected = count

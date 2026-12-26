@@ -175,10 +175,12 @@ struct SQLFormatterMeaningTests {
     }
 
     /// Here the quote in the comment closes what is left over, so both
-    /// readings are whole, and `  a  b` is a string only in one of them.
+    /// readings are whole, and `  a  b` is a string only in one of them. The
+    /// `s` that then touches a string shows that a quote is missing.
     @Test func leavesStringsAloneThatLookWholeEitherWay() {
         let path = "select 'C:\\', '  a  b' -- it's"
-        #expect(SQLFormatter.format(path, driver: .mysql) == .unchanged(.meaningWouldChange))
+        #expect(SQLFormatter.format(path, driver: .mysql) == .unchanged(.unterminated))
+        #expect(SQLFormatter.format("select 'C:\\', '  a  b' -- it' s", driver: .mysql) == .unchanged(.meaningWouldChange))
         #expect(formatted("select 'it\\'s',  a  from t -- its", driver: .mysql) == "SELECT 'it\\'s',\n    a\nFROM t -- its")
     }
 

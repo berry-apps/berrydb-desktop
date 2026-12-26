@@ -70,6 +70,14 @@ struct ObjectTemplateTests {
         }
         #expect(CreatedObject("ALTER INDEX ALL ON t REBUILD", driver: .sqlserver) == nil)
         #expect(CreatedObject("ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = 1", driver: .sqlserver) == nil)
+        for sql in [
+            "CREATE XML SCHEMA COLLECTION dbo.x AS N'<a/>'", "CREATE DATABASE AUDIT SPECIFICATION x FOR SERVER AUDIT y",
+            "CREATE DATABASE ENCRYPTION KEY WITH ALGORITHM = AES_256", "CREATE EVENT SESSION s ON SERVER",
+        ] {
+            #expect(CreatedObject(sql, driver: .sqlserver) == nil, "\(sql)")
+        }
+        #expect(CreatedObject("CREATE DATABASE audit", driver: .sqlserver)?.name == "DATABASE audit")
+        #expect(CreatedObject("CREATE SCHEMA collection", driver: .sqlserver)?.name == "SCHEMA collection")
         #expect(CreatedObject("CREATE EVENT TRIGGER x ON ddl_command_end EXECUTE FUNCTION f()", driver: .postgres)?.name == "EVENT TRIGGER x")
         #expect(CreatedObject("CREATE MATERIALIZED VIEW IF NOT EXISTS v AS SELECT 1", driver: .postgres)?.name == "VIEW v")
         #expect(CreatedObject("ALTER TABLE ONLY t ADD a int", driver: .postgres)?.name == "TABLE t")

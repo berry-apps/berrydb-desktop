@@ -5384,9 +5384,22 @@ public final class WorkspaceViewModel {
         let recent = (try? store.history(for: .profile(profileID), limit: 500)) ?? []
         return Array(
             recent.filter { $0.status == "success" }
+                .map(Self.oneRound)
                 .sorted { $0.durationMS > $1.durationMS }
                 .prefix(limit)
         )
+    }
+
+    /// The entry of a repeated batch has the time and the rows of all its
+    /// rounds, and a fast INSERT before a `GO 500` is not a slow query. It
+    /// counts as one round of average length.
+    private nonisolated static func oneRound(of entry: QueryHistoryEntry) -> QueryHistoryEntry {
+        guard let (statement, count) = RepeatedRounds.rounds(in: entry.sql) else { return entry }
+        var round = entry
+        round.sql = statement
+        round.durationMS = entry.durationMS / count
+        round.rowCount = entry.rowCount.map { $0 / count }
+        return round
     }
 
     // MARK: - NoSQL/vector: connect

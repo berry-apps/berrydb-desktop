@@ -173,13 +173,13 @@ struct SQLEditorFormatTests {
         func texts(_ language: String) throws -> [String] {
             let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
             let bundle = try #require(Bundle(path: path))
-            return [.unterminated, .backslash, .meaningWouldChange, .routine].map {
+            return [.unterminated, .backslash, .meaningWouldChange, .routine, .timeLimit].map {
                 formatRefusalText($0, driver: .postgres, bundle: bundle)
             } + [formatRefusalText(.meaningWouldChange, driver: nil, bundle: bundle)]
         }
         let english = try texts("en"), vietnamese = try texts("vi")
-        #expect(Set(english).count == 5)
-        #expect(Set(vietnamese).count == 5)
+        #expect(Set(english).count == 6)
+        #expect(Set(vietnamese).count == 6)
         #expect(Set(english).isDisjoint(with: vietnamese))
     }
 }

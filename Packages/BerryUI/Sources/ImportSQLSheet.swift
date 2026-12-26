@@ -393,7 +393,7 @@ public struct ImportSQLSheet: View {
             )
         case .batchCount(let count, let line):
             String(
-                localized: "Line \(line): GO \(count) cannot be run. A batch can be repeated up to 10,000 times, if it is shorter than 1 MB.",
+                localized: "Line \(line): GO \(count) cannot be run. A batch can be repeated up to 10,000 times if it is shorter than 1 MB, and all its rounds together can have at most 1,000,000 statements.",
                 bundle: bundle
             )
         case .batchSeparatorLine(let line):

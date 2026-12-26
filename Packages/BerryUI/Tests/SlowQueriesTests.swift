@@ -54,6 +54,30 @@ struct SlowQueriesTests {
         vm.disconnect()
     }
 
+    /// The time of a repeated batch is that of all its rounds.
+    @Test func aRepeatedBatchIsAsSlowAsOneOfItsRounds() async throws {
+        let storePath = tempPath("store")
+        let vm = try WorkspaceViewModel(storePath: storePath)
+        let profile = ConnectionProfile(driverID: "sqlite", name: "rounds", filePath: makeSQLiteDB())
+        await vm.connect(profile: profile)
+        _ = try #require(vm.session)
+        let store = try BerryStore(path: storePath)
+        try store.record(QueryHistoryEntry(
+            profileID: profile.id, sql: "INSERT INTO t VALUES (1)\nGO 500", startedAt: Date(), durationMS: 5000, status: "success",
+            rowCount: 500
+        ))
+        try store.record(QueryHistoryEntry(
+            profileID: profile.id, sql: "SELECT * FROM slow", startedAt: Date(), durationMS: 900, status: "success"
+        ))
+
+        let slowest = vm.slowestQueries(limit: 2)
+
+        #expect(slowest.map(\.sql) == ["SELECT * FROM slow", "INSERT INTO t VALUES (1)"])
+        #expect(slowest.map(\.durationMS) == [900, 10])
+        #expect(slowest.map(\.rowCount) == [nil, 1])
+        vm.disconnect()
+    }
+
     @Test func emptyWithoutAnActiveProfile() throws {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
         #expect(vm.slowestQueries().isEmpty)
