@@ -191,7 +191,7 @@ struct MCPToolCatalogTests {
         #expect(MCPToolName.allCases.map(\.rawValue) == [
             "berrydb_status", "berrydb_list_connections", "berrydb_get_schema",
             "berrydb_search_schema", "berrydb_graph_query", "berrydb_get_graph_stats", "berrydb_get_schema_changes",
-            "berrydb_execute_read_query", "berrydb_dynamodb_query",
+            "berrydb_get_er_diagram", "berrydb_execute_read_query", "berrydb_dynamodb_query",
         ])
     }
 
@@ -263,6 +263,13 @@ struct MCPToolCatalogTests {
         #expect(changes["limit"]?.objectValue?["maximum"]?.intValue == 200)
         #expect(changes["limit"]?.objectValue?["default"]?.intValue == 50)
         #expect(required(.getSchemaChanges) == ["connection_id"])
+
+        let diagram = try properties(.getERDiagram)
+        #expect(Set(diagram.keys) == MCPToolArguments.allowedKeys(for: .getERDiagram))
+        #expect(diagram["tables"]?.objectValue?["maxItems"]?.intValue == MCPToolArguments.maximumObjectNames)
+        #expect(diagram["distance"]?.objectValue?["maximum"]?.intValue == MCPToolArguments.distanceRange.upperBound)
+        #expect(diagram["format"]?.objectValue?["enum"]?.arrayValue?.compactMap(\.stringValue) == MCPDiagramFormat.allCases.map(\.rawValue))
+        #expect(required(.getERDiagram) == ["connection_id"])
 
         let stats = try properties(.getGraphStats)
         #expect(Set(stats.keys) == ["connection_id", "object"])

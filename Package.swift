@@ -498,7 +498,7 @@ let package = Package(
         .target(
             name: "BerryMCP",
             dependencies: [
-                "BerryAppGroup", "BerryCredentials", "BerryCore", "BerryDriverKit", "BerryGraph", "BerryStore",
+                "BerryAppGroup", "BerryCredentials", "BerryCore", "BerryDiagram", "BerryDriverKit", "BerryGraph", "BerryStore",
                 "BerryTunnel",
             ],
             path: "Packages/BerryMCP/Sources"
@@ -509,7 +509,7 @@ let package = Package(
         .target(
             name: "BerryMCPServer",
             dependencies: [
-                "BerryMCP", "BerryStore", "BerryGraph", "BerryDriverKit", "BerryMCPTransport",
+                "BerryMCP", "BerryStore", "BerryGraph", "BerryDiagram", "BerryDriverKit", "BerryMCPTransport",
                 .product(name: "MCP", package: "swift-sdk"),
             ],
             path: "Packages/BerryMCPServer/Sources"
@@ -867,7 +867,7 @@ let package = Package(
             // BerryDriverKit: a scripted read-only connection serves live reads.
             dependencies: [
                 "TestBrokenPipeGuard",
-                "BerryMCPServer", "BerryMCP", "BerryCredentials", "BerryStore", "BerryGraph", "BerryDriverKit",
+                "BerryMCPServer", "BerryMCP", "BerryCredentials", "BerryStore", "BerryGraph", "BerryDiagram", "BerryDriverKit",
                 .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],

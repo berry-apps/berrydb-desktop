@@ -1,7 +1,7 @@
 # Local MCP Server Architecture
 
 Status: **metadata tools and live reads**. `berrydb-mcp` runs as a stdio MCP
-server over the app's store opened read-only. It serves seven metadata tools
+server over the app's store opened read-only. It serves eight metadata tools
 and two kinds of resources for one selected project, and, when the project has
 a connection with live reads turned on, `berrydb_execute_read_query` for a
 SQL connection and `berrydb_dynamodb_query` for a DynamoDB connection (see
@@ -105,6 +105,7 @@ structured content
 | `berrydb_graph_query` | `connection_id`, `operation`; `node` for `neighbors` and `blast_radius`, `from` and `to` for `path`, optional `limit` (1–50) for `top_centrality` | The dependency-graph answer. The name lists of `neighbors`, `blast_radius` and `circular_dependencies` are capped at 500; a `path` is returned whole, bounded only by the 1 MiB result ceiling. `circular_dependencies` takes no further argument. |
 | `berrydb_get_graph_stats` | `connection_id`; optional `object` | Harvested statistics (rows, size, scans) for every table, or for one table and its indexes. A summary lists the first 500 tables by name and the unused indexes of those tables, at most 500 names. |
 | `berrydb_get_schema_changes` | `connection_id`; optional `since` (at most 64 characters), `limit` (1–200, default 50) | The schema changes the app recorded, oldest first, with `next_since`, `checked_at` and `stale`. Each entry has `at`, `kind` (`added`, `changed`, `removed`, `relation_added` or `relation_removed`), `name`, `database` where it has one and `object_kind` (`table` or `view`). A `changed` entry carries `diff` (columns and indexes added, removed or changed, and whether the columns were reordered) when both versions have a readable definition; a relation entry carries `relation`, as `source.column -> target.column`, and is named after its source table. `since` left out lists every change, an ISO 8601 time for the changes written at or after it, or the `next_since` of an earlier page; `next_since` is opaque, is null once no entry remains, and resumes at the same entry however many changes are written later. A page can stop inside one change, since a first harvest records every object as one change. Only the changes of passes that completed are listed, those written at or before `checked_at`, so a pass still running is not listed until a later one completes; a connection never checked returns an empty page. |
+| `berrydb_get_er_diagram` | `connection_id`; optional `format` (`mermaid`, `dbml` or `text`, default `mermaid`), `detail` (`names`, `keys` or `all`, default `keys`) and one of `schema`, `tables` (1–50 names) or `table` with `distance` (1–5, default 1) | The tables of the scope and the foreign keys between them as text in `diagram`, written by the code behind the app's own export; every table when no scope is given. `text` is plain words, table by table. Also `table_count`, `relationship_count` (keys between two tables of the diagram), `notes`, `checked_at` and `stale`. `notes` say what the diagram does not show: keys that lead out of the scope or into it, views, columns not read yet, and that no relationships are declared when there are none. A scope of more than 200 tables, or a text over 45 KB, is an `isError` result with the number of tables and how to ask for fewer; a diagram is never cut. The stored schema has no unique constraints and no delete or update rules, so a one-to-one relationship is drawn as one-to-many, and SQLite reports no key names, so a key over several columns can appear as several where nothing tells which columns belong together; `notes` say both. Default values are never part of it. |
 | `berrydb_dynamodb_query` | `connection_id`, `table`, `partition_key`; optional `index_name`, `sort_key` (`{op, value, value2}`, `op` one of `eq`, `lt`, `le`, `gt`, `ge`, `between` and `begins_with`, `value2` for `between` only), `projection` (at most 50 attribute names), `limit` (1–100), `cursor` | One page of one DynamoDB `Query` on the table or on `index_name`, read from the database. A key value is a string or an integer and takes the type of the key attribute it is for: a string for `S`, an integer or a decimal string for `N`, base64 for `B`. `items` are objects keyed by attribute name, each value DynamoDB attribute-value JSON such as `{"S": "…"}`, so a 38-digit number or a binary value comes back exactly. Also `item_count`, `key_schema` (the table's partition and sort key, and the index's when one was queried), `next_cursor` (absent on the last page), `consumed_capacity_units` (absent when DynamoDB reports none), `redacted_attributes`, `omitted_attributes` (`{item, name, bytes}` per attribute left out for size), `skipped_items` (`{index, bytes}` per item too large for the page), `truncated` and `elapsed_ms`. Pass `next_cursor` back as `cursor`, with the same other arguments, for the next page; the cursor is sealed to this helper process and this query, and any other use is refused. Listed only while the project has a DynamoDB connection with live reads on (see [Read-only enforcement layers](#read-only-enforcement-layers)). |
 
 With no project selected, `tools/list` returns only `berrydb_status` and
@@ -452,7 +453,7 @@ host that its tool list changed
 ([Tools: Capabilities](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#capabilities)).
 A host that keeps the `tools/list` answer it fetched when the session
 started goes on showing only `berrydb_status` after its project is enabled,
-or all seven tools after it is disabled, until a new agent session starts;
+or all eight tools after it is disabled, until a new agent session starts;
 the settings pane says so.
 
 ### Status
@@ -1083,7 +1084,7 @@ Implemented:
 - `berrydb-mcp` as a stdio MCP server over the store opened read-only, with
   the host compatibility rules recorded in
   [`../mcp-server-compatibility.md`](../mcp-server-compatibility.md).
-- The seven metadata tools and the two kinds of resources above, served from
+- The eight metadata tools and the two kinds of resources above, served from
   the persisted schema and dependency graph.
 - A versioned catalog store with one row per table, incremental harvest that
   rereads only what changed, and the schema change feed behind

@@ -241,9 +241,9 @@ public struct MCPMetadataService: Sendable {
     static let partitionQueryDriver = "dynamodb"
 
     private let profiles: @Sendable () throws -> [ConnectionProfile]
-    private let reader: GraphReader
+    let reader: GraphReader
     private let graph: BerryGraphQueryService
-    private let cache: TableGraphCache?
+    let cache: TableGraphCache?
 
     /// - Parameters:
     ///   - profiles: Reads the saved connection profiles; called once per
@@ -525,7 +525,7 @@ public struct MCPMetadataService: Sendable {
         )
     }
 
-    private func requireAssigned(_ connectionID: UUID, in project: MCPVerifiedProject) throws {
+    func requireAssigned(_ connectionID: UUID, in project: MCPVerifiedProject) throws {
         guard project.project.profiles.contains(where: { $0.profileID == connectionID }) else {
             throw MCPMetadataError.unknownConnection
         }
@@ -603,7 +603,7 @@ public struct MCPMetadataService: Sendable {
 /// letter case. The first step with a match decides, and more than one match
 /// there is ambiguous. The tests check every suggestion against the service
 /// itself, so a change to that order shows up there.
-private struct StrictLookup {
+struct StrictLookup {
     private let graph: SchemaGraph
     private let byQualifiedName: [String: [GraphNode]]
     private let tablesAndViewsByName: [String: [GraphNode]]

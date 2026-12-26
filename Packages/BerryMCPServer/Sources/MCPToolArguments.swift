@@ -1,3 +1,4 @@
+import BerryDiagram
 import BerryDriverKit
 import BerryGraph
 import BerryMCP
@@ -18,6 +19,8 @@ struct MCPToolArguments {
     static let defaultSearchLimit = 50
     static let graphLimitRange = 1 ... 50
     static let changesLimitRange = 1 ... 200
+    /// How many foreign keys away from its table a diagram can reach.
+    static let distanceRange = 1 ... 5
     static let defaultChangesLimit = 50
     static let maximumSinceLength = 64
     static let maximumSQLBytes = 65_536
@@ -54,6 +57,7 @@ struct MCPToolArguments {
         case .graphQuery: return ["connection_id", "operation", "node", "from", "to", "limit"]
         case .getGraphStats: return ["connection_id", "object"]
         case .getSchemaChanges: return ["connection_id", "since", "limit"]
+        case .getERDiagram: return ["connection_id", "format", "detail", "schema", "tables", "table", "distance"]
         case .executeReadQuery: return ["connection_id", "sql", "parameters", "row_limit"]
         case .dynamodbQuery:
             return ["connection_id", "table", "index_name", "partition_key", "sort_key", "projection", "limit", "cursor"]
@@ -79,19 +83,56 @@ struct MCPToolArguments {
     }
 
     func objectNames() throws -> [String]? {
-        guard let value = values["object_names"], !value.isNull else { return nil }
+        try names("object_names")
+    }
+
+    private func names(_ key: String) throws -> [String]? {
+        guard let value = values[key], !value.isNull else { return nil }
         guard let items = value.arrayValue else {
-            throw MCPError.invalidParams("object_names must be an array of strings")
+            throw MCPError.invalidParams("\(key) must be an array of strings")
         }
         guard items.count <= Self.maximumObjectNames else {
-            throw MCPError.invalidParams("object_names accepts at most \(Self.maximumObjectNames) names")
+            throw MCPError.invalidParams("\(key) accepts at most \(Self.maximumObjectNames) names")
         }
         return try items.map { item in
             guard let name = item.stringValue else {
-                throw MCPError.invalidParams("object_names must be an array of strings")
+                throw MCPError.invalidParams("\(key) must be an array of strings")
             }
             return name
         }
+    }
+
+    func diagramFormat() throws -> MCPDiagramFormat {
+        guard let text = try string("format") else { return .mermaid }
+        guard let format = MCPDiagramFormat(rawValue: text) else {
+            throw MCPError.invalidParams("format must be one of mermaid, dbml, text")
+        }
+        return format
+    }
+
+    func diagramDetail() throws -> DiagramDetail {
+        guard let text = try string("detail") else { return .keys }
+        guard let detail = DiagramDetail(rawValue: text) else {
+            throw MCPError.invalidParams("detail must be one of names, keys, all")
+        }
+        return detail
+    }
+
+    /// Every table when none of the three ways to choose is given. Two of
+    /// them are refused, since either could be the one that was meant.
+    func diagramScope() throws -> MCPDiagramScope {
+        let schema = try string("schema")
+        let tables = try names("tables")
+        let table = try string("table")
+        let distance = try integer("distance", in: Self.distanceRange)
+        guard [schema != nil, tables != nil, table != nil].count(where: { $0 }) <= 1 else {
+            throw MCPError.invalidParams("Give only one of schema, tables and table")
+        }
+        guard distance == nil || table != nil else { throw MCPError.invalidParams("distance needs table") }
+        if let table { return .around(table, distance: distance ?? 1) }
+        guard let tables else { return .schema(schema) }
+        guard !tables.isEmpty else { throw MCPError.invalidParams("tables must hold at least one name") }
+        return .tables(tables)
     }
 
     /// The trimmed query. The length limit applies to the text as sent and the
