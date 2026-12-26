@@ -240,7 +240,9 @@ struct QdrantHTTPClient: Sendable {
     /// (https://qdrant.tech/documentation/manage-data/points/#idempotence).
     private static let waitForResult = [URLQueryItem(name: "wait", value: "true")]
 
-    func upsertPoint(collection: String, id: Any, vector: [Double], payload: [String: Any]?) async throws {
+    /// `vector` is a list of numbers, or for a collection of named, sparse or
+    /// multiple vectors what `QdrantWire.vectorValue(from:)` makes of them.
+    func upsertPoint(collection: String, id: Any, vector: Any, payload: [String: Any]?) async throws {
         var point: [String: Any] = ["id": id, "vector": vector]
         if let payload { point["payload"] = payload }
         let req = try request(

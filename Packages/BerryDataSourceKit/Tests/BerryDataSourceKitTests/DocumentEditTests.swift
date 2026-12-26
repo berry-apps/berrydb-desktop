@@ -156,10 +156,22 @@ struct DocumentEditTests {
         let edited = Self.point.replacingOccurrences(of: "0.25", with: "0.75")
         #expect(try patch(Self.point, edited, .vector) == #"{"payload":{"a":{"b":1},"tag":"x"},"vector":[0.75,1]}"#)
         #expect(try edit(Self.point, edited, .vector)?.vector != nil)
-        for wrong in ["[]", #"["a"]"#, "null", #""x""#] {
+        for wrong in [
+            "[]", #"["a"]"#, "null", #""x""#, "{}", "[[1],2]", "[[[1]]]", #"{"a":{"b":[1]}}"#, #"{"a":{"indices":[1],"values":[1,2]}}"#,
+        ] {
             let edited = Self.point.replacingOccurrences(of: "[0.25,1]", with: wrong)
             #expect(throws: DocumentEdit.Problem.noVector) { try self.edit(Self.point, edited, .vector) }
         }
+    }
+
+    /// Each form that is accepted is in the patch as it was written.
+    @Test(arguments: [
+        "[[1,0],[0,1]]", #"{"image":[0.5,0.25]}"#, #"{"image":[0.5],"text":[[1],[2]]}"#,
+        #"{"words":{"indices":[7,4294967295],"values":[0.5,1]}}"#,
+    ]) func aVectorOfAnyFormIsWritten(vector: String) throws {
+        let edited = Self.point.replacingOccurrences(of: "[0.25,1]", with: vector)
+        #expect(try patch(Self.point, edited, .vector) == #"{"payload":{"a":{"b":1},"tag":"x"},"vector":\#(vector)}"#)
+        #expect(try edit(edited, edited, .vector) == nil)
     }
 
     @Test func aNameQdrantCannotReadIsRefusedBeforeItIsSent() throws {

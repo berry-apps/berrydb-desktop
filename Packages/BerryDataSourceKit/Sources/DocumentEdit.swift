@@ -157,17 +157,39 @@ public struct DocumentEdit: Sendable {
         }
     }
 
+    /// Whether `value` has one of the forms the driver sends: a list of
+    /// numbers, a list of such lists, or an object with named vectors, of
+    /// which one can also be sparse
+    /// (https://qdrant.tech/documentation/manage-data/vectors/).
     private static func isVector(_ value: BerryDocument) -> Bool {
-        switch value {
-        case .array(let items):
-            return !items.isEmpty && items.allSatisfy { item in
-                switch item {
-                case .int, .double: true
-                default: isVector(item)
-                }
+        if isDense(value) { return true }
+        guard case .object(let named) = value, !named.isEmpty else { return false }
+        return named.allSatisfy { isDense($0.1) || isSparse($0.1) }
+    }
+
+    private static func isDense(_ value: BerryDocument) -> Bool {
+        if isNumbers(value) { return true }
+        guard case .array(let rows) = value, !rows.isEmpty else { return false }
+        return rows.allSatisfy { isNumbers($0) }
+    }
+
+    private static func isSparse(_ value: BerryDocument) -> Bool {
+        guard case .object(let parts) = value, parts.count == 2,
+              case .array(let indices)? = value["indices"], case .array(let values)? = value["values"]
+        else { return false }
+        let areWhole = indices.allSatisfy { index in
+            if case .int(let number) = index { number >= 0 } else { false }
+        }
+        return areWhole && indices.count == values.count && (values.isEmpty || isNumbers(.array(values)))
+    }
+
+    private static func isNumbers(_ value: BerryDocument) -> Bool {
+        guard case .array(let items) = value, !items.isEmpty else { return false }
+        return items.allSatisfy { item in
+            switch item {
+            case .int, .double: true
+            default: false
             }
-        case .object(let named): return !named.isEmpty && named.allSatisfy { isVector($0.1) }
-        default: return false
         }
     }
 
@@ -421,7 +443,7 @@ extension DocumentEdit.Problem: LocalizedError {
         case .repeatedName:
             String(localized: "Two fields have the same name. Rename or remove one of them.", bundle: bundle)
         case .noVector:
-            String(localized: "The vector of a point is a list of numbers. Put it back, or write another one.", bundle: bundle)
+            String(localized: "The vector of this point is missing or cannot be read. Write a list of numbers, a list of such lists, or an object with the named vectors.", bundle: bundle)
         }
     }
 }

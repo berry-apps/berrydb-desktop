@@ -240,6 +240,52 @@ struct QdrantConnectionTests {
         #expect(result.affectedCount == 1)
     }
 
+    /// The point is read, its named vector changed and written, as the
+    /// document editor does.
+    @Test func anEditedNamedVectorIsWritten() async throws {
+        let host = "qdrant-\(UUID().uuidString)".lowercased()
+        let point: [String: Any] = [
+            "id": 1, "payload": ["a": 1], "vector": ["image": [0.5, 1], "words": ["indices": [7], "values": [0.25]]] as [String: Any],
+        ]
+        let connection = try makeConnection(host: host) { request in
+            #expect(request.httpMethod == "PUT")
+            return (stubResponse(request.url!, status: 200), stubJSONData(["result": [:]]))
+        }
+        let opened = QdrantWire.document(fromPointJSON: point)
+        let vector = BerryDocument.object([
+            ("image", .array([.double(0.75), .int(1)])),
+            ("words", .object([("indices", .array([.int(7)])), ("values", .array([.double(0.25)]))])),
+        ])
+        let edited = BerryDocument.object([("id", .int(1)), ("payload", .object([("a", .int(1))])), ("vector", vector)])
+        let edit = try #require(try DocumentEdit(of: opened, to: edited, in: "docs", kind: .vector))
+        _ = try await connection.write(edit.command)
+        let body = try #require(QdrantStubURLProtocol.bodies(for: host).last)
+        let sent = BerryDocument(jsonObject: try JSONSerialization.jsonObject(with: body))
+        guard case .array(let points)? = sent["points"], let first = points.first else {
+            Issue.record("expected one point")
+            return
+        }
+        #expect(first["vector"]?["image"] == .array([.double(0.75), .int(1)]))
+        #expect(first["vector"]?["words"]?["indices"] == .array([.int(7)]))
+        #expect(first["payload"] == .object([("a", .int(1))]))
+    }
+
+    /// Merging the payload instead would leave the vector as it is and look
+    /// like a success.
+    @Test(arguments: [
+        BerryDocument.object([("vector", .string("x")), ("payload", .object([("a", .int(1))]))]),
+        .object([("vector", .null), ("payload", .object([("a", .int(1))]))]), .object([("payload", .array([]))]),
+    ]) func aPatchThatCannotBeWrittenAsAWholeSendsNothing(patch: BerryDocument) async throws {
+        let host = "qdrant-\(UUID().uuidString)".lowercased()
+        let connection = try makeConnection(host: host) { request in
+            (stubResponse(request.url!, status: 200), stubJSONData(["result": [:]]))
+        }
+        await #expect(throws: DataSourceError.self) {
+            _ = try await connection.write(.update(collection: "docs", id: .int(1), patch: patch))
+        }
+        #expect(QdrantStubURLProtocol.bodies(for: host).isEmpty)
+    }
+
     @Test func updateWithPayloadOnlyPatchSetsPayload() async throws {
         let host = "qdrant-\(UUID().uuidString)".lowercased()
         let connection = try makeConnection(host: host) { request in
