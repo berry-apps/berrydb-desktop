@@ -260,8 +260,9 @@ enum ListedStatementText {
 
     /// `text`, a condition or a statement in the plan of a server, with a `?`
     /// for each value. All of it becomes one `?` where a text in it does not
-    /// end or something follows it at once: it may have a quote in it that the
-    /// server did not write twice.
+    /// end or a word or a number stands right beside it: it may have a quote in
+    /// it that the server did not write twice, and with two of them every text
+    /// ends, as in `'Students' Union, Teachers' College'`.
     static func planTextWithoutValues(_ text: String, driver: DriverID) -> String {
         // MySQL numbers the parts of a query as in `(select #2)`, which its
         // own statements have for a comment. Only a backslash makes a text of
@@ -270,8 +271,11 @@ enum ListedStatementText {
         let read = SQLLexer.lex(text, driver: isNumbered ? .postgres : driver)
         let tokens = read.statements.flatMap(\.tokens)
         let isInDoubt = tokens.indices.contains { index in
-            guard isJoined(index, in: tokens), tokens[index - 1].kind == .string else { return false }
-            return [.word, .number, .string].contains(tokens[index].kind)
+            guard isJoined(index, in: tokens) else { return false }
+            let last = tokens[index - 1], next = tokens[index].kind
+            if last.kind == .string { return [.word, .number, .string].contains(next) }
+            guard next == .string else { return false }
+            return last.kind == .number || last.kind == .word && !isTextPrefix(last.text(in: text))
         }
         guard !isInDoubt, !read.hazards.contains(.unterminated) else { return "?" }
         var reference: Unicode.Scalar?
@@ -280,6 +284,12 @@ enum ListedStatementText {
             text, tokens, from: 0, after: text.startIndex, quotesAreNames: driver == .postgres, hasNumbers: true,
             reference: reference, isDigest: false
         )
+    }
+
+    /// Whether `word` can stand right before a text: a character set of MySQL
+    /// such as `_utf8mb4`, a letter as in `N'…'`, or a type as in `DATE'…'`.
+    private static func isTextPrefix(_ word: String) -> Bool {
+        word.hasPrefix("_") || ["B", "N", "X", "DATE", "TIME", "TIMESTAMP", "INTERVAL"].contains(word.uppercased())
     }
 
     /// `text` from `start` on, where the token at `first` is the next one. A

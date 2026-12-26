@@ -47,6 +47,8 @@ struct PlanValueMaskTests {
         (#"{"table": {"new_member": ["t.a = 'x'"], "query_cost": "1.20"}}"#, #"{"table": {"new_member": ["t.a = ?"], "query_cost": "1.20"}}"#),
         // Where a text ends is not certain.
         (#"{"attached_condition": "(t.n = 'd'Arc')"}"#, #"{"attached_condition": "?"}"#),
+        (#"{"attached_condition": "(t.n = 'Students' Union, Teachers' College')"}"#, #"{"attached_condition": "?"}"#),
+        (#"{"attached_condition": "(t.d = DATE'2026-01-02' and t.n = _utf8mb4'ann')"}"#, #"{"attached_condition": "(t.d = DATE? and t.n = _utf8mb4?)"}"#),
     ])
     func aConditionOfMySQLIsMasked(sent: String, clean: String) throws {
         #expect(PlanValueMask.mask(document(sent))?.rows == [[.text(clean)]])
@@ -106,6 +108,7 @@ struct PlanValueMaskTests {
         (#"Column="@1" ParameterCompiledValue="&apos;ann&apos;""#, #"Column="@1" ParameterCompiledValue="?""#),
         (#"New="a='x'" Table="[t2]""#, #"New="a=?" Table="[t2]""#),
         (#"ScalarString="[t].[n]=N'd'Arc'""#, #"ScalarString="?""#),
+        (#"ScalarString="[t].[n]=N'Students' Union, Teachers' College'""#, #"ScalarString="?""#),
     ])
     func anAttributeOfSQLServerIsMasked(sent: String, clean: String) throws {
         let masked = PlanValueMask.mask(SQLServerPlanFixture.raw("<ShowPlanXML><A \(sent)/></ShowPlanXML>"))
