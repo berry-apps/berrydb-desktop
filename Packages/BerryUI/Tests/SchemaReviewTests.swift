@@ -360,6 +360,24 @@ struct SchemaReviewTests {
         #expect(text(.sqlserver, .nothing, english) == text(.mysql, .nothing, english))
     }
 
+    /// Not every statement is refused there: some have no online form, and
+    /// the server ignores the wish for a column of a system-versioned table.
+    @Test func theOptionPromisesNoMoreThanSQLServerDoes() throws {
+        let (english, vietnamese) = (try bundle("en"), try bundle("vi"))
+        #expect(SchemaReviewText.label(of: .sqlServer, bundle: english) != SchemaReviewText.label(of: .mysql, bundle: english))
+        #expect(SchemaReviewText.explanation(of: .sqlServer, bundle: english).contains("until the last statement has run"))
+        let retyped = SchemaChange.alterColumn(
+            Self.orders, from: ColumnSpec(name: "code", type: "int"), to: ColumnSpec(name: "code", type: "bigint")
+        )
+        let statement = PlannedStatement(sql: "x", changes: [retyped], online: .onlineOrRefused)
+        func text(_ engine: KeptPlan.Engine, _ bundle: Bundle) -> String? {
+            SchemaReviewText.online(statement, cost: nil, engine: engine, bundle: bundle).first?.text
+        }
+        #expect(text(.sqlserver, english)?.contains("system-versioned") == true)
+        #expect(text(.sqlserver, english) != text(.sqlserver, vietnamese))
+        #expect(text(.mysql, english)?.contains("system-versioned") == false)
+    }
+
     @Test func theLockOfAnEarlierStatementIsNotCalledARefusal() async {
         let added = PlannedStatement(sql: "x", changes: [.addColumn(Self.orders, ColumnSpec(name: "note", type: "int"))])
         let build = PlannedStatement(sql: "x", changes: Self.unique.changes, online: .onlineOrRefused)

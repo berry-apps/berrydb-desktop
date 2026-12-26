@@ -136,7 +136,8 @@ enum SchemaReviewText {
     static func label(of change: OnlineSchemaChange, bundle: Bundle = berryModuleBundle) -> String {
         switch change {
         case .postgres: String(localized: "Avoid blocking other sessions", bundle: bundle)
-        case .mysql, .sqlServer: String(localized: "Refuse if it would block writes", bundle: bundle)
+        case .mysql: String(localized: "Refuse if it would block writes", bundle: bundle)
+        case .sqlServer: String(localized: "Use online operations", bundle: bundle)
         }
     }
 
@@ -147,7 +148,7 @@ enum SchemaReviewText {
         case .mysql:
             String(localized: "The server does the work while others write, or stops with an error.", bundle: bundle)
         case .sqlServer:
-            String(localized: "Indexes, keys and column types are changed online or refused; not every edition can do it. The other statements still block, as noted beside them.", bundle: bundle)
+            String(localized: "Changes indexes, keys and column types online or stops with an error; not every edition can do it. The other statements still block, and every lock is kept until the last statement has run.", bundle: bundle)
         }
         let limit = String(localized: "Gives up after waiting \(OnlineSchemaChange.lockWait) seconds for a lock.", bundle: bundle)
         guard change == .postgres else { return form + " " + limit }
@@ -176,22 +177,32 @@ enum SchemaReviewText {
             String(localized: "Holds for new and changed rows at once. The rows that are there are checked in the next statement.", bundle: bundle)
         case .validation:
             String(localized: "Rows that break it are looked for before the first statement, for up to \(OnlineSchemaChange.lookTime) seconds. If there is one, nothing is changed. If the look takes longer or such a row is written meanwhile, the constraint can stay and hold only for new and changed rows.", bundle: bundle)
-        case .onlineOrRefused: onlineOrRefused(cost, engine, bundle)
+        case .onlineOrRefused: onlineOrRefused(statement, cost, engine, bundle)
         }
         return [SchemaNote(mark: .measured, text: text)]
     }
 
     /// MySQL and MariaDB refuse LOCK=NONE where others have to wait. SQL
     /// Server runs an online statement also when others wait already, for the
-    /// lock of a statement before it in the same transaction.
-    private static func onlineOrRefused(_ cost: StatementCost?, _ engine: KeptPlan.Engine?, _ bundle: Bundle) -> String {
-        guard let blocked = cost?.blocked, blocked >= .writes else {
-            return String(localized: "The server refuses this statement if it can't do it while others write.", bundle: bundle)
-        }
+    /// lock of a statement before it in the same transaction (message 1970 in
+    /// https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-1000-to-1999).
+    /// On a system-versioned table it ignores ONLINE for a column
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
+    private static func onlineOrRefused(
+        _ statement: PlannedStatement, _ cost: StatementCost?, _ engine: KeptPlan.Engine?, _ bundle: Bundle
+    ) -> String {
+        let isBlocking = (cost?.blocked ?? .nothing) >= .writes
         if engine == .sqlserver {
-            return String(localized: "Others wait until the end, because an earlier statement keeps its lock.", bundle: bundle)
+            if isBlocking {
+                return String(localized: "Others wait until the end, because an earlier statement keeps its lock.", bundle: bundle)
+            }
+            if case .alterColumn? = statement.changes.first {
+                return String(localized: "The server refuses this statement if it can't do it while others write. On a system-versioned table it runs all the same, and others have to wait.", bundle: bundle)
+            }
+        } else if isBlocking {
+            return String(localized: "The server refuses this statement, because others would have to wait. Switch the option off to run it.", bundle: bundle)
         }
-        return String(localized: "The server refuses this statement, because others would have to wait. Switch the option off to run it.", bundle: bundle)
+        return String(localized: "The server refuses this statement if it can't do it while others write.", bundle: bundle)
     }
 
     static func copiesTable(_ statements: [PlannedStatement]) -> Bool {

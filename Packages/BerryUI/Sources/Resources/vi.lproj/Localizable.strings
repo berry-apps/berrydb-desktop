@@ -3289,9 +3289,10 @@
 /* Changing a table that others use */
 "Avoid blocking other sessions" = "Tránh chặn các phiên khác";
 "Refuse if it would block writes" = "Từ chối nếu thao tác ghi sẽ bị chặn";
+"Use online operations" = "Dùng thao tác trực tuyến (online)";
 "Uses the gentler form of a statement where PostgreSQL has one. The others still block, as noted beside them." = "Dùng dạng nhẹ hơn của câu lệnh khi PostgreSQL có dạng đó. Các câu lệnh khác vẫn chặn, như ghi chú bên cạnh.";
 "The server does the work while others write, or stops with an error." = "Máy chủ thực hiện trong khi các phiên khác vẫn ghi, hoặc dừng và báo lỗi.";
-"Indexes, keys and column types are changed online or refused; not every edition can do it. The other statements still block, as noted beside them." = "Chỉ mục, khóa và kiểu cột được thay đổi trực tuyến hoặc bị từ chối; không phải phiên bản nào cũng làm được. Các câu lệnh khác vẫn chặn, như ghi chú bên cạnh.";
+"Changes indexes, keys and column types online or stops with an error; not every edition can do it. The other statements still block, and every lock is kept until the last statement has run." = "Thay đổi chỉ mục, khóa và kiểu cột ở chế độ trực tuyến, hoặc dừng và báo lỗi; không phải phiên bản nào cũng làm được. Các câu lệnh khác vẫn chặn, và mọi lock được giữ đến khi câu lệnh cuối cùng chạy xong.";
 "Gives up after waiting %lld seconds for a lock." = "Dừng lại sau khi chờ lock %lld giây.";
 "Only building and removing an index waits longer, because nobody waits for that." = "Riêng việc tạo và xóa chỉ mục được chờ lâu hơn, vì không phiên nào phải chờ việc đó.";
 "This form runs in several steps and is no longer all or nothing. If a step fails or you stop it, the ones before it stay applied, and an incomplete index can be left behind." = "Dạng này chạy thành nhiều bước và không còn là được tất cả hoặc không gì cả. Nếu một bước lỗi hoặc bị dừng, các bước trước vẫn được giữ, và có thể còn lại một chỉ mục chưa hoàn chỉnh.";
@@ -3305,6 +3306,7 @@
 "The server refuses this statement, because others would have to wait. Switch the option off to run it." = "Máy chủ từ chối câu lệnh này vì các phiên khác sẽ phải chờ. Tắt tuỳ chọn để chạy.";
 "Others wait until the end, because an earlier statement keeps its lock." = "Các phiên khác chờ đến khi mọi câu lệnh chạy xong, vì một câu lệnh trước đó vẫn giữ lock.";
 "The server refuses this statement if it can't do it while others write." = "Máy chủ từ chối câu lệnh này nếu không thể thực hiện trong khi các phiên khác ghi.";
+"The server refuses this statement if it can't do it while others write. On a system-versioned table it runs all the same, and others have to wait." = "Máy chủ từ chối câu lệnh này nếu không thể thực hiện trong khi các phiên khác ghi. Với bảng có phiên bản hệ thống (system-versioned), câu lệnh vẫn chạy và các phiên khác phải chờ.";
 "Something that was to be replaced is gone, and the new one was not added. The tab \"%@\" holds the statements that bring it back." = "Một thành phần cần được thay thế đã bị xoá và thành phần mới chưa được thêm. Tab \"%@\" có sẵn các câu lệnh để khôi phục.";
 "Restore what was removed" = "Khôi phục phần đã xoá";
 "The index \"%@\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:" = "Chỉ mục \"%@\" chưa hoàn chỉnh và vẫn còn trên bảng. Không truy vấn nào dùng nó, nhưng mọi thao tác ghi đều phải cập nhật nó. Câu lệnh sau sẽ xoá nó:";

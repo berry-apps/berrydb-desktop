@@ -3289,9 +3289,10 @@
 /* Changing a table that others use */
 "Avoid blocking other sessions" = "Avoid blocking other sessions";
 "Refuse if it would block writes" = "Refuse if it would block writes";
+"Use online operations" = "Use online operations";
 "Uses the gentler form of a statement where PostgreSQL has one. The others still block, as noted beside them." = "Uses the gentler form of a statement where PostgreSQL has one. The others still block, as noted beside them.";
 "The server does the work while others write, or stops with an error." = "The server does the work while others write, or stops with an error.";
-"Indexes, keys and column types are changed online or refused; not every edition can do it. The other statements still block, as noted beside them." = "Indexes, keys and column types are changed online or refused; not every edition can do it. The other statements still block, as noted beside them.";
+"Changes indexes, keys and column types online or stops with an error; not every edition can do it. The other statements still block, and every lock is kept until the last statement has run." = "Changes indexes, keys and column types online or stops with an error; not every edition can do it. The other statements still block, and every lock is kept until the last statement has run.";
 "Gives up after waiting %lld seconds for a lock." = "Gives up after waiting %lld seconds for a lock.";
 "Only building and removing an index waits longer, because nobody waits for that." = "Only building and removing an index waits longer, because nobody waits for that.";
 "This form runs in several steps and is no longer all or nothing. If a step fails or you stop it, the ones before it stay applied, and an incomplete index can be left behind." = "This form runs in several steps and is no longer all or nothing. If a step fails or you stop it, the ones before it stay applied, and an incomplete index can be left behind.";
@@ -3305,6 +3306,7 @@
 "The server refuses this statement, because others would have to wait. Switch the option off to run it." = "The server refuses this statement, because others would have to wait. Switch the option off to run it.";
 "Others wait until the end, because an earlier statement keeps its lock." = "Others wait until the end, because an earlier statement keeps its lock.";
 "The server refuses this statement if it can't do it while others write." = "The server refuses this statement if it can't do it while others write.";
+"The server refuses this statement if it can't do it while others write. On a system-versioned table it runs all the same, and others have to wait." = "The server refuses this statement if it can't do it while others write. On a system-versioned table it runs all the same, and others have to wait.";
 "Something that was to be replaced is gone, and the new one was not added. The tab \"%@\" holds the statements that bring it back." = "Something that was to be replaced is gone, and the new one was not added. The tab \"%@\" holds the statements that bring it back.";
 "Restore what was removed" = "Restore what was removed";
 "The index \"%@\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:" = "The index \"%@\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:";
