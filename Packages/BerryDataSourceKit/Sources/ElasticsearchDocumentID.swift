@@ -72,8 +72,10 @@ public struct ElasticsearchDocumentID: Equatable, Sendable {
         case .none: break
         case .isNew: parts.append(("op_type", .string("create")))
         case .version(let version):
-            parts.append(("_seq_no", version.map { .int($0.sequenceNumber) } ?? .null))
-            parts.append(("_primary_term", version.map { .int($0.primaryTerm) } ?? .null))
+            let number: BerryDocument? = version.map { BerryDocument.int($0.sequenceNumber) }
+            let term: BerryDocument? = version.map { BerryDocument.int($0.primaryTerm) }
+            parts.append(("_seq_no", number ?? .null))
+            parts.append(("_primary_term", term ?? .null))
         }
         return parts.count == 1 ? .string(id) : .object(parts)
     }
