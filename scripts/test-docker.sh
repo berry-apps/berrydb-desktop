@@ -200,6 +200,7 @@ Process monitor on Postgres
 Process monitor on SQL Server
 Qdrant driver conformance
 Qdrant family smoke
+Qdrant vector queries on servers
 Query plans on servers with EXPLAIN
 Quitting during a statement
 Redis driver conformance

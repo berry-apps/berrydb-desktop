@@ -70,7 +70,8 @@ public struct VectorQuery: Sendable, Equatable, ExpressibleByArrayLiteral {
         case dense([Float])
         case sparse(indices: [UInt32], values: [Float])
         case multi([[Float]])
-        /// The vector of a point, which the answer leaves out.
+        /// The vector of a point, which the answer leaves out
+        /// (https://github.com/qdrant/qdrant/blob/v1.10.1/lib/collection/src/operations/universal_query/collection_query.rs#L285).
         case point(PointID)
     }
 
