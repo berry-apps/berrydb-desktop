@@ -960,7 +960,7 @@ struct MCPToolCatalogTests {
         try store.save(shop)
         try shopSchema().write(to: store, profileID: shop.id, at: Self.harvestTime, checkedAt: Self.harvestTime)
         let later = Self.harvestTime.addingTimeInterval(120)
-        let index = TableRules.Index(name: "i", method: nil, isUnique: true, parts: [.init("id")])
+        let index = TableRules.Index(name: "i", method: nil, isUnique: true, parts: [.init("id"), .init("left(code, secret)", isExpression: true)])
         let rules = TableRules(
             constraints: [.init(name: "c", kind: .check, definition: "secret second check")], indexes: [index], viewText: "secret second query"
         )

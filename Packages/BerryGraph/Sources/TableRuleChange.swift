@@ -25,6 +25,9 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         /// True when the server did not give the later value, which can then
         /// be the one before or another.
         public let isUnreadable: Bool?
+        /// Whether the values are the parts of an index and one of them is an
+        /// expression. Not written out: the values say it where they are given.
+        var holdsExpression = false
 
         enum CodingKeys: String, CodingKey {
             case name, before, after
@@ -65,7 +68,8 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// types. That they differ is still told.
     public var withoutTexts: TableRuleChange {
         let facts = facts.map { fact in
-            Self.texts.contains(fact.name) ? Fact(name: fact.name, before: nil, after: nil, isUnreadable: fact.isUnreadable) : fact
+            guard fact.holdsExpression || Self.texts.contains(fact.name) else { return fact }
+            return Fact(name: fact.name, before: nil, after: nil, isUnreadable: fact.isUnreadable)
         }
         return TableRuleChange(part: part, kind: kind, name: name, relation: relation, facts: facts)
     }
@@ -141,6 +145,8 @@ private struct Item {
     private var facts: [(name: String, value: String?)]
     /// The names of facts without a value because the server did not give it.
     private var unknown: Set<String>
+    /// Whether "columns" lists an expression.
+    private var isOnExpression = false
 
     /// Nil in these also means that the engine has nothing of the kind, which
     /// is not worth a word.
@@ -183,6 +189,7 @@ private struct Item {
             ("included", index.included.map(Self.list)), ("filter", index.filter),
             ("properties", index.properties.map(Self.list)),
         ]
+        isOnExpression = index.parts.contains { $0.isExpression == true }
         unknown = Self.unknown(index.unknown, in: facts)
     }
 
@@ -214,7 +221,10 @@ private struct Item {
             guard before.value != after.value, !old.unknown.contains(before.name) else { return nil }
             let isUnreadable = unknown.contains(after.name)
             if isUnreadable, Self.quiet.contains(after.name) { return nil }
-            return Fact(name: after.name, before: before.value, after: after.value, isUnreadable: isUnreadable ? true : nil)
+            return Fact(
+                name: after.name, before: before.value, after: after.value, isUnreadable: isUnreadable ? true : nil,
+                holdsExpression: after.name == "columns" && (isOnExpression || old.isOnExpression)
+            )
         }
         return differing.isEmpty ? nil : make(.changed, differing)
     }
@@ -227,7 +237,7 @@ private struct Item {
             guard fact.value != nil || isUnreadable && kind == .added else { return nil }
             return Fact(
                 name: fact.name, before: kind == .removed ? fact.value : nil, after: kind == .added ? fact.value : nil,
-                isUnreadable: isUnreadable ? true : nil
+                isUnreadable: isUnreadable ? true : nil, holdsExpression: fact.name == "columns" && isOnExpression
             )
         })
     }

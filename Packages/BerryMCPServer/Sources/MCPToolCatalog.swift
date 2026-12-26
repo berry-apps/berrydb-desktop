@@ -126,7 +126,7 @@ public enum MCPToolCatalog {
             input = object(["connection_id": connectionID, "object": ["type": "string"]], required: ["connection_id"])
             output = statsOutput
         case .getSchemaChanges:
-            description = "Lists the schema changes BerryDB recorded for one connection, oldest first: tables and views added, changed (with a column and index diff) or removed, foreign keys added or removed, and rules_changed for constraints, foreign key actions, index conditions and view queries. Its facts have the value before and after, except definition, expression and filter, which are only named; unreadable marks one the server did not give this time. Pass next_since as since for the next page; since also takes an ISO 8601 time."
+            description = "Lists the schema changes BerryDB recorded for one connection, oldest first: tables and views added, changed (with a column and index diff) or removed, foreign keys added or removed, and rules_changed for constraints, foreign key actions, index conditions and view queries. Its facts have the value before and after, except definition, expression and filter and the columns of an index on an expression, which are only named; unreadable marks one the server did not give this time. Pass next_since as since for the next page; since also takes an ISO 8601 time."
             input = object(
                 [
                     "connection_id": connectionID,

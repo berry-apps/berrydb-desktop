@@ -107,4 +107,23 @@ struct TableRuleChangeTests {
         #expect(names(column { _ in }, generated) == ["generation", "expression"])
         #expect(names(generated, generated).isEmpty)
     }
+
+    /// The columns of an index are names, unless one of its parts is an
+    /// expression.
+    @Test func theColumnsOfAnIndexAreGivenWithoutItsExpressions() {
+        func index(_ parts: [TableRules.Index.Part]) -> TableRules {
+            TableRules(indexes: [TableRules.Index(name: "i", method: "btree", isUnique: false, parts: parts)])
+        }
+        func columns(_ old: TableRules, _ new: TableRules) -> [String?] {
+            let facts = changes(old, new).map(\.withoutTexts).flatMap(\.facts).filter { $0.name == "columns" }
+            return facts.flatMap { [$0.before, $0.after] }
+        }
+        let plain = index([.init("email")]), longer = index([.init("email"), .init("name")])
+        let onExpression = index([.init("left(email, 3)", isExpression: true)])
+        #expect(columns(plain, longer) == ["email", "email, name"])
+        #expect(columns(plain, onExpression) == [nil, nil])
+        #expect(columns(onExpression, plain) == [nil, nil])
+        #expect(columns(TableRules(), onExpression) == [nil, nil])
+        #expect(columns(onExpression, TableRules()) == [nil, nil])
+    }
 }
