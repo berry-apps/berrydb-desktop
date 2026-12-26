@@ -137,10 +137,34 @@ struct SaveRecorderTests {
                 onDelete: .noAction, onUpdate: action, isEnforced: true, isValidated: true
             )])
         }
-        #expect(facts(nil).obstacle(toChanging: ["ID"]) == .effectsUnknown)
-        #expect(facts(nil).obstacle(toChanging: ["name"]) == nil)
-        #expect(facts(.setNull).obstacle(toChanging: ["id"]) == .changedOtherTables(["child"]))
-        #expect(facts(.cascade).obstacle(toChanging: ["id"]) == nil)
+        #expect(facts(nil).obstacle(toChanging: ["ID"], key: ["id"]) == .effectsUnknown)
+        #expect(facts(nil).obstacle(toChanging: ["name"], key: ["id"]) == nil)
+        #expect(facts(.setNull).obstacle(toChanging: ["id"], key: ["id"]) == .changedOtherTables(["child"]))
+        #expect(facts(.cascade).obstacle(toChanging: ["id"], key: ["id"]) == nil)
+    }
+
+    /// The keys of the table itself name neither the rows nor the foreign keys
+    /// of the tables below it.
+    @Test func whatIsBelowTheTableCounts() {
+        func facts(_ below: RowLimits.TablesBelow, deletes: Bool? = nil) -> UndoFacts {
+            var limits = RowLimits()
+            limits.tablesBelow = below
+            if let deletes {
+                let note = TableRef(database: "public", name: "note")
+                limits.keysBelow = [RowLimits.KeyBelow(source: note, columns: ["code"], changesRowsOnDelete: deletes)]
+            }
+            return UndoFacts(table: Self.table, limits: limits)
+        }
+        #expect(facts(.none).obstacleToDeleting == nil)
+        #expect(facts(.partitions).obstacleToDeleting == nil)
+        #expect(facts(.inheriting).obstacleToDeleting == .isInherited)
+        #expect(facts(.partitions, deletes: true).obstacleToDeleting == .isReferencedBelow(["note"]))
+        #expect(facts(.partitions, deletes: false).obstacleToDeleting == nil)
+
+        #expect(facts(.partitions, deletes: false).obstacle(toChanging: ["name"], key: ["id"]) == nil)
+        #expect(facts(.partitions, deletes: false).obstacle(toChanging: ["CODE"], key: ["id"]) == .isReferencedBelow(["note"]))
+        #expect(facts(.partitions).obstacle(toChanging: ["Id"], key: ["id"]) == .changesPartition)
+        #expect(facts(.inheriting).obstacle(toChanging: ["id"], key: ["id"]) == nil)
     }
 
     /// A session of MySQL whose time zone is `zone`, over a table with the

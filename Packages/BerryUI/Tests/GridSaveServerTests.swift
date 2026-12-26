@@ -384,6 +384,81 @@ private struct GridOnServer {
         try await behindTheGrid("DROP FUNCTION \(table)_f()")
     }
 
+    /// The deleted row is one of the table that inherits, with a column of its
+    /// own.
+    func aRowOfAnInheritingTableStaysDeleted() async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { table in
+            let child = table + "_child"
+            try await behindTheGrid("CREATE TABLE \(child) (state TEXT) INHERITS (\(table))")
+            do {
+                try await behindTheGrid("INSERT INTO \(child) VALUES (1, 'one', 'WI'), (2, 'two', 'MN')")
+                let grid = try await open(table)
+                grid.stageDeleteRows([try row(.int(1), in: grid)])
+                grid.stageEdit(row: try row(.int(2), in: grid), column: 1, text: "new")
+                grid.addInsertRow()
+                grid.stageEdit(row: grid.buffer.rowCount, column: 0, text: "3")
+                await grid.save(on: session)
+                #expect(grid.applyError == nil)
+                await grid.openUndo(session: session)?.value
+                let review = try #require(grid.staging.review)
+                #expect(Set(review.leftOut.map(\.name)) == ["id = 1", "id = 3"])
+                #expect(review.leftOut.allSatisfy { $0.reason.contains("inherit") })
+                await grid.staging.commitReview()
+                #expect(grid.staging.review == nil, "\(review.error ?? "")")
+                #expect(try await behindTheGrid("SELECT id, name, state FROM \(child)") == [[.int(2), .text("two"), .text("MN")]])
+                #expect(try await behindTheGrid("SELECT id FROM ONLY \(table)") == [[.int(3)]])
+            } catch {
+                _ = try? await behindTheGrid("DROP TABLE \(child)")
+                throw error
+            }
+            try await behindTheGrid("DROP TABLE \(child)")
+        }
+    }
+
+    /// A deleted row returns to its partition. With a foreign key to the
+    /// partition itself it stays deleted, since other rows went with it.
+    func aForeignKeyToAPartitionCounts() async throws {
+        let table = texts + "_parts", note = texts + "_note"
+        try await behindTheGrid("CREATE TABLE \(table) (id INT PRIMARY KEY, name TEXT) PARTITION BY RANGE (id)")
+        do {
+            try await behindTheGrid("CREATE TABLE \(table)_1 PARTITION OF \(table) FOR VALUES FROM (0) TO (100)")
+            try await behindTheGrid("CREATE TABLE \(table)_2 PARTITION OF \(table) FOR VALUES FROM (100) TO (200)")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one'), (2, 'two'), (101, 'far')")
+            let read = "SELECT id, name, tableoid::regclass::text FROM \(table) ORDER BY id", before = try await behindTheGrid(read)
+            let ordinary = try await open(table)
+            ordinary.stageDeleteRows([try row(.int(1), in: ordinary), try row(.int(101), in: ordinary)])
+            await ordinary.save(on: session)
+            try await undo(ordinary)
+            #expect(try await behindTheGrid(read) == before)
+
+            try await behindTheGrid("""
+                CREATE TABLE \(note) (n INT PRIMARY KEY,
+                log_id INT REFERENCES \(table)_1 (id) ON DELETE CASCADE ON UPDATE CASCADE)
+                """)
+            try await behindTheGrid("INSERT INTO \(note) VALUES (1, 1), (2, 2)")
+            let grid = try await open(table)
+            grid.stageDeleteRows([try row(.int(1), in: grid)])
+            grid.stageEdit(row: try row(.int(2), in: grid), column: 0, text: "3")
+            grid.stageEdit(row: try row(.int(101), in: grid), column: 1, text: "new")
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            #expect(try await behindTheGrid("SELECT n, log_id FROM \(note)") == [[.int(2), .int(3)]])
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(Set(review.leftOut.map(\.name)) == ["id = 1", "id = 3"])
+            #expect(review.leftOut.allSatisfy { $0.reason.contains(note) })
+            #expect(review.statements.count == 1)
+            await grid.staging.commitReview()
+            #expect(try await behindTheGrid("SELECT id, name FROM \(table) ORDER BY id") == [[.int(3), .text("two")], [.int(101), .text("far")]])
+        } catch {
+            _ = try? await behindTheGrid("DROP TABLE IF EXISTS \(note)")
+            _ = try? await behindTheGrid("DROP TABLE \(table)")
+            throw error
+        }
+        try await behindTheGrid("DROP TABLE \(note)")
+        try await behindTheGrid("DROP TABLE \(table)")
+    }
+
     /// `SELECT *` leaves out the column `secret`, whose default is 0.
     func aColumnThatIsNotShownCounts(_ secret: String) async throws {
         try await withTable("_h", "name VARCHAR(20) NULL, secret \(secret)") { table in
@@ -1266,6 +1341,16 @@ struct GridSavePostgresTests {
     @Test(arguments: TestServer.postgresFamily)
     func whatRunsBesideADeleteIsNamed(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.whatRunsBesideADeleteIsNamed() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aRowOfAnInheritingTableStaysDeleted(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowOfAnInheritingTableStaysDeleted() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aForeignKeyToAPartitionCounts(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aForeignKeyToAPartitionCounts() }
     }
 
     @Test(arguments: TestServer.postgresFamily)

@@ -68,6 +68,12 @@ extension LastSave.Row {
             String(localized: "The storage engine of the table has no transactions, so an undo that fails halfway could not be taken back.", bundle: bundle)
         case .unchanged:
             String(localized: "It already holds its earlier values.", bundle: bundle)
+        case .isInherited:
+            String(localized: "Other tables inherit from this one, and the row can be one of theirs, with columns that are not shown here.", bundle: bundle)
+        case .isReferencedBelow(let names):
+            String(localized: "These tables refer directly to a partition or to a table that inherits from this one, and their rows can change with it: \(names.joined(separator: ", ")).", bundle: bundle)
+        case .changesPartition:
+            String(localized: "Its new key can have moved it to another partition. The server then deletes and adds it, and what that did in other tables could not be undone.", bundle: bundle)
         case .effectsUnknown:
             String(localized: "It could not be found out whether rows of other tables change with it.", bundle: bundle)
         case .notRead, nil:

@@ -137,7 +137,55 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
         )
         var limits = RowLimits()
         limits.filteredTables = Set(rows.compactMap { row in row.integer(0).map { tables[Int($0)] } })
+        let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
+        limits.tablesBelow = try await tablesBelow(name)
+        if limits.tablesBelow != .none { limits.keysBelow = try await keysBelow(name) }
         return limits
+    }
+
+    /// Partitions have the columns of their table and no others
+    /// (https://www.postgresql.org/docs/current/ddl-partitioning.html), a
+    /// table that inherits can add some, and an INSERT is not routed to it
+    /// (https://www.postgresql.org/docs/current/ddl-inherit.html).
+    private func tablesBelow(_ name: String) async throws -> RowLimits.TablesBelow {
+        let rows = try await connection.queryAll(
+            """
+            SELECT c.relkind = 'p' FROM pg_class c
+            WHERE c.oid = \(name)::regclass AND EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhparent = c.oid)
+            """
+        )
+        guard let row = rows.first else { return .none }
+        return row.flag(0) ? .partitions : .inheriting
+    }
+
+    /// Without the copies that PostgreSQL makes for the partitions of the
+    /// table a foreign key names, see `foreignKeyConstraints`.
+    private func keysBelow(_ name: String) async throws -> [RowLimits.KeyBelow] {
+        let rows = try await connection.queryAll(
+            """
+            WITH RECURSIVE held AS (
+                SELECT i.inhrelid AS id FROM pg_inherits i WHERE i.inhparent = \(name)::regclass
+                UNION
+                SELECT i.inhrelid FROM pg_inherits i JOIN held h ON i.inhparent = h.id
+            ), candidate AS (
+                SELECT d.objid FROM pg_depend d JOIN held h ON h.id = d.refobjid
+                WHERE d.refclassid = 'pg_class'::regclass AND d.classid = 'pg_constraint'::regclass
+            )
+            SELECT n.nspname::text, c.relname::text, \(Self.columnNames("con.confkey", of: "con.confrelid")),
+                   con.confdeltype NOT IN ('a', 'r')
+            FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE con.oid IN (SELECT objid FROM candidate) AND con.confrelid IN (SELECT id FROM held)
+              AND con.contype = 'f' AND con.conparentid = 0
+              AND (con.confdeltype NOT IN ('a', 'r') OR con.confupdtype NOT IN ('a', 'r'))
+            ORDER BY con.oid
+            """
+        )
+        return try rows.compactMap { row in
+            guard let schema = row.text(0), let source = row.text(1), let columns = try Self.names(row[2]) else { return nil }
+            return RowLimits.KeyBelow(
+                source: TableRef(database: schema, name: source), columns: columns, changesRowsOnDelete: row.flag(3)
+            )
+        }
     }
 
     /// A domain can be one over another domain, and only the innermost has the

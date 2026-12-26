@@ -42,6 +42,14 @@ public struct LastSave: Sendable {
         case isReferenced([String])
         /// The rows of these tables that the row referred to are gone.
         case refersToNothing([String])
+        /// Other tables inherit from this one. The row can be of one of them,
+        /// with columns that were not read, or share its key with one there.
+        case isInherited
+        /// These tables refer to a partition or an inheriting table and not to
+        /// the table itself, and their rows change with the row.
+        case isReferencedBelow([String])
+        /// The key was changed, which can move the row to another partition.
+        case changesPartition
         /// What the save did in other tables could not be found out.
         case effectsUnknown
         /// No statement can write the earlier values of these columns.
@@ -294,7 +302,7 @@ public actor SaveRecorder: SaveObserver {
             row.obstacle = .effectsUnknown
             return row
         }
-        row.obstacle = facts.obstacle(toChanging: cells.map(\.column))
+        row.obstacle = facts.obstacle(toChanging: cells.map(\.column), key: changes.pkColumns)
             ?? unwritable(row.cells, in: changes, on: session) ?? indistinct(row.cells, in: changes, on: session)
         return row
     }
@@ -328,7 +336,11 @@ public actor SaveRecorder: SaveObserver {
             return row
         }
         row.cells = zip(earlier.columns, earlier.values).map { LastSave.Cell(column: $0, earlier: $1, saved: nil) }
-        guard let facts, let followers, !facts.hidesFollowers else {
+        if let obstacle = facts?.obstacleToDeleting {
+            row.obstacle = obstacle
+            return row
+        }
+        guard let facts, let followers else {
             row.obstacle = .effectsUnknown
             return row
         }

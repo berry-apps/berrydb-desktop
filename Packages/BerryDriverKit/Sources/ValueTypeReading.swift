@@ -55,6 +55,36 @@ public struct RowLimits: Sendable, Equatable {
     /// Whether the catalog can leave out triggers and foreign keys that the
     /// account has no right on, and does not say so.
     public var mayOmitEffects = false
+    public var tablesBelow = TablesBelow.none
+    /// Those whose action can change the rows that refer. The foreign keys of
+    /// the table itself do not include them.
+    public var keysBelow: [KeyBelow] = []
+
+    /// Tables whose rows a statement on this one reaches too.
+    public enum TablesBelow: Sendable {
+        case none
+        /// They have the columns of the table, and its key says which of them
+        /// a row is in.
+        case partitions
+        /// They can have more columns, and an INSERT into the table puts no
+        /// row into them.
+        case inheriting
+    }
+
+    /// A foreign key that refers to a table below this one.
+    public struct KeyBelow: Sendable, Equatable {
+        /// The table with the rows that refer.
+        public let source: TableRef
+        /// Those it refers to.
+        public let columns: [String]
+        public let changesRowsOnDelete: Bool
+
+        public init(source: TableRef, columns: [String], changesRowsOnDelete: Bool) {
+            self.source = source
+            self.columns = columns
+            self.changesRowsOnDelete = changesRowsOnDelete
+        }
+    }
 
     public init() {}
 }

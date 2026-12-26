@@ -75,7 +75,7 @@ extension LastSave {
         guard now.limits.followsRollback else { return .ignoresRollback }
         switch row.kind {
         case .changed: return nil
-        case .added: return now.hidesFollowers ? .effectsUnknown : nil
+        case .added: return now.obstacleToDeleting
         case .deleted:
             // One that is newer than the row was not read with it.
             let missing = now.columns(missingIn: row.cells.map(\.column))
@@ -105,7 +105,7 @@ extension LastSave {
             case .changed:
                 returning[index] = earlier
                 // Of a foreign key that is newer than the save.
-                switch facts.obstacle(toChanging: earlier.columns) {
+                switch facts.obstacle(toChanging: earlier.columns, key: table.pkColumns) {
                 case .changedOtherTables(let names): rows[index].obstacle = .isReferenced(names)
                 case let other: rows[index].obstacle = other
                 }

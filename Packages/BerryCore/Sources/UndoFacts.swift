@@ -42,8 +42,18 @@ public struct UndoFacts: Sendable {
 
     /// Whether an account that deletes rows of `table` may not see all that
     /// the server deletes or changes with them.
-    var hidesFollowers: Bool {
+    private var hidesFollowers: Bool {
         incoming.contains { $0.changesRowsOnDelete && limits.filteredTables.contains($0.source) }
+    }
+
+    /// Why the delete of a row can do more than its values tell, whatever row
+    /// it is.
+    var obstacleToDeleting: LastSave.Obstacle? {
+        // The row can be of a table below, with columns that were not read.
+        if limits.tablesBelow == .inheriting { return .isInherited }
+        let below = limits.keysBelow.filter(\.changesRowsOnDelete)
+        if !below.isEmpty { return .isReferencedBelow(below.map(\.source.name).withoutRepeats) }
+        return hidesFollowers ? .effectsUnknown : nil
     }
 
     /// Whether it may not see all rows of `table` itself.
@@ -65,13 +75,24 @@ public struct UndoFacts: Sendable {
     /// NULL or a default, they are not found again; one that follows the
     /// change follows it back too. MariaDB does not say the action to an
     /// account that may only read the other table.
-    func obstacle(toChanging columns: [String]) -> LastSave.Obstacle? {
+    ///
+    /// `key` are the columns that tell the rows apart, and with them the
+    /// partitions
+    /// (https://www.postgresql.org/docs/current/ddl-partitioning.html#DDL-PARTITIONING-DECLARATIVE-LIMITATIONS).
+    /// A row that changes its partition is deleted and added: other triggers
+    /// run, and before PostgreSQL 15 the ON DELETE actions
+    /// (https://www.postgresql.org/docs/current/trigger-definition.html,
+    /// https://www.postgresql.org/docs/release/15.0/).
+    func obstacle(toChanging columns: [String], key: [String]) -> LastSave.Obstacle? {
         let changed = Set(columns.map { $0.lowercased() })
         let hit = incoming.filter { key in
             key.pairs.contains { pair in pair.referencedColumn.map { changed.contains($0.lowercased()) } ?? true }
         }
         let names = hit.filter { $0.onUpdate == .setNull || $0.onUpdate == .setDefault }.map(\.source.name).withoutRepeats
         if !names.isEmpty { return .changedOtherTables(names) }
+        let below = limits.keysBelow.filter { !changed.isDisjoint(with: $0.columns.map { $0.lowercased() }) }
+        if !below.isEmpty { return .isReferencedBelow(below.map(\.source.name).withoutRepeats) }
+        if limits.tablesBelow == .partitions, !changed.isDisjoint(with: key.map { $0.lowercased() }) { return .changesPartition }
         return hit.contains { $0.onUpdate == nil } ? .effectsUnknown : nil
     }
 
