@@ -6,8 +6,8 @@ import Testing
 
 @MainActor
 @Suite("Crash details", .serialized)
-struct CrashDetailsTests {
-    private let domain = "CrashDetailsTests-\(UUID().uuidString)"
+final class CrashDetailsTests {
+    private let domain: String
     private let defaults: UserDefaults
     private static let binaries: Set<String> = ["BerryDB", "libswiftCore.dylib"]
     private static let moment = Date(timeIntervalSince1970: 1_797_000_000)
@@ -15,8 +15,12 @@ struct CrashDetailsTests {
     private static let build = "0BA28CE2-8718-3CB3-BEF4-6DD44464EBE2"
 
     init() throws {
+        let domain = "CrashDetailsTests-\(UUID().uuidString)"
+        self.domain = domain
         defaults = try #require(UserDefaults(suiteName: domain))
     }
+
+    deinit { UserDefaults.standard.removePersistentDomain(forName: domain) }
 
     private static func stack(of names: [String], crashed: Bool, address: Int = 4_300_000_000) -> [String: Any] {
         var frames: [[String: Any]] = []
@@ -204,6 +208,16 @@ struct CrashDetailsTests {
         #expect(moved.text == first.text && moved.id != first.id)
     }
 
+    /// No test starts the app itself, and without this line it never hears of
+    /// a crash.
+    @Test func theAppListensFromItsStart() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app = try String(contentsOf: root.appendingPathComponent("App/Sources/BerryDBApp.swift"), encoding: .utf8)
+        let lines = app.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        #expect(lines.contains("CrashReports.shared.start()"))
+    }
+
     // MARK: Keeping and dismissing
 
     @Test func theDetailsStayUntilTheyAreDismissedAndDoNotReturn() throws {
@@ -328,6 +342,7 @@ struct CrashDetailsTests {
         #expect(second.contentHeight == 400)
 
         first.window.close()
+        try await second.wait { _ in reports.windows.count == 1 }
         #expect(reports.windows.count == 1)
         try await second.wait { $0 < 400 }
         #expect(second.contentHeight < 390)
@@ -356,11 +371,15 @@ struct CrashDetailsTests {
 
         // The notice takes a line above the assistant as well.
         let assistant = try #require(Self.splitViews(in: first.contentView).last)
-        let height = assistant.frame.height
+        @MainActor func isBelowALine() -> Bool {
+            let top = assistant.convert(assistant.bounds, to: nil).maxY
+            return top < first.contentLayoutRect.maxY - 10
+        }
+        try await Self.wait(first) { !isBelowALine() }
+        #expect(!isBelowALine())
         try reports.receive([Self.details()])
-        try await Self.wait(first) { assistant.frame.height < height }
-        let top = assistant.convert(assistant.bounds, to: nil).maxY
-        #expect(top < first.contentLayoutRect.maxY)
+        try await Self.wait(first) { isBelowALine() }
+        #expect(isBelowALine())
         #expect(reports.windows == windows)
     }
 

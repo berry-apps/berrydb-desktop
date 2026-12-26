@@ -116,7 +116,7 @@ struct CrashNotice: ViewModifier {
 
     func body(content: Content) -> some View {
         // A row and not an inset of the safe area: the split view with the
-        // assistant goes on under such an inset, as it does under the toolbar.
+        // assistant goes on under the toolbar, which is an inset too.
         VStack(spacing: 0) {
             if reports.windows.first == id, let details = reports.details { notice(details) }
             content
