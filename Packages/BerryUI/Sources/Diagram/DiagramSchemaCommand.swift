@@ -386,7 +386,8 @@ extension WorkspaceViewModel {
             .union(edits.drafts.filter { edits.dropped.contains($0.id) }.map(\.original.plainRef))
         let kept = draft.design.referenceChoices(among: referenceableTables).map { TableRef(database: $0.database, name: $0.name) }
         let planned = drafts.filter { !edits.dropped.contains($0.id) && !$0.design.name.isEmpty }.map(\.design.plainRef)
-        let names = (kept.filter { !former.contains($0) } + planned).sorted { ($0.database ?? "", $0.name) < ($1.database ?? "", $1.name) }
+        let offered: Set<TableRef> = Set(kept).subtracting(former).union(planned)
+        let names = offered.sorted { ($0.database ?? "", $0.name) < ($1.database ?? "", $1.name) }
         let form = SchemaKeyForm(key, of: draft, in: edits, isNew: isNew, tables: names) { [weak self, weak edits] table in
             guard let self, let edits else { return nil }
             let known = edits.drafts.first { !edits.dropped.contains($0.id) && $0.design.plainRef == table }

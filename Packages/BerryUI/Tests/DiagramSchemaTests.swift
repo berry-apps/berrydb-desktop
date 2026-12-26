@@ -202,6 +202,26 @@ struct DiagramSchemaTests {
         }
     }
 
+    /// Under the names that they will have, each once.
+    @Test func aKeyCanReferToEveryTableOfThePlan() async throws {
+        try await withShop { shop in
+            await shop.perform(.newTable)
+            guard case .table(let new)? = shop.state.schemaForm else { Issue.record("no form"); return }
+            new.design.name = "made"
+            new.save()
+            await shop.perform(.renameTable(Self.customers))
+            guard case .table(let renamed)? = shop.state.schemaForm else { Issue.record("no form"); return }
+            renamed.design.name = "clients"
+            renamed.save()
+            await shop.perform(.addKey(from: DiagramPlan.node(ofNew: new.design.id), column: "id", to: nil, referencedColumn: nil))
+            guard case .key(let key)? = shop.state.schemaForm else { Issue.record("no form"); return }
+            #expect(key.tables.map(\.name) == ["clients", "made", "notes", "orders"])
+            key.target = key.tables.first
+            await key.loadParent()
+            #expect(key.parent?.name == "clients" && key.key.referencedColumn == "id")
+        }
+    }
+
     // MARK: What stops it
 
     /// The question of the designer, once for the whole plan.

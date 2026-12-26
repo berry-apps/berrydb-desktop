@@ -99,6 +99,26 @@ struct DiagramKeptTests {
         #expect(shown.zoom == 0.8 && shown.center.x - nowOffset.dx == 300 - offset.dx && shown.center.y - nowOffset.dy == 200 - offset.dy)
     }
 
+    /// Neither a table that is only planned nor where it stands.
+    @Test func whatIsPlannedIsNotKept() async throws {
+        let shelf = Shelf(), edits = SchemaEdits(database: nil, driver: .postgres)
+        let state = try await open(shelf: shelf)
+        let new = TableDesign(name: "made", database: "public", columns: [ColumnDesign(name: "id", isPrimaryKey: true)])
+        edits.change { edited, _ in edited.tables.append(new) }
+        let card = DiagramPlan.node(ofNew: new.id)
+        state.show(edits.plan?.showing([new.id]))
+        try await Server.wait { state.drawing?.frame(of: card) != nil && state.unshown == nil }
+        try await change(state) { state.move([.table(card)], by: CGVector(dx: 400, dy: 90)) }
+        #expect(state.board?.places[card] != nil)
+        state.cancel()
+
+        let kept = try #require(shelf.kept)
+        #expect(Set(kept.tables.map(\.name)) == ["customers", "addresses", "orders"])
+        #expect(kept.board.places.count == 3 && kept.board.places[card] == nil)
+        let again = try await open(kept)
+        #expect(again.reading?.model.tables.count == 3)
+    }
+
     @Test func aWrongGuessStaysHiddenWhenTheDiagramIsOpenedAgain() async throws {
         let shelf = Shelf(), server = Server(tables: Server.shopTables, keys: [])
         let state = try await open(on: server, shelf: shelf)
