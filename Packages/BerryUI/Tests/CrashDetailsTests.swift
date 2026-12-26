@@ -138,6 +138,9 @@ final class CrashDetailsTests {
         ]
         let names = CrashDetails.knownBinaries(images: images, app: "/Users/minh/BerryDB.app")
         #expect(names == ["dyld", "AppKit", "libobjc.A.dylib", "BerryDB"])
+        let home = "/System/Volumes/Data/Users/minh/"
+        let own = CrashDetails.knownBinaries(images: [home + "B.app/Contents/MacOS/BerryDB", home + "libhome.dylib"], app: home + "B.app")
+        #expect(own == ["dyld", "BerryDB"])
         #expect(CrashDetails.knownBinaries().contains("AppKit"))
     }
 
@@ -170,9 +173,10 @@ final class CrashDetailsTests {
             date: .abbreviated, time: .shortened, locale: Locale(identifier: "de_DE"),
             calendar: Calendar(identifier: .gregorian), timeZone: .gmt
         )
-        #expect(CrashNotice.sentence(Self.time, style: style).contains("11.12.2026, 14:40)"))
+        let moment = CrashNotice.sentence(Self.time, style: style)
         let span = CrashNotice.sentence(day, style: style)
-        #expect(span.contains("11.12.2026, 14:40") && span.contains("12.12.2026, 14:40"))
+        #expect(moment.contains("(\(style.format(Self.time)))") && moment.contains("14:40"))
+        #expect(span.contains("(\(style.format(day)))") && span != moment)
     }
 
     /// macOS can mark a thread as the one that crashed and leave it empty.

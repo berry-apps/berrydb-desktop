@@ -41,7 +41,8 @@ struct CrashDetails: Codable, Equatable, Sendable {
         // In UTC, so that it can be compared with any log.
         let start = recorded.lowerBound.formatted(.iso8601)
         let end = recorded.upperBound.formatted(.iso8601)
-        lines.append(start == end ? "Recorded \(end)" : "Recorded between \(start) and \(end)")
+        let time = start == end ? end : "between \(start) and \(end)"
+        lines.append("Recorded \(time)")
         if let exceptionType {
             let code = Self.number(facts["exceptionCode"]) ?? 0
             lines.append("Exception type \(exceptionType), code \(code)")
@@ -112,9 +113,12 @@ struct CrashDetails: Codable, Equatable, Sendable {
     ) -> Set<String> {
         // dyld itself is not in its own list of images.
         var names: Set<String> = ["dyld"]
-        // The Data volume holds the home folders, and appears below /System too.
-        for image in images where !image.hasPrefix("/System/Volumes/Data/") {
-            let isKnown = image.hasPrefix("/System/") || image.hasPrefix("/usr/lib/") || image.hasPrefix(app + "/")
+        for image in images {
+            // The Data volume holds the home folders, and appears below
+            // /System too.
+            let isOnData = image.hasPrefix("/System/Volumes/Data/")
+            let isInSystem = image.hasPrefix("/System/") && !isOnData
+            let isKnown = isInSystem || image.hasPrefix("/usr/lib/") || image.hasPrefix(app + "/")
             if isKnown { names.insert(fileName(image)) }
         }
         return names
