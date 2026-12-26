@@ -14,13 +14,18 @@ extension MySQLIntrospector: TableRulesReading {
 
         let condition = Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME")
         for row in try await connection.queryAll(
-            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_COLLATION, TABLE_TYPE FROM information_schema.TABLES WHERE \(condition)"
+            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_COLLATION, TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE \(condition)"
         ) {
             guard let table = Self.table(row) else { continue }
             var facts = TableRules()
             facts.collation = row.text(2)
             // Of MariaDB (https://mariadb.com/kb/en/system-versioned-tables/).
-            if row.text(3)?.uppercased() == "SYSTEM VERSIONED" { facts.options = ["WITH SYSTEM VERSIONING"] }
+            var options = row.text(3)?.uppercased() == "SYSTEM VERSIONED" ? ["WITH SYSTEM VERSIONING"] : []
+            // Another one than the usual can lack foreign keys and
+            // transactions (https://dev.mysql.com/doc/refman/8.4/en/storage-engines.html).
+            // A view has none.
+            if let engine = row.text(4), engine.uppercased() != "INNODB" { options.append("ENGINE = \(engine)") }
+            facts.options = options.isEmpty ? nil : options
             rules[table] = facts
             collations[table] = row.text(2)
         }

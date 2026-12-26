@@ -142,6 +142,7 @@ struct MySQLTableRulesTests {
                     KEY parts (x(5) DESC, y),
                     CONSTRAINT up FOREIGN KEY (y, z) REFERENCES p (b, a) ON DELETE CASCADE ON UPDATE SET NULL)
                 """,
+                "CREATE TABLE plain (id int) ENGINE = MyISAM",
                 "CREATE VIEW v AS SELECT id FROM t",
                 "CREATE SQL SECURITY INVOKER VIEW checked AS SELECT id FROM t WHERE id > 1 WITH LOCAL CHECK OPTION",
             ])
@@ -151,6 +152,9 @@ struct MySQLTableRulesTests {
             #expect(all[ref("v")]?.viewText?.lowercased().contains("select") == true && all[ref("v")]?.options == nil)
             let checked = try await introspector.tableRules([ref("checked")])
             #expect(checked[ref("checked")]?.options == ["SQL SECURITY INVOKER", "WITH LOCAL CHECK OPTION"])
+
+            let plain = try await introspector.tableRules([ref("plain")])
+            #expect(plain[ref("plain")]?.options == ["ENGINE = MyISAM"] && all[ref("t")]?.options == nil)
 
             let facts = try await #require(introspector as? any CatalogFactsReading).catalogFacts(scope: .schemas([Self.database]))
             #expect(facts.seesEverything && facts.collation == nil)
