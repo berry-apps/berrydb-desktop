@@ -68,7 +68,10 @@ struct SQLServerTableRulesTests {
             #expect(columns["twice"]?.expression == "([y]*(2))" && columns["twice"]?.generation == .stored)
 
             let constraints = Dictionary(uniqueKeysWithValues: table.constraints.map { ($0.name ?? "", $0) })
-            #expect(Set(constraints.keys) == ["t_key", "positive", "pair"])
+            #expect(Set(constraints.keys) == ["t_key", "positive", "pair"] && table.systemNames == [])
+            // `p` has a primary key without a name.
+            let made = try #require(all[ref("p")]?.constraints.first?.name)
+            #expect(all[ref("p")]?.systemNames == [made])
             #expect(constraints["pair"]?.columns == ["y", "x"] && constraints["t_key"]?.kind == .primaryKey)
             #expect(constraints["positive"]?.definition == "([y]>(0))" && constraints["positive"]?.isEnforced == false)
 

@@ -419,6 +419,75 @@ struct SchemaComparisonTests {
         }
         let chosen = try compare(.sqlserver, table(.sqlserver, "positive"), table(.sqlserver, "above_zero"))
         #expect(facts(chosen.entries.first?.rules.first) == ["name"])
+        // Only one side left the name to the server.
+        let half = try compare(.mysql, table(.mysql, "positive"), table(.mysql, "orders_chk_1"))
+        #expect(facts(half.entries.first?.rules.first) == ["name"])
+    }
+
+    /// The catalog of SQL Server says which names it chose, so one that only
+    /// looks like it counts.
+    @Test func aChosenNameThatLooksLikeOneOfTheServerIsCompared() throws {
+        func table(_ name: String, isMade: Bool) -> [SchemaSnapshot.Object] {
+            var rules = TableRules(constraints: [.init(name: name, kind: .check, definition: "([x]>(0))")])
+            rules.systemNames = isMade ? [name] : []
+            return [Compared.table("orders", [Compared.column("x", "int")], rules: rules)]
+        }
+        let (one, other) = ("CK__orders__20240101", "CK__orders__20250101")
+        let chosen = try compare(.sqlserver, table(one, isMade: false), table(other, isMade: false))
+        #expect(facts(chosen.entries.first?.rules.first) == ["name"])
+        #expect(try compare(.sqlserver, table(one, isMade: true), table(other, isMade: true)).isClean)
+    }
+
+    /// Beside another difference both names are shown whole, as they are in
+    /// each database. What is laid side by side leaves them out.
+    @Test func aNameOfTheServerIsShownAsItIs() throws {
+        func table(_ name: String, _ definition: String) -> [SchemaSnapshot.Object] {
+            [Compared.table("orders", [Compared.column("x", "int")], rules: TableRules(
+                constraints: [.init(name: name, kind: .check, definition: definition)],
+                indexes: [.init(name: "by_x", method: "CLUSTERED", isUnique: false, parts: [.init("x")])]
+            ))]
+        }
+        let (one, other) = ("CK__orders__x__4BAC3F29", "CK__orders__x__5CD6CB2B")
+        let result = try compare(.sqlserver, table(one, "([x]>(0))"), table(other, "([x]>(1))"))
+        let entry = try #require(result.entries.first)
+        let change = try #require(entry.rules.first)
+        #expect(entry.rules.count == 1 && change.name == other && facts(change) == ["name", "definition"])
+        #expect(change.facts.first?.before == one && change.facts.first?.after == other)
+        let shown = try #require(result.compared(entry, on: .source)?.rules)
+        #expect(shown.constraints.map(\.name) == [nil] && shown.indexes.map(\.name) == ["by_x"])
+        let onlyHere = try compare(.sqlserver, table(one, "([x]>(0))"), [Compared.table("orders", [Compared.column("x", "int")])])
+        #expect(onlyHere.entries.first?.rules.contains { $0.name == one } == true)
+    }
+
+    /// The number is counted for each table, and the table stands in the name.
+    @Test func theNamesOfARenamedTableAreNoDifference() throws {
+        func table(_ name: String) -> [SchemaSnapshot.Object] {
+            let key = Compared.key("\(name)_ibfk_1", to: "customers", in: "shop")
+            return [Compared.table(name, in: "shop", [Compared.column("x"), Compared.column("customer_id")], rules: TableRules(
+                constraints: [.init(name: "\(name)_chk_1", kind: .check, definition: "(`x` > 0)")], foreignKeys: [key]
+            ))]
+        }
+        let renames: Set<Rename> = [Rename(schema: "shop", table: "orders", target: "sales")]
+        let result = try compare(.mysql, table("orders"), table("sales"), .init(renames: renames))
+        #expect(result.entries.count == 1 && result.isClean, "\(result.entries.flatMap(\.rules))")
+    }
+
+    /// MariaDB 11.8 and 12.1 count foreign keys under different names. A
+    /// check cannot be called so by the server.
+    @Test func aForeignKeyThatIsANumberIsNamedByMariaDB() throws {
+        func table(_ name: String) -> [SchemaSnapshot.Object] {
+            [Compared.table("orders", [Compared.column("customer_id")], rules: TableRules(foreignKeys: [Compared.key(name, to: "customers")]))]
+        }
+        #expect(try compare(.mariadb, table("orders_ibfk_1"), table("1")).isClean)
+        #expect(try compare(.mariadb, table("2"), table("1")).isClean)
+        #expect(try facts(compare(.mysql, table("orders_ibfk_1"), table("1")).entries.first?.rules.first) == ["name"])
+        #expect(try facts(compare(.mariadb, table("buyer"), table("1")).entries.first?.rules.first) == ["name"])
+        func check(_ name: String) -> [SchemaSnapshot.Object] {
+            [Compared.table("orders", [Compared.column("x")], rules: TableRules(
+                constraints: [.init(name: name, kind: .check, definition: "`x` > 0")]
+            ))]
+        }
+        #expect(try facts(compare(.mariadb, check("2"), check("1")).entries.first?.rules.first) == ["name"])
     }
 
     // MARK: Different

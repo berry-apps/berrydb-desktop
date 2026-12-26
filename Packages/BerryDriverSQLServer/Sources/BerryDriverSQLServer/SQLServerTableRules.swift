@@ -23,6 +23,12 @@ extension SQLServerIntrospector: TableRulesReading {
                 return ("\(object).\(property.levels[5])", property.value)
             }, uniquingKeysWith: { first, _ in first }
         )
+        for object in found.objects { rules[object.id]?.systemNames = [] }
+        for index in found.indexes where index.isSystemNamed { rules[index.object]?.systemNames?.insert(index.name) }
+        for key in found.foreignKeys where key.isSystemNamed { rules[key.object]?.systemNames?.insert(key.name) }
+        for check in found.checks + found.unreadableChecks where check.isSystemNamed {
+            rules[check.object]?.systemNames?.insert(check.name)
+        }
         for object in found.objects where object.isVersioned { rules[object.id]?.options = ["SYSTEM_VERSIONING = ON"] }
         for column in found.columns {
             var facts = TableRules.Column(name: column.name)

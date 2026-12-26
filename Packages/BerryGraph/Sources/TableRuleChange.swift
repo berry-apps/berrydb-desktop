@@ -53,18 +53,26 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// `validity`, that the server does not use an index, and with `options`,
     /// those of the table or view. In one database an unused index is mostly
     /// one that is being built, and rules stored by an earlier version of the
-    /// app have no options.
+    /// app have no options. `made` has the names each server chose: two of
+    /// them are no difference, and are given beside another one.
     static func all(
         from old: TableRules, to new: TableRules, names: Bool = false, comments: Bool = false, validity: Bool = false,
-        options: Bool = false
+        options: Bool = false, made: (old: ServerNames, new: ServerNames) = (ServerNames(), ServerNames())
     ) -> [TableRuleChange] {
+        func constraints(_ rules: TableRules, _ names: ServerNames) -> [Item] {
+            rules.constraints.map { Item($0).named(names.constraints) }
+        }
+        func indexes(_ rules: TableRules, _ names: ServerNames) -> [Item] {
+            rules.indexes.map { Item($0, validity: validity).named(names.constraints) }
+        }
+        func keys(_ rules: TableRules, _ names: ServerNames) -> [Item] { rules.foreignKeys.map { Item($0).named(names.foreignKeys) } }
         let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
         var changes: [TableRuleChange] = []
         if !hidden.contains("constraints") {
-            changes += compare(old.constraints.map(Item.init), new.constraints.map(Item.init), names: names)
+            changes += compare(constraints(old, made.old), constraints(new, made.new), names: names)
         }
-        changes += compare(old.foreignKeys.map(Item.init), new.foreignKeys.map(Item.init), names: names)
-        changes += compare(old.indexes.map { Item($0, validity: validity) }, new.indexes.map { Item($0, validity: validity) }, names: names)
+        changes += compare(keys(old, made.old), keys(new, made.new), names: names)
+        changes += compare(indexes(old, made.old), indexes(new, made.new), names: names)
         if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments) }
         changes += compareQueries(old, new)
         if options, !hidden.contains("options"), old.options != new.options {
@@ -94,9 +102,9 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         var pairs: [(old: Item, new: Item)] = []
         var after = new
         let keys: [(Item) -> String?] = [
-            { item in item.name.map { "\(item.part) \($0) \(item.shape)" } },
+            { item in item.pairing.map { "\(item.part) \($0) \(item.shape)" } },
             { $0.shape.isEmpty ? nil : "\($0.part) \($0.shape)" },
-            { item in item.name.map { "\(item.part) \($0)" } },
+            { item in item.pairing.map { "\(item.part) \($0)" } },
         ]
         for key in keys {
             after = after.filter { item in
@@ -108,6 +116,7 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         let changed = pairs.compactMap { pair -> TableRuleChange? in
             let change = pair.new.change(from: pair.old)
             guard names, pair.old.name != pair.new.name else { return change }
+            if pair.old.isNamedByServer, pair.new.isNamedByServer, change?.isChange != true { return change }
             let name = Fact(name: "name", before: pair.old.name, after: pair.new.name, isUnreadable: nil)
             return TableRuleChange(
                 part: pair.new.part, kind: .changed, name: pair.new.name, relation: pair.new.relation,
@@ -159,6 +168,9 @@ private struct Item {
 
     let part: TableRuleChange.Part
     let name: String?
+    /// The name it is found by on the other side.
+    private(set) var pairing: String?
+    private(set) var isNamedByServer = false
     var relation: String?
     /// What makes it another item than its neighbours, apart from its name.
     let shape: String
@@ -220,6 +232,14 @@ private struct Item {
             ("identity", column.identity), ("on_update", column.onUpdate), ("invisible", column.isInvisible == true ? "true" : nil),
         ]
         unknown = Self.unknown(column.unknown, in: facts)
+    }
+
+    /// - Parameter made: the names the server chose, as in `ServerNames`.
+    func named(_ made: [String: String]) -> Item {
+        var item = self
+        item.pairing = ServerNames.pairing(name, made)
+        item.isNamedByServer = name.map { made[$0] != nil } ?? false
+        return item
     }
 
     private static func list(_ names: [String]) -> String { names.joined(separator: ", ") }

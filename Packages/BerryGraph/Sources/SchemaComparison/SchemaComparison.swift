@@ -175,16 +175,18 @@ public struct SchemaComparison: Sendable, Equatable {
     public func count(_ outcome: Outcome) -> Int { entries.filter { $0.outcome == outcome }.count }
 
     /// The object of `entry` as it was compared: without the name of a schema
-    /// that is called otherwise on the other side, and under the names of the
-    /// source.
+    /// that is called otherwise on the other side, under the names of the
+    /// source, and without the names that the server chose.
     public func compared(_ entry: Entry, on side: Side) -> SchemaSnapshot.Object? {
         guard let object = entry.object(side) else { return nil }
         let definitions = spelling.definitions(entry.source, entry.target, without: .init())
         let rules = spelling.rules(entry.source, entry.target)
         let isSource = side == .source
+        let names = (isSource ? spelling.source : spelling.target).serverNames(of: object)
+        let own = isSource ? rules.source : rules.target
         return SchemaSnapshot.Object(
             key: object.key, definition: isSource ? definitions.source : definitions.target,
-            rules: isSource ? rules.source : rules.target, unread: object.unread
+            rules: own.map(names.removed), unread: object.unread
         )
     }
 
@@ -377,7 +379,7 @@ private struct Matching {
         if let oldRules, let newRules {
             let all = TableRuleChange.all(
                 from: oldRules, to: newRules, names: !settings.ignored.contains(.names), comments: !settings.ignored.contains(.comments),
-                validity: true, options: true
+                validity: true, options: true, made: (source.serverNames(of: one), target.serverNames(of: other))
             )
             let oneSided = Set((definition?.columnsAdded ?? []) + (definition?.columnsRemoved ?? []))
             // A column that is on one side only is reported as such.

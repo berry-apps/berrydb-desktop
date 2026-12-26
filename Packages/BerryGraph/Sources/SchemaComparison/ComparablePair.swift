@@ -71,6 +71,9 @@ private struct Speller {
     /// The names the columns of the object have in the source.
     let sourceNames: [String: String]
     let targetNames: [String: String]
+    /// The names of constraints and indexes that the servers chose.
+    let sourceMade: [String: String]
+    let targetMade: [String: String]
     var shared: ComparablePair.Shared = []
 
     init(pair: ComparablePair, _ one: SchemaSnapshot.Object?, _ other: SchemaSnapshot.Object?) {
@@ -78,6 +81,8 @@ private struct Speller {
         target = pair.target
         sourceNames = one.map { pair.source.columnNames(of: $0.key) } ?? [:]
         targetNames = other.map { pair.target.columnNames(of: $0.key) } ?? [:]
+        sourceMade = pair.source.serverNames(of: one).constraints
+        targetMade = pair.target.serverNames(of: other).constraints
     }
 
     private func first(_ sql: String, isQuery: Bool = false) -> SpelledText {
@@ -135,17 +140,18 @@ private struct Speller {
     private enum Slot: Hashable { case definition, filter, part(Int), options(Int) }
 
     private struct Item {
+        /// By which it is paired.
         let name: String?
         let kind: TableRules.Constraint.Kind?
         var texts: [Slot: SpelledText]
     }
 
     mutating func spell(_ one: inout [TableRules.Constraint], _ other: inout [TableRules.Constraint]) {
-        func item(_ constraint: TableRules.Constraint, _ text: SpelledText?) -> Item {
-            Item(name: constraint.name, kind: constraint.kind, texts: text.map { [.definition: $0] } ?? [:])
+        func item(_ constraint: TableRules.Constraint, _ made: [String: String], _ text: SpelledText?) -> Item {
+            Item(name: ServerNames.pairing(constraint.name, made), kind: constraint.kind, texts: text.map { [.definition: $0] } ?? [:])
         }
-        let old = one.map { constraint in item(constraint, constraint.definition.map { first($0) }) }
-        let new = other.map { constraint in item(constraint, constraint.definition.map { second($0) }) }
+        let old = one.map { constraint in item(constraint, sourceMade, constraint.definition.map { first($0) }) }
+        let new = other.map { constraint in item(constraint, targetMade, constraint.definition.map { second($0) }) }
         let written = spell(old, new)
         for place in one.indices { one[place].definition = written.source[place][.definition] }
         for place in other.indices { other[place].definition = written.target[place][.definition] }
@@ -153,14 +159,14 @@ private struct Speller {
 
     mutating func spell(_ one: inout [TableRules.Index], _ other: inout [TableRules.Index]) {
         let hasSchemas = source.collationsHaveSchemas
-        func item(_ index: TableRules.Index, _ spelled: (String) -> SpelledText) -> Item {
+        func item(_ index: TableRules.Index, _ made: [String: String], _ spelled: (String) -> SpelledText) -> Item {
             var texts: [Slot: SpelledText] = [:]
             if let filter = index.filter { texts[.filter] = spelled(filter) }
             for (place, part) in index.parts.enumerated() {
                 if part.isExpression == true { texts[.part(place)] = spelled(part.text) }
                 if hasSchemas, let options = part.options { texts[.options(place)] = spelled(options) }
             }
-            return Item(name: index.name, kind: nil, texts: texts)
+            return Item(name: ServerNames.pairing(index.name, made), kind: nil, texts: texts)
         }
         func put(_ texts: [Slot: String], into index: inout TableRules.Index) {
             index.filter = texts[.filter]
@@ -171,8 +177,8 @@ private struct Speller {
                 )
             }
         }
-        let old = one.map { index in item(index, { first($0) }) }
-        let new = other.map { index in item(index, { second($0) }) }
+        let old = one.map { index in item(index, sourceMade, { first($0) }) }
+        let new = other.map { index in item(index, targetMade, { second($0) }) }
         let written = spell(old, new)
         for place in one.indices { put(written.source[place], into: &one[place]) }
         for place in other.indices { put(written.target[place], into: &other[place]) }

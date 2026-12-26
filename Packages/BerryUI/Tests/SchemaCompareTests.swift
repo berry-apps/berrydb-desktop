@@ -445,6 +445,10 @@ struct SchemaCompareModelTests {
         index.isValid = false
         let unused = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(indexes: [index]))
         #expect(SchemaCompareText.definition(of: unused, showsNames: true).hasSuffix("WHERE (total > 0) NOT USED"))
+        // One the server chose is left out of the comparison.
+        index.name = ""
+        let unnamed = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(indexes: [index]))
+        #expect(SchemaCompareText.definition(of: unnamed, showsNames: true).contains("\nINDEX (total DESC)"))
         var strict = TableRules()
         strict.options = ["STRICT", "WITHOUT ROWID"]
         let declared = ComparedShops.table("orders", [("total", "numeric")], rules: strict)
@@ -456,6 +460,8 @@ struct SchemaCompareModelTests {
         func text(_ engine: SchemaSnapshot.Engine) -> String { SchemaCompareText.limits(of: engine).joined(separator: "\n") }
         #expect(text(.postgres).contains("NULLS NOT DISTINCT") && text(.mariadb).contains("system versioning"))
         #expect(text(.sqlserver).contains("IGNORE_DUP_KEY"))
+        let guessed = L("Names of constraints and indexes that the server chose are not compared. Names that look numbered by the server are taken for such.")
+        #expect(text(.mysql).contains(guessed) && !text(.sqlserver).contains(guessed) && !text(.postgres).contains(guessed))
     }
 
     @Test func theToolOpensOnceAndStopsWithItsTab() throws {

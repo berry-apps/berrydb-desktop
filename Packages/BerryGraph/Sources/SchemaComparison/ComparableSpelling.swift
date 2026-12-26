@@ -105,12 +105,10 @@ struct ComparableSpelling: Sendable, Equatable {
         rules.collation = nil
         for place in rules.constraints.indices {
             let constraint = rules.constraints[place]
-            rules.constraints[place].name = constraint.name.map { self.constraint($0, of: object.key.name) }
             rules.constraints[place].columns = constraint.columns.map { $0.map(renamed) }
         }
         for place in rules.indexes.indices {
             let index = rules.indexes[place]
-            rules.indexes[place].name = constraint(index.name, of: object.key.name)
             rules.indexes[place].included = index.included.map { $0.map(renamed) }
             rules.indexes[place].parts = index.parts.map { part in
                 guard part.isExpression != true else { return part }
@@ -121,7 +119,6 @@ struct ComparableSpelling: Sendable, Equatable {
             let key = rules.foreignKeys[place]
             let target = SchemaObjectKey(database: key.referencedSchema, name: key.referencedTable ?? "", kind: "table")
             let targetNames = columnNames(of: target)
-            rules.foreignKeys[place].name = key.name.map { constraint($0, of: object.key.name) }
             rules.foreignKeys[place].columns = key.columns.map(renamed)
             rules.foreignKeys[place].referencedColumns = key.referencedColumns.map { targetNames[$0] ?? $0 }
             rules.foreignKeys[place].referencedTable = key.referencedTable.map { table(schema: key.referencedSchema, $0) }
@@ -213,24 +210,9 @@ struct ComparableSpelling: Sendable, Equatable {
         }
     }
 
-    // MARK: - Names the server makes
-
-    /// The name without the number a server puts into one it chooses itself,
-    /// which is another in each database. SQL Server ends `PK__orders__` with
-    /// a hash of the object's id, and MySQL and MariaDB count.
-    private func constraint(_ name: String, of table: String) -> String {
-        switch engine {
-        case .sqlserver:
-            return name.replacingOccurrences(of: #"^((PK|UQ|DF|CK|FK)__.+?)_*[0-9A-F]{8,16}$"#, with: "$1", options: .regularExpression)
-        case .mysql, .mariadb:
-            for ending in ["_ibfk_", "_chk_"] where name.hasPrefix(table + ending) {
-                let number = name.dropFirst(table.count + ending.count)
-                if !number.isEmpty, number.allSatisfy(\.isNumber) { return "\(table)\(ending.dropLast())" }
-            }
-            return name.range(of: #"^CONSTRAINT_\d+$"#, options: .regularExpression) == nil ? name : "CONSTRAINT"
-        case .postgres, .sqlite:
-            return name
-        }
+    func serverNames(of object: SchemaSnapshot.Object?) -> ServerNames {
+        guard let object, let rules = object.rules else { return ServerNames() }
+        return ServerNames(rules, of: object.key.name, engine: engine)
     }
 
     // MARK: - Texts

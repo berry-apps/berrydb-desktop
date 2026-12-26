@@ -159,6 +159,9 @@ public struct TableRules: Codable, Sendable, Hashable {
     /// `ROW LEVEL SECURITY`, `WITH CASCADED CHECK OPTION`. In one order, so
     /// equal options are equal lists.
     public var options: [String]?
+    /// The names of constraints and indexes that the server chose. Nil when
+    /// it does not say. It is not written to the JSON.
+    public var systemNames: Set<String>?
     /// The collation of columns that name none, where a table has one of its
     /// own, as on MySQL and MariaDB.
     public var collation: String?

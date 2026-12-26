@@ -199,6 +199,13 @@ enum SchemaCompareText {
             limits.append(L("On SQL Server also not compared: masked, encrypted and sparse columns, the period of a temporal table, NOT FOR REPLICATION, IGNORE_DUP_KEY, the names of default constraints, and synonyms."))
         case .sqlite: break
         }
+        switch engine {
+        case .sqlserver:
+            limits.append(L("Names of constraints and indexes that the server chose are not compared."))
+        case .mysql, .mariadb:
+            limits.append(L("Names of constraints and indexes that the server chose are not compared. Names that look numbered by the server are taken for such."))
+        case .postgres, .sqlite: break
+        }
         if engine.hidesObjectsWithoutRights {
             limits.append(L("\(Self.engine(engine)) does not list a table the account has no rights to. Such a table is missing here, or looks as if only the other side had it."))
         }
@@ -291,7 +298,10 @@ enum SchemaCompareText {
         lines += columns.map { line(of: $0, more[$0.name]) }
         if let options = object.rules?.options { lines += ["", "OPTIONS \(options.joined(separator: ", "))"] }
         guard let rules = object.rules else { return lines.joined(separator: "\n") }
-        func called(_ name: String?) -> String { showsNames ? name.map { " \($0)" } ?? "" : "" }
+        func called(_ name: String?) -> String {
+            guard showsNames, let name, !name.isEmpty else { return "" }
+            return " \(name)"
+        }
         var parts: [String] = rules.constraints.map { constraint in
             let word = keyword(constraint.kind)
             var text = constraint.definition ?? "(\((constraint.columns ?? []).joined(separator: ", ")))"
