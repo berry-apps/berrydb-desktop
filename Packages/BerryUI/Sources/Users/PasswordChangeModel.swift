@@ -38,7 +38,7 @@ final class PasswordChangeModel: Identifiable {
         case reading
         case ready(Plan)
         case failed(String)
-        /// Done, with something left to say.
+        /// Done, with something left to say or a password left to copy.
         case changed(String)
     }
 
@@ -56,7 +56,7 @@ final class PasswordChangeModel: Identifiable {
     private(set) var phase = Phase.reading
     var password = ""
     var confirmation = ""
-    var isRevealed = false
+    private(set) var isRevealed = false
     /// The saved connections to give the new password: none until chosen.
     private(set) var chosen: Set<UUID> = []
     private(set) var isApplying = false
@@ -65,6 +65,11 @@ final class PasswordChangeModel: Identifiable {
     private(set) var isFinished = false
     /// The server has a new password for the account, or may have one.
     private(set) var hasSent = false
+
+    /// A generated password that was not shown, copied or saved since.
+    private var unseen: String?
+    /// What the server took, or may have taken.
+    private var sent: String?
 
     @ObservationIgnored private let read: @Sendable () async throws -> Plan
     @ObservationIgnored private let savePassword: SavePassword
@@ -108,7 +113,22 @@ final class PasswordChangeModel: Identifiable {
     func generate() {
         password = PasswordGenerator.make()
         confirmation = password
+        unseen = isRevealed ? nil : password
     }
+
+    func reveal(_ isRevealed: Bool) {
+        self.isRevealed = isRevealed
+        if isRevealed { unseen = nil }
+    }
+
+    func copy(to pasteboard: NSPasteboard = .general) {
+        PasswordClipboard.copy(password, to: pasteboard)
+        unseen = nil
+    }
+
+    /// The server has the password in the field, or may have it, and nobody
+    /// has seen it: once it is gone from here, nobody can sign in with it.
+    var holdsTheOnlyCopy: Bool { unseen != nil && password == unseen && password == sent }
 
     /// Sends the change once. After an unknown outcome it is up to the person
     /// to look and to send it again.
@@ -123,15 +143,26 @@ final class PasswordChangeModel: Identifiable {
         case .refused(let reason): problem = reason
         case .unknown(let reason):
             hasSent = true
+            sent = password
             problem = L("The connection failed before the server answered, so the password may or may not have been changed. To find out, sign in with the new password. Nothing was saved, and nothing is sent again by itself.") + " " + reason
         case .changed:
             hasSent = true
+            sent = password
             let failed = await save(password)
-            clear()
-            if failed.isEmpty {
+            if failed.count < chosen.count { unseen = nil }
+            var left: [String] = []
+            if !failed.isEmpty {
+                left.append(L("The password was changed, but it could not be stored in the Keychain for \(failed.joined(separator: ", ")). Enter it in the settings of the connection."))
+            }
+            if holdsTheOnlyCopy {
+                left.append(L("The account has the generated password now. Copy it before you close this sheet: it is kept nowhere else."))
+            } else {
+                clear()
+            }
+            if left.isEmpty {
                 isFinished = true
             } else {
-                phase = .changed(L("The password was changed, but it could not be stored in the Keychain for \(failed.joined(separator: ", ")). Enter it in the settings of the connection."))
+                phase = .changed(left.joined(separator: " "))
             }
         }
     }
@@ -155,6 +186,8 @@ final class PasswordChangeModel: Identifiable {
         password = ""
         confirmation = ""
         isRevealed = false
+        unseen = nil
+        sent = nil
     }
 }
 

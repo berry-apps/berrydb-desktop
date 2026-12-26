@@ -35,8 +35,21 @@ struct PasswordChangeSheet: View {
             AccessNote(text: message, symbol: "xmark.octagon.fill", color: .red)
                 .padding(16).frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
         case .changed(let message):
-            AccessNote(text: message, symbol: "exclamationmark.triangle.fill", color: .orange)
-                .padding(16).frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
+            VStack(alignment: .leading, spacing: 12) {
+                AccessNote(text: message, symbol: "exclamationmark.triangle.fill", color: .orange)
+                if !model.password.isEmpty {
+                    if model.isRevealed {
+                        Text(verbatim: model.password).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    }
+                    HStack {
+                        copyButton
+                        Spacer()
+                        revealToggle
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .padding(16).frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
         case .ready(let plan):
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -50,25 +63,43 @@ struct PasswordChangeSheet: View {
         }
     }
 
+    private var copyButton: some View {
+        Button(L("Copy")) { model.copy() }
+            .disabled(model.password.isEmpty)
+            .help(L("Copies the password and marks it as secret for clipboard managers"))
+    }
+
+    private var revealToggle: some View {
+        Toggle(L("Show password"), isOn: Binding { model.isRevealed } set: { model.reveal($0) }).toggleStyle(.checkbox)
+    }
+
     private var fields: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if model.isRevealed {
-                TextField(L("New password"), text: $model.password)
-                TextField(L("Repeat the new password"), text: $model.confirmation)
-            } else {
-                SecureField(L("New password"), text: $model.password)
-                SecureField(L("Repeat the new password"), text: $model.confirmation)
+            Group {
+                if model.isRevealed {
+                    TextField(L("New password"), text: $model.password)
+                    TextField(L("Repeat the new password"), text: $model.confirmation)
+                } else {
+                    SecureField(L("New password"), text: $model.password)
+                    SecureField(L("Repeat the new password"), text: $model.confirmation)
+                }
             }
+            .disabled(model.holdsTheOnlyCopy)
             HStack {
                 Button(L("Generate")) { model.generate() }
+                    .disabled(model.holdsTheOnlyCopy)
                     .help(L("Fills both fields with a random password of 24 characters"))
-                Button(L("Copy")) { PasswordClipboard.copy(model.password) }
-                    .disabled(model.password.isEmpty)
-                    .help(L("Copies the password and marks it as secret for clipboard managers"))
+                copyButton
                 Spacer()
-                Toggle(L("Show password"), isOn: $model.isRevealed).toggleStyle(.checkbox)
+                revealToggle
             }
             .controlSize(.small)
+            if model.holdsTheOnlyCopy {
+                AccessNote(
+                    text: L("The account may have the generated password now. Copy it before you close this sheet: it is kept nowhere else."),
+                    symbol: "exclamationmark.triangle.fill", color: .orange
+                )
+            }
             if model.doesNotMatch {
                 AccessNote(text: L("The two passwords differ."), symbol: "exclamationmark.triangle.fill", color: .orange)
             }
@@ -140,9 +171,11 @@ struct PasswordChangeSheet: View {
             }
             Spacer()
             if model.plan == nil {
-                Button(L("Close")) { onClose() }.keyboardShortcut(.cancelAction)
+                Button(L("Close")) { onClose() }.keyboardShortcut(.cancelAction).disabled(model.holdsTheOnlyCopy)
             } else {
-                Button(L("Cancel")) { onClose() }.keyboardShortcut(.cancelAction).disabled(model.isApplying)
+                // Escape does not throw away the only copy of a password.
+                Button(L("Cancel")) { onClose() }
+                    .keyboardShortcut(.cancelAction).disabled(model.isApplying || model.holdsTheOnlyCopy)
                 Button {
                     Task {
                         await model.apply()

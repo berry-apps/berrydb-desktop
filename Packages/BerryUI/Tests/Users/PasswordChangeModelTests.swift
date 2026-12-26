@@ -129,6 +129,85 @@ struct PasswordChangeModelTests {
 
     // MARK: Generated and copied
 
+    private func ownPasteboard() -> NSPasteboard { NSPasteboard(name: NSPasteboard.Name("berrydb-test-\(UUID().uuidString)")) }
+
+    /// The account has a password nobody has seen, so it is not thrown away
+    /// with the sheet.
+    @Test func aGeneratedPasswordNobodyHasSeenStaysToBeCopied() async {
+        let record = Record(), model = await prepared(record)
+        model.generate()
+        let made = model.password
+        #expect(!model.holdsTheOnlyCopy)
+        await model.apply()
+        #expect(record.sent.withLock { $0 } == [made])
+        guard case .changed(let message) = model.phase else {
+            Issue.record("The sheet closes with the only copy of the password")
+            return
+        }
+        #expect(!message.contains(made))
+        #expect(!model.isFinished && model.holdsTheOnlyCopy && model.password == made)
+        let pasteboard = ownPasteboard()
+        defer { pasteboard.releaseGlobally() }
+        model.copy(to: pasteboard)
+        #expect(pasteboard.string(forType: .string) == made)
+        #expect(!model.holdsTheOnlyCopy)
+    }
+
+    /// Copied, shown or stored in a saved connection before the change, it is
+    /// known, and the sheet is done.
+    @Test func aGeneratedPasswordThatIsKnownNeedsNoSheet() async {
+        let pasteboard = ownPasteboard()
+        defer { pasteboard.releaseGlobally() }
+        let uses: [@MainActor (PasswordChangeModel) -> Void] = [
+            { $0.copy(to: pasteboard) }, { $0.reveal(true) }, { [shop] in $0.choose(shop, true) },
+        ]
+        for use in uses {
+            let model = await prepared(Record())
+            model.generate()
+            use(model)
+            await model.apply()
+            #expect(model.isFinished && model.password.isEmpty)
+        }
+        // Another one after that is as unknown as the first.
+        let again = await prepared(Record())
+        again.generate()
+        again.copy(to: pasteboard)
+        again.generate()
+        await again.apply()
+        #expect(!again.isFinished && again.holdsTheOnlyCopy)
+    }
+
+    @Test func aGeneratedPasswordTheKeychainDidNotTakeStays() async {
+        let model = await prepared(Record(), unsaved: [shop.id])
+        model.generate()
+        model.choose(shop, true)
+        await model.apply()
+        guard case .changed(let message) = model.phase else {
+            Issue.record("The sheet does not say what is left to do")
+            return
+        }
+        #expect(message.contains("Shop") && model.holdsTheOnlyCopy)
+    }
+
+    /// Without an answer the account may have it.
+    @Test func aGeneratedPasswordStaysWhenTheAnswerIsLost() async {
+        let model = await prepared(Record(), outcome: .unknown("connection reset"))
+        model.generate()
+        await model.apply()
+        #expect(model.problem != nil && model.holdsTheOnlyCopy && !model.isFinished)
+        model.reveal(true)
+        #expect(!model.holdsTheOnlyCopy && !model.password.isEmpty)
+        // The next one is only in the field until it is sent.
+        model.reveal(false)
+        model.generate()
+        #expect(!model.holdsTheOnlyCopy)
+        // A refusal leaves the account as it was.
+        let refused = await prepared(Record(), outcome: .refused("password is too short"))
+        refused.generate()
+        await refused.apply()
+        #expect(!refused.holdsTheOnlyCopy)
+    }
+
     /// Every policy that counts kinds of characters is met, and no two
     /// passwords are the same.
     @Test func aGeneratedPasswordHasEveryKindOfCharacter() {
@@ -243,6 +322,12 @@ struct PasswordChangeModelTests {
         try await ViewSnapshot.write(
             "password-change-not-stored", size: CGSize(width: 480, height: 260), looks: [.light],
             PasswordChangeSheet(session: nil, model: unsaved, onClose: {})
+        )
+        let generated = await prepared(Record())
+        generated.generate()
+        await generated.apply()
+        try await ViewSnapshot.write(
+            "password-change-generated", size: CGSize(width: 480, height: 260), PasswordChangeSheet(session: nil, model: generated, onClose: {})
         )
     }
 }
