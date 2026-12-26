@@ -800,7 +800,7 @@ extension IndexSpec {
 
 extension TableDesign {
     /// The table without its catalog, as the statements name it.
-    var plainRef: TableRef { TableRef(database: database, name: name) }
+    public var plainRef: TableRef { TableRef(database: database, name: name) }
 
     /// Whether both describe the same table, whatever the ids. Indexes and
     /// foreign keys are compared without their order, which not every
