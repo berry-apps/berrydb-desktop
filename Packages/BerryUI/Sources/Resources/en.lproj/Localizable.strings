@@ -2312,3 +2312,4 @@
 "The restore ended early. %@" = "The restore ended early. %@";
 "Drops %lld collection(s): %@" = "Drops %lld collection(s): %@";
 "They are dropped before the new ones are filled. If the restore is cut off then, their data is gone." = "They are dropped before the new ones are filled. If the restore is cut off then, their data is gone.";
+"It is not known whether “%@” was dropped. %@" = "It is not known whether “%@” was dropped. %@";

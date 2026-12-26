@@ -139,8 +139,9 @@ enum BackupsFolder {
     /// Whether this app made what is at `url`, so that a new backup may take
     /// its place.
     static func isBackup(_ url: URL) -> Bool {
-        url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-            ? DataSourceBackupService.details(of: url) != nil : BackupFileHeader.of(url) != nil
+        let isFolder: Bool = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        if isFolder || url.hasDirectoryPath { return DataSourceBackupService.details(of: url) != nil }
+        return BackupFileHeader.of(url) != nil
     }
 
     /// Moves the earlier backup out of the way of a new one. It is looked at

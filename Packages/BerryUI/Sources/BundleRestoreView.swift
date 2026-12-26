@@ -62,13 +62,17 @@ struct BundleRestoreChoices {
     /// What the user agrees to; nil when nothing that is there changes.
     var confirmation: String? {
         func list(_ names: [String]) -> String {
-            names.prefix(5).joined(separator: ", ") + (names.count > 5 ? " " + L("and \(names.count - 5) more") : "")
+            let first = names.prefix(5).joined(separator: ", ")
+            return names.count > 5 ? first + " " + L("and \(names.count - 5) more") : first
         }
         let replaced = names(.replace), added = names(.add)
         let dropsFirst = entries.contains { choices[$0.name] == .replace && DataSourceBackupService.dropsFirst($0, kind: kind) }
-        let lines = (replaced.isEmpty ? [] : [L("Drop with everything in them: \(list(replaced))")])
-            + (replaced.isEmpty || !dropsFirst ? [] : [L("They are dropped before the new ones are filled. If the restore is cut off then, their data is gone.")])
-            + (added.isEmpty ? [] : [L("Add documents to: \(list(added))")])
+        var lines: [String] = []
+        if !replaced.isEmpty { lines.append(L("Drop with everything in them: \(list(replaced))")) }
+        if !replaced.isEmpty, dropsFirst {
+            lines.append(L("They are dropped before the new ones are filled. If the restore is cut off then, their data is gone."))
+        }
+        if !added.isEmpty { lines.append(L("Add documents to: \(list(added))")) }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
@@ -91,12 +95,13 @@ struct BundleRestoreChoices {
     }
 
     var replaceText: String {
-        let dropsFirst = entries.contains { existing.contains($0.name) && DataSourceBackupService.dropsFirst($0, kind: kind) }
         if kind != .document {
             return L("Replace drops the old collection before the new one is filled. If the restore is cut off then, the old data is gone.")
         }
-        return L("Replace fills a new collection first and then puts it in the place of the old one. If that fails, the old one stays.")
-            + (dropsFirst ? " " + L("A view or a time series is dropped first; if the restore is cut off then, its data is gone.") : "")
+        let text = L("Replace fills a new collection first and then puts it in the place of the old one. If that fails, the old one stays.")
+        let dropsFirst = entries.contains { existing.contains($0.name) && DataSourceBackupService.dropsFirst($0, kind: kind) }
+        guard dropsFirst else { return text }
+        return text + " " + L("A view or a time series is dropped first; if the restore is cut off then, its data is gone.")
     }
 }
 
@@ -137,24 +142,29 @@ struct BundleRestoreView: View {
     }
 
     private func row(_ entry: DataSourceBackupService.Entry) -> some View {
-        HStack {
-            Text(verbatim: entry.name).lineLimit(1).truncationMode(.middle).help(entry.name)
-            if let lacks = bundle.lacks(entry) {
-                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(lacks).accessibilityLabel(lacks)
+        let isThere = bundle.existing.contains(entry.name)
+        let problem = isThere ? bundle.replaceProblem(of: entry) : nil
+        return HStack {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack {
+                    Text(verbatim: entry.name).lineLimit(1).truncationMode(.middle).help(entry.name)
+                    if let lacks = bundle.lacks(entry) {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(lacks).accessibilityLabel(lacks)
+                    }
+                }
+                if let problem { caption(L("It cannot be replaced. \(problem)")) }
             }
             Spacer()
             if let documents = entry.documents {
                 Text(L("\(documents) document(s)")).font(.caption).foregroundStyle(.secondary)
             }
             Group {
-                if bundle.existing.contains(entry.name) {
-                    let problem = bundle.replaceProblem(of: entry)
+                if isThere {
                     picker(
                         entry.name, choices: problem == nil ? DataSourceBackupService.Existing.allCases : [.skip, .add],
                         selection: Binding(get: { bundle.choices[entry.name] }, set: { bundle.choices[entry.name] = $0 })
                     )
                     .labelsHidden()
-                    .help(problem.map { L("It cannot be replaced. \($0)") } ?? "")
                 } else {
                     Text(L("New")).font(.caption).foregroundStyle(.secondary)
                 }
@@ -162,7 +172,8 @@ struct BundleRestoreView: View {
             .frame(width: 96, alignment: .trailing)
         }
         .padding(.horizontal, 8)
-        .frame(height: 26)
+        .padding(.vertical, problem == nil ? 0 : 4)
+        .frame(minHeight: 26)
     }
 
     private func picker(

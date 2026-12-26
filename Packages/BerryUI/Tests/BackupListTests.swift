@@ -96,6 +96,31 @@ struct BackupListTests {
         }
     }
 
+    /// The result of a check is kept with the file it was made of.
+    @Test func aBackupWrittenAgainIsNotTheCheckedOne() async throws {
+        try await inFolder { folder in
+            let script = folder.appendingPathComponent("shop.sql"), bundle = folder.appendingPathComponent("users")
+            try Data("-- BerryDB backup — shop\n".utf8).write(to: script)
+            let session = BundleTestConnection(documents: [.object([("a", .int(1))])]).session(kind: .document)
+            try await DataSourceBackupService.backup(session: session, to: bundle, createdAt: "")
+            let checked = BackupsFolder.list(in: folder)
+            #expect(checked.count == 2 && Set(BackupsFolder.list(in: folder)) == Set(checked))
+
+            try Data("-- BerryDB backup — shop\nSELECT 1;\n".utf8).write(to: script)
+            let parts = try FileManager.default.contentsOfDirectory(at: bundle, includingPropertiesForKeys: nil)
+            let part = try #require(parts.first { $0.lastPathComponent.contains(".ndjson") })
+            try Data("{}\n{}\n".utf8).write(to: part)
+            let now = BackupsFolder.list(in: folder)
+            #expect(Set(now.map(\.id)) == Set(checked.map(\.id)))
+            #expect(Set(now).isDisjoint(with: checked))
+        }
+    }
+
+    /// A file without a checksum does not get the sign of a checked one.
+    @Test func eachFindingHasItsOwnSign() {
+        #expect(Set([BackupCheck.Finding.whole, .notRecorded, .damaged].map(checkSymbol)).count == 3)
+    }
+
     @Test func aBundleOfAnEarlierVersionIsNotCalledBroken() async throws {
         try await inFolder { bundle in
             let manifest = #"{"kind": "document", "driver": "MongoDB", "createdAt": "", "collections": [{"name": "users"}]}"#

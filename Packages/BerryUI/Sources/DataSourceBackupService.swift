@@ -321,7 +321,7 @@ enum DataSourceBackupService {
     /// The collections of the bundle, for `session` to choose from, and what
     /// it lacks. Throws when it cannot be restored there.
     static func contents(of bundleURL: URL, for session: DataSourceSession) throws -> (entries: [Entry], missing: [Missing]) {
-        let manifest = try manifest(of: bundleURL)
+        let manifest = try Self.manifest(of: bundleURL)
         return (try entries(of: manifest, for: session), manifest.missing ?? [])
     }
 
@@ -329,8 +329,8 @@ enum DataSourceBackupService {
     /// dropped could not be made again. Nil when it may.
     static func replaceProblem(of entry: Entry, kind: DataSourceKind, missing: [Missing]) -> String? {
         if let documents = missing.first(where: { $0.name == entry.name && $0.part == .documents }) { return documents.reason }
-        let isKnown = entry.definition != nil || kind != .vector || entry.vectorSize != nil
-        return isKnown ? nil : BundleError.noVectorSize.localizedDescription
+        if entry.definition != nil || kind != .vector { return nil }
+        return entry.vectorSize == nil ? BundleError.noVectorSize.localizedDescription : nil
     }
 
     /// Whether replacing a collection drops the old one before the new one is
@@ -481,6 +481,14 @@ enum DataSourceBackupService {
 
     private static func kept(_ reason: String) -> String { L("The collection that is there was kept. \(reason)") }
 
+    /// The answer to a drop was lost, and the server does not say whether the
+    /// collection is still there.
+    private struct FateUnknown: LocalizedError {
+        let collection: String
+        let reason: String
+        var errorDescription: String? { L("It is not known whether “\(collection)” was dropped. \(reason)") }
+    }
+
     /// A name that says what the collection is, should one stay behind.
     private static func scratchName(for name: String) -> String {
         var start = name
@@ -505,7 +513,10 @@ enum DataSourceBackupService {
                     )
                 } catch {
                     // The answer can be lost after the server did it.
-                    guard await target.has(scratch) == false, await target.has(entry.name) == true else { throw error }
+                    guard let isStillApart = await target.has(scratch) else {
+                        throw FateUnknown(collection: entry.name, reason: error.localizedDescription)
+                    }
+                    if isStillApart { throw error }
                 }
                 result.record(refused, of: entry.name)
                 result.collections += 1
@@ -515,6 +526,7 @@ enum DataSourceBackupService {
         } catch {
             result.documents = documents
             await target.removeScratch(scratch, &result)
+            if error is FateUnknown { throw error }
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
             return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
         }
@@ -536,12 +548,16 @@ enum DataSourceBackupService {
             return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
         }
         await target.removeScratch(scratch, &result)
+        // A restore stopped by now has changed nothing of this collection.
+        try Task.checkCancellation()
         do {
             try await target.drop(entry.name, isReplaced: true)
         } catch {
             // The answer can be lost after the server did it.
-            guard await target.has(entry.name) == false else {
-                return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+            switch await target.has(entry.name) {
+            case false?: break
+            case true?: return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+            case nil: throw FateUnknown(collection: entry.name, reason: error.localizedDescription)
             }
         }
         let failed = result.failed

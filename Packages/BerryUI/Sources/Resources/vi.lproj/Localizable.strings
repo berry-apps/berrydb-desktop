@@ -2312,3 +2312,4 @@
 "The restore ended early. %@" = "Lượt khôi phục kết thúc sớm. %@";
 "Drops %lld collection(s): %@" = "Xoá %1$lld collection: %2$@";
 "They are dropped before the new ones are filled. If the restore is cut off then, their data is gone." = "Các collection này bị xoá trước khi ghi dữ liệu mới. Nếu lượt khôi phục bị ngắt lúc đó, dữ liệu của chúng sẽ mất.";
+"It is not known whether “%@” was dropped. %@" = "Chưa rõ “%@” đã bị xoá hay chưa. %@";

@@ -30,13 +30,21 @@ private actor CollectionStore: DataSourceConnection {
     private let createsNothing: Bool
     /// Drops a collection, and the answer does not arrive.
     private let losesTheAnswer: Bool
+    /// After that it answers nothing more.
+    private let staysSilent: Bool
+    private var isSilent = false
+    /// The person stops the restore while the server makes a collection.
+    private let isStoppedAtCreate: Bool
     /// What a copy of a collection lacks.
     private let lacking: [String: RefusedSetting]
 
     init(
         _ collections: [String: Collection] = [:], refusing: Set<String> = [], forbidden: Set<String> = [],
-        createsNothing: Bool = false, losesTheAnswer: Bool = false, lacking: [String: RefusedSetting] = [:]
+        createsNothing: Bool = false, losesTheAnswer: Bool = false, staysSilent: Bool = false, isStoppedAtCreate: Bool = false,
+        lacking: [String: RefusedSetting] = [:]
     ) {
+        self.staysSilent = staysSilent
+        self.isStoppedAtCreate = isStoppedAtCreate
         self.lacking = lacking
         self.createsNothing = createsNothing
         self.losesTheAnswer = losesTheAnswer
@@ -45,7 +53,17 @@ private actor CollectionStore: DataSourceConnection {
         self.forbidden = forbidden
     }
 
-    func listCollections() async throws -> [CollectionRef] { collections.keys.sorted().map { CollectionRef(name: $0) } }
+    func listCollections() async throws -> [CollectionRef] {
+        if isSilent { throw DataSourceError.connectionLost("cut") }
+        return collections.keys.sorted().map { CollectionRef(name: $0) }
+    }
+
+    /// The answer to a drop that was carried out.
+    private func answerDrop(of collection: String) throws {
+        dropped.append(collection)
+        if staysSilent, !collection.contains("-berry-restore-") { isSilent = true }
+        if isSilent || losesTheAnswer { throw DataSourceError.connectionLost("cut") }
+    }
 
     func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {
         collections[ref.name] = Collection(definition: options)
@@ -63,6 +81,7 @@ private actor CollectionStore: DataSourceConnection {
     func create(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
         guard collections[collection] == nil else { throw DataSourceError.queryFailed("it exists") }
         if createsNothing { throw DataSourceError.queryFailed("too many collections") }
+        if isStoppedAtCreate { withUnsafeCurrentTask { $0?.cancel() } }
         let taken = definition.fields.filter { !refusing.contains($0.0) }
         collections[collection] = Collection(definition: .object(taken))
         return definition.fields.filter { refusing.contains($0.0) }.map { RefusedSetting(name: $0.0, reason: "no such setting") }
@@ -77,7 +96,7 @@ private actor CollectionStore: DataSourceConnection {
     func replace(_ collection: String, with other: String) async throws {
         guard let filled = collections.removeValue(forKey: other) else { throw DataSourceError.queryFailed("no \(other)") }
         collections[collection] = filled
-        dropped.append(collection)
+        try answerDrop(of: collection)
     }
 
     private func documents(of collection: String) throws -> [BerryDocument] {
@@ -110,8 +129,7 @@ private actor CollectionStore: DataSourceConnection {
             collections[name, default: Collection()].documents.append(document)
         case .dropCollection(let name):
             collections[name] = nil
-            dropped.append(name)
-            if losesTheAnswer { throw DataSourceError.connectionLost("cut") }
+            try answerDrop(of: name)
         default: throw DataSourceError.unsupported("this change")
         }
         return DataSourceWriteResult(affectedCount: 1)
@@ -256,7 +274,7 @@ struct BundleRestoreTests {
         #expect(await vectors.collections == ["users": old])
 
         try await withBundle(kind: .search) { bundle in
-            let full = CollectionStore(["users": old], createsNothing: true)
+            let full = CollectionStore(["users": old, "empty": .init()], createsNothing: true)
             let refused = try await replace(in: full, kind: .search, from: bundle)
             #expect(refused.failed == 1 && refused.lost.isEmpty)
             #expect(await full.collections["users"] == old)
@@ -342,14 +360,54 @@ struct BundleRestoreTests {
         }
     }
 
-    @Test func aDropWhoseAnswerIsLostGoesOn() async throws {
-        try await withBundle(kind: .search) { bundle in
+    @Test(arguments: [DataSourceKind.document, .search])
+    func aDropWhoseAnswerIsLostGoesOn(kind: DataSourceKind) async throws {
+        try await withBundle(kind: kind) { bundle in
             let store = CollectionStore(["users": .init(documents: [Self.bob])], losesTheAnswer: true)
-            _ = try await DataSourceBackupService.restore(
-                session: GateTestSessions.dataSource(store, isProduction: false, kind: .search), from: bundle,
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false, kind: kind), from: bundle,
                 existing: ["users": .replace], presenter: GateTestPrompter(.approve)
             )
-            #expect(await store.collections["users"]?.documents == [Self.ann])
+            // Without the order of the fields, which plain JSON does not keep.
+            let documents = await store.collections["users"]?.documents.map { $0.jsonObject as? NSDictionary }
+            #expect(documents == [Self.ann.jsonObject as? NSDictionary])
+            #expect(await Set(store.collections.keys) == ["empty", "users"])
+            #expect(result.lost.isEmpty && result.stopped == nil && result.collections == 2)
+        }
+    }
+
+    /// With no answer at all, the report does not say that the old collection
+    /// was kept.
+    @Test(arguments: [DataSourceKind.document, .search])
+    func aServerThatFallsSilentAtTheDropIsNotCalledUnchanged(kind: DataSourceKind) async throws {
+        try await withBundle(kind: kind) { bundle in
+            let store = CollectionStore(["users": .init(documents: [Self.bob])], staysSilent: true)
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false, kind: kind), from: bundle,
+                existing: ["users": .replace], presenter: GateTestPrompter(.approve)
+            )
+            #expect(await store.dropped.contains("users"))
+            #expect(!result.isClean && result.stopped?.contains("users") == true)
+            #expect(!result.failures.contains { $0.hasPrefix("users:") }, "\(result.failures)")
+        }
+    }
+
+    /// Stop is pressed before the old collection is dropped.
+    @Test(arguments: [DataSourceKind.document, .search])
+    func aRestoreStoppedBeforeTheDropDropsNothing(kind: DataSourceKind) async throws {
+        let source = CollectionStore(["users": .init(definition: Self.settings, documents: [Self.ann])])
+        try await withBundle(of: source, kind: kind) { bundle in
+            let old = CollectionStore.Collection(documents: [Self.bob])
+            let store = CollectionStore(["users": old], isStoppedAtCreate: true)
+            let session = GateTestSessions.dataSource(store, isProduction: false, kind: kind)
+            let restore = Task {
+                try await DataSourceBackupService.restore(
+                    session: session, from: bundle, existing: ["users": .replace], presenter: GateTestPrompter(.approve)
+                )
+            }
+            let result = try await restore.value
+            #expect(await store.collections == ["users": old])
+            #expect(result.stopped != nil && result.lost.isEmpty && result.collections == 0)
         }
     }
 
@@ -457,7 +515,11 @@ struct BundleRestorePictures {
         mixed.choices["orders"] = .replace
         let old = BundleRestoreChoices(kind: .vector, entries: [entry("images", nil, isOld: true)], existing: ["images"])
         let fresh = BundleRestoreChoices(kind: .search, entries: names.map { entry($0, 10) }, existing: [])
-        var search = BundleRestoreChoices(kind: .search, entries: names.map { entry($0, 10) }, existing: Set(names))
+        var search = BundleRestoreChoices(
+            kind: .search, entries: names.map { entry($0, 10) },
+            missing: [.init(name: "orders", part: .documents, reason: L("The index does not keep the fields of its documents (_source is off)."))],
+            existing: Set(names)
+        )
         search.choose(.replace)
         for (name, bundle) in [("mixed", mixed), ("old", old), ("new", fresh), ("search", search)] {
             try await ViewSnapshot.write(

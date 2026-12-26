@@ -181,8 +181,9 @@ public struct RestoreDumpSheet: View {
         .quittingAsks(while: isRestoring)
         .frame(width: 540, height: bundle != nil ? 600 : restoreLog == nil ? 400 : 520)
         .task { if let fileURL { inspect(fileURL) } }
-        // Agreed to what the box said before.
-        .onChange(of: bundle?.confirmation) { confirmDanger = false }
+        // Agreed to what the box said before. It names only the first
+        // collections, so its text can stay the same.
+        .onChange(of: bundle?.choices) { confirmDanger = false }
     }
 
     private func confirmation(_ text: String) -> some View {
@@ -292,7 +293,9 @@ public struct RestoreDumpSheet: View {
         Task {
             do {
                 let found = try await BundleRestoreChoices(of: url, for: session)
-                if fileURL == url { bundle = found }
+                guard fileURL == url else { return }
+                bundle = found
+                confirmDanger = false
             } catch {
                 if fileURL == url { statusMessage = error.localizedDescription }
             }
