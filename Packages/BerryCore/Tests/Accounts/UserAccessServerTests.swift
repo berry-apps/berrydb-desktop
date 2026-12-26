@@ -108,7 +108,10 @@ struct UserAccessServerTests {
             // The role can be told from a user, and shows who is in it.
             let ofRole = try await server.access(of: role)
             #expect(ofRole.account.kind == .role)
-            #expect(ofRole.members.map(\.name) == [here])
+            // MariaDB makes the creator of a role its administrator, and so a
+            // member (https://mariadb.com/docs/server/reference/sql-statements/account-management-sql-statements/create-role).
+            let creator = AccountName(server.server.username, host: "%")
+            #expect(Set(ofRole.members.map(\.name)) == (server.isMariaDB ? [here, creator] : [here]))
         } catch {
             Issue.record(error)
         }

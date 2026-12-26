@@ -203,15 +203,15 @@ struct PasswordChangeTests {
             let sql = SQLServerDialect().passwordStatement(for: account, password: "n'", current: "c", method: method, scope: scope)
             return (sql, await catalog.statements)
         }
-        let changed = "ALTER LOGIN [a]]b] WITH PASSWORD = N'n'''"
+        let changed = "ALTER LOGIN [a]]b] WITH PASSWORD = 'n'''"
         let login = AccountName("a]b")
         let (other, askedForOther) = try await statement(login, isOwn: false, isFree: false)
         #expect(other == changed)
         #expect(askedForOther.isEmpty)
         #expect(try await statement(login, isOwn: true, isFree: true).0 == changed)
-        #expect(try await statement(login, isOwn: true, isFree: false).0 == changed + " OLD_PASSWORD = N'c'")
+        #expect(try await statement(login, isOwn: true, isFree: false).0 == changed + " OLD_PASSWORD = 'c'")
         let (user, askedForUser) = try await statement(AccountName("u", database: "shop"), isOwn: true, isFree: false)
-        #expect(user == "ALTER USER [u] WITH PASSWORD = N'n''' OLD_PASSWORD = N'c'")
+        #expect(user == "ALTER USER [u] WITH PASSWORD = 'n''' OLD_PASSWORD = 'c'")
         #expect(askedForUser.allSatisfy { $0.contains("ALTER ANY USER") })
     }
 

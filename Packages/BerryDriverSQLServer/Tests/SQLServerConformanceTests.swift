@@ -139,7 +139,7 @@ struct SQLServerConformanceTests {
         let read = try await run(connection.execute("SELECT " + columns.joined(separator: ", ")))
         let row = try #require(read.rows.first)
         for (index, time) in times.enumerated() {
-            #expect(row[2 * index].displayString == time + "Z")
+            #expect(row[2 * index].displayString == time)
             #expect(row[2 * index + 1].displayString?.hasPrefix(time.prefix(19)) == true)
         }
         await connection.close()

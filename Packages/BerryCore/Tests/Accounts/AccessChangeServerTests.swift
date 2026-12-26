@@ -238,7 +238,8 @@ struct AccessChangeSQLServerTests {
         func can(_ sql: String) async -> Bool { (try? await server.signIn(login, password, database: database, run: sql)) != nil }
         do {
             try await server.run(
-                "CREATE DATABASE \(db)", "CREATE LOGIN \(l) WITH PASSWORD = N'\(password)'", "CREATE TABLE \(db).dbo.orders (id int)"
+                "CREATE DATABASE \(db)", "CREATE LOGIN \(l) WITH PASSWORD = N'\(password)'", "CREATE TABLE \(db).dbo.orders (id int)",
+                "USE \(db)"
             )
             let whole = AccessObject(.database, database: database), schema = AccessObject(.schema, database: database, schema: "dbo")
             var found = try await AccessChangeServerTests.set(.readOnly, of: account, in: whole, on: bound, server)
@@ -280,7 +281,7 @@ struct AccessChangeSQLServerTests {
                 "CREATE DATABASE \(db)", "CREATE TABLE \(db).dbo.orders (id int)", "CREATE LOGIN \(g) WITH PASSWORD = N'\(password)'",
                 "CREATE LOGIN \(l) WITH PASSWORD = N'\(password)'",
                 "EXEC \(db).sys.sp_executesql N'CREATE USER \(g) FOR LOGIN \(g); CREATE USER \(l) FOR LOGIN \(l)'",
-                "EXEC \(db).sys.sp_executesql N'GRANT SELECT ON dbo.orders TO \(g) WITH GRANT OPTION'"
+                "EXEC \(db).sys.sp_executesql N'GRANT SELECT ON dbo.orders TO \(g) WITH GRANT OPTION'", "USE \(db)"
             )
             try await server.signIn(lead, password, database: database, run: "GRANT SELECT ON dbo.orders TO \(l)")
             #expect(await can("SELECT * FROM dbo.orders"))

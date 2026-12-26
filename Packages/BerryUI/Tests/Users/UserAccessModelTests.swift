@@ -171,7 +171,7 @@ struct UserAccessModelTests {
         // The list is kept as a record, so it says of what and of when.
         let csv = UserAccessText.csv(access, readAt: Date(timeIntervalSince1970: 0))
         #expect(csv.hasPrefix("User,Level,Object,Privileges,Source,Note,Database,Read at"))
-        #expect(csv.contains("app,Table or view,sales.orders,SELECT,Through the role staff,,shop,1970-01-01T00:00:00Z"))
+        #expect(csv.contains("app,Table or view,sales.orders,SELECT,Through the role staff,\"\",shop,1970-01-01T00:00:00Z"))
 
         let account = AccountInfo(AccountName("=cmd()"), isAdministrator: true)
         let scope = AccessScope(reader: account.name, missingPrivilege: "SELECT ON mysql.*", product: .mariadb)

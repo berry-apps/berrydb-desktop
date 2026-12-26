@@ -90,7 +90,8 @@ struct PasswordChangeServerTests {
             let (before, other) = (try await stored("%"), try await stored("10.1.2.3"))
             let change = try await Self.change(here, to: new, on: server.session, server)
             #expect(server.isMariaDB == (change.method.value == .nativeHash))
-            await Self.expectOnly(new, insteadOf: old, as: name, on: server)
+            // The one database an account without privileges can open.
+            await Self.expectOnly(new, insteadOf: old, as: name, database: "information_schema", on: server)
             let after = try await stored("%")
             #expect(after.first?.first == before.first?.first)
             #expect(after != before)
