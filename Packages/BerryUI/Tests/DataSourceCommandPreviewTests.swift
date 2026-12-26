@@ -62,6 +62,11 @@ struct DataSourceCommandPreviewTests {
         #expect(preview.contains("\"points\""))
     }
 
+    @Test func elasticsearchShowsAnIDWithASlashAsOnePart() {
+        let change = DataSourceChangeSet.delete(collection: "logs", id: .string("a/b"))
+        #expect(DataSourceCommandPreview.render(change, kind: .search) == "DELETE /logs/_doc/a%2Fb")
+    }
+
     /// What is confirmed names the point that is written.
     @Test func qdrantShowsTheNumberOfALargeID() {
         let id = PointID.number(.max).document

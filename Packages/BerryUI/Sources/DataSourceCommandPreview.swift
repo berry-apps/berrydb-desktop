@@ -104,7 +104,8 @@ public enum DataSourceCommandPreview {
     }
 
     private static func idString(_ id: BerryDocument) -> String {
-        if case .string(let s) = id { return s }
+        // The one character that would make the id look like two parts.
+        if case .string(let s) = id { return s.replacingOccurrences(of: "/", with: "%2F") }
         return json(id)
     }
 

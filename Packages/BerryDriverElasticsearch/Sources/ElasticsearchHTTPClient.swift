@@ -60,12 +60,18 @@ struct ElasticsearchHTTPClient: Sendable {
     // MARK: Request plumbing
 
     private func request(
-        method: String, path: String, query: [URLQueryItem] = [], jsonBody: [String: Any]? = nil
+        method: String, path: String, documentID: String? = nil, query: [URLQueryItem] = [], jsonBody: [String: Any]? = nil
     ) throws -> URLRequest {
         guard var components = URLComponents(
             url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false
         ) else {
             throw DataSourceError.connectionFailed("Invalid request URL")
+        }
+        if let documentID {
+            guard !Self.readsAsPath(documentID) else { throw DataSourceError.refused(.idReadsAsPath(documentID)) }
+            // An id can hold any character, a slash too.
+            let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+            components.percentEncodedPath += "/" + (documentID.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")
         }
         if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else {
@@ -85,6 +91,18 @@ struct ElasticsearchHTTPClient: Sendable {
             }
         }
         return req
+    }
+
+    /// Whether a proxy that resolves the dots and joins the slashes of a
+    /// path (https://www.rfc-editor.org/rfc/rfc3986#section-6.2.2.3) could
+    /// make another document of `id`, or none: `DELETE /logs/_doc/..` is then
+    /// the request that deletes the index. Encoding does not prevent it, since
+    /// a proxy can decode the path first, as nginx does
+    /// (https://nginx.org/en/docs/http/ngx_http_core_module.html#location).
+    private static func readsAsPath(_ id: String) -> Bool {
+        let parts = id.split { $0 == "/" || $0 == "\\" }
+        if parts.contains(".") || parts.contains("..") { return true }
+        return id.contains("/") && id.split(separator: "/").count < 2
     }
 
     private struct Answer {
@@ -388,8 +406,10 @@ struct ElasticsearchHTTPClient: Sendable {
     /// second document, while one under a given id replaces itself
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-index).
     func indexDocument(index: String, id: String?, source: [String: Any]) async throws -> String {
-        let path = id.map { "\(index)/_doc/\($0)" } ?? "\(index)/_doc"
-        let req = try request(method: id == nil ? "POST" : "PUT", path: path, query: Self.refreshTrue, jsonBody: source)
+        let req = try request(
+            method: id == nil ? "POST" : "PUT", path: "\(index)/_doc", documentID: id,
+            query: Self.refreshTrue, jsonBody: source
+        )
         let json = try await send(req, id == nil ? .writes : .writesTheSame)
         guard let insertedID = json["_id"] as? String else {
             throw DataSourceError.queryFailed("Elasticsearch did not return an _id for the indexed document")
@@ -404,13 +424,13 @@ struct ElasticsearchHTTPClient: Sendable {
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-update).
     func updateDocument(index: String, id: String, patch: [String: Any]) async throws {
         let req = try request(
-            method: "POST", path: "\(index)/_update/\(id)", query: Self.refreshTrue, jsonBody: ["doc": patch]
+            method: "POST", path: "\(index)/_update", documentID: id, query: Self.refreshTrue, jsonBody: ["doc": patch]
         )
         _ = try await send(req, .writesTheSame)
     }
 
     func deleteDocument(index: String, id: String) async throws {
-        let req = try request(method: "DELETE", path: "\(index)/_doc/\(id)", query: Self.refreshTrue)
+        let req = try request(method: "DELETE", path: "\(index)/_doc", documentID: id, query: Self.refreshTrue)
         _ = try await send(req, .writesOnce)
     }
 

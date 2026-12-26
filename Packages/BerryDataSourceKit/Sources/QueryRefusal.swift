@@ -8,6 +8,9 @@ public enum QueryRefusal: Sendable, Equatable {
     /// The version has it, or is not known.
     case esqlNotOffered
     case indexHasSlash(String)
+    /// The id of a document that a server in between can take for a part of
+    /// the path.
+    case idReadsAsPath(String)
     case collectionHasNoVectors
     /// The vectors of the collection have names, and the query gives none.
     case vectorNotChosen([String])
@@ -42,6 +45,11 @@ public enum QueryRefusal: Sendable, Equatable {
         case .indexHasSlash(let index):
             return String(
                 localized: "The name of an index cannot have a slash: \(index). Nothing was sent.",
+                bundle: dataSourceKitModuleBundle
+            )
+        case .idReadsAsPath(let id):
+            return String(
+                localized: "A document with the id \(id) cannot be written: a proxy on the way could read the id as the path of something else, even of the whole index. Nothing was sent.",
                 bundle: dataSourceKitModuleBundle
             )
         case .collectionHasNoVectors:

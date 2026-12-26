@@ -98,6 +98,52 @@ struct ElasticsearchSearchBodyTests {
         #expect(server.requests.isEmpty)
     }
 
+    /// The three writes of one document, which have its id in the path.
+    private func write(_ id: String, on server: LoopbackHTTPStub) async throws {
+        let connection = try ElasticsearchConnection(config: ConnectionConfig(
+            driver: .elasticsearch, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
+        ))
+        let writes: [DataSourceChangeSet] = [
+            .insert(collection: "logs", document: .object([("_id", .string(id)), ("a", .int(1))])),
+            .update(collection: "logs", id: .string(id), patch: .object([("a", .int(1))])),
+            .delete(collection: "logs", id: .string(id)),
+        ]
+        var refused = 0
+        for change in writes {
+            do {
+                _ = try await within { try await connection.write(change) }
+            } catch DataSourceError.queryFailed(let message) {
+                #expect(message == QueryRefusal.idReadsAsPath(id).message)
+                refused += 1
+            }
+        }
+        #expect(refused == 0 || refused == writes.count, "\(id)")
+    }
+
+    /// A proxy that resolves the dots would make `DELETE /logs/` of the last
+    /// request, which deletes the index.
+    @Test(arguments: [".", "..", "a/..", "a/../..", "../b", "a\\..\\..", "./a", "/", "a/", "/a"])
+    func anIDThatReadsAsAPathIsNotSent(id: String) async throws {
+        let server = try LoopbackHTTPStub { _ in .answer(#"{"_id":"1"}"#) }
+        defer { server.stop() }
+        try await write(id, on: server)
+        #expect(server.requests.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("a/b", "a%2Fb"), ("https://example.com/?a=1#b", "https:%2F%2Fexample.com%2F%3Fa=1%23b"), ("a%2Fb", "a%252Fb"),
+        ("..a", "..a"), ("1.5", "1.5"), ("...", "..."), ("a b", "a%20b"),
+    ])
+    func anIDIsOnePartOfThePath(id: String, part: String) async throws {
+        let server = try LoopbackHTTPStub { _ in .answer(#"{"_id":"1"}"#) }
+        defer { server.stop() }
+        try await write(id, on: server)
+        #expect(server.requests.map(\.line) == [
+            "PUT /logs/_doc/\(part)?refresh=true HTTP/1.1", "POST /logs/_update/\(part)?refresh=true HTTP/1.1",
+            "DELETE /logs/_doc/\(part)?refresh=true HTTP/1.1",
+        ])
+    }
+
     @Test(arguments: [
         (#"{"a":{"b":1},"b":[2, 3] }"#, "[2, 3] "),
         (#"{"a":"b","b":"x,}"}"#, #""x,}""#),
