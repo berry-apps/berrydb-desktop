@@ -179,49 +179,78 @@ package struct ValueMask: Sendable {
         return Spellings.distance(Array(word.unicodeScalars), Array(other.unicodeScalars)) <= 2
     }
 
-    /// All that stands from `VALUES` to the end of its last bracket. A value
-    /// that lacks its quotes can be a word of the language, so only the place
-    /// counts. When the brackets do not match, the rows go on to the end, and
-    /// when a statement has no rows where some belong, any word can be a value.
+    /// All that stands from `VALUES` to the end of its last bracket, in each
+    /// statement of a tab. A value that lacks its quotes can be a word of the
+    /// language, so only the place counts. When the brackets do not match, the
+    /// rows go on to the end of the text, and when a statement has no rows
+    /// where some belong, any word can be a value.
     private func rowValues(in pieces: [Piece], of source: String.UnicodeScalarView) -> Set<Int> {
         guard language != .script else { return [] }
-        func isMark(_ mark: String, _ index: Int) -> Bool { Self.isMark(mark, at: index, in: pieces, of: source) }
         let words = pieces.map { $0.kind == .word ? String(source[$0.range]).lowercased() : "" }
-        let first = words.first { !$0.isEmpty } ?? ""
-        let hasInsert = resembles(first, "insert") || first == "replace" || words.contains("into")
-        func beginsRows(_ index: Int) -> Bool {
-            let word = words[index], last = index > 0 ? words[index - 1] : ""
-            if word == "values" { return last != "default" }
-            guard word.count > 3, last != "into", isMark("(", index + 1) || index + 1 < words.count && words[index + 1] == "row" else { return false }
-            return word == "value" ? hasInsert : resembles(word, "values")
+        let steps = pieces.indices.map { Self.isMark("(", at: $0, in: pieces, of: source) ? 1 : Self.isMark(")", at: $0, in: pieces, of: source) ? -1 : 0 }
+        var found: Set<Int> = [], lastRows: Int?, open: Int?, begin = 0, balance = 0
+        for index in 0...pieces.count {
+            if index < pieces.count {
+                balance += steps[index]
+                // SQL Server needs no `;` in front of the next statement.
+                let isNext = index > begin && words[index] == "insert" && index + 1 < words.count && words[index + 1] == "into"
+                guard balance <= 0 && Self.isMark(";", at: index, in: pieces, of: source) || balance == 0 && isNext else { continue }
+            }
+            let rows = rowValues(of: begin..<index, in: pieces, of: source, words, steps)
+            found.formUnion(rows.found)
+            lastRows = rows.start ?? lastRows
+            if !rows.isBalanced, let lastRows { open = min(open ?? lastRows, lastRows) }
+            (begin, balance) = (index, 0)
         }
-        var found: Set<Int> = [], start: Int?, isInRows = false, hasRows = false, isUpdate = false, isOther = false, depth = 0, balance = 0, isBalanced = true
-        for index in pieces.indices {
-            let step = isMark("(", index) ? 1 : isMark(")", index) ? -1 : 0
-            balance += step
+        if let open { found.formUnion(open + 1..<pieces.count) }
+        return found.filter { !Self.constants.contains(words[$0]) }
+    }
+
+    private func rowValues(
+        of statement: Range<Int>, in pieces: [Piece], of source: String.UnicodeScalarView, _ words: [String], _ steps: [Int]
+    ) -> (found: Set<Int>, start: Int?, isBalanced: Bool) {
+        func isMark(_ mark: String, _ index: Int) -> Bool { statement.contains(index) && Self.isMark(mark, at: index, in: pieces, of: source) }
+        func word(_ index: Int) -> String { statement.contains(index) ? words[index] : "" }
+        let first = statement.first { !words[$0].isEmpty } ?? statement.lowerBound
+        let hasInsert = resembles(word(first), "insert") || word(first) == "replace" || words[statement].contains("into")
+        func beginsRows(_ index: Int) -> Bool {
+            let isBeforeRow = isMark("(", index + 1) || word(index + 1) == "row"
+            // A column can have this name.
+            if word(index) == "values" { return word(index - 1) != "default" && (hasInsert || isBeforeRow || index == first) }
+            guard word(index).count > 3, word(index - 1) != "into", isBeforeRow else { return false }
+            return word(index) == "value" ? hasInsert : resembles(word(index), "values")
+        }
+        var found: Set<Int> = [], start: Int?, begin = -1, isInRows = false, hasRows = false, isUpdate = false, isOther = false
+        var depth = 0, balance = 0, isBalanced = true, hasNext = false, isMixed = false
+        for index in statement {
+            balance += steps[index]
             if balance < 0 { isBalanced = false }
+            if index > first, isMark(";", index) { isMixed = true }
+            if index > first, word(index) == "insert", word(index + 1) == "into" { hasNext = true }
+            if !isUpdate, words[index] == "values" { start = start ?? index }
             if isInRows {
-                depth = max(0, depth + step)
+                depth = max(0, depth + steps[index])
                 // A comma between two rows can be missing, and a word there a value.
-                if step < 0, depth == 0 {
-                    let next = index + 1 < words.count ? words[index + 1] : nil
-                    isInRows = !(next.map(Self.followers.contains) ?? true || isMark(";", index + 1) || isMark(")", index + 1))
+                if steps[index] < 0, depth == 0 {
+                    isInRows = !(index + 1 == statement.upperBound || Self.followers.contains(word(index + 1)) || isMark(")", index + 1))
                 }
-                let beginsRow = index - 1 == start || isMark(",", index - 1) && isMark(")", index - 2)
+                let beginsRow = index - 1 == begin || isMark(",", index - 1) && isMark(")", index - 2)
                 if words[index] != "row" || !beginsRow || !isMark("(", index + 1) { found.insert(index) }
             } else if !isUpdate, beginsRows(index) {
-                (isInRows, start) = (true, start ?? index)
-                // In brackets the word can be a value of rows nobody knows.
-                if balance == 0 || !hasInsert { hasRows = true }
-            } else {
+                (isInRows, begin, start) = (true, index, start ?? index)
+                // In or behind the brackets of rows nobody knows it can be a value.
+                let isBehindName = isMark(")", index - 1) || !steps[statement.lowerBound..<index].contains(1)
+                if !hasInsert || balance == 0 && (isBehindName || isMark("(", index + 1) || word(index + 1) == "row") { hasRows = true }
+            } else if balance == 0 {
                 // `VALUES(name)` behind it is a function.
-                if balance == 0, words[index] == "duplicate" { isUpdate = true }
-                if balance == 0, Self.others.contains(words[index]) { isOther = true }
+                if words[index] == "duplicate" { isUpdate = true }
+                if Self.others.contains(words[index]) { isOther = true }
             }
         }
-        if let start, !isBalanced || balance != 0 { found.formUnion(start + 1..<pieces.count) }
-        if hasInsert, !hasRows, !isOther { found.formUnion(pieces.indices) }
-        return found.filter { !Self.constants.contains(words[$0]) }
+        // A bracket too many can be one of a value. One that does not close
+        // hides where the next statement begins, as a `;` in brackets shows.
+        if hasInsert && !hasRows && !(isOther && isBalanced) || isMixed || hasNext && balance != 0 { found.formUnion(statement) }
+        return (found, start, isBalanced && balance == 0)
     }
 
     private static let followers: Set<String> = [
@@ -499,7 +528,8 @@ private struct Spellings: Sendable {
         for length in max(2, count - limit)...count + limit {
             for other in byLength[length] ?? [] where (word.bits ^ other.bits).nonzeroBitCount <= 2 * limit {
                 let distance = Self.distance(word.letters, other.letters)
-                if distance <= limit { found.append((3 * distance + abs(length - count), other.text)) }
+                // Another case of the word would give the word itself.
+                if distance > 0, distance <= limit { found.append((3 * distance + abs(length - count), other.text)) }
             }
         }
         return found.sorted { ($0.rank, $0.text) < ($1.rank, $1.text) }.prefix(3).map(\.text)

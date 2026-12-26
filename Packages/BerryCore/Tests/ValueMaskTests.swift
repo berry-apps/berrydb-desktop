@@ -41,6 +41,12 @@ struct ValueMaskTests {
         ("INSERT INTO people (id, name) VALUES (1, 'x') ON DUPLICATE KEY UPDATE name = VALUES(name)", .mysql,
          "INSERT INTO people (id, name) VALUES (VALUE_1, 'VALUE_2') ON DUPLICATE KEY UPDATE name = VALUES(name)"),
         ("INSERT INTO people (id) SELECT id FROM users", .postgres, nil), ("INSERT INTO people DEFAULT VALUES RETURNING id", .postgres, nil),
+        ("SELECT values FROM users WHERE id = 1", .postgres, "SELECT values FROM users WHERE id = VALUE_1"),
+        ("INSERT INTO people (id) VALUES (1) ON DUPLICATE KEY UPDATE id = 2; INSERT INTO people (name) VALUES (Max);", .mysql,
+         "INSERT INTO people (id) VALUES (VALUE_1) ON DUPLICATE KEY UPDATE id = VALUE_2; INSERT INTO people (name) VALUES (NAME_1);"),
+        ("SELECT id FROM people; INSERT INTO people (Max, city); DELETE FROM users", .postgres,
+         "SELECT id FROM people; NAME_1 NAME_2 NAME_3 (NAME_4, NAME_5); DELETE FROM users"),
+        ("SELECT id FROM people INSERT INTO people (Max)", .sqlserver, "SELECT id FROM people NAME_1 NAME_2 NAME_3 (NAME_4)"),
         ("SELECT x.id FROM (VALUES (1, Max)) x WHERE id > 1", .postgres, "SELECT NAME_1.id FROM (VALUES (VALUE_1, NAME_2)) NAME_1 WHERE id > VALUE_1"),
         ("SELECT u.id FROM users u ORDER BY Ann", .postgres, "SELECT NAME_1.id FROM users NAME_1 ORDER BY NAME_2"),
         ("SELECT id, ann.lee@corp.net FROM users", .postgres, "SELECT id, NAME_1.NAME_2@NAME_3.NAME_4 FROM users"),
@@ -80,7 +86,7 @@ struct ValueMaskTests {
     /// `Price` differs from the name of the schema only in its case.
     @Test func whatCanBeAValueOfAScriptResemblesNothing() {
         var mask = makeMask(.script, ["users", "email", "price", "active"])
-        _ = mask.mask(statement: "db.usres.fnid({ emial: Price, a: [Active, prise], Actve: 1, b: Actve, c: x.Price, d: f(Emial), e: 5 Prices })")
+        _ = mask.mask(statement: "db.usres.fnid({ emial: Price, a: [Active, prise], Actve: 1, b: Actve, c: x.Price, d: f(Emial), e: 5 Prices, Active: 1 })")
         #expect(mask.resemblances == ["NAME_1 resembles: users", "NAME_2 resembles: find", "NAME_3 resembles: email"])
     }
 
@@ -470,42 +476,67 @@ struct ValueMaskTests {
         }
     }
 
+    private static let rowWords = [
+        "Max", "max", "Long", "SELECT", "from", "email", "Email", "users", "error", "match", "usres", "Grant", "values", "duplicate", "row",
+    ]
+    private static let rowOthers = [
+        "", "12", "5.5", "'x'", "\"x\"", ".", "@", "/", "&", "+", "-", "%", "*", "::", ":", "=", "$1", "@x", "x.", "ann@", "NULL", "(", ")", "(5)", "[", "]", "ROW(",
+        "f(", "ARRAY[", ",", "()", ")(", "), (",
+    ]
+    private static let rowFrames = [
+        "INSERT INTO people (id, name) VALUES (5, ?)", "INSERT INTO people (id, name) VALUES (?, 5), (6, ?)", "INSERT INTO people VALUES ROW(5, ?)",
+        "INSERT INTO people VALUES ((5, ?))", "INSERT INTO people VALUES 5, ?)", "INSERT INTO people VALUES (5, ?", "INSERT INTO people (id VALUES (5, ?)",
+        "INSERT INTO people (id, name) VALUS (5, ?)", "INSERT INTO people VLAUES (?)", "insert into people value (?)", "INSERT INTO people (id) VLS (5, ?)",
+        "INSERT INTO people (5, ?)", "INSRT INTO people VALUES (?)", "INSERT people VALUES (?) RETURNING id", "REPLACE INTO people VALUES (5, ?)",
+        "INSERT INTO people VALUES (5; ?)",
+    ]
+
+    private func checkRows(_ frame: String, _ driver: DriverID, _ numbers: inout Numbers) {
+        var statement = "", items: [String] = []
+        for (index, part) in frame.components(separatedBy: "?").enumerated() {
+            let item = (0..<(index == 0 ? 0 : Int.random(in: 1...3, using: &numbers))).map { _ in
+                Self.rowOthers.randomElement(using: &numbers)! + " " + Self.rowWords.randomElement(using: &numbers)!
+            }.joined(separator: " ")
+            items.append(item)
+            statement += item + part
+        }
+        var mask = makeMask(.sql(driver))
+        // Behind a bracket that closes in the item these begin a clause or a
+        // statement: `INSERT INTO people (5, x) SELECT (y)` has no rows.
+        guard !items.contains(where: { $0.range(of: "\\).*(from|SELECT|values)", options: .regularExpression) != nil }) else { return }
+        // An open bracket of SQL Server can begin a name that does not end.
+        guard let sent = mask.mask(statement: statement) else { return }
+        let masked = Self.count(sent), own = Self.count(frame)
+        for word in Self.rowWords where masked[word.lowercased(), default: 0] > own[word.lowercased(), default: 0] && !(word == "row" && statement.contains("ROW(")) {
+            Issue.record("\(word): \(statement)\n\(sent)")
+        }
+        for line in mask.resemblances { #expect(line.contains("VALUE") || line.contains("INSERT"), "\(statement) \(line)") }
+        #expect(mask.restore(sent) == statement)
+    }
+
     /// Whatever stands in front of a word without quotes, in a row that is
     /// written right or wrong.
     @Test(arguments: [DriverID.postgres, .mysql, .sqlserver, .sqlite])
     func noWordOfARowIsLookedUp(driver: DriverID) {
         var numbers = Numbers()
-        let words = ["Max", "max", "Long", "SELECT", "from", "email", "Email", "users", "error", "match", "usres", "Grant", "values", "duplicate", "row"]
-        let others = [
-            "", "12", "5.5", "'x'", "\"x\"", ".", "@", "/", "&", "+", "-", "%", "*", "::", ":", "=", "$1", "@x", "x.", "ann@", "NULL", "(", ")", "(5)", "[", "]", "ROW(",
-            "f(", "ARRAY[", ",", "()", ")(", "), (",
+        for frame in Self.rowFrames {
+            for _ in 0..<150 { checkRows(frame, driver, &numbers) }
+        }
+    }
+
+    /// The tools of a conversation read a whole tab.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver, .sqlite])
+    func noWordOfARowIsLookedUpInAnyStatementOfATab(driver: DriverID) {
+        var numbers = Numbers()
+        let plain = [
+            "SELECT * FROM people WHERE id = 5", "SELECT values FROM people", "UPDATE people SET name = 'x' WHERE id = 5", "DELETE FROM people",
+            "INSERT INTO people (id) VALUES (5) ON DUPLICATE KEY UPDATE id = VALUES(id)", "INSERT INTO people (id) SELECT id FROM people",
+            "INSERT INTO people DEFAULT VALUES", "CREATE TABLE city (id int DEFAULT 5)", "SELECT max(id FROM people", "SELECT id) FROM people",
         ]
-        let frames = [
-            "INSERT INTO people (id, name) VALUES (5, ?)", "INSERT INTO people (id, name) VALUES (?, 5), (6, ?)", "INSERT INTO people VALUES ROW(5, ?)",
-            "INSERT INTO people VALUES ((5, ?))", "INSERT INTO people VALUES 5, ?)", "INSERT INTO people VALUES (5, ?", "INSERT INTO people (id VALUES (5, ?)",
-            "INSERT INTO people (id, name) VALUS (5, ?)", "INSERT INTO people VLAUES (?)", "insert into people value (?)", "INSERT INTO people (id) VLS (5, ?)",
-            "INSERT INTO people (5, ?)", "INSRT INTO people VALUES (?)", "INSERT people VALUES (?) RETURNING id", "REPLACE INTO people VALUES (5, ?)",
-        ]
-        for frame in frames {
-            for _ in 0..<150 {
-                let items = (0..<2).map { _ in
-                    (0..<Int.random(in: 1...3, using: &numbers)).map { _ in others.randomElement(using: &numbers)! + " " + words.randomElement(using: &numbers)! }
-                        .joined(separator: " ")
-                }
-                var parts = frame.components(separatedBy: "?"), statement = parts.removeFirst()
-                for (part, item) in zip(parts, items) { statement += item + part }
-                var mask = makeMask(.sql(driver))
-                // An open bracket of SQL Server can begin a name that does not
-                // end, and these two begin a statement or clause behind the rows.
-                guard statement.range(of: "\\)\\s*(from|SELECT)", options: .regularExpression) == nil,
-                      let sent = mask.mask(statement: statement) else { continue }
-                for line in mask.resemblances { #expect(line.contains("VALUE") || line.contains("INSERT"), "\(statement) \(line)") }
-                let masked = Self.count(sent), own = Self.count(frame)
-                for word in words where masked[word.lowercased(), default: 0] > own[word.lowercased(), default: 0] && !(word == "row" && items.joined().contains("ROW(")) {
-                    Issue.record("\(word): \(statement)\n\(sent)")
-                }
-                #expect(mask.restore(sent) == statement)
-            }
+        for _ in 0..<1_000 {
+            var tab = (0..<Int.random(in: 1...3, using: &numbers)).map { _ in (Bool.random(using: &numbers) ? plain : Self.rowFrames).randomElement(using: &numbers)! }
+            tab.insert(Self.rowFrames.randomElement(using: &numbers)!, at: Int.random(in: 0...tab.count, using: &numbers))
+            checkRows(tab.joined(separator: ["; ", ";\n", " ;"].randomElement(using: &numbers)!), driver, &numbers)
         }
     }
 
