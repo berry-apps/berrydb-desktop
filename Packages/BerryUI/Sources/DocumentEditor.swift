@@ -49,6 +49,9 @@ final class DocumentEditor: Identifiable {
         /// The fields that are open, and how many of the values in each are
         /// shown. The document itself has the empty path.
         var open: [[Int]: Int]
+        /// Added items that are shown although they are past the end of what
+        /// is shown of their list.
+        var shownPast: Set<[Int]> = []
         var selection: [Int]?
 
         static func == (one: Version, other: Version) -> Bool { one.revision == other.revision }
@@ -99,9 +102,11 @@ final class DocumentEditor: Identifiable {
         }
     }
 
-    private func take(_ step: String, _ document: BerryDocument, size: Int, open: [[Int]: Int], selection: [Int]?) {
+    private func take(_ step: String, _ document: BerryDocument, size: Int, open: [[Int]: Int], shownPast: Set<[Int]> = [], selection: [Int]?) {
         lastRevision += 1
-        let new = Version(revision: lastRevision, document: document, size: size, open: open, selection: selection)
+        let new = Version(
+            revision: lastRevision, document: document, size: size, open: open, shownPast: shownPast, selection: selection
+        )
         history.add(step, from: version, to: new)
         version = new
         message = nil
@@ -109,14 +114,14 @@ final class DocumentEditor: Identifiable {
 
     /// Changes what is at `path`; nil removes it.
     private func change(
-        _ step: String, at path: [Int], open: [[Int]: Int]? = nil, selection: [Int]? = nil,
+        _ step: String, at path: [Int], open: [[Int]: Int]? = nil, shownPast: Set<[Int]>? = nil, selection: [Int]? = nil,
         _ change: (BerryDocument) -> BerryDocument?
     ) {
         var size = 1
         for depth in path.indices { size += Self.count(document.value(at: Array(path.prefix(depth)))) }
         take(
             step, document.changing(at: path, change), size: size, open: open ?? version.open,
-            selection: selection ?? version.selection
+            shownPast: shownPast ?? version.shownPast, selection: selection ?? version.selection
         )
     }
 
@@ -198,22 +203,25 @@ final class DocumentEditor: Identifiable {
             rows.append(Row(id: path, name: name, content: content, isOpen: hasChildren ? shown != nil : nil, lock: lock))
             if let shown { addChildren(of: value, at: path, first: shown, lock: lock) }
         }
-        func addChildren(of value: BerryDocument, at path: [Int], first: Int, lock: String?) {
+        func addChild(_ index: Int, of value: BerryDocument, at path: [Int], lock: String?) {
             switch value {
             case .object(let fields):
-                for (index, field) in fields.prefix(first).enumerated() {
-                    let own = path.isEmpty ? self.lock(ofField: field.0) : lock
-                    add(field.1, named: field.0, at: path + [index], lock: own)
-                }
-            case .array(let items):
-                for (index, item) in items.prefix(first).enumerated() {
-                    add(item, named: String(index), at: path + [index], lock: lock)
-                }
+                let own = path.isEmpty ? self.lock(ofField: fields[index].0) : lock
+                add(fields[index].1, named: fields[index].0, at: path + [index], lock: own)
+            case .array(let items): add(items[index], named: String(index), at: path + [index], lock: lock)
             default: return
             }
-            let rest = Self.count(value) - first
+        }
+        func addChildren(of value: BerryDocument, at path: [Int], first: Int, lock: String?) {
+            let count = Self.count(value)
+            for index in 0..<min(first, count) { addChild(index, of: value, at: path, lock: lock) }
+            guard count > first else { return }
+            let past = version.shownPast.filter { $0.count == path.count + 1 && $0.starts(with: path) }
+                .compactMap(\.last).filter { $0 >= first && $0 < count }.sorted()
+            let rest = count - first - past.count
             // No value has this position, so nothing can be done to one.
             if rest > 0 { rows.append(Row(id: path + [-1], name: "", content: .more(rest), isOpen: nil, lock: nil)) }
+            for index in past { addChild(index, of: value, at: path, lock: lock) }
         }
         addChildren(of: document, at: [], first: version.open[[]] ?? Self.childrenShown, lock: nil)
         return rows
@@ -233,7 +241,16 @@ final class DocumentEditor: Identifiable {
     }
 
     func toggle(_ path: [Int]) {
-        if version.open[path] == nil { version.open[path] = Self.childrenShown } else { version.open[path] = nil }
+        guard version.open[path] != nil else {
+            version.open[path] = Self.childrenShown
+            return
+        }
+        func isInside(_ other: [Int]) -> Bool { other.count > path.count && other.starts(with: path) }
+        // The row of the input goes away, and its end would not be told.
+        if let input, isInside(input.path) { inputEnded(.left) }
+        version.open[path] = nil
+        // The toolbar changes what is chosen, which has to be on the screen.
+        if let selection, isInside(selection) { self.selection = path }
     }
 
     func showMore(below row: Row) {
@@ -476,33 +493,32 @@ final class DocumentEditor: Identifiable {
         let parent = Array(path.dropLast())
         let left = Self.count(document.value(at: parent)) - 1
         let next = left > 0 ? parent + [min(index, left - 1)] : parent
-        change(L("Remove Field"), at: path, open: openAfterRemoving(path), selection: next) { _ in nil }
-    }
-
-    /// What is open once the value at `path` is gone and those after it have
-    /// moved up.
-    private func openAfterRemoving(_ path: [Int]) -> [[Int]: Int] {
-        let depth = path.count - 1
         var open: [[Int]: Int] = [:]
         for (key, shown) in version.open {
-            guard key.count > depth, key.prefix(depth) == path.prefix(depth) else {
-                open[key] = shown
-                continue
-            }
-            guard key[depth] != path[depth] else { continue }
-            var moved = key
-            if moved[depth] > path[depth] { moved[depth] -= 1 }
-            open[moved] = shown
+            if let moved = Self.path(key, afterRemoving: path) { open[moved] = shown }
         }
-        return open
+        let past = Set(version.shownPast.compactMap { Self.path($0, afterRemoving: path) })
+        change(L("Remove Field"), at: path, open: open, shownPast: past, selection: next) { _ in nil }
+        // The one before an added item can be among those that are not shown.
+        if !rows.contains(where: { $0.id == next }) { selection = parent.isEmpty ? nil : parent }
+    }
+
+    /// Where the value at `path` is once the one at `removed` is gone and
+    /// those after it have moved up. Nil when it went as well.
+    private static func path(_ path: [Int], afterRemoving removed: [Int]) -> [Int]? {
+        let depth = removed.count - 1
+        guard path.count > depth, path.prefix(depth) == removed.prefix(depth) else { return path }
+        guard path[depth] != removed[depth] else { return nil }
+        var moved = path
+        if moved[depth] > removed[depth] { moved[depth] -= 1 }
+        return moved
     }
 
     /// Where a new field goes: into the chosen object or list, else beside
     /// the chosen value.
     private var placeOfNewField: [Int] {
         var root: [Int] = []
-        if !isNew, kind != .document, case .object(let parts) = document {
-            let name = kind == .search ? "_source" : "payload"
+        if let name = DocumentEdit.fieldsPart(of: kind), case .object(let parts) = document {
             root = parts.firstIndex { $0.0 == name }.map { [$0] } ?? []
         }
         guard let selection, lock(at: selection) == nil else { return root }
@@ -518,10 +534,21 @@ final class DocumentEditor: Identifiable {
         guard canWrite, input == nil, openValue == nil else { return }
         let place = placeOfNewField, new = type.newValue(for: kind)
         guard let container = document.value(at: place) else { return }
+        switch container {
+        case .object, .array: break
+        default:
+            message = DocumentEdit.Problem.fieldsNotAnObject(name(at: place)).localizedDescription
+            return
+        }
         let size = Self.count(container), path = place + [size]
-        var nowOpen = version.open
-        nowOpen[place] = max(nowOpen[place] ?? Self.childrenShown, size + 1)
-        change(L("Add Field"), at: place, open: nowOpen, selection: path) { value in
+        // The input opens at the row, so nothing around it can be closed.
+        var nowOpen = version.open, past = version.shownPast
+        for depth in 0...place.count {
+            let around = Array(place.prefix(depth))
+            if nowOpen[around] == nil { nowOpen[around] = Self.childrenShown }
+        }
+        if size >= nowOpen[place] ?? 0 { past.insert(path) }
+        change(L("Add Field"), at: place, open: nowOpen, shownPast: past, selection: path) { value in
             switch value {
             case .object(let fields): return .object(fields + [(Self.unusedName(in: fields), new)])
             case .array(let items): return .array(items + [new])

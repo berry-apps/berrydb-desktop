@@ -291,8 +291,11 @@ private struct InputAnchor: NSViewRepresentable {
         context.coordinator.shown = model
         // The view gets its window and its place after this update.
         DispatchQueue.main.async { [weak view] in
+            // Without a place for the input an added field stays under the
+            // name it has. Taken away again, it would seem that nothing
+            // happened.
             guard let view, view.window != nil else {
-                onEnd(.cancelled)
+                onEnd(.left)
                 return
             }
             CellInputPopover(model, onEnd: onEnd).show(at: view.bounds, of: view)

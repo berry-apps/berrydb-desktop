@@ -246,6 +246,71 @@ struct DocumentEditorTests {
         #expect(editor.selection == first)
     }
 
+    /// What the toolbar changes is on the screen, and so is the row that the
+    /// input of a new field opens at.
+    @Test func aFieldIsAddedWhereItCanBeSeen() throws {
+        let deep = BerryDocument.object([
+            ("_id", .int(1)), ("a", .object([("b", .object([("c", .int(1)), ("d", .object([]))]))])),
+        ])
+        let editor = makeEditor(deep)
+        let a = try path(editor, "a"), b = try path(editor, "a", "b")
+        editor.toggle(a)
+        editor.toggle(b)
+        editor.selection = b + [0]
+        editor.toggle(a)
+        #expect(editor.selection == a)
+        // As after an undo, which brings back what was chosen.
+        editor.selection = b + [0]
+        editor.add(.string)
+        let input = try #require(editor.input)
+        #expect(input.path == b + [2] && editor.selection == input.path)
+        #expect(editor.rows.contains { $0.id == input.path })
+        editor.inputEnded(.left)
+        #expect(value(editor, "a", "b", "field") == .string(""))
+
+        // Closed around it, an input ends and leaves the way free.
+        editor.askForName(b + [2])
+        #expect(editor.input != nil)
+        editor.toggle(a)
+        #expect(editor.input == nil && editor.selection == a)
+        editor.selection = b + [1]
+        editor.add(.boolean)
+        #expect(value(editor, "a", "b", "d", "field") == .bool(false))
+        #expect(editor.rows.contains { $0.id == b + [1, 0] })
+    }
+
+    @Test func anItemAddedToALongListIsShownWithoutTheOthers() throws {
+        let items = (0..<100_000).map { BerryDocument.int(Int64($0)) }
+        let editor = makeEditor(.object([("_id", .int(1)), ("items", .array(items))]))
+        let list = try path(editor, "items")
+        editor.selection = list
+        editor.add(.int64)
+        editor.inputEnded(.left)
+        editor.selection = list
+        editor.add(.object)
+        #expect(editor.rows.count == 2 + DocumentEditor.childrenShown + 1 + 2)
+        #expect(editor.rows.suffix(2).map(\.id) == [list + [100_000], list + [100_001]])
+        let rest = try #require(editor.rows.first { if case .more = $0.content { true } else { false } })
+        #expect(rest.content == .more(100_000 - DocumentEditor.childrenShown))
+        // They move up with the others, and what is chosen next is shown.
+        editor.remove(list + [0])
+        #expect(editor.rows.last?.id == list + [100_000])
+        editor.remove(list + [100_000])
+        editor.remove(list + [99_999])
+        #expect(editor.selection == list)
+        #expect(editor.rows.count == 2 + DocumentEditor.childrenShown + 1)
+    }
+
+    /// The part for the fields can be anything while the document is text.
+    @Test func addingToWhatHasNoFieldsSaysWhy() {
+        let editor = makeEditor(.object([("_id", .string("1")), ("_source", .object([]))]), kind: .search)
+        editor.show(.text)
+        editor.text = #"{"_id":"1","_source":5}"#
+        editor.show(.fields)
+        editor.add(.string)
+        #expect(editor.input == nil && editor.message?.contains("_source") == true)
+    }
+
     @Test func anAddedFieldThatGetsNoNameGoesAgain() {
         let editor = makeEditor()
         editor.add(.string)
