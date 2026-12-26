@@ -94,8 +94,8 @@ struct SchemaStatementTests {
         ("ALTER INDEX shop.i RENAME TO j", ["in shop: index i dropped", "in shop: index j added"]),
         ("CREATE OR REPLACE VIEW v AS SELECT 1", ["v: redefined"]),
         ("CREATE MATERIALIZED VIEW v AS SELECT 1", ["v: created"]),
-        ("DROP TABLE a, shop.b CASCADE", ["in any: dependents?", "a: dropped", "shop.b: dropped"]),
-        ("DROP SCHEMA shop CASCADE", ["in any: dependents?", "schema shop: dropped?"]),
+        ("DROP TABLE a, shop.b CASCADE", ["a: dropped", "shop.b: dropped", "in any: dependents?"]),
+        ("DROP SCHEMA shop CASCADE", ["schema shop: dropped?", "in any: dependents?"]),
         ("CREATE TEMP TABLE t (id int)", ["t: temporary"]),
         ("SELECT * INTO copy FROM orders", ["copy: created"]),
         ("SELECT * INTO TEMP copy FROM orders", ["copy: temporary"]),
@@ -105,7 +105,7 @@ struct SchemaStatementTests {
         ("ALTER TABLE orders RENAME CONSTRAINT k TO l", [
             "orders: constraint k dropped", "orders: index k dropped", "orders: constraint l added", "orders: index l added",
         ]),
-        ("ALTER TABLE orders DROP COLUMN a CASCADE", ["in any: dependents?", "orders: column a dropped"]),
+        ("ALTER TABLE orders DROP COLUMN a CASCADE", ["orders: column a dropped", "in any: dependents?"]),
         ("ALTER TABLE orders ADD CONSTRAINT k PRIMARY KEY USING INDEX i", [
             "orders: index i dropped", "orders: index k added", "orders: primary  added",
         ]),

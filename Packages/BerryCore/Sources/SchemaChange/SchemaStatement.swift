@@ -451,7 +451,7 @@ private struct Reader {
         guard words.isDisjoint(with: ["TEMP", "TEMPORARY"]) else { return }
         _ = take("CONCURRENTLY")
         let isCertain = !takeCondition()
-        addDependents()
+        defer { addDependents() }
         guard ["TABLE", "VIEW", "INDEX", "SCHEMA", "DATABASE"].contains(kind) else { return }
         // Elsewhere than on MySQL a database is no schema, and it can have
         // been the recorded one.
@@ -658,8 +658,8 @@ private struct Reader {
                 addition(to: table, isColumn: isColumn, isCertain: isCertain)
             }
         case "DROP":
-            addDependents()
             removal(from: table)
+            addDependents()
         case "ALTER":
             if !take("COLUMN"), let kind = keyword(), ["INDEX", "CHECK", "CONSTRAINT"].contains(kind) {
                 index += 1
