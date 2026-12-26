@@ -17,7 +17,8 @@ final class KeyValueWorkspace {
     init(browser: KeyBrowserModel, channels: KeyChannelAccess) {
         self.browser = browser
         console = KeyConsoleModel(database: browser.database, access: channels)
-        server = KeyServerModel(database: browser.database, access: channels)
+        // Its figures are of the whole server, and every server has this one.
+        server = KeyServerModel(database: 0, access: channels)
     }
 
     func openKey(_ key: KeyValueBytes) {
