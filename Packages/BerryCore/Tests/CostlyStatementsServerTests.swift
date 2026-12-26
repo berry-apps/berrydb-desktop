@@ -44,10 +44,13 @@ private struct StatementScene {
             let owner = try await connect(config, type)
             do {
                 let table = "\(name)_t"
-                for statement in prepare.map({ $0.replacingOccurrences(of: "DATABASE_NAME", with: name) }) + [
+                let own: [String] = prepare.map { $0.replacingOccurrences(of: "DATABASE_NAME", with: name) }
+                let filled: [String] = [
                     "CREATE TABLE \(table) (id int NOT NULL PRIMARY KEY, v int)",
                     "INSERT INTO \(table) (id, v) VALUES (1, 10), (2, 20)",
-                ] + (asGuest ? guest(name, driver) : []) { try await execute(statement, on: owner) }
+                ]
+                let login: [String] = asGuest ? guest(name, driver) : []
+                for statement in own + filled + login { try await execute(statement, on: owner) }
                 let signIn = asGuest ? config.withLogin(name, password: password) : config
                 let session = try await manager.open(signIn)
                 let pool = MetadataConnections(purpose: .monitor)
@@ -240,6 +243,25 @@ struct CostlyStatementsMySQLTests {
             } else {
                 let plan = try await scene.planDoesNotRun(load.short, in: load.listing)
                 #expect(plan.contains(scene.table), "\(plan)")
+            }
+        }
+    }
+
+    /// Each letter of the value takes two bytes.
+    @Test(arguments: recording)
+    func aSampleThatTheServerCutIsNotPlanned(server: TestServer) async throws {
+        guard !server.label.contains("MARIADB") else { return }
+        try await StatementScene.run(server, .mysql) { scene in
+            let value = String(repeating: "đ", count: 3_000)
+            try await StatementScene.execute("SELECT v FROM \(scene.table) WHERE id = 1 AND '\(value)' <> 'a'", on: scene.owner)
+            guard case .listing(let listing) = try await scene.reader.read(limit: 5_000, on: scene.session) else {
+                throw ConformanceFailure("the server has no list")
+            }
+            let own = listing.statements.filter { $0.database == scene.name && $0.text.hasPrefix("SELECT") && $0.text.contains(scene.table) }
+            let cut = try #require(own.first)
+            #expect(own.count == 1 && cut.isSourceCut)
+            await #expect(throws: StatementPlanRefused.cutOff) {
+                _ = try await scene.reader.plan(of: cut, in: listing, on: scene.session)
             }
         }
     }

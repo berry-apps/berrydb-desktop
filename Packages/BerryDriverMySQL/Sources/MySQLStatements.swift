@@ -43,13 +43,15 @@ extension MySQLDialect {
     ]
 
     /// Times are in picoseconds. MySQL keeps one statement of each kind with
-    /// its values, cut off at a length that a setting names. MariaDB does not
-    /// have these columns.
+    /// its values, up to a length that a setting names. One that is longer ends
+    /// in three dots, which take the place of its last three characters, so its
+    /// length in bytes says nothing (`format_sqltext` in
+    /// https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/table_helper.cc).
+    /// MariaDB does not have the column.
     private static func statementLists(_ request: StatementRequest) -> [String] {
         let samples = [
             """
-            , QUERY_SAMPLE_TEXT AS sample,
-                   OCTET_LENGTH(QUERY_SAMPLE_TEXT) >= @@performance_schema_max_sql_text_length AS is_sample_cut
+            , QUERY_SAMPLE_TEXT AS sample, RIGHT(QUERY_SAMPLE_TEXT, 3) = '...' AS is_sample_cut
             """,
             "",
         ]
