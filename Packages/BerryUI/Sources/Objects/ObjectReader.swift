@@ -278,7 +278,6 @@ extension ObjectReader {
                 return stats
             }
             guard isAsked else { throw Refusal.countsOnlyWhenAsked }
-            let session = session
             return try await readShared(access) { catalog in
                 // The scope has the connection to itself here, so the
                 // interrupt cannot end a statement of the person. A request
