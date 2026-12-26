@@ -60,11 +60,13 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// them are no difference, and are given beside another one. `options`
     /// also takes in the type of a column that only the rules have.
     /// `readsBackslashes` is for the queries of MySQL and MariaDB, as in
-    /// `CatalogToken`, and `nameCase` for names the engine takes for one.
+    /// `CatalogToken`, and `nameCase` for names the engine takes for one,
+    /// which are those that `folded` makes equal.
     static func all(
         from old: TableRules, to new: TableRules, names: Bool = false, comments: Bool = false, validity: Bool = false,
         options: Bool = false, made: (old: ServerNames, new: ServerNames) = (ServerNames(), ServerNames()),
-        readsBackslashes: Bool = false, nameCase: NameCase = .counts
+        readsBackslashes: Bool = false, nameCase: NameCase = .counts,
+        folded: @escaping (String) -> String = { $0.lowercased() }
     ) -> [TableRuleChange] {
         func constraints(_ rules: TableRules, _ names: ServerNames) -> [Item] {
             rules.constraints.map { Item($0).named(names.constraints) }
@@ -76,10 +78,10 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
         var changes: [TableRuleChange] = []
         if !hidden.contains("constraints") {
-            changes += compare(constraints(old, made.old), constraints(new, made.new), names: names, nameCase)
+            changes += compare(constraints(old, made.old), constraints(new, made.new), names: names, nameCase, folded)
         }
-        changes += compare(keys(old, made.old), keys(new, made.new), names: names, nameCase)
-        changes += compare(indexes(old, made.old), indexes(new, made.new), names: names, nameCase)
+        changes += compare(keys(old, made.old), keys(new, made.new), names: names, nameCase, folded)
+        changes += compare(indexes(old, made.old), indexes(new, made.new), names: names, nameCase, folded)
         if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments, declared: options) }
         changes += compareQueries(old, new, readsBackslashes: readsBackslashes)
         if options, !hidden.contains("options"), old.options != new.options {
@@ -127,7 +129,9 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// Two items are the same one when they have the same name and shape, else
     /// the same shape, else the same name: a constraint is often changed by
     /// dropping it and adding another, under a name the server may choose.
-    private static func compare(_ old: [Item], _ new: [Item], names: Bool, _ nameCase: NameCase) -> [TableRuleChange] {
+    private static func compare(
+        _ old: [Item], _ new: [Item], names: Bool, _ nameCase: NameCase, _ folded: @escaping (String) -> String
+    ) -> [TableRuleChange] {
         var before = old
         var pairs: [(old: Item, new: Item)] = []
         var after = new
@@ -136,7 +140,7 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
             { $0.shape.isEmpty ? nil : "\($0.part) \($0.shape)" },
             { item in item.pairing.map { "\(item.part) \($0)" } },
         ]
-        if nameCase != .counts { keys.append { item in item.pairing.map { "\(item.part) \($0.lowercased())" } } }
+        if nameCase != .counts { keys.append { item in item.pairing.map { "\(item.part) \(folded($0))" } } }
         for key in keys {
             after = after.filter { item in
                 guard let text = key(item), let place = before.firstIndex(where: { key($0) == text }) else { return true }
@@ -148,7 +152,7 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
             let change = pair.new.change(from: pair.old)
             guard names, pair.old.name != pair.new.name else { return change }
             if pair.old.isNamedByServer, pair.new.isNamedByServer, change?.isChange != true { return change }
-            if nameCase == .ignored, pair.old.name?.lowercased() == pair.new.name?.lowercased() { return change }
+            if nameCase == .ignored, pair.old.name.map(folded) == pair.new.name.map(folded) { return change }
             let name = Fact(name: "name", before: pair.old.name, after: pair.new.name, isUnreadable: nil)
             return TableRuleChange(
                 part: pair.new.part, kind: .changed, name: pair.new.name, relation: pair.new.relation,

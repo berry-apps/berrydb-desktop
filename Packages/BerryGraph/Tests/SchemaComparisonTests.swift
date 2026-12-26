@@ -1021,6 +1021,19 @@ struct SchemaComparisonTests {
         #expect(try compare(.sqlite, side("Active", "Active"), side("active", "active"), settings).isClean)
     }
 
+    /// SQLite folds the letters of ASCII alone.
+    @Test func onlyTheCaseThatTheEngineIgnoresIsIgnored() throws {
+        func side(_ name: String) -> [SchemaSnapshot.Object] {
+            let index = TableRules.Index(name: name, method: nil, isUnique: false, parts: [.init("a")])
+            return [Compared.table("t", in: "main", [Compared.column("a")], rules: TableRules(indexes: [index]))]
+        }
+        let settings = SchemaComparison.Settings(ignored: [.nameCase])
+        let result = try compare(.sqlite, side("\u{C9}"), side("\u{E9}"), settings)
+        #expect(facts(result.entries.first?.rules.first) == ["name"])
+        #expect(try compare(.sqlite, side("E"), side("e"), settings).isClean)
+        #expect(try compare(.mysql, side("\u{C9}"), side("\u{E9}"), settings).isClean)
+    }
+
     /// Beside renames that were confirmed.
     @Test func aConfirmedRenameGoesBeforeTheCase() throws {
         let one = [Compared.table("Orders", [Compared.column("Id"), Compared.column("total")])]

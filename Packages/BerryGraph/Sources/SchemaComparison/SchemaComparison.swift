@@ -487,7 +487,7 @@ private struct Matching {
                 from: oldRules, to: newRules, names: !settings.ignored.contains(.names), comments: !settings.ignored.contains(.comments),
                 validity: true, options: true, made: (source.serverNames(of: one), target.serverNames(of: other)),
                 readsBackslashes: source.engine.readsBackslashes,
-                nameCase: nameCase
+                nameCase: nameCase, folded: source.engine.folded
             )
             let oneSided = Set((definition?.columnsAdded ?? []) + (definition?.columnsRemoved ?? []))
             // A column that is on one side only is reported as such.
