@@ -80,6 +80,15 @@ enum StatementListText {
         }
     }
 
+    /// What to know about values in a plan. Nil for PostgreSQL, which plans the
+    /// text of the list and none that somebody sent.
+    static func values(inPlanOf engine: DriverID, areLeftOut: Bool, _ text: Lookup = { L($0) }) -> String? {
+        guard engine != .postgres else { return nil }
+        return areLeftOut
+            ? text("Such a plan can hold values from other people's statements. BerryDB shows “?” for those it finds.")
+            : text("This plan can hold values from other people's statements, and BerryDB cannot tell them from names here. So it does not offer to copy or save the plan.")
+    }
+
     static func title(of order: StatementOrder) -> String {
         switch order {
         case .total: L("Total Time")

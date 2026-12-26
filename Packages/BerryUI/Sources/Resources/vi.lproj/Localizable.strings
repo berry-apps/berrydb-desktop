@@ -3010,6 +3010,9 @@
 "Back to the Statements" = "Quay lại các câu lệnh";
 "The plan of the last run, as the server kept it. Its numbers are estimates." = "Kế hoạch của lần chạy gần nhất mà máy chủ giữ lại. Các con số là ước tính.";
 "An estimate, made now. The statement did not run for it, and the server may have used another plan." = "Ước tính vừa được lập. Câu lệnh không chạy để có nó, và máy chủ có thể đã dùng một kế hoạch khác.";
+"Such a plan can hold values from other people's statements. BerryDB shows “?” for those it finds." = "Kế hoạch loại này có thể chứa giá trị trong câu lệnh của người khác. BerryDB hiển thị “?” thay cho những giá trị tìm thấy.";
+"This plan can hold values from other people's statements, and BerryDB cannot tell them from names here. So it does not offer to copy or save the plan." = "Kế hoạch này có thể chứa giá trị trong câu lệnh của người khác, và BerryDB không phân biệt được chúng với tên. Vì vậy không có nút chép hay lưu kế hoạch.";
+"Save the plan of the server with “?” in place of values." = "Lưu kế hoạch của máy chủ, với “?” thay cho giá trị.";
 "On the shard %@" = "Trên shard %@";
 "Makes the list %@" = "Tạo danh sách %@";
 "Reads document by document, without an index" = "Đọc lần lượt từng tài liệu, không dùng index";

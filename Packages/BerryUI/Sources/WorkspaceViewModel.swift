@@ -3426,12 +3426,12 @@ public final class WorkspaceViewModel {
             },
             planned: { PlanResult(statement: $0, session: session) },
             makePlan: { [weak self] statement, listing in
-                let raw = try await reader.plan(of: statement, in: listing, on: session)
+                let plan = try await reader.plan(of: statement, in: listing, on: session)
                 let isListed = statement.database == self?.listedDatabase ?? session.config.database
                 let reading = await PlanResult.read(
-                    raw, statement: statement.text, objects: isListed ? self?.objects ?? [] : [], driver: session.config.driver
+                    plan.raw, statement: statement.text, objects: isListed ? self?.objects ?? [] : [], driver: session.config.driver
                 )
-                return (raw, reading)
+                return (plan, reading)
             }
         )
     }

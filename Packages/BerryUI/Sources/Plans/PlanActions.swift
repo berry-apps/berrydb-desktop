@@ -12,6 +12,16 @@ struct PlanActions: View {
     /// Where the plan can be saved and compared; nil for one that was saved.
     var library: PlanLibrary?
     var resultID: EditorResult.ID?
+    var values = Values.asSent
+
+    /// What became of the values in the conditions of the plan.
+    enum Values {
+        case asSent
+        case leftOut
+        /// They may be there and are somebody else's, so nothing here takes
+        /// the plan out of the app.
+        case notToldFromNames
+    }
 
     var body: some View {
         if case .plan(let summary, let outline) = plan.reading {
@@ -30,16 +40,20 @@ struct PlanActions: View {
             .labelsHidden()
             .controlSize(.small)
             .fixedSize()
-            action(L("Copy as Markdown"), systemImage: "doc.on.doc") {
-                GridCopy.write(plan.markdown(summary, outline), formulaProtected: false)
+            if values != .notToldFromNames {
+                action(L("Copy as Markdown"), systemImage: "doc.on.doc") {
+                    GridCopy.write(plan.markdown(summary, outline), formulaProtected: false)
+                }
             }
         }
         // Also for a plan that could not be read, which is the one to send
         // to somebody else.
-        if plan.reading != nil, buffer.rowCount > 0 {
+        if plan.reading != nil, buffer.rowCount > 0, values != .notToldFromNames {
             action(
                 L("Save Original…"), systemImage: "square.and.arrow.down",
-                help: L("Save the plan as the server sent it. It contains the values from the statement's conditions.")
+                help: values == .leftOut
+                    ? L("Save the plan of the server with “?” in place of values.")
+                    : L("Save the plan as the server sent it. It contains the values from the statement's conditions.")
             ) { save() }
             Divider().frame(height: 14)
         }

@@ -17,7 +17,7 @@ final class StatementListModel {
 
     typealias Load = @MainActor (_ order: StatementOrder, _ isAscending: Bool, _ limit: Int) async throws -> StatementReading
     /// Plans a statement that the listing showed. It does not run for it.
-    typealias MakePlan = @MainActor (CostlyStatement, StatementListing) async throws -> (RawPlan, PlanResult.Reading)
+    typealias MakePlan = @MainActor (CostlyStatement, StatementListing) async throws -> (ListedStatementPlan, PlanResult.Reading)
 
     /// How many statements are read at first.
     nonisolated static let firstLimit = 100
@@ -45,6 +45,8 @@ final class StatementListModel {
         let buffer = ResultBuffer()
         var result: PlanResult
         var showsOriginal = false
+        /// Whether the plan may show values of whoever sent the statement.
+        var mayHoldValues = false
     }
 
     @ObservationIgnored private var loading: Task<Void, Never>?
@@ -144,8 +146,10 @@ final class StatementListModel {
         self.plan = plan
         planning = Task { [weak self, makePlan] in
             do {
-                let (raw, reading) = try await makePlan(statement, listing)
+                let (made, reading) = try await makePlan(statement, listing)
                 guard !Task.isCancelled else { return }
+                let raw = made.raw
+                self?.plan?.mayHoldValues = made.mayHoldValues
                 plan.buffer.consume(AsyncThrowingStream { continuation in
                     continuation.yield(.columns(raw.columns))
                     continuation.yield(.rows(raw.rows))

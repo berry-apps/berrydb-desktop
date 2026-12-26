@@ -69,6 +69,22 @@ public enum StatementPlanRefused: Error, Sendable, Equatable {
     case notKept
 }
 
+/// The plan of a listed statement. Those of MySQL and SQL Server are made for
+/// a statement that somebody sent, with its values.
+public struct ListedStatementPlan: Sendable, Equatable {
+    /// With a `?` for each value.
+    public let raw: RawPlan
+    /// Whether the values are still in it, since the document is not built as
+    /// BerryDB knows it.
+    public let mayHoldValues: Bool
+
+    init(_ sent: RawPlan) {
+        let masked = PlanValueMask.mask(sent)
+        raw = masked ?? sent
+        mayHoldValues = masked == nil
+    }
+}
+
 /// Reads what a server recorded about its statements, on the monitor
 /// connection, so that it waits for nothing the user runs. It turns nothing
 /// on, and no text it reads reaches the history.
@@ -184,16 +200,16 @@ public struct CostlyStatementReader: Sendable {
     /// statement does not run. Throws `StatementPlanRefused` where the server
     /// would be asked in vain, and `SidePlanRefused` for one that it could
     /// only plan on a connection that can write.
-    public func plan(of statement: CostlyStatement, in listing: StatementListing, on session: Session) async throws -> RawPlan {
+    public func plan(of statement: CostlyStatement, in listing: StatementListing, on session: Session) async throws -> ListedStatementPlan {
         guard let statistics = session.dialect.statementStatistics else { throw StatementPlanRefused.noPlan }
         let driver = session.config.driver
         if case .stored(let format, let query) = statistics.plan {
             guard let sql = query(statement.key, listing.request.database) else { throw StatementPlanRefused.notKept }
             let answer = try await reading(on: session) { try await $0.rows(sql) }
             guard let plan = answer.rows.first?.first?.displayString, !plan.isEmpty else { throw StatementPlanRefused.notKept }
-            return RawPlan(
+            return ListedStatementPlan(RawPlan(
                 format: format, columns: answer.columns.map { ColumnMeta(name: $0, declaredType: "") }, rows: [[.text(plan)]]
-            )
+            ))
         }
         guard let source = statement.source, Self.canHavePlan(source, driver: driver) else {
             throw StatementPlanRefused.noPlan
@@ -209,7 +225,8 @@ public struct CostlyStatementReader: Sendable {
             }
         }
         let steps = try QueryService.planSteps(for: source, detail: .structured, lacksValues: lacksValues, on: session)
-        return try await router.capture(steps, inDatabase: statement.database ?? listing.request.database, on: session)
+        let database = statement.database ?? listing.request.database
+        return ListedStatementPlan(try await router.capture(steps, inDatabase: database, on: session))
     }
 
     /// EXPLAIN also takes statements such as CREATE TABLE … AS, whose text
@@ -244,25 +261,65 @@ enum ListedStatementText {
             let lead = first?.text(in: text).uppercased() ?? ""
             hasNumbers = !ServerActivityMonitor.plannedLeads.contains(lead)
         }
-        var clean = ""
+        let clean = masked(
+            text, tokens, from: index, after: start, quotesAreNames: quotesAreNames, hasNumbers: hasNumbers,
+            reference: driver == .postgres ? "$" : nil, isDigest: driver == .mysql
+        )
+        return SQLSecretRedactor.redact(clean.trimmingCharacters(in: .whitespacesAndNewlines), driver: driver)
+    }
+
+    /// `text`, a condition or a statement in the plan of a server, with a `?`
+    /// for each value. All of it becomes one `?` where a text in it does not
+    /// end or something follows it at once: it may have a quote in it that the
+    /// server did not write twice.
+    static func planTextWithoutValues(_ text: String, driver: DriverID) -> String {
+        // MySQL numbers the parts of a query as in `(select #2)`, which its
+        // own statements have for a comment. Only a backslash makes a text of
+        // MySQL end elsewhere than one of PostgreSQL.
+        let isNumbered = driver == .mysql && !text.contains("\\")
+        let read = SQLLexer.lex(text, driver: isNumbered ? .postgres : driver)
+        let tokens = read.statements.flatMap(\.tokens)
+        let isInDoubt = tokens.indices.contains { index in
+            guard isJoined(index, in: tokens), tokens[index - 1].kind == .string else { return false }
+            return [.word, .number, .string].contains(tokens[index].kind)
+        }
+        guard !isInDoubt, !read.hazards.contains(.unterminated) else { return "?" }
+        return masked(
+            text, tokens, from: 0, after: text.startIndex, quotesAreNames: false, hasNumbers: true, reference: isNumbered ? "#" : nil,
+            isDigest: false
+        )
+    }
+
+    /// `text` from `start` on, where the token at `first` is the next one. A
+    /// number behind `reference` is no value. `isDigest` is for MySQL, which
+    /// puts a space on both sides of every token.
+    private static func masked(
+        _ text: String, _ tokens: [SQLToken], from first: Int, after start: String.Index, quotesAreNames: Bool, hasNumbers: Bool,
+        reference: Unicode.Scalar?, isDigest: Bool
+    ) -> String {
+        var clean = "", index = first, start = start
         while index < tokens.count {
             let token = tokens[index]
             let isText = !quotesAreNames && token.kind == .quotedIdentifier && text.unicodeScalars[token.range.lowerBound] == "\""
             var end: Int?
             if isText {
                 end = index
-            } else if driver != .postgres || !isJoined(index, in: tokens) || tokens[index - 1].kind != .punctuation("$") {
+            } else if !isReference(index, in: tokens, reference) {
                 end = endOfValue(at: index, in: tokens, of: text, hasNumbers: hasNumbers)
             }
-            // MySQL puts a space on both sides of every token.
-            if driver != .mysql || !isTight(token, after: clean, in: text) { clean += gap(start..<token.range.lowerBound, in: text) }
+            if !isDigest || !isTight(token, after: clean, in: text) { clean += gap(start..<token.range.lowerBound, in: text) }
             clean += end == nil ? token.text(in: text) : "?"
             let last = end ?? index
             start = tokens[last].range.upperBound
             index = last + 1
         }
-        clean += gap(start..<text.endIndex, in: text)
-        return SQLSecretRedactor.redact(clean.trimmingCharacters(in: .whitespacesAndNewlines), driver: driver)
+        return clean + gap(start..<text.endIndex, in: text)
+    }
+
+    /// Whether the token at `index` is the `1` of `$1`.
+    private static func isReference(_ index: Int, in tokens: [SQLToken], _ reference: Unicode.Scalar?) -> Bool {
+        guard let reference, isJoined(index, in: tokens) else { return false }
+        return tokens[index - 1].kind == .punctuation(reference)
     }
 
     /// What stands between two tokens: space and comments. A comment can hold
